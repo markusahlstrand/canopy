@@ -20,6 +20,11 @@
  * keeps that row as the record of who did it and when, and adds the next one (`nextDue`).
  * `recurrence` is the `frequency` and `interval` of a JSCalendar RecurrenceRule.
  *
+ * A task may be assigned to one person of the space: `assignee` is their principal here, the same
+ * id a share names. It says who is expected to do it and changes nothing about who may: the list
+ * stays the space's, and anyone who writes the space can tick the task off or hand it on. The next
+ * task of a repeat is assigned to whoever the one before it was.
+ *
  * Not here yet, on purpose: recurring events, participants and resources (each its own slice),
  * and links between tasks, events, files and people — those go through the space's graph.
  */
@@ -133,6 +138,8 @@ export const task = z.object({
   recurrence: taskRecurrence.nullable(),
   /** The task that ticking this repeating one off added. */
   nextTaskId: z.string().nullable(),
+  /** Who is expected to do it: a principal of this space, or null when it is anyone's. */
+  assignee: z.string().nullable(),
   createdAt: z.string(), createdBy: z.string(),
   updatedAt: z.string(), updatedBy: z.string(),
   completedAt: z.string().nullable(), completedBy: z.string().nullable(),
@@ -165,9 +172,13 @@ export const calendarEvent = z.object({
 });
 export type CalendarEvent = z.infer<typeof calendarEvent>;
 
+/** A principal of the space; null takes the task back from whoever had it. */
+const assignee = z.string().min(1).max(100).nullable();
+
 export const createTaskInput = z.object({
   title, notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
   recurrence: recurrenceInput.nullable().optional(),
+  assignee: assignee.optional(),
 });
 export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
@@ -177,6 +188,7 @@ export const updateTaskInput = z.object({
    * has moved on to a next one that was since changed or removed.
    */
   recurrence: recurrenceInput.nullable().optional(),
+  assignee: assignee.optional(),
 });
 
 const eventFields = {

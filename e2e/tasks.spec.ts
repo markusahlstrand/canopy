@@ -1,0 +1,77 @@
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import { nav, saved, signIn } from './support';
+import { createSpace, invite } from './spaces';
+import { acceptInvitation } from './recipients';
+
+const tasks = (page: Page) => page.getByRole('region', { name: 'Tasks', exact: true });
+const row = (within: Locator, title: string) => within.getByRole('listitem').filter({ hasText: title });
+
+async function addTask(list: Locator, title: string, choose: { space?: string; assignee?: string } = {}) {
+  await list.getByRole('textbox', { name: 'New task', exact: true }).fill(title);
+  if (choose.space) await list.getByLabel('Space', { exact: true }).selectOption({ label: choose.space });
+  if (choose.assignee) await list.getByLabel('Assign to', { exact: true }).selectOption({ label: choose.assignee });
+  await list.getByRole('button', { name: 'Add', exact: true }).click();
+}
+
+// Two real people in two real spaces: a principal is per space, so "mine" and "who can this go to"
+// are only right if each space is asked as who the reader is there.
+test('a task is assigned to a person of its space, and all of a login’s spaces read as one list', async ({ page, browser }, info) => {
+  const prefix = info.project.name;
+  const space = `${prefix} Task space`;
+  const mine = `${prefix} Pay rent`, theirs = `${prefix} Ship the release`, alsoMine = `${prefix} Review the budget`;
+  const editorContext = await browser.newContext({ viewport: page.viewportSize() });
+  try {
+    await signIn(page);
+    await nav(page, 'Tasks');
+    const list = tasks(page);
+    await addTask(list, mine, { assignee: 'Local Owner (you)' });
+    await saved(page);
+    await expect(row(list, mine).getByLabel('Assigned to Local Owner')).toBeVisible();
+
+    // A second space, with a second person in it.
+    await createSpace(page, space);
+    const editorUrl = await invite(page, `${prefix}-editor@canopy.test`, 'editor');
+    const editor = await editorContext.newPage();
+    await acceptInvitation(editor, editorUrl, `${prefix} editor`, space);
+
+    // Every space at once: a new task asks which one, and offers the people of that one.
+    await nav(page, 'Tasks');
+    await list.getByRole('button', { name: 'All spaces', exact: true }).click();
+    const home = list.getByRole('region', { name: 'Acceptance Drive', exact: true });
+    await expect(row(home, mine)).toBeVisible();
+    await expect(list.getByLabel('Space', { exact: true })).toHaveValue(/.+/);
+    await addTask(list, theirs, { space, assignee: `${prefix} editor` });
+    await saved(page);
+    const other = list.getByRole('region', { name: space, exact: true });
+    await expect(row(other, theirs).getByLabel(`Assigned to ${prefix} editor`)).toBeVisible();
+    await expect(row(home, theirs)).toHaveCount(0);
+    await addTask(list, alsoMine, { space, assignee: 'Local Owner (you)' });
+    await saved(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+    // The owner is a different principal in each space, and "mine" still means theirs.
+    await list.getByRole('checkbox', { name: 'Assigned to me', exact: true }).click();
+    await expect(row(home, mine)).toBeVisible();
+    await expect(row(other, alsoMine)).toBeVisible();
+    await expect(row(list, theirs)).toHaveCount(0);
+    await list.getByRole('checkbox', { name: 'Assigned to me', exact: true }).click();
+
+    // The person it went to finds it under their own name, and does it.
+    await nav(editor, 'Tasks');
+    const editorList = tasks(editor);
+    await editorList.getByRole('checkbox', { name: 'Assigned to me', exact: true }).click();
+    await expect(row(editorList, theirs)).toBeVisible();
+    await expect(row(editorList, mine)).toHaveCount(0);
+    await expect(row(editorList, alsoMine)).toHaveCount(0);
+    await editorList.getByRole('checkbox', { name: `Mark as done: ${theirs}`, exact: true }).click();
+    await saved(editor);
+
+    // Back to one space: the new one, where that task is no longer open and the home task never was.
+    await list.getByRole('button', { name: 'This space', exact: true }).click();
+    await expect(row(list, alsoMine)).toBeVisible();
+    await expect(row(list, theirs)).toHaveCount(0);
+    await list.getByRole('checkbox', { name: 'Show completed', exact: true }).click();
+    await expect(row(list, theirs).getByLabel(`Assigned to ${prefix} editor`)).toBeVisible();
+    await expect(row(list, mine)).toHaveCount(0);
+  } finally { await editorContext.close(); }
+});

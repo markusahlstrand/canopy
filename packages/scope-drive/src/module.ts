@@ -3,7 +3,7 @@ import { landedMailAttachment, landMailChange, mailSummary } from './mail-landin
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin, readSend } from './automation.js';
 import { graphHandlers } from './graph.js';
-import { schedulingHandlers } from './scheduling.js';
+import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { folderRefreshHandlers } from './folder-refresh.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
@@ -1669,6 +1669,7 @@ const operations = {
     }
     ctx.sql.exec('DELETE FROM drive_folder_shares WHERE principal = ?', [input.principal]);
     ctx.sql.exec('DELETE FROM drive_plugin_installs WHERE principal = ?', [input.principal]);
+    unassignTasksOf(ctx, input.principal);
 
     const forgotten =
       ctx.sql.exec('DELETE FROM drive_people WHERE principal = ?', [input.principal]).changes > 0;

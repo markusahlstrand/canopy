@@ -24,6 +24,7 @@ import { mountExtract } from './extract-routes.js';
 import { isLockedName } from './editable-text.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
 import { mountFlows, type FlowAccess } from './flow-routes.js';
+import { mountTasks, refused } from './task-routes.js';
 import { assistantAccess, mountAssistantMcp } from './assistant-mcp.js';
 import * as flowDirectory from './flow-directory.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
@@ -1255,8 +1256,11 @@ async function subjectOf(request: Request, env: Env) {
   return { base, sub: subject.sub, label: subject.name || subject.email || subject.sub };
 }
 
-/** The spaces one login can enter, each with its principal and stub there. */
-async function sitesForSubject(env: Env, base: Node, sub: string, host = hostFor(env)) {
+/**
+ * The spaces one login can enter, each with its principal and stub there. A caller that passes
+ * `failed` is also told the names of spaces the login is bound in that could not be reached.
+ */
+async function sitesForSubject(env: Env, base: Node, sub: string, host = hostFor(env), failed?: string[]) {
   const directory = identityDo(env, base);
 
   /**
@@ -1285,7 +1289,10 @@ async function sitesForSubject(env: Env, base: Node, sub: string, host = hostFor
         const scope = await host.getScope(principal, base.tenantId, scopeId.parse(site.scopeId));
         const settings = await directory.readSpaceSettings(site.scopeId);
         return {...site, principal, scope, name: settings?.name ?? site.name, icon: settings?.icon, color: settings?.color};
-      } catch {
+      } catch (error) {
+        // A space that is gone or switched off is an answer, and drops off every list. Anything
+        // else is a read that failed: the space is still theirs, so one who asked is told which.
+        if (failed && !refused(error)) failed.push(site.name);
         return null;
       }
     }),
@@ -1307,6 +1314,18 @@ app.get('/api/shared-folders', async (c) => {
     }
   }));
   return c.json({ folders: groups.flat() });
+});
+
+/** Every space's tasks at once, each read as who the caller is there (`task-routes.ts`). */
+mountTasks(app, async (c) => {
+  const { base, sub } = await subjectOf(c.req.raw, c.env);
+  // Unlike the switcher, this list says which of the caller's spaces it could not reach.
+  const unavailable: string[] = [];
+  const [mine, { scopeId: here }] = await Promise.all([sitesForSubject(c.env, base, sub, undefined, unavailable), nodeFor(c.req.raw, c.env)]);
+  return {
+    sites: mine.map(site => ({ slug: site.slug, name: site.name, icon: site.icon, color: site.color, current: site.scopeId === here, scope: site.scope })),
+    unavailable,
+  };
 });
 
 app.get('/api/sites', async (c) => {

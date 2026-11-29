@@ -14,7 +14,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn,
 } from '@canopy/ui';
-import { readCalendar, type CalendarEvent, type EventInput, type Task } from './api';
+import { listPeople, readCalendar, type CalendarEvent, type EventInput, type Task, type TaskPerson } from './api';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { landedSchedule, patchEvents, patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type SchedulePatch } from './schedule-writes';
 import { SavingMark } from './save-status';
@@ -32,7 +32,10 @@ type Editing = { kind: 'new'; day: string } | { kind: 'event'; event: CalendarEv
 export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   const [month, setMonth] = useState(() => monthOf(initialMonth ?? today()));
   // What the server last said; what is drawn is this with the unsaved changes over it.
-  const [listed, setData] = useState<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean } | null>(null);
+  const [listed, setData] = useState<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me?: string } | null>(null);
+  // Who a task here can be assigned to: asked once, and a calendar without it still opens its tasks.
+  const [people, setPeople] = useState<TaskPerson[]>([]);
+  useEffect(() => { let live = true; void listPeople().then(result => { if (live) setPeople(result.people ?? []); }, () => {}); return () => { live = false; }; }, []);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const days = useMemo(() => monthGrid(month), [month]);
@@ -124,7 +127,7 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
     {editing?.kind === 'event' ? <EventDialog event={editing.event} canWrite={canWrite} onClose={() => setEditing(null)}
       onSave={input => save(() => scheduleWrites.changeEvent(editing.event, input))}
       onDelete={() => save(() => scheduleWrites.removeEvent(editing.event))} /> : null}
-    {editing?.kind === 'task' ? <TaskDialog task={editing.task} canWrite={canWrite} onClose={() => setEditing(null)}
+    {editing?.kind === 'task' ? <TaskDialog task={editing.task} canWrite={canWrite} people={people} me={data?.me ?? null} onClose={() => setEditing(null)}
       onSave={change => save(() => scheduleWrites.changeTask(editing.task, change))}
       onDelete={() => save(() => scheduleWrites.removeTask(editing.task))} /> : null}
     {editing?.kind === 'day' ? <DayDialog day={editing.day} {...entriesOn(editing.day)} canWrite={canWrite} onClose={() => setEditing(null)}

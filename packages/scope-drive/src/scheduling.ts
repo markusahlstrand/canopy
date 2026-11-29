@@ -14,6 +14,10 @@
  *    step after the date it had (not after the day it was ticked, so nothing is skipped).
  *    Opening it again takes that next one back if nobody has touched it; otherwise the repeat
  *    has moved on, and the reopened task is done once.
+ *  - **Assigned is not owned.** A task names at most one person of the space as the one expected
+ *    to do it. Anyone who writes the space may still tick it off or hand it on, and a person who
+ *    leaves the space leaves their tasks unassigned rather than naming someone who is gone. The
+ *    next task of a repeat goes to whoever the one before it was assigned to.
  *  - **One rule for times.** An update is checked as the row it would leave behind, so moving one
  *    end of an event cannot produce a span a create would have refused.
  */
@@ -26,7 +30,7 @@ import {
 } from '../spec/model.js';
 
 type TaskRow = {
-  id: string; title: string; notes: string; status: TaskStatus; due: string | null;
+  id: string; title: string; notes: string; status: TaskStatus; due: string | null; assignee: string | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   completed_at: string | null; completed_by: string | null; revision: number; deleted_at: string | null;
   repeat_frequency: TaskFrequency | null; repeat_interval: number | null; repeat_anchor: string | null; next_task_id: string | null;
@@ -37,7 +41,7 @@ type EventRow = {
 };
 
 const taskOf = (r: TaskRow): Task => ({
-  id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due,
+  id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due, assignee: r.assignee,
   recurrence: r.repeat_frequency ? { frequency: r.repeat_frequency, interval: r.repeat_interval ?? 1 } : null,
   nextTaskId: r.next_task_id,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by,
@@ -88,15 +92,18 @@ function needsDue(row: TaskRow): void {
 
 function insertTask(ctx: OperationContext, row: TaskRow): void {
   ctx.sql.exec(
-    `INSERT INTO drive_tasks (id, title, notes, status, due, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
+    `INSERT INTO drive_tasks (id, title, notes, status, due, assignee, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
        repeat_frequency, repeat_interval, repeat_anchor, next_task_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [row.id, row.title, row.notes, row.status, row.due, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [row.id, row.title, row.notes, row.status, row.due, row.assignee, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
       row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id],
   );
 }
 
-/** The task after a repeating one that was just ticked off, or null when none is due to be added. */
+/**
+ * The task after a repeating one that was just ticked off, or null when none is due to be added.
+ * It is the same task again, so it stays with whoever the one before it was assigned to.
+ */
 function successor(ctx: OperationContext, done: TaskRow): TaskRow | null {
   if (!done.repeat_frequency || !done.due || done.next_task_id) return null;
   const due = nextDue(done.due, done.repeat_frequency, done.repeat_interval ?? 1, done.repeat_anchor ?? done.due);
@@ -120,6 +127,27 @@ function removeTask(ctx: OperationContext, id: string): void {
     [now, now, ctx.principal, id]);
 }
 
+/**
+ * A task is assigned to someone the space has seen: a person who has signed in here, or the
+ * caller. That is the roster a share picks from, and like it includes a person whose issuer
+ * released neither name nor address. An id nobody answers to would show as a task that is
+ * somebody's and nobody's.
+ */
+function assertAssignable(ctx: OperationContext, assignee: string): void {
+  if (assignee === ctx.principal) return;
+  if (ctx.sql.query('SELECT 1 FROM drive_people WHERE principal = ?', [assignee]).length === 0) {
+    throw substratError('validation_failed', 'a task is assigned to someone in this space');
+  }
+}
+
+/** A person who leaves the space leaves their tasks to whoever picks them up. */
+export function unassignTasksOf(ctx: OperationContext, principal: string): void {
+  ctx.sql.exec(
+    'UPDATE drive_tasks SET assignee = NULL, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE assignee = ?',
+    [ctx.now(), ctx.principal, principal],
+  );
+}
+
 type Ops = typeof driveOperations;
 type SchedulingOp = 'drive/list-tasks' | 'drive/create-task' | 'drive/update-task' | 'drive/delete-task'
   | 'drive/calendar' | 'drive/create-event' | 'drive/update-event' | 'drive/delete-event';
@@ -137,7 +165,7 @@ export const schedulingHandlers = {
         [...OPEN_TASK_STATUSES, DONE_LIMIT],
       )
       : [];
-    return { tasks: [...open, ...done].map(taskOf), canWrite: await canWrite(ctx) };
+    return { tasks: [...open, ...done].map(taskOf), canWrite: await canWrite(ctx), me: ctx.principal };
   },
 
   'drive/create-task': async (ctx, input) => {
@@ -145,8 +173,10 @@ export const schedulingHandlers = {
     const now = ctx.now();
     const status = input.status ?? 'needs-action';
     const due = input.due ?? null;
+    const assignee = input.assignee ?? null;
+    if (assignee) assertAssignable(ctx, assignee);
     const row: TaskRow = {
-      id: ulid(), title: input.title, notes: input.notes ?? '', status, due,
+      id: ulid(), title: input.title, notes: input.notes ?? '', status, due, assignee,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
       ...completion(ctx, status), revision: 1, deleted_at: null,
       repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
@@ -165,6 +195,9 @@ export const schedulingHandlers = {
     sameRevision(before.revision, input.revision, 'this task');
     const status = input.status ?? before.status;
     const due = input.due === undefined ? before.due : input.due;
+    const assignee = input.assignee === undefined ? before.assignee : input.assignee;
+    // Only a new name is checked: an edit that leaves the assignment alone is not about it.
+    if (assignee && assignee !== before.assignee) assertAssignable(ctx, assignee);
     // Opened again: the next task is taken back if it is as it was added, else the repeat is its now.
     const reopened = before.status === 'completed' && status !== 'completed' && before.next_task_id !== null;
     const withdrawn = reopened && untouched(ctx, before.next_task_id!) ? before.next_task_id : null;
@@ -176,7 +209,7 @@ export const schedulingHandlers = {
       ...before,
       title: input.title ?? before.title,
       notes: input.notes ?? before.notes,
-      due, status, ...completion(ctx, status, before),
+      due, assignee, status, ...completion(ctx, status, before),
       repeat_frequency: frequency, repeat_interval: interval,
       // A new date or a new kind of repeat is a new day to keep; an edit of anything else keeps the old.
       repeat_anchor: !frequency ? null : due !== before.due || frequency !== before.repeat_frequency ? due : before.repeat_anchor,
@@ -188,10 +221,10 @@ export const schedulingHandlers = {
     const next = status === 'completed' && before.status !== 'completed' ? successor(ctx, row) : null;
     if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
     ctx.sql.exec(
-      `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
+      `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, assignee = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
          repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?
        WHERE id = ? AND revision = ?`,
-      [row.title, row.notes, row.due, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision,
+      [row.title, row.notes, row.due, row.assignee, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision,
         row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.id, before.revision],
     );
     return { ...taskOf(row), next: next ? taskOf(next) : null, withdrawnTaskId: withdrawn };
@@ -225,6 +258,7 @@ export const schedulingHandlers = {
       events: [...allDay, ...timed].map(eventOf).sort((a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id)),
       tasks: tasks.map(taskOf),
       canWrite: await canWrite(ctx),
+      me: ctx.principal,
     };
   },
 
