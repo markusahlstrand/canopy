@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TasksView } from './tasks-view';
 import { today } from './schedule-dates';
+import { SaveFailures } from './save-status';
 import type { Task } from './api';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -117,12 +118,56 @@ describe('the tasks view', () => {
     expect(await screen.findByText('Every 2 weeks')).toBeTruthy();
   });
 
+  it('leaves the repeat out of a save that did not change it', async () => {
+    const fetch = mockApi([task({ id: 't1', title: 'Backup', due: '2026-12-01', recurrence: { frequency: 'weekly', interval: 1 } })]);
+    render(<TasksView />);
+    fireEvent.click(await screen.findByText('Backup'));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.change(dialog.getByLabelText('Title'), { target: { value: 'Backup to the NAS' } });
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ revision: 1, title: 'Backup to the NAS', due: '2026-12-01', notes: '' }),
+    })));
+  });
+
   it('says so and reads again when someone changed the task first', async () => {
     const fetch = mockApi([task({ id: 't1', title: 'Water plants' })], { conflict: true });
-    render(<TasksView />);
+    render(<><SaveFailures /><TasksView /></>);
     fireEvent.click(await screen.findByRole('checkbox', { name: 'Mark as done: Water plants' }));
     expect(await screen.findByText('Someone changed this task in the meantime. Showing the latest.')).toBeTruthy();
+    // The tick is undone on screen, and a refusal is not offered again.
+    expect(await screen.findByRole('checkbox', { name: 'Mark as done: Water plants' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     await waitFor(() => expect(fetch.mock.calls.filter(([url]) => String(url).startsWith('/api/tasks?')).length).toBe(2));
+  });
+
+  it('shows changes before they are saved, and sends a second tick on the revision the first produced', async () => {
+    const waiting: Array<() => void> = [];
+    const sent: unknown[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      if (!init?.method || init.method === 'GET') return Promise.resolve(new Response(JSON.stringify({ tasks: [task({ id: 't1', title: 'Water plants', revision: 7 })], canWrite: true })));
+      const body = JSON.parse(init.body as string) as { revision?: number; title?: string; status?: Task['status'] };
+      sent.push(body);
+      return new Promise<Response>(resolve => waiting.push(() => resolve(new Response(JSON.stringify(init.method === 'POST'
+        ? task({ id: 't2', title: body.title! })
+        : task({ id: 't1', title: 'Water plants', status: body.status, revision: body.revision! + 1 }))))));
+    }));
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Mark as done: Water plants' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark as not done: Water plants' }));
+    expect(screen.getByRole('checkbox', { name: 'Mark as done: Water plants' })).toBeTruthy();
+    expect(sent).toEqual([{ revision: 7, status: 'completed' }]);
+    waiting.shift()!();
+    await waitFor(() => expect(sent).toEqual([{ revision: 7, status: 'completed' }, { revision: 8, status: 'needs-action' }]));
+    expect(screen.getByRole('checkbox', { name: 'Mark as done: Water plants' })).toBeTruthy();
+    waiting.shift()!();
+
+    // A new task is listed at once, with nothing to tick until the server has named it.
+    fireEvent.change(screen.getByLabelText('New task'), { target: { value: 'Renew passport' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(screen.getByRole('checkbox', { name: 'Mark as done: Renew passport' }).hasAttribute('disabled')).toBe(true);
+    expect((screen.getByLabelText('New task') as HTMLInputElement).value).toBe('');
+    expect(within(screen.getByText('Renew passport').closest('li')!).getByText('Saving…')).toBeTruthy();
   });
 
   it('is read-only for someone who can only read the space', async () => {

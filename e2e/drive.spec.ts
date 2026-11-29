@@ -93,10 +93,12 @@ test('real name collisions and a failed request keep the proposed folder name fo
     } else await route.continue();
   });
   await dialog.getByRole('button', { name: 'Create', exact: true }).click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
-  await expect(dialog.getByRole('textbox')).toHaveValue(`${name} corrected`);
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  // The dialog closes at once; the failed save keeps the name and sends it again.
   await expect(dialog).toBeHidden();
+  const failure = page.getByRole('alert', { name: 'Changes not saved' });
+  await expect(failure).toContainText(`${name} corrected`);
+  await failure.getByRole('button', { name: 'Try again', exact: true }).click();
+  await expect(failure).toBeHidden();
   await revealRow(page, `${name} corrected`);
 });
 

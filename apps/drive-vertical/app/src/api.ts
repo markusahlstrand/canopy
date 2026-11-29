@@ -563,11 +563,11 @@ export const acceptInvite = (token: string) =>
 export const listFolder = (folderId: string) =>
   call<DriveFile[]>(`/folders/${encodeURIComponent(folderId)}/files`);
 
-export const createFolder = (parentId: string, name: string) =>
+export const createFolder = (parentId: string, name: string, selectedSite = site) =>
   call<DriveFolder>(`/folders/${encodeURIComponent(parentId)}/folders`, {
     method: 'POST',
     body: JSON.stringify({ name }),
-  });
+  }, selectedSite);
 
 /** Create the file row, or return the one already at this (folder, name). */
 export const ensureFile = (folderId: string, name: string) =>
@@ -738,17 +738,17 @@ export const getFolder = (folderId: string) => call<DriveFolder & { canManage: b
 export const folderByPath = (path: string) =>
   call<DriveFolder | null>(`/folders/by-path?path=${encodeURIComponent(path)}`);
 
-export const renameFile = (fileId: string, name: string) =>
+export const renameFile = (fileId: string, name: string, selectedSite = site) =>
   call<DriveFile>(`/files/${encodeURIComponent(fileId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ name }),
-  });
+  }, selectedSite);
 
-export const renameFolder = (folderId: string, name: string) =>
+export const renameFolder = (folderId: string, name: string, selectedSite = site) =>
   call<DriveFolder>(`/folders/${encodeURIComponent(folderId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ name }),
-  });
+  }, selectedSite);
 
 /**
  * Move a file or a folder. Access follows: a grant above the destination reaches it
@@ -924,20 +924,22 @@ export type UpdatedTask = import('@canopy/scope-drive/spec/model').UpdatedTask;
 export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEvent;
 /** The space's tasks: open ones soonest due first; `all` adds the most recently finished. */
 export const listTasks = (show: 'open' | 'all' = 'open') => call<{ tasks: Task[]; canWrite: boolean }>(`/tasks?show=${show}`);
-export const createTask = (input: { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null }) =>
-  call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) });
+export interface NewTask { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null }
+export const createTask = (input: NewTask, selectedSite = site) =>
+  call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a task as read: a 409 means someone changed it since, so read it again. */
-export const updateTask = (taskId: string, revision: number, change: { title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null }) =>
-  call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) });
-export const deleteTask = (taskId: string) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+export interface TaskChange { title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null }
+export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite = site) =>
+  call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
+export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);
 /** What the calendar shows between two local dates (`to` exclusive): events, and open tasks due then. */
 export const readCalendar = (from: string, to: string) =>
   call<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean }>(`/calendar?from=${from}&to=${to}`);
 export interface EventInput { title: string; notes?: string; location?: string; allDay: boolean; start: string; end: string; timeZone?: string | null }
-export const createEvent = (input: EventInput) => call<CalendarEvent>('/events', { method: 'POST', body: JSON.stringify(input) });
-export const updateEvent = (eventId: string, revision: number, change: Partial<EventInput>) =>
-  call<CalendarEvent>(`/events/${encodeURIComponent(eventId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) });
-export const deleteEvent = (eventId: string) => call<{ ok: true }>(`/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' });
+export const createEvent = (input: EventInput, selectedSite = site) => call<CalendarEvent>('/events', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
+export const updateEvent = (eventId: string, revision: number, change: Partial<EventInput>, selectedSite = site) =>
+  call<CalendarEvent>(`/events/${encodeURIComponent(eventId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
+export const deleteEvent = (eventId: string, selectedSite = site) => call<{ ok: true }>(`/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' }, selectedSite);
 /** The selected space's settings, or (for a flow's categories) another space's the caller can read. */
 export const getSpaceSettings = (selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', undefined, selectedSite);
 /** The space's saved metadata views, which any member may read and only an owner edits. */

@@ -42,6 +42,8 @@ export interface FileItem {
   isFolder: boolean;
   /** A folder's path. The table compares it to decide a drag is not a drop onto itself. */
   path?: string;
+  /** A change to this row is on screen but not saved yet. */
+  saving?: boolean;
   /**
    * A file's better and original names (`names.ts`), beside `name` — its own. The table shows
    * one of them by the view's choice; actions such as rename still work on `name`.

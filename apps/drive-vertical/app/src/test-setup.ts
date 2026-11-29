@@ -38,6 +38,10 @@ if (typeof ElementInternals !== 'undefined' && !ElementInternals.prototype.setFo
 // otherwise open as a deep link in the next test of the file.
 afterEach(() => { window.history.replaceState(null, '', '/'); });
 
+// Unsaved changes live outside any component, so one a test left on the wire would be drawn
+// over the next test's rows. Imported late, so a test's own mocks of the API still apply.
+afterEach(async () => { (await import('./pending-writes')).resetWrites(); });
+
 // A first render of the whole drive (Web Awesome elements included) can take longer than
 // Testing Library's 1s default on a loaded CI runner, so a `findBy` there times out
 // before the screen has drawn. The wait is still bounded; it just fits the slow machine.

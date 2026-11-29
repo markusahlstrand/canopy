@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { CalendarView, formOf, inputOf } from './calendar-view';
+import { SaveFailures } from './save-status';
 import type { CalendarEvent, Task } from './api';
 import { instantOf, localTimeOf } from './schedule-dates';
 
@@ -54,6 +55,24 @@ describe('the calendar view', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/events', expect.objectContaining({ method: 'POST' })));
     const body = JSON.parse(fetch.mock.calls.find(([url, init]) => url === '/api/events' && init?.method === 'POST')![1]!.body as string);
     expect(body).toMatchObject({ title: 'Dinner', allDay: false, start: instantOf('2026-12-05', '19:00'), end: instantOf('2026-12-05', '21:00') });
+  });
+
+  it('puts a new event on its day before it is saved, and takes it off if saving fails', async () => {
+    let refuse = () => {};
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => init?.method === 'POST'
+      ? new Promise<Response>(resolve => { refuse = () => resolve(new Response(JSON.stringify({ detail: 'broken' }), { status: 500 })); })
+      : Promise.resolve(new Response(JSON.stringify({ events: [], tasks: [], canWrite: true })))));
+    render(<><SaveFailures /><CalendarView initialMonth="2026-12-01" /></>);
+    fireEvent.click(await screen.findByRole('button', { name: 'New event' }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Dinner' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    const chip = screen.getByTitle('Dinner');
+    expect(chip.hasAttribute('disabled')).toBe(true);
+    expect(within(chip).getByText('Saving…')).toBeTruthy();
+    refuse();
+    expect(await screen.findByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.queryByTitle('Dinner')).toBeNull();
   });
 
   it('offers no way to add an event to someone who can only read the space', async () => {

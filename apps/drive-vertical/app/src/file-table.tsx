@@ -5,6 +5,8 @@ import type { FileItem } from './items';
 import { AiLabelContext, EntityExtractionContext, FIND_ENTITIES, isReprocess, LABEL_WITH_AI, RELABEL_WITH_AI, REPROCESS } from './ai-label';
 import { SearchHighlight } from "./search-highlight";
 import { FileIcon } from './file-icon';
+import { isPlaceholder } from './pending-writes';
+import { SavingMark } from './save-status';
 import { FileList, type FolderTree } from './file-list';
 import { Checkbox } from "@canopy/ui";
 import {
@@ -155,6 +157,8 @@ const COLUMNS: { key: SortKey; label: string; className: string }[] = [
  * and category are the space's own, and its synced files are labelled like any other.
  */
 export function actionsFor(file: FileItem, readOnly = false, trashed = false, mirrored = false, aiLabel = false, aiExtract = false): string[] {
+  // A row the server does not know yet has nothing it can be asked to do.
+  if (isPlaceholder(file.id)) return [];
   if (readOnly) return ['Open'];
   const ai = [
     ...(aiLabel ? (file.isFolder ? [LABEL_WITH_AI, RELABEL_WITH_AI] : [LABEL_WITH_AI]) : []),
@@ -417,7 +421,10 @@ export function FileTable({
                 <RowActions file={f} onAction={onAction} readOnly={readOnly} trashed={trashed} mirrored={mirrored} />
               </div>
             </div>
-            <div className="truncate text-[13.5px] font-medium" title={nameHint(f, names) || undefined}><ShownName file={f} names={names} searchQuery={searchQuery} /></div>
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="truncate text-[13.5px] font-medium" title={nameHint(f, names) || undefined}><ShownName file={f} names={names} searchQuery={searchQuery} /></div>
+              {f.saving ? <SavingMark /> : null}
+            </div>
             {f.description ? <p className="line-clamp-2 [overflow-wrap:anywhere] text-xs text-muted-foreground">{searchQuery && f.snippet ? <SearchHighlight text={f.snippet} query={searchQuery} mode="substring" /> : f.description}</p> : null}
             <div className="flex items-center justify-between">
               <span className="font-mono text-[11.5px] text-muted-foreground">{f.modified}</span>

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { SaveStatus } from "./save-status";
 import { Icon } from "@canopy/ui";
 import { cn } from "@canopy/ui";
 import { Button } from "@canopy/ui";
@@ -167,6 +168,8 @@ export function Topbar({
         <kbd className="hidden rounded bg-muted px-1.5 font-mono text-[10.5px] md:inline">⌘</kbd>
         <kbd className="hidden rounded bg-muted px-1.5 font-mono text-[10.5px] md:inline">K</kbd>
       </button>
+
+      <SaveStatus />
 
       {processing}
 

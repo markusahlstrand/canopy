@@ -292,19 +292,166 @@ describe('a stale search answer never reaches the screen', () => {
   });
 });
 
-it('retains a failed new-folder name and closes only after the retry succeeds', async () => {
+it('shows a new folder at once, and keeps its name to try again when saving fails', async () => {
   await renderDrive();
   newMenu(); fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
   fireEvent.change(screen.getByRole('textbox', { name: 'New folder' }), { target: { value: 'Drafts' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+  await flush();
+  // On screen before the server has said anything, and marked as not saved.
+  expect(screen.queryByRole('dialog', { name: 'New folder' })).toBeNull();
+  expect(fileRow('Drafts')).toBeTruthy();
+  expect(screen.getByRole('status', { name: 'Save status' }).textContent).toContain('Saving 1 change');
   const index = pending.findIndex(request => request.method === 'POST' && request.url.includes('/folders'));
   await act(async () => pending.splice(index, 1)[0]!.reject(new Error('Connection failed')));
-  expect(screen.getByRole('alert').textContent).toBe('Connection failed');
-  expect((screen.getByRole('textbox', { name: 'New folder' }) as HTMLInputElement).value).toBe('Drafts');
-  fireEvent.click(screen.getByRole('button', { name: 'Create' }));
-  expect(pending.find(request => request.method === 'POST')?.body).toBe(JSON.stringify({ name: 'Drafts' }));
-  await answer('/folders/root/folders', { id: 'new', parent_id: 'root', name: 'Drafts', path: 'Drafts' });
-  expect(screen.queryByRole('dialog', { name: 'New folder' })).toBeNull();
+  await flush();
+  const failure = screen.getByRole('alert', { name: 'Changes not saved' });
+  expect(failure.textContent).toContain('New folder “Drafts”');
+  expect(failure.textContent).toContain('Connection failed');
+  expect(screen.queryByText('Drafts', { selector: '[data-sub-cell] span' })).toBeNull();
+  fireEvent.click(within(failure).getByRole('button', { name: 'Try again' }));
+  await flush();
+  const retried = pending.findIndex(request => request.method === 'POST');
+  expect(pending[retried]?.body).toBe(JSON.stringify({ name: 'Drafts' }));
+  await act(async () => pending.splice(retried, 1)[0]!.resolve({ id: 'new', parent_id: 'root', name: 'Drafts', path: 'Drafts' }));
+  expect(screen.queryByRole('alert', { name: 'Changes not saved' })).toBeNull();
+  expect(screen.getByRole('status', { name: 'Save status' }).textContent).toContain('All changes saved');
+});
+
+describe('changes show before they are saved', () => {
+  // The cells' DOM order is the table's own business; what matters here is which rows there are.
+  const names = () => [...document.querySelectorAll('[data-sub-cell] span.truncate')].map(node => node.textContent).sort();
+  const status = () => screen.getByRole('status', { name: 'Save status' }).textContent;
+  const settle = async (method: string, body: unknown, code = 200) => {
+    const index = pending.findIndex(request => request.method === method);
+    expect(index, `no pending ${method}`).toBeGreaterThan(-1);
+    await act(async () => pending.splice(index, 1)[0]!.resolve(body, code));
+    await flush();
+  };
+  const rowAction = async (name: string | RegExp, action: string) => {
+    fireEvent.contextMenu(fileRow(name));
+    fireEvent.click(screen.getByRole('menuitem', { name: action }));
+    await flush();
+  };
+  const rename = async (from: string, to: string) => {
+    await rowAction(from, 'Rename');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: to } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await flush();
+  };
+
+  it('takes a trashed file off the list at once, keeps it off through a re-read, and puts it back when refused', async () => {
+    await renderDrive([], [file('01A', 'a.txt'), file('01B', 'b.txt')]);
+    await rowAction('a.txt', 'Delete');
+    expect(names()).toEqual(['b.txt']);
+    expect(status()).toContain('Saving 1 change');
+    // A read answered before the server has done the delete still lists the file.
+    fireEvent.click(screen.getByLabelText('Refresh'));
+    await flush();
+    await answer('/folders/root/folders', []);
+    await answer('/folders/root/files', [file('01A', 'a.txt'), file('01B', 'b.txt')]);
+    await flush();
+    expect(names()).toEqual(['b.txt']);
+    await settle('DELETE', { detail: 'You may not trash this file.' }, 403);
+    expect(screen.getByRole('alert', { name: 'Changes not saved' }).textContent).toContain('You may not trash this file.');
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(names()).toEqual(['a.txt', 'b.txt']);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    expect(screen.queryByRole('alert', { name: 'Changes not saved' })).toBeNull();
+  });
+
+  it('shows a new name at once and never flashes the old one when it lands', async () => {
+    await renderDrive([], [file('01A', 'old.txt')]);
+    await rename('old.txt', 'new.txt');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(names()).toEqual(['new.txt']);
+    expect(screen.getByText('Saving…')).toBeTruthy();
+    const seen: string[] = [];
+    const watch = new MutationObserver(() => { seen.push(...names().map(String)); });
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true });
+    await settle('PATCH', file('01A', 'new.txt'));
+    watch.disconnect();
+    expect(seen).not.toContain('old.txt');
+    expect(names()).toEqual(['new.txt']);
+    expect(screen.queryByText('Saving…')).toBeNull();
+    expect(status()).toContain('All changes saved');
+  });
+
+  it('shows the new name at once on a file that was shown by a suggested name', async () => {
+    await renderDrive([], [{ ...file('01A', 'scan_001.pdf'), suggested_name: 'Telia invoice.pdf' }]);
+    expect(screen.getByText('Telia invoice.pdf')).toBeTruthy();
+    await rowAction(/Telia invoice/, 'Rename');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: 'Phone bill.pdf' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await flush();
+    // Renaming pins the name, so the suggestion no longer stands in front of it.
+    expect(screen.getByText('Phone bill.pdf')).toBeTruthy();
+    expect(screen.queryByText('Telia invoice.pdf')).toBeNull();
+    // And the name it came with is the one "Original names" shows.
+    fireEvent.click(screen.getByRole('button', { name: 'Show original names' }));
+    await flush();
+    expect(screen.getByText('scan_001.pdf')).toBeTruthy();
+  });
+
+  it('sends two changes to one file in the order they were made', async () => {
+    await renderDrive([], [file('01A', 'one.txt')]);
+    await rename('one.txt', 'two.txt');
+    await rename('two.txt', 'three.txt');
+    expect(names()).toEqual(['three.txt']);
+    expect(status()).toContain('Saving 2 changes');
+    expect(pending.filter(request => request.method === 'PATCH').map(request => request.body)).toEqual([JSON.stringify({ name: 'two.txt' })]);
+    await settle('PATCH', file('01A', 'two.txt'));
+    expect(names()).toEqual(['three.txt']);
+    expect(pending.filter(request => request.method === 'PATCH').map(request => request.body)).toEqual([JSON.stringify({ name: 'three.txt' })]);
+  });
+
+  it('reads on until a new folder is listed, though it sorts past the loaded page', async () => {
+    const older = { id: '01F', parent_id: 'root', name: 'Archive', path: 'Archive' };
+    const made = { id: '01Z', parent_id: 'root', name: 'Drafts', path: 'Drafts' };
+    render(<DriveScreen {...shell} onError={() => {}} />);
+    await flush();
+    await answer('/api/sites', []);
+    await answer('/folders/root/folders', [older]);
+    await answer('/folders/root/files', []);
+    newMenu(); fireEvent.click(screen.getByRole('menuitem', { name: 'New folder' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'New folder' }), { target: { value: 'Drafts' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await flush();
+    await settle('POST', made);
+    // The server's first page does not hold it: the next one is asked for before anything changes.
+    await answerWith('/folders/root/folders', 200, [older], { Link: `<${window.location.origin}/api/folders/root/folders?cursor=two>; rel="next"` });
+    await answer('/folders/root/files', []);
+    expect(names()).toContain('Drafts');
+    await answer('/folders/root/folders?cursor=two', [made]);
+    await flush();
+    expect(names()).toEqual(['Archive', 'Drafts']);
+  });
+
+  it('asks before the tab closes while a change is unsaved, and not once it has landed', async () => {
+    await renderDrive([], [file('01A', 'a.txt')]);
+    const leave = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    expect(leave()).toBe(false);
+    await rowAction('a.txt', 'Delete');
+    expect(leave()).toBe(true);
+    await settle('DELETE', file('01A', 'a.txt'));
+    expect(leave()).toBe(false);
+  });
+
+  it('keeps the dialog open for a name that cannot be one, or is already beside it', async () => {
+    await renderDrive([], [file('01A', 'a.txt'), file('01B', 'b.txt')]);
+    await rename('a.txt', 'a/b.txt');
+    expect(screen.getByRole('alert').textContent).toMatch(/one segment/);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: 'a\\b.txt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toMatch(/one segment/);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: 'b.txt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toBe('This folder already has a file named “b.txt”.');
+    expect((screen.getByRole('textbox', { name: 'Rename file' }) as HTMLInputElement).value).toBe('b.txt');
+    expect(pending.some(request => request.method === 'PATCH')).toBe(false);
+  });
 });
 
 it('creates a plugin starter file from New without overwriting a file of that name', async () => {
