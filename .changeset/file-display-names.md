@@ -1,0 +1,6 @@
+---
+"@canopy/scope-drive": patch
+"@canopy/drive-vertical": patch
+---
+
+Better names for files that arrive named by a scanner, a bank export or a connector ("Scan_20261103_142233.pdf" → "Telia invoice 2026-11.pdf"). Document AI now also suggests a short, human name (what it is, who from, the date or period), keeping the file's own extension and answering nothing when the name already says it. The suggestion is a name to *show*: the file's own name — what WebDAV, a connector and a download see — never changes, so it works in connected spaces that cannot be renamed. A person can pin a name of their own ("Set name…", "Keep this name", or keep the file's own) in the Details tab, which Document AI never replaces, and clear it to see the suggestion again; renaming a file pins the new name and remembers the one it came with as its original name. A "Better names / Original names" switch beside the view toggle shows either, remembered per browser, with the other name a hover away. Search finds a file by every name it goes by. New `drive/set-file-name` (`PUT /api/files/{fileId}/display-name`) and the `drive.file-named` event, which the offline mirror follows; migration 0022 adds `suggested_name`, `suggested_version_id`, `pinned_name` and `original_name` to `drive_files`.

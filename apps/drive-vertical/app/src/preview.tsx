@@ -37,6 +37,8 @@ import { TextEditor } from './text-editor';
 import { useTextWrapPreference } from './text-wrap-preference';
 import { CommentsPanel } from './comments';
 import { FileDetailsPanel } from './file-details';
+import { FileNames } from './file-names';
+import { shownName, useNameMode } from './names';
 import { FileGraphPanel } from './graph-review';
 import { VersionComparison } from './version-comparison';
 import { latestOnly } from './reads';
@@ -154,6 +156,7 @@ export function PreviewPanel({
   tabRef.current = tab;
   const [csvSelection, setCsvSelection] = useState<{ fileId: string; delimiter: CsvDelimiter } | null>(null);
   const [file, setFile] = useState<DriveFile | null>(null);
+  const names = useNameMode();
   const [version, setVersion] = useState<FileVersion | null>(null);
   const [versions, setVersions] = useState<FileVersion[] | null>(null);
   const [extracted, setExtracted] = useState<FileTextRow | null | undefined>(undefined);
@@ -437,7 +440,7 @@ export function PreviewPanel({
     >
       <header className="flex items-center gap-2 border-b border-border px-3 py-2">
         <Icon name="file-text" className="size-4 text-muted-foreground" />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-medium">{file?.name ?? 'Loading…'}</h2>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={file && shownName(file, names) !== file.name ? `File name: ${file.name}` : undefined}>{file ? shownName(file, names) : 'Loading…'}</h2>
         {navigation ? <div className="flex gap-1" aria-label="File navigation">
           <Button variant="ghost" size="sm" disabled={savingText || !navigation.previous} aria-label="Previous file"
             onClick={() => { if (navigation.previous) navigation.onOpen(navigation.previous); }}><Icon name="chevron-left" className="size-4" /></Button>
@@ -490,7 +493,7 @@ export function PreviewPanel({
       {file ? <FileLinkAction key={file.id} fileId={file.id} /> : null}
 
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
+        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames file={file} canWrite={canWrite} onNamed={setFile} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
           !file ? <Empty>Loading…</Empty> : !version ? (
             <Empty>Nothing has been written to this file yet.</Empty>
           ) : selectedPlugin && file && version.source === 'blob' ? <SandboxPlugin key={`${selectedPlugin.id}:${pluginVersion.current}`} plugin={selectedPlugin} onSave={canWrite && editableTextMime(version.mime, file.name) ? savePluginText : undefined} file={{id: fileId, versionId: pluginVersion.current ?? version.id, name: file.name, mime: version.mime, size: version.size}} /> : shape === 'image' || shape === 'viewer' ? (

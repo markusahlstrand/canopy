@@ -5,6 +5,8 @@ export interface ViewPreferences {
   sort: SortState;
   /** Leave out folders with no file at or below them. Absent means shown. */
   hideEmptyFolders?: boolean;
+  /** Show files by their original names rather than the better ones (`names.ts`). Absent means better. */
+  names?: 'original';
 }
 const defaults = (): ViewPreferences => ({ layout: 'list', sort: { key: 'name', dir: 'asc' } });
 
@@ -20,6 +22,7 @@ export function readViewPreferences(): ViewPreferences {
         dir: value.sort?.dir === 'desc' ? 'desc' : 'asc',
       },
       ...(value.hideEmptyFolders === true ? { hideEmptyFolders: true } : {}),
+      ...(value.names === 'original' ? { names: 'original' as const } : {}),
     };
   } catch { return defaults(); }
 }

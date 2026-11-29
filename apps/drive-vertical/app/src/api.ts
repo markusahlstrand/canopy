@@ -94,6 +94,11 @@ export interface DriveFile {
   created_at: string;
   updated_at: string;
   deleted_at: string | null;
+  /** Names to show beside `name` (`names.ts`). Absent on rows cached before they existed. */
+  suggested_name?: string | null;
+  suggested_version_id?: string | null;
+  pinned_name?: string | null;
+  original_name?: string | null;
 }
 
 export interface DriveFolder {
@@ -617,6 +622,9 @@ export interface FileDetails {
   category?: FileCategory | null; send?: SourceSend | null; origin?: FileOrigin | null;
 }
 /** Put a file in one of the space's categories, or (null) hand it back to Document AI. */
+/** Pin a name to show for a file, or `null` to unpin it and show Document AI's suggestion again. */
+export const setFileName = (fileId: string, name: string | null) =>
+  call<{ fileId: string; file: DriveFile; changed: boolean }>(`/files/${encodeURIComponent(fileId)}/display-name`, { method: 'PUT', body: JSON.stringify({ name, source: 'person' }) });
 export const setFileCategory = (fileId: string, category: string | null) =>
   call<{ fileId: string; category: FileCategory | null; changed: boolean }>(`/files/${encodeURIComponent(fileId)}/category`, { method: 'PUT', body: JSON.stringify({ category, source: 'person' }) });
 /** Send a file whose send to a3doc failed, again. */

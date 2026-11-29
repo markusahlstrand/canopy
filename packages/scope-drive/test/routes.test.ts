@@ -78,6 +78,7 @@ describe('the derived route table', () => {
       'POST /api/graph/entities/:entityId/merge',
       'POST /api/tasks',
       'PUT /api/files/:fileId/category',
+      'PUT /api/files/:fileId/display-name',
       'PUT /api/plugins',
     ]);
   });

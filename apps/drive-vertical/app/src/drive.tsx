@@ -69,6 +69,7 @@ import { CommandPalette } from './command-palette';
 import { ProcessingButton, ProcessingPanel, useProcessing } from './processing';
 import type { Me } from './api';
 import { kindOf, type FileItem } from './items';
+import { betterName, betterNameSource, NameModeContext, originalName, shownName, type NameMode, type NamedFile } from './names';
 import {
   ApiError,
   ROOT_FOLDER_ID,
@@ -147,12 +148,13 @@ export type IconName = (typeof DRIVE_ICONS)[number];
  * is a fact about the component that only a test surfaces. Folders always lead, because a
  * drive that interleaves them is a drive nobody can scan.
  */
-function sorted<T extends { name: string; updated_at?: string }>(rows: T[], sort: SortState): T[] {
+/** In the order the table shows: by the name on screen (`names.ts`), or by when. */
+function sorted<T extends NamedFile & { updated_at?: string }>(rows: T[], sort: SortState, names: NameMode = 'better'): T[] {
   const dir = sort.dir === 'asc' ? 1 : -1;
   return [...rows].sort((a, b) =>
     sort.key === 'modified'
       ? dir * (a.updated_at ?? '').localeCompare(b.updated_at ?? '')
-      : dir * a.name.localeCompare(b.name),
+      : dir * shownName(a, names).localeCompare(shownName(b, names)),
   );
 }
 
@@ -212,6 +214,9 @@ const folderItem = (folder: DriveFolder | SharedFolder): FileItem => ({
 const fileItem = (file: DriveFile, mime?: string | null): FileItem => ({
   id: file.id,
   name: file.name,
+  betterName: betterName(file),
+  originalName: originalName(file),
+  betterNameSource: betterNameSource(file),
   // The listing has no MIME; use the filename until an opened version supplies one.
   kind: kindOf(mime, file.name),
   modified: file.current_version_id ? when(file.updated_at) : 'No content yet',
@@ -559,6 +564,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const [savedView] = useState(readViewPreferences);
   const [layout, setLayout] = useState<'list' | 'grid'>(savedView.layout);
   const [hideEmptyFolders, setHideEmptyFolders] = useState(savedView.hideEmptyFolders === true);
+  const [names, setNames] = useState<NameMode>(savedView.names ?? 'better');
   /** The flat view: every file at or below this folder, its folders and labels as tags. */
   const [allFiles, setAllFiles] = useState(false);
   const [subtreeFiles, setSubtreeFiles] = useState<SubtreeFile[]>([]);
@@ -584,7 +590,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   // listing shows what is indexed at once, and a check that lands changes re-reads it quietly.
   const freshness = useFolderFreshness(folderId, mirrored && view === 'drive' && !allFiles && !offline && !lens, () => void refreshRef.current(false, true));
   const driveRows: DriveFile[] = lens ? lensLeaf : showingAll ? subtreeFiles : files;
-  const previewFiles = offline ? [] : view === 'drive' ? sorted(driveRows, sort) : view === 'search' ? sorted(visibleHits, sort) : [];
+  const previewFiles = offline ? [] : view === 'drive' ? sorted(driveRows, sort, names) : view === 'search' ? sorted(visibleHits, sort, names) : [];
   const previewIndex = previewFiles.findIndex(file => file.id === previewing);
   const listedPreview = previewing ? (view === 'search' ? hits : driveRows).find(file => file.id === previewing) : undefined;
   const previewNavigation = previewIndex < 0 ? undefined : {
@@ -607,10 +613,13 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     setLayout(value.layout);
     setSort(value.sort);
     setHideEmptyFolders(value.hideEmptyFolders === true);
+    setNames(value.names ?? 'better');
   }), []);
-  /** Every save carries all three, since a save replaces the stored record. */
-  const saveView = (change: Partial<{ layout: 'list' | 'grid'; sort: SortState; hideEmptyFolders: boolean }>) =>
-    saveViewPreferences({ layout, sort, ...(hideEmptyFolders ? { hideEmptyFolders } : {}), ...change });
+  /** Every save carries every preference, since a save replaces the stored record. */
+  const saveView = (change: Partial<{ layout: 'list' | 'grid'; sort: SortState; hideEmptyFolders: boolean; names: NameMode }>) => {
+    const { names: nextNames = names, ...rest } = change;
+    saveViewPreferences({ layout, sort, ...(hideEmptyFolders ? { hideEmptyFolders } : {}), ...rest, ...(nextNames === 'original' ? { names: 'original' as const } : {}) });
+  };
   // Only the online listing knows a folder is empty; a folder without the mark always shows.
   const shownFolders = view === 'drive' && hideEmptyFolders ? folders.filter(folder => folder.empty !== true) : folders;
   const hiddenFolders = folders.length - shownFolders.length;
@@ -660,7 +669,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     const shown = hideEmptyFolders ? subfolders.filter(folder => folder.empty !== true) : subfolders;
     const rows: NestedRow[] = [
       ...sorted(shown, levelSort).map(folder => ({ item: folderItem(folder), folder, via })),
-      ...sorted(contents.entries, levelSort).map(file => ({ item: fileItem(file), file, via })),
+      ...sorted(contents.entries, levelSort, names).map(file => ({ item: fileItem(file), file, via })),
     ];
     const known = new Map(nestedRef.current);
     if (next === null) {
@@ -675,14 +684,14 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     nestedRef.current = known;
     setNested(known);
     return { entries: rows.map(row => row.item), next: contents.next };
-  }, [auth.principal, hideEmptyFolders]);
+  }, [auth.principal, hideEmptyFolders, names]);
   const folderTree = useMemo<FolderTree>(() => ({ read: readNested, scope: `${folderId}\n${hideEmptyFolders}` }), [readNested, folderId, hideEmptyFolders]);
   // One array per listing: the table reloads (open folders included) when it changes, so a
   // new one on every render would re-read each open folder whenever one finished loading.
   const listed = useMemo(
-    () => [...sorted(shownFolders, sort).map(folderItem), ...sorted(files, sort).map((file) => fileItem(file))],
+    () => [...sorted(shownFolders, sort).map(folderItem), ...sorted(files, sort, names).map((file) => fileItem(file))],
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shownFolders` is derived from these
-    [folders, files, sort, view, hideEmptyFolders],
+    [folders, files, sort, view, hideEmptyFolders, names],
   );
   const nestedItems = [...nested.values()].map(row => row.item);
   const nestedFiles = [...nested.values()].flatMap(row => (row.file ? [row.file] : []));
@@ -1347,6 +1356,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   };
 
   return (
+    <NameModeContext.Provider value={names}>
     <AiLabelContext.Provider value={aiLabel && !offline}>
     <EntityExtractionContext.Provider value={aiExtract && !offline}>
     <div className="flex min-h-0 flex-1">
@@ -1632,6 +1642,25 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
           </Button>
         ) : null}
 
+        {view !== 'shared' ? (
+          // Better names (a person's pin, else Document AI's suggestion) or the names files came with.
+          <Button
+            variant={names === 'original' ? 'secondary' : 'outline'}
+            size="sm"
+            aria-pressed={names === 'original'}
+            aria-label="Show original names"
+            title={names === 'original' ? 'Showing the names files came with. Click to show better names.' : 'Showing better names where there are any. Click to show the names files came with.'}
+            onClick={() => {
+              const next: NameMode = names === 'original' ? 'better' : 'original';
+              setNames(next);
+              saveView({ names: next });
+            }}
+          >
+            <Icon name={names === 'original' ? 'note' : 'sparkles'} className="size-4" />
+            <span className="hidden md:inline">{names === 'original' ? 'Original names' : 'Better names'}</span>
+          </Button>
+        ) : null}
+
         {showingAll || lens ? null : <Button
           variant="outline"
           size="sm"
@@ -1681,7 +1710,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         <> {term.trim().length >= SEARCH_MIN ? <SearchMatchFilter hits={hits} value={matchFilter} busy={busy} onChange={changeMatchFilter} /> : null}
         <FileTable
           searchQuery={term.trim()}
-          files={sorted(visibleHits, sort).map((hit) => ({ ...fileItem(hit), snippet: hit.snippet ?? undefined, description: hit.snippet || (hit.via === 'content' ? 'Matched inside the document' : hit.via === 'metadata' ? 'Matched in description or labels' : 'Matched in the name') }))}
+          files={sorted(visibleHits, sort, names).map((hit) => ({ ...fileItem(hit), snippet: hit.snippet ?? undefined, description: hit.snippet || (hit.via === 'content' ? 'Matched inside the document' : hit.via === 'metadata' ? 'Matched in description or labels' : 'Matched in the name') }))}
           selection={selection}
           onSelectionChange={setSelection}
           onOpen={(item) => setPreviewing(item.id)}
@@ -1697,7 +1726,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         </>
       ) : view === 'trash' ? (
         <FileTable
-          files={sorted(trash, sort).map((file) => fileItem(file))}
+          files={sorted(trash, sort, names).map((file) => fileItem(file))}
           trashed
           selection={selection}
           onSelectionChange={setSelection}
@@ -1719,7 +1748,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
           categories={spaceViews.categories}
           path={lensPath}
           onPath={path => { setLensPath(path); setSelection(new Set()); }}
-          toRow={rows => sorted(rows as SubtreeFile[], sort).map(file => ({ ...fileItem(file, file.mime), category: file.folder_path, labels: file.labels }))}
+          toRow={rows => sorted(rows as SubtreeFile[], sort, names).map(file => ({ ...fileItem(file, file.mime), category: file.folder_path, labels: file.labels }))}
           onOpen={id => setPreviewing(id)}
           loading={busy}
           more={lensMore}
@@ -1731,7 +1760,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         <AllFilesTable
           key={folderId}
           more={subtreeNext !== null}
-          files={sorted(subtreeFiles, sort).map((file) => ({ ...fileItem(file), category: file.folder_path, labels: file.labels }))}
+          files={sorted(subtreeFiles, sort, names).map((file) => ({ ...fileItem(file), category: file.folder_path, labels: file.labels }))}
           below={folderId === ROOT_FOLDER_ID ? null : crumbs.at(-1)?.name ?? null}
           sort={sort}
           onSort={onSort}
@@ -1901,6 +1930,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     </div>
     </EntityExtractionContext.Provider>
     </AiLabelContext.Provider>
+    </NameModeContext.Provider>
   );
 }
 

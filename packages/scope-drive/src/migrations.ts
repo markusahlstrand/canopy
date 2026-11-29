@@ -422,4 +422,21 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   );
   CREATE INDEX drive_events_window ON drive_events (deleted_at, all_day, start);` },
 
+  /**
+   * Better names for files that arrive named by a scanner, a bank export or a connector
+   * ("Scan_20261103_142233.pdf", "DOC-2026-0001234.pdf"). A name to SHOW, beside the file's
+   * own: `name` stays what WebDAV, a connector and a download see, so a connected space that
+   * cannot be renamed still reads well.
+   *
+   * - `suggested_name`: Document AI's name for the content of `suggested_version_id`.
+   * - `pinned_name`: a name a person set and the AI never replaces. A rename sets it too, so
+   *   a name a person typed is never shown under a suggestion.
+   * - `original_name`: the name the file had before a person first renamed it; null while
+   *   `name` still is the original.
+   */
+  { version: '0022', sql: `ALTER TABLE drive_files ADD COLUMN suggested_name TEXT;
+  ALTER TABLE drive_files ADD COLUMN suggested_version_id TEXT;
+  ALTER TABLE drive_files ADD COLUMN pinned_name TEXT;
+  ALTER TABLE drive_files ADD COLUMN original_name TEXT;` },
+
 ];

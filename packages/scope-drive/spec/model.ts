@@ -119,6 +119,16 @@ export const driveEntities = defineEntities({
        */
       state: z.string(),
       deleted_at: z.string().nullable(),
+      /**
+       * A name to show beside `name`, which stays the file's own (`drive/set-file-name`).
+       * Document AI's suggestion describes `suggested_version_id`; `pinned_name` is a
+       * person's and wins over it; `original_name` is the name before a person first
+       * renamed the file, null while `name` still is the original.
+       */
+      suggested_name: z.string().nullable(),
+      suggested_version_id: z.string().nullable(),
+      pinned_name: z.string().nullable(),
+      original_name: z.string().nullable(),
     }),
     key: ['folder_id', 'name'],
     parents: ['folder'],
@@ -876,6 +886,28 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ fileId: z.string(), category: fileCategory.nullable(), changed: z.boolean() }),
     http: { method: 'PUT', path: '/files/{fileId}/category' },
     emits: { entity: 'file', entityIdFrom: 'fileId', type: 'drive.file-classified', schemaVersion: 1, piiClass: 'none', payload: ['fileId'] },
+  },
+
+  /**
+   * Give a file a better name to show, without renaming it. The AI's call stores a suggestion
+   * for the version it read (null takes it back); a person's pins a name (null unpins, and the
+   * suggestion shows again). A pin is never replaced by the AI, and the file's own `name` —
+   * what WebDAV, a connector and a download see — is never touched, so this works in a
+   * connected space that cannot be renamed.
+   */
+  'drive/set-file-name': {
+    summary: 'Suggest or pin a display name for a file',
+    permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
+    input: z.object({
+      fileId: z.string(),
+      name: segment.pipe(z.string().max(200)).nullable(),
+      source: z.enum(['ai', 'person']).default('person'),
+      /** For the AI: refuse with `conflict` unless this is still the current version. */
+      expectedVersionId: z.string().optional(),
+    }),
+    output: z.object({ fileId: z.string(), file: driveEntities.file.fields, changed: z.boolean() }),
+    http: { method: 'PUT', path: '/files/{fileId}/display-name' },
+    emits: { entity: 'file', entityIdFrom: 'fileId', type: 'drive.file-named', schemaVersion: 1, piiClass: 'none', payload: ['fileId'] },
   },
 
   /** Send a file whose earlier send to a3doc failed, again. Carries the failed request, so nothing is filed twice. */
