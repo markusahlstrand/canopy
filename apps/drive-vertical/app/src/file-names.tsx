@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, Input } from '@canopy/ui';
 import { fileNameFor } from '@canopy/scope-drive/spec/model';
 import { renameFile, setFileName, type DriveFile } from './api';
@@ -33,6 +33,10 @@ export function FileNames({ file, canWrite, canRename = false, offline = false, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { setEditing(null); setError(null); }, [file.id]);
+  // The file shown now. A save that answers after the panel moved to another file reports to no one:
+  // neither its result nor its error describes the file on screen.
+  const current = useRef(file.id);
+  current.current = file.id;
 
   const shown = betterName(file);
   const source = betterNameSource(file);
@@ -48,23 +52,29 @@ export function FileNames({ file, canWrite, canRename = false, offline = false, 
       const problem = nameProblem(name);
       if (problem) { setError(problem); return; }
     }
+    const id = file.id;
     setBusy(true); setError(null);
     try {
-      const got = await setFileName(file.id, name === null ? null : name.trim());
+      const got = await setFileName(id, name === null ? null : name.trim());
+      if (current.current !== id) return;
       setEditing(null);
       onNamed?.(got.file);
     } catch (e) {
+      if (current.current !== id) return;
       setError(e instanceof Error ? e.message || 'Could not save the name.' : String(e));
     } finally { setBusy(false); }
   };
 
   /** Give the file itself its better name. The scope keeps the old one as the original, and pins the new. */
   const rename = async () => {
+    const id = file.id;
     setBusy(true); setError(null);
     try {
-      const got = await renameFile(file.id, target);
+      const got = await renameFile(id, target);
+      if (current.current !== id) return;
       (onRenamed ?? onNamed)?.(got);
     } catch (e) {
+      if (current.current !== id) return;
       setError(e instanceof Error ? e.message || 'Could not rename the file.' : String(e));
     } finally { setBusy(false); }
   };

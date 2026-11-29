@@ -157,6 +157,9 @@ export function PreviewPanel({
   const [wrapText, setWrapText] = useTextWrapPreference();
   const [tab, setTab] = useState<Tab>('file');
   const tabRef = useRef(tab);
+  /** The file on screen now: a name saved for one the person has since moved off is not this one's. */
+  const shownFileId = useRef(fileId);
+  shownFileId.current = fileId;
   tabRef.current = tab;
   const [csvSelection, setCsvSelection] = useState<{ fileId: string; delimiter: CsvDelimiter } | null>(null);
   const [file, setFile] = useState<DriveFile | null>(null);
@@ -497,7 +500,7 @@ export function PreviewPanel({
       {file ? <FileLinkAction key={file.id} fileId={file.id} /> : null}
 
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames file={file} canWrite={canWrite} canRename={canRename} onNamed={setFile} onRenamed={(renamed) => { setFile(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
+        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames key={fileId} file={file} canWrite={canWrite} canRename={canRename} onNamed={(named) => { if (named.id === shownFileId.current) setFile(named); }} onRenamed={(renamed) => { if (renamed.id !== shownFileId.current) return; setFile(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
           !file ? <Empty>Loading…</Empty> : !version ? (
             <Empty>Nothing has been written to this file yet.</Empty>
           ) : selectedPlugin && file && version.source === 'blob' ? <SandboxPlugin key={`${selectedPlugin.id}:${pluginVersion.current}`} plugin={selectedPlugin} onSave={canWrite && editableTextMime(version.mime, file.name) ? savePluginText : undefined} file={{id: fileId, versionId: pluginVersion.current ?? version.id, name: file.name, mime: version.mime, size: version.size}} /> : shape === 'image' || shape === 'viewer' ? (

@@ -96,6 +96,21 @@ describe('FileNames', () => {
     expect(screen.queryByRole('button', { name: 'Rename file to this' })).toBeNull();
   });
 
+  it('drops a save that answers after the panel moved to another file', async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+    const onNamed = vi.fn();
+    const view = render(<FileNames file={suggested} canWrite onNamed={onNamed} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Keep this name' }));
+    // The person opens another file while the save for the first is on the wire.
+    const other: DriveFile = { ...base, id: 'f2', name: 'other.pdf' };
+    view.rerender(<FileNames file={other} canWrite onNamed={onNamed} />);
+    answer(new Response(JSON.stringify({ fileId: 'f1', file: { ...suggested, pinned_name: 'Telia invoice 2026-11.pdf' }, changed: true })));
+    await flush();
+    expect(onNamed).not.toHaveBeenCalled();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('offers nothing to change to someone who may only read the file', () => {
     render(<FileNames file={suggested} canWrite={false} />);
     expect(screen.queryByRole('button')).toBeNull();
