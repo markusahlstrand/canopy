@@ -5,13 +5,16 @@
  * adds, ticks off and changes tasks. A tick is sent at once and shown at once; if someone else
  * changed the task meanwhile the scope refuses (409) and the list is read again, so two people
  * never silently overwrite each other.
+ *
+ * A task can repeat. The scope adds the next one when it is ticked off and sends it back with
+ * the answer, so it appears in the list at once.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn,
 } from '@canopy/ui';
-import { ApiError, createTask, deleteTask, listTasks, updateTask, type Task } from './api';
-import { dueLabel, today } from './schedule-dates';
+import { ApiError, createTask, deleteTask, listTasks, updateTask, type Task, type TaskFrequency, type UpdatedTask } from './api';
+import { dueLabel, REPEATS, repeatLabel, today } from './schedule-dates';
 
 /** A refusal in words: a stale edit is a reason to look again, not an error to puzzle over. */
 export function scheduleErrorText(error: unknown, what: 'task' | 'event'): string {
@@ -20,6 +23,30 @@ export function scheduleErrorText(error: unknown, what: 'task' | 'event'): strin
   return error instanceof Error ? error.message : String(error);
 }
 const isConflict = (error: unknown) => error instanceof ApiError && error.status === 409;
+
+const FIELD = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50';
+/** The longest step between repeats the scope accepts. */
+const MAX_INTERVAL = 99;
+
+/** The list after a change: the task as it is now, with the next one in a repeat added or taken off. */
+function afterChange(list: Task[], { next, withdrawnTaskId, ...saved }: UpdatedTask): Task[] {
+  const result = list.filter(t => t.id !== withdrawnTaskId && t.id !== next?.id).map(t => (t.id === saved.id ? saved : t));
+  if (!next) return result;
+  // Where the next read will have it: before the first open task due later, or not at all.
+  const at = result.findIndex(t => t.status !== 'completed' && t.status !== 'cancelled' && (t.due === null || t.due > next.due!));
+  result.splice(at === -1 ? result.length : at, 0, next);
+  return result;
+}
+
+function RepeatSelect({ value, onChange, disabled, className }: {
+  value: TaskFrequency | ''; onChange: (value: TaskFrequency | '') => void; disabled: boolean; className?: string;
+}) {
+  return <select aria-label="Repeat" value={value} disabled={disabled} className={cn(FIELD, className)}
+    onChange={e => onChange(e.currentTarget.value as TaskFrequency | '')}>
+    <option value="">Does not repeat</option>
+    {Object.entries(REPEATS).map(([frequency, { name }]) => <option key={frequency} value={frequency}>{name}</option>)}
+  </select>;
+}
 
 export function DueBadge({ due, done = false }: { due: string; done?: boolean }) {
   const label = dueLabel(due, today());
@@ -63,7 +90,8 @@ export function TasksView() {
     if (status === 'completed') setLingering(current => new Set(current).add(task.id));
     replace({ ...task, status });
     try {
-      replace(await updateTask(task.id, task.revision, { status }));
+      const updated = await updateTask(task.id, task.revision, { status });
+      setTasks(current => current && afterChange(current, updated));
     } catch (e) { fail(e); }
   };
 
@@ -116,6 +144,9 @@ function TaskList({ tasks, canWrite, onToggle, onOpen }: {
         <button type="button" onClick={() => onOpen(task)} className="flex min-w-0 flex-1 items-center gap-2 text-left">
           <span className={cn('min-w-0 flex-1 truncate text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
           {task.notes ? <Icon name="note" size={14} className="shrink-0 text-muted-foreground" aria-label="Has notes" /> : null}
+          {task.recurrence ? <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+            <Icon name="repeat" size={12} />{repeatLabel(task.recurrence)}
+          </span> : null}
           {task.due ? <DueBadge due={task.due} done={done} /> : null}
         </button>
       </li>;
@@ -126,6 +157,7 @@ function TaskList({ tasks, canWrite, onToggle, onOpen }: {
 function NewTaskForm({ onCreated, onError }: { onCreated: (task: Task) => void; onError: (e: unknown) => void }) {
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
+  const [frequency, setFrequency] = useState<TaskFrequency | ''>('');
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const submit = async () => {
@@ -133,8 +165,11 @@ function NewTaskForm({ onCreated, onError }: { onCreated: (task: Task) => void; 
     if (!trimmed || busy) return;
     setBusy(true);
     try {
-      onCreated(await createTask({ title: trimmed, due: due || null }));
-      setTitle(''); setDue('');
+      // A repeat counts from a date: without one, it starts today.
+      onCreated(await createTask(frequency
+        ? { title: trimmed, due: due || today(), recurrence: { frequency, interval: 1 } }
+        : { title: trimmed, due: due || null }));
+      setTitle(''); setDue(''); setFrequency('');
       input.current?.focus();
     } catch (e) { onError(e); }
     finally { setBusy(false); }
@@ -142,17 +177,22 @@ function NewTaskForm({ onCreated, onError }: { onCreated: (task: Task) => void; 
   return <form onSubmit={e => { e.preventDefault(); void submit(); }} className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
     <Input ref={input} value={title} onChange={e => setTitle(e.currentTarget.value)} placeholder="Add a task" aria-label="New task" maxLength={500} disabled={busy} className="min-w-48 flex-1" />
     <Input type="date" value={due} onChange={e => setDue(e.currentTarget.value)} aria-label="Due date" disabled={busy} className="w-40" />
+    <RepeatSelect value={frequency} disabled={busy} onChange={next => { setFrequency(next); if (next && !due) setDue(today()); }} />
     <Button type="submit" size="sm" disabled={busy || !title.trim()}><Icon name="plus" size={15} /> Add</Button>
   </form>;
 }
 
-/** One task, opened: change its title, date and notes, or remove it. Read-only for a viewer. */
+/** One task, opened: change its title, date, repeat and notes, or remove it. Read-only for a viewer. */
 export function TaskDialog({ task, canWrite, onClose, onSaved, onDeleted, onConflict }: {
   task: Task; canWrite: boolean; onClose: () => void; onSaved: (task: Task) => void; onDeleted: (id: string) => void; onConflict: () => void;
 }) {
   const [title, setTitle] = useState(task.title);
   const [due, setDue] = useState(task.due ?? '');
   const [notes, setNotes] = useState(task.notes);
+  const [frequency, setFrequency] = useState<TaskFrequency | ''>(task.recurrence?.frequency ?? '');
+  const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
+  // Ticked off and followed by the next one: the repeat is that task's to change.
+  const movedOn = task.nextTaskId !== null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const run = async (work: () => Promise<void>) => {
@@ -162,9 +202,19 @@ export function TaskDialog({ task, canWrite, onClose, onSaved, onDeleted, onConf
     catch (e) { if (isConflict(e)) onConflict(); else setError(scheduleErrorText(e, 'task')); }
     finally { setBusy(false); }
   };
-  const save = () => run(async () => {
-    onSaved(await updateTask(task.id, task.revision, { title: title.trim(), due: due || null, notes }));
-  });
+  const save = () => {
+    const interval = Number(every);
+    if (frequency && !movedOn) {
+      if (!due) { setError('A repeating task needs a due date.'); return; }
+      if (!Number.isInteger(interval) || interval < 1 || interval > MAX_INTERVAL) { setError(`Repeat every 1 to ${MAX_INTERVAL} ${REPEATS[frequency].units}.`); return; }
+    }
+    void run(async () => {
+      onSaved(await updateTask(task.id, task.revision, {
+        title: title.trim(), due: due || null, notes,
+        ...(movedOn ? {} : { recurrence: frequency ? { frequency, interval } : null }),
+      }));
+    });
+  };
   const remove = () => run(async () => { await deleteTask(task.id); onDeleted(task.id); });
   return <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
     <DialogContent className="sm:max-w-md">
@@ -172,11 +222,24 @@ export function TaskDialog({ task, canWrite, onClose, onSaved, onDeleted, onConf
         <DialogTitle>{canWrite ? 'Edit task' : 'Task'}</DialogTitle>
         <DialogDescription>{task.status === 'completed' ? 'Done.' : 'Open.'} Everyone in this space sees this task.</DialogDescription>
       </DialogHeader>
-      <form onSubmit={e => { e.preventDefault(); void save(); }} className="space-y-3">
+      <form noValidate onSubmit={e => { e.preventDefault(); save(); }} className="space-y-3">
         <label className="block space-y-1 text-sm"><span className="font-medium">Title</span>
           <Input autoFocus value={title} onChange={e => setTitle(e.currentTarget.value)} maxLength={500} disabled={busy || !canWrite} /></label>
         <label className="block space-y-1 text-sm"><span className="font-medium">Due</span>
-          <Input type="date" value={due} onChange={e => setDue(e.currentTarget.value)} disabled={busy || !canWrite} /></label>
+          <Input type="date" value={due} onChange={e => { setDue(e.currentTarget.value); setError(null); }} disabled={busy || !canWrite} /></label>
+        {movedOn ? (task.recurrence ? <p className="text-sm text-muted-foreground">Repeats: {repeatLabel(task.recurrence)}. The next one is on the list; change the repeat there.</p> : null)
+          : <div className="space-y-1 text-sm">
+            <span className="font-medium">Repeat</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <RepeatSelect value={frequency} disabled={busy || !canWrite} className="min-w-40 flex-1"
+                onChange={next => { setFrequency(next); setError(null); if (next && !due) setDue(today()); }} />
+              {frequency ? <label className="flex items-center gap-2">every
+                <Input type="number" min={1} max={MAX_INTERVAL} value={every} onChange={e => { setEvery(e.currentTarget.value); setError(null); }}
+                  disabled={busy || !canWrite} aria-label="Repeat interval" className="w-16" />
+                {REPEATS[frequency].units}</label> : null}
+            </div>
+            {frequency && canWrite ? <p className="text-muted-foreground">Ticking it off adds the next one. Deleting it stops the repeat.</p> : null}
+          </div>}
         <label className="block space-y-1 text-sm"><span className="font-medium">Notes</span>
           <textarea value={notes} onChange={e => setNotes(e.currentTarget.value)} maxLength={10_000} rows={4} disabled={busy || !canWrite}
             className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50" /></label>

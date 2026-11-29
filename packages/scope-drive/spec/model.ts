@@ -36,7 +36,7 @@ export * from './graph.js';
 export * from './names.js';
 import { graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
-import { calendarEvent, calendarWindow, createEventInput, createTaskInput, task, updateEventInput, updateTaskInput } from './scheduling.js';
+import { calendarEvent, calendarWindow, createEventInput, createTaskInput, task, updatedTask, updateEventInput, updateTaskInput } from './scheduling.js';
 
 /**
  * One path segment: a folder or file name, never a path.
@@ -193,6 +193,12 @@ export const driveEntities = defineEntities({
       created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
       completed_at: z.string().nullable(), completed_by: z.string().nullable(),
       revision: z.number().int(), deleted_at: z.string().nullable(),
+      /**
+       * A repeating task: how often (both null for one done once), the date whose day of the
+       * month a monthly or yearly repeat keeps, and the task that ticking this one off added.
+       */
+      repeat_frequency: z.string().nullable(), repeat_interval: z.number().int().nullable(),
+      repeat_anchor: z.string().nullable(), next_task_id: z.string().nullable(),
     }),
     erasable: ['title', 'notes'],
   },
@@ -1063,12 +1069,15 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: task,
     http: { method: 'POST', path: '/tasks' },
   },
-  /** Change a task the caller read: refused as a conflict when someone changed it since (`revision`). */
+  /**
+   * Change a task the caller read: refused as a conflict when someone changed it since (`revision`).
+   * Ticking off a repeating task adds the next one (`next`).
+   */
   'drive/update-task': {
     summary: 'Change or tick off a task',
     permission: 'drive:write',
     input: updateTaskInput,
-    output: task,
+    output: updatedTask,
     http: { method: 'PATCH', path: '/tasks/{taskId}' },
     patchException: 'A partial edit names the revision it read; without it two people editing the same entry would silently overwrite each other.',
   },
