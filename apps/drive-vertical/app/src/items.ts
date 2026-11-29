@@ -42,6 +42,8 @@ export interface FileItem {
   isFolder: boolean;
   /** A folder's path. The table compares it to decide a drag is not a drop onto itself. */
   path?: string;
+  /** A change to this row is on screen but not saved yet. */
+  saving?: boolean;
 }
 
 /** What the browser can show inline, from the mime the stored bytes produced. */

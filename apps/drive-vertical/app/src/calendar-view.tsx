@@ -7,17 +7,22 @@
  *
  * Times are the viewer's: an all-day event sits on its dates for everyone, and a timed event is
  * placed in the zone of whoever is looking.
+ *
+ * A change shows at once and is saved behind (`pending-writes.ts`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn,
 } from '@canopy/ui';
-import { ApiError, createEvent, deleteEvent, readCalendar, updateEvent, type CalendarEvent, type EventInput, type Task } from './api';
+import { readCalendar, type CalendarEvent, type EventInput, type Task } from './api';
+import { isPlaceholder, usePatches, useSettled } from './pending-writes';
+import { landedSchedule, patchEvents, patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type SchedulePatch } from './schedule-writes';
+import { SavingMark } from './save-status';
 import {
   addDays, addMonths, dateAt, eventDays, formatLongDay, formatMonth, formatTime, instantOf, localDateOf, localTimeOf,
   monthGrid, monthOf, today, touches, viewerTimeZone, weekdayNames,
 } from './schedule-dates';
-import { scheduleErrorText, TaskDialog } from './tasks-view';
+import { TaskDialog } from './tasks-view';
 
 /** How many entries a day cell lists before it says how many more there are. */
 const CELL_ENTRIES = 3;
@@ -26,7 +31,8 @@ type Editing = { kind: 'new'; day: string } | { kind: 'event'; event: CalendarEv
 
 export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   const [month, setMonth] = useState(() => monthOf(initialMonth ?? today()));
-  const [data, setData] = useState<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean } | null>(null);
+  // What the server last said; what is drawn is this with the unsaved changes over it.
+  const [listed, setData] = useState<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<Editing | null>(null);
   const days = useMemo(() => monthGrid(month), [month]);
@@ -43,6 +49,22 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   }, [days]);
   useEffect(() => { void reload(); }, [reload]);
 
+  const patches = usePatches<SchedulePatch>('schedule');
+  const data = useMemo(() => listed && {
+    ...listed,
+    events: patchEvents(listed.events, patches),
+    // The calendar shows open tasks only, so one just finished or cancelled leaves it.
+    tasks: patchTasks(listed.tasks, patches).filter(task => task.status !== 'completed' && task.status !== 'cancelled'),
+  }, [listed, patches]);
+  const saving = useMemo(() => savingScheduleIds(patches), [patches]);
+  useSettled<SchedulePatch>('schedule', (patch, outcome) => {
+    if (outcome.ok) {
+      const done = [landedSchedule(patch, outcome.value)];
+      setData(current => current && { ...current, events: patchEvents(current.events, done), tasks: patchTasks(current.tasks, done) });
+    }
+    void reload();
+  });
+
   const canWrite = data?.canWrite ?? false;
   const now = today();
   const entriesOn = (day: string) => ({
@@ -51,7 +73,8 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
       .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start.localeCompare(b.start)),
     tasks: (data?.tasks ?? []).filter(task => task.due === day),
   });
-  const done = (message?: string) => { setEditing(null); if (message) setError(message); void reload(); };
+  /** Close the dialog and save what it asked for behind it. */
+  const save = (change: () => Promise<unknown>) => { setEditing(null); setError(null); void change(); };
 
   return <section aria-label="Calendar" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
     <header className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
@@ -85,8 +108,8 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
                 {canWrite ? <button type="button" onClick={() => setEditing({ kind: 'new', day })} aria-label={`New event on ${formatLongDay(day)}`}
                   className="grid size-6 place-items-center rounded text-muted-foreground opacity-0 hover:bg-accent focus:opacity-100 group-hover:opacity-100"><Icon name="plus" size={13} /></button> : null}
               </div>
-              {shown.events.map(event => <EventChip key={event.id} event={event} day={day} onOpen={() => setEditing({ kind: 'event', event })} />)}
-              {shown.tasks.map(task => <TaskChip key={task.id} task={task} onOpen={() => setEditing({ kind: 'task', task })} />)}
+              {shown.events.map(event => <EventChip key={event.id} event={event} day={day} saving={saving.has(event.id)} onOpen={() => setEditing({ kind: 'event', event })} />)}
+              {shown.tasks.map(task => <TaskChip key={task.id} task={task} saving={saving.has(task.id)} onOpen={() => setEditing({ kind: 'task', task })} />)}
               {entries > CELL_ENTRIES ? <button type="button" onClick={() => setEditing({ kind: 'day', day })} className="px-1 text-left text-xs text-muted-foreground hover:underline">
                 {entries - CELL_ENTRIES} more
               </button> : null}
@@ -96,29 +119,35 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
       </div>
     </div>
 
-    {editing?.kind === 'new' ? <EventDialog day={editing.day} canWrite={canWrite} onClose={() => setEditing(null)} onDone={done} /> : null}
-    {editing?.kind === 'event' ? <EventDialog event={editing.event} canWrite={canWrite} onClose={() => setEditing(null)} onDone={done} /> : null}
+    {editing?.kind === 'new' ? <EventDialog day={editing.day} canWrite={canWrite} onClose={() => setEditing(null)}
+      onSave={input => save(() => scheduleWrites.addEvent(input))} /> : null}
+    {editing?.kind === 'event' ? <EventDialog event={editing.event} canWrite={canWrite} onClose={() => setEditing(null)}
+      onSave={input => save(() => scheduleWrites.changeEvent(editing.event, input))}
+      onDelete={() => save(() => scheduleWrites.removeEvent(editing.event))} /> : null}
     {editing?.kind === 'task' ? <TaskDialog task={editing.task} canWrite={canWrite} onClose={() => setEditing(null)}
-      onSaved={() => done()} onDeleted={() => done()} onConflict={() => done(scheduleErrorText(new ApiError(409, ''), 'task'))} /> : null}
+      onSave={change => save(() => scheduleWrites.changeTask(editing.task, change))}
+      onDelete={() => save(() => scheduleWrites.removeTask(editing.task))} /> : null}
     {editing?.kind === 'day' ? <DayDialog day={editing.day} {...entriesOn(editing.day)} canWrite={canWrite} onClose={() => setEditing(null)}
       onOpen={next => setEditing(next)} /> : null}
   </section>;
 }
 
-function EventChip({ event, day, onOpen }: { event: CalendarEvent; day: string; onOpen: () => void }) {
+function EventChip({ event, day, saving, onOpen }: { event: CalendarEvent; day: string; saving: boolean; onOpen: () => void }) {
   const { first } = eventDays(event);
   const time = !event.allDay && first === day ? `${formatTime(event.start)} ` : '';
-  return <button type="button" onClick={onOpen} title={event.title}
-    className={cn('truncate rounded px-1.5 py-0.5 text-left text-xs',
+  return <button type="button" disabled={isPlaceholder(event.id)} onClick={onOpen} title={event.title}
+    className={cn('flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-left text-xs',
       event.allDay ? 'bg-primary/15 text-foreground hover:bg-primary/25' : 'hover:bg-accent')}>
-    {time ? <span className="text-muted-foreground">{time}</span> : null}{event.title}
+    <span className="min-w-0 flex-1 truncate">{time ? <span className="text-muted-foreground">{time}</span> : null}{event.title}</span>
+    {saving ? <SavingMark /> : null}
   </button>;
 }
 
-function TaskChip({ task, onOpen }: { task: Task; onOpen: () => void }) {
-  return <button type="button" onClick={onOpen} title={`Task due: ${task.title}`}
-    className="flex items-center gap-1 truncate rounded px-1.5 py-0.5 text-left text-xs hover:bg-accent">
-    <Icon name="check-square" size={12} className="shrink-0 text-muted-foreground" /><span className="truncate">{task.title}</span>
+function TaskChip({ task, saving, onOpen }: { task: Task; saving: boolean; onOpen: () => void }) {
+  return <button type="button" disabled={isPlaceholder(task.id)} onClick={onOpen} title={`Task due: ${task.title}`}
+    className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-left text-xs hover:bg-accent">
+    <Icon name="check-square" size={12} className="shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{task.title}</span>
+    {saving ? <SavingMark /> : null}
   </button>;
 }
 
@@ -131,10 +160,10 @@ function DayDialog({ day, events, tasks, canWrite, onClose, onOpen }: {
       <DialogHeader><DialogTitle>{formatLongDay(day)}</DialogTitle>
         <DialogDescription>{events.length + tasks.length === 0 ? 'Nothing planned.' : `${events.length} ${events.length === 1 ? 'event' : 'events'}, ${tasks.length} ${tasks.length === 1 ? 'task' : 'tasks'} due.`}</DialogDescription></DialogHeader>
       <ul className="flex flex-col gap-1">
-        {events.map(event => <li key={event.id}><button type="button" onClick={() => onOpen({ kind: 'event', event })} className="flex w-full gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent">
+        {events.map(event => <li key={event.id}><button type="button" disabled={isPlaceholder(event.id)} onClick={() => onOpen({ kind: 'event', event })} className="flex w-full gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent">
           <span className="w-12 shrink-0 text-muted-foreground">{event.allDay ? 'All day' : eventDays(event).first === day ? formatTime(event.start) : '…'}</span>
           <span className="min-w-0 flex-1 truncate">{event.title}</span></button></li>)}
-        {tasks.map(task => <li key={task.id}><button type="button" onClick={() => onOpen({ kind: 'task', task })} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent">
+        {tasks.map(task => <li key={task.id}><button type="button" disabled={isPlaceholder(task.id)} onClick={() => onOpen({ kind: 'task', task })} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent">
           <Icon name="check-square" size={14} className="w-12 shrink-0 text-muted-foreground" /><span className="min-w-0 flex-1 truncate">{task.title}</span></button></li>)}
       </ul>
       <DialogFooter>
@@ -170,11 +199,11 @@ export function inputOf(form: EventForm): EventInput | string {
   return { title, allDay: false, start, end, location: form.location.trim(), notes: form.notes, timeZone: viewerTimeZone() };
 }
 
-function EventDialog({ event, day, canWrite, onClose, onDone }: {
-  event?: CalendarEvent; day?: string; canWrite: boolean; onClose: () => void; onDone: (message?: string) => void;
+function EventDialog({ event, day, canWrite, onClose, onSave, onDelete }: {
+  event?: CalendarEvent; day?: string; canWrite: boolean; onClose: () => void; onSave: (input: EventInput) => void; onDelete?: () => void;
 }) {
-  const [form, setForm] = useState(() => formOf(event, day ?? today()));
-  const [busy, setBusy] = useState(false);
+  const [initial] = useState(() => formOf(event, day ?? today()));
+  const [form, setForm] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof EventForm>(key: K, value: EventForm[K]) => { setForm(f => {
     const next = { ...f, [key]: value };
@@ -182,26 +211,16 @@ function EventDialog({ event, day, canWrite, onClose, onDone }: {
     if (key === 'startDate' && f.endDate < String(value)) next.endDate = String(value);
     return next;
   }); setError(null); };
-  const run = async (work: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true); setError(null);
-    try { await work(); }
-    catch (e) { if (e instanceof ApiError && e.status === 409) onDone(scheduleErrorText(e, 'event')); else setError(scheduleErrorText(e, 'event')); }
-    finally { setBusy(false); }
-  };
   const save = () => {
+    if (!canWrite) return;
     const input = inputOf(form);
     if (typeof input === 'string') { setError(input); return; }
-    void run(async () => {
-      if (event) await updateEvent(event.id, event.revision, input);
-      else await createEvent(input);
-      onDone();
-    });
+    if (event && JSON.stringify(form) === JSON.stringify(initial)) onClose();
+    else onSave(input);
   };
-  const remove = () => event && void run(async () => { await deleteEvent(event.id); onDone(); });
-  const readOnly = busy || !canWrite;
+  const readOnly = !canWrite;
   const field = 'block space-y-1 text-sm';
-  return <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
+  return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>{event ? (canWrite ? 'Edit event' : 'Event') : 'New event'}</DialogTitle>
@@ -230,10 +249,10 @@ function EventDialog({ event, day, canWrite, onClose, onDone }: {
             className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50" /></label>
         {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
         <DialogFooter className="gap-2 sm:justify-between">
-          {event && canWrite ? <Button type="button" variant="outline" size="sm" disabled={busy} onClick={remove}><Icon name="trash" size={14} /> Delete</Button> : <span />}
+          {event && canWrite ? <Button type="button" variant="outline" size="sm" onClick={onDelete}><Icon name="trash" size={14} /> Delete</Button> : <span />}
           <div className="flex gap-2">
-            <Button type="button" variant="outline" size="sm" disabled={busy} onClick={onClose}>{canWrite ? 'Cancel' : 'Close'}</Button>
-            {canWrite ? <Button type="submit" size="sm" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button> : null}
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>{canWrite ? 'Cancel' : 'Close'}</Button>
+            {canWrite ? <Button type="submit" size="sm">Save</Button> : null}
           </div>
         </DialogFooter>
       </form>

@@ -18,6 +18,10 @@ export async function nav(page: Page, name: string) {
   }
   await page.getByRole('button', { name, exact: true }).click();
 }
+/** Changes show before they are saved; wait for the server to have them. */
+export async function saved(page: Page) {
+  await expect(page.getByRole('status', { name: 'Save status' })).not.toContainText('Saving');
+}
 export async function createFolder(page: Page, name: string) {
   if (page.viewportSize()!.width < 768) {
     await page.getByRole('button', { name: 'Open navigation' }).click();
@@ -56,6 +60,7 @@ export async function rename(page: Page, name: string, next: string, folder = fa
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('button', { name: `Actions for ${next}`, exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: `Actions for ${name}`, exact: true })).toBeHidden();
+  await saved(page);
 }
 export async function upload(page: Page, name: string, content: string) {
   // A replacement keeps its row, so the row alone cannot show that the bytes landed.
