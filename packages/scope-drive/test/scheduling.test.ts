@@ -192,6 +192,18 @@ describe('repeating tasks', () => {
     expect(await titlesDue(w.owner.scope)).toEqual([['Backup to the NAS', '2026-12-02']]);
   });
 
+  it('keeps one repeat when a reopen sends the old one back after the next has changed', async () => {
+    const w = await world();
+    const recurrence = { frequency: 'daily', interval: 1 };
+    const task = await createTask(w.owner.scope, { title: 'Backup', due: '2026-12-01', recurrence });
+    const done = await tick(w.owner.scope, task);
+    await update(w.editor.scope, done.next!, { title: 'Backup to the NAS' });
+    const undone = await update(w.owner.scope, done, { status: 'needs-action', recurrence });
+    expect(undone).toMatchObject({ recurrence: null, nextTaskId: null });
+    expect((await tick(w.owner.scope, undone)).next).toBeNull();
+    expect((await listTasks(w.owner.scope)).tasks.map(t => t.title)).toEqual(['Backup to the NAS']);
+  });
+
   it('stops when the repeat is removed or the open task is deleted', async () => {
     const w = await world();
     const stopped = await createTask(w.owner.scope, { title: 'Stretch', due: '2026-12-01', recurrence: { frequency: 'daily' } });

@@ -169,8 +169,9 @@ export const schedulingHandlers = {
     const reopened = before.status === 'completed' && status !== 'completed' && before.next_task_id !== null;
     const withdrawn = reopened && untouched(ctx, before.next_task_id!) ? before.next_task_id : null;
     const movedOn = reopened && withdrawn === null;
-    const frequency = input.recurrence !== undefined ? input.recurrence?.frequency ?? null : movedOn ? null : before.repeat_frequency;
-    const interval = input.recurrence !== undefined ? input.recurrence?.interval ?? null : movedOn ? null : before.repeat_interval;
+    // That outranks a repeat sent along (an unchanged one echoed back would make a second series).
+    const frequency = movedOn ? null : input.recurrence !== undefined ? input.recurrence?.frequency ?? null : before.repeat_frequency;
+    const interval = movedOn ? null : input.recurrence !== undefined ? input.recurrence?.interval ?? null : before.repeat_interval;
     const row: TaskRow = {
       ...before,
       title: input.title ?? before.title,

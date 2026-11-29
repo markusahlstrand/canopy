@@ -172,7 +172,10 @@ export const createTaskInput = z.object({
 export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
   title: title.optional(), notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
-  /** Null stops the repeat; left out, it stays as it is. */
+  /**
+   * Null stops the repeat; left out, it stays as it is. Ignored when reopening a task whose repeat
+   * has moved on to a next one that was since changed or removed.
+   */
   recurrence: recurrenceInput.nullable().optional(),
 });
 
