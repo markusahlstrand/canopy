@@ -244,6 +244,11 @@ describe('nextDue', () => {
     expect(nextDue('2031-02-28', 'yearly', 1, '2028-02-29')).toBe('2032-02-29');
   });
 
+  it('keeps four digits for the early years a date can name', () => {
+    expect(nextDue('0100-01-15', 'monthly', 1, '0100-01-15')).toBe('0100-02-15');
+    expect(nextDue('0999-12-31', 'yearly', 1, '0999-12-31')).toBe('1000-12-31');
+  });
+
   it('gives nothing past the last year a date can name', () => {
     expect(nextDue('9999-12-31', 'daily', 1, '9999-12-31')).toBeNull();
     expect(nextDue('9999-12-01', 'monthly', 1, '9999-12-01')).toBeNull();

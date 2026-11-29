@@ -83,7 +83,7 @@ export function nextDue(due: string, frequency: TaskFrequency, interval: number,
     const months = year * 12 + (month - 1) + interval * (frequency === 'yearly' ? 12 : 1);
     const [y, m] = [Math.floor(months / 12), months % 12];
     const day = Math.min(Number(anchor.slice(8, 10)), new Date(Date.UTC(y, m + 1, 0)).getUTCDate());
-    next = `${y}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    next = `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
   return isLocalDate(next) ? next : null;
 }
