@@ -42,6 +42,15 @@ export interface FileItem {
   isFolder: boolean;
   /** A folder's path. The table compares it to decide a drag is not a drop onto itself. */
   path?: string;
+  /**
+   * A file's better and original names (`names.ts`), beside `name` — its own. The table shows
+   * one of them by the view's choice; actions such as rename still work on `name`.
+   */
+  betterName?: string;
+  originalName?: string;
+  betterNameSource?: 'person' | 'ai' | null;
+  /** What a download of the file is saved as: its better name, with its own extension (`fileNameFor`). */
+  downloadName?: string;
 }
 
 /** What the browser can show inline, from the mime the stored bytes produced. */

@@ -47,7 +47,9 @@ export const driveManifest = moduleManifest.parse({
    */
   ...manifestEntities(driveEntities, {
     searchables: [
-      { entityType: 'file', fields: ['name'] },
+      // Every name a file goes by: its own, the one Document AI suggested, one a person pinned,
+      // and the one it had before a rename — a person searches for what they saw.
+      { entityType: 'file', fields: ['name', 'suggested_name', 'pinned_name', 'original_name'] },
       { entityType: 'file_details', fields: ['description', 'labels_json'], tokenizer: 'substring' },
     ],
   }),

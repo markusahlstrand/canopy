@@ -1,4 +1,6 @@
 import { useContext, useRef, useState, useLayoutEffect, type ReactNode, type KeyboardEvent } from "react";
+import { nameHint, useNameMode } from './names';
+import { ShownName } from './shown-name';
 import type { FileItem } from './items';
 import { AiLabelContext, EntityExtractionContext, FIND_ENTITIES, isReprocess, LABEL_WITH_AI, RELABEL_WITH_AI, REPROCESS } from './ai-label';
 import { SearchHighlight } from "./search-highlight";
@@ -238,6 +240,7 @@ export function FileTable({
   empty,
   tree,
 }: FileTableProps) {
+  const names = useNameMode();
   const lastIndex = useRef<number | null>(null);
   // Internal file→folder drag-and-drop. The dragged file is held in a ref;
   // the folder currently under the cursor is tracked in state for the highlight.
@@ -414,7 +417,7 @@ export function FileTable({
                 <RowActions file={f} onAction={onAction} readOnly={readOnly} trashed={trashed} mirrored={mirrored} />
               </div>
             </div>
-            <div className="truncate text-[13.5px] font-medium">{searchQuery ? <SearchHighlight text={f.name} query={searchQuery} mode="prefix" /> : f.name}</div>
+            <div className="truncate text-[13.5px] font-medium" title={nameHint(f, names) || undefined}><ShownName file={f} names={names} searchQuery={searchQuery} /></div>
             {f.description ? <p className="line-clamp-2 [overflow-wrap:anywhere] text-xs text-muted-foreground">{searchQuery && f.snippet ? <SearchHighlight text={f.snippet} query={searchQuery} mode="substring" /> : f.description}</p> : null}
             <div className="flex items-center justify-between">
               <span className="font-mono text-[11.5px] text-muted-foreground">{f.modified}</span>

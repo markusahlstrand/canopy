@@ -39,6 +39,17 @@ describe('current and historical content routes', () => {
     expect(getFile).toHaveBeenLastCalledWith('file-a', undefined);
   });
 
+  it('names the download by its better name, keeping the file\'s own extension', async () => {
+    const named = async (file: FileContentRecord['file']) => {
+      const app = new Hono();
+      mountFileContent(app, async () => ({ getFile: async () => ({ ...record, file }), openAttachment: opener('x', 'text/plain') }));
+      return (await app.request('/api/files/f/content')).headers.get('content-disposition');
+    };
+    expect(await named({ name: 'Scan_0042.txt', suggested_name: 'Telia invoice 2026-11.txt' })).toBe("inline; filename*=UTF-8''Telia%20invoice%202026-11.txt");
+    // A pin wins, and one typed without the extension gets the file's.
+    expect(await named({ name: 'Scan_0042.txt', suggested_name: 'Telia invoice.txt', pinned_name: 'Phone bill' })).toBe("inline; filename*=UTF-8''Phone%20bill.txt");
+  });
+
   it('requires authentication before either read', async () => {
     const app = new Hono();
     mountFileContent(app, async () => null);

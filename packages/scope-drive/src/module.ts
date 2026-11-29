@@ -77,6 +77,11 @@ interface FileRow {
   /** `'live'` or `'trashed'` — what the reads filter on. */
   state: string;
   deleted_at: string | null;
+  /** Display names beside `name` — see migration 0022 and `drive/set-file-name`. */
+  suggested_name: string | null;
+  suggested_version_id: string | null;
+  pinned_name: string | null;
+  original_name: string | null;
 }
 
 interface VersionRow {
@@ -231,6 +236,7 @@ const FILE_CHANGE_TYPES = [
   'drive.file-moved',
   'drive.file-trashed',
   'drive.file-restored',
+  'drive.file-named',
 ] as const;
 const FOLDER_CHANGE_TYPES = [
   'drive.folder-created',
@@ -675,6 +681,10 @@ const operations = {
       updated_at: now,
       state: 'live',
       deleted_at: null,
+      suggested_name: null,
+      suggested_version_id: null,
+      pinned_name: null,
+      original_name: null,
     };
     ctx.sql.exec(
       'INSERT INTO drive_files (id, folder_id, name, current_version_id, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, NULL)',
@@ -825,12 +835,19 @@ const operations = {
     if (taken) throw substratError('conflict', `this folder already has a '${input.name}'`);
 
     const now = ctx.now();
-    ctx.sql.exec('UPDATE drive_files SET name = ?, updated_at = ? WHERE id = ?', [
+    // The name it arrived with is kept the first time a person changes it, and the name they
+    // typed is pinned: a suggestion describes what the file is, but it never outranks a choice.
+    const first = file.original_name ?? file.name;
+    // Renamed back to where it started: there is no other original to remember.
+    const originalName = first === input.name ? null : first;
+    ctx.sql.exec('UPDATE drive_files SET name = ?, original_name = ?, pinned_name = ?, updated_at = ? WHERE id = ?', [
+      input.name,
+      originalName,
       input.name,
       now,
       file.id,
     ]);
-    const renamed: FileRow = { ...file, name: input.name, updated_at: now };
+    const renamed: FileRow = { ...file, name: input.name, original_name: originalName, pinned_name: input.name, updated_at: now };
     ctx.emit({
       type: 'drive.file-renamed',
       schemaVersion: 1,
@@ -839,6 +856,26 @@ const operations = {
       payload: { id: renamed.id, folder_id: renamed.folder_id, name: renamed.name },
     });
     return renamed;
+  },
+
+  'drive/set-file-name': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    // Not refused in a connected space: the file's own name is untouched, which is the point.
+    const file = liveFile(ctx, input.fileId);
+    if (input.expectedVersionId !== undefined && input.expectedVersionId !== file.current_version_id) {
+      throw substratError('conflict', 'file content changed — this name describes an older version');
+    }
+    const next: FileRow = input.source === 'ai'
+      // The AI's name is a suggestion about the version it read; a pin beside it stands.
+      ? { ...file, suggested_name: input.name, suggested_version_id: input.name === null ? null : file.current_version_id }
+      // A person's, as typed: pinning the file's own name is "keep it", which no later suggestion overrides.
+      : { ...file, pinned_name: input.name };
+    if (next.suggested_name === file.suggested_name && next.suggested_version_id === file.suggested_version_id
+      && next.pinned_name === file.pinned_name) return { fileId: file.id, file, changed: false };
+    ctx.sql.exec('UPDATE drive_files SET suggested_name = ?, suggested_version_id = ?, pinned_name = ? WHERE id = ?',
+      [next.suggested_name, next.suggested_version_id, next.pinned_name, file.id]);
+    ctx.emit({ type: 'drive.file-named', schemaVersion: 1, entity: fileRef(file.id), piiClass: 'none', payload: { fileId: file.id } });
+    return { fileId: file.id, file: next, changed: true };
   },
 
   'drive/rename-folder': async (ctx, input) => {

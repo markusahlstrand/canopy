@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { substratError } from '@substrat-run/contracts';
 import type { JobPassContext } from '@substrat-run/kernel';
 import type { ModelHost } from '@substrat-run/vertical-host/model';
-import { autoLabelJob, fenceSafe, latestWrote, MODEL_FAILURE, planRun, settledBy, mergeDetails, parseAnalysis, systemFor, type AutoLabelDeps, type AutoLabelPayload } from './document-ai';
+import { autoLabelJob, extensionOf, fenceSafe, latestWrote, MODEL_FAILURE, planRun, settledBy, mergeDetails, parseAnalysis, parseName, systemFor, type AutoLabelDeps, type AutoLabelPayload } from './document-ai';
 
 const payload: AutoLabelPayload = { tenantId: 't', scopeId: 's', fileId: 'f1', principal: 'p' };
 const attribution = { tenant: 't', scope: 's', vertical: 'drive', version: '1', operation: 'drive/auto-label' } as never;
@@ -25,6 +25,9 @@ interface World {
   forbidden?: boolean;
   /** The path of the file's folder; '' is the root. */
   folderPath?: string;
+  /** The file's own name, and the suggestion it carries now. */
+  fileName?: string;
+  suggested?: string | null;
 }
 
 function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","description":"An invoice from ACME Ltd for 120 EUR."}', extra: Partial<AutoLabelPayload> = {}) {
@@ -33,6 +36,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
     text: 'ACME Ltd invoice 0042, total 120 EUR', ...over,
   };
   const saved: Record<string, unknown>[] = [];
+  const named: Record<string, unknown>[] = [];
   const invoke = async <T,>(op: string, input: Record<string, unknown>): Promise<T> => {
     if (world.gone) throw substratError('not_found', 'file not found');
     if (world.forbidden) throw substratError('forbidden', 'not allowed');
@@ -42,7 +46,12 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
       case 'drive/file-details':
         return { description: world.description, labels: world.labels, revision: world.revision, canWrite: world.canWrite } as T;
       case 'drive/get-file':
-        return { file: { name: 'acme-0042.pdf', folder_id: 'd1' } } as T;
+        return { file: { name: world.fileName ?? 'acme-0042.pdf', folder_id: 'd1', suggested_name: world.suggested ?? null } } as T;
+      case 'drive/set-file-name':
+        if (input.expectedVersionId !== world.version) throw substratError('conflict', 'file content changed');
+        named.push(input);
+        world.suggested = input.name as string | null;
+        return {} as T;
       case 'drive/get-folder':
         return { id: 'd1', path: world.folderPath ?? '' } as T;
       case 'drive/file-text-excerpt':
@@ -88,7 +97,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
     if (result && 'cursor' in result) cursor = result.cursor;
     return result;
   };
-  return { world, saved, run, counters, deps, pass };
+  return { world, saved, named, run, counters, deps, pass };
 }
 
 describe('parseAnalysis', () => {
@@ -441,7 +450,8 @@ describe('categories', () => {
     expect(systemFor([])).not.toContain('"category"');
     const system = systemFor(categories);
     expect(system).toContain('- bank-statement: Bank statement (A monthly account statement)');
-    expect(system).toContain('four fields');
+    expect(system).toContain('five fields');
+    expect(systemFor([])).toContain('three fields');
   });
 });
 
@@ -503,5 +513,45 @@ describe('settledBy and latestWrote', () => {
     // An automatic run queued before it, carrying A, that ended later without writing.
     const carried = run({ outcome: 'skipped:disabled', wrote: { label: 'A', description: null, at: '2026-06-01T09:00:00Z' } }, '2026-06-01T11:00:00Z');
     expect(latestWrote([carried, manual])?.label).toBe('B');
+  });
+});
+
+describe('suggested names', () => {
+  it('keeps the file\'s own extension, and drops what a file name cannot hold', () => {
+    expect(parseName('{"name":"Telia invoice 2026-11"}', 'Scan_20261103_142233.pdf')).toBe('Telia invoice 2026-11.pdf');
+    expect(parseName('{"name":"Telia invoice 2026-11.PDF"}', 'scan.pdf')).toBe('Telia invoice 2026-11.pdf');
+    expect(parseName('{"name":"Rent: May/June *2026*"}', 'x.txt')).toBe('Rent May June 2026.txt');
+    expect(parseName('{"name":"Pay at https://evil.example now"}', 'x.pdf')).toBe('Pay at now.pdf');
+    expect(parseName('{"name":"Notes"}', 'README')).toBe('Notes');
+    expect(extensionOf('archive.tar.gz')).toBe('.gz');
+  });
+
+  it('answers null for no name, the same name, or nothing left once cleaned', () => {
+    expect(parseName('{"label":"Invoice"}', 'a.pdf')).toBeNull();
+    expect(parseName('{"name":null}', 'a.pdf')).toBeNull();
+    expect(parseName('{"name":"telia invoice"}', 'Telia invoice.pdf')).toBeNull();
+    expect(parseName('{"name":"..."}', 'a.pdf')).toBeNull();
+    expect(parseName('{"name":"/"}', 'a.pdf')).toBeNull();
+    expect(parseName('no json', 'a.pdf')).toBeNull();
+  });
+
+  it('asks the model for a name and stores it as a suggestion for the version it read', async () => {
+    const h = harness({ fileName: 'Scan_0042.pdf' }, '{"label":"Invoice","description":"An invoice.","name":"ACME invoice 0042"}');
+    await h.pass();
+    expect((h.run.mock.calls[0] as unknown as [{ system: string }])[0].system).toContain('"name"');
+    expect(h.named).toEqual([{ fileId: 'f1', name: 'ACME invoice 0042.pdf', source: 'ai', expectedVersionId: 'v1' }]);
+    expect(h.counters.named).toBe(1);
+  });
+
+  it('writes nothing when the suggestion is already the one on the file', async () => {
+    const h = harness({ fileName: 'Scan_0042.pdf', suggested: 'ACME invoice 0042.pdf' }, '{"label":"Invoice","description":"x","name":"ACME invoice 0042"}');
+    await h.pass();
+    expect(h.named).toEqual([]);
+  });
+
+  it('takes back an earlier suggestion when the model finds the name already fine', async () => {
+    const h = harness({ fileName: 'ACME invoice 0042.pdf', suggested: 'Old guess.pdf' }, '{"label":"Invoice","description":"x","name":null}');
+    await h.pass();
+    expect(h.named).toEqual([{ fileId: 'f1', name: null, source: 'ai', expectedVersionId: 'v1' }]);
   });
 });
