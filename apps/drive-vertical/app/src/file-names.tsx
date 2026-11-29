@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Input } from '@canopy/ui';
-import { setFileName, type DriveFile } from './api';
+import { fileNameFor } from '@canopy/scope-drive/spec/model';
+import { renameFile, setFileName, type DriveFile } from './api';
 import { betterName, betterNameSource, originalName } from './names';
 
 /** What a pinned name may not hold: the scope takes one path segment, at most 200 characters. */
@@ -19,8 +20,14 @@ export function nameProblem(name: string): string | null {
  * never renames the file — WebDAV, a connector and a download still see its own name — so it
  * works in a connected space too.
  */
-export function FileNames({ file, canWrite, offline = false, onNamed }: {
-  file: DriveFile; canWrite: boolean; offline?: boolean; onNamed?: (file: DriveFile) => void;
+export function FileNames({ file, canWrite, canRename = false, offline = false, onNamed, onRenamed }: {
+  file: DriveFile; canWrite: boolean;
+  /** The space lets files be renamed: false in a connected space, whose source keeps the names. */
+  canRename?: boolean;
+  offline?: boolean;
+  onNamed?: (file: DriveFile) => void;
+  /** The file's own name changed: the listing it came from is out of date. */
+  onRenamed?: (file: DriveFile) => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -32,6 +39,9 @@ export function FileNames({ file, canWrite, offline = false, onNamed }: {
   const original = originalName(file);
   const suggestion = file.suggested_name ?? null;
   const writable = canWrite && !offline;
+  // The better name as a file name — with the file's extension — which a rename would give it.
+  const target = fileNameFor(file);
+  const renamable = writable && canRename && target !== file.name;
 
   const pin = async (name: string | null) => {
     if (name !== null) {
@@ -45,6 +55,17 @@ export function FileNames({ file, canWrite, offline = false, onNamed }: {
       onNamed?.(got.file);
     } catch (e) {
       setError(e instanceof Error ? e.message || 'Could not save the name.' : String(e));
+    } finally { setBusy(false); }
+  };
+
+  /** Give the file itself its better name. The scope keeps the old one as the original, and pins the new. */
+  const rename = async () => {
+    setBusy(true); setError(null);
+    try {
+      const got = await renameFile(file.id, target);
+      (onRenamed ?? onNamed)?.(got);
+    } catch (e) {
+      setError(e instanceof Error ? e.message || 'Could not rename the file.' : String(e));
     } finally { setBusy(false); }
   };
 
@@ -87,6 +108,12 @@ export function FileNames({ file, canWrite, offline = false, onNamed }: {
           {' '}so a later suggestion does not replace it, or{' '}
           <button type="button" className="underline" disabled={busy} onClick={() => void pin(file.name)}>keep the file's own name</button>.
         </p>
+      ) : null}
+      {renamable && editing === null ? (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 break-words">Downloads are saved as {target}. The file itself is still called {file.name}.</span>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void rename()}>Rename file to this</Button>
+        </div>
       ) : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-xs">
         {file.name !== shown ? <><dt className="text-muted-foreground">File name</dt><dd className="break-words">{file.name}</dd></> : null}

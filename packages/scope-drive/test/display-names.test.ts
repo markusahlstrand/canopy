@@ -12,6 +12,7 @@ import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/c
 import { ulid, type ScopeHost } from '@substrat-run/kernel';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
+import { fileNameFor } from '../spec/model.js';
 
 let dir: string;
 let host: ScopeHost;
@@ -138,5 +139,15 @@ describe('drive/rename-file and display names', () => {
     const feed = await stub.invoke<{ changes: { entityId: string; file?: FileRow | null }[] }>('drive/changes', { limit: 100 });
     const last = feed.changes.filter((c) => c.entityId === file.id).at(-1);
     expect(last?.file).toMatchObject({ suggested_name: 'Meeting notes.txt', pinned_name: '20261129_093011.txt' });
+  });
+});
+
+describe('fileNameFor', () => {
+  it('is the better name as a file name, with the file\'s own extension', () => {
+    expect(fileNameFor({ name: 'Scan_1.pdf' })).toBe('Scan_1.pdf');
+    expect(fileNameFor({ name: 'Scan_1.pdf', suggested_name: 'Telia invoice.pdf' })).toBe('Telia invoice.pdf');
+    expect(fileNameFor({ name: 'Scan_1.pdf', suggested_name: 'Telia invoice.pdf', pinned_name: 'Phone bill' })).toBe('Phone bill.pdf');
+    expect(fileNameFor({ name: 'Scan_1.PDF', pinned_name: 'Phone bill.pdf' })).toBe('Phone bill.pdf');
+    expect(fileNameFor({ name: 'README', pinned_name: 'Notes' })).toBe('Notes');
   });
 });

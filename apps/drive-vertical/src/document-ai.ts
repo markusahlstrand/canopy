@@ -31,7 +31,7 @@ import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelHost, ModelAttribution } from '@substrat-run/vertical-host/model';
 import { isLockedName } from './editable-text.js';
-import type { SpaceCategory } from '@canopy/scope-drive/spec/model';
+import { fileExtension, type SpaceCategory } from '@canopy/scope-drive/spec/model';
 
 /** The job's name under the drive module; one run per file. */
 export const AUTO_LABEL_JOB = 'auto-label';
@@ -140,8 +140,8 @@ export function parseAnalysis(raw: string, categories?: readonly SpaceCategory[]
 
 /** What a file name cannot hold on the systems a file is downloaded to, beside the path separators. */
 const UNNAMEABLE = /[\\/:*?"<>|]/g;
-/** The extension a name ends in — `.pdf`, `.tar.gz` counts as `.gz` — or '' when it has none. */
-export const extensionOf = (name: string): string => /(\.[A-Za-z0-9]{1,10})$/.exec(name)?.[1] ?? '';
+/** The extension a name ends in — the drive's own rule, shared with downloads. */
+export const extensionOf = fileExtension;
 
 /**
  * The name Document AI suggests, made into one safe path segment with the file's own extension —

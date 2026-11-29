@@ -69,6 +69,7 @@ import { CommandPalette } from './command-palette';
 import { ProcessingButton, ProcessingPanel, useProcessing } from './processing';
 import type { Me } from './api';
 import { kindOf, type FileItem } from './items';
+import { fileNameFor } from '@canopy/scope-drive/spec/model';
 import { betterName, betterNameSource, NameModeContext, originalName, shownName, type NameMode, type NamedFile } from './names';
 import {
   ApiError,
@@ -217,6 +218,7 @@ const fileItem = (file: DriveFile, mime?: string | null): FileItem => ({
   betterName: betterName(file),
   originalName: originalName(file),
   betterNameSource: betterNameSource(file),
+  downloadName: fileNameFor(file),
   // The listing has no MIME; use the filename until an opened version supplies one.
   kind: kindOf(mime, file.name),
   modified: file.current_version_id ? when(file.updated_at) : 'No content yet',
@@ -1224,7 +1226,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     if (action === 'Download' && !item.isFolder) {
       const link = document.createElement('a');
       link.href = contentUrl(item.id);
-      link.download = item.name;
+      link.download = item.downloadName ?? item.name;
       document.body.append(link);
       link.click();
       link.remove();
@@ -1841,6 +1843,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
             onSavingChange={onPreviewSaving}
             mode={previewMode}
             onModeChange={setPreviewMode}
+            canRename={!mirrored}
           />}
         </div>
       ) : null}

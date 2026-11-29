@@ -2,9 +2,11 @@ import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { knownLengthStream, type AttachmentOpenOptions, type OpenedAttachmentStream } from '@substrat-run/kernel';
 import { parseByteRange } from '@substrat-run/vertical-host';
+import { fileNameFor, type FileNames } from '@canopy/scope-drive/spec/model';
 
 export interface FileContentRecord {
-  file: { name: string };
+  /** The names a file goes by: a download is saved under its better one (`fileNameFor`). */
+  file: FileNames;
   version: { source: string; blob_ref: string | null; mime: string } | null;
 }
 
@@ -64,7 +66,7 @@ export function mountFileContent<E extends Env>(
     const activeType = ACTIVE_TYPES.includes(contentType.split(';')[0]!.trim().toLowerCase());
     const headers = new Headers({
       'content-type': contentType,
-      'content-disposition': `${activeType ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+      'content-disposition': `${activeType ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(fileNameFor(file))}`,
       'x-content-type-options': 'nosniff',
       'accept-ranges': 'bytes',
       etag: `"${opened.record.sha256}"`,

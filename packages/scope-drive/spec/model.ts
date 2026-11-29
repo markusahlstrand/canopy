@@ -33,6 +33,7 @@ export * from './flows.js';
 export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './graph.js';
+export * from './names.js';
 import { graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import { calendarEvent, calendarWindow, createEventInput, createTaskInput, task, updateEventInput, updateTaskInput } from './scheduling.js';

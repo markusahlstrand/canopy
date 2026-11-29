@@ -67,6 +67,35 @@ describe('FileNames', () => {
     expect(sent).toEqual([{ name: null, source: 'person' }, { name: null, source: 'person' }]);
   });
 
+  it('renames the file itself to its better name where the space allows it', async () => {
+    const pinned = { ...suggested, pinned_name: 'Phone bill' };
+    const calls: [string, string | undefined, unknown][] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push([url, init?.method, JSON.parse(String(init?.body))]);
+      return new Response(JSON.stringify({ ...pinned, name: 'Phone bill.pdf', pinned_name: 'Phone bill.pdf', original_name: pinned.name }));
+    }));
+    const onRenamed = vi.fn();
+    render(<FileNames file={pinned} canWrite canRename onRenamed={onRenamed} />);
+    // The pin was typed without the extension; the file name it becomes keeps the file's.
+    expect(screen.getByText('Downloads are saved as Phone bill.pdf. The file itself is still called Scan_20261103_142233.pdf.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Rename file to this' }));
+    await flush();
+    expect(calls).toEqual([['/api/files/f1', 'PATCH', { name: 'Phone bill.pdf' }]]);
+    expect(onRenamed).toHaveBeenCalledWith(expect.objectContaining({ name: 'Phone bill.pdf', original_name: 'Scan_20261103_142233.pdf' }));
+  });
+
+  it('shows why a rename was refused, and offers none in a connected space or once the names agree', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ title: 'Conflict', detail: "this folder already has a 'Telia invoice 2026-11.pdf'" }), { status: 409 })));
+    const view = render(<FileNames file={suggested} canWrite canRename />);
+    fireEvent.click(screen.getByRole('button', { name: 'Rename file to this' }));
+    await flush();
+    expect(screen.getByRole('alert').textContent).toContain('already has');
+    view.rerender(<FileNames file={suggested} canWrite canRename={false} />);
+    expect(screen.queryByRole('button', { name: 'Rename file to this' })).toBeNull();
+    view.rerender(<FileNames file={{ ...suggested, name: 'Telia invoice 2026-11.pdf' }} canWrite canRename />);
+    expect(screen.queryByRole('button', { name: 'Rename file to this' })).toBeNull();
+  });
+
   it('offers nothing to change to someone who may only read the file', () => {
     render(<FileNames file={suggested} canWrite={false} />);
     expect(screen.queryByRole('button')).toBeNull();

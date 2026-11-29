@@ -39,6 +39,7 @@ import { CommentsPanel } from './comments';
 import { FileDetailsPanel } from './file-details';
 import { FileNames } from './file-names';
 import { shownName, useNameMode } from './names';
+import { fileNameFor } from '@canopy/scope-drive/spec/model';
 import { FileGraphPanel } from './graph-review';
 import { VersionComparison } from './version-comparison';
 import { latestOnly } from './reads';
@@ -115,8 +116,11 @@ export function PreviewPanel({
   listed,
   mode = 'split',
   onModeChange,
+  canRename = false,
 }: {
   fileId: string;
+  /** The space lets files be renamed (not a connected space): offers "Rename file to this". */
+  canRename?: boolean;
   onClose: () => void;
   onError: (message: string | null) => void;
   onChanged?: () => void;
@@ -450,7 +454,7 @@ export function PreviewPanel({
         </div> : null}
         {version?.source === 'blob' ? (
           <Button variant="outline" size="sm" asChild>
-            <a href={contentUrl(fileId)} download={file?.name}>
+            <a href={contentUrl(fileId)} download={file ? fileNameFor(file) : undefined}>
               <Icon name="download" className="size-4" />
               Download
             </a>
@@ -493,7 +497,7 @@ export function PreviewPanel({
       {file ? <FileLinkAction key={file.id} fileId={file.id} /> : null}
 
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames file={file} canWrite={canWrite} onNamed={setFile} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
+        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames file={file} canWrite={canWrite} canRename={canRename} onNamed={setFile} onRenamed={(renamed) => { setFile(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
           !file ? <Empty>Loading…</Empty> : !version ? (
             <Empty>Nothing has been written to this file yet.</Empty>
           ) : selectedPlugin && file && version.source === 'blob' ? <SandboxPlugin key={`${selectedPlugin.id}:${pluginVersion.current}`} plugin={selectedPlugin} onSave={canWrite && editableTextMime(version.mime, file.name) ? savePluginText : undefined} file={{id: fileId, versionId: pluginVersion.current ?? version.id, name: file.name, mime: version.mime, size: version.size}} /> : shape === 'image' || shape === 'viewer' ? (
@@ -554,7 +558,7 @@ export function PreviewPanel({
                   {v.source === 'blob' && v.blob_ref ? (
                     <a
                       href={versionContentUrl(fileId, v.id)}
-                      download={file?.name}
+                      download={file ? fileNameFor(file) : undefined}
                       aria-label={`Download version from ${new Date(v.created_at).toLocaleString()}`}
                       className="ml-auto text-primary underline underline-offset-2"
                     >
