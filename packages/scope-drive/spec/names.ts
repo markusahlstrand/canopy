@@ -14,11 +14,25 @@ export interface FileNames {
   pinned_name?: string | null;
 }
 
-/** The extension a name ends in — `.pdf`; `.tar.gz` counts as `.gz` — or '' when it has none. */
-export const fileExtension = (name: string): string => /(\.[A-Za-z0-9]{1,10})$/.exec(name)?.[1] ?? '';
+/**
+ * The extension a name ends in — `.pdf`, `.webmanifest`; `.tar.gz` counts as `.gz` — or '' when
+ * it has none. Letters and digits after the last dot, of any length.
+ */
+export const fileExtension = (name: string): string => /(\.[A-Za-z0-9]+)$/.exec(name)?.[1] ?? '';
 
-export function fileNameFor(file: FileNames): string {
-  const better = (file.pinned_name ?? file.suggested_name ?? file.name).trim() || file.name;
-  const extension = fileExtension(file.name);
-  return extension && !better.toLowerCase().endsWith(extension.toLowerCase()) ? `${better}${extension}` : better;
+const endsWith = (name: string, extension: string) => name.toLowerCase().endsWith(extension.toLowerCase());
+
+/**
+ * `bytesName` names the bytes being saved when they are not the file's current version — an
+ * offline copy of an older version, say — so the name ends in THEIR extension: a better name
+ * that carries the current file's (as a suggestion does) has it swapped, never doubled.
+ */
+export function fileNameFor(file: FileNames, bytesName: string = file.name): string {
+  let better = (file.pinned_name ?? file.suggested_name ?? file.name).trim() || file.name;
+  const extension = fileExtension(bytesName);
+  const current = fileExtension(file.name);
+  if (current && !endsWith(current, extension) && endsWith(better, current) && better.length > current.length) {
+    better = better.slice(0, -current.length);
+  }
+  return extension && !endsWith(better, extension) ? `${better}${extension}` : better;
 }

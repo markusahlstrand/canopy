@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { FileNames, nameProblem } from './file-names';
 import { nameHint } from './names';
+import { PreviewPanel } from './preview';
 import type { DriveFile } from './api';
 
 const base: DriveFile = {
@@ -137,5 +138,45 @@ describe('names', () => {
     expect(nameHint(row, 'better')).toBe('Original name: DOC-1.pdf');
     expect(nameHint(row, 'original')).toBe('Better name: Lease.pdf');
     expect(nameHint({ name: 'a.pdf' }, 'better')).toBe('');
+  });
+});
+
+describe('PreviewPanel and a name save', () => {
+  it('keeps a pinned name when a read asked before the pin lands after it', async () => {
+    const version = { id: 'v1', file_id: 'f1', source: 'blob', blob_ref: 'b', mime: 'application/octet-stream', size: 3, created_at: base.created_at, keep: 0 };
+    let held: ((response: Response) => void) | null = null;
+    let fileReads = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const json = (body: unknown) => Promise.resolve(new Response(JSON.stringify(body)));
+      if (url.endsWith('/plugins')) return json({ plugins: [] });
+      if (url.endsWith('/details')) return json({ fileId: 'f1', description: '', labels: [], revision: 0, canWrite: true });
+      if (url.endsWith('/graph')) return json({ claims: [], entities: [] });
+      if (url.endsWith('/display-name')) {
+        const { name } = JSON.parse(String(init?.body)) as { name: string };
+        return json({ fileId: 'f1', file: { ...suggested, pinned_name: name }, changed: true });
+      }
+      if (url.endsWith('/files/f1')) {
+        // The first read opens the panel; the second, asked by a listing change, is held on the wire.
+        if (++fileReads === 1) return json({ file: suggested, version, canWrite: true });
+        return new Promise<Response>((resolve) => { held = resolve; });
+      }
+      return json({});
+    }));
+    const props = { fileId: 'f1', onClose: () => {}, onError: () => {} };
+    const view = render(<PreviewPanel {...props} listed={{ name: suggested.name, currentVersionId: 'v1' }} />);
+    await screen.findByRole('heading', { name: 'Telia invoice 2026-11.pdf' });
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    // The listing moves on (a rename elsewhere, say): the panel asks for the file again.
+    view.rerender(<PreviewPanel {...props} listed={{ name: 'renamed elsewhere.pdf', currentVersionId: 'v1' }} />);
+    await flush();
+    expect(held).not.toBeNull();
+    // While that read is out, the person keeps the file's own name.
+    fireEvent.click(await screen.findByRole('button', { name: "keep the file's own name" }));
+    await flush();
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('Scan_20261103_142233.pdf');
+    // The read asked before the pin answers with the names as they were then.
+    held!(new Response(JSON.stringify({ file: suggested, version, canWrite: true })));
+    await flush();
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('Scan_20261103_142233.pdf');
   });
 });

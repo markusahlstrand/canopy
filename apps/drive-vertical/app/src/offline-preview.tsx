@@ -45,7 +45,7 @@ function SavedOfflinePreview({ file, principal, space, onClose }: OfflinePreview
           : url && cached.mime.startsWith('image/') ? <img src={url} alt={file.name} className="min-h-0 flex-1 object-contain p-4" />
           : url && cached.mime === 'application/pdf' ? <iframe src={url} title={file.name} className="min-h-0 flex-1 border-0" />
           : <p className="min-h-0 flex-1 p-4 text-sm">Preview is unavailable for this file type. You can download the saved version.</p>}
-        {url ? <a href={url} download={fileNameFor(file)} className="m-4 inline-flex w-fit items-center rounded-md border px-3 py-2 text-sm">Download saved version</a> : null}
+        {url ? <a href={url} download={fileNameFor(file, cached.name)} className="m-4 inline-flex w-fit items-center rounded-md border px-3 py-2 text-sm">Download saved version</a> : null}
       </>}
   </section>;
 }

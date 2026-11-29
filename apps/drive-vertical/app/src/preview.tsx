@@ -164,6 +164,25 @@ export function PreviewPanel({
   const [csvSelection, setCsvSelection] = useState<{ fileId: string; delimiter: CsvDelimiter } | null>(null);
   const [file, setFile] = useState<DriveFile | null>(null);
   const names = useNameMode();
+  /**
+   * Name writes this panel accepted (a pin, a rename), and the last one's row. A read asked
+   * before the latest write answers with the names as they were, so it brings in everything
+   * else (a new version, a timestamp) but keeps the names the write set.
+   */
+  const nameWrites = useRef(0);
+  const lastNamed = useRef<DriveFile | null>(null);
+  const acceptNamed = (named: DriveFile) => {
+    if (named.id !== shownFileId.current) return;
+    nameWrites.current++;
+    lastNamed.current = named;
+    setFile(named);
+  };
+  const fromRead = (read: DriveFile, askedAt: number): DriveFile => {
+    const named = lastNamed.current;
+    if (askedAt === nameWrites.current || !named || named.id !== read.id) return read;
+    return { ...read, name: named.name, suggested_name: named.suggested_name, suggested_version_id: named.suggested_version_id,
+      pinned_name: named.pinned_name, original_name: named.original_name };
+  };
   const [version, setVersion] = useState<FileVersion | null>(null);
   const [versions, setVersions] = useState<FileVersion[] | null>(null);
   const [extracted, setExtracted] = useState<FileTextRow | null | undefined>(undefined);
@@ -259,6 +278,7 @@ export function PreviewPanel({
     const shown = version?.id ?? null;
     if (listed.name === file.name && listed.currentVersionId === shown) return;
     const ticket = meta.take();
+    const askedAt = nameWrites.current;
     let superseded = false;
     getFile(fileId)
       .then((got) => {
@@ -271,7 +291,7 @@ export function PreviewPanel({
           // The body effect only reads on the Preview tab; the Table tab needs the new text too.
           if (tabRef.current === 'table' && got.version) readTableBody(got.version.id);
         }
-        setFile(got.file); setVersion(got.version); setCanWrite(got.canWrite === true);
+        setFile(fromRead(got.file, askedAt)); setVersion(got.version); setCanWrite(got.canWrite === true);
       })
       // A failed background re-read leaves the panel as it was; the next listing change retries.
       .catch(() => {});
@@ -402,9 +422,10 @@ export function PreviewPanel({
       textReads.invalidate();
       setBody(null);
       setExtracted(undefined);
+      const askedAt = nameWrites.current;
       const [got, history] = await Promise.all([getFile(fileId), fileVersionsPage(fileId)]);
       if (!meta.current(ticket) || !versionReads.current(versionsTicket)) return;
-      setFile(got.file);
+      setFile(fromRead(got.file, askedAt));
       setVersion(got.version);
       setCanWrite(got.canWrite === true);
       setVersions(history.versions);
@@ -420,11 +441,12 @@ export function PreviewPanel({
 
   const reloadText = async () => {
     const ticket = meta.take();
+    const askedAt = nameWrites.current;
     const got = await getFile(fileId);
     if (!meta.current(ticket)) return;
     bodyReads.invalidate(); textReads.invalidate(); versionReads.invalidate();
     setBody(null); setExtracted(undefined); setVersions(null); setHistoryNext(null);
-    setFile(got.file); setVersion(got.version); setCanWrite(got.canWrite === true);
+    setFile(fromRead(got.file, askedAt)); setVersion(got.version); setCanWrite(got.canWrite === true);
     setEditing(false); onChanged?.();
   };
 
@@ -500,7 +522,7 @@ export function PreviewPanel({
       {file ? <FileLinkAction key={file.id} fileId={file.id} /> : null}
 
       <div className="min-h-0 flex-1 overflow-auto p-3">
-        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames key={fileId} file={file} canWrite={canWrite} canRename={canRename} onNamed={(named) => { if (named.id === shownFileId.current) setFile(named); }} onRenamed={(renamed) => { if (renamed.id !== shownFileId.current) return; setFile(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
+        {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames key={fileId} file={file} canWrite={canWrite} canRename={canRename} onNamed={acceptNamed} onRenamed={(renamed) => { if (renamed.id !== shownFileId.current) return; acceptNamed(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
           !file ? <Empty>Loading…</Empty> : !version ? (
             <Empty>Nothing has been written to this file yet.</Empty>
           ) : selectedPlugin && file && version.source === 'blob' ? <SandboxPlugin key={`${selectedPlugin.id}:${pluginVersion.current}`} plugin={selectedPlugin} onSave={canWrite && editableTextMime(version.mime, file.name) ? savePluginText : undefined} file={{id: fileId, versionId: pluginVersion.current ?? version.id, name: file.name, mime: version.mime, size: version.size}} /> : shape === 'image' || shape === 'viewer' ? (

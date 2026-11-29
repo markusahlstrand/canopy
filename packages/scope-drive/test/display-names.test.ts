@@ -149,5 +149,16 @@ describe('fileNameFor', () => {
     expect(fileNameFor({ name: 'Scan_1.pdf', suggested_name: 'Telia invoice.pdf', pinned_name: 'Phone bill' })).toBe('Phone bill.pdf');
     expect(fileNameFor({ name: 'Scan_1.PDF', pinned_name: 'Phone bill.pdf' })).toBe('Phone bill.pdf');
     expect(fileNameFor({ name: 'README', pinned_name: 'Notes' })).toBe('Notes');
+    // An extension of any length survives.
+    expect(fileNameFor({ name: 'app.webmanifest', pinned_name: 'Application manifest' })).toBe('Application manifest.webmanifest');
+  });
+
+  it('ends in the extension of the bytes saved, when they are another version\'s', () => {
+    // The current file is a .docx; the saved copy is an older PDF.
+    const file = { name: 'report.docx', suggested_name: 'Quarterly report.docx' };
+    expect(fileNameFor(file, 'report.pdf')).toBe('Quarterly report.pdf');
+    expect(fileNameFor({ ...file, pinned_name: 'Q3' }, 'report.pdf')).toBe('Q3.pdf');
+    expect(fileNameFor({ name: 'report.docx' }, 'report.pdf')).toBe('report.pdf');
+    expect(fileNameFor(file, 'report.docx')).toBe('Quarterly report.docx');
   });
 });
