@@ -17,7 +17,7 @@ export function nameProblem(name: string): string | null {
 /**
  * A file's names, in the Details tab: the one it is shown by and where that came from, its own
  * and original names, Document AI's suggestion, and a name of the person's own to pin. Pinning
- * never renames the file — WebDAV, a connector and a download still see its own name — so it
+ * never renames the file — WebDAV and a connector still see its own name — so it
  * works in a connected space too.
  */
 export function FileNames({ file, canWrite, canRename = false, offline = false, onNamed, onRenamed }: {

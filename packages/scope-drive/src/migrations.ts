@@ -425,7 +425,7 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   /**
    * Better names for files that arrive named by a scanner, a bank export or a connector
    * ("Scan_20261103_142233.pdf", "DOC-2026-0001234.pdf"). A name to SHOW, beside the file's
-   * own: `name` stays what WebDAV, a connector and a download see, so a connected space that
+   * own: `name` stays what WebDAV and a connector see, so a connected space that
    * cannot be renamed still reads well.
    *
    * - `suggested_name`: Document AI's name for the content of `suggested_version_id`.

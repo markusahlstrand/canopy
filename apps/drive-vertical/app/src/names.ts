@@ -1,6 +1,6 @@
 /**
- * Which name a file is shown by. A file keeps its own `name` — what WebDAV, a connector and a
- * download see — and may carry better ones beside it (`drive/set-file-name`): Document AI's
+ * Which name a file is shown by. A file keeps its own `name` — what WebDAV and a connector
+ * see — and may carry better ones beside it (`drive/set-file-name`): Document AI's
  * suggestion, and a name a person pinned, which wins. `original_name` is the name before a
  * person first renamed it.
  *

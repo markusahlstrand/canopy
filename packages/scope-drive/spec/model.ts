@@ -893,7 +893,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * Give a file a better name to show, without renaming it. The AI's call stores a suggestion
    * for the version it read (null takes it back); a person's pins a name (null unpins, and the
    * suggestion shows again). A pin is never replaced by the AI, and the file's own `name` —
-   * what WebDAV, a connector and a download see — is never touched, so this works in a
+   * what WebDAV and a connector see — is never touched, so this works in a
    * connected space that cannot be renamed.
    */
   'drive/set-file-name': {

@@ -1,7 +1,7 @@
 /**
  * Display names (`drive/set-file-name`): a better name to show beside a file's own. Document
  * AI suggests one for the version it read, a person pins one, and neither touches `name` —
- * what WebDAV, a connector and a download see. Refusals are covered by the conformance kit.
+ * what WebDAV and a connector see. Refusals are covered by the conformance kit.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
