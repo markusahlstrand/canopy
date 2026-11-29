@@ -116,6 +116,30 @@
               "string",
               "null"
             ]
+          },
+          "suggested_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "suggested_version_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "original_name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -126,7 +150,11 @@
           "created_at",
           "updated_at",
           "state",
-          "deleted_at"
+          "deleted_at",
+          "suggested_name",
+          "suggested_version_id",
+          "pinned_name",
+          "original_name"
         ],
         "additionalProperties": false
       },

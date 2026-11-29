@@ -328,7 +328,7 @@ describe('changes show before they are saved', () => {
     await act(async () => pending.splice(index, 1)[0]!.resolve(body, code));
     await flush();
   };
-  const rowAction = async (name: string, action: string) => {
+  const rowAction = async (name: string | RegExp, action: string) => {
     fireEvent.contextMenu(fileRow(name));
     fireEvent.click(screen.getByRole('menuitem', { name: action }));
     await flush();
@@ -375,6 +375,22 @@ describe('changes show before they are saved', () => {
     expect(names()).toEqual(['new.txt']);
     expect(screen.queryByText('Saving…')).toBeNull();
     expect(status()).toContain('All changes saved');
+  });
+
+  it('shows the new name at once on a file that was shown by a suggested name', async () => {
+    await renderDrive([], [{ ...file('01A', 'scan_001.pdf'), suggested_name: 'Telia invoice.pdf' }]);
+    expect(screen.getByText('Telia invoice.pdf')).toBeTruthy();
+    await rowAction(/Telia invoice/, 'Rename');
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: 'Phone bill.pdf' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await flush();
+    // Renaming pins the name, so the suggestion no longer stands in front of it.
+    expect(screen.getByText('Phone bill.pdf')).toBeTruthy();
+    expect(screen.queryByText('Telia invoice.pdf')).toBeNull();
+    // And the name it came with is the one "Original names" shows.
+    fireEvent.click(screen.getByRole('button', { name: 'Show original names' }));
+    await flush();
+    expect(screen.getByText('scan_001.pdf')).toBeTruthy();
   });
 
   it('sends two changes to one file in the order they were made', async () => {
@@ -424,6 +440,10 @@ describe('changes show before they are saved', () => {
   it('keeps the dialog open for a name that cannot be one, or is already beside it', async () => {
     await renderDrive([], [file('01A', 'a.txt'), file('01B', 'b.txt')]);
     await rename('a.txt', 'a/b.txt');
+    expect(screen.getByRole('alert').textContent).toMatch(/one segment/);
+    fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: 'a\\b.txt' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
+    await flush();
     expect(screen.getByRole('alert').textContent).toMatch(/one segment/);
     fireEvent.change(screen.getByRole('textbox', { name: 'Rename file' }), { target: { value: 'b.txt' } });
     fireEvent.click(screen.getByRole('button', { name: 'Rename' }));
@@ -554,6 +574,41 @@ describe('the files-as-tags view', () => {
     expect(screen.getByText('first.pdf')).toBeTruthy();
     expect(screen.getByText('second.pdf')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Load more files' })).toBeNull();
+  });
+});
+
+describe('better and original names', () => {
+  const toggle = () => screen.getByRole('button', { name: 'Show original names' });
+  const files = [
+    { ...file('01S', 'Scan_20261103_142233.pdf'), suggested_name: 'Telia invoice 2026-11.pdf', suggested_version_id: '01V', pinned_name: null, original_name: null },
+    { ...file('01R', 'Lease.pdf'), suggested_name: 'Flat lease.pdf', suggested_version_id: '01V', pinned_name: 'Lease.pdf', original_name: 'DOC-0001234.pdf' },
+    // A row cached before names existed: none of the new fields.
+    file('01P', 'plain.txt'),
+  ];
+
+  it('shows better names, switches to the names files came with, and remembers it', async () => {
+    await renderDrive([], files);
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByText('Telia invoice 2026-11.pdf')).toBeTruthy();
+    expect(screen.getByText('Lease.pdf')).toBeTruthy();
+    expect(screen.getByText('plain.txt')).toBeTruthy();
+    expect(screen.queryByText('Scan_20261103_142233.pdf')).toBeNull();
+    // The other name is a hover away.
+    expect(screen.getByText('Telia invoice 2026-11.pdf').closest('[title]')?.getAttribute('title'))
+      .toBe('Name suggested by Document AI\nOriginal name: Scan_20261103_142233.pdf');
+
+    fireEvent.click(toggle());
+    await flush();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByText('Scan_20261103_142233.pdf')).toBeTruthy();
+    expect(screen.getByText('DOC-0001234.pdf')).toBeTruthy();
+    expect(screen.queryByText('Telia invoice 2026-11.pdf')).toBeNull();
+    expect(JSON.parse(localStorage.getItem('canopy.drive.view')!).names).toBe('original');
+
+    fireEvent.click(toggle());
+    await flush();
+    expect(screen.getByText('Telia invoice 2026-11.pdf')).toBeTruthy();
+    expect(JSON.parse(localStorage.getItem('canopy.drive.view')!).names).toBeUndefined();
   });
 });
 

@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react';
+import { nameHint, useNameMode } from './names';
+import { ShownName } from './shown-name';
 import { Badge, Button, Icon, Input } from '@canopy/ui';
 import { ApiError, fileDetails, updateFileDetails } from './api';
 import { FileIcon } from './file-icon';
@@ -38,6 +40,7 @@ export function AllFilesTable({ files, below, sort, onSort, onOpen, loading, mor
   /** What to say when there are no files, instead of the folder wording. */
   empty?: string;
 }) {
+  const names = useNameMode();
   const [picked, setPicked] = useState<string[]>([]);
   // One row's tag edit at a time: the open input, the save in flight, and what went wrong.
   const [adding, setAdding] = useState<{ id: string; draft: string } | null>(null);
@@ -141,7 +144,7 @@ export function AllFilesTable({ files, below, sort, onSort, onOpen, loading, mor
               <td className="px-3 py-1.5">
                 <button type="button" className="flex w-full min-w-0 items-center gap-2 text-left" onClick={() => onOpen(file.id)}>
                   <FileIcon kind={file.kind} />
-                  <span className="block min-w-0 truncate font-medium">{file.name}</span>
+                  <span className="block min-w-0 truncate font-medium" title={nameHint(file, names) || undefined}><ShownName file={file} names={names} /></span>
                   {mark?.(file) ? <span className="shrink-0" title={mark(file)!}><Badge variant="outline" className="gap-1 text-[11px] font-normal"><Icon name="sparkles" className="size-3" />AI</Badge><span className="sr-only">{mark(file)}</span></span> : null}
                 </button>
                 {/* Below `md` the tags column is gone; the tags go under the name instead. */}

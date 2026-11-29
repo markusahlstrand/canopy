@@ -165,6 +165,7 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
     'drive/settle-folder-refresh': { outcome: 'checked' },
     'drive/ensure-file': { name: 'conformance' },
     'drive/set-file-category': { category: 'conformance', source: 'person' },
+    'drive/set-file-name': { name: 'Conformance name.pdf', source: 'person' },
     // A version id that is not the file's: the allowed half is then refused as a conflict, after
     // the permission check the pair measures.
     'drive/record-graph-suggestions': { versionId: 'conformance', extractedBy: 'conformance', entities: [], claims: [] },

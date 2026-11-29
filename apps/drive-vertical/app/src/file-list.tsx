@@ -33,6 +33,8 @@ import { FileIcon } from './file-icon';
 import { SearchHighlight } from './search-highlight';
 import { isPlaceholder } from './pending-writes';
 import { SavingMark } from './save-status';
+import { nameHint, useNameMode } from './names';
+import { ShownName } from './shown-name';
 import { AiLabelContext, EntityExtractionContext } from './ai-label';
 import { ActionMenuItems, actionsFor, type PluginMenuItem, type SortKey, type SortState } from './file-table';
 
@@ -147,6 +149,7 @@ export function FileList({
   const table = useRef<SubEntityTable<FileItem, SortKey>>(null);
   const aiLabel = useContext(AiLabelContext);
   const aiExtract = useContext(EntityExtractionContext);
+  const names = useNameMode();
   const rows = useRef(files);
   const latest = useRef({ files, selection, sort, onSelectionChange, onOpen, onSort, onMove, previewOpen, trashed, tree });
   // Refresh after commit, before the effects below read them: a render React throws away
@@ -364,8 +367,8 @@ export function FileList({
               <FileIcon kind={f.kind} />
               <div className="min-w-0">
                 <span className="flex items-center gap-1.5">
-                  <span className="block max-w-[calc(100vw-9rem)] truncate font-medium md:max-w-none">
-                    {searchQuery ? <SearchHighlight text={f.name} query={searchQuery} mode="prefix" /> : f.name}
+                  <span className="block max-w-[calc(100vw-9rem)] truncate font-medium md:max-w-none" title={nameHint(f, names) || undefined}>
+                    <ShownName file={f} names={names} searchQuery={searchQuery} />
                   </span>
                   {f.saving ? <SavingMark /> : null}
                 </span>

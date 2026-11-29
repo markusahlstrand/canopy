@@ -6,7 +6,7 @@ import { createFolder, moveFile, moveFolder, renameFile, renameFolder, restoreFi
 import { placeholderId, write } from './pending-writes';
 
 export type DrivePatch =
-  | { kind: 'rename'; id: string; name: string }
+  | { kind: 'rename'; id: string; name: string; isFolder: boolean }
   | { kind: 'trash'; id: string }
   | { kind: 'restore'; id: string }
   | { kind: 'move'; id: string; to: string }
@@ -18,11 +18,22 @@ export type DrivePatch =
  */
 export type Listing = { kind: 'folder'; folderId: string } | { kind: 'space' } | { kind: 'trash' };
 
+/**
+ * A row as the scope will store it once renamed. Renaming a file also pins the new name and keeps
+ * the one it came with (`drive/rename-file`): without that, a file shown by a suggested or pinned
+ * name would go on showing it until the save landed.
+ */
+function renamed<T extends { name: string; original_name?: string | null }>(row: T, name: string, isFolder: boolean): T {
+  if (isFolder || row.name === name) return { ...row, name };
+  const first = row.original_name ?? row.name;
+  return { ...row, name, pinned_name: name, original_name: first === name ? null : first };
+}
+
 /** The rows with the changes applied. The same array when none of them touches it. */
 export function patchRows<T extends { id: string; name: string }>(rows: T[], patches: readonly DrivePatch[], listing: Listing): T[] {
   return patches.reduce((current, patch) => {
     if (patch.kind === 'new-folder' || !current.some(row => row.id === patch.id)) return current;
-    if (patch.kind === 'rename') return current.map(row => (row.id === patch.id ? { ...row, name: patch.name } : row));
+    if (patch.kind === 'rename') return current.map(row => (row.id === patch.id ? renamed(row, patch.name, patch.isFolder) : row));
     const leaves = patch.kind === 'trash' ? listing.kind !== 'trash'
       : patch.kind === 'restore' ? listing.kind === 'trash'
         : listing.kind === 'folder' && patch.to !== listing.folderId;
@@ -50,7 +61,7 @@ export const savingIds = (patches: readonly DrivePatch[]): ReadonlySet<string> =
  * it also knows the pages not loaded and the names held by files in the Trash.
  */
 export function nameRefusal(name: string, kind: 'file' | 'folder', siblings: readonly { name: string }[]): string | null {
-  if (name.includes('/') || name === '.' || name === '..') return 'A name is one segment: no slashes, and not . or ..';
+  if (/[/\\]/.test(name) || name === '.' || name === '..') return 'A name is one segment: no slashes, and not . or ..';
   return siblings.some(row => row.name === name) ? `This folder already has a ${kind} named “${name}”.` : null;
 }
 
@@ -60,7 +71,7 @@ const send = (key: string, label: string, patch: DrivePatch, run: (site: string 
 interface Target { id: string; name: string; isFolder: boolean }
 
 export const driveWrites = {
-  rename: ({ id, name, isFolder }: Target, to: string) => send(id, `Rename “${name}” to “${to}”`, { kind: 'rename', id, name: to },
+  rename: ({ id, name, isFolder }: Target, to: string) => send(id, `Rename “${name}” to “${to}”`, { kind: 'rename', id, name: to, isFolder },
     site => (isFolder ? renameFolder(id, to, site) : renameFile(id, to, site))),
   trash: ({ id, name }: Target) => send(id, `Move “${name}” to Trash`, { kind: 'trash', id }, site => trashFile(id, site)),
   restore: ({ id, name }: Target) => send(id, `Restore “${name}”`, { kind: 'restore', id }, site => restoreFile(id, site)),
