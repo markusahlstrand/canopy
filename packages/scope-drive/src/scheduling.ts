@@ -128,8 +128,10 @@ function removeTask(ctx: OperationContext, id: string): void {
 }
 
 /**
- * A task is assigned to someone the space knows by name: a person who has signed in here, or the
- * caller. An id nobody answers to would show as a task that is somebody's and nobody's.
+ * A task is assigned to someone the space has seen: a person who has signed in here, or the
+ * caller. That is the roster a share picks from, and like it includes a person whose issuer
+ * released neither name nor address. An id nobody answers to would show as a task that is
+ * somebody's and nobody's.
  */
 function assertAssignable(ctx: OperationContext, assignee: string): void {
   if (assignee === ctx.principal) return;

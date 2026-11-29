@@ -141,8 +141,12 @@ describe('tasks', () => {
     await expect(createTask(w.owner.scope, { title: 'Nope', assignee: stranger })).rejects.toThrow('someone in this space');
     const task = await createTask(w.owner.scope, { title: 'Water plants' });
     await expect(w.owner.scope.invoke('drive/update-task', { taskId: task.id, revision: 1, assignee: stranger })).rejects.toThrow('someone in this space');
-    // A member who has not signed in yet is not known by name either.
+    // A member who has not signed in yet is not on the roster either.
     await expect(w.owner.scope.invoke('drive/update-task', { taskId: task.id, revision: 1, assignee: w.member.id })).rejects.toThrow('someone in this space');
+    // Once they have, they can be: also when their issuer says neither name nor address, as in a share.
+    await w.member.scope.invoke('drive/record-person', {});
+    const given = await w.owner.scope.invoke<Task>('drive/update-task', { taskId: task.id, revision: 1, assignee: w.member.id });
+    expect(given.assignee).toBe(w.member.id);
   });
 
   it('leaves a person’s tasks unassigned when they are removed from the space', async () => {

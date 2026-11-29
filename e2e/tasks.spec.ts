@@ -18,7 +18,7 @@ async function addTask(list: Locator, title: string, choose: { space?: string; a
 test('a task is assigned to a person of its space, and all of a login’s spaces read as one list', async ({ page, browser }, info) => {
   const prefix = info.project.name;
   const space = `${prefix} Task space`;
-  const mine = `${prefix} Pay rent`, theirs = `${prefix} Ship the release`;
+  const mine = `${prefix} Pay rent`, theirs = `${prefix} Ship the release`, alsoMine = `${prefix} Review the budget`;
   const editorContext = await browser.newContext({ viewport: page.viewportSize() });
   try {
     await signIn(page);
@@ -45,11 +45,14 @@ test('a task is assigned to a person of its space, and all of a login’s spaces
     const other = list.getByRole('region', { name: space, exact: true });
     await expect(row(other, theirs).getByLabel(`Assigned to ${prefix} editor`)).toBeVisible();
     await expect(row(home, theirs)).toHaveCount(0);
+    await addTask(list, alsoMine, { space, assignee: 'Local Owner (you)' });
+    await saved(page);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
     // The owner is a different principal in each space, and "mine" still means theirs.
     await list.getByRole('checkbox', { name: 'Assigned to me', exact: true }).click();
-    await expect(row(list, mine)).toBeVisible();
+    await expect(row(home, mine)).toBeVisible();
+    await expect(row(other, alsoMine)).toBeVisible();
     await expect(row(list, theirs)).toHaveCount(0);
     await list.getByRole('checkbox', { name: 'Assigned to me', exact: true }).click();
 
@@ -59,12 +62,14 @@ test('a task is assigned to a person of its space, and all of a login’s spaces
     await editorList.getByRole('checkbox', { name: 'Assigned to me', exact: true }).click();
     await expect(row(editorList, theirs)).toBeVisible();
     await expect(row(editorList, mine)).toHaveCount(0);
+    await expect(row(editorList, alsoMine)).toHaveCount(0);
     await editorList.getByRole('checkbox', { name: `Mark as done: ${theirs}`, exact: true }).click();
     await saved(editor);
 
     // Back to one space: the new one, where that task is no longer open and the home task never was.
     await list.getByRole('button', { name: 'This space', exact: true }).click();
-    await expect(list.getByText('Nothing to do', { exact: true })).toBeVisible();
+    await expect(row(list, alsoMine)).toBeVisible();
+    await expect(row(list, theirs)).toHaveCount(0);
     await list.getByRole('checkbox', { name: 'Show completed', exact: true }).click();
     await expect(row(list, theirs).getByLabel(`Assigned to ${prefix} editor`)).toBeVisible();
     await expect(row(list, mine)).toHaveCount(0);

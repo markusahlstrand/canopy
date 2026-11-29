@@ -248,7 +248,7 @@ describe('tasks across spaces', () => {
 
   /** Two spaces: the one on screen and another, where the reader is a different principal. */
   function mockSpaces(change: (all: AllTasks) => AllTasks = all => all, patched?: unknown) {
-    const all = change({
+    const all = (): AllTasks => change({
       unavailable: [],
       spaces: [
         { slug: 'home', name: 'Home', current: true, me: 'me-home', canWrite: true, people: [{ principal: 'me-home', name: 'Markus', email: null }],
@@ -260,7 +260,7 @@ describe('tasks across spaces', () => {
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET';
       if (url === '/api/people') return new Response(JSON.stringify({ people: [] }));
-      if (url.startsWith('/api/all-tasks')) return new Response(JSON.stringify(all));
+      if (url.startsWith('/api/all-tasks')) return new Response(JSON.stringify(all()));
       if (method === 'POST') {
         const body = JSON.parse(init!.body as string) as { title: string; due: string | null; assignee?: string };
         return new Response(JSON.stringify(task({ id: 'new', title: body.title, due: body.due, assignee: body.assignee ?? null })));
@@ -325,6 +325,30 @@ describe('tasks across spaces', () => {
     expect(within(screen.getByRole('region', { name: 'Work' })).getByText('Book the offsite')).toBeTruthy();
     await waitFor(() => expect(sentTo(fetch, 'POST')).toEqual([['/api/tasks', 'work']]));
     expect(JSON.parse(fetch.mock.calls.find(([, init]) => init?.method === 'POST')![1]!.body as string)).toEqual({ title: 'Book the offsite', due: null, assignee: 'w2' });
+  });
+
+  it('keeps the space the reader chose when a read comes back without it, rather than sending the task elsewhere', async () => {
+    let reads = 0;
+    const fetch = mockSpaces(all => (reads++ === 0 ? all : { unavailable: ['Work'], spaces: all.spaces.filter(space => space.slug !== 'work') }));
+    localStorage.setItem('canopy.tasks.scope', 'all');
+    render(<TasksView sites={sites} />);
+    await screen.findByRole('region', { name: 'Work' });
+    fireEvent.change(screen.getByLabelText('Space'), { target: { value: 'work' } });
+    fireEvent.change(screen.getByLabelText('New task'), { target: { value: 'Book the offsite' } });
+
+    // Any re-read will do; this one comes back without Work.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show completed' }));
+    await screen.findByText(/Tasks in Work could not be read just now/);
+    expect((screen.getByLabelText('Space') as HTMLSelectElement).selectedOptions[0]!.text).toBe('Work (not available)');
+    expect(screen.getByRole('button', { name: 'Add' }).hasAttribute('disabled')).toBe(true);
+    expect((screen.getByLabelText('Assign to') as HTMLSelectElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByLabelText('New task').closest('form')!);
+    expect(sentTo(fetch, 'POST')).toEqual([]);
+
+    // Choosing a space that is there is a choice; falling back to one is not.
+    fireEvent.change(screen.getByLabelText('Space'), { target: { value: 'home' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(sentTo(fetch, 'POST')).toEqual([['/api/tasks', undefined]]));
   });
 
   it('sends a change to the space the task is in', async () => {

@@ -286,15 +286,18 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
   const [title, setTitle] = useState('');
   const [due, setDue] = useState('');
   const [frequency, setFrequency] = useState<TaskFrequency | ''>('');
-  const [key, setKey] = useState<string | null>(null);
+  // The space the reader picked, by name too: if a later read comes back without it, it is still
+  // what they chose, and the task must not quietly go to another space with other readers.
+  const [picked, setPicked] = useState<{ key: string; name: string } | null>(null);
   const [assignee, setAssignee] = useState('');
   const input = useRef<HTMLInputElement>(null);
-  const list = lists.find(l => l.key === key) ?? lists.find(l => !l.other) ?? lists[0]!;
+  const choice = chooseSpace ? picked : null;
+  const list = choice ? lists.find(l => l.key === choice.key) ?? null : lists.find(l => !l.other) ?? lists[0]!;
   // Someone picked in one space is nobody in another.
-  const chosen = assignable(list.people, list.me).some(person => person.principal === assignee) ? assignee : '';
+  const chosen = list && assignable(list.people, list.me).some(person => person.principal === assignee) ? assignee : '';
   const submit = () => {
     const trimmed = title.trim();
-    if (!trimmed) return;
+    if (!trimmed || !list) return;
     onAdd(list, {
       title: trimmed,
       // A repeat counts from a date: without one, it starts today.
@@ -306,13 +309,15 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
   };
   return <form onSubmit={e => { e.preventDefault(); submit(); }} className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
     <Input ref={input} value={title} onChange={e => setTitle(e.currentTarget.value)} placeholder="Add a task" aria-label="New task" maxLength={500} className="min-w-48 flex-1" />
-    {chooseSpace ? <select aria-label="Space" value={list.key} onChange={e => { setKey(e.currentTarget.value); setAssignee(''); }} className={cn(FIELD, 'min-w-0 max-w-44')}>
+    {chooseSpace ? <select aria-label="Space" value={choice?.key ?? list!.key} className={cn(FIELD, 'min-w-0 max-w-44')}
+      onChange={e => { const next = lists.find(l => l.key === e.currentTarget.value); if (next) setPicked({ key: next.key, name: next.name }); setAssignee(''); }}>
       {lists.map(l => <option key={l.key} value={l.key}>{l.name}</option>)}
+      {choice && !list ? <option value={choice.key}>{choice.name} (not available)</option> : null}
     </select> : null}
-    <AssigneeSelect value={chosen} onChange={setAssignee} people={list.people} me={list.me} className="max-w-44" />
+    <AssigneeSelect value={chosen} onChange={setAssignee} people={list?.people ?? []} me={list?.me ?? null} disabled={!list} className="max-w-44" />
     <Input type="date" value={due} onChange={e => setDue(e.currentTarget.value)} aria-label="Due date" className="w-40" />
     <RepeatSelect value={frequency} onChange={next => { setFrequency(next); if (next && !due) setDue(today()); }} />
-    <Button type="submit" size="sm" disabled={!title.trim()}><Icon name="plus" size={15} /> Add</Button>
+    <Button type="submit" size="sm" disabled={!title.trim() || !list}><Icon name="plus" size={15} /> Add</Button>
   </form>;
 }
 
