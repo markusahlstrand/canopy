@@ -1,0 +1,107 @@
+/**
+ * Changes to a space's tasks and events: how each looks before the server has answered, and how
+ * it is sent. See `pending-writes.ts` for the queue they share.
+ */
+import {
+  ApiError, createEvent, createTask, deleteEvent, deleteTask, updateEvent, updateTask,
+  type CalendarEvent, type EventInput, type Task, type TaskChange,
+} from './api';
+import { explainWrite, onReset, placeholderId, write } from './pending-writes';
+
+export type SchedulePatch =
+  | { kind: 'task-add'; task: Task }
+  | { kind: 'task-change'; id: string; change: Partial<Task> }
+  | { kind: 'task-remove'; id: string }
+  | { kind: 'event-add'; event: CalendarEvent }
+  | { kind: 'event-change'; id: string; change: Partial<CalendarEvent> }
+  | { kind: 'event-remove'; id: string };
+
+/** A refusal in words: a stale edit is a reason to look again, not an error to puzzle over. */
+export function scheduleErrorText(error: unknown, what: 'task' | 'event'): string {
+  if (error instanceof ApiError && error.status === 409) return `Someone changed this ${what} in the meantime. Showing the latest.`;
+  if (error instanceof ApiError && error.status === 403) return `You can see this space’s ${what === 'task' ? 'tasks' : 'calendar'}, but not change them.`;
+  return explainWrite(error);
+}
+
+/** The tasks with the changes applied; one being created leads the list. */
+export function patchTasks(tasks: Task[], patches: readonly SchedulePatch[]): Task[] {
+  return patches.reduce((rows, patch) => {
+    if (patch.kind === 'task-add') return rows.some(t => t.id === patch.task.id) ? rows : [patch.task, ...rows];
+    if (patch.kind === 'task-change') return rows.map(t => (t.id === patch.id ? { ...t, ...patch.change } : t));
+    if (patch.kind === 'task-remove') return rows.filter(t => t.id !== patch.id);
+    return rows;
+  }, tasks);
+}
+
+export function patchEvents(events: CalendarEvent[], patches: readonly SchedulePatch[]): CalendarEvent[] {
+  return patches.reduce((rows, patch) => {
+    if (patch.kind === 'event-add') return rows.some(e => e.id === patch.event.id) ? rows : [...rows, patch.event];
+    if (patch.kind === 'event-change') return rows.map(e => (e.id === patch.id ? { ...e, ...patch.change } : e));
+    if (patch.kind === 'event-remove') return rows.filter(e => e.id !== patch.id);
+    return rows;
+  }, events);
+}
+
+/** The tasks and events still on screen whose change is being saved. */
+export const savingScheduleIds = (patches: readonly SchedulePatch[]): ReadonlySet<string> => new Set(patches.flatMap(patch =>
+  patch.kind === 'task-add' ? [patch.task.id] : patch.kind === 'event-add' ? [patch.event.id]
+    : patch.kind === 'task-change' || patch.kind === 'event-change' ? [patch.id] : []));
+
+/** A change as the server answered it, ready to be folded into what a view holds. */
+export function landedSchedule(patch: SchedulePatch, answer: unknown): SchedulePatch {
+  if (patch.kind === 'task-add') return { kind: 'task-add', task: answer as Task };
+  if (patch.kind === 'event-add') return { kind: 'event-add', event: answer as CalendarEvent };
+  if (patch.kind === 'task-change') return { ...patch, change: answer as Task };
+  if (patch.kind === 'event-change') return { ...patch, change: answer as CalendarEvent };
+  return patch;
+}
+
+/**
+ * The revisions this tab's own saves have moved past, by row and revision. A second change made
+ * before the first was saved (or from a dialog opened before then) still names the old revision;
+ * it follows this tab's saves forward. Someone else's change is not in here, so it still refuses.
+ */
+const superseded = new Map<string, number>();
+onReset(() => superseded.clear());
+const latest = (id: string, revision: number): number => {
+  let current = revision;
+  for (let next = superseded.get(`${id}@${current}`); next !== undefined; next = superseded.get(`${id}@${current}`)) current = next;
+  return current;
+};
+async function revise<T extends { revision: number }>(id: string, read: number, send: (revision: number) => Promise<T>): Promise<T> {
+  const from = latest(id, read);
+  const saved = await send(from);
+  if (saved.revision > from) superseded.set(`${id}@${from}`, saved.revision);
+  return saved;
+}
+
+const send = (what: 'task' | 'event', key: string, label: string, patch: SchedulePatch, run: (site: string | null) => Promise<unknown>) =>
+  write<SchedulePatch>({ domain: 'schedule', key, label, patch, run, explain: error => scheduleErrorText(error, what) });
+
+/** Who and when are the server's to say; a row not saved yet shows neither. */
+const unsaved = () => {
+  const now = new Date().toISOString();
+  return { createdAt: now, createdBy: '', updatedAt: now, updatedBy: '', revision: 0 };
+};
+
+export const scheduleWrites = {
+  addTask: (input: { title: string; due: string | null }) => {
+    const task: Task = { ...unsaved(), id: placeholderId(), title: input.title, due: input.due, notes: '', status: 'needs-action', completedAt: null, completedBy: null };
+    // New rows share one key, so a re-read after one cannot already list the next beside its placeholder.
+    return send('task', 'task:new', `Add task “${input.title}”`, { kind: 'task-add', task }, site => createTask(input, site));
+  },
+  changeTask: (task: Task, change: TaskChange, label = `Save task “${change.title ?? task.title}”`) =>
+    send('task', `task:${task.id}`, label, { kind: 'task-change', id: task.id, change },
+      site => revise(task.id, task.revision, revision => updateTask(task.id, revision, change, site))),
+  removeTask: (task: Task) => send('task', `task:${task.id}`, `Delete task “${task.title}”`, { kind: 'task-remove', id: task.id },
+    site => deleteTask(task.id, site)),
+  addEvent: (input: EventInput) => {
+    const event: CalendarEvent = { ...unsaved(), ...input, id: placeholderId(), notes: input.notes ?? '', location: input.location ?? '', timeZone: input.timeZone ?? null };
+    return send('event', 'event:new', `Add event “${input.title}”`, { kind: 'event-add', event }, site => createEvent(input, site));
+  },
+  changeEvent: (event: CalendarEvent, input: EventInput) =>
+    send('event', `event:${event.id}`, `Save event “${input.title}”`, { kind: 'event-change', id: event.id, change: input },
+      site => revise(event.id, event.revision, revision => updateEvent(event.id, revision, input, site))),
+  removeEvent: (event: CalendarEvent) => send('event', `event:${event.id}`, `Delete event “${event.title}”`, { kind: 'event-remove', id: event.id },
+    site => deleteEvent(event.id, site)),
+};

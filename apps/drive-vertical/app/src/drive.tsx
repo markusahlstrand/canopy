@@ -69,6 +69,9 @@ import { CommandPalette } from './command-palette';
 import { ProcessingButton, ProcessingPanel, useProcessing } from './processing';
 import type { Me } from './api';
 import { kindOf, type FileItem } from './items';
+import { isPlaceholder, usePatches, useSettled } from './pending-writes';
+import { driveWrites, landed, nameRefusal, patchFolders, patchRows, savingIds, type DrivePatch, type Listing } from './drive-writes';
+import { SaveFailures } from './save-status';
 import { fileNameFor } from '@canopy/scope-drive/spec/model';
 import { betterName, betterNameSource, NameModeContext, originalName, shownName, type NameMode, type NamedFile } from './names';
 import {
@@ -80,7 +83,6 @@ import {
   contentUrl,
   peopleAccess,
   createFile,
-  createFolder,
   getSource,
   getSourceStatus,
   type DriveSource,
@@ -94,13 +96,7 @@ import {
   appendRows,
   listSharedFolders,
   listTrashPage,
-  moveFile,
-  moveFolder,
-  renameFile,
-  renameFolder,
-  restoreFile,
   search,
-  trashFile,
   labelWithAi,
   extractEntities,
   getSpaceSettings,
@@ -163,24 +159,28 @@ const OFFLINE_WRITE = 'You are offline. Reconnect to save this change.';
 /** The least time between re-reads of the screen while pushed changes keep arriving. */
 const LIVE_REFRESH_GAP_MS = 3_000;
 
+/** Pages a saved view reads at most: 20 × 500 files. Past that, its groups say they cover the first ones. */
+const LENS_PAGES = 20;
+
 /**
  * Re-read the pages already visible, so a live refresh cannot collapse navigation.
  * Only the first page decides whether the view is available: a later page that fails
  * stops the walk and keeps what loaded, with "Load more" resuming from there.
+ * `reach` are rows that must stay on screen: pages are read on until they are listed.
  */
-/** Pages a saved view reads at most: 20 × 500 files. Past that, its groups say they cover the first ones. */
-const LENS_PAGES = 20;
-
 async function readLoadedPages<T extends { id: string }>(
-  read: (next?: string | null) => Promise<ListingPage<T>>, count: number, current: () => boolean,
-): Promise<ListingPage<T>> {
+  read: (next?: string | null) => Promise<ListingPage<T>>, count: number, current: () => boolean, reach: readonly string[] = [],
+): Promise<ListingPage<T> & { pages: number }> {
   let page = await read();
   let entries = page.entries;
-  for (let index = 1; index < count && page.next && current(); index++) {
+  let pages = 1;
+  const short = () => reach.some(id => !entries.some(row => row.id === id));
+  while ((pages < count || short()) && page.next && current()) {
     try { page = await read(page.next); } catch { break; }
     entries = appendRows(entries, page.entries);
+    pages++;
   }
-  return { entries, next: page.next };
+  return { entries, next: page.next, pages };
 }
 
 /** Bytes, as the table's `size` column wants them: already formatted, or an em dash. */
@@ -278,19 +278,34 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const [filesNext, setFilesNext] = useState<string | null>(null);
   const [foldersNext, setFoldersNext] = useState<string | null>(null);
   const [loadingPage, setLoadingPage] = useState(false);
-  const listingDepth = useRef({ folder: ROOT_FOLDER_ID, files: 1, folders: 1 });
-  const [folders, setFolders] = useState<(DriveFolder | SharedFolder)[]>([]);
-  const [files, setFiles] = useState<DriveFile[]>([]);
+  /** How far the listing on screen has been paged, and new folders its next read must get as far as. */
+  const listingDepth = useRef<{ folder: string; files: number; folders: number; reach?: string[] }>({ folder: ROOT_FOLDER_ID, files: 1, folders: 1 });
+  // What the server last said. Everything drawn is this with the unsaved changes over it.
+  const [listedFolders, setFolders] = useState<(DriveFolder | SharedFolder)[]>([]);
+  const [listedRows, setFiles] = useState<DriveFile[]>([]);
+  const patches = usePatches<DrivePatch>('drive');
+  const patchesRef = useRef(patches);
+  patchesRef.current = patches;
   const [busy, setBusy] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [offline, setOffline] = useState(false);
   const [view, setView] = useState<'drive' | 'trash' | 'search' | 'shared'>(linkedView);
   const searchOrigin = useRef<'drive' | 'trash' | 'shared'>('drive');
   const [term, setTerm] = useState('');
-  const [hits, setHits] = useState<SearchHit[]>([]);
+  const [foundHits, setHits] = useState<SearchHit[]>([]);
   const [matchFilter, setMatchFilter] = useState<MatchFilter>('all');
+  const [binned, setTrash] = useState<DriveFile[]>([]);
+  const hits = useMemo(() => patchRows(foundHits, patches, { kind: 'space' }), [foundHits, patches]);
   const visibleHits = filterMatches(hits, matchFilter);
-  const [trash, setTrash] = useState<DriveFile[]>([]);
+  const trash = useMemo(() => patchRows(binned, patches, { kind: 'trash' }), [binned, patches]);
+  // Shared folders belong to other spaces, which no change made here touches.
+  const folders = useMemo(() => view === 'drive' ? patchFolders(listedFolders as DriveFolder[], patches, folderId) : listedFolders,
+    [listedFolders, patches, view, folderId]);
+  const files = useMemo(() => view === 'drive' ? patchRows(listedRows, patches, { kind: 'folder', folderId }) : listedRows,
+    [listedRows, patches, view, folderId]);
+  const saving = useMemo(() => savingIds(patches), [patches]);
+  /** A row whose change is still on its way says so. */
+  const mark = (item: FileItem): FileItem => (saving.has(item.id) ? { ...item, saving: true } : item);
   const [renaming, setRenaming] = useState<{ kind: 'file' | 'folder'; id: string; name: string } | null>(null);
   const [moving, setMoving] = useState<FileItem[] | null>(null);
   /** Files waiting for their a3doc categories before they queue. */
@@ -393,7 +408,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   }, [liveSpace, sourceTick, offline]);
   /** Where in the open view the person is: the chosen value at each level. */
   const [lensPath, setLensPath] = useState<string[]>([]);
-  const [lensFiles, setLensFiles] = useState<SubtreeFile[]>([]);
+  const [lensListed, setLensFiles] = useState<SubtreeFile[]>([]);
+  const lensFiles = useMemo(() => patchRows(lensListed, patches, { kind: 'space' }), [lensListed, patches]);
   const [lensMore, setLensMore] = useState(false);
   /** What the last "Label with AI" queued, shown above the list until the next one — and how to go on when a folder had more. */
   const [labelNotice, setLabelNotice] = useState<{ text: string; more?: () => void } | null>(null);
@@ -478,7 +494,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     const scope = `${auth.principal}\n${cacheSpace}`;
     void refreshOfflinePins(auth.principal, cacheSpace, undefined, reportPinUpdate,
       () => pinRefreshScope.current === scope && navigator.onLine !== false).then(reloadPins).catch(() => {});
-  }, [auth.principal, cacheSpace, offline, busy, view, files, reloadPins, reportPinUpdate]);
+  }, [auth.principal, cacheSpace, offline, busy, view, listedRows, reloadPins, reportPinUpdate]);
   useEffect(() => { void refreshPlugins().catch(() => {}); }, []);
 
   useEffect(() => {
@@ -569,7 +585,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const [names, setNames] = useState<NameMode>(savedView.names ?? 'better');
   /** The flat view: every file at or below this folder, its folders and labels as tags. */
   const [allFiles, setAllFiles] = useState(false);
-  const [subtreeFiles, setSubtreeFiles] = useState<SubtreeFile[]>([]);
+  const [subtreeListed, setSubtreeFiles] = useState<SubtreeFile[]>([]);
+  const subtreeFiles = useMemo(() => patchRows(subtreeListed, patches, { kind: 'space' }), [subtreeListed, patches]);
   const [subtreeNext, setSubtreeNext] = useState<string | null>(null);
   const [sort, setSort] = useState<SortState>(savedView.sort);
   // Only files already loaded in the active listing participate. Match its sort
@@ -594,7 +611,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const driveRows: DriveFile[] = lens ? lensLeaf : showingAll ? subtreeFiles : files;
   const previewFiles = offline ? [] : view === 'drive' ? sorted(driveRows, sort, names) : view === 'search' ? sorted(visibleHits, sort, names) : [];
   const previewIndex = previewFiles.findIndex(file => file.id === previewing);
-  const listedPreview = previewing ? (view === 'search' ? hits : driveRows).find(file => file.id === previewing) : undefined;
+  // The server's rows, not the patched ones: the panel re-reads the file when its row changes, and a
+  // read made before a rename was saved would answer the old name and never be asked again.
+  const serverRows: DriveFile[] = view === 'search' ? foundHits : lens ? lensListed : showingAll ? subtreeListed : listedRows;
+  const listedPreview = previewing ? serverRows.find(file => file.id === previewing) : undefined;
   const previewNavigation = previewIndex < 0 ? undefined : {
     previous: previewFiles[previewIndex - 1]?.id ?? null,
     next: previewFiles[previewIndex + 1]?.id ?? null,
@@ -634,6 +654,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const nestedScope = useRef(0);
   useEffect(() => { nestedScope.current++; nestedRef.current = new Map(); setNested(nestedRef.current); }, [folderId, view, hideEmptyFolders]);
   const readNested = useCallback(async (parent: FileItem, levelSort: SortState, next: string | null): Promise<FolderPage> => {
+    // A folder still being created has nothing in it yet, and no id the server knows.
+    if (isPlaceholder(parent.id)) return { entries: [], next: null };
     const scope = nestedScope.current;
     const via = [...(nestedRef.current.get(parent.id)?.via ?? []), { id: parent.id, name: parent.name }];
     let subfolders: DriveFolder[] = [];
@@ -668,10 +690,13 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     }
     // Another folder is on screen now: its rows would carry this one's breadcrumbs.
     if (scope !== nestedScope.current) return { entries: [], next: null };
-    const shown = hideEmptyFolders ? subfolders.filter(folder => folder.empty !== true) : subfolders;
+    const inside: Listing = { kind: 'folder', folderId: parent.id };
+    const shown = patchRows(hideEmptyFolders ? subfolders.filter(folder => folder.empty !== true) : subfolders, patchesRef.current, inside);
+    const savingNow = savingIds(patchesRef.current);
+    const marked = (item: FileItem): FileItem => (savingNow.has(item.id) ? { ...item, saving: true } : item);
     const rows: NestedRow[] = [
-      ...sorted(shown, levelSort).map(folder => ({ item: folderItem(folder), folder, via })),
-      ...sorted(contents.entries, levelSort, names).map(file => ({ item: fileItem(file), file, via })),
+      ...sorted(shown, levelSort).map(folder => ({ item: marked(folderItem(folder)), folder, via })),
+      ...sorted(patchRows(contents.entries, patchesRef.current, inside), levelSort, names).map(file => ({ item: marked(fileItem(file)), file, via })),
     ];
     const known = new Map(nestedRef.current);
     if (next === null) {
@@ -691,9 +716,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   // One array per listing: the table reloads (open folders included) when it changes, so a
   // new one on every render would re-read each open folder whenever one finished loading.
   const listed = useMemo(
-    () => [...sorted(shownFolders, sort).map(folderItem), ...sorted(files, sort, names).map((file) => fileItem(file))],
+    () => [...sorted(shownFolders, sort).map(folder => mark(folderItem(folder))), ...sorted(files, sort, names).map((file) => mark(fileItem(file)))],
+    // `patches` too: folders opened in place re-read, and must show a change made inside them.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shownFolders` is derived from these
-    [folders, files, sort, view, hideEmptyFolders, names],
+    [folders, files, patches, sort, view, hideEmptyFolders, names],
   );
   const nestedItems = [...nested.values()].map(row => row.item);
   const nestedFiles = [...nested.values()].flatMap(row => (row.file ? [row.file] : []));
@@ -779,10 +805,13 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
       } else {
         const depth = { ...listingDepth.current };
         const [subfolders, contents] = await Promise.all([
-          readLoadedPages(next => listFoldersPage(folderId, next), depth.folders, () => reads.current.current(ticket)),
+          readLoadedPages(next => listFoldersPage(folderId, next), depth.folders, () => reads.current.current(ticket), depth.reach),
           readLoadedPages(next => listFolderPage(folderId, next), depth.files, () => reads.current.current(ticket)),
         ]);
         if (!reads.current.current(ticket)) return;
+        // Reached once is enough: from here the depth keeps them listed.
+        listingDepth.current = { ...listingDepth.current, folders: Math.max(listingDepth.current.folders, subfolders.pages),
+          reach: listingDepth.current.reach?.filter(id => !depth.reach?.includes(id)) };
         setFolders(subfolders.entries);
         setFoldersNext(subfolders.next);
         setFiles(contents.entries);
@@ -1051,6 +1080,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   }, [cmdOpen, navigate, offline]);
 
   const open = (folder: DriveFolder | SharedFolder, via: Crumb[] = []) => {
+    if (isPlaceholder(folder.id)) return;
     const here = siteList.sites?.find(site => site.current)?.slug ?? currentSite();
     if ('siteSlug' in folder && (folder.current === false || (folder.current == null && here && folder.siteSlug !== here))) {
       openSpaceFolder(folder.siteSlug, folder.id);
@@ -1159,6 +1189,30 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  useSettled<DrivePatch>('drive', (patch, outcome) => {
+    if (outcome.ok) {
+      const done = [landed(patch, outcome.value)];
+      const here = view === 'drive' ? folderId : null;
+      const [first] = done;
+      // A new folder can sort onto a page not loaded yet; it must not appear and then vanish.
+      if (first?.kind === 'new-folder' && first.folder.parent_id === listingDepth.current.folder) {
+        listingDepth.current.reach = [...(listingDepth.current.reach ?? []), first.folder.id];
+      }
+      if (here !== null) {
+        setFolders(rows => patchFolders(rows as DriveFolder[], done, here));
+        setFiles(rows => patchRows(rows, done, { kind: 'folder', folderId: here }));
+      }
+      setTrash(rows => patchRows(rows, done, { kind: 'trash' }));
+      setHits(rows => patchRows(rows, done, { kind: 'space' }));
+      setSubtreeFiles(rows => patchRows(rows, done, { kind: 'space' }));
+      setLensFiles(rows => patchRows(rows, done, { kind: 'space' }));
+    }
+    // A new folder's stand-in id is gone either way, and so is its place in the selection.
+    if (patch.kind === 'new-folder') unselect([patch.folder.id]);
+    // Either way the server has the last word, and a read begun before it answered must not.
+    void refreshRef.current(false, true);
+  });
+
   const act = async (fn: () => Promise<unknown>) => {
     if (offline) return;
     try {
@@ -1178,6 +1232,23 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     saveView({ sort: next });
   };
 
+  /** The rows of one kind in the folder holding `id`, as far as the screen has them listed. */
+  const siblingsOf = (id: string, kind: 'file' | 'folder'): { name: string }[] => {
+    if (view !== 'drive') return [];
+    const parent = nestedParents.get(id) ?? folderId;
+    if (parent === folderId) return (kind === 'folder' ? folders : files).filter(row => row.id !== id);
+    return [...nested.values()].flatMap(row => {
+      const found = kind === 'folder' ? row.folder : row.file;
+      return found && found.id !== id && nestedParents.get(found.id) === parent ? [found] : [];
+    });
+  };
+
+  const restore = (item: FileItem) => {
+    if (offline) return;
+    unselect([item.id]);
+    void driveWrites.restore(item);
+  };
+
   /**
    * The table emits action names; this is where they become operations.
    *
@@ -1186,7 +1257,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
    * component moved rather than wired to nothing here.
    */
   const onAction = (action: string, item: FileItem) => {
-    if (offline && action !== 'Open') return;
+    if ((offline && action !== 'Open') || isPlaceholder(item.id)) return;
     if (action === LABEL_WITH_AI || action === RELABEL_WITH_AI) {
       labelItem(item, action === RELABEL_WITH_AI);
       return;
@@ -1216,11 +1287,12 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
       // The preview must not stay open on a file that is now in Trash, so it closes first:
       // a declined discard prompt keeps the file where it is rather than trashing it anyway.
       if (previewId.current === item.id && !setPreviewing(null)) return;
-      void act(async () => { await trashFile(item.id); unselect([item.id]); });
+      unselect([item.id]);
+      void driveWrites.trash(item);
       return;
     }
     if (action === 'Restore') {
-      void act(async () => { await restoreFile(item.id); unselect([item.id]); });
+      restore(item);
       return;
     }
     if (action === 'Download' && !item.isFolder) {
@@ -1439,6 +1511,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         onSignIn={auth.user ? undefined : onSignIn}
         processing={processing.list ? <ProcessingButton active={processing.list.active} onClick={() => setProcessingOpen(true)} /> : undefined}
       />
+      <SaveFailures />
       <ProcessingPanel
         open={processingOpen}
         onOpenChange={setProcessingOpen}
@@ -1712,7 +1785,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         <> {term.trim().length >= SEARCH_MIN ? <SearchMatchFilter hits={hits} value={matchFilter} busy={busy} onChange={changeMatchFilter} /> : null}
         <FileTable
           searchQuery={term.trim()}
-          files={sorted(visibleHits, sort, names).map((hit) => ({ ...fileItem(hit), snippet: hit.snippet ?? undefined, description: hit.snippet || (hit.via === 'content' ? 'Matched inside the document' : hit.via === 'metadata' ? 'Matched in description or labels' : 'Matched in the name') }))}
+          files={sorted(visibleHits, sort, names).map((hit) => ({ ...mark(fileItem(hit)), snippet: hit.snippet ?? undefined, description: hit.snippet || (hit.via === 'content' ? 'Matched inside the document' : hit.via === 'metadata' ? 'Matched in description or labels' : 'Matched in the name') }))}
           selection={selection}
           onSelectionChange={setSelection}
           onOpen={(item) => setPreviewing(item.id)}
@@ -1728,11 +1801,11 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         </>
       ) : view === 'trash' ? (
         <FileTable
-          files={sorted(trash, sort, names).map((file) => fileItem(file))}
+          files={sorted(trash, sort, names).map((file) => mark(fileItem(file)))}
           trashed
           selection={selection}
           onSelectionChange={setSelection}
-          onOpen={(item) => void act(async () => { await restoreFile(item.id); unselect([item.id]); })}
+          onOpen={restore}
           sort={sort}
           onSort={onSort}
           view={layout}
@@ -1788,10 +1861,11 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
           // Shared folders belong to other spaces; only the drive's own folders open in place.
           tree={view === 'drive' ? folderTree : undefined}
           // Drag a file onto a folder: the move the platform's relink makes safe (#75).
-          onMove={offline || view !== 'drive' || mirrored ? undefined : (item, folder) => void act(async () => {
-            await (item.isFolder ? moveFolder(item.id, folder.id) : moveFile(item.id, folder.id));
+          onMove={offline || view !== 'drive' || mirrored ? undefined : (item, folder) => {
+            if (isPlaceholder(item.id) || isPlaceholder(folder.id)) return;
             unselect([item.id]);
-          })}
+            void driveWrites.move(item, folder);
+          }}
           pluginMenuItems={() => []}
           previewOpen={previewing !== null}
           loading={busy}
@@ -1889,9 +1963,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
           onCancel={() => setCreating(false)}
           onConfirm={async (name) => {
             if (offline) throw new Error(OFFLINE_WRITE);
-            await createFolder(folderId, name);
+            const refusal = nameRefusal(name, 'folder', folders);
+            if (refusal) throw new Error(refusal);
             setCreating(false);
-            void refreshRef.current().catch(error => onError(error instanceof Error ? error.message : String(error)));
+            void driveWrites.newFolder(folderId, name);
           }}
         />
       ) : null}
@@ -1924,9 +1999,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
           onConfirm={async (name) => {
             if (offline) throw new Error(OFFLINE_WRITE);
             const target = renaming;
-            await (target.kind === 'folder' ? renameFolder(target.id, name) : renameFile(target.id, name));
+            const refusal = nameRefusal(name, target.kind, siblingsOf(target.id, target.kind));
+            if (refusal) throw new Error(refusal);
             setRenaming(null);
-            void refreshRef.current().catch(error => onError(error instanceof Error ? error.message : String(error)));
+            if (name !== target.name) void driveWrites.rename({ ...target, isFolder: target.kind === 'folder' }, name);
           }}
         />
       ) : null}
