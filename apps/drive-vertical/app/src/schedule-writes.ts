@@ -8,12 +8,23 @@ import {
 } from './api';
 import { explainWrite, onReset, placeholderId, write } from './pending-writes';
 
+/**
+ * Another space than the one on screen, for a change made from a list of several. A change is
+ * still shown and reported where it was made; this only says where it is sent.
+ */
+export interface OtherSpace { slug: string; name: string }
+
 export type SchedulePatch =
-  | { kind: 'task-add'; task: Task }
+  /** `space` names the space a new task goes to when that is not the one on screen. */
+  | { kind: 'task-add'; task: Task; space?: string }
   | { kind: 'task-change'; id: string; change: Partial<Task> }
   | { kind: 'task-remove'; id: string }
-  /** The next task in a repeat, as the server added it. Only ever an answer, never a pending change. */
-  | { kind: 'task-follow'; task: Task }
+  /**
+   * The next task in a repeat, as the server added it. Only ever an answer, never a pending change.
+   * `after` is the task whose tick added it: it lands in the list that holds that one, which is
+   * what keeps it out of another space's list.
+   */
+  | { kind: 'task-follow'; task: Task; after: string }
   | { kind: 'event-add'; event: CalendarEvent }
   | { kind: 'event-change'; id: string; change: Partial<CalendarEvent> }
   | { kind: 'event-remove'; id: string };
@@ -25,13 +36,16 @@ export function scheduleErrorText(error: unknown, what: 'task' | 'event'): strin
   return explainWrite(error);
 }
 
-/** The tasks with the changes applied; one being created leads the list. */
-export function patchTasks(tasks: Task[], patches: readonly SchedulePatch[]): Task[] {
+/**
+ * The tasks with the changes applied; one being created leads the list. `space` says whose list
+ * this is when it is not the space on screen, so a task added elsewhere lands only there.
+ */
+export function patchTasks(tasks: Task[], patches: readonly SchedulePatch[], space?: string): Task[] {
   return patches.reduce((rows, patch) => {
-    if (patch.kind === 'task-add') return rows.some(t => t.id === patch.task.id) ? rows : [patch.task, ...rows];
+    if (patch.kind === 'task-add') return patch.space !== space || rows.some(t => t.id === patch.task.id) ? rows : [patch.task, ...rows];
     if (patch.kind === 'task-change') return rows.map(t => (t.id === patch.id ? { ...t, ...patch.change } : t));
     if (patch.kind === 'task-remove') return rows.filter(t => t.id !== patch.id);
-    if (patch.kind === 'task-follow') return follow(rows, patch.task);
+    if (patch.kind === 'task-follow') return rows.some(t => t.id === patch.after) ? follow(rows, patch.task) : rows;
     return rows;
   }, tasks);
 }
@@ -62,12 +76,12 @@ export const savingScheduleIds = (patches: readonly SchedulePatch[]): ReadonlySe
  * repeating task can also have added the next one, or taken it back.
  */
 export function landedSchedule(patch: SchedulePatch, answer: unknown): SchedulePatch[] {
-  if (patch.kind === 'task-add') return [{ kind: 'task-add', task: answer as Task }];
+  if (patch.kind === 'task-add') return [{ ...patch, task: answer as Task }];
   if (patch.kind === 'event-add') return [{ kind: 'event-add', event: answer as CalendarEvent }];
   if (patch.kind === 'task-change') {
     const { next, withdrawnTaskId, ...saved } = answer as UpdatedTask;
     const changed: SchedulePatch[] = [{ ...patch, change: saved }];
-    if (next) changed.push({ kind: 'task-follow', task: next });
+    if (next) changed.push({ kind: 'task-follow', task: next, after: patch.id });
     if (withdrawnTaskId) changed.push({ kind: 'task-remove', id: withdrawnTaskId });
     return changed;
   }
@@ -103,20 +117,24 @@ const unsaved = () => {
   return { createdAt: now, createdBy: '', updatedAt: now, updatedBy: '', revision: 0 };
 };
 
+/** What a change is called when it is sent somewhere else than the space on screen. */
+const where = (label: string, space?: OtherSpace) => (space ? `${label} in ${space.name}` : label);
+
 export const scheduleWrites = {
-  addTask: (input: NewTask) => {
+  addTask: (input: NewTask, space?: OtherSpace) => {
     const task: Task = {
-      ...unsaved(), id: placeholderId(), title: input.title, due: input.due ?? null, notes: '', status: 'needs-action',
+      ...unsaved(), id: placeholderId(), title: input.title, due: input.due ?? null, assignee: input.assignee ?? null, notes: '', status: 'needs-action',
       recurrence: input.recurrence ?? null, nextTaskId: null, completedAt: null, completedBy: null,
     };
     // New rows share one key, so a re-read after one cannot already list the next beside its placeholder.
-    return send('task', 'task:new', `Add task “${input.title}”`, { kind: 'task-add', task }, site => createTask(input, site));
+    return send('task', 'task:new', where(`Add task “${input.title}”`, space), { kind: 'task-add', task, ...(space ? { space: space.slug } : {}) },
+      site => createTask(input, space?.slug ?? site));
   },
-  changeTask: (task: Task, change: TaskChange, label = `Save task “${change.title ?? task.title}”`) =>
-    send('task', `task:${task.id}`, label, { kind: 'task-change', id: task.id, change },
-      site => revise(task.id, task.revision, revision => updateTask(task.id, revision, change, site))),
-  removeTask: (task: Task) => send('task', `task:${task.id}`, `Delete task “${task.title}”`, { kind: 'task-remove', id: task.id },
-    site => deleteTask(task.id, site)),
+  changeTask: (task: Task, change: TaskChange, label = `Save task “${change.title ?? task.title}”`, space?: OtherSpace) =>
+    send('task', `task:${task.id}`, where(label, space), { kind: 'task-change', id: task.id, change },
+      site => revise(task.id, task.revision, revision => updateTask(task.id, revision, change, space?.slug ?? site))),
+  removeTask: (task: Task, space?: OtherSpace) => send('task', `task:${task.id}`, where(`Delete task “${task.title}”`, space), { kind: 'task-remove', id: task.id },
+    site => deleteTask(task.id, space?.slug ?? site)),
   addEvent: (input: EventInput) => {
     const event: CalendarEvent = { ...unsaved(), ...input, id: placeholderId(), notes: input.notes ?? '', location: input.location ?? '', timeZone: input.timeZone ?? null };
     return send('event', 'event:new', `Add event “${input.title}”`, { kind: 'event-add', event }, site => createEvent(input, site));

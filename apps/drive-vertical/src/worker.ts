@@ -24,6 +24,7 @@ import { mountExtract } from './extract-routes.js';
 import { isLockedName } from './editable-text.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
 import { mountFlows, type FlowAccess } from './flow-routes.js';
+import { mountTasks } from './task-routes.js';
 import { assistantAccess, mountAssistantMcp } from './assistant-mcp.js';
 import * as flowDirectory from './flow-directory.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
@@ -1307,6 +1308,12 @@ app.get('/api/shared-folders', async (c) => {
     }
   }));
   return c.json({ folders: groups.flat() });
+});
+
+/** Every space's tasks at once, each read as who the caller is there (`task-routes.ts`). */
+mountTasks(app, async (c) => {
+  const [mine, { scopeId: here }] = await Promise.all([accessibleSites(c.req.raw, c.env), nodeFor(c.req.raw, c.env)]);
+  return mine.map(site => ({ slug: site.slug, name: site.name, icon: site.icon, color: site.color, current: site.scopeId === here, scope: site.scope }));
 });
 
 app.get('/api/sites', async (c) => {

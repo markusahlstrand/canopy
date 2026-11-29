@@ -449,4 +449,7 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   ALTER TABLE drive_tasks ADD COLUMN repeat_anchor TEXT;
   ALTER TABLE drive_tasks ADD COLUMN next_task_id TEXT;` },
 
+  /** Who a task is assigned to: a principal of this space, or null when it is anyone's. */
+  { version: '0024', sql: 'ALTER TABLE drive_tasks ADD COLUMN assignee TEXT;' },
+
 ];

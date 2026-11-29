@@ -183,13 +183,14 @@ export const driveEntities = defineEntities({
   /**
    * Something to be done in this space (`spec/scheduling.ts`). Space-wide, like membership: a
    * member who reads the space reads its tasks, and an editor writes them. Removed is
-   * `deleted_at`, not a missing row, so a sync can tell gone from never-seen.
+   * `deleted_at`, not a missing row, so a sync can tell gone from never-seen. `assignee` is the
+   * principal expected to do it, cleared when that person leaves the space.
    */
   task: {
     table: 'drive_tasks',
     fields: z.object({
       id: z.string(), title: z.string(), notes: z.string(),
-      status: z.string(), due: z.string().nullable(),
+      status: z.string(), due: z.string().nullable(), assignee: z.string().nullable(),
       created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
       completed_at: z.string().nullable(), completed_by: z.string().nullable(),
       revision: z.number().int(), deleted_at: z.string().nullable(),
@@ -1054,12 +1055,13 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /**
    * The space's tasks (`spec/scheduling.ts`): open ones first, soonest due first, then those with
    * no date. `show: 'all'` adds the most recently finished. Space-wide: read with the space.
+   * `me` is the caller's principal here, so a list can tell which tasks are theirs.
    */
   'drive/list-tasks': {
     summary: "List the space's tasks",
     permission: 'drive:read',
     input: z.object({ show: z.enum(['open', 'all']).optional() }),
-    output: z.object({ tasks: z.array(task), canWrite: z.boolean() }),
+    output: z.object({ tasks: z.array(task), canWrite: z.boolean(), me: z.string() }),
     http: { method: 'GET', path: '/tasks' },
   },
   'drive/create-task': {
@@ -1097,7 +1099,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: "Read the space's calendar between two dates",
     permission: 'drive:read',
     input: calendarWindow,
-    output: z.object({ events: z.array(calendarEvent), tasks: z.array(task), canWrite: z.boolean() }),
+    output: z.object({ events: z.array(calendarEvent), tasks: z.array(task), canWrite: z.boolean(), me: z.string() }),
     http: { method: 'GET', path: '/calendar' },
   },
   'drive/create-event': {

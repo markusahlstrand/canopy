@@ -41,10 +41,10 @@ async function world() {
 type Scope = Awaited<ReturnType<typeof world>>['owner']['scope'];
 const createTask = (scope: Scope, input: Record<string, unknown>) => scope.invoke<Task>('drive/create-task', input);
 const listTasks = (scope: Scope, show?: 'open' | 'all') =>
-  scope.invoke<{ tasks: Task[]; canWrite: boolean }>('drive/list-tasks', show ? { show } : {});
+  scope.invoke<{ tasks: Task[]; canWrite: boolean; me: string }>('drive/list-tasks', show ? { show } : {});
 const createEvent = (scope: Scope, input: Record<string, unknown>) => scope.invoke<CalendarEvent>('drive/create-event', input);
 const calendar = (scope: Scope, from: string, to: string) =>
-  scope.invoke<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean }>('drive/calendar', { from, to });
+  scope.invoke<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me: string }>('drive/calendar', { from, to });
 
 describe('tasks', () => {
   it('lists open tasks soonest due first, undated last, and finished ones only when asked', async () => {
@@ -110,6 +110,61 @@ describe('tasks', () => {
 
     await expect(listTasks(w.narrow.scope)).rejects.toThrow();
     await expect(createTask(w.narrow.scope, { title: 'Nope' })).rejects.toThrow();
+  });
+
+  it('assigns a task to a person of the space, hands it on, and takes it back', async () => {
+    const w = await world();
+    // The space knows someone once they have signed in here.
+    await w.editor.scope.invoke('drive/record-person', { name: 'Edda', email: 'edda@example.com' });
+    const task = await createTask(w.owner.scope, { title: 'File the VAT return', assignee: w.editor.id });
+    expect(task.assignee).toBe(w.editor.id);
+    expect((await createTask(w.owner.scope, { title: 'Anyone’s' })).assignee).toBeNull();
+
+    // Each reader is told who they are here, so a list can say which tasks are theirs.
+    const read = await listTasks(w.editor.scope);
+    expect(read.me).toBe(w.editor.id);
+    expect(read.tasks.filter(t => t.assignee === read.me).map(t => t.title)).toEqual(['File the VAT return']);
+    expect((await calendar(w.member.scope, '2026-12-01', '2026-12-31')).me).toBe(w.member.id);
+
+    // Assigning to yourself needs no roster row; an edit that leaves the assignment alone keeps it.
+    const mine = await w.owner.scope.invoke<Task>('drive/update-task', { taskId: task.id, revision: 1, assignee: w.owner.id });
+    expect(mine).toMatchObject({ assignee: w.owner.id, revision: 2 });
+    const renamed = await w.editor.scope.invoke<Task>('drive/update-task', { taskId: task.id, revision: 2, title: 'File VAT' });
+    expect(renamed.assignee).toBe(w.owner.id);
+    const free = await w.editor.scope.invoke<Task>('drive/update-task', { taskId: task.id, revision: 3, assignee: null });
+    expect(free.assignee).toBeNull();
+  });
+
+  it('refuses to assign a task to someone the space does not know', async () => {
+    const w = await world();
+    const stranger = principalId.parse(ulid());
+    await expect(createTask(w.owner.scope, { title: 'Nope', assignee: stranger })).rejects.toThrow('someone in this space');
+    const task = await createTask(w.owner.scope, { title: 'Water plants' });
+    await expect(w.owner.scope.invoke('drive/update-task', { taskId: task.id, revision: 1, assignee: stranger })).rejects.toThrow('someone in this space');
+    // A member who has not signed in yet is not known by name either.
+    await expect(w.owner.scope.invoke('drive/update-task', { taskId: task.id, revision: 1, assignee: w.member.id })).rejects.toThrow('someone in this space');
+  });
+
+  it('leaves a person’s tasks unassigned when they are removed from the space', async () => {
+    const w = await world();
+    await w.editor.scope.invoke('drive/record-person', { name: 'Edda' });
+    const theirs = await createTask(w.owner.scope, { title: 'Theirs', assignee: w.editor.id });
+    const own = await createTask(w.owner.scope, { title: 'Mine', assignee: w.owner.id });
+    await w.owner.scope.invoke('drive/forget-person', { principal: w.editor.id });
+
+    const tasks = (await listTasks(w.owner.scope)).tasks;
+    expect(tasks.find(t => t.id === theirs.id)).toMatchObject({ assignee: null, revision: 2, updatedBy: w.owner.id });
+    expect(tasks.find(t => t.id === own.id)).toMatchObject({ assignee: w.owner.id, revision: 1 });
+  });
+
+  it('keeps a repeating task with whoever it was assigned to', async () => {
+    const w = await world();
+    await w.editor.scope.invoke('drive/record-person', { name: 'Edda' });
+    const task = await createTask(w.owner.scope, { title: 'Bins out', due: '2026-12-03', recurrence: { frequency: 'weekly' }, assignee: w.editor.id });
+    // Whoever ticks it off, the next one is still theirs.
+    const done = await w.owner.scope.invoke<Task & { next: Task | null }>('drive/update-task', { taskId: task.id, revision: 1, status: 'completed' });
+    expect(done.next).toMatchObject({ due: '2026-12-10', assignee: w.editor.id, status: 'needs-action' });
+    expect((await listTasks(w.editor.scope)).tasks.map(t => [t.due, t.assignee])).toEqual([['2026-12-10', w.editor.id]]);
   });
 
   it('refuses an empty title and a date that does not exist', async () => {
