@@ -4,7 +4,7 @@
  */
 import {
   ApiError, createEvent, createTask, deleteEvent, deleteTask, updateEvent, updateTask,
-  type CalendarEvent, type EventInput, type Task, type TaskChange,
+  type CalendarEvent, type EventInput, type NewTask, type Task, type TaskChange, type UpdatedTask,
 } from './api';
 import { explainWrite, onReset, placeholderId, write } from './pending-writes';
 
@@ -12,6 +12,8 @@ export type SchedulePatch =
   | { kind: 'task-add'; task: Task }
   | { kind: 'task-change'; id: string; change: Partial<Task> }
   | { kind: 'task-remove'; id: string }
+  /** The next task in a repeat, as the server added it. Only ever an answer, never a pending change. */
+  | { kind: 'task-follow'; task: Task }
   | { kind: 'event-add'; event: CalendarEvent }
   | { kind: 'event-change'; id: string; change: Partial<CalendarEvent> }
   | { kind: 'event-remove'; id: string };
@@ -29,8 +31,16 @@ export function patchTasks(tasks: Task[], patches: readonly SchedulePatch[]): Ta
     if (patch.kind === 'task-add') return rows.some(t => t.id === patch.task.id) ? rows : [patch.task, ...rows];
     if (patch.kind === 'task-change') return rows.map(t => (t.id === patch.id ? { ...t, ...patch.change } : t));
     if (patch.kind === 'task-remove') return rows.filter(t => t.id !== patch.id);
+    if (patch.kind === 'task-follow') return follow(rows, patch.task);
     return rows;
   }, tasks);
+}
+
+/** `next` where a read will have it: before the first open task due later, or else last. */
+function follow(tasks: Task[], next: Task): Task[] {
+  if (tasks.some(t => t.id === next.id)) return tasks;
+  const at = tasks.findIndex(t => t.status !== 'completed' && t.status !== 'cancelled' && (t.due === null || t.due > next.due!));
+  return tasks.toSpliced(at === -1 ? tasks.length : at, 0, next);
 }
 
 export function patchEvents(events: CalendarEvent[], patches: readonly SchedulePatch[]): CalendarEvent[] {
@@ -47,13 +57,22 @@ export const savingScheduleIds = (patches: readonly SchedulePatch[]): ReadonlySe
   patch.kind === 'task-add' ? [patch.task.id] : patch.kind === 'event-add' ? [patch.event.id]
     : patch.kind === 'task-change' || patch.kind === 'event-change' ? [patch.id] : []));
 
-/** A change as the server answered it, ready to be folded into what a view holds. */
-export function landedSchedule(patch: SchedulePatch, answer: unknown): SchedulePatch {
-  if (patch.kind === 'task-add') return { kind: 'task-add', task: answer as Task };
-  if (patch.kind === 'event-add') return { kind: 'event-add', event: answer as CalendarEvent };
-  if (patch.kind === 'task-change') return { ...patch, change: answer as Task };
-  if (patch.kind === 'event-change') return { ...patch, change: answer as CalendarEvent };
-  return patch;
+/**
+ * A change as the server answered it, ready to be folded into what a view holds. A change to a
+ * repeating task can also have added the next one, or taken it back.
+ */
+export function landedSchedule(patch: SchedulePatch, answer: unknown): SchedulePatch[] {
+  if (patch.kind === 'task-add') return [{ kind: 'task-add', task: answer as Task }];
+  if (patch.kind === 'event-add') return [{ kind: 'event-add', event: answer as CalendarEvent }];
+  if (patch.kind === 'task-change') {
+    const { next, withdrawnTaskId, ...saved } = answer as UpdatedTask;
+    const changed: SchedulePatch[] = [{ ...patch, change: saved }];
+    if (next) changed.push({ kind: 'task-follow', task: next });
+    if (withdrawnTaskId) changed.push({ kind: 'task-remove', id: withdrawnTaskId });
+    return changed;
+  }
+  if (patch.kind === 'event-change') return [{ ...patch, change: answer as CalendarEvent }];
+  return [patch];
 }
 
 /**
@@ -85,8 +104,11 @@ const unsaved = () => {
 };
 
 export const scheduleWrites = {
-  addTask: (input: { title: string; due: string | null }) => {
-    const task: Task = { ...unsaved(), id: placeholderId(), title: input.title, due: input.due, notes: '', status: 'needs-action', completedAt: null, completedBy: null };
+  addTask: (input: NewTask) => {
+    const task: Task = {
+      ...unsaved(), id: placeholderId(), title: input.title, due: input.due ?? null, notes: '', status: 'needs-action',
+      recurrence: input.recurrence ?? null, nextTaskId: null, completedAt: null, completedBy: null,
+    };
     // New rows share one key, so a re-read after one cannot already list the next beside its placeholder.
     return send('task', 'task:new', `Add task “${input.title}”`, { kind: 'task-add', task }, site => createTask(input, site));
   },

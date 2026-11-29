@@ -16,8 +16,12 @@
  * A task's `due` is a local date. A task is not copied into the calendar to show on that date:
  * the calendar reads tasks by their due date, so moving one moves it everywhere.
  *
- * Not here yet, on purpose: recurrence, participants and resources (each its own slice), and
- * links between tasks, events, files and people — those go through the space's graph.
+ * A repeating task is one open row at a time, not a series expanded at read time: ticking it off
+ * keeps that row as the record of who did it and when, and adds the next one (`nextDue`).
+ * `recurrence` is the `frequency` and `interval` of a JSCalendar RecurrenceRule.
+ *
+ * Not here yet, on purpose: recurring events, participants and resources (each its own slice),
+ * and links between tasks, events, files and people — those go through the space's graph.
  */
 import { z } from '@substrat-run/contracts';
 
@@ -59,6 +63,31 @@ export function addDays(date: string, days: number): string {
   return new Date((dayNumber(date) + days) * DAY_MS).toISOString().slice(0, 10);
 }
 
+/** How often a repeating task comes back. */
+export const TASK_FREQUENCIES = ['daily', 'weekly', 'monthly', 'yearly'] as const;
+export type TaskFrequency = (typeof TASK_FREQUENCIES)[number];
+export const MAX_RECURRENCE_INTERVAL = 99;
+
+/**
+ * The due date after `due`: one `interval` of days, weeks, months or years later. Monthly and
+ * yearly take their day of the month from `anchor`, the date the repeat was set on, and fall back
+ * to the last day of a month too short for it — the 31st gives 28 February, then 31 March again.
+ * Null when there is no such date to give (past year 9999).
+ */
+export function nextDue(due: string, frequency: TaskFrequency, interval: number, anchor: string): string | null {
+  let next: string;
+  if (frequency === 'daily' || frequency === 'weekly') {
+    next = addDays(due, interval * (frequency === 'weekly' ? 7 : 1));
+  } else {
+    const [year, month] = due.split('-').map(Number) as [number, number];
+    const months = year * 12 + (month - 1) + interval * (frequency === 'yearly' ? 12 : 1);
+    const [y, m] = [Math.floor(months / 12), months % 12];
+    const day = Math.min(Number(anchor.slice(8, 10)), new Date(Date.UTC(y, m + 1, 0)).getUTCDate());
+    next = `${String(y).padStart(4, '0')}-${String(m + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+  return isLocalDate(next) ? next : null;
+}
+
 /**
  * Why an event's times are not a span, or null when they are. One rule for create and update,
  * so an update that changes only `end` is held to what a create would have been.
@@ -87,12 +116,23 @@ const title = z.string().trim().min(1).max(500);
 const notes = z.string().max(10_000);
 const location = z.string().trim().max(500);
 
+const frequency = z.enum(TASK_FREQUENCIES);
+const interval = z.number().int().min(1).max(MAX_RECURRENCE_INTERVAL);
+export const taskRecurrence = z.object({ frequency, interval });
+export type TaskRecurrence = z.infer<typeof taskRecurrence>;
+/** As written by a caller: "every month" needs no interval. */
+const recurrenceInput = z.object({ frequency, interval: interval.default(1) });
+
 export const task = z.object({
   id: z.string(),
   title: z.string(),
   notes: z.string(),
   status: z.enum(TASK_STATUSES),
   due: z.string().nullable(),
+  /** How it repeats, or null for a task done once. A repeating task always has a `due`. */
+  recurrence: taskRecurrence.nullable(),
+  /** The task that ticking this repeating one off added. */
+  nextTaskId: z.string().nullable(),
   createdAt: z.string(), createdBy: z.string(),
   updatedAt: z.string(), updatedBy: z.string(),
   completedAt: z.string().nullable(), completedBy: z.string().nullable(),
@@ -100,6 +140,15 @@ export const task = z.object({
   revision: z.number().int(),
 });
 export type Task = z.infer<typeof task>;
+
+/** A changed task, with what the change did to the one after it in a repeat. */
+export const updatedTask = task.extend({
+  /** The next task, when this change ticked a repeating one off. */
+  next: task.nullable(),
+  /** The next task taken off again, when this change reopened one before anyone touched it. */
+  withdrawnTaskId: z.string().nullable(),
+});
+export type UpdatedTask = z.infer<typeof updatedTask>;
 
 export const calendarEvent = z.object({
   id: z.string(),
@@ -118,10 +167,16 @@ export type CalendarEvent = z.infer<typeof calendarEvent>;
 
 export const createTaskInput = z.object({
   title, notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
+  recurrence: recurrenceInput.nullable().optional(),
 });
 export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
   title: title.optional(), notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
+  /**
+   * Null stops the repeat; left out, it stays as it is. Ignored when reopening a task whose repeat
+   * has moved on to a next one that was since changed or removed.
+   */
+  recurrence: recurrenceInput.nullable().optional(),
 });
 
 const eventFields = {

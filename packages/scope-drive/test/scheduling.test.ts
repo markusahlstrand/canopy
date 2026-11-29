@@ -7,7 +7,7 @@ import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/c
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
-import { eventTimesProblem, type CalendarEvent, type Task } from '../spec/model.js';
+import { eventTimesProblem, nextDue, type CalendarEvent, type Task, type UpdatedTask } from '../spec/model.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -117,6 +117,153 @@ describe('tasks', () => {
     for (const input of [{ title: '  ' }, { title: 'x'.repeat(501) }, { title: 'Bad date', due: '2026-02-30' }, { title: 'Bad date', due: '1 Dec' }]) {
       await expect(createTask(w.owner.scope, input)).rejects.toThrow();
     }
+  });
+});
+
+describe('repeating tasks', () => {
+  const update = (scope: Scope, task: Pick<Task, 'id' | 'revision'>, change: Record<string, unknown>) =>
+    scope.invoke<UpdatedTask>('drive/update-task', { taskId: task.id, revision: task.revision, ...change });
+  const tick = (scope: Scope, task: Pick<Task, 'id' | 'revision'>) => update(scope, task, { status: 'completed' });
+  const reopen = (scope: Scope, task: Pick<Task, 'id' | 'revision'>) => update(scope, task, { status: 'needs-action' });
+  const titlesDue = async (scope: Scope) => (await listTasks(scope)).tasks.map(t => [t.title, t.due]);
+
+  it('adds the next one when ticked off, and keeps the finished one as the record', async () => {
+    const w = await world();
+    const task = await createTask(w.owner.scope, { title: 'Water plants', notes: 'All of them', due: '2026-12-01', recurrence: { frequency: 'weekly' } });
+    expect(task).toMatchObject({ recurrence: { frequency: 'weekly', interval: 1 }, nextTaskId: null });
+
+    const done = await tick(w.editor.scope, task);
+    expect(done).toMatchObject({ status: 'completed', completedBy: w.editor.id, nextTaskId: done.next!.id, withdrawnTaskId: null });
+    expect(done.next).toMatchObject({
+      title: 'Water plants', notes: 'All of them', due: '2026-12-08', status: 'needs-action',
+      recurrence: { frequency: 'weekly', interval: 1 }, nextTaskId: null, completedAt: null, completedBy: null, revision: 1,
+    });
+    expect(await titlesDue(w.owner.scope)).toEqual([['Water plants', '2026-12-08']]);
+    expect((await listTasks(w.owner.scope, 'all')).tasks.map(t => t.status)).toEqual(['needs-action', 'completed']);
+
+    // Editing the finished one adds nothing more.
+    const renamed = await update(w.owner.scope, done, { title: 'Watered plants' });
+    expect(renamed.next).toBeNull();
+    expect((await listTasks(w.owner.scope)).tasks).toHaveLength(1);
+  });
+
+  it('counts from the date it had, however late it is ticked off', async () => {
+    const w = await world();
+    const task = await createTask(w.owner.scope, { title: 'Send invoices', due: '2020-01-15', recurrence: { frequency: 'monthly' } });
+    expect((await tick(w.owner.scope, task)).next!.due).toBe('2020-02-15');
+  });
+
+  it('keeps the day of the month across short months', async () => {
+    const w = await world();
+    let task: Task = await createTask(w.owner.scope, { title: 'Pay rent', due: '2027-01-31', recurrence: { frequency: 'monthly' } });
+    const dates: (string | null)[] = [];
+    for (let i = 0; i < 3; i++) {
+      task = (await tick(w.owner.scope, task)).next!;
+      dates.push(task.due);
+      // A rename, with the date sent back as it was, is not a new day to keep.
+      task = await update(w.owner.scope, task, { title: `Pay rent ${i}`, due: task.due, recurrence: task.recurrence });
+    }
+    expect(dates).toEqual(['2027-02-28', '2027-03-31', '2027-04-30']);
+    // A new date is.
+    const moved = await update(w.owner.scope, task, { due: '2027-05-05' });
+    expect((await tick(w.owner.scope, moved)).next!.due).toBe('2027-06-05');
+  });
+
+  it('takes the next one back when an untouched tick is undone', async () => {
+    const w = await world();
+    const task = await createTask(w.owner.scope, { title: 'Bins out', due: '2026-12-03', recurrence: { frequency: 'weekly', interval: 2 } });
+    const done = await tick(w.owner.scope, task);
+    const undone = await reopen(w.owner.scope, done);
+    expect(undone).toMatchObject({ withdrawnTaskId: done.next!.id, nextTaskId: null, next: null, recurrence: { frequency: 'weekly', interval: 2 } });
+    expect(await titlesDue(w.owner.scope)).toEqual([['Bins out', '2026-12-03']]);
+    // Ticking again adds exactly one.
+    expect((await tick(w.owner.scope, undone)).next!.due).toBe('2026-12-17');
+    expect(await titlesDue(w.owner.scope)).toEqual([['Bins out', '2026-12-17']]);
+  });
+
+  it('leaves the repeat with the next one once someone has changed it', async () => {
+    const w = await world();
+    const task = await createTask(w.owner.scope, { title: 'Backup', due: '2026-12-01', recurrence: { frequency: 'daily' } });
+    const done = await tick(w.owner.scope, task);
+    await update(w.editor.scope, done.next!, { title: 'Backup to the NAS' });
+    const undone = await reopen(w.owner.scope, done);
+    expect(undone).toMatchObject({ recurrence: null, nextTaskId: null, withdrawnTaskId: null });
+    expect((await tick(w.owner.scope, undone)).next).toBeNull();
+    expect(await titlesDue(w.owner.scope)).toEqual([['Backup to the NAS', '2026-12-02']]);
+  });
+
+  it('keeps one repeat when a reopen sends the old one back after the next has changed', async () => {
+    const w = await world();
+    const recurrence = { frequency: 'daily', interval: 1 };
+    const task = await createTask(w.owner.scope, { title: 'Backup', due: '2026-12-01', recurrence });
+    const done = await tick(w.owner.scope, task);
+    await update(w.editor.scope, done.next!, { title: 'Backup to the NAS' });
+    const undone = await update(w.owner.scope, done, { status: 'needs-action', recurrence });
+    expect(undone).toMatchObject({ recurrence: null, nextTaskId: null });
+    expect((await tick(w.owner.scope, undone)).next).toBeNull();
+    expect((await listTasks(w.owner.scope)).tasks.map(t => t.title)).toEqual(['Backup to the NAS']);
+  });
+
+  it('stops when the repeat is removed or the open task is deleted', async () => {
+    const w = await world();
+    const stopped = await createTask(w.owner.scope, { title: 'Stretch', due: '2026-12-01', recurrence: { frequency: 'daily' } });
+    const once = await update(w.owner.scope, stopped, { recurrence: null });
+    expect(once.recurrence).toBeNull();
+    expect((await tick(w.owner.scope, once)).next).toBeNull();
+
+    const gone = await createTask(w.owner.scope, { title: 'Newsletter', due: '2026-12-01', recurrence: { frequency: 'monthly' } });
+    const next = (await tick(w.owner.scope, gone)).next!;
+    await w.owner.scope.invoke('drive/delete-task', { taskId: next.id });
+    expect((await listTasks(w.owner.scope)).tasks).toEqual([]);
+  });
+
+  it('can be set on a task that did not repeat', async () => {
+    const w = await world();
+    const task = await createTask(w.owner.scope, { title: 'Check smoke alarm', due: '2026-12-31' });
+    const repeating = await update(w.owner.scope, task, { recurrence: { frequency: 'yearly' } });
+    expect((await tick(w.owner.scope, repeating)).next!.due).toBe('2027-12-31');
+  });
+
+  it('needs a due date, and an interval that makes sense', async () => {
+    const w = await world();
+    for (const input of [
+      { recurrence: { frequency: 'weekly' } },
+      { due: '2026-12-01', recurrence: { frequency: 'hourly' } },
+      { due: '2026-12-01', recurrence: { frequency: 'weekly', interval: 0 } },
+      { due: '2026-12-01', recurrence: { frequency: 'weekly', interval: 100 } },
+      { due: '2026-12-01', recurrence: { frequency: 'weekly', interval: 1.5 } },
+    ]) await expect(createTask(w.owner.scope, { title: 'Bad', ...input })).rejects.toThrow();
+    const task = await createTask(w.owner.scope, { title: 'Weekly', due: '2026-12-01', recurrence: { frequency: 'weekly' } });
+    await expect(update(w.owner.scope, task, { due: null })).rejects.toThrow('needs a due date');
+    // Clearing both together is a task done once, whenever.
+    expect(await update(w.owner.scope, task, { due: null, recurrence: null })).toMatchObject({ due: null, recurrence: null });
+  });
+
+  it('shows the next one on the calendar', async () => {
+    const w = await world();
+    const task = await createTask(w.owner.scope, { title: 'Report', due: '2026-12-10', recurrence: { frequency: 'weekly' } });
+    await tick(w.owner.scope, task);
+    expect((await calendar(w.owner.scope, '2026-12-01', '2027-01-01')).tasks.map(t => t.due)).toEqual(['2026-12-17']);
+  });
+});
+
+describe('nextDue', () => {
+  it('steps by days, weeks, months and years', () => {
+    expect(nextDue('2026-12-31', 'daily', 1, '2026-12-31')).toBe('2027-01-01');
+    expect(nextDue('2026-12-28', 'weekly', 1, '2026-12-28')).toBe('2027-01-04');
+    expect(nextDue('2026-11-15', 'monthly', 3, '2026-11-15')).toBe('2027-02-15');
+    expect(nextDue('2028-02-29', 'yearly', 1, '2028-02-29')).toBe('2029-02-28');
+    expect(nextDue('2031-02-28', 'yearly', 1, '2028-02-29')).toBe('2032-02-29');
+  });
+
+  it('keeps four digits for the early years a date can name', () => {
+    expect(nextDue('0100-01-15', 'monthly', 1, '0100-01-15')).toBe('0100-02-15');
+    expect(nextDue('0999-12-31', 'yearly', 1, '0999-12-31')).toBe('1000-12-31');
+  });
+
+  it('gives nothing past the last year a date can name', () => {
+    expect(nextDue('9999-12-31', 'daily', 1, '9999-12-31')).toBeNull();
+    expect(nextDue('9999-12-01', 'monthly', 1, '9999-12-01')).toBeNull();
   });
 });
 

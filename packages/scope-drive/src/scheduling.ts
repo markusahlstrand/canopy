@@ -10,6 +10,10 @@
  *    row since, the change is refused as a conflict and the caller reads it again.
  *  - **Who and when stay true.** Ticking a task off records who did it and when; opening it again
  *    clears both, so the row never claims a completion that was undone.
+ *  - **One open task per repeat.** Ticking off a repeating task adds the next one, due one
+ *    step after the date it had (not after the day it was ticked, so nothing is skipped).
+ *    Opening it again takes that next one back if nobody has touched it; otherwise the repeat
+ *    has moved on, and the reopened task is done once.
  *  - **One rule for times.** An update is checked as the row it would leave behind, so moving one
  *    end of an event cannot produce a span a create would have refused.
  */
@@ -17,14 +21,15 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  addDays, eventTimesProblem, OPEN_TASK_STATUSES,
-  type CalendarEvent, type driveOperations, type Task, type TaskStatus,
+  addDays, eventTimesProblem, nextDue, OPEN_TASK_STATUSES,
+  type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskStatus,
 } from '../spec/model.js';
 
 type TaskRow = {
   id: string; title: string; notes: string; status: TaskStatus; due: string | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   completed_at: string | null; completed_by: string | null; revision: number; deleted_at: string | null;
+  repeat_frequency: TaskFrequency | null; repeat_interval: number | null; repeat_anchor: string | null; next_task_id: string | null;
 };
 type EventRow = {
   id: string; title: string; notes: string; location: string; all_day: number; start: string; end: string; time_zone: string | null;
@@ -33,6 +38,8 @@ type EventRow = {
 
 const taskOf = (r: TaskRow): Task => ({
   id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due,
+  recurrence: r.repeat_frequency ? { frequency: r.repeat_frequency, interval: r.repeat_interval ?? 1 } : null,
+  nextTaskId: r.next_task_id,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by,
   completedAt: r.completed_at, completedBy: r.completed_by, revision: r.revision,
 });
@@ -75,6 +82,44 @@ function completion(ctx: OperationContext, status: TaskStatus, before?: TaskRow)
   return { completed_at: ctx.now(), completed_by: ctx.principal };
 }
 
+function needsDue(row: TaskRow): void {
+  if (row.repeat_frequency && !row.due) throw substratError('validation_failed', 'a repeating task needs a due date');
+}
+
+function insertTask(ctx: OperationContext, row: TaskRow): void {
+  ctx.sql.exec(
+    `INSERT INTO drive_tasks (id, title, notes, status, due, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
+       repeat_frequency, repeat_interval, repeat_anchor, next_task_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [row.id, row.title, row.notes, row.status, row.due, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
+      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id],
+  );
+}
+
+/** The task after a repeating one that was just ticked off, or null when none is due to be added. */
+function successor(ctx: OperationContext, done: TaskRow): TaskRow | null {
+  if (!done.repeat_frequency || !done.due || done.next_task_id) return null;
+  const due = nextDue(done.due, done.repeat_frequency, done.repeat_interval ?? 1, done.repeat_anchor ?? done.due);
+  if (!due) return null;
+  const now = ctx.now();
+  return {
+    ...done, id: ulid(), status: 'needs-action', due,
+    created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
+    completed_at: null, completed_by: null, revision: 1,
+  };
+}
+
+/** Still exactly as it was added: nobody changed, ticked or removed it. */
+function untouched(ctx: OperationContext, id: string): boolean {
+  return ctx.sql.query('SELECT 1 FROM drive_tasks WHERE id = ? AND revision = 1 AND deleted_at IS NULL', [id]).length > 0;
+}
+
+function removeTask(ctx: OperationContext, id: string): void {
+  const now = ctx.now();
+  ctx.sql.exec('UPDATE drive_tasks SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE id = ?',
+    [now, now, ctx.principal, id]);
+}
+
 type Ops = typeof driveOperations;
 type SchedulingOp = 'drive/list-tasks' | 'drive/create-task' | 'drive/update-task' | 'drive/delete-task'
   | 'drive/calendar' | 'drive/create-event' | 'drive/update-event' | 'drive/delete-event';
@@ -99,16 +144,18 @@ export const schedulingHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
     const now = ctx.now();
     const status = input.status ?? 'needs-action';
+    const due = input.due ?? null;
     const row: TaskRow = {
-      id: ulid(), title: input.title, notes: input.notes ?? '', status, due: input.due ?? null,
+      id: ulid(), title: input.title, notes: input.notes ?? '', status, due,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
       ...completion(ctx, status), revision: 1, deleted_at: null,
+      repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
+      repeat_anchor: input.recurrence ? due : null, next_task_id: null,
     };
-    ctx.sql.exec(
-      `INSERT INTO drive_tasks (id, title, notes, status, due, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [row.id, row.title, row.notes, row.status, row.due, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision],
-    );
+    needsDue(row);
+    const next = status === 'completed' ? successor(ctx, row) : null;
+    if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
+    insertTask(ctx, row);
     return taskOf(row);
   },
 
@@ -117,27 +164,42 @@ export const schedulingHandlers = {
     const before = liveTask(ctx, input.taskId);
     sameRevision(before.revision, input.revision, 'this task');
     const status = input.status ?? before.status;
+    const due = input.due === undefined ? before.due : input.due;
+    // Opened again: the next task is taken back if it is as it was added, else the repeat is its now.
+    const reopened = before.status === 'completed' && status !== 'completed' && before.next_task_id !== null;
+    const withdrawn = reopened && untouched(ctx, before.next_task_id!) ? before.next_task_id : null;
+    const movedOn = reopened && withdrawn === null;
+    // That outranks a repeat sent along (an unchanged one echoed back would make a second series).
+    const frequency = movedOn ? null : input.recurrence !== undefined ? input.recurrence?.frequency ?? null : before.repeat_frequency;
+    const interval = movedOn ? null : input.recurrence !== undefined ? input.recurrence?.interval ?? null : before.repeat_interval;
     const row: TaskRow = {
       ...before,
       title: input.title ?? before.title,
       notes: input.notes ?? before.notes,
-      due: input.due === undefined ? before.due : input.due,
-      status, ...completion(ctx, status, before),
+      due, status, ...completion(ctx, status, before),
+      repeat_frequency: frequency, repeat_interval: interval,
+      // A new date or a new kind of repeat is a new day to keep; an edit of anything else keeps the old.
+      repeat_anchor: !frequency ? null : due !== before.due || frequency !== before.repeat_frequency ? due : before.repeat_anchor,
+      next_task_id: reopened ? null : before.next_task_id,
       updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,
     };
+    needsDue(row);
+    if (withdrawn) removeTask(ctx, withdrawn);
+    const next = status === 'completed' && before.status !== 'completed' ? successor(ctx, row) : null;
+    if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
     ctx.sql.exec(
-      `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?
+      `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
+         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?
        WHERE id = ? AND revision = ?`,
-      [row.title, row.notes, row.due, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision, row.id, before.revision],
+      [row.title, row.notes, row.due, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision,
+        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.id, before.revision],
     );
-    return taskOf(row);
+    return { ...taskOf(row), next: next ? taskOf(next) : null, withdrawnTaskId: withdrawn };
   },
 
   'drive/delete-task': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
-    const row = liveTask(ctx, input.taskId);
-    ctx.sql.exec('UPDATE drive_tasks SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE id = ?',
-      [ctx.now(), ctx.now(), ctx.principal, row.id]);
+    removeTask(ctx, liveTask(ctx, input.taskId).id);
     return { ok: true as const };
   },
 

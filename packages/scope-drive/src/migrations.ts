@@ -439,4 +439,14 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   ALTER TABLE drive_files ADD COLUMN pinned_name TEXT;
   ALTER TABLE drive_files ADD COLUMN original_name TEXT;` },
 
+  /**
+   * Repeating tasks (`src/scheduling.ts`). `repeat_frequency` and `repeat_interval` are set
+   * together; `repeat_anchor` is the date whose day of the month a monthly or yearly repeat
+   * keeps; `next_task_id` is the task that ticking this one off added, so it is added once.
+   */
+  { version: '0023', sql: `ALTER TABLE drive_tasks ADD COLUMN repeat_frequency TEXT CHECK (repeat_frequency IN ('daily', 'weekly', 'monthly', 'yearly'));
+  ALTER TABLE drive_tasks ADD COLUMN repeat_interval INTEGER;
+  ALTER TABLE drive_tasks ADD COLUMN repeat_anchor TEXT;
+  ALTER TABLE drive_tasks ADD COLUMN next_task_id TEXT;` },
+
 ];

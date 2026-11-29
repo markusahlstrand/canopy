@@ -59,7 +59,7 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
   useSettled<SchedulePatch>('schedule', (patch, outcome) => {
     if (outcome.ok) {
-      const done = [landedSchedule(patch, outcome.value)];
+      const done = landedSchedule(patch, outcome.value);
       setData(current => current && { ...current, events: patchEvents(current.events, done), tasks: patchTasks(current.tasks, done) });
     }
     void reload();

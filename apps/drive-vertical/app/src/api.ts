@@ -918,15 +918,19 @@ export const mergeGraphEntities = (entityId: string, mergeIds: string[]) =>
     `/graph/entities/${encodeURIComponent(entityId)}/merge`, { method: 'POST', body: JSON.stringify({ mergeIds }) });
 export type Task = import('@canopy/scope-drive/spec/model').Task;
 export type TaskStatus = import('@canopy/scope-drive/spec/model').TaskStatus;
+export type TaskRecurrence = import('@canopy/scope-drive/spec/model').TaskRecurrence;
+export type TaskFrequency = import('@canopy/scope-drive/spec/model').TaskFrequency;
+export type UpdatedTask = import('@canopy/scope-drive/spec/model').UpdatedTask;
 export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEvent;
 /** The space's tasks: open ones soonest due first; `all` adds the most recently finished. */
 export const listTasks = (show: 'open' | 'all' = 'open') => call<{ tasks: Task[]; canWrite: boolean }>(`/tasks?show=${show}`);
-export const createTask = (input: { title: string; notes?: string; due?: string | null }, selectedSite = site) =>
+export interface NewTask { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null }
+export const createTask = (input: NewTask, selectedSite = site) =>
   call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a task as read: a 409 means someone changed it since, so read it again. */
-export interface TaskChange { title?: string; notes?: string; due?: string | null; status?: TaskStatus }
+export interface TaskChange { title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null }
 export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite = site) =>
-  call<Task>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
+  call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);
 /** What the calendar shows between two local dates (`to` exclusive): events, and open tasks due then. */
 export const readCalendar = (from: string, to: string) =>

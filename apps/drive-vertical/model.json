@@ -529,6 +529,36 @@
               "string",
               "null"
             ]
+          },
+          "repeat_frequency": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repeat_interval": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repeat_anchor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_task_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -544,7 +574,11 @@
           "completed_at",
           "completed_by",
           "revision",
-          "deleted_at"
+          "deleted_at",
+          "repeat_frequency",
+          "repeat_interval",
+          "repeat_anchor",
+          "next_task_id"
         ],
         "additionalProperties": false
       },
