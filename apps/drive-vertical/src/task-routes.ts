@@ -35,14 +35,23 @@ export interface AllTasks {
   unavailable: string[];
 }
 
-/** A space whose list is not the caller's to read (a folder share reaches no tasks) has none for them. */
-const REFUSED = new Set(['forbidden', 'permission_denied', 'not_found']);
+/** The spaces to read, and those that were the caller's but could not be reached at all. */
+export interface TaskSites { sites: TaskSite[]; unavailable?: string[] }
 
-export function mountTasks<E extends Env>(app: Hono<E>, sites: (c: Context<E>) => Promise<TaskSite[]>) {
+/**
+ * An answer, as opposed to a read that failed: the list is not the caller's to read (a folder
+ * share reaches no tasks), or the space is gone or switched off. Such a space has no tasks for
+ * them. Anything else, and every throw without a code, is a space that is missing just now.
+ */
+const REFUSED = new Set(['forbidden', 'permission_denied', 'not_found', 'conflict']);
+export const refused = (error: unknown): boolean => REFUSED.has(errorCodeOf(error) ?? '');
+
+export function mountTasks<E extends Env>(app: Hono<E>, resolve: (c: Context<E>) => Promise<TaskSites>) {
   app.get('/api/all-tasks', async (c) => {
     const show = c.req.query('show') === 'all' ? 'all' : 'open';
-    const unavailable: string[] = [];
-    const spaces = await Promise.all((await sites(c)).map(async (site): Promise<SpaceTasks | null> => {
+    const { sites, unavailable: unreachable = [] } = await resolve(c);
+    const unavailable = [...unreachable];
+    const spaces = await Promise.all(sites.map(async (site): Promise<SpaceTasks | null> => {
       try {
         const [list, people] = await Promise.all([
           site.scope.invoke<{ tasks: Task[]; canWrite: boolean; me: string }>('drive/list-tasks', { show }),
@@ -55,7 +64,7 @@ export function mountTasks<E extends Env>(app: Hono<E>, sites: (c: Context<E>) =
           people: people.map(({ principal, email, name }) => ({ principal, email, name })),
         };
       } catch (error) {
-        if (!REFUSED.has(errorCodeOf(error) ?? '')) unavailable.push(site.name);
+        if (!refused(error)) unavailable.push(site.name);
         return null;
       }
     }));

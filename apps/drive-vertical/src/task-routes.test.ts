@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { substratError } from '@substrat-run/contracts';
-import { mountTasks, type AllTasks, type TaskSite } from './task-routes';
+import { mountTasks, refused, type AllTasks, type TaskSite } from './task-routes';
 
 const task = (id: string, assignee: string | null = null) => ({
   id, title: id, notes: '', status: 'needs-action', due: null, assignee,
@@ -21,7 +21,7 @@ it('reads each space as who the caller is there, with the people a task can go t
     ? { tasks: [task('ship-it', 'someone-else')], canWrite: false, me: 'me-at-work' }
     : { people: [] });
   const app = new Hono();
-  mountTasks(app, async () => [home, work]);
+  mountTasks(app, async () => ({ sites: [home, work] }));
 
   const body = await (await app.request('/api/all-tasks?show=all')).json() as AllTasks;
   expect(body.unavailable).toEqual([]);
@@ -38,11 +38,20 @@ it('leaves out a space whose list is not the caller’s, and names one that fail
   const shared = site('shared', () => { throw substratError('forbidden', 'drive:read'); });
   const broken = site('broken', () => { throw new Error('scope is restarting'); });
   const app = new Hono();
-  mountTasks(app, async () => [mine, shared, broken]);
+  // And one the caller is in that could not even be reached to ask.
+  mountTasks(app, async () => ({ sites: [mine, shared, broken], unavailable: ['Archive'] }));
 
   const body = await (await app.request('/api/all-tasks')).json() as AllTasks;
   // A roster that cannot be read costs the names, not the tasks.
   expect(body.spaces.map(space => [space.slug, space.tasks.length, space.people])).toEqual([['home', 1, []]]);
-  expect(body.unavailable).toEqual(['Broken']);
+  expect(body.unavailable).toEqual(['Archive', 'Broken']);
   expect(mine.scope.invoke).toHaveBeenCalledWith('drive/list-tasks', { show: 'open' });
+});
+
+it('tells an answer from a read that failed', () => {
+  // Not the caller's, gone, or switched off: the space has no tasks for them.
+  for (const code of ['forbidden', 'permission_denied', 'not_found', 'conflict'] as const) expect(refused(substratError(code, 'no'))).toBe(true);
+  // Down, overloaded, or a throw that says nothing: missing just now, and said so.
+  for (const code of ['unavailable', 'internal', 'rate_limited'] as const) expect(refused(substratError(code, 'later'))).toBe(false);
+  expect(refused(new Error('network'))).toBe(false);
 });
