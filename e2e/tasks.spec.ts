@@ -118,3 +118,22 @@ test('a shopping list keeps what to buy apart from what to do, and remembers wha
   await list.getByRole('checkbox', { name: 'Show completed', exact: true }).click();
   await expect(row(list, item)).toHaveCount(0);
 });
+
+// Quick add: the title says when and for whom, and what it read shows before it is added.
+test('a new task reads its date and person from the title', async ({ page }, info) => {
+  const title = `${info.project.name} Beställa starlink`;
+  await signIn(page);
+  await nav(page, 'Tasks');
+  const list = tasks(page);
+  await list.getByRole('textbox', { name: 'New task', exact: true }).fill(`${title} imorgon +jag`);
+  const read = list.getByRole('list', { name: 'Read from the title' });
+  await expect(read.getByRole('button', { name: /^Tomorrow, from “imorgon”/ })).toBeVisible();
+  await expect(read.getByRole('button', { name: /^Local Owner, from “\+jag”/ })).toBeVisible();
+  await page.screenshot({ path: `${process.env.QUICK_ADD_SHOT ?? info.outputPath('quick-add')}-${info.project.name}.png` });
+  await list.getByRole('button', { name: 'Add', exact: true }).click();
+  await saved(page);
+  const added = row(list, title);
+  await expect(added.getByText('Tomorrow')).toBeVisible();
+  await expect(added.getByLabel('Assigned to Local Owner')).toBeVisible();
+  await expect(list.getByText(`${title} imorgon`)).toHaveCount(0);
+});

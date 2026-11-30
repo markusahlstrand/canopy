@@ -17,7 +17,7 @@
  * list; a shopping list is read on its own, ticks off what was bought, and suggests what is about
  * time to buy again (`shopping-list.tsx`).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, PersonAvatar, cn,
 } from '@canopy/ui';
@@ -27,6 +27,7 @@ import {
 } from './api';
 import { ShoppingAdd } from './shopping-list';
 import { dueLabel, REPEATS, repeatLabel, today } from './schedule-dates';
+import { completing, parseQuickAdd, tokenKey, type QuickKind, type QuickToken } from './quick-add';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
 import {
@@ -324,7 +325,8 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
       onAdd={title => { setError(null); void scheduleWrites.addTask({ title, listId: current!.id }); }} />
       // Until the list on screen is known, a new task would land on the space's own.
       : canWrite && (all || !listId || current) ? <NewTaskForm lists={writable} chooseSpace={all}
-      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current ? { ...input, listId: current.id } : input, list.other); }} /> : null}
+      // A list named in the title (`#Errands`) wins over the one on screen.
+      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current && !input.listId ? { ...input, listId: current.id } : input, list.other); }} /> : null}
     {error ?? readError ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error ?? readError}</p> : null}
     {offline ? <SavedCopyNote onRetry={() => void reload()}>
       {!listed ? 'No tasks are saved on this device yet.'
@@ -422,46 +424,141 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
  * A new task: what, by when, how often, and for whom. Among several spaces it also asks which one,
  * starting from the one on screen; the people offered follow the space, because a person in one
  * space is someone else in the next.
+ *
+ * The title can say the rest (`quick-add.ts`): "beställa starlink imorgon +Anna #Ärenden". What
+ * it reads shows as chips under the field, each of which turns back into words when clicked, and
+ * the pickers beside it show what was read; picking there instead puts the words back.
  */
 function NewTaskForm({ lists, chooseSpace, onAdd }: {
   lists: SpaceList[]; chooseSpace: boolean; onAdd: (list: SpaceList, input: NewTask) => void;
 }) {
   const [title, setTitle] = useState('');
+  const [caret, setCaret] = useState(0);
+  // Parts the reader turned back into words, by `tokenKey`.
+  const [ignored, setIgnored] = useState<ReadonlySet<string>>(new Set());
   const [due, setDue] = useState('');
   const [frequency, setFrequency] = useState<TaskFrequency | ''>('');
   // The space the reader picked, by name too: if a later read comes back without it, it is still
   // what they chose, and the task must not quietly go to another space with other readers.
   const [picked, setPicked] = useState<{ key: string; name: string } | null>(null);
   const [assignee, setAssignee] = useState('');
+  const [highlight, setHighlight] = useState(0);
+  const [closed, setClosed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const choice = chooseSpace ? picked : null;
   const list = choice ? lists.find(l => l.key === choice.key) ?? null : lists.find(l => !l.other) ?? lists[0]!;
+  const people = useMemo(() => {
+    const options = assignable(list?.people ?? [], list?.me ?? null);
+    return options.map(person => ({ principal: person.principal, name: assigneeName(person.principal, options, list?.me ?? null), email: person.email }));
+  }, [list]);
+  const now = today();
+  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: list?.lists ?? [], ignored }),
+    [title, now, people, list, ignored]);
+  const said = <K extends QuickKind>(kind: K) => read.tokens.find((token): token is Extract<QuickToken, { kind: K }> => token.kind === kind);
+  /** Put a part back into words, so a pick beside the field is what counts. */
+  const unsay = (kind: QuickKind) => {
+    const token = said(kind);
+    if (token) setIgnored(current => new Set(current).add(tokenKey(token)));
+  };
   // Someone picked in one space is nobody in another.
-  const chosen = list && assignable(list.people, list.me).some(person => person.principal === assignee) ? assignee : '';
+  const chosen = list && people.some(person => person.principal === assignee) ? assignee : '';
+  const whom = read.assignee ?? chosen;
+  const repeats = read.recurrence?.frequency ?? frequency;
+  // A said date, else a picked one, else the weekday a repeat starts on ("every monday").
+  const when = said('date')?.due ?? (due || said('repeat')?.due || '');
+
+  // The `+name` or `#list` being typed, and what it may be.
+  const typing = closed ? null : completing(title, caret);
+  const offers = typing ? (typing.kind === 'person'
+    ? people.map(person => ({ key: person.principal, name: person.name }))
+    : (list?.lists ?? []).map(l => ({ key: l.id, name: l.name })))
+    .filter(offer => offer.name.toLowerCase().includes(typing.query.toLowerCase())).slice(0, 6) : [];
+  const offering = typing !== null && offers.length > 0;
+  const accept = (name: string) => {
+    if (!typing) return;
+    const before = `${title.slice(0, typing.start)}${typing.kind === 'person' ? '+' : '#'}${name} `;
+    const next = before + title.slice(caret).replace(/^\S*\s?/, '');
+    setTitle(next); setCaret(before.length); setHighlight(0);
+    requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(before.length, before.length); });
+  };
+
   const submit = () => {
-    const trimmed = title.trim();
-    if (!trimmed || !list) return;
+    if (!read.title || !list) return;
     onAdd(list, {
-      title: trimmed,
+      title: read.title,
       // A repeat counts from a date: without one, it starts today.
-      ...(frequency ? { due: due || today(), recurrence: { frequency, interval: 1 } } : { due: due || null }),
-      ...(chosen ? { assignee: chosen } : {}),
+      ...(repeats ? { due: when || now, recurrence: read.recurrence ?? { frequency: repeats, interval: 1 } } : { due: when || null }),
+      ...(whom ? { assignee: whom } : {}),
+      ...(read.listId ? { listId: read.listId } : {}),
     });
-    setTitle(''); setDue(''); setFrequency(''); setAssignee('');
+    setTitle(''); setCaret(0); setIgnored(new Set()); setDue(''); setFrequency(''); setAssignee('');
     input.current?.focus();
   };
+  const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (!offering) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setHighlight(at => (at + (e.key === 'ArrowDown' ? 1 : offers.length - 1)) % offers.length);
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      accept(offers[Math.min(highlight, offers.length - 1)]!.name);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setClosed(true);
+    }
+  };
+  const track = (e: SyntheticEvent<HTMLInputElement>) => setCaret(e.currentTarget.selectionStart ?? e.currentTarget.value.length);
+
   return <form onSubmit={e => { e.preventDefault(); submit(); }} className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
-    <Input ref={input} value={title} onChange={e => setTitle(e.currentTarget.value)} placeholder="Add a task" aria-label="New task" maxLength={500} className="min-w-48 flex-1" />
+    <div className="relative min-w-48 flex-1">
+      <Input ref={input} value={title} placeholder="Add a task, e.g. “Order Starlink tomorrow +Anna”" aria-label="New task" maxLength={500}
+        aria-autocomplete="list" aria-controls={offering ? 'quick-add-offers' : undefined}
+        onChange={e => { setTitle(e.currentTarget.value); track(e); setClosed(false); setHighlight(0); }}
+        onSelect={track} onKeyDown={onKeyDown} onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} />
+      {offering ? <ul id="quick-add-offers" role="listbox" aria-label={typing.kind === 'person' ? 'People' : 'Lists'}
+        className="absolute left-0 top-full z-20 mt-1 max-h-60 w-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md">
+        {offers.map((offer, at) => <li key={offer.key} role="option" aria-selected={at === highlight}
+          // Chosen before the field loses focus, which would close the list.
+          onMouseDown={e => { e.preventDefault(); accept(offer.name); }}
+          className={cn('flex cursor-pointer items-center gap-2 rounded px-2 py-1.5', at === highlight && 'bg-accent')}>
+          <span aria-hidden className="contents">{typing.kind === 'person' ? <PersonAvatar name={offer.name} size="xs" className="ring-0" /> : <Icon name="hash" size={14} />}</span>
+          <span className="truncate">{offer.name}</span>
+        </li>)}
+      </ul> : null}
+    </div>
     {chooseSpace ? <select aria-label="Space" value={choice?.key ?? list!.key} className={cn(FIELD, 'min-w-0 max-w-44')}
       onChange={e => { const next = lists.find(l => l.key === e.currentTarget.value); if (next) setPicked({ key: next.key, name: next.name }); setAssignee(''); }}>
       {lists.map(l => <option key={l.key} value={l.key}>{l.name}</option>)}
       {choice && !list ? <option value={choice.key}>{choice.name} (not available)</option> : null}
     </select> : null}
-    <AssigneeSelect value={chosen} onChange={setAssignee} people={list?.people ?? []} me={list?.me ?? null} disabled={!list} className="max-w-44" />
-    <Input type="date" value={due} onChange={e => setDue(e.currentTarget.value)} aria-label="Due date" className="w-40" />
-    <RepeatSelect value={frequency} onChange={next => { setFrequency(next); if (next && !due) setDue(today()); }} />
-    <Button type="submit" size="sm" disabled={!title.trim() || !list}><Icon name="plus" size={15} /> Add</Button>
+    <AssigneeSelect value={whom} onChange={next => { unsay('person'); setAssignee(next); }} people={list?.people ?? []} me={list?.me ?? null} disabled={!list} className="max-w-44" />
+    <Input type="date" value={when} onChange={e => { unsay('date'); setDue(e.currentTarget.value); }}
+      aria-label="Due date" className="w-40" />
+    <RepeatSelect value={repeats} onChange={next => { unsay('repeat'); setFrequency(next); if (next && !when) setDue(now); }} />
+    <Button type="submit" size="sm" disabled={!read.title || !list}><Icon name="plus" size={15} /> Add</Button>
+    {read.tokens.length > 0 ? <ul aria-label="Read from the title" className="flex basis-full flex-wrap gap-1.5">
+      {read.tokens.map(token => <li key={`${token.kind}:${token.start}`}>
+        <button type="button" onClick={() => setIgnored(current => new Set(current).add(tokenKey(token)))}
+          aria-label={`${tokenLabel(token, now)}, from “${token.text}”. Keep as text`} title={`Keep “${token.text}” as text`}
+          className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/15">
+          {token.kind === 'person' ? <PersonAvatar name={token.name} size="xs" className="ring-0" />
+            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : 'hash'} size={12} />}
+          {tokenLabel(token, now)}
+          <Icon name="x" size={12} className="opacity-60" />
+        </button>
+      </li>)}
+    </ul> : null}
   </form>;
+}
+
+/** What a part read from the title says, as its chip reads. */
+function tokenLabel(token: QuickToken, now: string): string {
+  switch (token.kind) {
+    case 'date': return dueLabel(token.due, now).text;
+    case 'repeat': return token.due ? `${repeatLabel(token.recurrence)} from ${dueLabel(token.due, now).text}` : repeatLabel(token.recurrence);
+    case 'person': return token.name;
+    case 'list': return token.name;
+  }
 }
 
 /**
