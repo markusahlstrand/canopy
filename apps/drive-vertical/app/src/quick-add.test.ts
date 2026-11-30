@@ -1,0 +1,222 @@
+import { describe, expect, it } from 'vitest';
+import { completing, parseQuickAdd, tokenKey, type QuickAddContext } from './quick-add';
+
+// A Monday.
+const TODAY = '2026-11-30';
+const ctx: QuickAddContext = {
+  today: TODAY,
+  me: 'p-me',
+  people: [
+    { principal: 'p-me', name: 'Markus Ahlstrand', email: 'markus@example.com' },
+    { principal: 'p-anna', name: 'Anna Berg', email: 'anna@example.com' },
+    { principal: 'p-anna2', name: 'Anna Lund', email: null },
+    { principal: 'p-edda', name: 'Edda', email: 'edda@example.com' },
+  ],
+  lists: [{ id: 'l-errands', name: 'Errands' }, { id: 'l-home', name: 'Home projects' }, { id: 'l-arenden', name: 'Ärenden' }],
+};
+const parse = (text: string, over: Partial<QuickAddContext> = {}) => parseQuickAdd(text, { ...ctx, ...over });
+
+describe('dates', () => {
+  it.each([
+    ['beställa starlink today', '2026-11-30'],
+    ['beställa starlink idag', '2026-11-30'],
+    ['beställa starlink i dag', '2026-11-30'],
+    ['@today beställa starlink', '2026-11-30'],
+    ['beställa starlink tomorrow', '2026-12-01'],
+    ['beställa starlink imorgon', '2026-12-01'],
+    ['beställa starlink i morgon', '2026-12-01'],
+    ['beställa starlink imorn', '2026-12-01'],
+    ['beställa starlink @tom', '2026-12-01'],
+    ['beställa starlink övermorgon', '2026-12-02'],
+    ['beställa starlink day after tomorrow', '2026-12-02'],
+    ['beställa starlink next week', '2026-12-07'],
+    ['beställa starlink nästa vecka', '2026-12-07'],
+    ['beställa starlink i helgen', '2026-12-05'],
+    ['beställa starlink friday', '2026-12-04'],
+    ['beställa starlink på fredag', '2026-12-04'],
+    ['beställa starlink on Friday', '2026-12-04'],
+    ['beställa starlink @fre', '2026-12-04'],
+    ['beställa starlink in 3 days', '2026-12-03'],
+    ['beställa starlink om 2 veckor', '2026-12-14'],
+    ['beställa starlink in a month', '2026-12-30'],
+    ['beställa starlink om ett år', '2027-11-30'],
+    ['beställa starlink 5 dec', '2026-12-05'],
+    ['beställa starlink den 24 december', '2026-12-24'],
+    ['beställa starlink dec 5th', '2026-12-05'],
+    ['beställa starlink 5/12', '2026-12-05'],
+    ['beställa starlink 2027-01-15', '2027-01-15'],
+  ])('%s', (text, due) => {
+    const read = parse(text);
+    expect(read.due).toBe(due);
+    expect(read.title).toBe('beställa starlink');
+  });
+
+  it('takes a weekday that is today as next week’s', () => {
+    expect(parse('call monday').due).toBe('2026-12-07');
+  });
+
+  it('moves a day already gone this year to the next', () => {
+    expect(parse('renew passport 3 march').due).toBe('2027-03-03');
+    expect(parse('renew passport 3 march 2026').due).toBe('2026-03-03');
+  });
+
+  it('keeps the end of a month for a month that is shorter', () => {
+    expect(parse('pay rent in 3 months', { today: '2026-11-30' }).due).toBe('2027-02-28');
+  });
+
+  it('leaves a day that does not exist as words', () => {
+    const read = parse('plan 31/2');
+    expect(read.due).toBeUndefined();
+    expect(read.title).toBe('plan 31/2');
+  });
+
+  it('needs @ for the short forms that are words of their own', () => {
+    expect(parse('the sun is out').due).toBeUndefined();
+    expect(parse('sat down with tom').tokens).toEqual([]);
+    expect(parse('call @sun').due).toBe('2026-12-06');
+  });
+
+  it('does not read a word that only starts like a date', () => {
+    expect(parse('buy tomatoes').tokens).toEqual([]);
+    expect(parse('todays list').tokens).toEqual([]);
+    expect(parse('fredagsmys').tokens).toEqual([]);
+  });
+
+  it('reads the first date and leaves the next as words', () => {
+    const read = parse('move meeting from tomorrow to friday');
+    expect(read.due).toBe('2026-12-01');
+    expect(read.title).toBe('move meeting from to friday');
+  });
+
+  it('leaves a later phrase of a kind already read as words, all of it', () => {
+    const read = parse('call every monday then every tuesday');
+    expect(read.tokens.map(t => t.kind)).toEqual(['repeat']);
+    expect(read.due).toBe('2026-11-30');
+    expect(read.title).toBe('call then every tuesday');
+  });
+
+  it('leaves no space before punctuation where a part was taken out', () => {
+    expect(parse('Buy milk tomorrow.').title).toBe('Buy milk.');
+    expect(parse('call bank tomorrow, then ring').title).toBe('call bank, then ring');
+    expect(parse('call (tomorrow) back').title).toBe('call () back');
+  });
+
+  it('reads any case', () => {
+    expect(parse('Ring Banken IMORGON').due).toBe('2026-12-01');
+  });
+});
+
+describe('repeats', () => {
+  it.each([
+    ['water plants daily', 'daily', 1],
+    ['vattna blommor dagligen', 'daily', 1],
+    ['water plants every day', 'daily', 1],
+    ['vattna blommor varje dag', 'daily', 1],
+    ['take out trash weekly', 'weekly', 1],
+    ['ta ut soporna varje vecka', 'weekly', 1],
+    ['ta ut soporna veckovis', 'weekly', 1],
+    ['pay rent monthly', 'monthly', 1],
+    ['betala hyran varje månad', 'monthly', 1],
+    ['service car yearly', 'yearly', 1],
+    ['besiktning årligen', 'yearly', 1],
+    ['clean filter every 3 weeks', 'weekly', 3],
+    ['byta filter var 3:e vecka', 'weekly', 3],
+    ['change sheets every other week', 'weekly', 2],
+    ['byta lakan varannan vecka', 'weekly', 2],
+    ['deklarera vartannat år', 'yearly', 2],
+  ])('%s', (text, frequency, interval) => {
+    const read = parse(text);
+    expect(read.recurrence).toEqual({ frequency, interval });
+    expect(read.due).toBeUndefined();
+  });
+
+  it('starts a repeat on a weekday from that day, today included', () => {
+    expect(parse('call mom every monday')).toMatchObject({ title: 'call mom', due: '2026-11-30', recurrence: { frequency: 'weekly', interval: 1 } });
+    expect(parse('städa varje fredag')).toMatchObject({ title: 'städa', due: '2026-12-04', recurrence: { frequency: 'weekly', interval: 1 } });
+    expect(parse('träning varannan onsdag')).toMatchObject({ due: '2026-12-02', recurrence: { frequency: 'weekly', interval: 2 } });
+  });
+
+  it('lets a said date start a repeat', () => {
+    expect(parse('pay rent monthly 5 dec')).toMatchObject({ title: 'pay rent', due: '2026-12-05', recurrence: { frequency: 'monthly', interval: 1 } });
+  });
+
+  it('refuses a step longer than the scope keeps', () => {
+    expect(parse('check every 0 days').recurrence).toBeUndefined();
+  });
+});
+
+describe('people and lists', () => {
+  it('reads + as a person of the space, by first name, full name or email', () => {
+    expect(parse('call bank +Edda')).toMatchObject({ title: 'call bank', assignee: 'p-edda' });
+    expect(parse('call bank +edda@example.com')).toMatchObject({ title: 'call bank', assignee: 'p-edda' });
+    expect(parse('call bank +Anna Berg tomorrow')).toMatchObject({ title: 'call bank', assignee: 'p-anna', due: '2026-12-01' });
+    expect(parse('call bank +markus')).toMatchObject({ assignee: 'p-me' });
+  });
+
+  it('reads +me and +jag as the reader', () => {
+    expect(parse('call bank +me').assignee).toBe('p-me');
+    expect(parse('ring banken +jag').assignee).toBe('p-me');
+  });
+
+  it('leaves a name two people share as words', () => {
+    const read = parse('call bank +Anna');
+    expect(read.assignee).toBeUndefined();
+    expect(read.title).toBe('call bank +Anna');
+  });
+
+  it('leaves someone not in the space as words', () => {
+    expect(parse('email +nobody').title).toBe('email +nobody');
+  });
+
+  it('reads # as a list of the space, names with spaces and å/ä/ö too', () => {
+    expect(parse('buy paint #Home projects')).toMatchObject({ title: 'buy paint', listId: 'l-home' });
+    expect(parse('hämta paket #ärenden imorgon')).toMatchObject({ title: 'hämta paket', listId: 'l-arenden', due: '2026-12-01' });
+    expect(parse('fix #1 bug').listId).toBeUndefined();
+  });
+
+  it('reads all four at once', () => {
+    expect(parse('@today beställa starlink +Edda #Errands varje månad')).toEqual(expect.objectContaining({
+      title: 'beställa starlink', due: '2026-11-30', assignee: 'p-edda', listId: 'l-errands', recurrence: { frequency: 'monthly', interval: 1 },
+    }));
+  });
+});
+
+describe('turning a part back into words', () => {
+  it('keeps an ignored part as words', () => {
+    const first = parse('Write the monthly report');
+    expect(first.recurrence).toEqual({ frequency: 'monthly', interval: 1 });
+    const again = parse('Write the monthly report', { ignored: new Set([tokenKey(first.tokens[0]!)]) });
+    expect(again.recurrence).toBeUndefined();
+    expect(again.title).toBe('Write the monthly report');
+  });
+
+  it('keeps all of an ignored part as words, not a shorter part of it', () => {
+    const ignored = new Set([tokenKey({ kind: 'repeat', text: 'every monday' })]);
+    expect(parse('call every monday', { ignored }).tokens).toEqual([]);
+  });
+
+  it('leaves a later part of the same kind as words when the first is ignored', () => {
+    const read = parse('move meeting from tomorrow to friday', { ignored: new Set(['date:tomorrow']) });
+    expect(read.due).toBeUndefined();
+    expect(read.title).toBe('move meeting from tomorrow to friday');
+    expect(parse('call +Edda or +markus', { ignored: new Set(['person:+edda']) }).assignee).toBeUndefined();
+    expect(parse('gym every monday every tuesday', { ignored: new Set(['repeat:every monday']) }).recurrence).toBeUndefined();
+  });
+
+  it('names a part the same with or without @', () => {
+    expect(tokenKey({ kind: 'date', text: '@Today' })).toBe(tokenKey({ kind: 'date', text: 'today' }));
+  });
+
+  it('says where each part is', () => {
+    expect(parse('a tomorrow b').tokens).toEqual([expect.objectContaining({ kind: 'date', start: 2, end: 10, text: 'tomorrow' })]);
+  });
+});
+
+describe('completing', () => {
+  it('finds the person or list being typed at the caret', () => {
+    expect(completing('call +ed', 8)).toEqual({ kind: 'person', query: 'ed', start: 5 });
+    expect(completing('#', 1)).toEqual({ kind: 'list', query: '', start: 0 });
+    expect(completing('call +ed now', 12)).toBeNull();
+    expect(completing('c++', 3)).toBeNull();
+  });
+});

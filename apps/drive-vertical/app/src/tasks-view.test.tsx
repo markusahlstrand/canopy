@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TasksView } from './tasks-view';
-import { today } from './schedule-dates';
+import { addDays, today } from './schedule-dates';
 import { SaveFailures } from './save-status';
 import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
 import { rhythmLabel } from './shopping-list';
@@ -479,5 +479,163 @@ describe('lists', () => {
 
   it('puts a rhythm in words', () => {
     expect([1, 4, 14, 30, 60, 365].map(rhythmLabel)).toEqual(['daily', 'every 4 days', 'every 2 weeks', 'about monthly', 'every 2 months', 'about yearly']);
+  });
+});
+
+describe('quick add', () => {
+  const errands: TaskList = {
+    id: 'l2', name: 'Errands', kind: 'tasks', openCount: 0,
+    createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1,
+  };
+  /** A space with a list of errands and two people; what was posted, as sent. */
+  function mockSpace() {
+    const posted: unknown[] = [];
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url === '/api/people') return new Response(JSON.stringify({ people: [markus, edda] }));
+      if (url === '/api/tasks' && method === 'POST') {
+        const body = JSON.parse(init!.body as string) as { title: string; due?: string | null; listId?: string };
+        posted.push(body);
+        return new Response(JSON.stringify(task({ id: `t${posted.length}`, title: body.title, due: body.due ?? null, listId: body.listId ?? null })));
+      }
+      return new Response(JSON.stringify({ tasks: [], lists: [errands, groceries], canWrite: true, me: ME }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    return posted;
+  }
+  const groceries: TaskList = { ...errands, id: 'l1', name: 'Groceries', kind: 'shopping' };
+  const type = (value: string) => {
+    const field = screen.getByLabelText('New task') as HTMLInputElement;
+    fireEvent.change(field, { target: { value, selectionStart: value.length } });
+    return field;
+  };
+
+  it('reads the date, repeat, person and list from the title', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    await screen.findByRole('option', { name: 'Edda' });
+    type('@today beställa starlink +Edda #Errands varje vecka');
+    const read = screen.getByRole('list', { name: 'Read from the title' });
+    expect(within(read).getAllByRole('button').map(chip => chip.getAttribute('aria-label'))).toEqual([
+      'Today, from “@today”. Keep as text', 'Edda, from “+Edda”. Keep as text', 'Errands, from “#Errands”. Keep as text', 'Weekly, from “varje vecka”. Keep as text',
+    ]);
+    expect((screen.getByLabelText('Due date') as HTMLInputElement).value).toBe(today());
+    expect((screen.getByLabelText('Repeat') as HTMLSelectElement).value).toBe('weekly');
+    expect((screen.getByLabelText('Assign to') as HTMLSelectElement).value).toBe('p2');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{
+      title: 'beställa starlink', due: today(), recurrence: { frequency: 'weekly', interval: 1 }, assignee: 'p2', listId: 'l2',
+    }]));
+    expect((screen.getByLabelText('New task') as HTMLInputElement).value).toBe('');
+    expect(screen.queryByRole('list', { name: 'Read from the title' })).toBeNull();
+  });
+
+  it('turns a part back into words when its chip is clicked', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('Write the monthly report tomorrow');
+    fireEvent.click(screen.getByRole('button', { name: /^Monthly, from “monthly”/ }));
+    expect((screen.getByLabelText('Repeat') as HTMLSelectElement).value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'Write the monthly report', due: addDays(today(), 1) }]));
+  });
+
+  it('lets a picker beside the field overrule what was read', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('Renew passport tomorrow');
+    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2027-01-15' } });
+    // The words are words again, and in the title.
+    expect(screen.queryByRole('list', { name: 'Read from the title' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'Renew passport tomorrow', due: '2027-01-15' }]));
+  });
+
+  it('keeps a picked date when the title says another date later on', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('move meeting from tomorrow to friday');
+    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2027-01-15' } });
+    expect((screen.getByLabelText('Due date') as HTMLInputElement).value).toBe('2027-01-15');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'move meeting from tomorrow to friday', due: '2027-01-15' }]));
+  });
+
+  it('offers the space’s people after +, and its lists after #', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    await screen.findByRole('option', { name: 'Edda' });
+    const field = type('Call the bank +ed');
+    const offers = screen.getByRole('listbox', { name: 'People' });
+    expect(within(offers).getAllByRole('option')).toHaveLength(1);
+    expect(within(offers).getByRole('option', { name: 'Edda' })).toBeTruthy();
+    fireEvent.keyDown(field, { key: 'Enter' });
+    expect(field.value).toBe('Call the bank +Edda ');
+    type('Call the bank +Edda #');
+    fireEvent.mouseDown(within(screen.getByRole('listbox', { name: 'Lists' })).getByRole('option', { name: 'Errands' }));
+    expect(field.value).toBe('Call the bank +Edda #Errands ');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'Call the bank', due: null, assignee: 'p2', listId: 'l2' }]));
+  });
+
+  it('names only to-do lists after #, not shopping lists', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('Buy milk #');
+    expect(within(screen.getByRole('listbox', { name: 'Lists' })).getAllByRole('option').map(o => o.textContent)).toEqual(['Errands']);
+    type('Buy milk #Groceries');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'Buy milk #Groceries', due: null }]));
+  });
+
+  it('tells assistive technology which suggestion is highlighted', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    await screen.findByRole('option', { name: 'Edda' });
+    const field = type('Call +');
+    expect(field.getAttribute('role')).toBe('combobox');
+    expect(field.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    const active = document.getElementById(field.getAttribute('aria-activedescendant')!)!;
+    expect(active.getAttribute('aria-selected')).toBe('true');
+    expect(active.textContent).toContain('Edda');
+  });
+
+  it('leaves a suggestion alone while an input method is composing', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    await screen.findByRole('option', { name: 'Edda' });
+    const field = type('Call +ed');
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+    expect(field.value).toBe('Call +ed');
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 });
+    expect(field.value).toBe('Call +ed');
+  });
+
+  it('reads words again that were kept as text once they leave the title and come back', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('Write the monthly report');
+    fireEvent.click(screen.getByRole('button', { name: /^Monthly, from “monthly”/ }));
+    type('Write the report');
+    type('pay rent monthly');
+    expect(screen.getByRole('button', { name: /^Monthly, from “monthly”/ })).toBeTruthy();
+  });
+
+  it('needs words left over for a title', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('imorgon');
+    expect((screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

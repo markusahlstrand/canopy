@@ -1,0 +1,277 @@
+/**
+ * Quick add: a new task's date, repeat, person and list, read from what is typed, in English and
+ * Swedish — "beställa starlink imorgon +Anna #Ärenden", "call the bank every monday".
+ *
+ * As in Todoist, a date is plain words and needs no sign; `@` in front works too ("@today") and is
+ * what the short, ambiguous forms need ("@fri", "@tom"), since "sat" or "sun" are words as well.
+ * `+` picks a person of the space and `#` one of its lists, both by name. Each kind is read once:
+ * the first date, repeat, person and list count, and the rest stays part of the title.
+ *
+ * Nothing here is final: every part read is a token the form shows, and the reader can turn one
+ * back into plain text (`ignored`, by `tokenKey`), as with "Write the monthly report".
+ *
+ * Dates are local calendar dates (`YYYY-MM-DD`), reckoned from `today`. A weekday is the next one
+ * after today; a weekday a task repeats on may be today.
+ */
+import { addDays, dateAt, localDateOf } from './schedule-dates';
+import type { TaskFrequency, TaskRecurrence } from './api';
+
+interface Span { start: number; end: number; text: string }
+export type QuickToken = Span & (
+  | { kind: 'date'; due: string }
+  | { kind: 'repeat'; recurrence: TaskRecurrence; due?: string }
+  | { kind: 'person'; principal: string; name: string }
+  | { kind: 'list'; listId: string; name: string }
+);
+export type QuickKind = QuickToken['kind'];
+
+export interface QuickAddContext {
+  /** The viewer's local date. */
+  today: string;
+  /** Who a task can go to, by what they are called. */
+  people?: readonly { principal: string; name: string; email?: string | null }[];
+  /** The reader, for `+me` / `+jag`. */
+  me?: string | null;
+  lists?: readonly { id: string; name: string }[];
+  /** Parts the reader turned back into text, by `tokenKey`. */
+  ignored?: ReadonlySet<string>;
+}
+
+export interface QuickAdd {
+  /** What is left once the parts read are taken out. */
+  title: string;
+  tokens: QuickToken[];
+  due?: string;
+  recurrence?: TaskRecurrence;
+  assignee?: string;
+  listId?: string;
+}
+
+/** What names a part to keep it as text: its kind and words, so it stays text while typing goes on. */
+export const tokenKey = (token: Pick<QuickToken, 'kind' | 'text'>) => `${token.kind}:${token.text.toLowerCase().replace(/^@/, '')}`;
+
+/** The longest step between repeats the scope accepts. */
+const MAX_INTERVAL = 99;
+
+// Monday is 0, as the week is read in Spain and Sweden.
+const WEEKDAYS: [full: string[], short: string[]][] = [
+  [['monday', 'måndag'], ['mon', 'mån']],
+  [['tuesday', 'tisdag'], ['tue', 'tues', 'tis']],
+  [['wednesday', 'onsdag'], ['wed', 'ons']],
+  [['thursday', 'torsdag'], ['thu', 'thur', 'thurs', 'tors']],
+  [['friday', 'fredag'], ['fri', 'fre']],
+  [['saturday', 'lördag'], ['sat', 'lör']],
+  [['sunday', 'söndag'], ['sun', 'sön']],
+];
+const MONTHS: string[][] = [
+  ['january', 'januari', 'jan'], ['february', 'februari', 'feb'], ['march', 'mars', 'mar'], ['april', 'apr'],
+  ['may', 'maj'], ['june', 'juni', 'jun'], ['july', 'juli', 'jul'], ['august', 'augusti', 'aug'],
+  ['september', 'sept', 'sep'], ['october', 'oktober', 'oct', 'okt'], ['november', 'nov'], ['december', 'dec'],
+];
+const UNITS: Record<string, TaskFrequency> = {
+  day: 'daily', days: 'daily', dag: 'daily', dagar: 'daily',
+  week: 'weekly', weeks: 'weekly', vecka: 'weekly', veckor: 'weekly',
+  month: 'monthly', months: 'monthly', månad: 'monthly', månader: 'monthly',
+  year: 'yearly', years: 'yearly', år: 'yearly', året: 'yearly',
+};
+const NUMBERS: Record<string, number> = {
+  a: 1, an: 1, one: 1, en: 1, ett: 1, two: 2, två: 2, three: 3, tre: 3, four: 4, fyra: 4, five: 5, fem: 5, six: 6, sex: 6,
+};
+
+const alt = (words: readonly string[]) => [...words].sort((a, b) => b.length - a.length).map(w => w.replace(/ /g, '\\s+')).join('|');
+const FULL_DAYS = alt(WEEKDAYS.flatMap(([full]) => full));
+const ANY_DAY = alt(WEEKDAYS.flat(2));
+const MONTH = alt(MONTHS.flat());
+const UNIT = alt(Object.keys(UNITS));
+const NUMBER = `\\d{1,2}|${alt(Object.keys(NUMBERS))}`;
+
+const weekdayOf = (word: string) => WEEKDAYS.findIndex(([full, short]) => [...full, ...short].includes(word.toLowerCase()));
+const isShortDay = (word: string) => WEEKDAYS.some(([, short]) => short.includes(word.toLowerCase()));
+const monthOf = (word: string) => MONTHS.findIndex(names => names.includes(word.toLowerCase()));
+const numberOf = (word: string) => NUMBERS[word.toLowerCase()] ?? Number(word);
+const weekday = (date: string) => (dateAt(date).getDay() + 6) % 7;
+/** The coming `day`: after today, or from today on when `fromToday`. */
+const nextWeekday = (today: string, day: number, fromToday = false) => {
+  const ahead = (day - weekday(today) + 7) % 7;
+  return addDays(today, ahead === 0 && !fromToday ? 7 : ahead);
+};
+function addMonthsTo(date: string, months: number): string {
+  const at = dateAt(date), day = at.getDate();
+  at.setDate(1);
+  at.setMonth(at.getMonth() + months);
+  // The 31st of a shorter month is its last day.
+  at.setDate(Math.min(day, new Date(at.getFullYear(), at.getMonth() + 1, 0).getDate()));
+  return localDateOf(at);
+}
+/** A day of a month, this year or, once it has passed, the next; null if there is no such day. */
+function calendarDate(today: string, month: number, day: number, year?: number): string | null {
+  const y = year ?? dateAt(today).getFullYear();
+  const at = new Date(y, month, day);
+  if (at.getMonth() !== month || at.getDate() !== day) return null;
+  const date = localDateOf(at);
+  return year === undefined && date < today ? calendarDate(today, month, day, y + 1) : date;
+}
+const fullYear = (text?: string) => (text === undefined ? undefined : text.length === 2 ? 2000 + Number(text) : Number(text));
+
+type Read = { kind: 'date'; due: string } | { kind: 'repeat'; recurrence: TaskRecurrence; due?: string };
+interface Matcher {
+  re: RegExp;
+  read: (m: RegExpExecArray, today: string, at: boolean) => Read | null;
+}
+const matcher = (source: string, read: Matcher['read']): Matcher => ({ re: new RegExp(source, 'iuy'), read });
+const date = (due: string | null): Read | null => (due ? { kind: 'date', due } : null);
+const repeat = (frequency: TaskFrequency, interval: number, due?: string): Read | null =>
+  (interval >= 1 && interval <= MAX_INTERVAL ? { kind: 'repeat', recurrence: { frequency, interval }, ...(due ? { due } : {}) } : null);
+
+const MATCHERS: Matcher[] = [
+  matcher('(?:today|idag|i\\s+dag|tod)', (m, today, at) => (m[0].toLowerCase() === 'tod' && !at ? null : date(today))),
+  matcher('(?:day\\s+after\\s+tomorrow|i\\s+övermorgon|övermorgon)', (_, today) => date(addDays(today, 2))),
+  matcher('(?:tomorrow|imorgon|i\\s+morgon|imorn|i\\s+morn|tmrw|tom)', (m, today, at) =>
+    (['tom', 'tmrw'].includes(m[0].toLowerCase()) && !at ? null : date(addDays(today, 1)))),
+  matcher('(?:next\\s+week|nästa\\s+vecka)', (_, today) => date(nextWeekday(today, 0))),
+  matcher('(?:this\\s+weekend|i\\s+helgen)', (_, today) => date(nextWeekday(today, 5, true))),
+  // "friday", "on friday", "på fredag", "next friday"; the short forms only after `@`.
+  matcher(`(?:(?:on|next|this|på|nästa)\\s+)?(${ANY_DAY})`, (m, today, at) =>
+    (isShortDay(m[1]!) && !at ? null : date(nextWeekday(today, weekdayOf(m[1]!))))),
+  matcher(`(?:in|om)\\s+(${NUMBER})\\s+(${UNIT})`, (m, today) => {
+    const n = numberOf(m[1]!), frequency = UNITS[m[2]!.toLowerCase()]!;
+    if (!(n >= 1)) return null;
+    return date(frequency === 'daily' ? addDays(today, n) : frequency === 'weekly' ? addDays(today, 7 * n)
+      : addMonthsTo(today, frequency === 'monthly' ? n : 12 * n));
+  }),
+  // "5 dec", "5th of December 2027", "den 5 december"; "dec 5", "december 5th, 2027".
+  matcher(`(?:(?:on|den)\\s+)?(\\d{1,2})(?:st|nd|rd|th|:e|:a)?\\s+(?:of\\s+)?(${MONTH})(?:\\s+(\\d{4}))?`, (m, today) =>
+    date(calendarDate(today, monthOf(m[2]!), Number(m[1]), fullYear(m[3])))),
+  matcher(`(?:on\\s+)?(${MONTH})\\s+(\\d{1,2})(?:st|nd|rd|th)?(?:,?\\s+(\\d{4}))?`, (m, today) =>
+    date(calendarDate(today, monthOf(m[1]!), Number(m[2]), fullYear(m[3])))),
+  // Day first, as written in Sweden and Spain.
+  matcher('(\\d{1,2})/(\\d{1,2})(?:/(\\d{4}|\\d{2}))?', (m, today) =>
+    date(calendarDate(today, Number(m[2]) - 1, Number(m[1]), fullYear(m[3])))),
+  matcher('(\\d{4})-(\\d{2})-(\\d{2})', (m, today) => date(calendarDate(today, Number(m[2]) - 1, Number(m[3]), Number(m[1])))),
+
+  matcher('(?:daily|dagligen)', () => repeat('daily', 1)),
+  matcher('(?:weekly|veckovis)', () => repeat('weekly', 1)),
+  matcher('(?:monthly|månadsvis)', () => repeat('monthly', 1)),
+  matcher('(?:yearly|annually|årligen)', () => repeat('yearly', 1)),
+  matcher(`(?:every|varje)\\s+(${UNIT})`, m => repeat(UNITS[m[1]!.toLowerCase()]!, 1)),
+  matcher(`(?:every\\s+(\\d{1,2})|var\\s+(\\d{1,2})(?::e|:a|e)?)\\s+(${UNIT})`, m => repeat(UNITS[m[3]!.toLowerCase()]!, Number(m[1] ?? m[2]))),
+  matcher(`(?:every\\s+other|varannan|vartannat)\\s+(${UNIT})`, m => repeat(UNITS[m[1]!.toLowerCase()]!, 2)),
+  matcher(`(?:every|varje)\\s+(${FULL_DAYS})`, (m, today) => repeat('weekly', 1, nextWeekday(today, weekdayOf(m[1]!), true))),
+  matcher(`(?:every\\s+other|varannan)\\s+(${FULL_DAYS})`, (m, today) => repeat('weekly', 2, nextWeekday(today, weekdayOf(m[1]!), true))),
+];
+
+const startsWord = (text: string, i: number) => i === 0 || /[\s(]/u.test(text[i - 1]!);
+const endsWord = (text: string, i: number) => i === text.length || /[\s,.;:!?)]/u.test(text[i]!);
+
+/** The longest of `names` that `text` reads at `from`, as a whole word or words. */
+function longestName<T>(text: string, from: number, names: readonly { key: string; value: T }[]): { end: number; values: T[] } | null {
+  const rest = text.slice(from).toLowerCase();
+  let best: { end: number; values: T[] } | null = null;
+  for (const { key, value } of names) {
+    const name = key.toLowerCase();
+    if (!name || !rest.startsWith(name) || !endsWord(text, from + name.length)) continue;
+    const end = from + name.length;
+    if (!best || end > best.end) best = { end, values: [value] };
+    else if (end === best.end && !best.values.includes(value)) best.values.push(value);
+  }
+  return best;
+}
+
+function personNames(ctx: QuickAddContext) {
+  const names: { key: string; value: { principal: string; name: string } }[] = [];
+  for (const person of ctx.people ?? []) {
+    const value = { principal: person.principal, name: person.name };
+    names.push({ key: person.name, value }, { key: person.name.split(/\s+/)[0]!, value });
+    if (person.email) names.push({ key: person.email, value }, { key: person.email.split('@')[0]!, value });
+  }
+  if (ctx.me) {
+    const self = ctx.people?.find(p => p.principal === ctx.me);
+    for (const key of ['me', 'mig', 'jag']) names.push({ key, value: { principal: ctx.me, name: self?.name ?? 'You' } });
+  }
+  return names;
+}
+
+/** Read the parts of `text` that say when, how often, for whom and on which list. */
+export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
+  const ignored = ctx.ignored ?? new Set<string>();
+  const people = personNames(ctx);
+  const lists = (ctx.lists ?? []).map(list => ({ key: list.name, value: list }));
+  const tokens: QuickToken[] = [];
+  // A kind is read once its first part is seen, even one turned back into text: a later part of
+  // that kind stays words, so it cannot overrule what the reader picked beside the field.
+  const seen = new Set<QuickKind>();
+  const has = (kind: QuickKind) => seen.has(kind);
+  // A part turned back into text stays text as a whole: "every monday" does not become "monday".
+  const keep = (token: QuickToken) => { seen.add(token.kind); if (!ignored.has(tokenKey(token))) tokens.push(token); };
+
+  for (let i = 0; i < text.length; i++) {
+    if (!startsWord(text, i)) continue;
+    const sign = text[i];
+    if ((sign === '+' || sign === '#') && i + 1 < text.length) {
+      const kind = sign === '+' ? 'person' : 'list';
+      if (has(kind)) continue;
+      if (kind === 'person') {
+        const found = longestName(text, i + 1, people);
+        // Two people answer to "Anna": the reader says which by more of the name.
+        if (!found || found.values.length !== 1) continue;
+        const { principal, name } = found.values[0]!;
+        keep({ start: i, end: found.end, text: text.slice(i, found.end), kind, principal, name });
+        i = found.end - 1;
+      } else {
+        const found = longestName(text, i + 1, lists);
+        if (!found || found.values.length !== 1) continue;
+        const { id, name } = found.values[0]!;
+        keep({ start: i, end: found.end, text: text.slice(i, found.end), kind, listId: id, name });
+        i = found.end - 1;
+      }
+      continue;
+    }
+    const at = sign === '@';
+    const from = at ? i + 1 : i;
+    let best: { end: number; read: Read } | null = null;
+    for (const { re, read } of MATCHERS) {
+      re.lastIndex = from;
+      const m = re.exec(text);
+      if (!m || !endsWord(text, re.lastIndex) || (best && re.lastIndex <= best.end)) continue;
+      const result = read(m, ctx.today, at);
+      if (result) best = { end: re.lastIndex, read: result };
+    }
+    if (best) {
+      // A later part of a kind already read stays words as a whole: "every tuesday" after
+      // "every monday" does not leave "tuesday" to be read as a date.
+      if (!has(best.read.kind)) keep({ start: i, end: best.end, text: text.slice(i, best.end), ...best.read });
+      i = best.end - 1;
+    }
+  }
+
+  tokens.sort((a, b) => a.start - b.start);
+  let title = '', last = 0;
+  for (const token of tokens) { title += `${text.slice(last, token.start)} `; last = token.end; }
+  // Taking a part out leaves no space before what followed it: "Buy milk tomorrow." is "Buy milk.".
+  title = (title + text.slice(last)).replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+([,.;:!?)])/g, '$1').trim();
+
+  const dateToken = tokens.find(t => t.kind === 'date');
+  const repeatToken = tokens.find(t => t.kind === 'repeat');
+  const person = tokens.find(t => t.kind === 'person');
+  const list = tokens.find(t => t.kind === 'list');
+  // A said date wins over the weekday a repeat starts on.
+  const due = dateToken?.due ?? repeatToken?.due;
+  return {
+    title, tokens,
+    ...(due ? { due } : {}),
+    ...(repeatToken ? { recurrence: repeatToken.recurrence } : {}),
+    ...(person ? { assignee: person.principal } : {}),
+    ...(list ? { listId: list.listId } : {}),
+  };
+}
+
+/**
+ * The `+name` or `#list` being typed where the caret is, so the form can offer what it may be:
+ * its sign, what is typed after it, and where it starts.
+ */
+export function completing(text: string, caret: number): { kind: 'person' | 'list'; query: string; start: number } | null {
+  const before = text.slice(0, caret);
+  const m = /(?:^|\s)([+#])([^\s+#@]*)$/u.exec(before);
+  if (!m) return null;
+  return { kind: m[1] === '+' ? 'person' : 'list', query: m[2]!, start: caret - m[2]!.length - 1 };
+}
