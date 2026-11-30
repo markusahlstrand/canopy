@@ -110,6 +110,30 @@ describe('the saved copy', () => {
     expect(here()).toBeUndefined();
   });
 
+  it('ignores a refusal that answers after a newer read of the same list', async () => {
+    let refuse = (_: Response) => {};
+    let reads = 0;
+    serve({ 'GET /api/tasks': () => (reads++ === 0 ? new Promise<Response>(resolve => { refuse = resolve; }) : json(list([task({ id: 't1', title: 'Newer' })]))) });
+    const older = refreshTasks('open');
+    await refreshTasks('open');
+    refuse(json({ detail: 'no' }, 403));
+    await expect(older).rejects.toThrow();
+    expect(titles()).toEqual(['Newer']);
+  });
+
+  it('gives the to-do list what the calendar read of its tasks, and leaves the rest', async () => {
+    const dated = task({ id: 't1', title: 'Old', due: '2026-12-01' });
+    serve({ 'GET /api/tasks': () => json(list([dated, task({ id: 't2', title: 'Someday' })])) });
+    await refreshTasks('open');
+    serve({ 'GET /api/calendar': () => json(month([], [{ ...dated, title: 'New', revision: 2 }, task({ id: 't3', title: 'Not listed', due: '2026-12-02' })])) });
+    await refreshCalendar(DECEMBER);
+    expect(titles()).toEqual(['New', 'Someday']);
+    // An answer older than the row it names changes nothing there.
+    serve({ 'GET /api/calendar': () => json(month([], [dated])) });
+    await refreshCalendar(DECEMBER);
+    expect(titles()).toEqual(['New', 'Someday']);
+  });
+
   it('keeps each space apart, and every one across a switch', async () => {
     serve({ 'GET /api/tasks': () => json(list([task({ id: 'h', title: 'Home task' })])) });
     await refreshTasks('open');
@@ -287,6 +311,34 @@ describe('the views over the copy', () => {
     expect(await screen.findByText(/No tasks are saved on this device yet/)).toBeTruthy();
     expect(screen.queryByText('Nothing to do')).toBeNull();
     expect(screen.queryByText('Loading tasks…')).toBeNull();
+  });
+
+  it('keep a space that could not be read read-only until it has been read', async () => {
+    const space = (slug: string, name: string, current: boolean) => ({ slug, name, current, me: `p-${slug}`, canWrite: true, people: [], tasks: [task({ id: slug, title: `${name} task` })] });
+    const both = { unavailable: [], spaces: [space('home', 'Home', true), space('work', 'Work', false)] };
+    serve({ 'GET /api/all-tasks': () => json(both) });
+    await refreshAllTasks('open');
+    localStorage.setItem('canopy.tasks.scope', 'all');
+    serve({ 'GET /api/all-tasks': () => json({ unavailable: ['Work'], spaces: [both.spaces[0]] }), 'GET /api/tasks': () => json(list([])) });
+    const view = render(<TasksView sites={[{ slug: 'home', name: 'Home', current: true }, { slug: 'work', name: 'Work', current: false }]} />);
+    await screen.findByText(/Tasks in Work could not be read just now/);
+    const box = () => screen.getByRole('checkbox', { name: 'Mark as done: Work task' });
+    expect(box().hasAttribute('disabled')).toBe(true);
+
+    // Neither another list and back, nor opening the view again, makes it writable.
+    never();
+    fireEvent.click(screen.getByRole('button', { name: 'This space' }));
+    fireEvent.click(screen.getByRole('button', { name: 'All spaces' }));
+    expect(box().hasAttribute('disabled')).toBe(true);
+    view.unmount();
+    await reload('anna@example.com');
+    render(<TasksView />);
+    expect(box().hasAttribute('disabled')).toBe(true);
+
+    serve({ 'GET /api/all-tasks': () => json(both) });
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(box().hasAttribute('disabled')).toBe(false));
+    expect(screen.queryByText(/could not be read just now/)).toBeNull();
   });
 
   it('say whether the month on screen was ever saved', async () => {

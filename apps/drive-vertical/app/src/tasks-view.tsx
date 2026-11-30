@@ -94,6 +94,8 @@ interface SpaceList {
   /** Who the reader is in this space. */
   me: string | null;
   canWrite: boolean;
+  /** Shown as saved, because the last read of every space could not read this one. */
+  unread?: boolean;
   tasks: Task[];
   /** The space's lists beside its own. */
   lists: ListInfo[];
@@ -129,7 +131,8 @@ function allSpaces(saved: ScheduleCopy): SpaceList[] | null {
     return [{
       key: space.slug, name: space.name, icon: space.icon, color: space.color,
       ...(current ? {} : { other: { slug: space.slug, name: space.name } }),
-      me: copy.me, canWrite: copy.canWrite, tasks: copy.tasks, lists: copy.lists, people: copy.people ?? [],
+      // Such a space is not offered for changes.
+      me: copy.me, canWrite: copy.canWrite && !copy.unread, unread: copy.unread, tasks: copy.tasks, lists: copy.lists, people: copy.people ?? [],
     }];
   });
 }
@@ -166,12 +169,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   // Nothing saved and nothing to come: an empty list under the reason, rather than loading for ever.
   const lists = useMemo(() => (listed ?? (failed && !offline ? [] : null))?.map(list => ({
     ...list,
-    // A space that could not be read is shown as saved, and not offered for changes.
-    canWrite: list.canWrite && !unavailable.includes(list.name),
     // An unsaved task shows only on the list it is going to.
     tasks: patchTasks(list.tasks, patches, list.other?.slug)
       .filter(task => (scope === 'here' && listId ? task.listId === listId : toDo(task, list.lists))),
-  })) ?? null, [listed, failed, offline, unavailable, patches, scope, listId]);
+  })) ?? null, [listed, failed, offline, patches, scope, listId]);
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
 
   const reload = useCallback(async () => {
@@ -251,7 +252,7 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const writable = (lists ?? []).filter(list => list.canWrite);
   const canWrite = writable.length > 0;
   const edited = editing && lists?.find(list => list.key === editing.key);
-  const stale = unavailable.filter(name => lists?.some(list => list.name === name));
+  const stale = (lists ?? []).filter(list => list.unread).map(list => list.name);
   const missing = unavailable.filter(name => !stale.includes(name));
   // The rows of the list on screen are not here yet: neither empty nor to be drawn.
   const unsaved = lists?.some(list => list.unsaved) ?? false;

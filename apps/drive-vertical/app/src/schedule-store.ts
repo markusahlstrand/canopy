@@ -39,6 +39,8 @@ export interface SavedSchedule {
   /** The ranges the calendar has read: outside them, no events is not the same as nothing planned. */
   read: DateRange[];
   people: TaskPerson[] | null;
+  /** "All spaces" could not read it last time, and nothing has read it since. */
+  unread: boolean;
 }
 
 /** A space as "All spaces" listed it; `key` is where its copy is: who the reader is there. */
@@ -189,7 +191,7 @@ onReset(() => {
 // What a read or a save leaves behind
 
 const blank: SavedSchedule = {
-  me: null, canWrite: false, tasks: null, lists: [], onList: {}, events: [], due: [], read: [], people: null,
+  me: null, canWrite: false, tasks: null, lists: [], onList: {}, events: [], due: [], read: [], people: null, unread: false,
 };
 const saved = (key: string): SavedSchedule => copy.spaces.get(key) ?? blank;
 
@@ -264,7 +266,9 @@ function withTasks(
   // A read of the open tasks says nothing about the finished ones: the saved ones stay.
   const done = show === 'open' ? (old ?? []).filter(t => finished(t) && !listed.has(t.id)) : [];
   const rows = [...answer.tasks, ...done];
-  const next = { ...before, me: answer.me ?? null, canWrite: answer.canWrite, people: people ?? before.people, lists };
+  const next = {
+    ...before, me: answer.me ?? null, canWrite: answer.canWrite, people: people ?? before.people, lists, unread: false,
+  };
   // One list read on its own says nothing about the others, beyond which of them there are.
   if (listId) {
     return {
@@ -290,7 +294,10 @@ function withCalendar(
 ): SavedSchedule {
   const events = new Set(answer.events.map(e => e.id)), due = new Set(answer.tasks.map(t => t.id));
   return {
-    ...before, me: answer.me ?? before.me, canWrite: answer.canWrite,
+    ...before, me: answer.me ?? before.me, canWrite: answer.canWrite, unread: false,
+    // The calendar reads only some tasks: it brings those rows up to date and says nothing of the rest.
+    tasks: before.tasks && broughtUpToDate(before.tasks, answer.tasks),
+    onList: eachList(before.onList, rows => broughtUpToDate(rows, answer.tasks)),
     // Inside the range the answer is everything: a saved row it does not name is gone or moved.
     events: [...before.events.filter(e => !events.has(e.id) && !overlaps(e, range)), ...answer.events].sort(byStart),
     due: [...before.due.filter(t => !due.has(t.id) && !(t.due !== null && within(t.due, range))), ...answer.tasks],
@@ -385,7 +392,8 @@ export const unreachable = (error: unknown): boolean =>
 /**
  * Ask the server and keep the answer, unless a newer ask for the same thing has been made or the
  * copy was dropped meanwhile. A save answered while this was on its way makes the answer too old
- * to keep, so it is asked again. `refuse` hears a 403 or 404, to remove what was saved.
+ * to keep, so it is asked again. `refuse` hears a 403 or 404, to remove what was saved, under the
+ * same condition: an older ask has nothing to say about what a newer one brought.
  */
 async function read<T>(
   what: string, refuse: ((status: number) => void) | null, load: () => Promise<T>, fold: (answer: T) => void,
@@ -393,16 +401,18 @@ async function read<T>(
   const ticket = ++asks;
   asked.set(what, ticket);
   const from = generation;
+  const current = () => from === generation && asked.get(what) === ticket;
   for (let attempt = 0; ; attempt++) {
     const before = saves;
     let answer: T;
     try {
       answer = await load();
     } catch (error) {
-      if (from === generation && error instanceof ApiError && (error.status === 403 || error.status === 404)) refuse?.(error.status);
+      const refused = error instanceof ApiError && (error.status === 403 || error.status === 404);
+      if (refused && current()) refuse?.(error.status);
       throw error;
     }
-    if (from !== generation || asked.get(what) !== ticket) return answer;
+    if (!current()) return answer;
     if (before === saves) { fold(answer); return answer; }
     if (attempt === 2) return answer;
   }
@@ -442,12 +452,17 @@ export async function refreshAllTasks(show: 'open' | 'all'): Promise<{ unavailab
     const current = answer.spaces.find(space => space.current);
     if (current) readers.set(site ?? '', current.me);
     const slugs = new Set(listed.map(s => s.slug)), missing = new Set(answer.unavailable);
-    // A space that could not be read keeps its copy; one no longer listed at all loses it.
+    // A space that could not be read keeps its copy, marked; one no longer listed at all loses it.
     const absent = (copy.all ?? []).filter(s => !slugs.has(s.slug));
+    const unread = absent.filter(s => missing.has(s.name));
     keep([
       ...absent.filter(s => !missing.has(s.name)).map(s => [s.key, null] as const),
+      ...unread.flatMap(s => {
+        const before = copy.spaces.get(s.key);
+        return before ? [[s.key, { ...before, unread: true }] as const] : [];
+      }),
       ...answer.spaces.map(space => [space.me, withTasks(saved(space.me), space, show, space.people)] as const),
-    ], [...listed, ...absent.filter(s => missing.has(s.name))]);
+    ], [...listed, ...unread]);
   });
 }
 
