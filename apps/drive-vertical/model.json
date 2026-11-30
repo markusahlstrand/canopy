@@ -367,6 +367,44 @@
         "path"
       ]
     },
+    "list_snooze": {
+      "table": "drive_list_snoozes",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "list_id": {
+            "type": "string"
+          },
+          "item_key": {
+            "type": "string"
+          },
+          "until": {
+            "type": "string"
+          },
+          "snoozed_at": {
+            "type": "string"
+          },
+          "snoozed_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "list_id",
+          "item_key",
+          "until",
+          "snoozed_at",
+          "snoozed_by"
+        ],
+        "additionalProperties": false
+      },
+      "primaryKey": [
+        "list_id",
+        "item_key"
+      ],
+      "erasable": [
+        "item_key"
+      ]
+    },
     "person": {
       "table": "drive_people",
       "fields": {
@@ -565,6 +603,12 @@
               "string",
               "null"
             ]
+          },
+          "list_id": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -585,13 +629,69 @@
           "repeat_frequency",
           "repeat_interval",
           "repeat_anchor",
-          "next_task_id"
+          "next_task_id",
+          "list_id"
         ],
         "additionalProperties": false
       },
       "erasable": [
         "notes",
         "title"
+      ]
+    },
+    "task_list": {
+      "table": "drive_task_lists",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "deleted_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "created_at",
+          "created_by",
+          "updated_at",
+          "updated_by",
+          "revision",
+          "deleted_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "name"
       ]
     }
   }

@@ -452,4 +452,29 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   /** Who a task is assigned to: a principal of this space, or null when it is anyone's. */
   { version: '0024', sql: 'ALTER TABLE drive_tasks ADD COLUMN assignee TEXT;' },
 
+  /**
+   * More lists than the space's own, and shopping lists (`spec/scheduling.ts`, `spec/shopping.ts`).
+   *
+   * - `drive_task_lists`: a list's name and what it holds. The space's own list is not a row: a
+   *   task with no `list_id` is on it, so every task written before lists keeps its place.
+   * - `drive_tasks.list_id`: the list a task is on.
+   * - `drive_list_snoozes`: "not now" for an item a shopping list suggests, until a date, by
+   *   item name as `itemKey` writes it. A purchase after `snoozed_at` outranks it.
+   */
+  { version: '0025', sql: `CREATE TABLE drive_task_lists (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'tasks' CHECK (kind IN ('tasks', 'shopping')),
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    deleted_at TEXT
+  );
+  ALTER TABLE drive_tasks ADD COLUMN list_id TEXT;
+  CREATE INDEX drive_tasks_list ON drive_tasks (list_id, deleted_at, status);
+  CREATE TABLE drive_list_snoozes (
+    list_id TEXT NOT NULL, item_key TEXT NOT NULL,
+    until TEXT NOT NULL, snoozed_at TEXT NOT NULL, snoozed_by TEXT NOT NULL,
+    PRIMARY KEY (list_id, item_key)
+  );` },
+
 ];

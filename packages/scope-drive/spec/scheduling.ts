@@ -25,6 +25,13 @@
  * stays the space's, and anyone who writes the space can tick the task off or hand it on. The next
  * task of a repeat is assigned to whoever the one before it was.
  *
+ * A space has one list of tasks to begin with, and may keep more (`taskList`): a task's `listId`
+ * names the list it is on, null for the space's own. A list is `tasks` or `shopping`. A shopping
+ * list holds things to buy rather than things to do: ticking one off says it was bought, and what
+ * was bought before is what the list suggests buying again (`spec/shopping.ts`). Reading "the
+ * tasks" without naming a list reads every to-do list but no shopping list, so the space's to-dos,
+ * "assigned to me" and every space's tasks at once stay about things to do.
+ *
  * Not here yet, on purpose: recurring events, participants and resources (each its own slice),
  * and links between tasks, events, files and people — those go through the space's graph.
  */
@@ -128,6 +135,31 @@ export type TaskRecurrence = z.infer<typeof taskRecurrence>;
 /** As written by a caller: "every month" needs no interval. */
 const recurrenceInput = z.object({ frequency, interval: interval.default(1) });
 
+/** What a list holds: things to do, or things to buy. */
+export const TASK_LIST_KINDS = ['tasks', 'shopping'] as const;
+export type TaskListKind = (typeof TASK_LIST_KINDS)[number];
+
+export const taskList = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.enum(TASK_LIST_KINDS),
+  /** Open tasks (or items to buy) on it now. */
+  openCount: z.number().int(),
+  createdAt: z.string(), createdBy: z.string(),
+  updatedAt: z.string(), updatedBy: z.string(),
+  revision: z.number().int(),
+});
+export type TaskList = z.infer<typeof taskList>;
+
+const listName = z.string().trim().min(1).max(100);
+export const createTaskListInput = z.object({ name: listName, kind: z.enum(TASK_LIST_KINDS).default('tasks') });
+export const updateTaskListInput = z.object({
+  listId: z.string(), revision: z.number().int(), name: listName.optional(), kind: z.enum(TASK_LIST_KINDS).optional(),
+});
+
+/** A list of the space by id; null is the space's own list. */
+const listRef = z.string().min(1).max(100).nullable();
+
 export const task = z.object({
   id: z.string(),
   title: z.string(),
@@ -140,6 +172,8 @@ export const task = z.object({
   nextTaskId: z.string().nullable(),
   /** Who is expected to do it: a principal of this space, or null when it is anyone's. */
   assignee: z.string().nullable(),
+  /** The list it is on, or null for the space's own. */
+  listId: z.string().nullable(),
   createdAt: z.string(), createdBy: z.string(),
   updatedAt: z.string(), updatedBy: z.string(),
   completedAt: z.string().nullable(), completedBy: z.string().nullable(),
@@ -179,6 +213,7 @@ export const createTaskInput = z.object({
   title, notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
   recurrence: recurrenceInput.nullable().optional(),
   assignee: assignee.optional(),
+  listId: listRef.optional(),
 });
 export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
@@ -189,7 +224,17 @@ export const updateTaskInput = z.object({
    */
   recurrence: recurrenceInput.nullable().optional(),
   assignee: assignee.optional(),
+  /** Moves it to another list of the space; null to the space's own. */
+  listId: listRef.optional(),
 });
+
+/** What a shopping list suggests buying again, and every item bought on it before. */
+const knownItem = z.object({ key: z.string(), title: z.string(), times: z.number().int(), lastBoughtAt: z.string() });
+export const listSuggestions = z.object({
+  suggestions: z.array(knownItem.extend({ everyDays: z.number(), sinceDays: z.number() })),
+  known: z.array(knownItem),
+});
+export type ListSuggestions = z.infer<typeof listSuggestions>;
 
 const eventFields = {
   title, notes: notes.optional(), location: location.optional(),

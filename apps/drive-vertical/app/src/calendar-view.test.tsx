@@ -11,7 +11,7 @@ const stamps = { createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: 
 const event = (over: Partial<CalendarEvent> & { id: string; title: string }): CalendarEvent => ({
   notes: '', location: '', allDay: true, start: '2026-12-10', end: '2026-12-10', timeZone: null, ...stamps, ...over,
 });
-const task: Task = { id: 't1', title: 'Pay invoice', notes: '', status: 'needs-action', due: '2026-12-15', assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, ...stamps };
+const task: Task = { id: 't1', title: 'Pay invoice', notes: '', status: 'needs-action', due: '2026-12-15', assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, ...stamps };
 
 function mockApi(events: CalendarEvent[], tasks: Task[], canWrite = true) {
   const fetch = vi.fn(async (_url: string, init?: RequestInit) => {

@@ -75,3 +75,46 @@ test('a task is assigned to a person of its space, and all of a login’s spaces
     await expect(row(list, mine)).toHaveCount(0);
   } finally { await editorContext.close(); }
 });
+
+// A shopping list is a list of its own: it stays out of the space's to-dos, ticks off what was
+// bought, and offers what was bought on it before when a name is typed.
+test('a shopping list keeps what to buy apart from what to do, and remembers what was bought', async ({ page }, info) => {
+  const prefix = info.project.name;
+  const listName = `${prefix} Groceries`, chore = `${prefix} Fix the gate`, item = `${prefix} Toilet paper`;
+  await signIn(page);
+  await nav(page, 'Tasks');
+  const list = tasks(page);
+  await addTask(list, chore);
+  await saved(page);
+
+  await list.getByRole('button', { name: 'New list', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Name', { exact: true }).fill(listName);
+  await dialog.getByLabel(/Shopping list/).check();
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(list.getByRole('heading', { name: listName })).toBeVisible();
+  await expect(list.getByText('Nothing to buy')).toBeVisible();
+
+  await list.getByRole('combobox', { name: 'New item', exact: true }).fill(item);
+  await list.getByRole('button', { name: 'Add', exact: true }).click();
+  await saved(page);
+  await expect(row(list, item)).toBeVisible();
+  await expect(row(list, chore)).toHaveCount(0);
+  await page.screenshot({ path: info.outputPath('shopping-list.png') });
+
+  // Bought: ticked off, and from then on something the list knows.
+  await list.getByRole('checkbox', { name: `Mark as done: ${item}`, exact: true }).click();
+  await saved(page);
+  // Read again from the server: the list chosen is the one that opens.
+  await page.reload();
+  await nav(page, 'Tasks');
+  await expect(list.getByRole('heading', { name: listName })).toBeVisible();
+  await expect(row(list, item)).toHaveCount(0);
+  await expect(page.locator(`datalist option[value="${item}"]`)).toHaveCount(1);
+
+  // Every to-do list, and no shopping.
+  await list.getByRole('button', { name: 'All tasks', exact: true }).click();
+  await expect(row(list, chore)).toBeVisible();
+  await list.getByRole('checkbox', { name: 'Show completed', exact: true }).click();
+  await expect(row(list, item)).toHaveCount(0);
+});
