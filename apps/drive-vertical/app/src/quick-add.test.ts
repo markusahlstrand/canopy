@@ -88,6 +88,19 @@ describe('dates', () => {
     expect(read.title).toBe('move meeting from to friday');
   });
 
+  it('leaves a later phrase of a kind already read as words, all of it', () => {
+    const read = parse('call every monday then every tuesday');
+    expect(read.tokens.map(t => t.kind)).toEqual(['repeat']);
+    expect(read.due).toBe('2026-11-30');
+    expect(read.title).toBe('call then every tuesday');
+  });
+
+  it('leaves no space before punctuation where a part was taken out', () => {
+    expect(parse('Buy milk tomorrow.').title).toBe('Buy milk.');
+    expect(parse('call bank tomorrow, then ring').title).toBe('call bank, then ring');
+    expect(parse('call (tomorrow) back').title).toBe('call () back');
+  });
+
   it('reads any case', () => {
     expect(parse('Ring Banken IMORGON').due).toBe('2026-12-01');
   });

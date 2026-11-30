@@ -234,10 +234,12 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
       const m = re.exec(text);
       if (!m || !endsWord(text, re.lastIndex) || (best && re.lastIndex <= best.end)) continue;
       const result = read(m, ctx.today, at);
-      if (result && !has(result.kind)) best = { end: re.lastIndex, read: result };
+      if (result) best = { end: re.lastIndex, read: result };
     }
     if (best) {
-      keep({ start: i, end: best.end, text: text.slice(i, best.end), ...best.read });
+      // A later part of a kind already read stays words as a whole: "every tuesday" after
+      // "every monday" does not leave "tuesday" to be read as a date.
+      if (!has(best.read.kind)) keep({ start: i, end: best.end, text: text.slice(i, best.end), ...best.read });
       i = best.end - 1;
     }
   }
@@ -245,7 +247,8 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   tokens.sort((a, b) => a.start - b.start);
   let title = '', last = 0;
   for (const token of tokens) { title += `${text.slice(last, token.start)} `; last = token.end; }
-  title = (title + text.slice(last)).replace(/\s+/g, ' ').trim();
+  // Taking a part out leaves no space before what followed it: "Buy milk tomorrow." is "Buy milk.".
+  title = (title + text.slice(last)).replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+([,.;:!?)])/g, '$1').trim();
 
   const dateToken = tokens.find(t => t.kind === 'date');
   const repeatToken = tokens.find(t => t.kind === 'repeat');

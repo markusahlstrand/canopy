@@ -498,11 +498,12 @@ describe('quick add', () => {
         posted.push(body);
         return new Response(JSON.stringify(task({ id: `t${posted.length}`, title: body.title, due: body.due ?? null, listId: body.listId ?? null })));
       }
-      return new Response(JSON.stringify({ tasks: [], lists: [errands], canWrite: true, me: ME }));
+      return new Response(JSON.stringify({ tasks: [], lists: [errands, groceries], canWrite: true, me: ME }));
     });
     vi.stubGlobal('fetch', fetch);
     return posted;
   }
+  const groceries: TaskList = { ...errands, id: 'l1', name: 'Groceries', kind: 'shopping' };
   const type = (value: string) => {
     const field = screen.getByLabelText('New task') as HTMLInputElement;
     fireEvent.change(field, { target: { value, selectionStart: value.length } });
@@ -580,6 +581,54 @@ describe('quick add', () => {
     expect(field.value).toBe('Call the bank +Edda #Errands ');
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(posted).toEqual([{ title: 'Call the bank', due: null, assignee: 'p2', listId: 'l2' }]));
+  });
+
+  it('names only to-do lists after #, not shopping lists', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('Buy milk #');
+    expect(within(screen.getByRole('listbox', { name: 'Lists' })).getAllByRole('option').map(o => o.textContent)).toEqual(['Errands']);
+    type('Buy milk #Groceries');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'Buy milk #Groceries', due: null }]));
+  });
+
+  it('tells assistive technology which suggestion is highlighted', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    await screen.findByRole('option', { name: 'Edda' });
+    const field = type('Call +');
+    expect(field.getAttribute('role')).toBe('combobox');
+    expect(field.getAttribute('aria-expanded')).toBe('true');
+    fireEvent.keyDown(field, { key: 'ArrowDown' });
+    const active = document.getElementById(field.getAttribute('aria-activedescendant')!)!;
+    expect(active.getAttribute('aria-selected')).toBe('true');
+    expect(active.textContent).toContain('Edda');
+  });
+
+  it('leaves a suggestion alone while an input method is composing', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    await screen.findByRole('option', { name: 'Edda' });
+    const field = type('Call +ed');
+    fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+    expect(field.value).toBe('Call +ed');
+    fireEvent.keyDown(field, { key: 'Enter', keyCode: 229 });
+    expect(field.value).toBe('Call +ed');
+  });
+
+  it('reads words again that were kept as text once they leave the title and come back', async () => {
+    mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('Write the monthly report');
+    fireEvent.click(screen.getByRole('button', { name: /^Monthly, from “monthly”/ }));
+    type('Write the report');
+    type('pay rent monthly');
+    expect(screen.getByRole('button', { name: /^Monthly, from “monthly”/ })).toBeTruthy();
   });
 
   it('needs words left over for a title', async () => {

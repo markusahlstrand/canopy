@@ -7,7 +7,7 @@ const tasks = (page: Page) => page.getByRole('region', { name: 'Tasks', exact: t
 const row = (within: Locator, title: string) => within.getByRole('listitem').filter({ hasText: title });
 
 async function addTask(list: Locator, title: string, choose: { space?: string; assignee?: string } = {}) {
-  await list.getByRole('textbox', { name: 'New task', exact: true }).fill(title);
+  await list.getByRole('combobox', { name: 'New task', exact: true }).fill(title);
   if (choose.space) await list.getByLabel('Space', { exact: true }).selectOption({ label: choose.space });
   if (choose.assignee) await list.getByLabel('Assign to', { exact: true }).selectOption({ label: choose.assignee });
   await list.getByRole('button', { name: 'Add', exact: true }).click();
@@ -125,7 +125,7 @@ test('a new task reads its date and person from the title', async ({ page }, inf
   await signIn(page);
   await nav(page, 'Tasks');
   const list = tasks(page);
-  await list.getByRole('textbox', { name: 'New task', exact: true }).fill(`${title} imorgon +jag`);
+  await list.getByRole('combobox', { name: 'New task', exact: true }).fill(`${title} imorgon +jag`);
   const read = list.getByRole('list', { name: 'Read from the title' });
   await expect(read.getByRole('button', { name: /^Tomorrow, from “imorgon”/ })).toBeVisible();
   await expect(read.getByRole('button', { name: /^Local Owner, from “\+jag”/ })).toBeVisible();

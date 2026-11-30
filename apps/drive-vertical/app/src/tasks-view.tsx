@@ -451,9 +451,11 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
     const options = assignable(list?.people ?? [], list?.me ?? null);
     return options.map(person => ({ principal: person.principal, name: assigneeName(person.principal, options, list?.me ?? null), email: person.email }));
   }, [list]);
+  // Shopping lists take what is bought on their own page: a task sent to one would vanish from here.
+  const taskLists = useMemo(() => (list?.lists ?? []).filter(l => l.kind === 'tasks'), [list]);
   const now = today();
-  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: list?.lists ?? [], ignored }),
-    [title, now, people, list, ignored]);
+  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: taskLists, ignored }),
+    [title, now, people, list, taskLists, ignored]);
   const said = <K extends QuickKind>(kind: K) => read.tokens.find((token): token is Extract<QuickToken, { kind: K }> => token.kind === kind);
   /** Put a part back into words, so a pick beside the field is what counts. */
   const unsay = (kind: QuickKind) => {
@@ -471,7 +473,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
   const typing = closed ? null : completing(title, caret);
   const offers = typing ? (typing.kind === 'person'
     ? people.map(person => ({ key: person.principal, name: person.name }))
-    : (list?.lists ?? []).map(l => ({ key: l.id, name: l.name })))
+    : taskLists.map(l => ({ key: l.id, name: l.name })))
     .filter(offer => offer.name.toLowerCase().includes(typing.query.toLowerCase())).slice(0, 6) : [];
   const offering = typing !== null && offers.length > 0;
   const accept = (name: string) => {
@@ -495,7 +497,8 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
     input.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (!offering) return;
+    // Enter or Tab that confirms what an input method is composing is not a choice of suggestion.
+    if (!offering || e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlight(at => (at + (e.key === 'ArrowDown' ? 1 : offers.length - 1)) % offers.length);
@@ -512,12 +515,21 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
   return <form onSubmit={e => { e.preventDefault(); submit(); }} className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
     <div className="relative min-w-48 flex-1">
       <Input ref={input} value={title} placeholder="Add a task, e.g. “Order Starlink tomorrow +Anna”" aria-label="New task" maxLength={500}
-        aria-autocomplete="list" aria-controls={offering ? 'quick-add-offers' : undefined}
-        onChange={e => { setTitle(e.currentTarget.value); track(e); setClosed(false); setHighlight(0); }}
+        role="combobox" aria-expanded={offering} aria-autocomplete="list" aria-controls={offering ? 'quick-add-offers' : undefined}
+        aria-activedescendant={offering ? `quick-add-offer-${Math.min(highlight, offers.length - 1)}` : undefined}
+        onChange={e => {
+          const value = e.currentTarget.value, lower = value.toLowerCase();
+          setTitle(value); track(e); setClosed(false); setHighlight(0);
+          // Words turned back into text are read again once they have left the title and come back.
+          setIgnored(current => {
+            const kept = [...current].filter(key => lower.includes(key.slice(key.indexOf(':') + 1)));
+            return kept.length === current.size ? current : new Set(kept);
+          });
+        }}
         onSelect={track} onKeyDown={onKeyDown} onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} />
       {offering ? <ul id="quick-add-offers" role="listbox" aria-label={typing.kind === 'person' ? 'People' : 'Lists'}
         className="absolute left-0 top-full z-20 mt-1 max-h-60 w-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md">
-        {offers.map((offer, at) => <li key={offer.key} role="option" aria-selected={at === highlight}
+        {offers.map((offer, at) => <li key={offer.key} id={`quick-add-offer-${at}`} role="option" aria-selected={at === highlight}
           // Chosen before the field loses focus, which would close the list.
           onMouseDown={e => { e.preventDefault(); accept(offer.name); }}
           className={cn('flex cursor-pointer items-center gap-2 rounded px-2 py-1.5', at === highlight && 'bg-accent')}>
