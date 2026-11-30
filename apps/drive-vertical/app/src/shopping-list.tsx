@@ -35,13 +35,23 @@ export function ShoppingAdd({ listId, open, canWrite, version, onAdd, onError }:
   const [read, setRead] = useState<ListSuggestions | null>(null);
   // Added here since the last read: gone from the chips at once.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
-  // Held back here. Kept across reads, because one already on its way still suggests it.
+  // Held back here: kept out of every read until the server has taken the hold, as one asked before
+  // that still suggests it. A read asked afterwards speaks for itself again.
   const [held, setHeld] = useState<ReadonlySet<string>>(new Set());
+  const taken = useRef(new Set<string>());
+  const release = (keys: readonly string[]) => setHeld(current => new Set([...current].filter(key => !keys.includes(key))));
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let live = true;
-    listSuggestions(listId).then(next => { if (live) { setRead(next); setHidden(new Set()); } }, () => { /* Suggestions are a nicety. */ });
+    const known = [...taken.current];
+    listSuggestions(listId).then(next => {
+      if (!live) return;
+      for (const key of known) taken.current.delete(key);
+      release(known);
+      setRead(next);
+      setHidden(new Set());
+    }, () => { /* Suggestions are a nicety. */ });
     return () => { live = false; };
   }, [listId, version]);
 
@@ -86,8 +96,8 @@ export function ShoppingAdd({ listId, open, canWrite, version, onAdd, onError }:
             onClick={() => {
               const key = heldKey(s.key);
               setHeld(current => new Set(current).add(key));
-              snoozeSuggestion(listId, s.key).catch(() => {
-                setHeld(current => new Set([...current].filter(other => other !== key)));
+              snoozeSuggestion(listId, s.key).then(() => { taken.current.add(key); }, () => {
+                release([key]);
                 onError(`Could not hold back “${s.title}”. It may be suggested again.`);
               });
             }}

@@ -66,7 +66,8 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   const patches = usePatches<SchedulePatch>('schedule');
   // This device's copy with the unsaved changes over it.
   const data = useMemo(() => saved && {
-    canWrite: saved.canWrite,
+    // Not offered for changes while "All spaces" last failed to read it and nothing has since.
+    canWrite: saved.canWrite && !saved.unread,
     events: patchEvents(saved.events, patches),
     // The calendar shows open tasks only, so one just finished or cancelled leaves it.
     tasks: patchTasks(saved.due, patches).filter(task => task.status !== 'completed' && task.status !== 'cancelled'),

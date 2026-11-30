@@ -70,6 +70,9 @@ let saves = 0;
 let asks = 0;
 /** The newest ask for each thing read, which alone may be kept. */
 const asked = new Map<string, number>();
+/** Spaces that refused, with the last ask made before each did: no answer to one of those brings it back. */
+const refusedAt = new Map<string, number>();
+const refusedSince = (key: string, ticket: number) => ticket <= (refusedAt.get(key) ?? 0);
 const subscribers = new Set<() => void>();
 const publish = (next: ScheduleCopy) => { copy = next; for (const notify of subscribers) notify(); };
 /** Who the reader is at each address of this page; the hostname's own space is at ''. */
@@ -171,6 +174,7 @@ export async function clearSchedule(): Promise<void> {
   generation++;
   epoch = null;
   readers.clear();
+  refusedAt.clear();
   publish(EMPTY);
   const tx = (await db()).transaction(['records', 'session'], 'readwrite');
   const session = await tx.objectStore('session').get(SESSION);
@@ -183,6 +187,7 @@ onReset(() => {
   generation++;
   epoch = null;
   asked.clear();
+  refusedAt.clear();
   readers.clear();
   publish(EMPTY);
 });
@@ -258,7 +263,7 @@ export function tasksOn(schedule: SavedSchedule, listId: string): Task[] | null 
 
 function withTasks(
   before: SavedSchedule, answer: { tasks: Task[]; lists?: TaskList[]; canWrite: boolean; me: string }, show: 'open' | 'all',
-  people: TaskPerson[] | null, listId?: string,
+  listId?: string,
 ): SavedSchedule {
   const listed = new Set(answer.tasks.map(t => t.id));
   const lists = answer.lists ?? [];
@@ -266,9 +271,7 @@ function withTasks(
   // A read of the open tasks says nothing about the finished ones: the saved ones stay.
   const done = show === 'open' ? (old ?? []).filter(t => finished(t) && !listed.has(t.id)) : [];
   const rows = [...answer.tasks, ...done];
-  const next = {
-    ...before, me: answer.me ?? null, canWrite: answer.canWrite, people: people ?? before.people, lists, unread: false,
-  };
+  const next = { ...before, me: answer.me ?? null, canWrite: answer.canWrite, lists, unread: false };
   // One list read on its own says nothing about the others, beyond which of them there are.
   if (listId) {
     return {
@@ -292,15 +295,22 @@ function withTasks(
 function withCalendar(
   before: SavedSchedule, answer: { events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me?: string }, range: DateRange,
 ): SavedSchedule {
-  const events = new Set(answer.events.map(e => e.id)), due = new Set(answer.tasks.map(t => t.id));
+  const events = new Set(answer.events.map(e => e.id));
+  // The newest this copy knows of each task: an answer may have been asked for before a row here was.
+  const newest = new Map(answer.tasks.map(task => [task.id, task]));
+  for (const row of [before.due, before.tasks ?? [], ...Object.values(before.onList)].flat()) {
+    const found = newest.get(row.id);
+    if (found && row.revision > found.revision) newest.set(row.id, row);
+  }
+  const tasks = [...newest.values()];
   return {
     ...before, me: answer.me ?? before.me, canWrite: answer.canWrite, unread: false,
     // The calendar reads only some tasks: it brings those rows up to date and says nothing of the rest.
-    tasks: before.tasks && broughtUpToDate(before.tasks, answer.tasks),
-    onList: eachList(before.onList, rows => broughtUpToDate(rows, answer.tasks)),
+    tasks: before.tasks && broughtUpToDate(before.tasks, tasks),
+    onList: eachList(before.onList, rows => broughtUpToDate(rows, tasks)),
     // Inside the range the answer is everything: a saved row it does not name is gone or moved.
     events: [...before.events.filter(e => !events.has(e.id) && !overlaps(e, range)), ...answer.events].sort(byStart),
-    due: [...before.due.filter(t => !due.has(t.id) && !(t.due !== null && within(t.due, range))), ...answer.tasks],
+    due: [...before.due.filter(t => !newest.has(t.id) && !(t.due !== null && within(t.due, range))), ...tasks.filter(onCalendar)],
     read: joined(before.read, range),
   };
 }
@@ -361,11 +371,14 @@ export function listCreated(key: string, list: TaskList): void {
 export function listChanged(key: string, list: TaskList): void {
   saves++;
   const before = saved(key), lists = withList(before, list), rows = tasksOn(before, list.id);
+  const joins = list.kind === 'tasks' && before.lists.some(l => l.id === list.id && l.kind === 'shopping');
+  const toDos = before.tasks?.filter(t => toDo(t, lists)) ?? null;
+  const known = new Set(toDos?.map(t => t.id));
   keep([[key, {
     ...before, lists,
-    // What it holds stays with it, though a shopping list's rows leave the to-dos.
+    // What it holds stays with it, and is among the to-dos exactly while it is a to-do list.
     onList: rows ? { ...before.onList, [list.id]: rows } : before.onList,
-    tasks: before.tasks && before.tasks.filter(t => toDo(t, lists)),
+    tasks: toDos && joins ? [...toDos, ...(rows ?? []).filter(t => !known.has(t.id))] : toDos,
   }]]);
 }
 
@@ -389,6 +402,12 @@ export function listRemoved(key: string, listId: string): void {
 export const unreachable = (error: unknown): boolean =>
   error instanceof TypeError || (error instanceof ApiError && error.status >= 500);
 
+/** The space refused the login: its copy goes, and what was asked for before this stays out. */
+function forgetSpace(key: string): void {
+  refusedAt.set(key, asks);
+  keep([[key, null]]);
+}
+
 /**
  * Ask the server and keep the answer, unless a newer ask for the same thing has been made or the
  * copy was dropped meanwhile. A save answered while this was on its way makes the answer too old
@@ -396,8 +415,8 @@ export const unreachable = (error: unknown): boolean =>
  * same condition: an older ask has nothing to say about what a newer one brought.
  */
 async function read<T>(
-  what: string, refuse: ((status: number) => void) | null, load: () => Promise<T>, fold: (answer: T) => void,
-): Promise<T> {
+  what: string, refuse: ((status: number) => void) | null, load: () => Promise<T>, fold: (answer: T, ticket: number) => void,
+): Promise<{ answer: T; kept: boolean }> {
   const ticket = ++asks;
   asked.set(what, ticket);
   const from = generation;
@@ -412,18 +431,18 @@ async function read<T>(
       if (refused && current()) refuse?.(error.status);
       throw error;
     }
-    if (!current()) return answer;
-    if (before === saves) { fold(answer); return answer; }
-    if (attempt === 2) return answer;
+    if (!current()) return { answer, kept: false };
+    if (before === saves) { fold(answer, ticket); return { answer, kept: true }; }
+    if (attempt === 2) return { answer, kept: false };
   }
 }
 
 /** The people of the space on screen, or null when they could not be read. */
 export async function readPeople(): Promise<TaskPerson[] | null> {
-  const site = currentSite(), key = spaceKey(site), from = generation;
+  const site = currentSite(), key = spaceKey(site), from = generation, ticket = ++asks;
   try {
     const people = (await listPeople(site)).people ?? [];
-    if (from === generation) keep([[key, { ...saved(key), people }]]);
+    if (from === generation && !refusedSince(key, ticket)) keep([[key, { ...saved(key), people }]]);
     return people;
   } catch {
     return null;
@@ -431,46 +450,54 @@ export async function readPeople(): Promise<TaskPerson[] | null> {
 }
 
 /**
- * The tasks of the space on screen: every to-do list, or `listId` alone. `roster` is the space's
- * people, kept in the same step.
+ * The tasks of the space on screen: every to-do list, or `listId` alone. The space's people are
+ * read apart (`readPeople`), so the rows never wait for them.
  */
-export async function refreshTasks(
-  show: 'open' | 'all', roster: Promise<TaskPerson[] | null> | null = null, listId?: string,
-): Promise<void> {
+export async function refreshTasks(show: 'open' | 'all', listId?: string): Promise<void> {
   const site = currentSite(), key = spaceKey(site);
   // A list that is not found takes only itself: the rest of the space has not refused anything.
-  const refuse = (status: number) => (listId && status === 404 ? listRemoved(key, listId) : keep([[key, null]]));
-  await read(`tasks:${key}:${listId ?? ''}`, refuse, () => Promise.all([listTasks(show, listId, site), roster]),
-    ([answer, people]) => keep([[key, withTasks(saved(key), answer, show, people, listId)]]));
+  const refuse = (status: number) => (listId && status === 404 ? listRemoved(key, listId) : forgetSpace(key));
+  await read(`tasks:${key}:${listId ?? ''}`, refuse, () => listTasks(show, listId, site), (answer, ticket) => {
+    if (!refusedSince(key, ticket)) keep([[key, withTasks(saved(key), answer, show, listId)]]);
+  });
 }
 
-/** The to-do list of every space the login can enter. */
-export async function refreshAllTasks(show: 'open' | 'all'): Promise<{ unavailable: string[] }> {
+/** The to-do list of every space the login can enter. `kept` says whether this answer is what is saved now. */
+export async function refreshAllTasks(show: 'open' | 'all'): Promise<{ unavailable: string[]; kept: boolean }> {
   const site = currentSite();
-  return read('all-tasks', null, () => listAllTasks(show, site), answer => {
-    const listed = answer.spaces.map(space => ({ key: space.me, slug: space.slug, name: space.name, icon: space.icon, color: space.color }));
-    const current = answer.spaces.find(space => space.current);
+  const { answer, kept } = await read('all-tasks', null, () => listAllTasks(show, site), (answer, ticket) => {
+    const spaces = answer.spaces.filter(space => !refusedSince(space.me, ticket));
+    const listed = spaces.map(space => ({ key: space.me, slug: space.slug, name: space.name, icon: space.icon, color: space.color }));
+    const current = spaces.find(space => space.current);
     if (current) readers.set(site ?? '', current.me);
     const slugs = new Set(listed.map(s => s.slug)), missing = new Set(answer.unavailable);
     // A space that could not be read keeps its copy, marked; one no longer listed at all loses it.
     const absent = (copy.all ?? []).filter(s => !slugs.has(s.slug));
     const unread = absent.filter(s => missing.has(s.name));
+    const gone = absent.filter(s => !missing.has(s.name));
+    for (const space of gone) refusedAt.set(space.key, asks);
     keep([
-      ...absent.filter(s => !missing.has(s.name)).map(s => [s.key, null] as const),
+      ...gone.map(s => [s.key, null] as const),
       ...unread.flatMap(s => {
         const before = copy.spaces.get(s.key);
         return before ? [[s.key, { ...before, unread: true }] as const] : [];
       }),
-      ...answer.spaces.map(space => [space.me, withTasks(saved(space.me), space, show, space.people)] as const),
+      // People who could not be read come back as none; the saved ones are better than that.
+      ...spaces.map(space => {
+        const next = withTasks(saved(space.me), space, show);
+        return [space.me, { ...next, people: space.people.length ? space.people : next.people }] as const;
+      }),
     ], [...listed, ...unread]);
   });
+  return { unavailable: answer.unavailable, kept };
 }
 
 /** The events, and the tasks due, of the space on screen in `range`. */
 export async function refreshCalendar(range: DateRange): Promise<void> {
   const site = currentSite(), key = spaceKey(site);
-  await read(`calendar:${key}:${range.from}`, () => keep([[key, null]]), () => readCalendar(range.from, range.to, site),
-    answer => keep([[key, withCalendar(saved(key), answer, range)]]));
+  await read(`calendar:${key}:${range.from}`, () => forgetSpace(key), () => readCalendar(range.from, range.to, site), (answer, ticket) => {
+    if (!refusedSince(key, ticket)) keep([[key, withCalendar(saved(key), answer, range)]]);
+  });
 }
 
 /**
@@ -486,14 +513,15 @@ export function monthsAround(month: string): DateRange {
 const PREFETCH_LISTS = 10;
 
 async function prefetchTasks(): Promise<void> {
-  await refreshTasks('all', readPeople());
+  await refreshTasks('all');
   const shopping = saved(spaceKey()).lists.filter(list => list.kind === 'shopping').slice(0, PREFETCH_LISTS);
-  await Promise.allSettled(shopping.map(list => refreshTasks('all', null, list.id)));
+  await Promise.allSettled(shopping.map(list => refreshTasks('all', list.id)));
 }
 
 /** Read what the views open on before anyone asks for it. */
 export async function prefetchSchedule(): Promise<void> {
   await Promise.allSettled([
+    readPeople(),
     prefetchTasks(),
     refreshCalendar(monthsAround(monthOf(today()))),
     // Every space costs a read per space, so only for someone who looks at them together.

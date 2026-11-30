@@ -5,8 +5,8 @@ import { selectSite, type CalendarEvent, type Task, type TaskList } from './api'
 import { resetWrites } from './pending-writes';
 import { scheduleWrites } from './schedule-writes';
 import {
-  clearSchedule, hasRead, openSchedule, prefetchSchedule, refreshAllTasks, refreshCalendar, refreshTasks, savedSchedules, scheduleStored,
-  showScheduleOf, spaceKey, tasksOn,
+  clearSchedule, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, refreshAllTasks, refreshCalendar, refreshTasks,
+  savedSchedules, scheduleStored, showScheduleOf, spaceKey, tasksOn,
 } from './schedule-store';
 import { clearMirror } from './scope-mirror';
 import { TasksView } from './tasks-view';
@@ -129,10 +129,32 @@ describe('the saved copy', () => {
     serve({ 'GET /api/calendar': () => json(month([], [{ ...dated, title: 'New', revision: 2 }, task({ id: 't3', title: 'Not listed', due: '2026-12-02' })])) });
     await refreshCalendar(DECEMBER);
     expect(titles()).toEqual(['New', 'Someday']);
-    // An answer older than the row it names changes nothing there.
+    // An answer older than the row it names changes nothing there, nor on the calendar.
     serve({ 'GET /api/calendar': () => json(month([], [dated])) });
     await refreshCalendar(DECEMBER);
     expect(titles()).toEqual(['New', 'Someday']);
+    expect(here()!.due.map(t => [t.title, t.revision])).toEqual([['New', 2]]);
+  });
+
+  it('is not brought back by a read asked for before the space refused, and is by one asked after', async () => {
+    let calendar = (_: Response) => {}, people = (_: Response) => {}, all = (_: Response) => {};
+    serve({
+      'GET /api/calendar': () => new Promise<Response>(resolve => { calendar = resolve; }),
+      'GET /api/people': () => new Promise<Response>(resolve => { people = resolve; }),
+      'GET /api/all-tasks': () => new Promise<Response>(resolve => { all = resolve; }),
+      'GET /api/tasks': () => json({ detail: 'no' }, 403),
+    });
+    showScheduleOf('p-home');
+    const earlier = [refreshCalendar(DECEMBER), readPeople(), refreshAllTasks('open')];
+    await expect(refreshTasks('open')).rejects.toThrow();
+    calendar(json(month([event({ id: 'e1', title: 'Late' })])));
+    people(json({ people: [{ principal: 'p2', name: 'Edda', email: null }] }));
+    all(json({ unavailable: [], spaces: [{ slug: 'home', name: 'Home', current: true, me: 'p-home', canWrite: true, people: [], tasks: [] }] }));
+    await Promise.all(earlier);
+    expect(savedSchedules().spaces.has('p-home')).toBe(false);
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Let in again' })])) });
+    await refreshTasks('open');
+    expect(savedSchedules().spaces.get('p-home')!.tasks!.map(t => t.title)).toEqual(['Let in again']);
   });
 
   it('keeps each space apart, and every one across a switch', async () => {
@@ -290,7 +312,7 @@ describe('lists in the copy', () => {
     return fetch;
   }
   const rows = (listId: string) => tasksOn(here()!, listId)?.map(t => t.title);
-  const both = async () => { await refreshTasks('open'); await refreshTasks('open', null, 'l1'); };
+  const both = async () => { await refreshTasks('open'); await refreshTasks('open', 'l1'); };
 
   it('reads each shopping list ahead, which no other read covers', async () => {
     const fetch = serveLists();
@@ -351,7 +373,7 @@ describe('lists in the copy', () => {
     serveLists();
     await both();
     serveLists({ 'GET /api/tasks': () => json({ detail: 'list not found' }, 404) });
-    await expect(refreshTasks('open', null, 'l1')).rejects.toThrow();
+    await expect(refreshTasks('open', 'l1')).rejects.toThrow();
     expect(here()!.lists.map(l => l.id)).toEqual(['l2']);
     expect(rows('l1')).toBeUndefined();
     expect(titles()).toEqual(['Post the parcel', 'Pay rent']);
@@ -373,6 +395,83 @@ describe('lists in the copy', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: /Errands/ })).toBeNull());
     expect(screen.getByText('Pay rent')).toBeTruthy();
     expect(screen.queryByText('Post the parcel')).toBeNull();
+  });
+
+  it('adds a shopping list’s rows to the to-dos when it becomes a to-do list, and takes them out again', async () => {
+    serveLists();
+    await both();
+    listChanged('', { ...shop, kind: 'tasks', revision: 2 });
+    expect(titles()).toEqual(['Post the parcel', 'Pay rent', 'Bananas']);
+    listChanged('', { ...shop, revision: 3 });
+    expect(titles()).toEqual(['Post the parcel', 'Pay rent']);
+    expect(rows('l1')).toEqual(['Bananas']);
+  });
+
+  it('does not call the to-dos read because a list became one of them', async () => {
+    serveLists();
+    await refreshTasks('open', 'l1');
+    listChanged('', { ...shop, kind: 'tasks', revision: 2 });
+    expect(here()!.tasks).toBeNull();
+    expect(rows('l1')).toEqual(['Bananas']);
+  });
+
+  it('draws the rows without waiting for the people, and calls nobody gone before they are read', async () => {
+    serve({
+      'GET /api/tasks': () => json({ tasks: [{ ...rent, assignee: 'p2' }], lists: [], canWrite: true, me: 'me' }),
+      'GET /api/people': () => new Promise<Response>(() => {}),
+    });
+    render(<TasksView />);
+    expect(await screen.findByText('Pay rent')).toBeTruthy();
+    expect(screen.queryByLabelText(/Assigned to Someone/)).toBeNull();
+  });
+
+  it('offers to try again, rather than loading for ever, when a list cannot be read', async () => {
+    serveLists();
+    await refreshTasks('open');
+    localStorage.setItem('canopy.tasks.list', 'l1');
+    serveLists({ 'GET /api/tasks': () => json({ detail: 'Slow down' }, 429) });
+    render(<TasksView />);
+    expect((await screen.findByRole('alert')).textContent).toContain('Slow down');
+    expect(screen.queryByText('Loading tasks…')).toBeNull();
+    expect(screen.queryByText('Nothing to buy')).toBeNull();
+    serveLists();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText('Bananas')).toBeTruthy();
+  });
+
+  it('leaves the open list of the space switched to alone when a change in the one left answers', async () => {
+    let answer = (_: Response) => {};
+    const fetch = serveLists({ 'DELETE /api/task-lists/l2': () => new Promise<Response>(resolve => { answer = resolve; }) });
+    localStorage.setItem('canopy.tasks.list', 'l2');
+    await refreshTasks('open');
+    render(<TasksView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit list Errands' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove list' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/task-lists/l2', expect.anything()));
+    selectSite('work');
+    localStorage.setItem('canopy.tasks.list', 'the-other-space’s');
+    const asked = fetch.mock.calls.length;
+    answer(json({ ok: true }));
+    await waitFor(() => expect(here()!.lists.map(l => l.id)).toEqual(['l1']));
+    expect(localStorage.getItem('canopy.tasks.list')).toBe('the-other-space’s');
+    expect(fetch.mock.calls).toHaveLength(asked);
+  });
+
+  it('suggests a held-back item again once a read asked after the hold says so', async () => {
+    const milk = { key: 'milk', title: 'Milk', times: 9, lastBoughtAt: '2026-11-26T00:00:00Z', everyDays: 4, sinceDays: 4 };
+    serveLists({
+      'GET /api/task-lists/l1/suggestions': () => json({ suggestions: [milk], known: [] }),
+      'POST /api/task-lists/l1/snoozes': () => json({ until: '2026-12-04T00:00:00Z' }),
+    });
+    localStorage.setItem('canopy.tasks.list', 'l1');
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Not now: Milk' }));
+    expect(screen.queryByRole('button', { name: 'Add Milk' })).toBeNull();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    // Anything that reads the list again.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Show completed' }));
+    expect(await screen.findByRole('button', { name: 'Add Milk' })).toBeTruthy();
   });
 
   it('says that a list was never saved here rather than that it is empty', async () => {
@@ -457,6 +556,36 @@ describe('the views over the copy', () => {
     fireEvent(window, new Event('online'));
     await waitFor(() => expect(box().hasAttribute('disabled')).toBe(false));
     expect(screen.queryByText(/could not be read just now/)).toBeNull();
+  });
+
+  it('keep a space that could not be read read-only on its own list too, until it is read', async () => {
+    showScheduleOf('p-work');
+    const space = { slug: 'work', name: 'Work', current: false, me: 'p-work', canWrite: true, people: [], tasks: [task({ id: 'w', title: 'Work task' })] };
+    serve({ 'GET /api/all-tasks': () => json({ unavailable: [], spaces: [space] }) });
+    await refreshAllTasks('open');
+    serve({ 'GET /api/all-tasks': () => json({ unavailable: ['Work'], spaces: [] }) });
+    await refreshAllTasks('open');
+    selectSite('work');
+    showScheduleOf('p-work');
+    never();
+    render(<><CalendarView initialMonth="2026-12-01" /><TasksView /></>);
+    expect(screen.getByRole('checkbox', { name: 'Mark as done: Work task' }).hasAttribute('disabled')).toBe(true);
+    expect(screen.queryByRole('button', { name: 'New event' })).toBeNull();
+  });
+
+  it('take nothing from a read of every space that a newer one has overtaken', async () => {
+    const answers: ((response: Response) => void)[] = [];
+    serve({ 'GET /api/all-tasks': () => new Promise<Response>(resolve => { answers.push(resolve); }) });
+    localStorage.setItem('canopy.tasks.scope', 'all');
+    render(<TasksView />);
+    await waitFor(() => expect(answers).toHaveLength(1));
+    const newer = refreshAllTasks('all');
+    answers[0]!(json({ unavailable: ['Archive'], spaces: [] }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(screen.queryByText(/could not be read just now/)).toBeNull();
+    expect(screen.getByText('Loading tasks…')).toBeTruthy();
+    answers[1]!(json({ unavailable: [], spaces: [] }));
+    await newer;
   });
 
   it('say whether the month on screen was ever saved', async () => {

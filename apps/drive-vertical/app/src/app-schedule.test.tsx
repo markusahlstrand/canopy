@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { openDB } from 'idb';
 import App from './App';
 import { resetWrites } from './pending-writes';
@@ -41,9 +41,23 @@ it('stores tasks and events although the file mirror cannot be opened', async ()
   expect(savedSchedules().spaces.get('p-anna')?.tasks?.map(t => t.title)).toEqual(['Pay rent']);
 });
 
-it('stores nothing for a session that was signed out of while it started', async () => {
-  // What a sign-out in another tab does here: from now on this page takes nothing up again.
+it('draws, reads and stores nothing for a session signed out of while it started', async () => {
+  let me = (_: Response) => {};
+  const fetch = vi.fn((_url: string) => new Promise<Response>(resolve => { me = resolve; }));
+  vi.stubGlobal('fetch', fetch);
+  render(<App />);
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
+  // What a sign-out in another tab does here, while the page is still asking who it is.
   await clearMirror().catch(() => {});
-  await bootAndReload();
+  expect(await screen.findByText('Sign in to this space')).toBeTruthy();
+  // Then the answer arrives, and the rest of the start runs out.
+  await act(async () => {
+    me(new Response(JSON.stringify({ principal: 'p-anna', user: { email: 'anna@example.com' } })));
+    await new Promise(resolve => setTimeout(resolve, 100));
+  });
+  expect(screen.getByText('Sign in to this space')).toBeTruthy();
+  expect(screen.queryByText('the drive')).toBeNull();
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(['/api/me']);
+  await openSchedule(null);
   expect(savedSchedules().spaces.size).toBe(0);
 });

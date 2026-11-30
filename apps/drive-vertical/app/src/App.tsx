@@ -32,9 +32,7 @@ import { publishPlugins } from './installed-plugins';
 import { folderLoginUrl } from './folder-links';
 import { DriveScreen } from './drive';
 import { bindSitesToLogin } from './sidebar';
-import {
-  clearMirror, mirrorSessionEnded, offlineIdentity, onMirrorLogout, rememberOfflineIdentity, resumeMirror,
-} from './scope-mirror';
+import { clearMirror, offlineIdentity, onMirrorLogout, rememberOfflineIdentity, resumeMirror } from './scope-mirror';
 import { openSchedule, showScheduleOf, useSchedulePrefetch } from './schedule-store';
 
 type User = { name?: string; email?: string };
@@ -235,6 +233,9 @@ export default function App() {
    * token itself never waits in a URL; see `readStash`.
    */
   useEffect(() => {
+    // A sign-out while this is still starting, here or in another tab, outranks what it finds.
+    let signedOut = false;
+    const stopWatching = onMirrorLogout(() => { signedOut = true; });
     const boot = async () => {
       const pending = pendingLink();
       if (!pending) return whoamiWithoutStaleSpace();
@@ -295,8 +296,11 @@ export default function App() {
           .catch(() => {})
           // Before the drive is drawn, so Tasks and Calendar open on what this device holds.
           // Whether or not the file mirror opened, but never for a session signed out meanwhile.
-          .then(() => (mirrorSessionEnded() ? undefined : openSchedule(user?.email ?? principal)))
+          .then(() => (signedOut ? undefined : openSchedule(user?.email ?? principal)))
           .finally(() => {
+            stopWatching();
+            // Nothing of a session signed out of is drawn or read ahead.
+            if (signedOut) return setSession({ state: 'out' });
             showScheduleOf(principal);
             setSession({ state: 'in', principal, user });
           });
