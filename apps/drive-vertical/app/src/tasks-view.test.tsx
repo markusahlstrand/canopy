@@ -3,14 +3,15 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { TasksView } from './tasks-view';
 import { today } from './schedule-dates';
 import { SaveFailures } from './save-status';
-import type { AllTasks, Site, Task, TaskPerson } from './api';
+import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
+import { rhythmLabel } from './shopping-list';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
   notes: '', status: 'needs-action', due: null, assignee: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
-  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, revision: 1, ...over,
+  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, revision: 1, ...over,
 });
 
 const ME = 'me';
@@ -251,9 +252,9 @@ describe('tasks across spaces', () => {
     const all = (): AllTasks => change({
       unavailable: [],
       spaces: [
-        { slug: 'home', name: 'Home', current: true, me: 'me-home', canWrite: true, people: [{ principal: 'me-home', name: 'Markus', email: null }],
+        { slug: 'home', name: 'Home', current: true, me: 'me-home', canWrite: true, lists: [], people: [{ principal: 'me-home', name: 'Markus', email: null }],
           tasks: [task({ id: 'h1', title: 'Pay rent', assignee: 'me-home' })] },
-        { slug: 'work', name: 'Work', current: false, color: '#16a34a', me: 'me-work', canWrite: true, people: [{ principal: 'me-work', name: 'Markus', email: null }, klara],
+        { slug: 'work', name: 'Work', current: false, color: '#16a34a', me: 'me-work', canWrite: true, lists: [], people: [{ principal: 'me-work', name: 'Markus', email: null }, klara],
           tasks: [task({ id: 'w1', title: 'Ship the release', assignee: 'w2', revision: 5 }), task({ id: 'w2', title: 'Review budget', assignee: 'me-work' })] },
       ],
     });
@@ -382,5 +383,101 @@ describe('tasks across spaces', () => {
     expect([...(screen.getByLabelText('Space') as HTMLSelectElement).options].map(option => option.text)).toEqual(['Home']);
     expect(screen.getByRole('checkbox', { name: 'Mark as done: Ship the release' }).hasAttribute('disabled')).toBe(true);
     expect(screen.getByText(/Tasks in Archive could not be read just now/)).toBeTruthy();
+  });
+});
+
+describe('lists', () => {
+  const groceries: TaskList = {
+    id: 'l1', name: 'Groceries', kind: 'shopping', openCount: 1,
+    createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1,
+  };
+  const errands: TaskList = { ...groceries, id: 'l2', name: 'Errands', kind: 'tasks' };
+  const suggested: ListSuggestions = {
+    suggestions: [
+      { key: 'toilet paper', title: 'Toilet paper', times: 4, lastBoughtAt: '2026-10-25T00:00:00Z', everyDays: 30, sinceDays: 33 },
+      { key: 'milk', title: 'Milk', times: 9, lastBoughtAt: '2026-11-26T00:00:00Z', everyDays: 4, sinceDays: 4 },
+    ],
+    known: [{ key: 'coffee', title: 'Coffee', times: 3, lastBoughtAt: '2026-11-20T00:00:00Z' }],
+  };
+
+  function mockLists() {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET';
+      if (url === '/api/people') return new Response(JSON.stringify({ people: [] }));
+      if (url === '/api/task-lists/l1/suggestions') return new Response(JSON.stringify(suggested));
+      if (url === '/api/task-lists/l1/snoozes') return new Response(JSON.stringify({ until: '2026-12-30T00:00:00Z' }));
+      if (url === '/api/task-lists' && method === 'POST') {
+        const body = JSON.parse(init!.body as string) as { name: string; kind: 'tasks' | 'shopping' };
+        return new Response(JSON.stringify({ ...groceries, id: 'l3', ...body, openCount: 0 }));
+      }
+      if (url === '/api/tasks' && method === 'POST') {
+        const body = JSON.parse(init!.body as string) as { title: string; listId?: string };
+        return new Response(JSON.stringify(task({ id: 'new', title: body.title, listId: body.listId ?? null })));
+      }
+      const tasks = url.includes('listId=l1') ? [task({ id: 'i1', title: 'Bananas', listId: 'l1' })]
+        : [task({ id: 't1', title: 'Post the parcel', listId: 'l2' }), task({ id: 't2', title: 'Pay rent' })];
+      return new Response(JSON.stringify({ tasks, lists: [errands, groceries], canWrite: true, me: ME }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  it('says which list a task is on among all of them', async () => {
+    mockLists();
+    render(<TasksView />);
+    const row = (await screen.findByText('Post the parcel')).closest('li')!;
+    expect(within(row).getByText('Errands')).toBeTruthy();
+    expect(within(screen.getByText('Pay rent').closest('li')!).queryByText('Errands')).toBeNull();
+  });
+
+  it('opens a shopping list, adds what it suggests, and holds one back', async () => {
+    const fetch = mockLists();
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('button', { name: /Groceries/ }));
+    expect(await screen.findByText('Bananas')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledWith('/api/tasks?show=open&listId=l1', expect.anything());
+    expect(screen.getByRole('heading', { name: 'Groceries' })).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Toilet paper' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Toilet paper', listId: 'l1' }),
+    })));
+    expect(screen.queryByRole('button', { name: 'Add Toilet paper' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Not now: Milk' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/task-lists/l1/snoozes', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ key: 'milk' }),
+    })));
+    expect(screen.queryByRole('button', { name: 'Add Milk' })).toBeNull();
+  });
+
+  it('writes a typed item the way it was bought before', async () => {
+    const fetch = mockLists();
+    localStorage.setItem('canopy.tasks.list', 'l1');
+    render(<TasksView />);
+    await screen.findByText('Bananas');
+    await screen.findByRole('button', { name: 'Add Milk' });
+    fireEvent.change(screen.getByLabelText('New item'), { target: { value: 'coffee ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Coffee', listId: 'l1' }),
+    })));
+  });
+
+  it('creates a shopping list and opens it', async () => {
+    const fetch = mockLists();
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('button', { name: /New list/ }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Pharmacy' } });
+    fireEvent.click(screen.getByLabelText(/Shopping list/));
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/task-lists', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ name: 'Pharmacy', kind: 'shopping' }),
+    })));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks?show=open&listId=l3', expect.anything()));
+  });
+
+  it('puts a rhythm in words', () => {
+    expect([1, 4, 14, 30, 60, 365].map(rhythmLabel)).toEqual(['daily', 'every 4 days', 'every 2 weeks', 'about monthly', 'every 2 months', 'about yearly']);
   });
 });

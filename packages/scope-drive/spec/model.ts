@@ -36,7 +36,11 @@ export * from './graph.js';
 export * from './names.js';
 import { graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
-import { calendarEvent, calendarWindow, createEventInput, createTaskInput, task, updatedTask, updateEventInput, updateTaskInput } from './scheduling.js';
+import {
+  calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, updatedTask,
+  updateEventInput, updateTaskInput, updateTaskListInput,
+} from './scheduling.js';
+export * from './shopping.js';
 
 /**
  * One path segment: a folder or file name, never a path.
@@ -200,8 +204,37 @@ export const driveEntities = defineEntities({
        */
       repeat_frequency: z.string().nullable(), repeat_interval: z.number().int().nullable(),
       repeat_anchor: z.string().nullable(), next_task_id: z.string().nullable(),
+      /** The list it is on; null for the space's own. */
+      list_id: z.string().nullable(),
     }),
     erasable: ['title', 'notes'],
+  },
+
+  /**
+   * A further list of the space's tasks, or a shopping list (`spec/scheduling.ts`). Space-wide
+   * like the tasks on it. Removing a list removes what is on it.
+   */
+  task_list: {
+    table: 'drive_task_lists',
+    fields: z.object({
+      id: z.string(), name: z.string(), kind: z.string(),
+      created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
+      revision: z.number().int(), deleted_at: z.string().nullable(),
+    }),
+    erasable: ['name'],
+  },
+
+  /**
+   * "Not now" for one item a shopping list suggests (`spec/shopping.ts`): it is not suggested
+   * again before `until`, unless it is bought meanwhile. One per item and list.
+   */
+  list_snooze: {
+    table: 'drive_list_snoozes',
+    fields: z.object({
+      list_id: z.string(), item_key: z.string(), until: z.string(), snoozed_at: z.string(), snoozed_by: z.string(),
+    }),
+    primaryKey: ['list_id', 'item_key'],
+    erasable: ['item_key'],
   },
 
   /**
@@ -1056,12 +1089,15 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * The space's tasks (`spec/scheduling.ts`): open ones first, soonest due first, then those with
    * no date. `show: 'all'` adds the most recently finished. Space-wide: read with the space.
    * `me` is the caller's principal here, so a list can tell which tasks are theirs.
+   *
+   * `listId` reads one list; left out, every to-do list but no shopping list. `lists` are the
+   * space's lists beside its own, whichever is read.
    */
   'drive/list-tasks': {
     summary: "List the space's tasks",
     permission: 'drive:read',
-    input: z.object({ show: z.enum(['open', 'all']).optional() }),
-    output: z.object({ tasks: z.array(task), canWrite: z.boolean(), me: z.string() }),
+    input: z.object({ show: z.enum(['open', 'all']).optional(), listId: z.string().min(1).max(100).optional() }),
+    output: z.object({ tasks: z.array(task), lists: z.array(taskList), canWrite: z.boolean(), me: z.string() }),
     http: { method: 'GET', path: '/tasks' },
   },
   'drive/create-task': {
@@ -1089,6 +1125,51 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ taskId: z.string() }),
     output: z.object({ ok: z.literal(true) }),
     http: { method: 'DELETE', path: '/tasks/{taskId}' },
+  },
+  /** A further list for the space: of things to do, or a shopping list. */
+  'drive/create-task-list': {
+    summary: 'Add a list to the space',
+    permission: 'drive:write',
+    input: createTaskListInput,
+    output: taskList,
+    http: { method: 'POST', path: '/task-lists' },
+  },
+  /** Rename a list, or change what it holds. Refused as a conflict when someone changed it since. */
+  'drive/update-task-list': {
+    summary: 'Rename or change a list',
+    permission: 'drive:write',
+    input: updateTaskListInput,
+    output: taskList,
+    http: { method: 'PATCH', path: '/task-lists/{listId}' },
+    patchException: 'A partial edit names the revision it read; without it two people editing the same entry would silently overwrite each other.',
+  },
+  /** Remove a list and everything on it. The space's own list is not a row and cannot be removed. */
+  'drive/delete-task-list': {
+    summary: 'Remove a list and what is on it',
+    permission: 'drive:write',
+    input: z.object({ listId: z.string() }),
+    output: z.object({ ok: z.literal(true) }),
+    http: { method: 'DELETE', path: '/task-lists/{listId}' },
+  },
+  /**
+   * What a shopping list suggests buying again (`spec/shopping.ts`): items bought at a rhythm
+   * that says they are about due, and not on the list now. `known` is every item bought on it
+   * before, for completing a name being typed.
+   */
+  'drive/list-suggestions': {
+    summary: 'Suggest what to buy again',
+    permission: 'drive:read',
+    input: z.object({ listId: z.string() }),
+    output: listSuggestions,
+    http: { method: 'GET', path: '/task-lists/{listId}/suggestions' },
+  },
+  /** "Not now" for a suggested item: not suggested again for about one of its rhythms, unless bought. */
+  'drive/snooze-suggestion': {
+    summary: 'Hold back a suggestion for a while',
+    permission: 'drive:write',
+    input: z.object({ listId: z.string(), key: z.string().min(1).max(500) }),
+    output: z.object({ until: z.string() }),
+    http: { method: 'POST', path: '/task-lists/{listId}/snoozes' },
   },
   /**
    * What the space's calendar shows between two local dates (`to` exclusive): its events, and

@@ -12,12 +12,20 @@
  * A task can be assigned to one person of its space. Someone in several spaces can read them all
  * here at once, each space under its own name: a task still lives in one space, a new one asks
  * which, and who it can go to is that space's people (a person is someone else in each space).
+ *
+ * A space can keep more lists than its own, and shopping lists. "All tasks" reads every to-do
+ * list; a shopping list is read on its own, ticks off what was bought, and suggests what is about
+ * time to buy again (`shopping-list.tsx`).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, PersonAvatar, cn,
 } from '@canopy/ui';
-import { listAllTasks, listPeople, listTasks, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskPerson } from './api';
+import {
+  ApiError, createTaskList, deleteTaskList, listAllTasks, listPeople, listTasks, updateTaskList,
+  type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
+} from './api';
+import { ShoppingAdd } from './shopping-list';
 import { dueLabel, REPEATS, repeatLabel, today } from './schedule-dates';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { landedSchedule, patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
@@ -82,6 +90,8 @@ interface SpaceList {
   me: string | null;
   canWrite: boolean;
   tasks: Task[];
+  /** The space's lists beside its own. */
+  lists: ListInfo[];
   people: TaskPerson[];
 }
 
@@ -89,6 +99,11 @@ type TaskScope = 'here' | 'all';
 const SCOPE_KEY = 'canopy.tasks.scope';
 function storedScope(): TaskScope {
   try { return localStorage.getItem(SCOPE_KEY) === 'all' ? 'all' : 'here'; } catch { return 'here'; }
+}
+
+const LIST_KEY = 'canopy.tasks.list';
+function storedList(): string | null {
+  try { return localStorage.getItem(LIST_KEY) || null; } catch { return null; }
 }
 
 const finished = (task: Task) => task.status === 'completed' || task.status === 'cancelled';
@@ -99,6 +114,11 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const [listed, setLists] = useState<SpaceList[] | null>(null);
   const [unavailable, setUnavailable] = useState<string[]>([]);
   const [scope, setScope] = useState<TaskScope>(storedScope);
+  // The list on screen in this space; null is every to-do list.
+  const [listId, setListId] = useState<string | null>(storedList);
+  const [listDialog, setListDialog] = useState<'new' | ListInfo | null>(null);
+  // Bumped on every read, so what hangs off the list (a shopping list's suggestions) follows it.
+  const [readCount, setReadCount] = useState(0);
   const [showDone, setShowDone] = useState(false);
   const [onlyMine, setOnlyMine] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -126,23 +146,27 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
         next = result.spaces.map(space => ({
           key: space.slug, name: space.name, icon: space.icon, color: space.color,
           ...(space.current ? {} : { other: { slug: space.slug, name: space.name } }),
-          me: space.me, canWrite: space.canWrite, tasks: space.tasks, people: space.people,
+          me: space.me, canWrite: space.canWrite, tasks: space.tasks, lists: space.lists ?? [], people: space.people,
         }));
       } else {
         roster.current ??= listPeople().then(result => result.people, () => { roster.current = null; return []; });
-        const [result, people] = await Promise.all([listTasks(show), roster.current]);
-        next = [{ key: 'here', name: 'This space', me: result.me ?? null, canWrite: result.canWrite, tasks: result.tasks, people }];
+        const [result, people] = await Promise.all([listTasks(show, listId ?? undefined), roster.current]);
+        next = [{ key: 'here', name: 'This space', me: result.me ?? null, canWrite: result.canWrite, tasks: result.tasks, lists: result.lists ?? [], people }];
       }
       if (read !== reads.current) return;
       setLists(next);
       setUnavailable(missing);
       setLingering(new Set());
+      setReadCount(count => count + 1);
     } catch (e) {
-      if (read === reads.current) { setLists(current => current ?? []); setError(scheduleErrorText(e, 'task')); }
+      if (read !== reads.current) return;
+      // The list was removed (here or by someone else): back to every to-do list.
+      if (scope === 'here' && listId && e instanceof ApiError && e.status === 404) { pickList(null); return; }
+      setLists(current => current ?? []); setError(scheduleErrorText(e, 'task'));
     } finally {
       if (read === reads.current) reading.current = false;
     }
-  }, [showDone, scope]);
+  }, [showDone, scope, listId]);
   useEffect(() => { void reload(); }, [reload]);
 
   useSettled<SchedulePatch>('schedule', (patch, outcome) => {
@@ -155,6 +179,12 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     const ticked = patch.kind === 'task-change' && patch.change.status !== undefined;
     if (!outcome.ok || !ticked || reading.current) void reload();
   });
+
+  function pickList(next: string | null) {
+    try { if (next) localStorage.setItem(LIST_KEY, next); else localStorage.removeItem(LIST_KEY); } catch { /* The choice holds for this visit. */ }
+    setError(null); setEditing(null); setLingering(new Set());
+    setListId(next);
+  }
 
   const choose = (next: TaskScope) => {
     if (next === scope) return;
@@ -171,6 +201,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   };
 
   const all = scope === 'all';
+  const here = !all ? lists?.[0] ?? null : null;
+  const spaceLists = here?.lists ?? [];
+  const current = !all && listId ? spaceLists.find(l => l.id === listId) ?? null : null;
+  const shopping = current?.kind === 'shopping';
   const shown = (lists ?? []).map(list => {
     const tasks = onlyMine ? list.tasks.filter(task => task.assignee !== null && task.assignee === list.me) : list.tasks;
     return {
@@ -184,12 +218,19 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const canWrite = writable.length > 0;
   const edited = editing && lists?.find(list => list.key === editing.key);
   const rows = (list: SpaceList, tasks: Task[]) => <TaskList tasks={tasks} saving={saving} list={list}
+    // On one list, saying which list each is on says nothing.
+    showList={!current}
     onToggle={task => toggle(list, task)} onOpen={task => setEditing({ task, key: list.key })} />;
+  const writeList = async (run: () => Promise<unknown>) => {
+    setError(null);
+    try { await run(); } catch (e) { setError(scheduleErrorText(e, 'task')); }
+    void reload();
+  };
 
   return <section aria-label="Tasks" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
     <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3">
-      <Icon name="check-square" size={18} className="-mr-2" />
-      <h2 className="min-w-0 flex-1 truncate font-medium">Tasks</h2>
+      <Icon name={shopping ? 'shopping-cart' : 'check-square'} size={18} className="-mr-2" />
+      <h2 className="min-w-0 flex-1 truncate font-medium">{current ? current.name : 'Tasks'}</h2>
       {/* One space decides nothing: the choice is offered once there is more than one to read. */}
       {all || (sites?.length ?? 0) > 1 ? <div role="group" aria-label="Which tasks" className="flex rounded-md border p-0.5">
         {([['here', 'This space'], ['all', 'All spaces']] as const).map(([value, label]) =>
@@ -202,11 +243,32 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
       </label>
       <label className="flex items-center gap-2 text-sm text-muted-foreground">
         <Checkbox checked={showDone} onCheckedChange={value => setShowDone(value === true)} aria-label="Show completed" />
-        Show completed
+        {shopping ? 'Show bought' : 'Show completed'}
       </label>
     </header>
-    {canWrite ? <NewTaskForm lists={writable} chooseSpace={all}
-      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(input, list.other); }} /> : null}
+    {here && (spaceLists.length > 0 || here.canWrite) ? <nav aria-label="Lists" className="flex items-center gap-1 overflow-x-auto border-b px-3 py-2">
+      {[null, ...spaceLists].map(l => {
+        const id = l?.id ?? null;
+        return <button key={id ?? 'all'} type="button" aria-pressed={listId === id} onClick={() => { if (listId !== id) pickList(id); }}
+          className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-sm',
+            listId === id ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground')}>
+          <Icon name={l?.kind === 'shopping' ? 'shopping-cart' : 'check-square'} size={14} />
+          <span className="max-w-40 truncate">{l ? l.name : 'All tasks'}</span>
+          {l && l.openCount > 0 ? <span className="text-xs text-muted-foreground">{l.openCount}</span> : null}
+        </button>;
+      })}
+      {current && here.canWrite ? <Button type="button" variant="ghost" size="sm" aria-label={`Edit list ${current.name}`} onClick={() => setListDialog(current)}>
+        <Icon name="edit" size={14} />
+      </Button> : null}
+      {here.canWrite ? <Button type="button" variant="ghost" size="sm" className="ml-auto shrink-0" onClick={() => setListDialog('new')}>
+        <Icon name="plus" size={14} /> New list
+      </Button> : null}
+    </nav> : null}
+    {shopping && here ? <ShoppingAdd listId={current!.id} open={here.tasks.filter(t => !finished(t))} canWrite={here.canWrite} version={readCount}
+      onError={setError}
+      onAdd={title => { setError(null); void scheduleWrites.addTask({ title, listId: current!.id }); }} />
+      : canWrite ? <NewTaskForm lists={writable} chooseSpace={all}
+      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current ? { ...input, listId: current.id } : input, list.other); }} /> : null}
     {error ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
     {unavailable.length ? <p role="status" className="mx-4 mt-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
       Tasks in {unavailable.join(', ')} could not be read just now, so they are missing from this list.
@@ -214,9 +276,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
       {lists === null ? <p role="status" className="px-2 py-4 text-sm text-muted-foreground">Loading tasks…</p>
         : empty ? <div className="grid place-items-center gap-2 px-4 py-12 text-center">
-          <Icon name="check-square" size={28} className="text-muted-foreground" />
-          <p className="font-medium">{onlyMine ? 'Nothing assigned to you' : 'Nothing to do'}</p>
+          <Icon name={shopping ? 'shopping-cart' : 'check-square'} size={28} className="text-muted-foreground" />
+          <p className="font-medium">{onlyMine ? 'Nothing assigned to you' : shopping ? 'Nothing to buy' : 'Nothing to do'}</p>
           <p className="max-w-sm text-sm text-muted-foreground">{onlyMine ? `Tasks assigned to you in ${all ? 'any of your spaces' : 'this space'} show up here.`
+            : shopping ? 'Add what you need above. Tick things off as you buy them, and the list learns what to suggest next time.'
             : all ? 'Tasks from every space you are in show up here.'
             : canWrite ? 'Add the first task above. Everyone in this space sees the same list.' : 'When someone adds a task to this space, it shows up here.'}</p>
         </div>
@@ -236,15 +299,20 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
           </> : null}
         </div>)}
     </div>
+    {listDialog ? <ListDialog list={listDialog === 'new' ? null : listDialog} onClose={() => setListDialog(null)}
+      onCreate={(name, kind) => { setListDialog(null); void writeList(async () => pickList((await createTaskList(name, kind)).id)); }}
+      onSave={(list, change) => { setListDialog(null); void writeList(() => updateTaskList(list.id, list.revision, change)); }}
+      onDelete={list => { setListDialog(null); void writeList(async () => { await deleteTaskList(list.id); pickList(null); }); }} /> : null}
     {editing && edited ? <TaskDialog task={editing.task} canWrite={edited.canWrite} people={edited.people} me={edited.me} spaceName={all ? edited.name : undefined}
+      lists={edited.lists}
       onClose={() => setEditing(null)}
       onSave={change => { void scheduleWrites.changeTask(editing.task, change, undefined, edited.other); setEditing(null); }}
       onDelete={() => { void scheduleWrites.removeTask(editing.task, edited.other); setEditing(null); }} /> : null}
   </section>;
 }
 
-function TaskList({ tasks, saving, list, onToggle, onOpen }: {
-  tasks: Task[]; saving: ReadonlySet<string>; list: SpaceList; onToggle: (task: Task) => void; onOpen: (task: Task) => void;
+function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
+  tasks: Task[]; saving: ReadonlySet<string>; list: SpaceList; showList: boolean; onToggle: (task: Task) => void; onOpen: (task: Task) => void;
 }) {
   return <ul className="flex flex-col">
     {tasks.map(task => {
@@ -252,6 +320,7 @@ function TaskList({ tasks, saving, list, onToggle, onOpen }: {
       // Until the server has named a new task there is nothing to tick or open.
       const unnamed = isPlaceholder(task.id);
       const assignee = task.assignee ? assigneeName(task.assignee, list.people, list.me) : null;
+      const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId)?.name : undefined;
       return <li key={task.id} className="group flex items-center gap-3 rounded-md px-2 py-2 hover:bg-accent/60">
         <Checkbox checked={task.status === 'completed'} disabled={!list.canWrite || unnamed} onCheckedChange={() => onToggle(task)}
           aria-label={`${task.status === 'completed' ? 'Mark as not done' : 'Mark as done'}: ${task.title}`} />
@@ -260,6 +329,7 @@ function TaskList({ tasks, saving, list, onToggle, onOpen }: {
             <span className={cn('truncate text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
             {saving.has(task.id) ? <SavingMark /> : null}
           </span>
+          {onList ? <span className="hidden max-w-32 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{onList}</span> : null}
           {task.notes ? <Icon name="note" size={14} className="shrink-0 text-muted-foreground" aria-label="Has notes" /> : null}
           {task.recurrence ? <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
             <Icon name="repeat" size={12} />{repeatLabel(task.recurrence)}
@@ -325,8 +395,10 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
  * One task, opened: change its title, date, repeat, notes and who it is assigned to, or remove
  * it. Read-only for a viewer. `people` are the people of the task's own space.
  */
-export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, onClose, onSave, onDelete }: {
+export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, lists = [], onClose, onSave, onDelete }: {
   task: Task; canWrite: boolean; people?: readonly TaskPerson[]; me?: string | null;
+  /** The lists of the task's space beside its own, to move it between. */
+  lists?: readonly ListInfo[];
   /** Said when the task is shown among other spaces' tasks. */
   spaceName?: string;
   onClose: () => void; onSave: (change: TaskChange) => void; onDelete: () => void;
@@ -337,6 +409,7 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
   const [frequency, setFrequency] = useState<TaskFrequency | ''>(task.recurrence?.frequency ?? '');
   const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
   const [assignee, setAssignee] = useState(task.assignee ?? '');
+  const [listId, setListId] = useState(task.listId ?? '');
   const [error, setError] = useState<string | null>(null);
   // Ticked off: the repeat has gone on to the next task (or is about to, while the tick is saved).
   const movedOn = task.nextTaskId !== null || (task.status === 'completed' && task.recurrence !== null);
@@ -353,8 +426,12 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
     const repeatChanged = !movedOn && (recurrence?.frequency !== task.recurrence?.frequency || recurrence?.interval !== task.recurrence?.interval);
     // The same for who it is assigned to: an edit of the rest cannot undo a handover made meanwhile.
     const reassigned = (assignee || null) !== task.assignee;
-    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned) onClose();
-    else onSave({ title: trimmed, due: due || null, notes, ...(repeatChanged ? { recurrence } : {}), ...(reassigned ? { assignee: assignee || null } : {}) });
+    const moved = (listId || null) !== task.listId;
+    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved) onClose();
+    else onSave({
+      title: trimmed, due: due || null, notes, ...(repeatChanged ? { recurrence } : {}), ...(reassigned ? { assignee: assignee || null } : {}),
+      ...(moved ? { listId: listId || null } : {}),
+    });
   };
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent className="sm:max-w-md">
@@ -382,6 +459,12 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
           </div>}
         <label className="block space-y-1 text-sm"><span className="font-medium">Assigned to</span>
           <AssigneeSelect value={assignee} onChange={setAssignee} people={people} me={me} disabled={!canWrite} className="block w-full" /></label>
+        {lists.length > 0 ? <label className="block space-y-1 text-sm"><span className="font-medium">List</span>
+          <select aria-label="List" value={listId} disabled={!canWrite} onChange={e => setListId(e.currentTarget.value)} className={cn(FIELD, 'block w-full')}>
+            <option value="">Tasks</option>
+            {lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+            {listId && !lists.some(l => l.id === listId) ? <option value={listId}>A list no longer there</option> : null}
+          </select></label> : null}
         <label className="block space-y-1 text-sm"><span className="font-medium">Notes</span>
           <textarea value={notes} onChange={e => setNotes(e.currentTarget.value)} maxLength={10_000} rows={4} disabled={!canWrite}
             className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50" /></label>
@@ -391,6 +474,59 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
           <div className="flex gap-2">
             <Button type="button" variant="outline" size="sm" onClick={onClose}>{canWrite ? 'Cancel' : 'Close'}</Button>
             {canWrite ? <Button type="submit" size="sm" disabled={!title.trim()}>Save</Button> : null}
+          </div>
+        </DialogFooter>
+      </form>
+    </DialogContent>
+  </Dialog>;
+}
+
+/** A new list, or one of the space's opened: its name, what it holds, or removing it with what is on it. */
+function ListDialog({ list, onClose, onCreate, onSave, onDelete }: {
+  list: ListInfo | null;
+  onClose: () => void;
+  onCreate: (name: string, kind: TaskListKind) => void;
+  onSave: (list: ListInfo, change: { name?: string; kind?: TaskListKind }) => void;
+  onDelete: (list: ListInfo) => void;
+}) {
+  const [name, setName] = useState(list?.name ?? '');
+  const [kind, setKind] = useState<TaskListKind>(list?.kind ?? 'tasks');
+  const [confirming, setConfirming] = useState(false);
+  const save = () => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    if (!list) { onCreate(trimmed, kind); return; }
+    if (trimmed === list.name && kind === list.kind) { onClose(); return; }
+    onSave(list, { ...(trimmed !== list.name ? { name: trimmed } : {}), ...(kind !== list.kind ? { kind } : {}) });
+  };
+  return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
+    <DialogContent className="sm:max-w-sm">
+      <DialogHeader>
+        <DialogTitle>{list ? 'Edit list' : 'New list'}</DialogTitle>
+        <DialogDescription>Everyone in this space sees the same lists.</DialogDescription>
+      </DialogHeader>
+      <form noValidate onSubmit={e => { e.preventDefault(); save(); }} className="space-y-3">
+        <label className="block space-y-1 text-sm"><span className="font-medium">Name</span>
+          <Input autoFocus value={name} onChange={e => setName(e.currentTarget.value)} maxLength={100} placeholder={kind === 'shopping' ? 'Groceries' : 'Errands'} /></label>
+        <fieldset className="space-y-1 text-sm">
+          <legend className="font-medium">Kind</legend>
+          {([['tasks', 'To-do list', 'Things to do, with dates, repeats and people.'],
+            ['shopping', 'Shopping list', 'Things to buy. Suggests what you usually buy once it is about time again.']] as const).map(([value, label, hint]) =>
+            <label key={value} className="flex items-start gap-2 rounded-md px-1 py-1">
+              <input type="radio" name="list-kind" value={value} checked={kind === value} onChange={() => setKind(value)} className="mt-1" />
+              <span><span className="block">{label}</span><span className="block text-muted-foreground">{hint}</span></span>
+            </label>)}
+        </fieldset>
+        {confirming && list ? <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">
+          Remove “{list.name}” and everything on it ({list.openCount} open)? This cannot be undone here.
+        </p> : null}
+        <DialogFooter className="gap-2 sm:justify-between">
+          {list ? <Button type="button" variant="outline" size="sm" onClick={() => (confirming ? onDelete(list) : setConfirming(true))}>
+            <Icon name="trash" size={14} /> {confirming ? 'Remove list' : 'Delete'}
+          </Button> : <span />}
+          <div className="flex gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={onClose}>Cancel</Button>
+            <Button type="submit" size="sm" disabled={!name.trim()}>{list ? 'Save' : 'Create'}</Button>
           </div>
         </DialogFooter>
       </form>

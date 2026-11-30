@@ -921,24 +921,40 @@ export type TaskStatus = import('@canopy/scope-drive/spec/model').TaskStatus;
 export type TaskRecurrence = import('@canopy/scope-drive/spec/model').TaskRecurrence;
 export type TaskFrequency = import('@canopy/scope-drive/spec/model').TaskFrequency;
 export type UpdatedTask = import('@canopy/scope-drive/spec/model').UpdatedTask;
+export type TaskList = import('@canopy/scope-drive/spec/model').TaskList;
+export type TaskListKind = import('@canopy/scope-drive/spec/model').TaskListKind;
 export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEvent;
 /**
  * The space's tasks: open ones soonest due first; `all` adds the most recently finished. `me` is
  * who the caller is in this space, which is what a task's `assignee` is compared against.
  */
-export const listTasks = (show: 'open' | 'all' = 'open') => call<{ tasks: Task[]; canWrite: boolean; me: string }>(`/tasks?show=${show}`);
+export const listTasks = (show: 'open' | 'all' = 'open', listId?: string) =>
+  call<{ tasks: Task[]; lists: TaskList[]; canWrite: boolean; me: string }>(`/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}`);
 export type { AllTasks, SpaceTasks, TaskPerson } from '../../src/task-routes';
 /** The tasks of every space this login can enter, each with who the caller is there and who a task can go to. */
 export const listAllTasks = (show: 'open' | 'all' = 'open') => call<import('../../src/task-routes').AllTasks>(`/all-tasks?show=${show}`);
 /** `assignee` is a principal of the space the task goes to; a principal means nothing in another space. */
-export interface NewTask { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null }
+export interface NewTask { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null }
 export const createTask = (input: NewTask, selectedSite = site) =>
   call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a task as read: a 409 means someone changed it since, so read it again. */
-export interface TaskChange { title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null; assignee?: string | null }
+export interface TaskChange { title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null }
 export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite = site) =>
   call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);
+/** A further list for the space: of things to do, or a shopping list. */
+export const createTaskList = (name: string, kind: TaskListKind) =>
+  call<TaskList>('/task-lists', { method: 'POST', body: JSON.stringify({ name, kind }) });
+export const updateTaskList = (listId: string, revision: number, change: { name?: string; kind?: TaskListKind }) =>
+  call<TaskList>(`/task-lists/${encodeURIComponent(listId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) });
+/** Removes the list and everything on it. */
+export const deleteTaskList = (listId: string) => call<{ ok: true }>(`/task-lists/${encodeURIComponent(listId)}`, { method: 'DELETE' });
+export type ListSuggestions = import('@canopy/scope-drive/spec/model').ListSuggestions;
+/** What a shopping list suggests buying again, and everything bought on it before. */
+export const listSuggestions = (listId: string) => call<ListSuggestions>(`/task-lists/${encodeURIComponent(listId)}/suggestions`);
+/** "Not now" for a suggested item: held back for about one of its rhythms, unless bought. */
+export const snoozeSuggestion = (listId: string, key: string) =>
+  call<{ until: string }>(`/task-lists/${encodeURIComponent(listId)}/snoozes`, { method: 'POST', body: JSON.stringify({ key }) });
 /** What the calendar shows between two local dates (`to` exclusive): events, and open tasks due then. */
 export const readCalendar = (from: string, to: string) =>
   call<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me: string }>(`/calendar?from=${from}&to=${to}`);

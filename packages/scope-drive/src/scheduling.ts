@@ -18,6 +18,10 @@
  *    to do it. Anyone who writes the space may still tick it off or hand it on, and a person who
  *    leaves the space leaves their tasks unassigned rather than naming someone who is gone. The
  *    next task of a repeat goes to whoever the one before it was assigned to.
+ *  - **Lists are the space's too.** A space may keep lists beside its own; a task names the list
+ *    it is on. Reading without naming a list reads every to-do list and no shopping list.
+ *    Removing a list removes what is on it. A shopping list suggests what to buy again from what
+ *    was ticked off on it (`spec/shopping.ts`); it suggests, it never adds.
  *  - **One rule for times.** An update is checked as the row it would leave behind, so moving one
  *    end of an event cannot produce a span a create would have refused.
  */
@@ -25,8 +29,8 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  addDays, eventTimesProblem, nextDue, OPEN_TASK_STATUSES,
-  type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskStatus,
+  addDays, eventTimesProblem, itemKey, knownItems, nextDue, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
+  type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskList, type TaskListKind, type TaskStatus,
 } from '../spec/model.js';
 
 type TaskRow = {
@@ -34,6 +38,11 @@ type TaskRow = {
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   completed_at: string | null; completed_by: string | null; revision: number; deleted_at: string | null;
   repeat_frequency: TaskFrequency | null; repeat_interval: number | null; repeat_anchor: string | null; next_task_id: string | null;
+  list_id: string | null;
+};
+type ListRow = {
+  id: string; name: string; kind: TaskListKind;
+  created_at: string; created_by: string; updated_at: string; updated_by: string; revision: number; deleted_at: string | null;
 };
 type EventRow = {
   id: string; title: string; notes: string; location: string; all_day: number; start: string; end: string; time_zone: string | null;
@@ -43,9 +52,13 @@ type EventRow = {
 const taskOf = (r: TaskRow): Task => ({
   id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due, assignee: r.assignee,
   recurrence: r.repeat_frequency ? { frequency: r.repeat_frequency, interval: r.repeat_interval ?? 1 } : null,
-  nextTaskId: r.next_task_id,
+  nextTaskId: r.next_task_id, listId: r.list_id,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by,
   completedAt: r.completed_at, completedBy: r.completed_by, revision: r.revision,
+});
+const listOf = (r: ListRow, openCount: number): TaskList => ({
+  id: r.id, name: r.name, kind: r.kind, openCount,
+  createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by, revision: r.revision,
 });
 const eventOf = (r: EventRow): CalendarEvent => ({
   id: r.id, title: r.title, notes: r.notes, location: r.location, allDay: r.all_day === 1, start: r.start, end: r.end,
@@ -56,6 +69,9 @@ const eventOf = (r: EventRow): CalendarEvent => ({
 /** How many open tasks one read returns, and how many finished ones `show: 'all'` adds. */
 const OPEN_LIMIT = 500;
 const DONE_LIMIT = 100;
+/** How many lists a space keeps, and how many purchases a shopping list's suggestions are read from. */
+const LIST_LIMIT = 100;
+const PURCHASE_LIMIT = 5000;
 /** How many events one calendar window returns: a busy month, several times over. */
 const EVENT_LIMIT = 1000;
 
@@ -70,6 +86,31 @@ function liveTask(ctx: OperationContext, id: string): TaskRow {
   if (!row) throw substratError('not_found', `task not found: ${id}`);
   return row;
 }
+function liveList(ctx: OperationContext, id: string): ListRow {
+  const row = ctx.sql.query<ListRow>('SELECT * FROM drive_task_lists WHERE id = ? AND deleted_at IS NULL', [id])[0];
+  if (!row) throw substratError('not_found', `list not found: ${id}`);
+  return row;
+}
+/** A list a task can be put on: one of the space's, or null for its own. */
+function assertList(ctx: OperationContext, id: string | null): void {
+  if (id !== null) liveList(ctx, id);
+}
+/** The space's lists, by name, each with how much is open on it. */
+function listsOf(ctx: OperationContext): TaskList[] {
+  const rows = ctx.sql.query<ListRow & { open_count: number }>(
+    `SELECT l.*, (SELECT COUNT(*) FROM drive_tasks t WHERE t.list_id = l.id AND t.deleted_at IS NULL AND t.${OPEN_IN}) AS open_count
+     FROM drive_task_lists l WHERE l.deleted_at IS NULL ORDER BY l.name COLLATE NOCASE, l.id LIMIT ?`,
+    [...OPEN_TASK_STATUSES, LIST_LIMIT],
+  );
+  return rows.map(({ open_count, ...row }) => listOf(row, open_count));
+}
+/** Which tasks a read covers: one list, or every to-do list and no shopping list. */
+function onList(listId: string | undefined): { sql: string; params: string[] } {
+  return listId
+    ? { sql: 'AND list_id = ?', params: [listId] }
+    : { sql: `AND (list_id IS NULL OR list_id NOT IN (SELECT id FROM drive_task_lists WHERE kind = 'shopping'))`, params: [] };
+}
+
 function liveEvent(ctx: OperationContext, id: string): EventRow {
   const row = ctx.sql.query<EventRow>('SELECT * FROM drive_events WHERE id = ? AND deleted_at IS NULL', [id])[0];
   if (!row) throw substratError('not_found', `event not found: ${id}`);
@@ -93,10 +134,10 @@ function needsDue(row: TaskRow): void {
 function insertTask(ctx: OperationContext, row: TaskRow): void {
   ctx.sql.exec(
     `INSERT INTO drive_tasks (id, title, notes, status, due, assignee, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
-       repeat_frequency, repeat_interval, repeat_anchor, next_task_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [row.id, row.title, row.notes, row.status, row.due, row.assignee, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
-      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id],
+      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id],
   );
 }
 
@@ -148,24 +189,47 @@ export function unassignTasksOf(ctx: OperationContext, principal: string): void 
   );
 }
 
+/** What was bought on a list (ticked off and still there), and what is on it to buy now, by item. */
+function purchasesOn(ctx: OperationContext, listId: string) {
+  const purchases = ctx.sql.query<{ title: string; completedAt: string }>(
+    `SELECT title, completed_at AS completedAt FROM drive_tasks
+     WHERE list_id = ? AND deleted_at IS NULL AND status = 'completed' AND completed_at IS NOT NULL
+     ORDER BY completed_at DESC LIMIT ?`,
+    [listId, PURCHASE_LIMIT],
+  );
+  const open = ctx.sql.query<{ title: string }>(
+    `SELECT title FROM drive_tasks WHERE list_id = ? AND deleted_at IS NULL AND ${OPEN_IN} LIMIT ?`,
+    [listId, ...OPEN_TASK_STATUSES, OPEN_LIMIT],
+  );
+  return { purchases, open: new Set(open.map(row => itemKey(row.title))) };
+}
+function snoozesOn(ctx: OperationContext, listId: string) {
+  return ctx.sql.query<{ key: string; until: string; at: string }>(
+    'SELECT item_key AS key, until, snoozed_at AS at FROM drive_list_snoozes WHERE list_id = ?', [listId],
+  );
+}
+
 type Ops = typeof driveOperations;
 type SchedulingOp = 'drive/list-tasks' | 'drive/create-task' | 'drive/update-task' | 'drive/delete-task'
+  | 'drive/create-task-list' | 'drive/update-task-list' | 'drive/delete-task-list' | 'drive/list-suggestions' | 'drive/snooze-suggestion'
   | 'drive/calendar' | 'drive/create-event' | 'drive/update-event' | 'drive/delete-event';
 
 export const schedulingHandlers = {
   'drive/list-tasks': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.read));
+    if (input.listId) liveList(ctx, input.listId);
+    const list = onList(input.listId);
     const open = ctx.sql.query<TaskRow>(
-      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${OPEN_ORDER} LIMIT ?`,
-      [...OPEN_TASK_STATUSES, OPEN_LIMIT],
+      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${list.sql} ${OPEN_ORDER} LIMIT ?`,
+      [...OPEN_TASK_STATUSES, ...list.params, OPEN_LIMIT],
     );
     const done = input.show === 'all'
       ? ctx.sql.query<TaskRow>(
-        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
-        [...OPEN_TASK_STATUSES, DONE_LIMIT],
+        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${list.sql} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
+        [...OPEN_TASK_STATUSES, ...list.params, DONE_LIMIT],
       )
       : [];
-    return { tasks: [...open, ...done].map(taskOf), canWrite: await canWrite(ctx), me: ctx.principal };
+    return { tasks: [...open, ...done].map(taskOf), lists: listsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
   },
 
   'drive/create-task': async (ctx, input) => {
@@ -175,12 +239,14 @@ export const schedulingHandlers = {
     const due = input.due ?? null;
     const assignee = input.assignee ?? null;
     if (assignee) assertAssignable(ctx, assignee);
+    const listId = input.listId ?? null;
+    assertList(ctx, listId);
     const row: TaskRow = {
       id: ulid(), title: input.title, notes: input.notes ?? '', status, due, assignee,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
       ...completion(ctx, status), revision: 1, deleted_at: null,
       repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
-      repeat_anchor: input.recurrence ? due : null, next_task_id: null,
+      repeat_anchor: input.recurrence ? due : null, next_task_id: null, list_id: listId,
     };
     needsDue(row);
     const next = status === 'completed' ? successor(ctx, row) : null;
@@ -198,6 +264,8 @@ export const schedulingHandlers = {
     const assignee = input.assignee === undefined ? before.assignee : input.assignee;
     // Only a new name is checked: an edit that leaves the assignment alone is not about it.
     if (assignee && assignee !== before.assignee) assertAssignable(ctx, assignee);
+    const listId = input.listId === undefined ? before.list_id : input.listId;
+    if (listId !== before.list_id) assertList(ctx, listId);
     // Opened again: the next task is taken back if it is as it was added, else the repeat is its now.
     const reopened = before.status === 'completed' && status !== 'completed' && before.next_task_id !== null;
     const withdrawn = reopened && untouched(ctx, before.next_task_id!) ? before.next_task_id : null;
@@ -213,7 +281,7 @@ export const schedulingHandlers = {
       repeat_frequency: frequency, repeat_interval: interval,
       // A new date or a new kind of repeat is a new day to keep; an edit of anything else keeps the old.
       repeat_anchor: !frequency ? null : due !== before.due || frequency !== before.repeat_frequency ? due : before.repeat_anchor,
-      next_task_id: reopened ? null : before.next_task_id,
+      next_task_id: reopened ? null : before.next_task_id, list_id: listId,
       updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,
     };
     needsDue(row);
@@ -222,10 +290,10 @@ export const schedulingHandlers = {
     if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
     ctx.sql.exec(
       `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, assignee = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
-         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?
+         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?, list_id = ?
        WHERE id = ? AND revision = ?`,
       [row.title, row.notes, row.due, row.assignee, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision,
-        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.id, before.revision],
+        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.id, before.revision],
     );
     return { ...taskOf(row), next: next ? taskOf(next) : null, withdrawnTaskId: withdrawn };
   },
@@ -234,6 +302,79 @@ export const schedulingHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
     removeTask(ctx, liveTask(ctx, input.taskId).id);
     return { ok: true as const };
+  },
+
+  'drive/create-task-list': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_task_lists WHERE deleted_at IS NULL')[0]?.n ?? 0;
+    if (count >= LIST_LIMIT) throw substratError('validation_failed', `a space keeps at most ${LIST_LIMIT} lists`);
+    const now = ctx.now();
+    const row: ListRow = {
+      id: ulid(), name: input.name, kind: input.kind,
+      created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal, revision: 1, deleted_at: null,
+    };
+    ctx.sql.exec(
+      `INSERT INTO drive_task_lists (id, name, kind, created_at, created_by, updated_at, updated_by, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [row.id, row.name, row.kind, row.created_at, row.created_by, row.updated_at, row.updated_by, row.revision],
+    );
+    return listOf(row, 0);
+  },
+
+  'drive/update-task-list': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    const before = liveList(ctx, input.listId);
+    sameRevision(before.revision, input.revision, 'this list');
+    const row: ListRow = {
+      ...before, name: input.name ?? before.name, kind: input.kind ?? before.kind,
+      updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,
+    };
+    ctx.sql.exec('UPDATE drive_task_lists SET name = ?, kind = ?, updated_at = ?, updated_by = ?, revision = ? WHERE id = ? AND revision = ?',
+      [row.name, row.kind, row.updated_at, row.updated_by, row.revision, row.id, before.revision]);
+    const open = ctx.sql.query<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM drive_tasks WHERE list_id = ? AND deleted_at IS NULL AND ${OPEN_IN}`, [row.id, ...OPEN_TASK_STATUSES],
+    )[0]?.n ?? 0;
+    return listOf(row, open);
+  },
+
+  'drive/delete-task-list': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    const row = liveList(ctx, input.listId);
+    const now = ctx.now();
+    ctx.sql.exec('UPDATE drive_tasks SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE list_id = ? AND deleted_at IS NULL',
+      [now, now, ctx.principal, row.id]);
+    ctx.sql.exec('UPDATE drive_task_lists SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE id = ?',
+      [now, now, ctx.principal, row.id]);
+    ctx.sql.exec('DELETE FROM drive_list_snoozes WHERE list_id = ?', [row.id]);
+    return { ok: true as const };
+  },
+
+  'drive/list-suggestions': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    const list = liveList(ctx, input.listId);
+    if (list.kind !== 'shopping') return { suggestions: [], known: [] };
+    const read = purchasesOn(ctx, list.id);
+    return {
+      suggestions: suggestPurchases(read.purchases, read.open, snoozesOn(ctx, list.id), ctx.now()),
+      known: knownItems(read.purchases),
+    };
+  },
+
+  'drive/snooze-suggestion': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    const list = liveList(ctx, input.listId);
+    const key = itemKey(input.key);
+    if (!key) throw substratError('validation_failed', 'name the item to hold back');
+    const now = ctx.now();
+    const read = purchasesOn(ctx, list.id);
+    // Held for one of its rhythms, as the list reads it now, whether or not it is suggested.
+    const suggested = suggestPurchases(read.purchases, new Set(), [], now).find(s => s.key === key);
+    const until = new Date(Date.parse(now) + snoozeDays(suggested?.everyDays ?? null) * 86_400_000).toISOString();
+    ctx.sql.exec(
+      `INSERT INTO drive_list_snoozes (list_id, item_key, until, snoozed_at, snoozed_by) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (list_id, item_key) DO UPDATE SET until = excluded.until, snoozed_at = excluded.snoozed_at, snoozed_by = excluded.snoozed_by`,
+      [list.id, key, until, now, ctx.principal],
+    );
+    return { until };
   },
 
   'drive/calendar': async (ctx, input) => {
