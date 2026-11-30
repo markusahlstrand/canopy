@@ -32,7 +32,9 @@ import { publishPlugins } from './installed-plugins';
 import { folderLoginUrl } from './folder-links';
 import { DriveScreen } from './drive';
 import { bindSitesToLogin } from './sidebar';
-import { clearMirror, offlineIdentity, onMirrorLogout, rememberOfflineIdentity, resumeMirror } from './scope-mirror';
+import {
+  clearMirror, mirrorSessionEnded, offlineIdentity, onMirrorLogout, rememberOfflineIdentity, resumeMirror,
+} from './scope-mirror';
 import { openSchedule, showScheduleOf, useSchedulePrefetch } from './schedule-store';
 
 type User = { name?: string; email?: string };
@@ -289,10 +291,11 @@ export default function App() {
           return;
         }
         void resumeMirror(principal)
-          // Before the drive is drawn, so Tasks and Calendar open on what this device holds.
-          .then(() => openSchedule(user?.email ?? principal))
           .then(() => rememberOfflineIdentity(offlineSiteKey(), principal))
           .catch(() => {})
+          // Before the drive is drawn, so Tasks and Calendar open on what this device holds.
+          // Whether or not the file mirror opened, but never for a session signed out meanwhile.
+          .then(() => (mirrorSessionEnded() ? undefined : openSchedule(user?.email ?? principal)))
           .finally(() => {
             showScheduleOf(principal);
             setSession({ state: 'in', principal, user });

@@ -42,6 +42,9 @@ function sessionChannel(): BroadcastChannel | undefined {
   return channel;
 }
 
+/** Signed out, here or in another tab: this page takes nothing up for the session again. */
+export const mirrorSessionEnded = (): boolean => blocked;
+
 /** A second tab's logout must hide an already-open offline view too. */
 export function onMirrorLogout(listener: () => void): () => void {
   sessionChannel();
