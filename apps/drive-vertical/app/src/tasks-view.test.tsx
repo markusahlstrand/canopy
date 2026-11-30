@@ -553,6 +553,17 @@ describe('quick add', () => {
     await waitFor(() => expect(posted).toEqual([{ title: 'Renew passport tomorrow', due: '2027-01-15' }]));
   });
 
+  it('keeps a picked date when the title says another date later on', async () => {
+    const posted = mockSpace();
+    render(<TasksView />);
+    await screen.findByText('Nothing to do');
+    type('move meeting from tomorrow to friday');
+    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2027-01-15' } });
+    expect((screen.getByLabelText('Due date') as HTMLInputElement).value).toBe('2027-01-15');
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(posted).toEqual([{ title: 'move meeting from tomorrow to friday', due: '2027-01-15' }]));
+  });
+
   it('offers the space’s people after +, and its lists after #', async () => {
     const posted = mockSpace();
     render(<TasksView />);

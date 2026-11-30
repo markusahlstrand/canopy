@@ -182,6 +182,14 @@ describe('turning a part back into words', () => {
     expect(parse('call every monday', { ignored }).tokens).toEqual([]);
   });
 
+  it('leaves a later part of the same kind as words when the first is ignored', () => {
+    const read = parse('move meeting from tomorrow to friday', { ignored: new Set(['date:tomorrow']) });
+    expect(read.due).toBeUndefined();
+    expect(read.title).toBe('move meeting from tomorrow to friday');
+    expect(parse('call +Edda or +markus', { ignored: new Set(['person:+edda']) }).assignee).toBeUndefined();
+    expect(parse('gym every monday every tuesday', { ignored: new Set(['repeat:every monday']) }).recurrence).toBeUndefined();
+  });
+
   it('names a part the same with or without @', () => {
     expect(tokenKey({ kind: 'date', text: '@Today' })).toBe(tokenKey({ kind: 'date', text: 'today' }));
   });

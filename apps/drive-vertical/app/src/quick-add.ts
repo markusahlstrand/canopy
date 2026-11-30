@@ -197,9 +197,12 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   const people = personNames(ctx);
   const lists = (ctx.lists ?? []).map(list => ({ key: list.name, value: list }));
   const tokens: QuickToken[] = [];
-  const has = (kind: QuickKind) => tokens.some(token => token.kind === kind);
+  // A kind is read once its first part is seen, even one turned back into text: a later part of
+  // that kind stays words, so it cannot overrule what the reader picked beside the field.
+  const seen = new Set<QuickKind>();
+  const has = (kind: QuickKind) => seen.has(kind);
   // A part turned back into text stays text as a whole: "every monday" does not become "monday".
-  const keep = (token: QuickToken) => { if (!ignored.has(tokenKey(token))) tokens.push(token); };
+  const keep = (token: QuickToken) => { seen.add(token.kind); if (!ignored.has(tokenKey(token))) tokens.push(token); };
 
   for (let i = 0; i < text.length; i++) {
     if (!startsWord(text, i)) continue;
