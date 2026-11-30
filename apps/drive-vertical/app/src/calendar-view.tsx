@@ -14,10 +14,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn,
 } from '@canopy/ui';
-import { listPeople, readCalendar, type CalendarEvent, type EventInput, type Task, type TaskPerson } from './api';
+import type { CalendarEvent, EventInput, Task } from './api';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
-import { landedSchedule, patchEvents, patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type SchedulePatch } from './schedule-writes';
+import { patchEvents, patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type SchedulePatch } from './schedule-writes';
 import { SavingMark } from './save-status';
+import {
+  hasRead, monthsAround, readPeople, refreshCalendar, savedSchedules, spaceKey, unreachable, useRevalidation, useSchedule,
+} from './schedule-store';
+import { SavedCopyNote } from './saved-copy-note';
 import {
   addDays, addMonths, dateAt, eventDays, formatLongDay, formatMonth, formatTime, instantOf, localDateOf, localTimeOf,
   monthGrid, monthOf, today, touches, viewerTimeZone, weekdayNames,
@@ -31,12 +35,11 @@ type Editing = { kind: 'new'; day: string } | { kind: 'event'; event: CalendarEv
 
 export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   const [month, setMonth] = useState(() => monthOf(initialMonth ?? today()));
-  // What the server last said; what is drawn is this with the unsaved changes over it.
-  const [listed, setData] = useState<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me?: string } | null>(null);
+  const saved = useSchedule().spaces.get(spaceKey());
   // Who a task here can be assigned to: asked once, and a calendar without it still opens its tasks.
-  const [people, setPeople] = useState<TaskPerson[]>([]);
-  useEffect(() => { let live = true; void listPeople().then(result => { if (live) setPeople(result.people ?? []); }, () => {}); return () => { live = false; }; }, []);
+  useEffect(() => { void readPeople(); }, []);
   const [error, setError] = useState<string | null>(null);
+  const [offline, setOffline] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
   const days = useMemo(() => monthGrid(month), [month]);
   const reads = useRef(0);
@@ -44,29 +47,32 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   const reload = useCallback(async () => {
     const read = ++reads.current;
     try {
-      const result = await readCalendar(days[0]!, addDays(days[days.length - 1]!, 1));
-      if (read === reads.current) setData(result);
+      await refreshCalendar({ from: days[0]!, to: addDays(days[days.length - 1]!, 1) });
+      if (read !== reads.current) return;
+      setOffline(false);
+      setError(null);
+      // The months either side, so the arrows open on something already here.
+      const near = monthsAround(month);
+      if (!hasRead(savedSchedules().spaces.get(spaceKey()), near)) void refreshCalendar(near).catch(() => {});
     } catch (e) {
-      if (read === reads.current) { setData(current => current ?? { events: [], tasks: [], canWrite: false }); setError(scheduleErrorText(e, 'event')); }
+      if (read !== reads.current) return;
+      setOffline(unreachable(e));
+      if (!unreachable(e)) setError(scheduleErrorText(e, 'event'));
     }
-  }, [days]);
+  }, [days, month]);
   useEffect(() => { void reload(); }, [reload]);
+  useRevalidation(reload, offline);
 
   const patches = usePatches<SchedulePatch>('schedule');
-  const data = useMemo(() => listed && {
-    ...listed,
-    events: patchEvents(listed.events, patches),
+  // This device's copy with the unsaved changes over it.
+  const data = useMemo(() => saved && {
+    canWrite: saved.canWrite,
+    events: patchEvents(saved.events, patches),
     // The calendar shows open tasks only, so one just finished or cancelled leaves it.
-    tasks: patchTasks(listed.tasks, patches).filter(task => task.status !== 'completed' && task.status !== 'cancelled'),
-  }, [listed, patches]);
+    tasks: patchTasks(saved.due, patches).filter(task => task.status !== 'completed' && task.status !== 'cancelled'),
+  }, [saved, patches]);
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
-  useSettled<SchedulePatch>('schedule', (patch, outcome) => {
-    if (outcome.ok) {
-      const done = landedSchedule(patch, outcome.value);
-      setData(current => current && { ...current, events: patchEvents(current.events, done), tasks: patchTasks(current.tasks, done) });
-    }
-    void reload();
-  });
+  useSettled<SchedulePatch>('schedule', () => { void reload(); });
 
   const canWrite = data?.canWrite ?? false;
   const now = today();
@@ -89,6 +95,11 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
       {canWrite ? <Button size="sm" onClick={() => setEditing({ kind: 'new', day: month === monthOf(now) ? now : month })}><Icon name="plus" size={15} /> New event</Button> : null}
     </header>
     {error ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
+    {offline ? <SavedCopyNote onRetry={() => void reload()}>
+      {hasRead(saved, { from: month, to: addMonths(month, 1) })
+        ? 'Showing the calendar saved on this device. Changes can’t be saved until the server answers.'
+        : 'This month isn’t saved on this device, so it may be missing events.'}
+    </SavedCopyNote> : null}
     <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
       {/* Six weeks share the height there is, down to a row that still fits two entries. */}
       <div role="grid" aria-label={formatMonth(month)} className="grid min-h-0 min-w-[560px] flex-1 grid-cols-7 grid-rows-[auto_repeat(6,minmax(4.5rem,1fr))] overflow-hidden rounded-md border">
@@ -127,7 +138,7 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
     {editing?.kind === 'event' ? <EventDialog event={editing.event} canWrite={canWrite} onClose={() => setEditing(null)}
       onSave={input => save(() => scheduleWrites.changeEvent(editing.event, input))}
       onDelete={() => save(() => scheduleWrites.removeEvent(editing.event))} /> : null}
-    {editing?.kind === 'task' ? <TaskDialog task={editing.task} canWrite={canWrite} people={people} me={data?.me ?? null} onClose={() => setEditing(null)}
+    {editing?.kind === 'task' ? <TaskDialog task={editing.task} canWrite={canWrite} people={saved?.people ?? []} me={saved?.me ?? null} onClose={() => setEditing(null)}
       onSave={change => save(() => scheduleWrites.changeTask(editing.task, change))}
       onDelete={() => save(() => scheduleWrites.removeTask(editing.task))} /> : null}
     {editing?.kind === 'day' ? <DayDialog day={editing.day} {...entriesOn(editing.day)} canWrite={canWrite} onClose={() => setEditing(null)}

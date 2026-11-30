@@ -6,6 +6,7 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { changes, type DriveChange, type DriveChanges, type DriveFile, type DriveFolder } from './api';
 import { clearOfflineContent, resumeOfflineContent } from './offline-content';
+import { clearSchedule } from './schedule-store';
 
 interface SavedFile extends DriveFile { principal: string }
 interface SavedFolder extends DriveFolder { principal: string }
@@ -239,8 +240,11 @@ export async function clearMirror(broadcast = true): Promise<void> {
     generations.set(principal, (generations.get(principal) ?? 0) + 1);
   }
   inFlight.clear();
+  // Tasks and events leave memory as this is called; their stored copy is awaited below.
+  const schedules = clearSchedule().catch(() => {});
   // A blocked content store must not prevent the metadata identity from being revoked.
   await clearOfflineContent().catch(() => {});
+  await schedules;
   const database = await db();
   const tx = database.transaction(['files', 'folders', 'progress'], 'readwrite');
   const progress = tx.objectStore('progress');

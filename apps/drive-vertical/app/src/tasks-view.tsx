@@ -22,13 +22,18 @@ import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, PersonAvatar, cn,
 } from '@canopy/ui';
 import {
-  ApiError, createTaskList, deleteTaskList, listAllTasks, listPeople, listTasks, updateTaskList,
+  ApiError, createTaskList, currentSite, deleteTaskList, updateTaskList,
   type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
 } from './api';
 import { ShoppingAdd } from './shopping-list';
 import { dueLabel, REPEATS, repeatLabel, today } from './schedule-dates';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
-import { landedSchedule, patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
+import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
+import {
+  listChanged, listCreated, listRemoved, readPeople, refreshAllTasks, refreshTasks, spaceKey, storedTaskScope, storeTaskScope, tasksOn,
+  toDo, unreachable, useRevalidation, useSchedule, type ScheduleCopy, type TaskScope,
+} from './schedule-store';
+import { SavedCopyNote } from './saved-copy-note';
 import { SavingMark } from './save-status';
 
 const FIELD = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50';
@@ -92,13 +97,9 @@ interface SpaceList {
   tasks: Task[];
   /** The space's lists beside its own. */
   lists: ListInfo[];
+  /** The list on screen has not been read here yet: no rows is not an empty list. */
+  unsaved?: boolean;
   people: TaskPerson[];
-}
-
-type TaskScope = 'here' | 'all';
-const SCOPE_KEY = 'canopy.tasks.scope';
-function storedScope(): TaskScope {
-  try { return localStorage.getItem(SCOPE_KEY) === 'all' ? 'all' : 'here'; } catch { return 'here'; }
 }
 
 const LIST_KEY = 'canopy.tasks.list';
@@ -108,12 +109,36 @@ function storedList(): string | null {
 
 const finished = (task: Task) => task.status === 'completed' || task.status === 'cancelled';
 
+/** The space on screen, from this device's copy: one of its lists, or every to-do list. Null while none is saved. */
+function thisSpace(saved: ScheduleCopy, listId: string | null): SpaceList[] | null {
+  const here = saved.spaces.get(spaceKey());
+  if (!here || (here.tasks === null && Object.keys(here.onList).length === 0)) return null;
+  const tasks = listId ? tasksOn(here, listId) : here.tasks;
+  return [{
+    key: 'here', name: 'This space', me: here.me, canWrite: here.canWrite, tasks: tasks ?? [], unsaved: tasks === null,
+    lists: here.lists, people: here.people ?? [],
+  }];
+}
+
+/** Every space the last read of them all listed, each from its own copy. */
+function allSpaces(saved: ScheduleCopy): SpaceList[] | null {
+  return saved.all && saved.all.flatMap((space): SpaceList[] => {
+    const current = space.slug === currentSite() || space.key === spaceKey();
+    const copy = saved.spaces.get(space.key);
+    if (!copy?.tasks) return [];
+    return [{
+      key: space.slug, name: space.name, icon: space.icon, color: space.color,
+      ...(current ? {} : { other: { slug: space.slug, name: space.name } }),
+      me: copy.me, canWrite: copy.canWrite, tasks: copy.tasks, lists: copy.lists, people: copy.people ?? [],
+    }];
+  });
+}
+
 /** `sites` are the spaces this login can enter: with more than one, the list offers to read them all. */
 export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
-  // What the server last said; what is drawn is this with the unsaved changes over it.
-  const [listed, setLists] = useState<SpaceList[] | null>(null);
+  const saved = useSchedule();
   const [unavailable, setUnavailable] = useState<string[]>([]);
-  const [scope, setScope] = useState<TaskScope>(storedScope);
+  const [scope, setScope] = useState<TaskScope>(storedTaskScope);
   // The list on screen in this space; null is every to-do list.
   const [listId, setListId] = useState<string | null>(storedList);
   const [listDialog, setListDialog] = useState<'new' | ListInfo | null>(null);
@@ -121,7 +146,12 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const [readCount, setReadCount] = useState(0);
   const [showDone, setShowDone] = useState(false);
   const [onlyMine, setOnlyMine] = useState(false);
+  // Why a change to a list or a suggestion failed; a failed read says its own.
   const [error, setError] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
+  // How the last read went: refused or broken, or not answered at all.
+  const [failed, setFailed] = useState(false);
+  const [offline, setOffline] = useState(false);
   const [editing, setEditing] = useState<{ task: Task; key: string } | null>(null);
   // Ticked off here since the last read: they stay where they were, struck through, until the
   // list is read again — a row that vanishes under the pointer cannot be unticked.
@@ -129,9 +159,19 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const reads = useRef(0);
   const reading = useRef(false);
   // This space's people, read once: a save re-reads the tasks, not who is here.
-  const roster = useRef<Promise<TaskPerson[]> | null>(null);
+  const roster = useRef<Promise<TaskPerson[] | null> | null>(null);
   const patches = usePatches<SchedulePatch>('schedule');
-  const lists = useMemo(() => listed && listed.map(list => ({ ...list, tasks: patchTasks(list.tasks, patches, list.other?.slug) })), [listed, patches]);
+  // This device's copy; what is drawn is that with the unsaved changes over it.
+  const listed = useMemo(() => (scope === 'all' ? allSpaces(saved) : thisSpace(saved, listId)), [saved, scope, listId]);
+  // Nothing saved and nothing to come: an empty list under the reason, rather than loading for ever.
+  const lists = useMemo(() => (listed ?? (failed && !offline ? [] : null))?.map(list => ({
+    ...list,
+    // A space that could not be read is shown as saved, and not offered for changes.
+    canWrite: list.canWrite && !unavailable.includes(list.name),
+    // An unsaved task shows only on the list it is going to.
+    tasks: patchTasks(list.tasks, patches, list.other?.slug)
+      .filter(task => (scope === 'here' && listId ? task.listId === listId : toDo(task, list.lists))),
+  })) ?? null, [listed, failed, offline, unavailable, patches, scope, listId]);
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
 
   const reload = useCallback(async () => {
@@ -139,41 +179,34 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     reading.current = true;
     const show = showDone ? 'all' : 'open';
     try {
-      let next: SpaceList[], missing: string[] = [];
-      if (scope === 'all') {
-        const result = await listAllTasks(show);
-        missing = result.unavailable;
-        next = result.spaces.map(space => ({
-          key: space.slug, name: space.name, icon: space.icon, color: space.color,
-          ...(space.current ? {} : { other: { slug: space.slug, name: space.name } }),
-          me: space.me, canWrite: space.canWrite, tasks: space.tasks, lists: space.lists ?? [], people: space.people,
-        }));
-      } else {
-        roster.current ??= listPeople().then(result => result.people, () => { roster.current = null; return []; });
-        const [result, people] = await Promise.all([listTasks(show, listId ?? undefined), roster.current]);
-        next = [{ key: 'here', name: 'This space', me: result.me ?? null, canWrite: result.canWrite, tasks: result.tasks, lists: result.lists ?? [], people }];
+      let missing: string[] = [];
+      if (scope === 'all') missing = (await refreshAllTasks(show)).unavailable;
+      else {
+        roster.current ??= readPeople().then(people => { if (!people) roster.current = null; return people; });
+        await refreshTasks(show, roster.current, listId ?? undefined);
       }
       if (read !== reads.current) return;
-      setLists(next);
       setUnavailable(missing);
       setLingering(new Set());
       setReadCount(count => count + 1);
+      setFailed(false);
+      setOffline(false);
+      setReadError(null);
     } catch (e) {
       if (read !== reads.current) return;
       // The list was removed (here or by someone else): back to every to-do list.
       if (scope === 'here' && listId && e instanceof ApiError && e.status === 404) { pickList(null); return; }
-      setLists(current => current ?? []); setError(scheduleErrorText(e, 'task'));
+      setFailed(true);
+      setOffline(unreachable(e));
+      if (!unreachable(e)) setReadError(scheduleErrorText(e, 'task'));
     } finally {
       if (read === reads.current) reading.current = false;
     }
   }, [showDone, scope, listId]);
   useEffect(() => { void reload(); }, [reload]);
+  useRevalidation(reload, offline);
 
   useSettled<SchedulePatch>('schedule', (patch, outcome) => {
-    if (outcome.ok) {
-      const landed = landedSchedule(patch, outcome.value);
-      setLists(current => current && current.map(list => ({ ...list, tasks: patchTasks(list.tasks, landed, list.other?.slug) })));
-    }
     // A saved tick is not read back, or the row would leave from under the pointer. A read
     // already on its way began before the save, so it is asked again.
     const ticked = patch.kind === 'task-change' && patch.change.status !== undefined;
@@ -182,14 +215,14 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
 
   function pickList(next: string | null) {
     try { if (next) localStorage.setItem(LIST_KEY, next); else localStorage.removeItem(LIST_KEY); } catch { /* The choice holds for this visit. */ }
-    setError(null); setEditing(null); setLingering(new Set());
+    setError(null); setReadError(null); setEditing(null); setLingering(new Set()); setFailed(false); setOffline(false);
     setListId(next);
   }
 
   const choose = (next: TaskScope) => {
     if (next === scope) return;
-    try { localStorage.setItem(SCOPE_KEY, next); } catch { /* The choice holds for this visit. */ }
-    setError(null); setEditing(null); setLists(null); setUnavailable([]);
+    storeTaskScope(next);
+    setError(null); setReadError(null); setEditing(null); setUnavailable([]); setFailed(false); setOffline(false);
     setScope(next);
   };
 
@@ -210,20 +243,28 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     return {
       list,
       open: tasks.filter(t => !finished(t) || lingering.has(t.id)),
-      done: tasks.filter(t => finished(t) && !lingering.has(t.id)),
+      // The saved copy holds finished tasks whether or not they are asked for.
+      done: showDone ? tasks.filter(t => finished(t) && !lingering.has(t.id)) : [],
     };
   });
   const empty = shown.every(({ open, done }) => open.length === 0 && done.length === 0);
   const writable = (lists ?? []).filter(list => list.canWrite);
   const canWrite = writable.length > 0;
   const edited = editing && lists?.find(list => list.key === editing.key);
+  const stale = unavailable.filter(name => lists?.some(list => list.name === name));
+  const missing = unavailable.filter(name => !stale.includes(name));
+  // The rows of the list on screen are not here yet: neither empty nor to be drawn.
+  const unsaved = lists?.some(list => list.unsaved) ?? false;
+  const loading = <p role="status" className="px-2 py-4 text-sm text-muted-foreground">Loading tasks…</p>;
   const rows = (list: SpaceList, tasks: Task[]) => <TaskList tasks={tasks} saving={saving} list={list}
     // On one list, saying which list each is on says nothing.
     showList={!current}
     onToggle={task => toggle(list, task)} onOpen={task => setEditing({ task, key: list.key })} />;
-  const writeList = async (run: () => Promise<unknown>) => {
+  /** Change a list of the space on screen; `key` is where its saved copy is. */
+  const writeList = async (run: (key: string) => Promise<unknown>) => {
+    const key = spaceKey();
     setError(null);
-    try { await run(); } catch (e) { setError(scheduleErrorText(e, 'task')); }
+    try { await run(key); } catch (e) { setError(scheduleErrorText(e, 'task')); }
     void reload();
   };
 
@@ -267,14 +308,23 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     {shopping && here ? <ShoppingAdd listId={current!.id} open={here.tasks.filter(t => !finished(t))} canWrite={here.canWrite} version={readCount}
       onError={setError}
       onAdd={title => { setError(null); void scheduleWrites.addTask({ title, listId: current!.id }); }} />
-      : canWrite ? <NewTaskForm lists={writable} chooseSpace={all}
+      // Until the list on screen is known, a new task would land on the space's own.
+      : canWrite && (all || !listId || current) ? <NewTaskForm lists={writable} chooseSpace={all}
       onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current ? { ...input, listId: current.id } : input, list.other); }} /> : null}
-    {error ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
-    {unavailable.length ? <p role="status" className="mx-4 mt-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
-      Tasks in {unavailable.join(', ')} could not be read just now, so they are missing from this list.
+    {error ?? readError ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error ?? readError}</p> : null}
+    {offline ? <SavedCopyNote onRetry={() => void reload()}>
+      {!listed ? 'No tasks are saved on this device yet.'
+        : unsaved ? 'This list isn’t saved on this device yet.'
+        : 'Showing the tasks saved on this device. Changes can’t be saved until the server answers.'}
+    </SavedCopyNote> : null}
+    {stale.length ? <p role="status" className="mx-4 mt-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+      Tasks in {stale.join(', ')} could not be read just now, so these are the ones saved on this device.
+    </p> : null}
+    {missing.length ? <p role="status" className="mx-4 mt-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
+      Tasks in {missing.join(', ')} could not be read just now, so they are missing from this list.
     </p> : null}
     <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
-      {lists === null ? <p role="status" className="px-2 py-4 text-sm text-muted-foreground">Loading tasks…</p>
+      {lists === null || unsaved ? (offline ? null : loading)
         : empty ? <div className="grid place-items-center gap-2 px-4 py-12 text-center">
           <Icon name={shopping ? 'shopping-cart' : 'check-square'} size={28} className="text-muted-foreground" />
           <p className="font-medium">{onlyMine ? 'Nothing assigned to you' : shopping ? 'Nothing to buy' : 'Nothing to do'}</p>
@@ -293,16 +343,24 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
           </section>)
         : shown.map(({ list, open, done }) => <div key={list.key}>
           {rows(list, open)}
-          {showDone && done.length > 0 ? <>
+          {done.length > 0 ? <>
             <h3 className="px-2 pb-1 pt-4 text-xs font-medium uppercase tracking-wide text-muted-foreground">Completed</h3>
             {rows(list, done)}
           </> : null}
         </div>)}
     </div>
     {listDialog ? <ListDialog list={listDialog === 'new' ? null : listDialog} onClose={() => setListDialog(null)}
-      onCreate={(name, kind) => { setListDialog(null); void writeList(async () => pickList((await createTaskList(name, kind)).id)); }}
-      onSave={(list, change) => { setListDialog(null); void writeList(() => updateTaskList(list.id, list.revision, change)); }}
-      onDelete={list => { setListDialog(null); void writeList(async () => { await deleteTaskList(list.id); pickList(null); }); }} /> : null}
+      onCreate={(name, kind) => { setListDialog(null); void writeList(async key => {
+        const made = await createTaskList(name, kind);
+        listCreated(key, made);
+        pickList(made.id);
+      }); }}
+      onSave={(list, change) => { setListDialog(null); void writeList(async key => listChanged(key, await updateTaskList(list.id, list.revision, change))); }}
+      onDelete={list => { setListDialog(null); void writeList(async key => {
+        await deleteTaskList(list.id);
+        listRemoved(key, list.id);
+        pickList(null);
+      }); }} /> : null}
     {editing && edited ? <TaskDialog task={editing.task} canWrite={edited.canWrite} people={edited.people} me={edited.me} spaceName={all ? edited.name : undefined}
       lists={edited.lists}
       onClose={() => setEditing(null)}

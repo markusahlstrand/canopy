@@ -147,15 +147,22 @@ export function usePatches<P>(domain: WriteDomain): readonly P[] {
   return useMemo(() => mine.map(w => w.patch as P), [ids]);
 }
 
-/** Hear how each write of this space ended: fold a success into the view, re-read after either. */
+/**
+ * Hear how every write ended, whichever space it was made in and whether or not a view is open:
+ * for what is kept beside the views. Heard in the order registered.
+ */
+export function onSettled(domain: WriteDomain, listener: Listener): () => void {
+  const set = listeners.get(domain) ?? new Set<Listener>();
+  listeners.set(domain, set.add(listener));
+  return () => { set.delete(listener); };
+}
+
+/** Hear how each write of this space ended: re-read the view after it. */
 export function useSettled<P>(domain: WriteDomain, listener: (patch: P, outcome: Outcome) => void): void {
   const latest = useRef(listener);
   useLayoutEffect(() => { latest.current = listener; });
   useEffect(() => {
-    const heard: Listener = (entry, outcome) => { if (entry.site === currentSite()) latest.current(entry.patch as P, outcome); };
-    const set = listeners.get(domain) ?? new Set<Listener>();
-    listeners.set(domain, set.add(heard));
-    return () => { set.delete(heard); };
+    return onSettled(domain, (entry, outcome) => { if (entry.site === currentSite()) latest.current(entry.patch as P, outcome); });
   }, [domain]);
 }
 

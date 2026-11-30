@@ -1,0 +1,307 @@
+import 'fake-indexeddb/auto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { selectSite, type CalendarEvent, type Task } from './api';
+import { resetWrites } from './pending-writes';
+import { scheduleWrites } from './schedule-writes';
+import {
+  clearSchedule, hasRead, openSchedule, refreshAllTasks, refreshCalendar, refreshTasks, savedSchedules, scheduleStored, showScheduleOf, spaceKey,
+} from './schedule-store';
+import { clearMirror } from './scope-mirror';
+import { TasksView } from './tasks-view';
+import { CalendarView } from './calendar-view';
+import { SaveFailures } from './save-status';
+
+const stamps = { createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1 };
+const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
+  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null,
+  ...stamps, ...over,
+});
+const event = (over: Partial<CalendarEvent> & { id: string; title: string }): CalendarEvent => ({
+  notes: '', location: '', allDay: true, start: '2026-12-10', end: '2026-12-10', timeZone: null, ...stamps, ...over,
+});
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const list = (tasks: Task[]) => ({ tasks, canWrite: true, me: 'me' });
+const month = (events: CalendarEvent[], tasks: Task[] = []) => ({ events, tasks, canWrite: true, me: 'me' });
+const DECEMBER = { from: '2026-11-30', to: '2027-01-11' };
+
+/** Answers each path with what `routes` says now; anything else is an empty roster. */
+function serve(routes: Record<string, (init?: RequestInit) => Response | Promise<Response>>) {
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    const path = url.split('?')[0]!;
+    const route = routes[`${init?.method ?? 'GET'} ${path}`];
+    return route ? route(init) : json({ people: [] });
+  });
+  vi.stubGlobal('fetch', fetch);
+  return fetch;
+}
+const offline = () => vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+const never = () => vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})));
+const here = () => savedSchedules().spaces.get('');
+const titles = () => here()?.tasks?.map(t => t.title);
+
+/** Drop what is in memory, as a reload would, and keep what is stored. */
+async function reload(login: string | null) {
+  await scheduleStored();
+  resetWrites();
+  await openSchedule(login);
+}
+
+beforeEach(async () => { await clearSchedule(); await openSchedule('anna@example.com'); });
+afterEach(async () => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); selectSite(null); await scheduleStored(); });
+
+describe('the saved copy', () => {
+  it('survives a reload for the same login, and for a start without the server', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Pay rent' })])), 'GET /api/calendar': () => json(month([event({ id: 'e1', title: 'Trip' })])) });
+    await refreshTasks('open');
+    await refreshCalendar(DECEMBER);
+
+    await reload('anna@example.com');
+    expect(titles()).toEqual(['Pay rent']);
+    expect(here()!.events.map(e => e.title)).toEqual(['Trip']);
+    expect(hasRead(here(), { from: '2026-12-01', to: '2027-01-01' })).toBe(true);
+    expect(hasRead(here(), { from: '2027-02-01', to: '2027-03-01' })).toBe(false);
+
+    await reload(null);
+    expect(titles()).toEqual(['Pay rent']);
+  });
+
+  it('is never another login’s', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Anna’s' })])) });
+    await refreshTasks('open');
+    await reload('bo@example.com');
+    expect(here()).toBeUndefined();
+    await reload('anna@example.com');
+    expect(here()).toBeUndefined();
+  });
+
+  it('is gone after a sign-out, in memory at once and in storage', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Secret' })])) });
+    await refreshTasks('open');
+    await scheduleStored();
+    const cleared = clearMirror();
+    expect(here()).toBeUndefined();
+    await cleared;
+    await openSchedule(null);
+    expect(here()).toBeUndefined();
+  });
+
+  it('takes nothing from a read that answers after a sign-out', async () => {
+    let answer = (_: Response) => {};
+    serve({ 'GET /api/tasks': () => new Promise<Response>(resolve => { answer = resolve; }) });
+    const reading = refreshTasks('open');
+    await clearSchedule();
+    answer(json(list([task({ id: 't1', title: 'Late' })])));
+    await reading;
+    expect(here()).toBeUndefined();
+  });
+
+  it('loses a space that refuses a read, and keeps it through an outage', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Kept' })])) });
+    await refreshTasks('open');
+    offline();
+    await expect(refreshTasks('open')).rejects.toThrow();
+    serve({ 'GET /api/tasks': () => json({ detail: 'broken' }, 503) });
+    await expect(refreshTasks('open')).rejects.toThrow();
+    expect(titles()).toEqual(['Kept']);
+    serve({ 'GET /api/tasks': () => json({ detail: 'no' }, 403) });
+    await expect(refreshTasks('open')).rejects.toThrow();
+    expect(here()).toBeUndefined();
+  });
+
+  it('keeps each space apart, and every one across a switch', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 'h', title: 'Home task' })])) });
+    await refreshTasks('open');
+    selectSite('work');
+    const fetch = serve({ 'GET /api/tasks': () => json(list([task({ id: 'w', title: 'Work task' })])) });
+    await refreshTasks('open');
+    expect(fetch.mock.calls[0]![1]!.headers).toMatchObject({ 'x-site': 'work' });
+    expect(savedSchedules().spaces.get('work')!.tasks!.map(t => t.title)).toEqual(['Work task']);
+    expect(titles()).toEqual(['Home task']);
+  });
+
+  it('is one copy of a space, whether or not the address names it', async () => {
+    showScheduleOf('p-home');
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Pay rent' })])) });
+    await refreshTasks('open');
+    // Reloaded on the address the drive writes, which names the space.
+    await reload('anna@example.com');
+    selectSite('home');
+    showScheduleOf('p-home');
+    expect(savedSchedules().spaces.get(spaceKey())!.tasks!.map(t => t.title)).toEqual(['Pay rent']);
+  });
+
+  it('keeps a change saved after a switch in the space it was made in', async () => {
+    showScheduleOf('p-home');
+    serve({ 'GET /api/tasks': () => json(list([])) });
+    await refreshTasks('open');
+    let answer = (_: Response) => {};
+    serve({ 'POST /api/tasks': () => new Promise<Response>(resolve => { answer = resolve; }), 'GET /api/tasks': () => json(list([])) });
+    const adding = scheduleWrites.addTask({ title: 'Made at home' });
+    selectSite('work');
+    showScheduleOf('p-work');
+    await refreshTasks('open');
+    answer(json(task({ id: 't9', title: 'Made at home' })));
+    await adding;
+    expect(savedSchedules().spaces.get('p-home')!.tasks!.map(t => t.title)).toEqual(['Made at home']);
+    expect(savedSchedules().spaces.get('p-work')!.tasks).toEqual([]);
+  });
+
+  it('keeps finished tasks through a read of the open ones, and replaces them in a read of all', async () => {
+    const done = task({ id: 'd', title: 'Done', status: 'completed' });
+    serve({ 'GET /api/tasks': () => json(list([done])) });
+    await refreshTasks('all');
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 'o', title: 'Open' })])) });
+    await refreshTasks('open');
+    expect(titles()).toEqual(['Open', 'Done']);
+    await refreshTasks('all');
+    expect(titles()).toEqual(['Open']);
+  });
+
+  it('drops what a read of a range no longer names, and keeps what lies outside it', async () => {
+    const gone = event({ id: 'e1', title: 'Cancelled' });
+    const march = event({ id: 'e2', title: 'In March', start: '2027-03-02', end: '2027-03-02' });
+    serve({ 'GET /api/calendar': () => json(month([march])) });
+    await refreshCalendar({ from: '2027-03-01', to: '2027-04-01' });
+    serve({ 'GET /api/calendar': () => json(month([gone], [task({ id: 't', title: 'Due', due: '2026-12-15' })])) });
+    await refreshCalendar(DECEMBER);
+    serve({ 'GET /api/calendar': () => json(month([])) });
+    await refreshCalendar(DECEMBER);
+    expect(here()!.events.map(e => e.title)).toEqual(['In March']);
+    expect(here()!.due).toEqual([]);
+  });
+
+  it('drops a space no longer listed among all spaces, and keeps one that could not be read', async () => {
+    const space = (slug: string, name: string, current: boolean) => ({ slug, name, current, me: `p-${slug}`, canWrite: true, people: [], tasks: [task({ id: slug, title: name })] });
+    serve({ 'GET /api/all-tasks': () => json({ unavailable: [], spaces: [space('home', 'Home', true), space('work', 'Work', false), space('club', 'Club', false)] }) });
+    await refreshAllTasks('open');
+    serve({ 'GET /api/all-tasks': () => json({ unavailable: ['Work'], spaces: [space('home', 'Home', true)] }) });
+    await refreshAllTasks('open');
+    expect(savedSchedules().all!.map(s => s.slug)).toEqual(['home', 'work']);
+    expect([...savedSchedules().spaces.keys()].sort()).toEqual(['p-home', 'p-work']);
+    await reload('anna@example.com');
+    expect([...savedSchedules().spaces.keys()].sort()).toEqual(['p-home', 'p-work']);
+  });
+});
+
+describe('saved changes', () => {
+  beforeEach(async () => {
+    serve({
+      'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Pay rent', due: '2026-12-01' }), task({ id: 't2', title: 'Someday' })])),
+      'GET /api/calendar': () => json(month([event({ id: 'e1', title: 'Trip' })], [task({ id: 't1', title: 'Pay rent', due: '2026-12-01' })])),
+    });
+    await refreshTasks('open');
+    await refreshCalendar(DECEMBER);
+  });
+
+  it('land in the copy with no view open, and are stored', async () => {
+    serve({
+      'PATCH /api/tasks/t2': () => json({ ...task({ id: 't2', title: 'Someday', due: '2026-12-20', revision: 2 }), next: null, withdrawnTaskId: null }),
+      'POST /api/events': () => json(event({ id: 'e2', title: 'Dinner' })),
+      'DELETE /api/events/e1': () => json({ ok: true }),
+    });
+    await scheduleWrites.changeTask(here()!.tasks![1]!, { due: '2026-12-20' });
+    await scheduleWrites.addEvent({ title: 'Dinner', allDay: true, start: '2026-12-10', end: '2026-12-10' });
+    await scheduleWrites.removeEvent(here()!.events.find(e => e.id === 'e1')!);
+
+    await reload('anna@example.com');
+    expect(here()!.tasks!.find(t => t.id === 't2')!.due).toBe('2026-12-20');
+    // A date given to an undated task puts it on the calendar without another read.
+    expect(here()!.due.map(t => t.id)).toEqual(['t1', 't2']);
+    expect(here()!.events.map(e => e.id)).toEqual(['e2']);
+  });
+
+  it('adds the next of a repeat to the list and the calendar', async () => {
+    const next = task({ id: 't3', title: 'Pay rent', due: '2027-01-01' });
+    serve({ 'PATCH /api/tasks/t1': () => json({ ...task({ id: 't1', title: 'Pay rent', due: '2026-12-01', status: 'completed', revision: 2 }), next, withdrawnTaskId: null }) });
+    await scheduleWrites.changeTask(here()!.tasks![0]!, { status: 'completed' });
+    expect(here()!.tasks!.map(t => t.id)).toContain('t3');
+    expect(here()!.due.map(t => t.id)).toContain('t3');
+  });
+
+  it('leave nothing behind when refused', async () => {
+    const before = here();
+    serve({ 'PATCH /api/tasks/t1': () => json({ detail: 'changed' }, 409) });
+    await scheduleWrites.changeTask(here()!.tasks![0]!, { title: 'Mine' });
+    expect(here()).toBe(before);
+  });
+
+  it('are not undone by a read that was already on its way', async () => {
+    let answer = (_: Response) => {};
+    let reads = 0;
+    const renamed = task({ id: 't1', title: 'Pay the rent', due: '2026-12-01', revision: 2 });
+    serve({
+      'GET /api/tasks': () => (reads++ === 0 ? new Promise<Response>(resolve => { answer = resolve; }) : json(list([renamed]))),
+      'PATCH /api/tasks/t1': () => json({ ...renamed, next: null, withdrawnTaskId: null }),
+    });
+    const reading = refreshTasks('open');
+    await scheduleWrites.changeTask(here()!.tasks![0]!, { title: 'Pay the rent' });
+    answer(json(list([task({ id: 't1', title: 'Pay rent', due: '2026-12-01' })])));
+    await reading;
+    expect(reads).toBe(2);
+    expect(titles()).toEqual(['Pay the rent']);
+  });
+});
+
+describe('the views over the copy', () => {
+  it('draw the tasks at once, before the server has answered', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Pay rent' })])) });
+    await refreshTasks('open');
+    await reload('anna@example.com');
+    never();
+    render(<TasksView />);
+    expect(screen.getByText('Pay rent')).toBeTruthy();
+    expect(screen.queryByText('Loading tasks…')).toBeNull();
+  });
+
+  it('draw the calendar at once, before the server has answered', async () => {
+    serve({ 'GET /api/calendar': () => json(month([event({ id: 'e1', title: 'Trip' })])) });
+    await refreshCalendar(DECEMBER);
+    never();
+    render(<CalendarView initialMonth="2026-12-01" />);
+    expect(screen.getByText('Trip')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'New event' })).toBeTruthy();
+  });
+
+  it('say that the tasks shown are the saved ones, and undo a change that cannot be sent', async () => {
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Pay rent' })])) });
+    await refreshTasks('open');
+    offline();
+    render(<><SaveFailures /><TasksView /></>);
+    expect(await screen.findByText(/Showing the tasks saved on this device/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark as done: Pay rent' }));
+    const failures = await screen.findByRole('alert', { name: 'Changes not saved' });
+    expect(within(failures).getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: 'Mark as done: Pay rent' })).toBeTruthy();
+
+    // Back again: the note goes with the next answer.
+    serve({ 'GET /api/tasks': () => json(list([task({ id: 't1', title: 'Pay rent' })])) });
+    fireEvent(window, new Event('online'));
+    await waitFor(() => expect(screen.queryByText(/Showing the tasks saved on this device/)).toBeNull());
+  });
+
+  it('say that nothing is saved rather than that there is nothing to do', async () => {
+    offline();
+    render(<TasksView />);
+    expect(await screen.findByText(/No tasks are saved on this device yet/)).toBeTruthy();
+    expect(screen.queryByText('Nothing to do')).toBeNull();
+    expect(screen.queryByText('Loading tasks…')).toBeNull();
+  });
+
+  it('say whether the month on screen was ever saved', async () => {
+    serve({ 'GET /api/calendar': () => json(month([])) });
+    await refreshCalendar(DECEMBER);
+    offline();
+    render(<CalendarView initialMonth="2026-12-01" />);
+    expect(await screen.findByText(/Showing the calendar saved on this device/)).toBeTruthy();
+    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole('button', { name: 'Next month' }));
+    expect(await screen.findByText(/This month isn’t saved on this device/)).toBeTruthy();
+  });
+
+  it('read the months either side of the one on screen', async () => {
+    const fetch = serve({ 'GET /api/calendar': () => json(month([])) });
+    render(<CalendarView initialMonth="2026-12-01" />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/calendar?from=2026-10-26&to=2027-02-01', expect.anything()));
+  });
+});
