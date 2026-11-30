@@ -171,6 +171,10 @@ last month through next month; "All spaces" is read ahead only for someone who u
 Saved changes are folded into the copy. Unsaved ones are only drawn over it
 (`pending-writes.ts`), so a refused or unsent change leaves nothing behind.
 
+A to-do list is picked out of the read of every to-do list. A shopping list is in no
+other read, so it keeps its own rows and is read ahead too (ten lists at most). A list
+that answers 404 takes only itself out of the copy. Shopping suggestions are not saved.
+
 Copies are keyed by the principal, which names one person in one space, and belong to the
 login: switching space keeps them, while sign-out, a 401, or another login removes them
 all, and a space that answers 403/404 loses its own. While the server cannot be reached

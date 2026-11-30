@@ -1,11 +1,12 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { selectSite, type CalendarEvent, type Task } from './api';
+import { selectSite, type CalendarEvent, type Task, type TaskList } from './api';
 import { resetWrites } from './pending-writes';
 import { scheduleWrites } from './schedule-writes';
 import {
-  clearSchedule, hasRead, openSchedule, refreshAllTasks, refreshCalendar, refreshTasks, savedSchedules, scheduleStored, showScheduleOf, spaceKey,
+  clearSchedule, hasRead, openSchedule, prefetchSchedule, refreshAllTasks, refreshCalendar, refreshTasks, savedSchedules, scheduleStored,
+  showScheduleOf, spaceKey, tasksOn,
 } from './schedule-store';
 import { clearMirror } from './scope-mirror';
 import { TasksView } from './tasks-view';
@@ -265,6 +266,123 @@ describe('saved changes', () => {
     await reading;
     expect(reads).toBe(2);
     expect(titles()).toEqual(['Pay the rent']);
+  });
+});
+
+describe('lists in the copy', () => {
+  const shop: TaskList = { id: 'l1', name: 'Groceries', kind: 'shopping', openCount: 1, ...stamps };
+  const errands: TaskList = { ...shop, id: 'l2', name: 'Errands', kind: 'tasks' };
+  const bananas = task({ id: 'i1', title: 'Bananas', listId: 'l1', due: '2026-12-03' });
+  const parcel = task({ id: 't1', title: 'Post the parcel', listId: 'l2' });
+  const rent = task({ id: 't2', title: 'Pay rent' });
+  /** The scope's two kinds of read: one list named, or every to-do list. */
+  const tasksRoute = (url?: string) => json({
+    tasks: url?.includes('listId=l1') ? [bananas] : [parcel, rent], lists: [errands, shop], canWrite: true, me: 'me',
+  });
+  function serveLists(routes: Parameters<typeof serve>[0] = {}) {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      const route = routes[`${init?.method ?? 'GET'} ${url.split('?')[0]}`];
+      if (route) return route(init);
+      if (url.startsWith('/api/tasks')) return tasksRoute(url);
+      return json(url.startsWith('/api/calendar') ? month([], [bananas]) : { people: [], suggestions: [], known: [] });
+    });
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+  const rows = (listId: string) => tasksOn(here()!, listId)?.map(t => t.title);
+  const both = async () => { await refreshTasks('open'); await refreshTasks('open', null, 'l1'); };
+
+  it('reads each shopping list ahead, which no other read covers', async () => {
+    const fetch = serveLists();
+    await prefetchSchedule();
+    const asked = fetch.mock.calls.map(([url]) => url).filter(url => url.includes('listId='));
+    expect(asked).toEqual(['/api/tasks?show=all&listId=l1']);
+    expect(rows('l1')).toEqual(['Bananas']);
+    // A to-do list is picked out of the read of them all.
+    expect(rows('l2')).toEqual(['Post the parcel']);
+  });
+
+  it('draws the shopping list that was open at once, after a reload too', async () => {
+    serveLists();
+    await both();
+    await reload('anna@example.com');
+    localStorage.setItem('canopy.tasks.list', 'l1');
+    never();
+    render(<TasksView />);
+    expect(screen.getByText('Bananas')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Groceries' })).toBeTruthy();
+    expect(screen.queryByText('Pay rent')).toBeNull();
+    expect(screen.queryByText('Loading tasks…')).toBeNull();
+  });
+
+  it('keeps the dates on a shopping list on the calendar through a read of the to-dos', async () => {
+    serveLists();
+    await refreshCalendar(DECEMBER);
+    await refreshTasks('open');
+    expect(here()!.due.map(t => t.title)).toEqual(['Bananas']);
+  });
+
+  it('puts a saved item on its own list, and moves a task from one to another', async () => {
+    serveLists({
+      'POST /api/tasks': () => json(task({ id: 'i2', title: 'Milk', listId: 'l1' })),
+      'PATCH /api/tasks/t2': () => json({ ...rent, listId: 'l1', revision: 2, next: null, withdrawnTaskId: null }),
+    });
+    await both();
+    await scheduleWrites.addTask({ title: 'Milk', listId: 'l1' });
+    expect(rows('l1')).toEqual(['Milk', 'Bananas']);
+    expect(titles()).toEqual(['Post the parcel', 'Pay rent']);
+    await scheduleWrites.changeTask(rent, { listId: 'l1' });
+    expect(rows('l1')).toEqual(['Milk', 'Bananas', 'Pay rent']);
+    expect(titles()).toEqual(['Post the parcel']);
+  });
+
+  it('shows an unsaved item only on the list it is going to', async () => {
+    serveLists({ 'POST /api/tasks': () => new Promise<Response>(() => {}) });
+    await both();
+    void scheduleWrites.addTask({ title: 'Milk', listId: 'l1' });
+    render(<TasksView />);
+    expect(screen.getByText('Pay rent')).toBeTruthy();
+    expect(screen.queryByText('Milk')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /Groceries/ }));
+    expect(screen.getByText('Milk')).toBeTruthy();
+  });
+
+  it('loses only a list that is not found', async () => {
+    serveLists();
+    await both();
+    serveLists({ 'GET /api/tasks': () => json({ detail: 'list not found' }, 404) });
+    await expect(refreshTasks('open', null, 'l1')).rejects.toThrow();
+    expect(here()!.lists.map(l => l.id)).toEqual(['l2']);
+    expect(rows('l1')).toBeUndefined();
+    expect(titles()).toEqual(['Post the parcel', 'Pay rent']);
+    expect(here()!.due).toEqual([]);
+  });
+
+  it('takes a removed list’s tasks off the screen before the next read answers', async () => {
+    let removed = false;
+    serveLists({
+      'DELETE /api/task-lists/l2': () => { removed = true; return json({ ok: true }); },
+      'GET /api/tasks': () => (removed ? new Promise<Response>(() => {}) : json({ tasks: [parcel, rent], lists: [errands, shop], canWrite: true, me: 'me' })),
+    });
+    localStorage.setItem('canopy.tasks.list', 'l2');
+    await refreshTasks('open');
+    render(<TasksView />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit list Errands' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove list' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: /Errands/ })).toBeNull());
+    expect(screen.getByText('Pay rent')).toBeTruthy();
+    expect(screen.queryByText('Post the parcel')).toBeNull();
+  });
+
+  it('says that a list was never saved here rather than that it is empty', async () => {
+    serveLists();
+    await refreshTasks('open');
+    localStorage.setItem('canopy.tasks.list', 'l1');
+    offline();
+    render(<TasksView />);
+    expect(await screen.findByText(/This list isn’t saved on this device yet/)).toBeTruthy();
+    expect(screen.queryByText('Nothing to buy')).toBeNull();
   });
 });
 
