@@ -928,11 +928,13 @@ export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEve
  * The space's tasks: open ones soonest due first; `all` adds the most recently finished. `me` is
  * who the caller is in this space, which is what a task's `assignee` is compared against.
  */
-export const listTasks = (show: 'open' | 'all' = 'open', listId?: string) =>
-  call<{ tasks: Task[]; lists: TaskList[]; canWrite: boolean; me: string }>(`/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}`);
+export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite = site) =>
+  call<{ tasks: Task[]; lists: TaskList[]; canWrite: boolean; me: string }>(
+    `/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}`, undefined, selectedSite);
 export type { AllTasks, SpaceTasks, TaskPerson } from '../../src/task-routes';
 /** The tasks of every space this login can enter, each with who the caller is there and who a task can go to. */
-export const listAllTasks = (show: 'open' | 'all' = 'open') => call<import('../../src/task-routes').AllTasks>(`/all-tasks?show=${show}`);
+export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site) =>
+  call<import('../../src/task-routes').AllTasks>(`/all-tasks?show=${show}`, undefined, selectedSite);
 /** `assignee` is a principal of the space the task goes to; a principal means nothing in another space. */
 export interface NewTask { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null }
 export const createTask = (input: NewTask, selectedSite = site) =>
@@ -956,8 +958,8 @@ export const listSuggestions = (listId: string) => call<ListSuggestions>(`/task-
 export const snoozeSuggestion = (listId: string, key: string) =>
   call<{ until: string }>(`/task-lists/${encodeURIComponent(listId)}/snoozes`, { method: 'POST', body: JSON.stringify({ key }) });
 /** What the calendar shows between two local dates (`to` exclusive): events, and open tasks due then. */
-export const readCalendar = (from: string, to: string) =>
-  call<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me: string }>(`/calendar?from=${from}&to=${to}`);
+export const readCalendar = (from: string, to: string, selectedSite = site) =>
+  call<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me: string }>(`/calendar?from=${from}&to=${to}`, undefined, selectedSite);
 export interface EventInput { title: string; notes?: string; location?: string; allDay: boolean; start: string; end: string; timeZone?: string | null }
 export const createEvent = (input: EventInput, selectedSite = site) => call<CalendarEvent>('/events', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 export const updateEvent = (eventId: string, revision: number, change: Partial<EventInput>, selectedSite = site) =>

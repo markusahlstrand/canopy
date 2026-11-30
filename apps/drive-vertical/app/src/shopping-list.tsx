@@ -33,18 +33,31 @@ export function ShoppingAdd({ listId, open, canWrite, version, onAdd, onError }:
 }) {
   const [title, setTitle] = useState('');
   const [read, setRead] = useState<ListSuggestions | null>(null);
-  // Added or held back here since the last read: gone from the chips at once.
+  // Added here since the last read: gone from the chips at once.
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  // Held back here: kept out of every read until the server has taken the hold, as one asked before
+  // that still suggests it. A read asked afterwards speaks for itself again.
+  const [held, setHeld] = useState<ReadonlySet<string>>(new Set());
+  const taken = useRef(new Set<string>());
+  const release = (keys: readonly string[]) => setHeld(current => new Set([...current].filter(key => !keys.includes(key))));
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let live = true;
-    listSuggestions(listId).then(next => { if (live) { setRead(next); setHidden(new Set()); } }, () => { /* Suggestions are a nicety. */ });
+    const known = [...taken.current];
+    listSuggestions(listId).then(next => {
+      if (!live) return;
+      for (const key of known) taken.current.delete(key);
+      release(known);
+      setRead(next);
+      setHidden(new Set());
+    }, () => { /* Suggestions are a nicety. */ });
     return () => { live = false; };
   }, [listId, version]);
 
   const onList = useMemo(() => new Set(open.map(task => itemKey(task.title))), [open]);
-  const suggestions = (read?.suggestions ?? []).filter(s => !onList.has(s.key) && !hidden.has(s.key));
+  const heldKey = (key: string) => `${listId}\n${key}`;
+  const suggestions = (read?.suggestions ?? []).filter(s => !onList.has(s.key) && !hidden.has(s.key) && !held.has(heldKey(s.key)));
   const completions = (read?.known ?? []).filter(k => !onList.has(k.key));
   const hide = (key: string) => setHidden(current => new Set(current).add(key));
 
@@ -81,8 +94,12 @@ export function ShoppingAdd({ listId, open, canWrite, version, onAdd, onError }:
           </button>
           {canWrite ? <button type="button" aria-label={`Not now: ${s.title}`} title="Not now"
             onClick={() => {
-              hide(s.key);
-              snoozeSuggestion(listId, s.key).catch(() => onError(`Could not hold back “${s.title}”. It may be suggested again.`));
+              const key = heldKey(s.key);
+              setHeld(current => new Set(current).add(key));
+              snoozeSuggestion(listId, s.key).then(() => { taken.current.add(key); }, () => {
+                release([key]);
+                onError(`Could not hold back “${s.title}”. It may be suggested again.`);
+              });
             }}
             className="rounded-r-full border-l px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
             <Icon name="x" size={13} />

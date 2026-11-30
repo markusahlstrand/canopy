@@ -162,6 +162,26 @@ The content store is keyed by principal, space, file and version. Sign-out, an o
 successful online folder walk removes deleted or superseded versions; a 403/404
 removes the affected folder pin and its bytes. A failed walk remains visibly incomplete.
 
+### Tasks and calendar on this device
+
+Every space's tasks and events are kept on the device by default
+(`app/src/schedule-store.ts`), so both views draw at once and read the server behind what
+is on screen. After sign-in the app reads the current space's tasks and the calendar from
+last month through next month; "All spaces" is read ahead only for someone who uses it.
+Saved changes are folded into the copy. Unsaved ones are only drawn over it
+(`pending-writes.ts`), so a refused or unsent change leaves nothing behind.
+
+A to-do list is picked out of the read of every to-do list. A shopping list is in no
+other read, so it keeps its own rows and is read ahead too (ten lists at most). A list
+that answers 404 takes only itself out of the copy. Shopping suggestions are not saved.
+
+Copies are keyed by the principal, which names one person in one space, and belong to the
+login: switching space keeps them, while sign-out, a 401, or another login removes them
+all, and a space that answers 403/404 loses its own. While the server cannot be reached
+the views show the copy and say so. A change made then fails visibly with "Try again";
+there is no queue that sends it later, and no service worker, so loading the app itself
+still needs the network.
+
 ## Historical versions
 
 `GET /api/files/{fileId}/versions/{versionId}` resolves a historical version only

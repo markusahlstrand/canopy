@@ -1581,9 +1581,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
 
       {/* The one scrolling region: the rail and the topbar stay put. */}
       <div className="flex min-h-0 flex-1 gap-4 overflow-auto p-3 sm:px-8 sm:pb-8 sm:pt-[22px]">
-      {activeBuiltin ? (offline
-        ? <p role="status" className="flex-1 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">Offline — {activeBuiltin.label} needs a connection. Your files are still here.</p>
-        : activeBuiltin.id === TASKS_APP ? <TasksView key={liveSpace} sites={siteList.sites} /> : <CalendarView key={liveSpace} />)
+      {activeBuiltin ? (activeBuiltin.id === TASKS_APP ? <TasksView key={liveSpace} sites={siteList.sites} /> : <CalendarView key={liveSpace} />)
       : activePluginId ? <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
         <div className="flex items-center gap-2 border-b px-4 py-3"><Icon name="plugin" size={18} /><h2 className="min-w-0 flex-1 truncate font-medium">{activePlugin ? pluginManifest(activePlugin).name : 'Plugin unavailable'}</h2><Button size="sm" variant="outline" onClick={() => exitPluginApp()}>Back to drive</Button></div>
         {activePlugin ? <div className="min-h-0 flex-1"><SandboxPlugin plugin={activePlugin} /></div> : <p role="alert" className="p-4 text-sm text-muted-foreground">This plugin is no longer enabled in this space.</p>}

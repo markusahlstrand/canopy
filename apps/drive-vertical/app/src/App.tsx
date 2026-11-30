@@ -33,6 +33,7 @@ import { folderLoginUrl } from './folder-links';
 import { DriveScreen } from './drive';
 import { bindSitesToLogin } from './sidebar';
 import { clearMirror, offlineIdentity, onMirrorLogout, rememberOfflineIdentity, resumeMirror } from './scope-mirror';
+import { openSchedule, showScheduleOf, useSchedulePrefetch } from './schedule-store';
 
 type User = { name?: string; email?: string };
 
@@ -232,6 +233,9 @@ export default function App() {
    * token itself never waits in a URL; see `readStash`.
    */
   useEffect(() => {
+    // A sign-out while this is still starting, here or in another tab, outranks what it finds.
+    let signedOut = false;
+    const stopWatching = onMirrorLogout(() => { signedOut = true; });
     const boot = async () => {
       const pending = pendingLink();
       if (!pending) return whoamiWithoutStaleSpace();
@@ -290,7 +294,16 @@ export default function App() {
         void resumeMirror(principal)
           .then(() => rememberOfflineIdentity(offlineSiteKey(), principal))
           .catch(() => {})
-          .finally(() => setSession({ state: 'in', principal, user }));
+          // Before the drive is drawn, so Tasks and Calendar open on what this device holds.
+          // Whether or not the file mirror opened, but never for a session signed out meanwhile.
+          .then(() => (signedOut ? undefined : openSchedule(user?.email ?? principal)))
+          .finally(() => {
+            stopWatching();
+            // Nothing of a session signed out of is drawn or read ahead.
+            if (signedOut) return setSession({ state: 'out' });
+            showScheduleOf(principal);
+            setSession({ state: 'in', principal, user });
+          });
       })
       // A 401 is the logged-out state, not a failure — anything else is.
       .catch(async (e: unknown) => {
@@ -305,6 +318,8 @@ export default function App() {
           try {
             const principal = await offlineIdentity(offlineSiteKey());
             if (principal) {
+              await openSchedule(null);
+              showScheduleOf(principal);
               setSession({ state: 'in', principal });
               return;
             }
@@ -348,6 +363,7 @@ export default function App() {
         // Work may have started while the new space answered; it gets the same boundary.
         if (!confirmNavigation()) return cancel?.();
         apply();
+        showScheduleOf(principal);
         publishPlugins([]);
         // Before the remount: the new drive seeds its rail from the cache while it renders.
         bindSitesToLogin(user?.email ?? principal);
@@ -364,6 +380,8 @@ export default function App() {
   // The space list is the login's: bind its cache to who is signed in, or to no one.
   const login = session.state === 'in' ? session.user?.email ?? session.principal : null;
   useEffect(() => { bindSitesToLogin(login); }, [login]);
+
+  useSchedulePrefetch(session.state === 'in' ? `${mount}:${session.principal}` : null);
 
   useEffect(() => onMirrorLogout(() => {
     // A pending switch must not sign the tab back in.
