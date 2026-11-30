@@ -257,7 +257,7 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
       <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[640px]">
         <DialogHeader className="px-5 pt-5">
           <DialogTitle>Suggestions</DialogTitle>
-          <DialogDescription>People, companies and facts the AI read from this space’s documents. Accept what is right; rejected ones aren’t suggested again.</DialogDescription>
+          <DialogDescription>People, companies and facts the AI read from this space’s documents. Accept what is right; rejected ones aren’t suggested again.{onOpenFile ? ' Open a document to check it: its suggestions are under Details.' : ''}</DialogDescription>
         </DialogHeader>
         <EntityCardHost>
           <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} className="flex min-h-0 flex-1 flex-col gap-0">
@@ -273,7 +273,12 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
                 <section key={fileId} aria-label={list[0]!.fileName ?? 'Document'} className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     {onOpenFile ? (
-                      <button type="button" className="truncate text-left text-xs font-medium hover:underline" onClick={() => onOpenFile(fileId)}>{list[0]!.fileName ?? 'Document'}</button>
+                      <button type="button" title="Open the document to check what was read"
+                        className="flex min-w-0 items-center gap-1 text-left text-xs font-medium text-primary underline-offset-2 hover:underline"
+                        onClick={() => onOpenFile(fileId)}>
+                        <Icon name="eye" size={14} className="shrink-0" />
+                        <span className="truncate">{list[0]!.fileName ?? 'Document'}</span>
+                      </button>
                     ) : <span className="truncate text-xs font-medium">{list[0]!.fileName ?? 'Document'}</span>}
                     {list.length > 1 ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept')}>Accept all {list.length}</Button> : null}
                   </div>
