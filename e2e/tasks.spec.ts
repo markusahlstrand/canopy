@@ -137,3 +137,36 @@ test('a new task reads its date and person from the title', async ({ page }, inf
   await expect(added.getByLabel('Assigned to Local Owner')).toBeVisible();
   await expect(list.getByText(`${title} imorgon`)).toHaveCount(0);
 });
+
+// The board moves a task by its status, by dragging on a desktop and from the card's menu anywhere.
+test('tasks show as a board with To do, In progress and Done', async ({ page }, info) => {
+  const prefix = info.project.name;
+  const start = `${prefix} Board start`, under = `${prefix} Board under way`, finish = `${prefix} Board finish`;
+  await signIn(page);
+  await nav(page, 'Tasks');
+  const list = tasks(page);
+  for (const title of [start, under, finish]) await addTask(list, title);
+  await saved(page);
+
+  await list.getByRole('button', { name: 'Board', exact: true }).click();
+  const column = (name: string) => list.getByRole('region', { name, exact: true });
+  await expect(row(column('To do'), start)).toBeVisible();
+
+  await list.getByLabel(`Status: ${under}`, { exact: true }).selectOption({ label: 'In progress' });
+  await expect(row(column('In progress'), under)).toBeVisible();
+  if (info.project.name.includes('mobile')) await list.getByLabel(`Status: ${finish}`, { exact: true }).selectOption({ label: 'Done' });
+  else await row(column('To do'), finish).dragTo(column('Done'));
+  await expect(row(column('Done'), finish)).toBeVisible();
+  await saved(page);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/board-${prefix}.png` });
+
+  // Read again, it is still a board and the moves were saved.
+  await page.reload();
+  await nav(page, 'Tasks');
+  await expect(row(column('In progress'), under)).toBeVisible();
+  await expect(row(column('Done'), finish)).toBeVisible();
+  // The list still says what is under way.
+  await list.getByRole('button', { name: 'List', exact: true }).click();
+  await expect(row(list, under).getByText('In progress', { exact: true })).toBeVisible();
+});

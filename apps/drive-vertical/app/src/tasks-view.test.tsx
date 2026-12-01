@@ -675,3 +675,80 @@ describe('quick add', () => {
     expect((screen.getByRole('button', { name: 'Add' }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
+
+describe('the tasks board', () => {
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const column = (name: string) => screen.getByRole('region', { name });
+
+  it('shows To do, In progress and Done, reads finished tasks too, and is remembered on this device', async () => {
+    const fetch = mockApi([
+      task({ id: 't1', title: 'Book dentist' }),
+      task({ id: 't2', title: 'Paint the fence', status: 'in-process' }),
+      task({ id: 't3', title: 'Pay rent', status: 'completed', completedAt: daysAgo(1) }),
+    ]);
+    render(<TasksView />);
+    await screen.findByText('Book dentist');
+    // The list shows what is under way.
+    expect(screen.getByText('In progress')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Board' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks?show=all', expect.anything()));
+    expect(await within(column('Done')).findByText('Pay rent')).toBeTruthy();
+    expect(within(column('To do')).getByText('Book dentist')).toBeTruthy();
+    expect(within(column('In progress')).getByText('Paint the fence')).toBeTruthy();
+    expect(screen.queryByLabelText('Show completed')).toBeNull();
+    expect(localStorage.getItem('canopy.tasks.layout')).toBe('board');
+  });
+
+  it('moves a card to another column by its status menu', async () => {
+    localStorage.setItem('canopy.tasks.layout', 'board');
+    const fetch = mockApi([task({ id: 't1', title: 'Book dentist', revision: 2 })]);
+    render(<TasksView />);
+    await within(await screen.findByRole('region', { name: 'To do' })).findByText('Book dentist');
+    fireEvent.change(screen.getByLabelText('Status: Book dentist'), { target: { value: 'in-process' } });
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ revision: 2, status: 'in-process' }),
+    })));
+    expect(within(column('In progress')).getByText('Book dentist')).toBeTruthy();
+  });
+
+  it('moves a card dropped on another column', async () => {
+    localStorage.setItem('canopy.tasks.layout', 'board');
+    const fetch = mockApi([task({ id: 't1', title: 'Book dentist' })]);
+    render(<TasksView />);
+    const card = (await screen.findByText('Book dentist')).closest('li')!;
+    const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(column('Done'), { dataTransfer });
+    fireEvent.drop(column('Done'), { dataTransfer });
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ revision: 1, status: 'completed' }),
+    })));
+    expect(within(column('Done')).getByText('Book dentist')).toBeTruthy();
+  });
+
+  it('keeps Done to the last week until older ones are asked for', async () => {
+    localStorage.setItem('canopy.tasks.layout', 'board');
+    mockApi([
+      task({ id: 't1', title: 'Pay rent', status: 'completed', completedAt: daysAgo(2) }),
+      task({ id: 't2', title: 'File taxes', status: 'completed', completedAt: daysAgo(30) }),
+    ]);
+    render(<TasksView />);
+    expect(await within(await screen.findByRole('region', { name: 'Done' })).findByText('Pay rent')).toBeTruthy();
+    expect(screen.queryByText('File taxes')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 older' }));
+    expect(within(column('Done')).getByText('File taxes')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show only the last week' }));
+    expect(screen.queryByText('File taxes')).toBeNull();
+  });
+
+  it('sets a task in progress from its dialog', async () => {
+    const fetch = mockApi([task({ id: 't1', title: 'Book dentist' })]);
+    render(<TasksView />);
+    fireEvent.click(await screen.findByText('Book dentist'));
+    fireEvent.change(await screen.findByLabelText('Status'), { target: { value: 'in-process' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ revision: 1, title: 'Book dentist', due: null, notes: '', status: 'in-process' }),
+    })));
+  });
+});

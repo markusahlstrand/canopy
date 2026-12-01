@@ -23,7 +23,7 @@ import {
 } from '@canopy/ui';
 import {
   ApiError, createTaskList, currentSite, deleteTaskList, updateTaskList,
-  type EventInput, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
+  type EventInput, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskStatus, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
 } from './api';
 import { ShoppingAdd } from './shopping-list';
 import { dueLabel, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
@@ -114,6 +114,35 @@ function storedList(): string | null {
 
 const finished = (task: Task) => task.status === 'completed' || task.status === 'cancelled';
 
+/** The list, or the board: a column per status that a card is moved between. Kept per device. */
+type Layout = 'list' | 'board';
+const LAYOUT_KEY = 'canopy.tasks.layout';
+function storedLayout(): Layout {
+  try { return localStorage.getItem(LAYOUT_KEY) === 'board' ? 'board' : 'list'; } catch { return 'list'; }
+}
+
+/** The board's columns, in order; the status a card dropped on one is given. */
+export const BOARD_COLUMNS = [
+  { status: 'needs-action', name: 'To do' },
+  { status: 'in-process', name: 'In progress' },
+  { status: 'completed', name: 'Done' },
+] as const satisfies readonly { status: TaskStatus; name: string }[];
+export type BoardStatus = (typeof BOARD_COLUMNS)[number]['status'];
+
+/** The column a task is in: a cancelled task is finished too. */
+export const boardColumn = (task: Task): BoardStatus => (task.status === 'cancelled' ? 'completed' : task.status);
+
+/** How long a finished task stays in Done before it is only shown on asking. */
+export const RECENT_DAYS = 7;
+/**
+ * Finished within the last week. One ticked off here and not yet saved has no time from the
+ * server: it is finished just now. A cancelled task never has one, so it counts from its last change.
+ */
+export function recentlyDone(task: Task, now: number): boolean {
+  const at = task.completedAt ?? (task.status === 'completed' ? null : task.updatedAt);
+  return at === null || now - Date.parse(at) <= RECENT_DAYS * 86_400_000;
+}
+
 /** The space on screen, from this device's copy: one of its lists, or every to-do list. Null while none is saved. */
 function thisSpace(saved: ScheduleCopy, listId: string | null): SpaceList[] | null {
   const here = saved.spaces.get(spaceKey());
@@ -152,6 +181,9 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   // Bumped on every read, so what hangs off the list (a shopping list's suggestions) follows it.
   const [readCount, setReadCount] = useState(0);
   const [showDone, setShowDone] = useState(false);
+  const [layout, setLayout] = useState<Layout>(storedLayout);
+  // The board's Done column shows the last week unless asked for older.
+  const [showOlder, setShowOlder] = useState(false);
   const [onlyMine, setOnlyMine] = useState(false);
   // Why a change to a list or a suggestion failed; a failed read says its own.
   const [error, setError] = useState<string | null>(null);
@@ -179,10 +211,15 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   })) ?? null, [listed, failed, offline, patches, scope, listId]);
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
 
+  // A shopping list is a list to tick off, never a board.
+  const onShopping = scope === 'here' && listId !== null && saved.spaces.get(spaceKey())?.lists.find(l => l.id === listId)?.kind === 'shopping';
+  const board = layout === 'board' && !onShopping;
+
   const reload = useCallback(async () => {
     const read = ++reads.current, site = currentSite();
     reading.current = true;
-    const show = showDone ? 'all' : 'open';
+    // The board always has a Done column to fill.
+    const show = showDone || board ? 'all' : 'open';
     // A view left behind by a change of space has nothing more to say, least of all about which list is open.
     const stale = () => read !== reads.current || currentSite() !== site;
     try {
@@ -216,7 +253,7 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     } finally {
       if (read === reads.current) reading.current = false;
     }
-  }, [showDone, scope, listId]);
+  }, [showDone, board, scope, listId]);
   useEffect(() => { void reload(); }, [reload]);
   useRevalidation(reload, offline);
 
@@ -240,6 +277,19 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     setScope(next);
   };
 
+  const pickLayout = (next: Layout) => {
+    try { localStorage.setItem(LAYOUT_KEY, next); } catch { /* The choice holds for this visit. */ }
+    setLayout(next);
+  };
+
+  /** A card moved to another column: it takes that column's status. */
+  const move = (list: SpaceList, task: Task, status: BoardStatus) => {
+    if (boardColumn(task) === status) return;
+    const name = BOARD_COLUMNS.find(c => c.status === status)!.name;
+    setError(null);
+    void scheduleWrites.changeTask(task, { status }, `Move “${task.title}” to ${name}`, list.other);
+  };
+
   const toggle = (list: SpaceList, task: Task) => {
     const status = task.status === 'completed' ? 'needs-action' : 'completed';
     setError(null);
@@ -252,8 +302,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const spaceLists = here?.lists ?? [];
   const current = !all && listId ? spaceLists.find(l => l.id === listId) ?? null : null;
   const shopping = current?.kind === 'shopping';
-  const shown = (lists ?? []).map(list => {
-    const tasks = onlyMine ? list.tasks.filter(task => task.assignee !== null && task.assignee === list.me) : list.tasks;
+  const mine = (lists ?? []).map(list => ({
+    list, tasks: onlyMine ? list.tasks.filter(task => task.assignee !== null && task.assignee === list.me) : list.tasks,
+  }));
+  const shown = mine.map(({ list, tasks }) => {
     return {
       list,
       open: tasks.filter(t => !finished(t) || lingering.has(t.id)),
@@ -297,10 +349,17 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
         <Checkbox checked={onlyMine} onCheckedChange={value => setOnlyMine(value === true)} aria-label="Assigned to me" />
         Assigned to me
       </label>
-      <label className="flex items-center gap-2 text-sm text-muted-foreground">
+      {!shopping ? <div role="group" aria-label="Layout" className="flex rounded-md border p-0.5">
+        {([['list', 'List'], ['board', 'Board']] as const).map(([value, label]) =>
+          <button key={value} type="button" aria-pressed={layout === value} aria-label={label} title={label} onClick={() => pickLayout(value)}
+            className={cn('inline-flex items-center gap-1.5 rounded px-2 py-1 text-sm', layout === value ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground')}>
+            <Icon name={value} size={14} /><span className="hidden sm:inline">{label}</span>
+          </button>)}
+      </div> : null}
+      {board ? null : <label className="flex items-center gap-2 text-sm text-muted-foreground">
         <Checkbox checked={showDone} onCheckedChange={value => setShowDone(value === true)} aria-label="Show completed" />
         {shopping ? 'Show bought' : 'Show completed'}
-      </label>
+      </label>}
     </header>
     {here && (spaceLists.length > 0 || here.canWrite) ? <nav aria-label="Lists" className="flex items-center gap-1 overflow-x-auto border-b px-3 py-2">
       {[null, ...spaceLists].map(l => {
@@ -340,9 +399,11 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     {missing.length ? <p role="status" className="mx-4 mt-3 rounded-md bg-muted px-3 py-2 text-sm text-muted-foreground">
       Tasks in {missing.join(', ')} could not be read just now, so they are missing from this list.
     </p> : null}
-    <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
+    <div className={cn('min-h-0 flex-1 px-2 py-2', board && lists !== null && !unsaved ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
       {lists === null || unsaved ? (offline ? null : !failed ? loading
         : <div className="px-2 py-4"><Button size="sm" variant="outline" onClick={() => void reload()}>Try again</Button></div>)
+        : board ? <TaskBoard spaces={mine} saving={saving} all={all} showList={!current} showOlder={showOlder} onShowOlder={setShowOlder}
+          onMove={move} onOpen={(list, task) => setEditing({ task, key: list.key })} />
         : empty ? <div className="grid place-items-center gap-2 px-4 py-12 text-center">
           <Icon name={shopping ? 'shopping-cart' : 'check-square'} size={28} className="text-muted-foreground" />
           <p className="font-medium">{onlyMine ? 'Nothing assigned to you' : shopping ? 'Nothing to buy' : 'Nothing to do'}</p>
@@ -405,6 +466,7 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
             <span className={cn('truncate text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
             {saving.has(task.id) ? <SavingMark /> : null}
           </span>
+          {task.status === 'in-process' ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">In progress</span> : null}
           {onList ? <span className="hidden max-w-32 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{onList}</span> : null}
           {task.notes ? <Icon name="note" size={14} className="shrink-0 text-muted-foreground" aria-label="Has notes" /> : null}
           {task.recurrence ? <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
@@ -419,6 +481,101 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
       </li>;
     })}
   </ul>;
+}
+
+/**
+ * The tasks as a board: To do, In progress and Done. A card is dragged to another column, or
+ * given one from its own menu (which is also how it moves on a phone, where nothing drags). Done
+ * holds what was finished in the last week; older ones are shown on asking.
+ */
+function TaskBoard({ spaces, saving, all, showList, showOlder, onShowOlder, onMove, onOpen }: {
+  spaces: { list: SpaceList; tasks: Task[] }[]; saving: ReadonlySet<string>;
+  /** Among several spaces: each card says which it is in. */
+  all: boolean;
+  showList: boolean; showOlder: boolean; onShowOlder: (show: boolean) => void;
+  onMove: (list: SpaceList, task: Task, status: BoardStatus) => void; onOpen: (list: SpaceList, task: Task) => void;
+}) {
+  const [dragging, setDragging] = useState<{ id: string; key: string } | null>(null);
+  const [over, setOver] = useState<BoardStatus | null>(null);
+  const now = Date.now();
+  const cards = spaces.flatMap(({ list, tasks }) => tasks.map(task => ({ list, task })));
+  const finishedAt = (task: Task) => task.completedAt ?? (task.status === 'completed' ? '\uffff' : task.updatedAt);
+  const columns = BOARD_COLUMNS.map(column => {
+    const inColumn = cards.filter(card => boardColumn(card.task) === column.status);
+    if (column.status !== 'completed') return { ...column, cards: inColumn, older: 0 };
+    // Latest first; one finished just now (no time yet) on top.
+    const sorted = [...inColumn].sort((a, b) => finishedAt(b.task).localeCompare(finishedAt(a.task)));
+    const recent = sorted.filter(card => recentlyDone(card.task, now));
+    return { ...column, cards: showOlder ? sorted : recent, older: sorted.length - recent.length };
+  });
+  const drop = (status: BoardStatus) => {
+    const card = dragging && cards.find(c => c.task.id === dragging.id && c.list.key === dragging.key);
+    setDragging(null); setOver(null);
+    if (card) onMove(card.list, card.task, status);
+  };
+  return <div className="grid min-h-0 flex-1 snap-x auto-cols-[85%] grid-flow-col gap-3 overflow-x-auto pb-1 sm:auto-cols-[minmax(14rem,1fr)]">
+    {columns.map(column => <section key={column.status} aria-label={column.name}
+      onDragOver={e => { if (!dragging) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(column.status); }}
+      onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(current => (current === column.status ? null : current)); }}
+      onDrop={e => { e.preventDefault(); drop(column.status); }}
+      className={cn('flex min-h-0 snap-start flex-col rounded-lg bg-muted/50 transition-colors', over === column.status && 'bg-accent ring-2 ring-primary/30')}>
+      <h3 className="flex items-center gap-2 px-3 pb-1 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <span className="flex-1">{column.name}</span>
+        <span className="tabular-nums">{column.cards.length}</span>
+      </h3>
+      <ul className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto p-2">
+        {column.cards.map(({ list, task }) => <BoardCard key={`${list.key}:${task.id}`} list={list} task={task} saving={saving.has(task.id)}
+          spaceName={all ? list.name : undefined} showList={showList} dragged={dragging?.id === task.id && dragging.key === list.key}
+          onDragStart={() => setDragging({ id: task.id, key: list.key })} onDragEnd={() => { setDragging(null); setOver(null); }}
+          onMove={status => onMove(list, task, status)} onOpen={() => onOpen(list, task)} />)}
+        {column.cards.length === 0 ? <li className="px-1 py-3 text-center text-xs text-muted-foreground">
+          {column.status === 'completed' && column.older > 0 ? 'Nothing finished this week' : 'Nothing here'}
+        </li> : null}
+      </ul>
+      {column.status === 'completed' && (column.older > 0 || showOlder) ? <button type="button" onClick={() => onShowOlder(!showOlder)}
+        className="mx-2 mb-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+        {showOlder ? 'Show only the last week' : `Show ${column.older} older`}
+      </button> : null}
+    </section>)}
+  </div>;
+}
+
+function BoardCard({ list, task, saving, spaceName, showList, dragged, onDragStart, onDragEnd, onMove, onOpen }: {
+  list: SpaceList; task: Task; saving: boolean; spaceName?: string; showList: boolean; dragged: boolean;
+  onDragStart: () => void; onDragEnd: () => void; onMove: (status: BoardStatus) => void; onOpen: () => void;
+}) {
+  // Until the server has named a new task there is nothing to move or open.
+  const unnamed = isPlaceholder(task.id);
+  const movable = list.canWrite && !unnamed;
+  const done = finished(task);
+  const assignee = task.assignee && (!list.namesPending || task.assignee === list.me) ? assigneeName(task.assignee, list.people, list.me) : null;
+  const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId)?.name : undefined;
+  return <li draggable={movable} aria-label={task.title}
+    onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', task.title); onDragStart(); }}
+    onDragEnd={onDragEnd}
+    className={cn('rounded-md border bg-card p-2.5 shadow-xs', movable && 'cursor-grab active:cursor-grabbing', dragged && 'opacity-50')}>
+    <button type="button" disabled={unnamed} onClick={onOpen} className="flex w-full items-start gap-1.5 text-left">
+      <span className={cn('min-w-0 flex-1 break-words text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
+      {saving ? <SavingMark /> : null}
+    </button>
+    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+      {spaceName ? <span className="inline-flex max-w-32 items-center gap-1 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+        <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground" style={list.color ? { background: list.color } : undefined} />
+        <span className="truncate">{spaceName}</span>
+      </span> : null}
+      {onList ? <span className="max-w-32 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{onList}</span> : null}
+      {task.due ? <DueBadge due={task.due} done={done} /> : null}
+      {task.recurrence ? <Icon name="repeat" size={12} className="text-muted-foreground" aria-label={repeatLabel(task.recurrence)} /> : null}
+      {task.notes ? <Icon name="note" size={12} className="text-muted-foreground" aria-label="Has notes" /> : null}
+      <span className="ml-auto flex items-center gap-1.5">
+        {assignee ? <span aria-label={`Assigned to ${assignee}`} title={assignee}><PersonAvatar name={assignee} size="xs" className="ring-0" /></span> : null}
+        {movable ? <select aria-label={`Status: ${task.title}`} value={boardColumn(task)} onChange={e => onMove(e.currentTarget.value as BoardStatus)}
+          className="h-6 rounded border-0 bg-transparent px-1 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50">
+          {BOARD_COLUMNS.map(c => <option key={c.status} value={c.status}>{c.name}</option>)}
+        </select> : null}
+      </span>
+    </div>
+  </li>;
 }
 
 /**
@@ -616,6 +773,7 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
   const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
   const [assignee, setAssignee] = useState(task.assignee ?? '');
   const [listId, setListId] = useState(task.listId ?? '');
+  const [status, setStatus] = useState<TaskStatus>(task.status);
   const [error, setError] = useState<string | null>(null);
   // Ticked off: the repeat has gone on to the next task (or is about to, while the tick is saved).
   const movedOn = task.nextTaskId !== null || (task.status === 'completed' && task.recurrence !== null);
@@ -633,21 +791,27 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
     // The same for who it is assigned to: an edit of the rest cannot undo a handover made meanwhile.
     const reassigned = (assignee || null) !== task.assignee;
     const moved = (listId || null) !== task.listId;
-    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved) onClose();
+    const progressed = status !== task.status;
+    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed) onClose();
     else onSave({
       title: trimmed, due: due || null, notes, ...(repeatChanged ? { recurrence } : {}), ...(reassigned ? { assignee: assignee || null } : {}),
-      ...(moved ? { listId: listId || null } : {}),
+      ...(moved ? { listId: listId || null } : {}), ...(progressed ? { status } : {}),
     });
   };
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>{canWrite ? 'Edit task' : 'Task'}</DialogTitle>
-        <DialogDescription>{task.status === 'completed' ? 'Done.' : 'Open.'} Everyone in {spaceName ?? 'this space'} sees this task.</DialogDescription>
+        <DialogDescription>Everyone in {spaceName ?? 'this space'} sees this task.</DialogDescription>
       </DialogHeader>
       <form noValidate onSubmit={e => { e.preventDefault(); save(); }} className="space-y-3">
         <label className="block space-y-1 text-sm"><span className="font-medium">Title</span>
           <Input autoFocus value={title} onChange={e => setTitle(e.currentTarget.value)} maxLength={500} disabled={!canWrite} /></label>
+        <label className="block space-y-1 text-sm"><span className="font-medium">Status</span>
+          <select aria-label="Status" value={status} disabled={!canWrite} onChange={e => setStatus(e.currentTarget.value as TaskStatus)} className={cn(FIELD, 'block w-full')}>
+            {BOARD_COLUMNS.map(c => <option key={c.status} value={c.status}>{c.name}</option>)}
+            {task.status === 'cancelled' ? <option value="cancelled">Cancelled</option> : null}
+          </select></label>
         <label className="block space-y-1 text-sm"><span className="font-medium">Due</span>
           <Input type="date" value={due} onChange={e => { setDue(e.currentTarget.value); setError(null); }} disabled={!canWrite} /></label>
         {movedOn ? (task.recurrence ? <p className="text-sm text-muted-foreground">Repeats: {repeatLabel(task.recurrence)}. The next one is on the list; change the repeat there.</p> : null)
