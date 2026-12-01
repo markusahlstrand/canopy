@@ -461,8 +461,9 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
   // Shopping lists take what is bought on their own page: a task sent to one would vanish from here.
   const taskLists = useMemo(() => (list?.lists ?? []).filter(l => l.kind === 'tasks'), [list]);
   const now = today();
-  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: taskLists, ignored }),
-    [title, now, people, list, taskLists, ignored]);
+  // A repeat picked beside the field keeps it a task, with any time left in the title.
+  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: taskLists, ignored, repeating: frequency !== '' }),
+    [title, now, people, list, taskLists, ignored, frequency]);
   const said = <K extends QuickKind>(kind: K) => read.tokens.find((token): token is Extract<QuickToken, { kind: K }> => token.kind === kind);
   /** Put a part back into words, so a pick beside the field is what counts. */
   const unsay = (kind: QuickKind) => {
@@ -491,8 +492,11 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(before.length, before.length); });
   };
 
-  // An event has no one assigned and sits on no list yet: what was said of those stays unused.
-  const unused = read.time ? read.tokens.filter(token => token.kind === 'person' || token.kind === 'list') : [];
+  // An event has no one assigned and sits on no list yet: what was said or picked of those stays unused.
+  const unused = !read.time ? [] : [
+    ...read.tokens.filter(token => token.kind === 'person' || token.kind === 'list').map(token => token.text),
+    ...(whom && !read.assignee ? [people.find(person => person.principal === whom)?.name ?? 'the person picked'] : []),
+  ];
   const eventWhen = read.time ? `${dueLabel(when || now, now).text} ${read.time.at}${read.time.until ? `–${read.time.until}` : ''}` : '';
 
   const submit = () => {
@@ -577,7 +581,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
       </li>)}
     </ul> : null}
     {read.time ? <p className="basis-full text-xs text-muted-foreground">
-      An appointment: it goes to the calendar, {eventWhen}.{unused.length ? ` Events have no one assigned or list yet, so ${unused.map(t => t.text).join(' and ')} is left out.` : ''}
+      An appointment: it goes to the calendar, {eventWhen}.{unused.length ? ` Events have no one assigned or list yet, so ${unused.join(' and ')} is left out.` : ''}
     </p> : added ? <p role="status" className="basis-full text-xs text-muted-foreground">{added}</p> : null}
   </form>;
 }

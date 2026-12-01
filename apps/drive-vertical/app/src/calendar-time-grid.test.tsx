@@ -46,8 +46,9 @@ describe('placing a day’s events', () => {
     }
   });
 
-  it('draws a very short event tall enough to click', () => {
+  it('draws a very short event tall enough to click, upwards against midnight', () => {
     expect(placeInDay([timed('s', '2026-12-01', '09:00', '09:05')], '2026-12-01')[0]).toMatchObject({ top: 540, bottom: 560 });
+    expect(placeInDay([timed('m', '2026-12-01', '23:59', '00:00', '2026-12-02')], '2026-12-01')[0]).toMatchObject({ top: 1420, bottom: 1440 });
   });
 });
 

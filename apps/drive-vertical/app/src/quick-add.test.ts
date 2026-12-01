@@ -236,6 +236,9 @@ describe('times', () => {
     ['meeting 2-4pm', 'meeting', { at: '14:00', until: '16:00' }],
     ['meeting at 10am to 11:30am', 'meeting', { at: '10:00', until: '11:30' }],
     ['jobba kl 9-5', 'jobba', { at: '09:00', until: '17:00' }],
+    ['party 12-1am', 'party', { at: '00:00', until: '01:00' }],
+    ['lunch 11-1pm', 'lunch', { at: '11:00', until: '13:00' }],
+    ['frukost 9-11am', 'frukost', { at: '09:00', until: '11:00' }],
     ['fest kl 22-01', 'fest', { at: '22:00', until: '01:00' }],
   ])('reads %s', (text, title, time) => {
     expect(parse(text)).toMatchObject({ title, time });
@@ -250,6 +253,8 @@ describe('times', () => {
     'köpa 9 äpplen',
     'betala 9.50 euro',
     'byta filter var 3:e vecka',
+    'köpa 2-3 äpplen',
+    'läsa sida 3-4',
     'kl 25',
     'at 13pm',
     'kl 9:75',
@@ -260,6 +265,11 @@ describe('times', () => {
   it('keeps the time as words on a repeating task, since events do not repeat', () => {
     expect(parse('träning varje måndag kl 18')).toMatchObject({ title: 'träning kl 18', recurrence: { frequency: 'weekly', interval: 1 } });
     expect(parse('träning varje måndag kl 18').time).toBeUndefined();
+  });
+
+  it('keeps the time as words when a repeat is picked beside the field', () => {
+    expect(parse('träning kl 18', { repeating: true })).toMatchObject({ title: 'träning kl 18' });
+    expect(parse('träning kl 18', { repeating: true }).time).toBeUndefined();
   });
 
   it('can be turned back into words', () => {

@@ -134,6 +134,12 @@ describe('the event form', () => {
   it('starts an hour long from the time picked, into the next day late at night', () => {
     expect(formOf(undefined, '2026-12-05', '14:30')).toMatchObject({ startDate: '2026-12-05', startTime: '14:30', endDate: '2026-12-05', endTime: '15:30' });
     expect(formOf(undefined, '2026-12-05', '23:00')).toMatchObject({ startTime: '23:00', endDate: '2026-12-06', endTime: '00:00' });
+    // The night the clocks go back (Europe and the US): still a span that can be saved.
+    for (const day of ['2026-10-25', '2026-11-01']) {
+      const form = formOf(undefined, day, '01:00');
+      expect(form).toMatchObject({ startTime: '01:00', endTime: '02:00' });
+      expect(inputOf({ ...form, title: 'x' })).not.toBeTypeOf('string');
+    }
   });
 
   it('refuses a span that ends before it starts', () => {

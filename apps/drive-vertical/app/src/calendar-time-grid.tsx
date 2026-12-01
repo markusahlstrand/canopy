@@ -11,7 +11,7 @@ import { Icon, cn } from '@canopy/ui';
 import type { CalendarEvent, Task } from './api';
 import { isPlaceholder } from './pending-writes';
 import { SavingMark } from './save-status';
-import { addDays, dateAt, formatLongDay, formatTime, touches, weekdayNames } from './schedule-dates';
+import { addDays, dateAt, formatLongDay, formatTime, localDateOf, touches, weekdayNames } from './schedule-dates';
 
 /** The height of an hour, in pixels: room for a half-hour event's title. */
 export const HOUR_PX = 48;
@@ -48,8 +48,10 @@ export function placeInDay<T extends Span>(events: readonly T[], day: string): P
   const placed = events
     .filter(event => !event.allDay && Date.parse(event.start) < to && Date.parse(event.end) > from)
     .map(event => {
-      const top = minute(Date.parse(event.start));
-      return { event, top, bottom: Math.min(DAY_MINUTES, Math.max(minute(Date.parse(event.end)), top + MIN_BLOCK_MINUTES)), column: 0, columns: 1 };
+      const start = minute(Date.parse(event.start));
+      const bottom = Math.min(DAY_MINUTES, Math.max(minute(Date.parse(event.end)), start + MIN_BLOCK_MINUTES));
+      // Short up against midnight, it grows upwards instead, so it is still something to click.
+      return { event, top: Math.max(0, Math.min(start, bottom - MIN_BLOCK_MINUTES)), bottom, column: 0, columns: 1 };
     })
     // Earliest first, and of two that start together the longer one leftmost.
     .sort((a, b) => a.top - b.top || b.bottom - a.bottom);
@@ -79,13 +81,11 @@ export function firstHour(days: readonly string[], now: Date): number {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
-export function TimeGrid({ days, events, tasks, canWrite, now, saving, onOpenEvent, onNew, onPickDay, renderAllDay }: {
+export function TimeGrid({ days, events, tasks, canWrite, saving, onOpenEvent, onNew, onPickDay, renderAllDay }: {
   days: readonly string[];
   events: readonly CalendarEvent[];
   tasks: readonly Task[];
   canWrite: boolean;
-  /** The viewer's local date. */
-  now: string;
   saving: ReadonlySet<string>;
   onOpenEvent: (event: CalendarEvent) => void;
   /** A new event on `day` from the wall time `at`. */
@@ -96,6 +96,8 @@ export function TimeGrid({ days, events, tasks, canWrite, now, saving, onOpenEve
   renderAllDay: (entry: { event: CalendarEvent; day: string } | { task: Task }) => ReactNode;
 }) {
   const clock = useNow();
+  // Today from the ticking clock, so a calendar left open past midnight moves on to the next day.
+  const now = localDateOf(clock);
   const scroller = useRef<HTMLDivElement>(null);
   const names = useMemo(() => weekdayNames(), []);
   // The hours open where the day is, once for each range shown: a scroll of the reader's own stays.

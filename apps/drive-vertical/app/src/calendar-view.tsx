@@ -25,7 +25,7 @@ import {
 import { SavedCopyNote } from './saved-copy-note';
 import {
   addDays, addMonths, dateAt, eventDays, formatDays, formatLongDay, formatMonth, formatTime, instantOf, localDateOf, localTimeOf,
-  monthGrid, monthOf, timedSpan, today, touches, viewerTimeZone, weekdayNames, weekOf,
+  monthGrid, monthOf, today, touches, viewerTimeZone, weekdayNames, weekOf,
 } from './schedule-dates';
 import { TaskDialog } from './tasks-view';
 import { TimeGrid } from './calendar-time-grid';
@@ -136,7 +136,7 @@ export function CalendarView({ initialMonth, initialDay, initialMode }: { initia
         : `This ${unit} isn’t saved on this device, so it may be missing events.`}
     </SavedCopyNote> : null}
     <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
-      {mode !== 'month' ? <TimeGrid days={days} events={data?.events ?? []} tasks={data?.tasks ?? []} canWrite={canWrite} now={now} saving={saving}
+      {mode !== 'month' ? <TimeGrid days={days} events={data?.events ?? []} tasks={data?.tasks ?? []} canWrite={canWrite} saving={saving}
         onOpenEvent={event => setEditing({ kind: 'event', event })}
         onNew={(day, at) => setEditing({ kind: 'new', day, at })}
         onPickDay={mode === 'week' ? day => { setAnchor(day); setMode('day'); } : undefined}
@@ -235,8 +235,12 @@ interface EventForm { title: string; allDay: boolean; startDate: string; startTi
 
 export function formOf(event: CalendarEvent | undefined, day: string, at = '09:00'): EventForm {
   if (!event) {
-    // An hour from `at`, into the next day from 23:00.
-    const end = new Date(timedSpan(day, at).end);
+    // An hour on from `at` by the clock, into the next day from 23:00. By the clock, not by time
+    // passed: the form keeps wall times, and on the night the clocks go back an hour after 01:00
+    // would read as 01:00 again.
+    const [h, m] = at.split(':').map(Number) as [number, number];
+    const end = dateAt(day);
+    end.setHours(h + 1, m, 0, 0);
     return { title: '', allDay: false, startDate: day, startTime: at, endDate: localDateOf(end), endTime: localTimeOf(end), location: '', notes: '' };
   }
   if (event.allDay) return { title: event.title, allDay: true, startDate: event.start, startTime: '09:00', endDate: event.end, endTime: '10:00', location: event.location, notes: event.notes };

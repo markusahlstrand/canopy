@@ -13,10 +13,11 @@
  * Dates are local calendar dates (`YYYY-MM-DD`), reckoned from `today`. A weekday is the next one
  * after today; a weekday a task repeats on may be today.
  *
- * A time of day ("kl 9", "vid 14:30", "at 9am", "10-11") makes it an appointment rather than
- * a task: the form adds it to the calendar. A bare number is not a time ("buy 9 apples"): it needs
- * `kl`, `klockan`, `vid`, `at` or `@` before it, or the form of a time ("9:30", "9am"). A
- * repeating task keeps the time as words, since events do not repeat yet.
+ * A time of day ("kl 9", "vid 14:30", "at 9am", "kl 10-11") makes it an appointment rather than
+ * a task: the form adds it to the calendar. A bare number or range is not a time ("buy 9 apples",
+ * "buy 2-3 apples", "page 3-4"): it needs `kl`, `klockan`, `vid`, `at` or `@` before it, or the
+ * form of a time ("9:30", "9am", "14:00-15:00"). A repeating task keeps the time as words, since
+ * events do not repeat yet.
  */
 import { addDays, dateAt, localDateOf } from './schedule-dates';
 import type { TaskFrequency, TaskRecurrence } from './api';
@@ -42,6 +43,8 @@ export interface QuickAddContext {
   lists?: readonly { id: string; name: string }[];
   /** Parts the reader turned back into text, by `tokenKey`. */
   ignored?: ReadonlySet<string>;
+  /** A repeat picked beside the field: the time stays words, as with one said in it. */
+  repeating?: boolean;
 }
 
 export interface QuickAdd {
@@ -154,8 +157,11 @@ function timeOf(m: RegExpExecArray): Read | null {
   const end = wallTime(m[4], m[5], m[6] ?? m[3]);
   if (!end) return null;
   let startH = start.h;
-  // "2-4pm": a start without am/pm is in the afternoon too, when that still comes before the end.
-  if (m[6] && !m[3] && /^p/i.test(m[6]) && startH < 12 && (startH + 12) * 60 + start.m < end.h * 60 + end.m) startH += 12;
+  // "2-4pm", "12-1am": a start without am/pm takes the end's too, when it then still comes before it.
+  if (m[6] && !m[3]) {
+    const same = wallTime(m[1]!, m[2], m[6]);
+    if (same && same.h * 60 + same.m < end.h * 60 + end.m) startH = same.h;
+  }
   // "kl 9-5" is a working day, not an overnight: an end before the start reads in the afternoon when it can.
   let endH = end.h;
   if (!m[3] && !m[6] && endH * 60 + end.m <= startH * 60 + start.m && endH < 12 && (endH + 12) * 60 + end.m > startH * 60 + start.m) endH += 12;
@@ -293,7 +299,7 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   }
 
   // Events do not repeat yet: with a repeat, the time stays part of the title of the task.
-  if (tokens.some(t => t.kind === 'repeat')) tokens.splice(0, tokens.length, ...tokens.filter(t => t.kind !== 'time'));
+  if (ctx.repeating || tokens.some(t => t.kind === 'repeat')) tokens.splice(0, tokens.length, ...tokens.filter(t => t.kind !== 'time'));
   tokens.sort((a, b) => a.start - b.start);
   let title = '', last = 0;
   for (const token of tokens) { title += `${text.slice(last, token.start)} `; last = token.end; }

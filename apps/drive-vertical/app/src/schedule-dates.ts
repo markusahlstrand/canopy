@@ -40,8 +40,12 @@ export function instantOf(date: string, time: string): string {
  */
 export function timedSpan(day: string, at: string, until?: string): { start: string; end: string } {
   const start = instantOf(day, at);
-  if (until === undefined) return { start, end: new Date(Date.parse(start) + 3_600_000).toISOString() };
-  return { start, end: instantOf(until > at ? day : addDays(day, 1), until) };
+  const hour = () => new Date(Date.parse(start) + 3_600_000).toISOString();
+  if (until === undefined) return { start, end: hour() };
+  const end = instantOf(until > at ? day : addDays(day, 1), until);
+  // A start in the hour the clocks skip lands after it, and can pass the end ("02:30-03:00" that
+  // night): then it lasts an hour, as without an end, rather than ending before it starts.
+  return { start, end: Date.parse(end) > Date.parse(start) ? end : hour() };
 }
 
 /** The viewer's IANA zone, for a timed event planned now. */

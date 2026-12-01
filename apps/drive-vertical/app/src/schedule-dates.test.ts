@@ -57,5 +57,10 @@ describe('a week and a timed span', () => {
     expect(timedSpan('2026-12-01', '09:00')).toEqual({ start: instantOf('2026-12-01', '09:00'), end: instantOf('2026-12-01', '10:00') });
     expect(timedSpan('2026-12-01', '09:00', '11:30').end).toBe(instantOf('2026-12-01', '11:30'));
     expect(timedSpan('2026-12-01', '22:00', '01:00').end).toBe(instantOf('2026-12-02', '01:00'));
+    // In the hour the clocks skip (Europe and the US), a span never ends before it starts.
+    for (const day of ['2026-03-29', '2026-03-08']) {
+      const { start, end } = timedSpan(day, '02:30', '03:00');
+      expect(Date.parse(end)).toBeGreaterThan(Date.parse(start));
+    }
   });
 });
