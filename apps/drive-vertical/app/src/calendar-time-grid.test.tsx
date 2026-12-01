@@ -39,6 +39,13 @@ describe('placing a day’s events', () => {
     expect(placeInDay([party], '2026-12-02')[0]).toMatchObject({ top: 0, bottom: 120 });
   });
 
+  it('draws by the clock on the wall on the day the clocks change', () => {
+    // Whatever zone the tests run in, an event placed by wall time sits at its wall time.
+    for (const day of ['2026-03-29', '2026-10-25', '2026-03-08', '2026-11-01']) {
+      expect(placeInDay([timed('d', day, '09:00', '10:00')], day)[0]).toMatchObject({ top: 540, bottom: 600 });
+    }
+  });
+
   it('draws a very short event tall enough to click', () => {
     expect(placeInDay([timed('s', '2026-12-01', '09:00', '09:05')], '2026-12-01')[0]).toMatchObject({ top: 540, bottom: 560 });
   });

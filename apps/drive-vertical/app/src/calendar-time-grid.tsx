@@ -36,8 +36,15 @@ export interface Placed<T> {
  */
 export function placeInDay<T extends Span>(events: readonly T[], day: string): Placed<T>[] {
   const from = dateAt(day).getTime(), to = dateAt(addDays(day, 1)).getTime();
-  // A day is 24 hours as drawn, also the one the clocks change on.
-  const minute = (at: number) => ((Math.min(Math.max(at, from), to) - from) / (to - from)) * DAY_MINUTES;
+  // Where the clock on the wall says, as the hour labels, the click targets and the line for now
+  // are drawn: on the day the clocks change, 09:00 is still at nine, not eight hours down. What
+  // runs past either midnight is cut there.
+  const minute = (at: number) => {
+    if (at <= from) return 0;
+    if (at >= to) return DAY_MINUTES;
+    const local = new Date(at);
+    return local.getHours() * 60 + local.getMinutes() + local.getSeconds() / 60;
+  };
   const placed = events
     .filter(event => !event.allDay && Date.parse(event.start) < to && Date.parse(event.end) > from)
     .map(event => {
