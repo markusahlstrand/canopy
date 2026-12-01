@@ -220,3 +220,50 @@ describe('completing', () => {
     expect(completing('c++', 3)).toBeNull();
   });
 });
+
+describe('times', () => {
+  it.each([
+    ['däckverkstan idag kl 9', 'däckverkstan', { at: '09:00' }],
+    ['däckverkstan vid 9 idag', 'däckverkstan', { at: '09:00' }],
+    ['däckverkstan klockan 14.30', 'däckverkstan', { at: '14:30' }],
+    ['dentist at 9am', 'dentist', { at: '09:00' }],
+    ['dentist at 2pm', 'dentist', { at: '14:00' }],
+    ['dentist 12am', 'dentist', { at: '00:00' }],
+    ['standup 9:30', 'standup', { at: '09:30' }],
+    ['standup @9', 'standup', { at: '09:00' }],
+    ['möte kl 9-10', 'möte', { at: '09:00', until: '10:00' }],
+    ['möte 14:00–15:30', 'möte', { at: '14:00', until: '15:30' }],
+    ['meeting 2-4pm', 'meeting', { at: '14:00', until: '16:00' }],
+    ['meeting at 10am to 11:30am', 'meeting', { at: '10:00', until: '11:30' }],
+    ['jobba kl 9-5', 'jobba', { at: '09:00', until: '17:00' }],
+    ['fest kl 22-01', 'fest', { at: '22:00', until: '01:00' }],
+  ])('reads %s', (text, title, time) => {
+    expect(parse(text)).toMatchObject({ title, time });
+    expect(parse(text).time).toEqual(time);
+  });
+
+  it('reads the day beside the time', () => {
+    expect(parse('däckverkstan imorgon kl 9')).toMatchObject({ title: 'däckverkstan', due: '2026-12-01', time: { at: '09:00' } });
+  });
+
+  it.each([
+    'köpa 9 äpplen',
+    'betala 9.50 euro',
+    'byta filter var 3:e vecka',
+    'kl 25',
+    'at 13pm',
+    'kl 9:75',
+  ])('reads no time in %s', text => {
+    expect(parse(text).time).toBeUndefined();
+  });
+
+  it('keeps the time as words on a repeating task, since events do not repeat', () => {
+    expect(parse('träning varje måndag kl 18')).toMatchObject({ title: 'träning kl 18', recurrence: { frequency: 'weekly', interval: 1 } });
+    expect(parse('träning varje måndag kl 18').time).toBeUndefined();
+  });
+
+  it('can be turned back into words', () => {
+    const read = parse('flight at 9am');
+    expect(parse('flight at 9am', { ignored: new Set([tokenKey(read.tokens[0]!)]) })).toMatchObject({ title: 'flight at 9am' });
+  });
+});

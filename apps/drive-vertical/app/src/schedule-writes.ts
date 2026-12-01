@@ -25,7 +25,8 @@ export type SchedulePatch =
    * what keeps it out of another space's list.
    */
   | { kind: 'task-follow'; task: Task; after: string }
-  | { kind: 'event-add'; event: CalendarEvent }
+  /** `space` as for a new task: an event made from a list of several spaces' tasks. */
+  | { kind: 'event-add'; event: CalendarEvent; space?: string }
   | { kind: 'event-change'; id: string; change: Partial<CalendarEvent> }
   | { kind: 'event-remove'; id: string };
 
@@ -57,9 +58,9 @@ function follow(tasks: Task[], next: Task): Task[] {
   return tasks.toSpliced(at === -1 ? tasks.length : at, 0, next);
 }
 
-export function patchEvents(events: CalendarEvent[], patches: readonly SchedulePatch[]): CalendarEvent[] {
+export function patchEvents(events: CalendarEvent[], patches: readonly SchedulePatch[], space?: string): CalendarEvent[] {
   return patches.reduce((rows, patch) => {
-    if (patch.kind === 'event-add') return rows.some(e => e.id === patch.event.id) ? rows : [...rows, patch.event];
+    if (patch.kind === 'event-add') return patch.space !== space || rows.some(e => e.id === patch.event.id) ? rows : [...rows, patch.event];
     if (patch.kind === 'event-change') return rows.map(e => (e.id === patch.id ? { ...e, ...patch.change } : e));
     if (patch.kind === 'event-remove') return rows.filter(e => e.id !== patch.id);
     return rows;
@@ -77,7 +78,7 @@ export const savingScheduleIds = (patches: readonly SchedulePatch[]): ReadonlySe
  */
 export function landedSchedule(patch: SchedulePatch, answer: unknown): SchedulePatch[] {
   if (patch.kind === 'task-add') return [{ ...patch, task: answer as Task }];
-  if (patch.kind === 'event-add') return [{ kind: 'event-add', event: answer as CalendarEvent }];
+  if (patch.kind === 'event-add') return [{ ...patch, event: answer as CalendarEvent }];
   if (patch.kind === 'task-change') {
     const { next, withdrawnTaskId, ...saved } = answer as UpdatedTask;
     const changed: SchedulePatch[] = [{ ...patch, change: saved }];
@@ -135,9 +136,10 @@ export const scheduleWrites = {
       site => revise(task.id, task.revision, revision => updateTask(task.id, revision, change, space?.slug ?? site))),
   removeTask: (task: Task, space?: OtherSpace) => send('task', `task:${task.id}`, where(`Delete task “${task.title}”`, space), { kind: 'task-remove', id: task.id },
     site => deleteTask(task.id, space?.slug ?? site)),
-  addEvent: (input: EventInput) => {
+  addEvent: (input: EventInput, space?: OtherSpace) => {
     const event: CalendarEvent = { ...unsaved(), ...input, id: placeholderId(), notes: input.notes ?? '', location: input.location ?? '', timeZone: input.timeZone ?? null };
-    return send('event', 'event:new', `Add event “${input.title}”`, { kind: 'event-add', event }, site => createEvent(input, site));
+    return send('event', 'event:new', where(`Add event “${input.title}”`, space), { kind: 'event-add', event, ...(space ? { space: space.slug } : {}) },
+      site => createEvent(input, space?.slug ?? site));
   },
   changeEvent: (event: CalendarEvent, input: EventInput) =>
     send('event', `event:${event.id}`, `Save event “${input.title}”`, { kind: 'event-change', id: event.id, change: input },

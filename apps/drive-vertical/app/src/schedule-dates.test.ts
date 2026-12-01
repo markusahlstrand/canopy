@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, addMonths, dueLabel, eventDays, instantOf, localDateOf, localTimeOf, monthGrid, touches } from './schedule-dates';
+import { addDays, addMonths, dueLabel, eventDays, instantOf, localDateOf, localTimeOf, monthGrid, timedSpan, touches, weekOf } from './schedule-dates';
 
 describe('schedule dates', () => {
   it('lays a month out in six Monday-first weeks', () => {
@@ -43,5 +43,19 @@ describe('schedule dates', () => {
     expect(dueLabel('2026-12-09', '2026-12-10')).toEqual({ text: 'Yesterday', overdue: true });
     expect(dueLabel('2026-12-01', '2026-12-10').overdue).toBe(true);
     expect(dueLabel('2026-12-20', '2026-12-10').overdue).toBe(false);
+  });
+});
+
+describe('a week and a timed span', () => {
+  it('reads the week a date is in, Monday first', () => {
+    expect(weekOf('2026-12-01')).toEqual(['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06']);
+    expect(weekOf('2026-12-06')[0]).toBe('2026-11-30');
+    expect(weekOf('2026-11-30')[0]).toBe('2026-11-30');
+  });
+
+  it('lasts an hour without an end, and an end before the start is the next day', () => {
+    expect(timedSpan('2026-12-01', '09:00')).toEqual({ start: instantOf('2026-12-01', '09:00'), end: instantOf('2026-12-01', '10:00') });
+    expect(timedSpan('2026-12-01', '09:00', '11:30').end).toBe(instantOf('2026-12-01', '11:30'));
+    expect(timedSpan('2026-12-01', '22:00', '01:00').end).toBe(instantOf('2026-12-02', '01:00'));
   });
 });

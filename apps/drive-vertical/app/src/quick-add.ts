@@ -12,6 +12,11 @@
  *
  * Dates are local calendar dates (`YYYY-MM-DD`), reckoned from `today`. A weekday is the next one
  * after today; a weekday a task repeats on may be today.
+ *
+ * A time of day ("kl 9", "vid 14:30", "at 9am", "10-11") makes it an appointment rather than
+ * a task: the form adds it to the calendar. A bare number is not a time ("buy 9 apples"): it needs
+ * `kl`, `klockan`, `vid`, `at` or `@` before it, or the form of a time ("9:30", "9am"). A
+ * repeating task keeps the time as words, since events do not repeat yet.
  */
 import { addDays, dateAt, localDateOf } from './schedule-dates';
 import type { TaskFrequency, TaskRecurrence } from './api';
@@ -20,6 +25,8 @@ interface Span { start: number; end: number; text: string }
 export type QuickToken = Span & (
   | { kind: 'date'; due: string }
   | { kind: 'repeat'; recurrence: TaskRecurrence; due?: string }
+  /** Wall times, `HH:mm`; `until` only when an end was said. One at or before `at` is the next day. */
+  | { kind: 'time'; at: string; until?: string }
   | { kind: 'person'; principal: string; name: string }
   | { kind: 'list'; listId: string; name: string }
 );
@@ -43,6 +50,8 @@ export interface QuickAdd {
   tokens: QuickToken[];
   due?: string;
   recurrence?: TaskRecurrence;
+  /** When in the day, which makes it an event: `at`, and `until` when an end was said. */
+  time?: { at: string; until?: string };
   assignee?: string;
   listId?: string;
 }
@@ -113,7 +122,7 @@ function calendarDate(today: string, month: number, day: number, year?: number):
 }
 const fullYear = (text?: string) => (text === undefined ? undefined : text.length === 2 ? 2000 + Number(text) : Number(text));
 
-type Read = { kind: 'date'; due: string } | { kind: 'repeat'; recurrence: TaskRecurrence; due?: string };
+type Read = { kind: 'date'; due: string } | { kind: 'repeat'; recurrence: TaskRecurrence; due?: string } | { kind: 'time'; at: string; until?: string };
 interface Matcher {
   re: RegExp;
   read: (m: RegExpExecArray, today: string, at: boolean) => Read | null;
@@ -123,7 +132,46 @@ const date = (due: string | null): Read | null => (due ? { kind: 'date', due } :
 const repeat = (frequency: TaskFrequency, interval: number, due?: string): Read | null =>
   (interval >= 1 && interval <= MAX_INTERVAL ? { kind: 'repeat', recurrence: { frequency, interval }, ...(due ? { due } : {}) } : null);
 
+const pad = (n: number) => String(n).padStart(2, '0');
+/** An hour, minutes and am/pm as a 24-hour wall time, or null when it is no time of day. */
+function wallTime(hour: string, minutes: string | undefined, meridiem: string | undefined): { h: number; m: number } | null {
+  let h = Number(hour);
+  const m = minutes === undefined ? 0 : Number(minutes);
+  if (m > 59) return null;
+  if (meridiem) {
+    if (h < 1 || h > 12) return null;
+    h = (h % 12) + (/^p/i.test(meridiem) ? 12 : 0);
+  }
+  return h > 23 ? null : { h, m };
+}
+const CLOCK = '(\\d{1,2})(?:[:.](\\d{2}))?(?:\\s*(am|pm|a\\.m\\.|p\\.m\\.))?';
+/** "9", "9-10", "9:30–11", "2pm to 4pm", read from a match of `CLOCK` and, after it, an optional end. */
+function timeOf(m: RegExpExecArray): Read | null {
+  const start = wallTime(m[1]!, m[2], m[3]);
+  if (!start) return null;
+  if (m[4] === undefined) return { kind: 'time', at: `${pad(start.h)}:${pad(start.m)}` };
+  // An end without am/pm takes the start's: "2-4pm" and "2pm-4" are both the afternoon.
+  const end = wallTime(m[4], m[5], m[6] ?? m[3]);
+  if (!end) return null;
+  let startH = start.h;
+  // "2-4pm": a start without am/pm is in the afternoon too, when that still comes before the end.
+  if (m[6] && !m[3] && /^p/i.test(m[6]) && startH < 12 && (startH + 12) * 60 + start.m < end.h * 60 + end.m) startH += 12;
+  // "kl 9-5" is a working day, not an overnight: an end before the start reads in the afternoon when it can.
+  let endH = end.h;
+  if (!m[3] && !m[6] && endH * 60 + end.m <= startH * 60 + start.m && endH < 12 && (endH + 12) * 60 + end.m > startH * 60 + start.m) endH += 12;
+  return { kind: 'time', at: `${pad(startH)}:${pad(start.m)}`, until: `${pad(endH)}:${pad(end.m)}` };
+}
+const RANGE = `(?:\\s*(?:-|–|—|to|till|until)\\s*${CLOCK})?`;
+
 const MATCHERS: Matcher[] = [
+  // "kl 9", "klockan 14.30", "vid 9", "at 9am", "@9", "kl 9-10".
+  matcher(`(?:(?:kl\\.?|klockan|vid|at)\\s*)${CLOCK}${RANGE}`, m => timeOf(m)),
+  matcher(`${CLOCK}${RANGE}`, (m, _, at) => {
+    // Without a word before it, only what has the form of a time is one: "9:30", "9am", "14:00-15:00";
+    // not "9" or "9.50", which are as often a count or a price.
+    if (!at && !/^\d{1,2}:\d{2}/.test(m[0]) && m[3] === undefined && m[6] === undefined) return null;
+    return timeOf(m);
+  }),
   matcher('(?:today|idag|i\\s+dag|tod)', (m, today, at) => (m[0].toLowerCase() === 'tod' && !at ? null : date(today))),
   matcher('(?:day\\s+after\\s+tomorrow|i\\s+övermorgon|övermorgon)', (_, today) => date(addDays(today, 2))),
   matcher('(?:tomorrow|imorgon|i\\s+morgon|imorn|i\\s+morn|tmrw|tom)', (m, today, at) =>
@@ -244,6 +292,8 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     }
   }
 
+  // Events do not repeat yet: with a repeat, the time stays part of the title of the task.
+  if (tokens.some(t => t.kind === 'repeat')) tokens.splice(0, tokens.length, ...tokens.filter(t => t.kind !== 'time'));
   tokens.sort((a, b) => a.start - b.start);
   let title = '', last = 0;
   for (const token of tokens) { title += `${text.slice(last, token.start)} `; last = token.end; }
@@ -252,6 +302,7 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
 
   const dateToken = tokens.find(t => t.kind === 'date');
   const repeatToken = tokens.find(t => t.kind === 'repeat');
+  const timeToken = tokens.find(t => t.kind === 'time');
   const person = tokens.find(t => t.kind === 'person');
   const list = tokens.find(t => t.kind === 'list');
   // A said date wins over the weekday a repeat starts on.
@@ -260,6 +311,7 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     title, tokens,
     ...(due ? { due } : {}),
     ...(repeatToken ? { recurrence: repeatToken.recurrence } : {}),
+    ...(timeToken ? { time: timeToken.until ? { at: timeToken.at, until: timeToken.until } : { at: timeToken.at } } : {}),
     ...(person ? { assignee: person.principal } : {}),
     ...(list ? { listId: list.listId } : {}),
   };

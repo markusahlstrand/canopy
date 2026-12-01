@@ -34,6 +34,16 @@ export function instantOf(date: string, time: string): string {
   return at.toISOString();
 }
 
+/**
+ * A timed event on `day` from the wall time `at`: until `until` (the next day when that is not
+ * later), or else one hour, the length a new event in the calendar starts with.
+ */
+export function timedSpan(day: string, at: string, until?: string): { start: string; end: string } {
+  const start = instantOf(day, at);
+  if (until === undefined) return { start, end: new Date(Date.parse(start) + 3_600_000).toISOString() };
+  return { start, end: instantOf(until > at ? day : addDays(day, 1), until) };
+}
+
 /** The viewer's IANA zone, for a timed event planned now. */
 export const viewerTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || null;
 
@@ -55,6 +65,13 @@ export function monthGrid(month: string): string[] {
   const back = (first.getDay() + 6) % 7;
   const start = addDays(localDateOf(first), -back);
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
+}
+
+/** The seven days of the week `date` is in, Monday first. */
+export function weekOf(date: string): string[] {
+  const back = (dateAt(date).getDay() + 6) % 7;
+  const start = addDays(date, -back);
+  return Array.from({ length: 7 }, (_, i) => addDays(start, i));
 }
 
 /** The local days an event touches: all of them for a trip, the one (or two) a late dinner spans. */
@@ -79,6 +96,9 @@ export const formatMonth = (month: string) => monthFormat.format(dateAt(month));
 export const formatDay = (date: string) => dayFormat.format(dateAt(date));
 export const formatLongDay = (date: string) => longDayFormat.format(dateAt(date));
 export const formatTime = (instant: string) => localTimeOf(new Date(instant));
+const spanFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+/** A run of days as a heading reads it: "30 Nov – 6 Dec 2026". */
+export const formatDays = (first: string, last: string) => spanFormat.formatRange(dateAt(first), dateAt(last));
 
 /** How a due date reads on a list: near ones by name, overdue ones flagged. */
 export function dueLabel(due: string, now = today()): { text: string; overdue: boolean } {

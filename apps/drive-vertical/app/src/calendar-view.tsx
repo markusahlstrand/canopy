@@ -1,6 +1,7 @@
 /**
- * The space's calendar (`drive/calendar` and friends in `@canopy/scope-drive`): a month, Monday
- * first, with the space's events and the open tasks due on each day.
+ * The space's calendar (`drive/calendar` and friends in `@canopy/scope-drive`): a month, a week
+ * or a day, Monday first, with the space's events and the open tasks due on each day. The week
+ * and the day show the hours (`calendar-time-grid.tsx`); the month shows what is on each date.
  *
  * A task is not copied into the calendar. It shows on its due date because the calendar reads
  * tasks by date, so changing the date in the list moves it here too.
@@ -23,25 +24,53 @@ import {
 } from './schedule-store';
 import { SavedCopyNote } from './saved-copy-note';
 import {
-  addDays, addMonths, dateAt, eventDays, formatLongDay, formatMonth, formatTime, instantOf, localDateOf, localTimeOf,
-  monthGrid, monthOf, today, touches, viewerTimeZone, weekdayNames,
+  addDays, addMonths, dateAt, eventDays, formatDays, formatLongDay, formatMonth, formatTime, instantOf, localDateOf, localTimeOf,
+  monthGrid, monthOf, timedSpan, today, touches, viewerTimeZone, weekdayNames, weekOf,
 } from './schedule-dates';
 import { TaskDialog } from './tasks-view';
+import { TimeGrid } from './calendar-time-grid';
 
 /** How many entries a day cell lists before it says how many more there are. */
 const CELL_ENTRIES = 3;
 
-type Editing = { kind: 'new'; day: string } | { kind: 'event'; event: CalendarEvent } | { kind: 'task'; task: Task } | { kind: 'day'; day: string };
+type Editing = { kind: 'new'; day: string; at?: string } | { kind: 'event'; event: CalendarEvent } | { kind: 'task'; task: Task } | { kind: 'day'; day: string };
 
-export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
-  const [month, setMonth] = useState(() => monthOf(initialMonth ?? today()));
+export type CalendarMode = 'month' | 'week' | 'day';
+const MODES: { mode: CalendarMode; name: string }[] = [{ mode: 'day', name: 'Day' }, { mode: 'week', name: 'Week' }, { mode: 'month', name: 'Month' }];
+const MODE_KEY = 'canopy.calendar.mode';
+/** The view last picked on this device; a week the first time, or a day on a phone, where seven columns do not fit. */
+function storedMode(): CalendarMode {
+  try {
+    const stored = localStorage.getItem(MODE_KEY);
+    if (stored === 'month' || stored === 'week' || stored === 'day') return stored;
+  } catch { /* No storage: the default. */ }
+  return typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches ? 'day' : 'week';
+}
+
+/**
+ * `initialMonth` opens that month; `initialDay` and `initialMode` open any view on a date. Without
+ * them it opens today, in the view last picked.
+ */
+export function CalendarView({ initialMonth, initialDay, initialMode }: { initialMonth?: string; initialDay?: string; initialMode?: CalendarMode } = {}) {
+  const [mode, setModeState] = useState<CalendarMode>(() => initialMode ?? (initialMonth ? 'month' : storedMode()));
+  const setMode = (next: CalendarMode) => {
+    setModeState(next);
+    try { localStorage.setItem(MODE_KEY, next); } catch { /* Remembered for this visit only. */ }
+  };
+  // The date the view is on: any day of the month or week shown.
+  const [anchor, setAnchor] = useState(() => initialDay ?? initialMonth ?? today());
+  const month = monthOf(anchor);
   const saved = useSchedule().spaces.get(spaceKey());
   // Who a task here can be assigned to: asked once, and a calendar without it still opens its tasks.
   useEffect(() => { void readPeople(); }, []);
   const [error, setError] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [editing, setEditing] = useState<Editing | null>(null);
-  const days = useMemo(() => monthGrid(month), [month]);
+  const days = useMemo(() => (mode === 'month' ? monthGrid(month) : mode === 'week' ? weekOf(anchor) : [anchor]), [mode, month, anchor]);
+  const shown = { from: mode === 'month' ? month : days[0]!, to: mode === 'month' ? addMonths(month, 1) : addDays(days[days.length - 1]!, 1) };
+  const step = (by: number) => setAnchor(mode === 'month' ? addMonths(month, by) : addDays(anchor, by * days.length));
+  const unit = mode === 'month' ? 'month' : mode;
+  const title = mode === 'month' ? formatMonth(month) : mode === 'week' ? formatDays(days[0]!, days[6]!) : formatLongDay(anchor);
   const reads = useRef(0);
 
   const reload = useCallback(async () => {
@@ -89,20 +118,32 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
   return <section aria-label="Calendar" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
     <header className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
       <Icon name="calendar" size={18} />
-      <h2 className="min-w-0 flex-1 truncate font-medium" aria-live="polite">{formatMonth(month)}</h2>
-      <Button size="sm" variant="outline" onClick={() => setMonth(monthOf(now))}>Today</Button>
-      <Button size="icon" variant="ghost" aria-label="Previous month" onClick={() => setMonth(addMonths(month, -1))}><Icon name="chevron-left" size={16} /></Button>
-      <Button size="icon" variant="ghost" aria-label="Next month" onClick={() => setMonth(addMonths(month, 1))}><Icon name="chevron-right" size={16} /></Button>
-      {canWrite ? <Button size="sm" onClick={() => setEditing({ kind: 'new', day: month === monthOf(now) ? now : month })}><Icon name="plus" size={15} /> New event</Button> : null}
+      {/* Wide enough to read: on a phone the controls wrap under it rather than squeeze it away. */}
+      <h2 className="min-w-0 flex-1 basis-48 truncate font-medium" aria-live="polite">{title}</h2>
+      <div role="group" aria-label="View" className="inline-flex rounded-md border p-0.5">
+        {MODES.map(({ mode: each, name }) => <button key={each} type="button" aria-pressed={mode === each} onClick={() => setMode(each)}
+          className={cn('rounded px-2.5 py-1 text-xs', mode === each ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground')}>{name}</button>)}
+      </div>
+      <Button size="sm" variant="outline" onClick={() => setAnchor(now)}>Today</Button>
+      <Button size="icon" variant="ghost" aria-label={`Previous ${unit}`} onClick={() => step(-1)}><Icon name="chevron-left" size={16} /></Button>
+      <Button size="icon" variant="ghost" aria-label={`Next ${unit}`} onClick={() => step(1)}><Icon name="chevron-right" size={16} /></Button>
+      {canWrite ? <Button size="sm" onClick={() => setEditing({ kind: 'new', day: days.includes(now) ? now : mode === 'month' ? month : days[0]! })}><Icon name="plus" size={15} /> New event</Button> : null}
     </header>
     {error ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p> : null}
     {offline ? <SavedCopyNote onRetry={() => void reload()}>
-      {hasRead(saved, { from: month, to: addMonths(month, 1) })
+      {hasRead(saved, shown)
         ? 'Showing the calendar saved on this device. Changes can’t be saved until the server answers.'
-        : 'This month isn’t saved on this device, so it may be missing events.'}
+        : `This ${unit} isn’t saved on this device, so it may be missing events.`}
     </SavedCopyNote> : null}
     <div className="flex min-h-0 flex-1 flex-col overflow-auto p-2">
-      {/* Six weeks share the height there is, down to a row that still fits two entries. */}
+      {mode !== 'month' ? <TimeGrid days={days} events={data?.events ?? []} tasks={data?.tasks ?? []} canWrite={canWrite} now={now} saving={saving}
+        onOpenEvent={event => setEditing({ kind: 'event', event })}
+        onNew={(day, at) => setEditing({ kind: 'new', day, at })}
+        onPickDay={mode === 'week' ? day => { setAnchor(day); setMode('day'); } : undefined}
+        renderAllDay={entry => ('task' in entry
+          ? <TaskChip task={entry.task} saving={saving.has(entry.task.id)} onOpen={() => setEditing({ kind: 'task', task: entry.task })} />
+          : <EventChip event={entry.event} day={entry.day} saving={saving.has(entry.event.id)} onOpen={() => setEditing({ kind: 'event', event: entry.event })} />)} />
+      : <>{/* Six weeks share the height there is, down to a row that still fits two entries. */}
       <div role="grid" aria-label={formatMonth(month)} className="grid min-h-0 min-w-[560px] flex-1 grid-cols-7 grid-rows-[auto_repeat(6,minmax(4.5rem,1fr))] overflow-hidden rounded-md border">
         <div role="row" className="contents">
           {weekdayNames().map(name => <div key={name} role="columnheader" className="border-b bg-muted/40 px-2 py-1 text-xs font-medium text-muted-foreground">{name}</div>)}
@@ -131,10 +172,10 @@ export function CalendarView({ initialMonth }: { initialMonth?: string } = {}) {
             </div>;
           })}
         </div>)}
-      </div>
+      </div></>}
     </div>
 
-    {editing?.kind === 'new' ? <EventDialog day={editing.day} canWrite={canWrite} onClose={() => setEditing(null)}
+    {editing?.kind === 'new' ? <EventDialog day={editing.day} at={editing.at} canWrite={canWrite} onClose={() => setEditing(null)}
       onSave={input => save(() => scheduleWrites.addEvent(input))} /> : null}
     {editing?.kind === 'event' ? <EventDialog event={editing.event} canWrite={canWrite} onClose={() => setEditing(null)}
       onSave={input => save(() => scheduleWrites.changeEvent(editing.event, input))}
@@ -192,8 +233,12 @@ function DayDialog({ day, events, tasks, canWrite, onClose, onOpen }: {
 /** The form's fields: dates and wall times in the viewer's zone, whatever kind the event is. */
 interface EventForm { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string; location: string; notes: string }
 
-export function formOf(event: CalendarEvent | undefined, day: string): EventForm {
-  if (!event) return { title: '', allDay: false, startDate: day, startTime: '09:00', endDate: day, endTime: '10:00', location: '', notes: '' };
+export function formOf(event: CalendarEvent | undefined, day: string, at = '09:00'): EventForm {
+  if (!event) {
+    // An hour from `at`, into the next day from 23:00.
+    const end = new Date(timedSpan(day, at).end);
+    return { title: '', allDay: false, startDate: day, startTime: at, endDate: localDateOf(end), endTime: localTimeOf(end), location: '', notes: '' };
+  }
   if (event.allDay) return { title: event.title, allDay: true, startDate: event.start, startTime: '09:00', endDate: event.end, endTime: '10:00', location: event.location, notes: event.notes };
   const start = new Date(event.start), end = new Date(event.end);
   return { title: event.title, allDay: false, startDate: localDateOf(start), startTime: localTimeOf(start), endDate: localDateOf(end), endTime: localTimeOf(end), location: event.location, notes: event.notes };
@@ -214,10 +259,10 @@ export function inputOf(form: EventForm): EventInput | string {
   return { title, allDay: false, start, end, location: form.location.trim(), notes: form.notes, timeZone: viewerTimeZone() };
 }
 
-function EventDialog({ event, day, canWrite, onClose, onSave, onDelete }: {
-  event?: CalendarEvent; day?: string; canWrite: boolean; onClose: () => void; onSave: (input: EventInput) => void; onDelete?: () => void;
+function EventDialog({ event, day, at, canWrite, onClose, onSave, onDelete }: {
+  event?: CalendarEvent; day?: string; at?: string; canWrite: boolean; onClose: () => void; onSave: (input: EventInput) => void; onDelete?: () => void;
 }) {
-  const [initial] = useState(() => formOf(event, day ?? today()));
+  const [initial] = useState(() => formOf(event, day ?? today(), at));
   const [form, setForm] = useState(initial);
   const [error, setError] = useState<string | null>(null);
   const set = <K extends keyof EventForm>(key: K, value: EventForm[K]) => { setForm(f => {
