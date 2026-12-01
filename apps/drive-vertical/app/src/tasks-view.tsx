@@ -17,7 +17,10 @@
  * list; a shopping list is read on its own, ticks off what was bought, and suggests what is about
  * time to buy again (`shopping-list.tsx`).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type SyntheticEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DetailedHTMLProps, type HTMLAttributes, type KeyboardEvent, type SyntheticEvent } from 'react';
+import { createPortal } from 'react-dom';
+import '@substrat-run/elements/kanban';
+import type { SubKanban } from '@substrat-run/elements/kanban';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, PersonAvatar, cn,
 } from '@canopy/ui';
@@ -36,6 +39,15 @@ import {
 } from './schedule-store';
 import { SavedCopyNote } from './saved-copy-note';
 import { SavingMark } from './save-status';
+
+declare module 'react' {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
+  namespace JSX {
+    interface IntrinsicElements {
+      'sub-kanban': DetailedHTMLProps<HTMLAttributes<SubKanban>, SubKanban> & { label?: string; sortable?: 'false'; class?: string };
+    }
+  }
+}
 
 const FIELD = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50';
 /** The longest step between repeats the scope accepts. */
@@ -302,9 +314,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const spaceLists = here?.lists ?? [];
   const current = !all && listId ? spaceLists.find(l => l.id === listId) ?? null : null;
   const shopping = current?.kind === 'shopping';
-  const mine = (lists ?? []).map(list => ({
+  // Kept while nothing changes: the board starts again from every new set of cards.
+  const mine = useMemo(() => (lists ?? []).map(list => ({
     list, tasks: onlyMine ? list.tasks.filter(task => task.assignee !== null && task.assignee === list.me) : list.tasks,
-  }));
+  })), [lists, onlyMine]);
   const shown = mine.map(({ list, tasks }) => {
     return {
       list,
@@ -483,10 +496,19 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
   </ul>;
 }
 
+/** A task on the board, with the space it lives in. */
+interface BoardCard { key: string; list: SpaceList; task: Task }
+
 /**
- * The tasks as a board: To do, In progress and Done. A card is dragged to another column, or
- * given one from its own menu (which is also how it moves on a phone, where nothing drags). Done
- * holds what was finished in the last week; older ones are shown on asking.
+ * The tasks as a board: To do, In progress and Done, drawn by Substrat's `<sub-kanban>`. The
+ * element owns moving a card — the drag (a mouse after a few pixels, a finger after a long
+ * press), the keyboard (Space, arrows, Space) and what is announced — and hands each move to
+ * `move`, which gives the task that column's status. A click on a card opens it.
+ *
+ * Cards are React, portalled into the light-DOM elements the board's `mount` hands over, as
+ * the file list's cells are. A column keeps no order of its own (`sortable` off): open tasks
+ * stand as they are read, Done latest first. Done holds what was finished in the last week;
+ * older ones are shown on asking.
  */
 function TaskBoard({ spaces, saving, all, showList, showOlder, onShowOlder, onMove, onOpen }: {
   spaces: { list: SpaceList; tasks: Task[] }[]; saving: ReadonlySet<string>;
@@ -495,70 +517,73 @@ function TaskBoard({ spaces, saving, all, showList, showOlder, onShowOlder, onMo
   showList: boolean; showOlder: boolean; onShowOlder: (show: boolean) => void;
   onMove: (list: SpaceList, task: Task, status: BoardStatus) => void; onOpen: (list: SpaceList, task: Task) => void;
 }) {
-  const [dragging, setDragging] = useState<{ id: string; key: string } | null>(null);
-  const [over, setOver] = useState<BoardStatus | null>(null);
-  const now = Date.now();
-  const cards = spaces.flatMap(({ list, tasks }) => tasks.map(task => ({ list, task })));
-  const finishedAt = (task: Task) => task.completedAt ?? (task.status === 'completed' ? '\uffff' : task.updatedAt);
-  const columns = BOARD_COLUMNS.map(column => {
-    const inColumn = cards.filter(card => boardColumn(card.task) === column.status);
-    if (column.status !== 'completed') return { ...column, cards: inColumn, older: 0 };
+  const board = useRef<SubKanban<BoardCard>>(null);
+  const { cards, older } = useMemo(() => {
+    const now = Date.now();
+    const every = spaces.flatMap(({ list, tasks }) => tasks.map((task): BoardCard => ({ key: `${list.key}:${task.id}`, list, task })));
     // Latest first; one finished just now (no time yet) on top.
-    const sorted = [...inColumn].sort((a, b) => finishedAt(b.task).localeCompare(finishedAt(a.task)));
-    const recent = sorted.filter(card => recentlyDone(card.task, now));
-    return { ...column, cards: showOlder ? sorted : recent, older: sorted.length - recent.length };
-  });
-  const drop = (status: BoardStatus) => {
-    const card = dragging && cards.find(c => c.task.id === dragging.id && c.list.key === dragging.key);
-    setDragging(null); setOver(null);
-    if (card) onMove(card.list, card.task, status);
-  };
-  return <div className="grid min-h-0 flex-1 snap-x auto-cols-[85%] grid-flow-col gap-3 overflow-x-auto pb-1 sm:auto-cols-[minmax(14rem,1fr)]">
-    {columns.map(column => <section key={column.status} aria-label={column.name}
-      onDragOver={e => { if (!dragging) return; e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(column.status); }}
-      onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(current => (current === column.status ? null : current)); }}
-      onDrop={e => { e.preventDefault(); drop(column.status); }}
-      className={cn('flex min-h-0 snap-start flex-col rounded-lg bg-muted/50 transition-colors', over === column.status && 'bg-accent ring-2 ring-primary/30')}>
-      <h3 className="flex items-center gap-2 px-3 pb-1 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-        <span className="flex-1">{column.name}</span>
-        <span className="tabular-nums">{column.cards.length}</span>
-      </h3>
-      <ul className="flex min-h-16 flex-1 flex-col gap-2 overflow-y-auto p-2">
-        {column.cards.map(({ list, task }) => <BoardCard key={`${list.key}:${task.id}`} list={list} task={task} saving={saving.has(task.id)}
-          spaceName={all ? list.name : undefined} showList={showList} dragged={dragging?.id === task.id && dragging.key === list.key}
-          onDragStart={() => setDragging({ id: task.id, key: list.key })} onDragEnd={() => { setDragging(null); setOver(null); }}
-          onMove={status => onMove(list, task, status)} onOpen={() => onOpen(list, task)} />)}
-        {column.cards.length === 0 ? <li className="px-1 py-3 text-center text-xs text-muted-foreground">
-          {column.status === 'completed' && column.older > 0 ? 'Nothing finished this week' : 'Nothing here'}
-        </li> : null}
-      </ul>
-      {column.status === 'completed' && (column.older > 0 || showOlder) ? <button type="button" onClick={() => onShowOlder(!showOlder)}
-        className="mx-2 mb-2 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
-        {showOlder ? 'Show only the last week' : `Show ${column.older} older`}
-      </button> : null}
-    </section>)}
-  </div>;
+    const finishedAt = (task: Task) => task.completedAt ?? (task.status === 'completed' ? '\uffff' : task.updatedAt);
+    const done = every.filter(card => finished(card.task)).sort((a, b) => finishedAt(b.task).localeCompare(finishedAt(a.task)));
+    const recent = done.filter(card => recentlyDone(card.task, now));
+    return { cards: [...every.filter(card => !finished(card.task)), ...(showOlder ? done : recent)], older: done.length - recent.length };
+  }, [spaces, showOlder]);
+  const byKey = useMemo(() => new Map(cards.map(card => [card.key, card])), [cards]);
+  // The card elements the board has handed over, and whose card each holds.
+  const [mounted, setMounted] = useState<ReadonlyMap<HTMLElement, string>>(new Map());
+  const latest = useRef({ onMove, onOpen });
+  useLayoutEffect(() => { latest.current = { onMove, onOpen }; });
+
+  useEffect(() => {
+    const el = board.current!;
+    el.columns = BOARD_COLUMNS.map(column => ({ key: column.status, label: column.name }));
+    el.keyOf = card => card.key;
+    el.columnOf = card => boardColumn(card.task);
+    el.labelOf = card => card.task.title;
+    // Until the server has named a new task there is nothing to move.
+    el.canDrag = card => card.list.canWrite && !isPlaceholder(card.task.id);
+    // Saved behind like a tick: the board already shows it, and a failed save reads the list again.
+    el.move = move => { latest.current.onMove(move.card.list, move.card.task, move.to as BoardStatus); };
+    el.mount = (cell, card) => {
+      setMounted(m => new Map(m).set(cell, card.key));
+      return {
+        update: next => setMounted(m => (m.get(cell) === next.key ? m : new Map(m).set(cell, next.key))),
+        unmount: () => setMounted(m => { const next = new Map(m); next.delete(cell); return next; }),
+      };
+    };
+    const open = (e: Event) => {
+      const { card } = (e as CustomEvent<{ card: BoardCard }>).detail;
+      if (!isPlaceholder(card.task.id)) latest.current.onOpen(card.list, card.task);
+    };
+    el.addEventListener('sub-card-open', open);
+    return () => el.removeEventListener('sub-card-open', open);
+  }, []);
+  useEffect(() => { board.current!.cards = cards; }, [cards]);
+
+  return <>
+    {older > 0 || showOlder ? <div className="flex justify-end px-1 pb-1">
+      <button type="button" onClick={() => onShowOlder(!showOlder)} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+        {showOlder ? 'Show only the last week in Done' : `Show ${older} older in Done`}
+      </button>
+    </div> : null}
+    <sub-kanban ref={board} label="Tasks board" sortable="false" class="canopy-board" />
+    {[...mounted].map(([cell, key]) => {
+      const card = byKey.get(key);
+      return card ? createPortal(<BoardCardBody card={card} saving={saving.has(card.task.id)} spaceName={all ? card.list.name : undefined} showList={showList} />, cell, key) : null;
+    })}
+  </>;
 }
 
-function BoardCard({ list, task, saving, spaceName, showList, dragged, onDragStart, onDragEnd, onMove, onOpen }: {
-  list: SpaceList; task: Task; saving: boolean; spaceName?: string; showList: boolean; dragged: boolean;
-  onDragStart: () => void; onDragEnd: () => void; onMove: (status: BoardStatus) => void; onOpen: () => void;
-}) {
-  // Until the server has named a new task there is nothing to move or open.
-  const unnamed = isPlaceholder(task.id);
-  const movable = list.canWrite && !unnamed;
+function BoardCardBody({ card: { list, task }, saving, spaceName, showList }: { card: BoardCard; saving: boolean; spaceName?: string; showList: boolean }) {
   const done = finished(task);
   const assignee = task.assignee && (!list.namesPending || task.assignee === list.me) ? assigneeName(task.assignee, list.people, list.me) : null;
   const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId)?.name : undefined;
-  return <li draggable={movable} aria-label={task.title}
-    onDragStart={e => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', task.title); onDragStart(); }}
-    onDragEnd={onDragEnd}
-    className={cn('rounded-md border bg-card p-2.5 shadow-xs', movable && 'cursor-grab active:cursor-grabbing', dragged && 'opacity-50')}>
-    <button type="button" disabled={unnamed} onClick={onOpen} className="flex w-full items-start gap-1.5 text-left">
+  const meta = spaceName || onList || task.due || task.recurrence || task.notes || assignee;
+  return <div className="text-left">
+    <span className="flex items-start gap-1.5">
       <span className={cn('min-w-0 flex-1 break-words text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
       {saving ? <SavingMark /> : null}
-    </button>
-    <div className="mt-2 flex flex-wrap items-center gap-1.5">
+    </span>
+    {meta ? <span className="mt-2 flex flex-wrap items-center gap-1.5">
       {spaceName ? <span className="inline-flex max-w-32 items-center gap-1 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground" style={list.color ? { background: list.color } : undefined} />
         <span className="truncate">{spaceName}</span>
@@ -567,15 +592,9 @@ function BoardCard({ list, task, saving, spaceName, showList, dragged, onDragSta
       {task.due ? <DueBadge due={task.due} done={done} /> : null}
       {task.recurrence ? <Icon name="repeat" size={12} className="text-muted-foreground" aria-label={repeatLabel(task.recurrence)} /> : null}
       {task.notes ? <Icon name="note" size={12} className="text-muted-foreground" aria-label="Has notes" /> : null}
-      <span className="ml-auto flex items-center gap-1.5">
-        {assignee ? <span aria-label={`Assigned to ${assignee}`} title={assignee}><PersonAvatar name={assignee} size="xs" className="ring-0" /></span> : null}
-        {movable ? <select aria-label={`Status: ${task.title}`} value={boardColumn(task)} onChange={e => onMove(e.currentTarget.value as BoardStatus)}
-          className="h-6 rounded border-0 bg-transparent px-1 text-xs text-muted-foreground hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/50">
-          {BOARD_COLUMNS.map(c => <option key={c.status} value={c.status}>{c.name}</option>)}
-        </select> : null}
-      </span>
-    </div>
-  </li>;
+      {assignee ? <span aria-label={`Assigned to ${assignee}`} title={assignee} className="ml-auto"><PersonAvatar name={assignee} size="xs" className="ring-0" /></span> : null}
+    </span> : null}
+  </div>;
 }
 
 /**

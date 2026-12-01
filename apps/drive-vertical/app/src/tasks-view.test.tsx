@@ -5,6 +5,7 @@ import { addDays, instantOf, today } from './schedule-dates';
 import { SaveFailures } from './save-status';
 import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
 import { rhythmLabel } from './shopping-list';
+import type { SubKanban } from '@substrat-run/elements/kanban';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
@@ -678,7 +679,9 @@ describe('quick add', () => {
 
 describe('the tasks board', () => {
   const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
-  const column = (name: string) => screen.getByRole('region', { name });
+  const kanban = () => document.querySelector('sub-kanban') as SubKanban;
+  /** The titles in a column, as the board draws it. */
+  const column = (status: string) => (kanban().board.get(status) ?? []).map(key => key.slice(key.indexOf(':') + 1));
 
   it('shows To do, In progress and Done, reads finished tasks too, and is remembered on this device', async () => {
     const fetch = mockApi([
@@ -692,38 +695,44 @@ describe('the tasks board', () => {
     expect(screen.getByText('In progress')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Board' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks?show=all', expect.anything()));
-    expect(await within(column('Done')).findByText('Pay rent')).toBeTruthy();
-    expect(within(column('To do')).getByText('Book dentist')).toBeTruthy();
-    expect(within(column('In progress')).getByText('Paint the fence')).toBeTruthy();
+    await waitFor(() => expect(column('completed')).toEqual(['t3']));
+    expect(column('needs-action')).toEqual(['t1']);
+    expect(column('in-process')).toEqual(['t2']);
+    expect(kanban().columns.map(c => c.label)).toEqual(['To do', 'In progress', 'Done']);
+    // Each card is drawn by the view.
+    expect(await screen.findByText('Pay rent')).toBeTruthy();
     expect(screen.queryByLabelText('Show completed')).toBeNull();
     expect(localStorage.getItem('canopy.tasks.layout')).toBe('board');
   });
 
-  it('moves a card to another column by its status menu', async () => {
+  it('gives a moved card its column’s status', async () => {
     localStorage.setItem('canopy.tasks.layout', 'board');
     const fetch = mockApi([task({ id: 't1', title: 'Book dentist', revision: 2 })]);
     render(<TasksView />);
-    await within(await screen.findByRole('region', { name: 'To do' })).findByText('Book dentist');
-    fireEvent.change(screen.getByLabelText('Status: Book dentist'), { target: { value: 'in-process' } });
+    await waitFor(() => expect(column('needs-action')).toEqual(['t1']));
+    expect(await kanban().moveTo('here:t1', 'in-process')).toBe(true);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
       method: 'PATCH', body: JSON.stringify({ revision: 2, status: 'in-process' }),
     })));
-    expect(within(column('In progress')).getByText('Book dentist')).toBeTruthy();
+    await waitFor(() => expect(column('in-process')).toEqual(['t1']));
   });
 
-  it('moves a card dropped on another column', async () => {
+  it('keeps a viewer’s cards where they are', async () => {
     localStorage.setItem('canopy.tasks.layout', 'board');
-    const fetch = mockApi([task({ id: 't1', title: 'Book dentist' })]);
+    mockApi([task({ id: 't1', title: 'Book dentist' })], { canWrite: false });
     render(<TasksView />);
-    const card = (await screen.findByText('Book dentist')).closest('li')!;
-    const dataTransfer = { setData: vi.fn(), effectAllowed: '', dropEffect: '' };
-    fireEvent.dragStart(card, { dataTransfer });
-    fireEvent.dragOver(column('Done'), { dataTransfer });
-    fireEvent.drop(column('Done'), { dataTransfer });
-    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
-      method: 'PATCH', body: JSON.stringify({ revision: 1, status: 'completed' }),
-    })));
-    expect(within(column('Done')).getByText('Book dentist')).toBeTruthy();
+    await waitFor(() => expect(column('needs-action')).toEqual(['t1']));
+    expect(kanban().canDrag!(kanban().cards[0]!)).toBe(false);
+  });
+
+  it('opens a card that is clicked', async () => {
+    localStorage.setItem('canopy.tasks.layout', 'board');
+    mockApi([task({ id: 't1', title: 'Book dentist' })]);
+    render(<TasksView />);
+    await waitFor(() => expect(column('needs-action')).toEqual(['t1']));
+    kanban().dispatchEvent(new CustomEvent('sub-card-open', { detail: { card: kanban().cards[0] } }));
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect((screen.getByLabelText('Title') as HTMLInputElement).value).toBe('Book dentist');
   });
 
   it('keeps Done to the last week until older ones are asked for', async () => {
@@ -731,14 +740,15 @@ describe('the tasks board', () => {
     mockApi([
       task({ id: 't1', title: 'Pay rent', status: 'completed', completedAt: daysAgo(2) }),
       task({ id: 't2', title: 'File taxes', status: 'completed', completedAt: daysAgo(30) }),
+      task({ id: 't3', title: 'Renew passport', status: 'completed', completedAt: daysAgo(1) }),
     ]);
     render(<TasksView />);
-    expect(await within(await screen.findByRole('region', { name: 'Done' })).findByText('Pay rent')).toBeTruthy();
-    expect(screen.queryByText('File taxes')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Show 1 older' }));
-    expect(within(column('Done')).getByText('File taxes')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Show only the last week' }));
-    expect(screen.queryByText('File taxes')).toBeNull();
+    // Latest first.
+    await waitFor(() => expect(column('completed')).toEqual(['t3', 't1']));
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 older in Done' }));
+    await waitFor(() => expect(column('completed')).toEqual(['t3', 't1', 't2']));
+    fireEvent.click(screen.getByRole('button', { name: 'Show only the last week in Done' }));
+    await waitFor(() => expect(column('completed')).toEqual(['t3', 't1']));
   });
 
   it('sets a task in progress from its dialog', async () => {

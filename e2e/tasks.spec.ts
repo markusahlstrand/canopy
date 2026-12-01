@@ -138,7 +138,7 @@ test('a new task reads its date and person from the title', async ({ page }, inf
   await expect(list.getByText(`${title} imorgon`)).toHaveCount(0);
 });
 
-// The board moves a task by its status, by dragging on a desktop and from the card's menu anywhere.
+// The board is Substrat's `<sub-kanban>`: a card dragged to another column takes its status.
 test('tasks show as a board with To do, In progress and Done', async ({ page }, info) => {
   const prefix = info.project.name;
   const start = `${prefix} Board start`, under = `${prefix} Board under way`, finish = `${prefix} Board finish`;
@@ -149,14 +149,38 @@ test('tasks show as a board with To do, In progress and Done', async ({ page }, 
   await saved(page);
 
   await list.getByRole('button', { name: 'Board', exact: true }).click();
-  const column = (name: string) => list.getByRole('region', { name, exact: true });
-  await expect(row(column('To do'), start)).toBeVisible();
+  const board = list.locator('sub-kanban');
+  const column = (name: string) => board.getByRole('region', { name, exact: true });
+  const card = (title: string) => board.getByText(title, { exact: true });
+  /** The titles of the cards in a column, as the board holds them. */
+  const titles = (status: string) => board.evaluate((el: HTMLElement & { board: Map<string, string[]>; cards: { key: string; task: { title: string } }[] }, at) =>
+    (el.board.get(at) ?? []).map(key => el.cards.find(c => c.key === key)!.task.title), status);
+  async function drag(title: string, to: string) {
+    // Other tests' tasks share the space: the card may be further down its column.
+    await card(title).scrollIntoViewIfNeeded();
+    const from = (await card(title).boundingBox())!, target = (await column(to).boundingBox())!;
+    const width = page.viewportSize()!.width;
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    // On a phone the next column only shows at the edge: aim at what is on screen of it.
+    await page.mouse.move(Math.min(target.x + target.width / 2, width - 12), Math.max(target.y + 40, from.y), { steps: 12 });
+    await page.mouse.up();
+  }
+  await expect(column('To do')).toBeVisible();
+  await expect.poll(() => titles('needs-action')).toContain(start);
 
-  await list.getByLabel(`Status: ${under}`, { exact: true }).selectOption({ label: 'In progress' });
-  await expect(row(column('In progress'), under)).toBeVisible();
-  if (info.project.name.includes('mobile')) await list.getByLabel(`Status: ${finish}`, { exact: true }).selectOption({ label: 'Done' });
-  else await row(column('To do'), finish).dragTo(column('Done'));
-  await expect(row(column('Done'), finish)).toBeVisible();
+  await drag(under, 'In progress');
+  await expect.poll(() => titles('in-process')).toContain(under);
+  if (!prefix.includes('mobile')) {
+    await drag(finish, 'Done');
+    await expect.poll(() => titles('completed')).toContain(finish);
+  } else {
+    // A phone's columns are a swipe apart: Done is moved to from the task itself.
+    await card(finish).click();
+    await page.getByRole('dialog').getByLabel('Status', { exact: true }).selectOption({ label: 'Done' });
+    await page.getByRole('dialog').getByRole('button', { name: 'Save', exact: true }).click();
+    await expect.poll(() => titles('completed')).toContain(finish);
+  }
   await saved(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   if (process.env.BOARD_SHOTS) await page.screenshot({ path: `${process.env.BOARD_SHOTS}/board-${prefix}.png` });
@@ -164,8 +188,12 @@ test('tasks show as a board with To do, In progress and Done', async ({ page }, 
   // Read again, it is still a board and the moves were saved.
   await page.reload();
   await nav(page, 'Tasks');
-  await expect(row(column('In progress'), under)).toBeVisible();
-  await expect(row(column('Done'), finish)).toBeVisible();
+  await expect.poll(() => titles('in-process')).toContain(under);
+  await expect.poll(() => titles('completed')).toContain(finish);
+  // A click opens the task.
+  await card(start).click();
+  await expect(page.getByRole('dialog').getByLabel('Title', { exact: true })).toHaveValue(start);
+  await page.keyboard.press('Escape');
   // The list still says what is under way.
   await list.getByRole('button', { name: 'List', exact: true }).click();
   await expect(row(list, under).getByText('In progress', { exact: true })).toBeVisible();
