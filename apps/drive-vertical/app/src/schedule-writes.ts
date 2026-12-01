@@ -37,12 +37,12 @@ export function scheduleErrorText(error: unknown, what: 'task' | 'event'): strin
 }
 
 /**
- * The tasks with the changes applied; one being created leads the list. `space` says whose list
+ * The tasks with the changes applied; one being created goes where a read will have it. `space` says whose list
  * this is when it is not the space on screen, so a task added elsewhere lands only there.
  */
 export function patchTasks(tasks: Task[], patches: readonly SchedulePatch[], space?: string): Task[] {
   return patches.reduce((rows, patch) => {
-    if (patch.kind === 'task-add') return patch.space !== space || rows.some(t => t.id === patch.task.id) ? rows : [patch.task, ...rows];
+    if (patch.kind === 'task-add') return patch.space !== space || rows.some(t => t.id === patch.task.id) ? rows : follow(rows, patch.task);
     if (patch.kind === 'task-change') return rows.map(t => (t.id === patch.id ? { ...t, ...patch.change } : t));
     if (patch.kind === 'task-remove') return rows.filter(t => t.id !== patch.id);
     if (patch.kind === 'task-follow') return rows.some(t => t.id === patch.after) ? follow(rows, patch.task) : rows;
@@ -50,11 +50,16 @@ export function patchTasks(tasks: Task[], patches: readonly SchedulePatch[], spa
   }, tasks);
 }
 
-/** `next` where a read will have it: before the first open task due later, or else last. */
+/**
+ * `next` where a read will have it — open tasks come by date, undated last, then oldest first:
+ * a dated one before the first open task due later or undated, an undated one after every open task.
+ */
 function follow(tasks: Task[], next: Task): Task[] {
   if (tasks.some(t => t.id === next.id)) return tasks;
-  const at = tasks.findIndex(t => t.status !== 'completed' && t.status !== 'cancelled' && (t.due === null || t.due > next.due!));
-  return tasks.toSpliced(at === -1 ? tasks.length : at, 0, next);
+  const open = (t: Task) => t.status !== 'completed' && t.status !== 'cancelled';
+  // A task ticked off here keeps its place until the next read, so the open ones need not all come first.
+  const later = next.due === null ? -1 : tasks.findIndex(t => open(t) && (t.due === null || t.due > next.due!));
+  return tasks.toSpliced(later !== -1 ? later : tasks.findLastIndex(open) + 1, 0, next);
 }
 
 export function patchEvents(events: CalendarEvent[], patches: readonly SchedulePatch[]): CalendarEvent[] {
