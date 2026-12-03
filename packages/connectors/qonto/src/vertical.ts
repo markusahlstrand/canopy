@@ -15,8 +15,9 @@ export function qontoConnectorDefinition(config: Pick<QontoSyncOptions, 'apiBase
     monogram: 'Q',
     fields: [
       { key: 'login', label: 'Login', secret: false },
-      { key: 'secretKey', label: 'Secret key', secret: true },
-    ] satisfies { key: keyof QontoSecret; label: string; secret: boolean }[],
+      // D-81: the key rides the `Authorization` header to the Qonto API, and nowhere else.
+      { key: 'secretKey', label: 'Secret key', secret: true, sentTo: { hosts: ['thirdparty.qonto.com'] } },
+    ] satisfies { key: keyof QontoSecret; label: string; secret: boolean; sentTo?: { hosts: string[] } }[],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'],
     probeCandidate: (secret, io) => probeQontoSecret(secret, { fetch: io.fetch, ...apiBase }),

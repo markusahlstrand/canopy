@@ -21,7 +21,9 @@ export function a3docConnectorDefinition(
     fields: [
       { key: 'companyCode', label: 'Company code', secret: false },
       { key: 'user', label: 'User', secret: false },
-      { key: 'password', label: 'Password', secret: true },
+      // D-81: the password travels only in the login body to the a3doc API, whose host the
+      // address provider names at runtime — always under these, the vertical's declared outbound.
+      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['*.a3software.com', '*.wolterskluwer.es'] } },
       { key: 'customerId', label: 'Customer NIF/CIF for uploads', secret: false, optional: true },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
