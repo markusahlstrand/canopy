@@ -227,6 +227,9 @@ importers:
       '@substrat-run/adapter-sqlite':
         specifier: ^0.220.0
         version: 0.220.0(zod@4.6.7)
+      '@substrat-run/model-emit':
+        specifier: ^0.17.0
+        version: 0.17.0(zod@4.6.7)
       '@tailwindcss/vite':
         specifier: ^4.3.3
         version: 4.3.3(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -2542,6 +2545,11 @@ packages:
     peerDependencies:
       zod: ^4.4.0
 
+  '@substrat-run/contracts@0.227.0':
+    resolution: {integrity: sha512-qBbToXfDMzZX4AtHk7MUh6a6aE5fSidfs4QI8iXghGPOXAks/mWO6n+60xAgDb1ynU8NumHOTKJCOFulGwhTng==}
+    peerDependencies:
+      zod: ^4.4.0
+
   '@substrat-run/control-plane-client@0.11.0':
     resolution: {integrity: sha512-JRf2vOmuN0sJIIUId4uhhEUne9LC+k69k4wJsHN6DtOJKuVJJEnkAt0VSGdHeNhYQGV+XZJD+vnFJnFHz9t8Fg==}
     engines: {node: '>=20'}
@@ -2557,6 +2565,12 @@ packages:
 
   '@substrat-run/kernel@0.220.0':
     resolution: {integrity: sha512-wwhrAPeiMDnuvv+rtXEX1KpruuIDCxItJ1++7ulStpUQddBMLXwvENdH8LEtNc8Kp3W4Zj9mGgJVFwmBkIeEOQ==}
+
+  '@substrat-run/model-emit@0.17.0':
+    resolution: {integrity: sha512-on0ob1lJsHvJe3DbYslTPh+2iijMh2sUd4d7m6lS6D/lthbieVREhfQ7U3neM9n+N/qRX7up1B1fje081JEgnQ==}
+    engines: {node: '>=22.5'}
+    peerDependencies:
+      zod: ^4.4.0
 
   '@substrat-run/model-providers@0.6.2':
     resolution: {integrity: sha512-5h7rBWdg0FsSwl5cAx1iX8bn7bPVBURMjEEaJ4tq/Bta+iE+mszDMUQ+tou4W6i9JS2E17wD0HaV8v83ysju/Q==}
@@ -6686,6 +6700,10 @@ snapshots:
     dependencies:
       zod: 4.6.7
 
+  '@substrat-run/contracts@0.227.0(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
+
   '@substrat-run/control-plane-client@0.11.0(zod@4.6.7)':
     dependencies:
       '@substrat-run/contracts': 0.217.0(zod@4.6.7)
@@ -6718,6 +6736,11 @@ snapshots:
       '@substrat-run/contracts': 0.217.0(zod@4.6.7)
     transitivePeerDependencies:
       - zod
+
+  '@substrat-run/model-emit@0.17.0(zod@4.6.7)':
+    dependencies:
+      '@substrat-run/contracts': 0.227.0(zod@4.6.7)
+      zod: 4.6.7
 
   '@substrat-run/model-providers@0.6.2(zod@4.6.7)':
     dependencies:

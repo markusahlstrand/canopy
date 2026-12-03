@@ -44,6 +44,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261030.1",
     "@substrat-run/adapter-sqlite": "^0.220.0",
+    "@substrat-run/model-emit": "^0.17.0",
     "@tailwindcss/vite": "^4.3.3",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",

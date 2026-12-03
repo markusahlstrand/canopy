@@ -13,6 +13,11 @@
  * declares. Deterministic: `emitModel` sorts entities and their fields, so a
  * reordered declaration is not a spurious diff.
  *
+ * `src/model.ts` re-exports the same `driveModel`: that is the emitter Substrat
+ * itself recognises (D-76) — `substrat surface` and the platform build re-emit
+ * model.json from it and refuse a release whose copy differs. This gate and that
+ * check render identical bytes, so either catches drift.
+ *
  * The JSON is the artifact of record — everything downstream should read it
  * rather than the TypeScript, which is what keeps the authoring notation
  * swappable.
