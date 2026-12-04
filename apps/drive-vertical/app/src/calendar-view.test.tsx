@@ -85,7 +85,63 @@ describe('the calendar view', () => {
   });
 });
 
+describe('the week and the day', () => {
+  it('shows a week with its hours: a timed event at its time, all-day events and tasks above', async () => {
+    const fetch = mockApi([
+      event({ id: 'e1', title: 'Däckverkstan', allDay: false, start: instantOf('2026-12-01', '09:00'), end: instantOf('2026-12-01', '10:00') }),
+      event({ id: 'e2', title: 'Office', start: '2026-11-30', end: '2026-12-04' }),
+    ], [{ ...task, due: '2026-12-03' }]);
+    render(<CalendarView initialDay="2026-12-01" initialMode="week" />);
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/calendar?from=2026-11-30&to=2026-12-07', expect.anything()));
+    const tuesday = await screen.findByRole('list', { name: /1 December|December 1/ });
+    expect(within(tuesday).getByText('Däckverkstan')).toBeTruthy();
+    expect(within(tuesday).getByText('09:00–10:00')).toBeTruthy();
+    // 9 in the morning is nine hours down.
+    expect((within(tuesday).getByRole('listitem') as HTMLElement).style.top).toBe(`${9 * 48}px`);
+    expect(within(screen.getByLabelText(/All day, .*(3 December|December 3)/)).getByText('Pay invoice')).toBeTruthy();
+    expect(screen.getAllByText('Office').length).toBe(5);
+  });
+
+  it('steps a week at a time, and opens one day from its heading', async () => {
+    const fetch = mockApi([], []);
+    render(<CalendarView initialDay="2026-12-01" initialMode="week" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Next week' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/calendar?from=2026-12-07&to=2026-12-14', expect.anything()));
+    fireEvent.click(screen.getByRole('button', { name: /Show .*(9 December|December 9)/ }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/calendar?from=2026-12-09&to=2026-12-10', expect.anything()));
+    expect(screen.getByRole('button', { name: 'Day' }).getAttribute('aria-pressed')).toBe('true');
+    expect(localStorage.getItem('canopy.calendar.mode')).toBe('day');
+    fireEvent.click(screen.getByRole('button', { name: 'Next day' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/calendar?from=2026-12-10&to=2026-12-11', expect.anything()));
+    localStorage.clear();
+  });
+
+  it('starts a new event at the hour clicked', async () => {
+    const fetch = mockApi([], []);
+    render(<CalendarView initialDay="2026-12-01" initialMode="day" />);
+    fireEvent.click(await screen.findByRole('button', { name: /New event on .* at 09:00/ }));
+    expect((screen.getByLabelText('Start time') as HTMLInputElement).value).toBe('09:00');
+    expect((screen.getByLabelText('End time') as HTMLInputElement).value).toBe('10:00');
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'Däckverkstan' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/events', expect.objectContaining({ method: 'POST' })));
+    const body = JSON.parse(fetch.mock.calls.find(([url, init]) => url === '/api/events' && init?.method === 'POST')![1]!.body as string);
+    expect(body).toMatchObject({ title: 'Däckverkstan', start: instantOf('2026-12-01', '09:00'), end: instantOf('2026-12-01', '10:00') });
+  });
+});
+
 describe('the event form', () => {
+  it('starts an hour long from the time picked, into the next day late at night', () => {
+    expect(formOf(undefined, '2026-12-05', '14:30')).toMatchObject({ startDate: '2026-12-05', startTime: '14:30', endDate: '2026-12-05', endTime: '15:30' });
+    expect(formOf(undefined, '2026-12-05', '23:00')).toMatchObject({ startTime: '23:00', endDate: '2026-12-06', endTime: '00:00' });
+    // The night the clocks go back (Europe and the US): still a span that can be saved.
+    for (const day of ['2026-10-25', '2026-11-01']) {
+      const form = formOf(undefined, day, '01:00');
+      expect(form).toMatchObject({ startTime: '01:00', endTime: '02:00' });
+      expect(inputOf({ ...form, title: 'x' })).not.toBeTypeOf('string');
+    }
+  });
+
   it('refuses a span that ends before it starts', () => {
     const form = formOf(undefined, '2026-12-05');
     expect(inputOf({ ...form, title: '' })).toBe('Give the event a title.');

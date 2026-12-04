@@ -319,7 +319,7 @@ function withCalendar(
 function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): SavedSchedule | null {
   const hasTask = (id: string) => [before.tasks ?? [], before.due, ...Object.values(before.onList)].some(rows => rows.some(t => t.id === id));
   const hasEvent = (id: string) => before.events.some(e => e.id === id);
-  if (patch.kind === 'event-add') return home ? { ...before, events: patchEvents(before.events, [patch]).sort(byStart) } : null;
+  if (patch.kind === 'event-add') return home ? { ...before, events: patchEvents(before.events, [patch], patch.space).sort(byStart) } : null;
   if (patch.kind === 'event-change' || patch.kind === 'event-remove') {
     return hasEvent(patch.id) ? { ...before, events: patchEvents(before.events, [patch]).sort(byStart) } : null;
   }
@@ -346,7 +346,7 @@ onSettled('schedule', (write, outcome) => {
   if (!outcome.ok) return;
   for (const patch of landedSchedule(write.patch as SchedulePatch, outcome.value)) {
     // A new row goes to the space it was sent to; every other change finds its row by id.
-    const home = spaceKey(patch.kind === 'task-add' && patch.space ? patch.space : write.site);
+    const home = spaceKey((patch.kind === 'task-add' || patch.kind === 'event-add') && patch.space ? patch.space : write.site);
     keep([...copy.spaces].flatMap(([key, before]) => {
       const after = withSaved(before, patch, key === home);
       return after ? [[key, after] as const] : [];

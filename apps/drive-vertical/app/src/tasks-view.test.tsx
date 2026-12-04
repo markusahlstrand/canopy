@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TasksView } from './tasks-view';
-import { addDays, today } from './schedule-dates';
+import { addDays, instantOf, today } from './schedule-dates';
 import { SaveFailures } from './save-status';
 import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
 import { rhythmLabel } from './shopping-list';
@@ -68,6 +68,42 @@ describe('the tasks view', () => {
       method: 'POST', body: JSON.stringify({ title: 'Renew passport', due: '2026-12-20' }),
     })));
     expect(await screen.findByText('Renew passport')).toBeTruthy();
+  });
+
+  it('adds an appointment with a time to the calendar instead of the list', async () => {
+    const fetch = mockApi([]);
+    render(<TasksView />);
+    const field = await screen.findByLabelText('New task');
+    fireEvent.change(field, { target: { value: 'Däckverkstan idag kl 9' } });
+    expect(screen.getByText(/An appointment: it goes to the calendar, Today 09:00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add to calendar' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/events', expect.objectContaining({ method: 'POST' })));
+    const body = JSON.parse(fetch.mock.calls.find(([url, init]) => url === '/api/events' && init?.method === 'POST')![1]!.body as string);
+    expect(body).toMatchObject({ title: 'Däckverkstan', allDay: false, start: instantOf(today(), '09:00'), end: instantOf(today(), '10:00') });
+    expect(fetch.mock.calls.some(([url, init]) => url === '/api/tasks' && init?.method === 'POST')).toBe(false);
+    expect(screen.getByRole('status').textContent).toContain('Added “Däckverkstan” to the calendar, Today 09:00.');
+  });
+
+  it('keeps it a task, time and all, when a repeat is picked beside the field', async () => {
+    const fetch = mockApi([]);
+    render(<TasksView />);
+    fireEvent.change(await screen.findByLabelText('New task'), { target: { value: 'Träning kl 18' } });
+    expect(screen.getByRole('button', { name: 'Add to calendar' })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Repeat'), { target: { value: 'weekly' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({ method: 'POST' })));
+    const body = JSON.parse(fetch.mock.calls.find(([url, init]) => url === '/api/tasks' && init?.method === 'POST')![1]!.body as string);
+    expect(body).toMatchObject({ title: 'Träning kl 18', recurrence: { frequency: 'weekly', interval: 1 } });
+    expect(fetch.mock.calls.some(([url]) => url === '/api/events')).toBe(false);
+  });
+
+  it('says that a person picked for an appointment is left out', async () => {
+    mockApi([], { people: [edda] });
+    render(<TasksView />);
+    fireEvent.change(await screen.findByLabelText('New task'), { target: { value: 'Dentist at 9am' } });
+    await screen.findByRole('option', { name: 'Edda' });
+    fireEvent.change(screen.getByLabelText('Assign to'), { target: { value: 'p2' } });
+    expect(screen.getByText(/so Edda is left out/)).toBeTruthy();
   });
 
   it('adds a repeating task, starting today when no date is given', async () => {

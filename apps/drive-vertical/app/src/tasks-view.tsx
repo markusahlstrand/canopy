@@ -23,10 +23,10 @@ import {
 } from '@canopy/ui';
 import {
   ApiError, createTaskList, currentSite, deleteTaskList, updateTaskList,
-  type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
+  type EventInput, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
 } from './api';
 import { ShoppingAdd } from './shopping-list';
-import { dueLabel, REPEATS, repeatLabel, today } from './schedule-dates';
+import { dueLabel, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
 import { completing, parseQuickAdd, tokenKey, type QuickKind, type QuickToken } from './quick-add';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
@@ -326,7 +326,8 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
       // Until the list on screen is known, a new task would land on the space's own.
       : canWrite && (all || !listId || current) ? <NewTaskForm lists={writable} chooseSpace={all}
       // A list named in the title (`#Errands`) wins over the one on screen.
-      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current && !input.listId ? { ...input, listId: current.id } : input, list.other); }} /> : null}
+      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current && !input.listId ? { ...input, listId: current.id } : input, list.other); }}
+      onAddEvent={(list, input) => { setError(null); void scheduleWrites.addEvent(input, list.other); }} /> : null}
     {error ?? readError ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error ?? readError}</p> : null}
     {offline ? <SavedCopyNote onRetry={() => void reload()}>
       {!listed ? 'No tasks are saved on this device yet.'
@@ -428,9 +429,13 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
  * The title can say the rest (`quick-add.ts`): "beställa starlink imorgon +Anna #Ärenden". What
  * it reads shows as chips under the field, each of which turns back into words when clicked, and
  * the pickers beside it show what was read; picking there instead puts the words back.
+ *
+ * A time of day makes it an appointment, not a task: "däckverkstan idag kl 9" goes to the space's
+ * calendar as an event from 9 to 10, and the form says so before and after.
  */
-function NewTaskForm({ lists, chooseSpace, onAdd }: {
+function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
   lists: SpaceList[]; chooseSpace: boolean; onAdd: (list: SpaceList, input: NewTask) => void;
+  onAddEvent: (list: SpaceList, input: EventInput) => void;
 }) {
   const [title, setTitle] = useState('');
   const [caret, setCaret] = useState(0);
@@ -444,6 +449,8 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
   const [assignee, setAssignee] = useState('');
   const [highlight, setHighlight] = useState(0);
   const [closed, setClosed] = useState(false);
+  // What the last event added was, said until typing starts again: it left this list for the calendar.
+  const [added, setAdded] = useState<string | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const choice = chooseSpace ? picked : null;
   const list = choice ? lists.find(l => l.key === choice.key) ?? null : lists.find(l => !l.other) ?? lists[0]!;
@@ -454,8 +461,9 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
   // Shopping lists take what is bought on their own page: a task sent to one would vanish from here.
   const taskLists = useMemo(() => (list?.lists ?? []).filter(l => l.kind === 'tasks'), [list]);
   const now = today();
-  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: taskLists, ignored }),
-    [title, now, people, list, taskLists, ignored]);
+  // A repeat picked beside the field keeps it a task, with any time left in the title.
+  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: taskLists, ignored, repeating: frequency !== '' }),
+    [title, now, people, list, taskLists, ignored, frequency]);
   const said = <K extends QuickKind>(kind: K) => read.tokens.find((token): token is Extract<QuickToken, { kind: K }> => token.kind === kind);
   /** Put a part back into words, so a pick beside the field is what counts. */
   const unsay = (kind: QuickKind) => {
@@ -484,9 +492,19 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(before.length, before.length); });
   };
 
+  // An event has no one assigned and sits on no list yet: what was said or picked of those stays unused.
+  const unused = !read.time ? [] : [
+    ...read.tokens.filter(token => token.kind === 'person' || token.kind === 'list').map(token => token.text),
+    ...(whom && !read.assignee ? [people.find(person => person.principal === whom)?.name ?? 'the person picked'] : []),
+  ];
+  const eventWhen = read.time ? `${dueLabel(when || now, now).text} ${read.time.at}${read.time.until ? `–${read.time.until}` : ''}` : '';
+
   const submit = () => {
     if (!read.title || !list) return;
-    onAdd(list, {
+    if (read.time) {
+      onAddEvent(list, { title: read.title, allDay: false, ...timedSpan(when || now, read.time.at, read.time.until), timeZone: viewerTimeZone() });
+      setAdded(`Added “${read.title}” to the calendar, ${eventWhen}.`);
+    } else onAdd(list, {
       title: read.title,
       // A repeat counts from a date: without one, it starts today.
       ...(repeats ? { due: when || now, recurrence: read.recurrence ?? { frequency: repeats, interval: 1 } } : { due: when || null }),
@@ -519,7 +537,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
         aria-activedescendant={offering ? `quick-add-offer-${Math.min(highlight, offers.length - 1)}` : undefined}
         onChange={e => {
           const value = e.currentTarget.value, lower = value.toLowerCase();
-          setTitle(value); track(e); setClosed(false); setHighlight(0);
+          setTitle(value); track(e); setClosed(false); setHighlight(0); setAdded(null);
           // Words turned back into text are read again once they have left the title and come back.
           setIgnored(current => {
             const kept = [...current].filter(key => lower.includes(key.slice(key.indexOf(':') + 1)));
@@ -547,19 +565,24 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
     <Input type="date" value={when} onChange={e => { unsay('date'); setDue(e.currentTarget.value); }}
       aria-label="Due date" className="w-40" />
     <RepeatSelect value={repeats} onChange={next => { unsay('repeat'); setFrequency(next); if (next && !when) setDue(now); }} />
-    <Button type="submit" size="sm" disabled={!read.title || !list}><Icon name="plus" size={15} /> Add</Button>
+    <Button type="submit" size="sm" disabled={!read.title || !list}>
+      <Icon name={read.time ? 'calendar-plus' : 'plus'} size={15} /> {read.time ? 'Add to calendar' : 'Add'}
+    </Button>
     {read.tokens.length > 0 ? <ul aria-label="Read from the title" className="flex basis-full flex-wrap gap-1.5">
       {read.tokens.map(token => <li key={`${token.kind}:${token.start}`}>
         <button type="button" onClick={() => setIgnored(current => new Set(current).add(tokenKey(token)))}
           aria-label={`${tokenLabel(token, now)}, from “${token.text}”. Keep as text`} title={`Keep “${token.text}” as text`}
           className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/15">
           {token.kind === 'person' ? <PersonAvatar name={token.name} size="xs" className="ring-0" />
-            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : 'hash'} size={12} />}
+            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : token.kind === 'time' ? 'clock' : 'hash'} size={12} />}
           {tokenLabel(token, now)}
           <Icon name="x" size={12} className="opacity-60" />
         </button>
       </li>)}
     </ul> : null}
+    {read.time ? <p className="basis-full text-xs text-muted-foreground">
+      An appointment: it goes to the calendar, {eventWhen}.{unused.length ? ` Events have no one assigned or list yet, so ${unused.join(' and ')} is left out.` : ''}
+    </p> : added ? <p role="status" className="basis-full text-xs text-muted-foreground">{added}</p> : null}
   </form>;
 }
 
@@ -567,6 +590,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd }: {
 function tokenLabel(token: QuickToken, now: string): string {
   switch (token.kind) {
     case 'date': return dueLabel(token.due, now).text;
+    case 'time': return token.until ? `${token.at}–${token.until}` : token.at;
     case 'repeat': return token.due ? `${repeatLabel(token.recurrence)} from ${dueLabel(token.due, now).text}` : repeatLabel(token.recurrence);
     case 'person': return token.name;
     case 'list': return token.name;
