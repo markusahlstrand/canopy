@@ -725,6 +725,14 @@ describe('the tasks board', () => {
     expect(kanban().canDrag!(kanban().cards[0]!)).toBe(false);
   });
 
+  it('says in words what a card’s icons mean', async () => {
+    localStorage.setItem('canopy.tasks.layout', 'board');
+    mockApi([task({ id: 't1', title: 'Water plants', due: '2026-12-07', notes: 'The big ones', recurrence: { frequency: 'weekly', interval: 2 } })]);
+    render(<TasksView />);
+    expect(await screen.findByText('Repeats every 2 weeks')).toBeTruthy();
+    expect(screen.getByText('Has notes')).toBeTruthy();
+  });
+
   it('opens a card that is clicked', async () => {
     localStorage.setItem('canopy.tasks.layout', 'board');
     mockApi([task({ id: 't1', title: 'Book dentist' })]);

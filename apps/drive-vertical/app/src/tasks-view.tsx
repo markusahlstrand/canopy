@@ -481,7 +481,7 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
           </span>
           {task.status === 'in-process' ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">In progress</span> : null}
           {onList ? <span className="hidden max-w-32 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{onList}</span> : null}
-          {task.notes ? <Icon name="note" size={14} className="shrink-0 text-muted-foreground" aria-label="Has notes" /> : null}
+          {task.notes ? <span className="inline-flex shrink-0 text-muted-foreground"><Icon name="note" size={14} /><span className="sr-only">Has notes</span></span> : null}
           {task.recurrence ? <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
             <Icon name="repeat" size={12} />{repeatLabel(task.recurrence)}
           </span> : null}
@@ -590,8 +590,9 @@ function BoardCardBody({ card: { list, task }, saving, spaceName, showList }: { 
       </span> : null}
       {onList ? <span className="max-w-32 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{onList}</span> : null}
       {task.due ? <DueBadge due={task.due} done={done} /> : null}
-      {task.recurrence ? <Icon name="repeat" size={12} className="text-muted-foreground" aria-label={repeatLabel(task.recurrence)} /> : null}
-      {task.notes ? <Icon name="note" size={12} className="text-muted-foreground" aria-label="Has notes" /> : null}
+      {/* `Icon` takes no label: what it means is said in words a screen reader reads. */}
+      {task.recurrence ? <span className="inline-flex text-muted-foreground"><Icon name="repeat" size={12} /><span className="sr-only">{`Repeats ${repeatLabel(task.recurrence).toLowerCase()}`}</span></span> : null}
+      {task.notes ? <span className="inline-flex text-muted-foreground"><Icon name="note" size={12} /><span className="sr-only">Has notes</span></span> : null}
       {assignee ? <span aria-label={`Assigned to ${assignee}`} title={assignee} className="ml-auto"><PersonAvatar name={assignee} size="xs" className="ring-0" /></span> : null}
     </span> : null}
   </div>;
