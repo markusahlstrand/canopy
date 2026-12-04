@@ -20,7 +20,8 @@ export function s3ConnectorDefinition(config: { journalOperation: string } & S3O
     fields: [
       { key: 'bucket', label: 'Bucket', secret: false },
       { key: 'accessKeyId', label: 'Access key ID', secret: false },
-      { key: 'secretAccessKey', label: 'Secret access key', secret: true },
+      // D-81: SigV4 signs with this key locally; the key itself is never sent anywhere.
+      { key: 'secretAccessKey', label: 'Secret access key', secret: true, sentTo: { hosts: [] } },
       { key: 'region', label: 'Region', secret: false, placeholder: 'us-east-1 (auto for R2)', optional: true },
       { key: 'endpoint', label: 'Endpoint', secret: false, placeholder: 'Blank for AWS; https://<account>.r2.cloudflarestorage.com', optional: true },
     ],
