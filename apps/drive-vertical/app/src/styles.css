@@ -73,3 +73,14 @@
   background: hsl(var(--primary) / 0.1);
   box-shadow: inset 0 0 0 2px hsl(var(--primary));
 }
+
+/* The tasks board is `<sub-kanban>`: its three columns share a wide screen, and on a phone one
+   fills most of it, the next showing at the edge to say there is more to swipe to. */
+.canopy-board {
+  display: block;
+  min-height: 0;
+  flex: 1;
+  --sub-kanban-column-width: min(18rem, 82vw);
+  --sub-kanban-column-grow: 1;
+  --wa-color-surface-default: hsl(var(--card));
+}
