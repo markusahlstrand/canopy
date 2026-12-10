@@ -9,9 +9,11 @@ import { TAKEN_RETRY_MS } from '@canopy/scope-drive';
 const tenantId = '01JZ00000000000000000TEN01' as TenantId, scopeId = '01JZ00000000000000000SC001' as ScopeId;
 const CONNECTION = '01JZ00000000000000000C0N01', OTHER = '01JZ00000000000000000C0N02';
 
-function world(options: { manager?: boolean; prior?: DriveSource | null; refuse?: { path: string; status: number; error: string; connectionIds?: string[] } } = {}) {
+function world(options: { manager?: boolean; prior?: DriveSource | null; backups?: Record<string, string[]>; refuse?: { path: string; status: number; error: string; connectionIds?: string[] } } = {}) {
   let source: DriveSource | null = options.prior ?? null;
   const calls: { path: string; body: Record<string, unknown> }[] = [];
+  /** Each connection's backup folders, as the platform holds them on its binding. */
+  const bound = new Map<string, string[]>(Object.entries(options.backups ?? {}));
   const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.push({ path, body });
@@ -19,10 +21,14 @@ function world(options: { manager?: boolean; prior?: DriveSource | null; refuse?
     const boundAt = '2026-10-31T10:00:00.000Z';
     switch (path) {
       case '/internal/connections/upsert': return Response.json({ connectionId: CONNECTION, created: true, granted: [] });
-      case '/internal/connections/bind': return Response.json({ connectionId: body.connectionId, scopeId, options: { folder: 'Facturas/2026', containerId: 7, canUpload: true }, boundAt });
+      case '/internal/connections/bind': {
+        const asked = body.options as { folder?: string; backup?: string[] };
+        if (asked.backup) bound.set(String(body.connectionId), asked.backup);
+        return Response.json({ connectionId: body.connectionId, scopeId, options: { folder: 'Facturas/2026', containerId: 7, canUpload: true, ...(asked.backup ? { backup: asked.backup } : {}) }, boundAt });
+      }
       case '/internal/connections/unbind': return Response.json({ connectionId: body.connectionId, scopeId, unbound: true });
       case '/internal/connections/sync': return Response.json({ bindings: [{ connectionId: CONNECTION, outcome: 'landed', at: boundAt, pending: false }] });
-      case '/internal/connections/bindings': return Response.json({ bindings: [{ connectionId: CONNECTION, provider: 'canopy.a3doc', status: 'active', options: {}, boundAt, lastSyncedAt: boundAt, lastError: null }] });
+      case '/internal/connections/bindings': return Response.json({ bindings: [CONNECTION, OTHER].map((id) => ({ connectionId: id, provider: source?.provider ?? 'canopy.a3doc', status: 'active', options: bound.has(id) ? { backup: bound.get(id) } : {}, boundAt, lastSyncedAt: boundAt, lastError: null })) });
     }
     return new Response(null, { status: 404 });
   }) as unknown as typeof fetch;
@@ -43,8 +49,56 @@ function world(options: { manager?: boolean; prior?: DriveSource | null; refuse?
   }));
   const connect = (body: unknown = { companyCode: 'ACME', user: 'ana', password: 'pw', folder: 'Facturas/2026' }) =>
     app.request('/api/source', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  return { app, calls, invoke, connect, source: () => source };
+  const putBackup = (backup: unknown) =>
+    app.request('/api/source/backup', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ backup }) });
+  return { app, calls, invoke, connect, putBackup, source: () => source };
 }
+
+const NAS = { provider: 'canopy.s3', bucket: 'family', accessKeyId: 'AK', secretAccessKey: 'sk', endpoint: 'https://nas.example.com:8443', folder: '/Shared/ ', backup: ['Papers', ' Photos/2026 '] };
+
+describe('an S3 bucket', () => {
+  it('connects with its key, the prefix it mirrors and its backup folders, and says which are backed up', async () => {
+    const w = world({ manager: true });
+    expect((await w.connect(NAS)).status).toBe(200);
+    expect(w.calls[0]!.body).toMatchObject({ provider: 'canopy.s3', label: 'S3 nas.example.com:8443/family', externalAccountRef: 'nas.example.com:8443/family', secret: { bucket: 'family', accessKeyId: 'AK', secretAccessKey: 'sk', endpoint: 'https://nas.example.com:8443', region: 'us-east-1' } });
+    expect(w.calls[0]!.body.secret).not.toHaveProperty('backup');
+    expect(w.calls[1]!.body).toMatchObject({ options: { folder: 'Shared', backup: ['Papers', 'Photos/2026'] } });
+    expect(w.calls[2]!.body).toMatchObject({ provider: 'canopy.s3' });
+    expect(JSON.stringify(w.invoke.mock.calls)).not.toContain('"sk"');
+    expect(await (await w.app.request('/api/source/status')).json()).toMatchObject({ source: { provider: 'canopy.s3' }, backup: ['Papers', 'Photos/2026'] });
+  });
+
+  it('backs up nothing unless asked, and refuses a key without a bucket or an endpoint that is not an address', async () => {
+    const w = world({ manager: true });
+    await w.connect({ ...NAS, backup: undefined, folder: undefined });
+    expect(w.calls[1]!.body).toMatchObject({ options: { folder: '', backup: [] } });
+    for (const bad of [{ ...NAS, bucket: '' }, { ...NAS, endpoint: 'nas.local' }]) expect((await world({ manager: true }).connect(bad)).status).toBe(400);
+  });
+
+  it('changes the backup folders by binding again on the same prefix, and starts a sync', async () => {
+    const w = world({ manager: true, prior: { provider: 'canopy.s3', connectionId: CONNECTION, account: 'nas/family', folder: 'Shared', canUpload: true, boundAt: 'then' } });
+    const res = await w.putBackup(['Papers', 'Photos']);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ backup: ['Papers', 'Photos'] });
+    expect(w.calls.map((c) => c.path)).toEqual(['/internal/connections/bind', '/internal/connections/sync']);
+    expect(w.calls[0]!.body).toMatchObject({ connectionId: CONNECTION, options: { folder: 'Shared', backup: ['Papers', 'Photos'] }, boundBy: 'owner' });
+    expect((await w.putBackup('Papers')).status).toBe(400);
+    expect((await world({ manager: false, prior: w.source() }).putBackup([])).status).toBe(403);
+  });
+
+  it('has backup folders only in an S3 space', async () => {
+    const w = world({ manager: true, prior: { provider: 'canopy.a3doc', connectionId: CONNECTION, account: 'ACME', folder: '', canUpload: true, boundAt: 'then' } });
+    expect((await w.putBackup([])).status).toBe(409);
+    expect(await (await w.app.request('/api/source/status')).json()).toMatchObject({ backup: null });
+  });
+
+  it('puts a replaced bucket back with its own backup folders when the new account fails to bind', async () => {
+    const prior: DriveSource = { provider: 'canopy.s3', connectionId: OTHER, account: 'nas/old', folder: 'Old', canUpload: true, boundAt: 'then' };
+    const w = world({ manager: true, prior, backups: { [OTHER]: ['Keep'] }, refuse: { path: '/internal/connections/bind', status: 500, error: undefined as unknown as string, connectionIds: [CONNECTION] } });
+    expect((await w.connect()).status).toBe(502);
+    expect(w.calls.at(-1)).toMatchObject({ path: '/internal/connections/bind', body: { connectionId: OTHER, options: { folder: 'Old', backup: ['Keep'] } } });
+  });
+});
 
 it('connects the space to its own connection, bound to its folder, and records what the connector found', async () => {
   const w = world({ manager: true });

@@ -976,12 +976,17 @@ export type DriveSource = import('../../src/source-routes').DriveSource;
 export const deleteSite = (slug: string) => call<void>(`/sites/${encodeURIComponent(slug)}`, { method: 'DELETE' });
 export const getSource = () => call<{ source: DriveSource | null }>('/source').then(result => result.source);
 export interface SourceSyncReport { at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }
-export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null }
+/** `backup`: an S3 space's backup folders (see `SourceBackup`); `null` copies everything, or the source has none. */
+export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null; backup?: string[] | null }
 export const getSourceStatus = () => call<SourceStatus>('/source/status');
 export interface SourceLogin { companyCode: string; user: string; password: string; customerId?: string; folder: string }
 export interface QontoLogin { provider: 'canopy.qonto'; login: string; secretKey: string }
+/** An S3 bucket (a NAS, MinIO, R2, AWS), the prefix the space mirrors, and the folders copied into Canopy. */
+export interface S3Login { provider: 'canopy.s3'; bucket: string; accessKeyId: string; secretAccessKey: string; region?: string; endpoint?: string; folder: string; backup: string[] }
 /** Connects the current space, or `selectedSite`: the create dialog connects a space it has not switched to yet. */
-export const connectSource = (login: SourceLogin | QontoLogin, selectedSite = currentSite()) => call<DriveSource>('/source', { method: 'PUT', body: JSON.stringify(login) }, selectedSite);
+export const connectSource = (login: SourceLogin | QontoLogin | S3Login, selectedSite = currentSite()) => call<DriveSource>('/source', { method: 'PUT', body: JSON.stringify(login) }, selectedSite);
+/** Sets an S3 space's backup folders: only their files are copied into Canopy's storage. */
+export const setSourceBackup = (backup: string[]) => call<{ backup: string[] | null }>('/source/backup', { method: 'PUT', body: JSON.stringify({ backup }) });
 export const disconnectSource = () => call<void>('/source', { method: 'DELETE' });
 
 /** The space's mail address (#357), as the platform keeps it, beside what this drive has filed. */

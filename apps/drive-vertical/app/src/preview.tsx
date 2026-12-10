@@ -117,8 +117,11 @@ export function PreviewPanel({
   mode = 'split',
   onModeChange,
   canRename = false,
+  emptyMessage = 'Nothing has been written to this file yet.',
 }: {
   fileId: string;
+  /** What the file tab says for a file without content; a connected space says where its bytes are. */
+  emptyMessage?: string;
   /** The space lets files be renamed (not a connected space): offers "Rename file to this". */
   canRename?: boolean;
   onClose: () => void;
@@ -524,7 +527,7 @@ export function PreviewPanel({
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames key={fileId} file={file} canWrite={canWrite} canRename={canRename} onNamed={acceptNamed} onRenamed={(renamed) => { if (renamed.id !== shownFileId.current) return; acceptNamed(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}`} fileId={fileId} /></> : tab === 'file' ? (
           !file ? <Empty>Loading…</Empty> : !version ? (
-            <Empty>Nothing has been written to this file yet.</Empty>
+            <Empty>{emptyMessage}</Empty>
           ) : selectedPlugin && file && version.source === 'blob' ? <SandboxPlugin key={`${selectedPlugin.id}:${pluginVersion.current}`} plugin={selectedPlugin} onSave={canWrite && editableTextMime(version.mime, file.name) ? savePluginText : undefined} file={{id: fileId, versionId: pluginVersion.current ?? version.id, name: file.name, mime: version.mime, size: version.size}} /> : shape === 'image' || shape === 'viewer' ? (
             <ImagePreview fileId={fileId} name={file?.name ?? ''} mime={version.mime} />
           ) : shape === 'audio' || shape === 'video' ? (

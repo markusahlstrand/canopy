@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
-import { connectSource, disconnectSource, getSourceStatus, syncSource, type QontoLogin, type SourceLogin, type SourceStatus, type SourceSyncOutcome, type SourceSyncReport } from './api';
+import { connectSource, disconnectSource, getSourceStatus, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceStatus, type SourceSyncOutcome, type SourceSyncReport } from './api';
 import { useUnsavedDraft } from './drafts';
 
 export const emptyLogin: SourceLogin = { companyCode: '', user: '', password: '', customerId: '', folder: '' };
@@ -11,8 +11,29 @@ export const loginReady = (login: SourceLogin) => !!login.companyCode.trim() && 
 export const loginPayload = (login: SourceLogin): SourceLogin => ({ ...login, customerId: login.customerId?.trim() || undefined });
 
 export const emptyQontoLogin: QontoLogin = { provider: 'canopy.qonto', login: '', secretKey: '' };
-export const isQontoLogin = (login: SourceLogin | QontoLogin): login is QontoLogin => 'secretKey' in login;
+export const isQontoLogin = (login: LoginForm): login is QontoLogin => 'provider' in login && login.provider === 'canopy.qonto';
 export const qontoLoginReady = (login: QontoLogin) => !!login.login.trim() && !!login.secretKey.trim();
+
+/** The S3 form as typed: the backup folders are one comma-separated line until they are sent. */
+export type S3LoginForm = Omit<S3Login, 'backup' | 'region' | 'endpoint'> & { region: string; endpoint: string; backup: string };
+export const emptyS3Login: S3LoginForm = { provider: 'canopy.s3', endpoint: '', bucket: '', accessKeyId: '', secretAccessKey: '', region: '', folder: '', backup: '' };
+export const isS3Login = (login: LoginForm): login is S3LoginForm => 'provider' in login && login.provider === 'canopy.s3';
+const httpAddress = /^https?:\/\/[^/\s?#]+(\/[^\s?#]*)?$/i;
+/** Enough to try a connection: the bucket itself judges the key. A blank endpoint means AWS. */
+export const s3LoginReady = (login: S3LoginForm) => !!login.bucket.trim() && !!login.accessKeyId.trim() && !!login.secretAccessKey && (!login.endpoint.trim() || httpAddress.test(login.endpoint.trim()));
+/** `Papers, Photos/2026` → `['Papers', 'Photos/2026']`; `/` names the whole space. */
+export const folderList = (text: string) => text.split(',').map(folder => folder.trim()).filter(Boolean);
+export const s3LoginPayload = (login: S3LoginForm): S3Login => ({
+  provider: 'canopy.s3', bucket: login.bucket.trim(), accessKeyId: login.accessKeyId.trim(), secretAccessKey: login.secretAccessKey,
+  ...(login.region.trim() ? { region: login.region.trim() } : {}), ...(login.endpoint.trim() ? { endpoint: login.endpoint.trim() } : {}),
+  folder: login.folder, backup: folderList(login.backup),
+});
+
+/** Any source's login while it is typed. */
+export type LoginForm = SourceLogin | QontoLogin | S3LoginForm;
+export const loginFormReady = (login: LoginForm) => isQontoLogin(login) ? qontoLoginReady(login) : isS3Login(login) ? s3LoginReady(login) : loginReady(login);
+export const loginFormPayload = (login: LoginForm): SourceLogin | QontoLogin | S3Login => isQontoLogin(login) ? login : isS3Login(login) ? s3LoginPayload(login) : loginPayload(login);
+export const loginFormName = (login: LoginForm) => isQontoLogin(login) ? 'Qonto' : isS3Login(login) ? 'S3' : 'a3doc';
 /** What a source is called to the person connecting it. */
 export const sourceLabel = (provider: string | undefined) => provider === 'canopy.qonto' ? 'Qonto' : provider === 'canopy.s3' ? 'S3' : 'a3doc';
 
@@ -54,7 +75,79 @@ export function QontoLoginFields({ value, disabled, onChange }: { value: QontoLo
     {field('login', 'Login')}{field('secretKey', 'Secret key', 'password')}
   </>;
 }
-const message = (error: unknown) => error instanceof Error ? error.message || 'Could not reach a3doc.' : String(error);
+/** The S3 fields, shared by space settings and the create dialog. */
+export function S3LoginFields({ value, disabled, onChange }: { value: S3LoginForm; disabled: boolean; onChange: (next: S3LoginForm) => void }) {
+  const field = (key: Exclude<keyof S3LoginForm, 'provider'>, label: string, extra: { type?: string; placeholder?: string; hint?: string } = {}) =>
+    <div className="space-y-1">
+      <label className="block space-y-1"><span className="text-xs text-muted-foreground">{label}</span>
+        <Input type={extra.type} placeholder={extra.placeholder} value={value[key]} disabled={disabled} autoComplete="off" aria-describedby={extra.hint ? `s3-${key}-hint` : undefined} onChange={event => onChange({ ...value, [key]: event.target.value })}/>
+      </label>
+      {extra.hint ? <p id={`s3-${key}-hint`} className="text-xs text-muted-foreground">{extra.hint}</p> : null}
+    </div>;
+  return <>
+    <p className="text-xs text-muted-foreground">An S3-compatible bucket, such as the S3 service on a Synology NAS. The space lists everything in it, and copies into Canopy’s storage only the files in the backup folders you name. The rest stays on your storage. Canopy reaches the bucket over the internet, so the endpoint needs a public address and a valid certificate.</p>
+    {field('endpoint', 'Endpoint', { placeholder: 'https://nas.example.com:8443 (blank for AWS)' })}
+    {field('bucket', 'Bucket')}{field('accessKeyId', 'Access key ID')}{field('secretAccessKey', 'Secret access key', { type: 'password' })}
+    {field('region', 'Region (optional)', { placeholder: 'us-east-1' })}
+    {field('folder', 'Folder in the bucket (optional)', { placeholder: 'Leave empty for the whole bucket' })}
+    {field('backup', 'Backup folders (optional)', { placeholder: 'Papers, Photos/2026', hint: 'Separate folders with commas. Leave this empty to copy nothing, or type / to copy everything.' })}
+  </>;
+}
+
+/** The fields for whichever source `value` is a login to. */
+export function LoginFormFields({ value, disabled, onChange }: { value: LoginForm; disabled: boolean; onChange: (next: LoginForm) => void }) {
+  return isQontoLogin(value) ? <QontoLoginFields value={value} disabled={disabled} onChange={onChange}/>
+    : isS3Login(value) ? <S3LoginFields value={value} disabled={disabled} onChange={onChange}/>
+    : <SourceLoginFields value={value} disabled={disabled} onChange={onChange}/>;
+}
+
+/** What an S3 space's backup folders mean, in a sentence. */
+export function backupSummary(backup: string[] | null | undefined): string {
+  if (backup == null) return 'Everything in the bucket is copied into Canopy’s storage: this space was connected before backup folders existed. Name folders to copy only those.';
+  if (!backup.length) return 'Nothing is copied into Canopy’s storage: every file stays on your S3 storage.';
+  if (backup.includes('')) return 'Everything in the bucket is copied into Canopy’s storage.';
+  return `Only the files in ${backup.length === 1 ? 'this folder are' : 'these folders are'} copied into Canopy’s storage. Everything else stays on your S3 storage.`;
+}
+
+/**
+ * An S3 space's backup folders: each change binds the source again at once, and the next sync
+ * copies what a newly backed-up folder holds. A folder taken off the list keeps the copies that
+ * still match the bucket.
+ */
+export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] | null | undefined; disabled: boolean; onSaved: () => void }) {
+  const [adding, setAdding] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const list = backup ?? [];
+  const save = async (next: string[]) => {
+    setBusy(true); setError(null);
+    try { await setSourceBackup(next); setAdding(''); onSaved(); }
+    catch (e) { setError(e instanceof Error ? e.message || 'Could not save the backup folders.' : String(e)); }
+    finally { setBusy(false); }
+  };
+  const add = () => {
+    const more = folderList(adding).map(folder => folder.split('/').map(part => part.trim()).filter(Boolean).join('/'));
+    if (more.length) void save([...new Set([...list, ...more])]);
+  };
+  const locked = disabled || busy;
+  return <div role="group" aria-labelledby="settings-backup" className="space-y-2 rounded-lg border px-3 py-2.5">
+    <p id="settings-backup" className="text-sm font-medium">Backup to Canopy</p>
+    <p className="text-xs text-muted-foreground">{backupSummary(backup)}</p>
+    {list.length ? <ul className="space-y-1">{list.map(folder =>
+      <li key={folder} className="flex items-center gap-2 text-sm"><Icon name="folder" size={16} className="text-muted-foreground"/>
+        <span className="min-w-0 flex-1 truncate">{folder || 'The whole space'}</span>
+        <Button type="button" variant="ghost" size="sm" disabled={locked} aria-label={`Stop backing up ${folder || 'the whole space'}`} onClick={() => void save(list.filter(other => other !== folder))}>Remove</Button>
+      </li>)}</ul> : null}
+    <div className="flex gap-2">
+      <Input aria-label="Folder to back up" placeholder="Papers, or / for everything" value={adding} disabled={locked} autoComplete="off"
+        onChange={event => setAdding(event.target.value)}
+        onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } }}/>
+      <Button type="button" variant="outline" size="sm" disabled={locked || !folderList(adding).length} onClick={add}>{busy ? 'Saving…' : 'Back up'}</Button>
+    </div>
+    {backup === null ? <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void save([])}>Copy nothing</Button> : null}
+    {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+  </div>;
+}
+
+const message = (error: unknown) => error instanceof Error ? error.message || 'Could not reach the source.' : String(error);
 const when = (iso: string) => new Date(iso).toLocaleString();
 const documents = (count: number) => `${count} ${count === 1 ? 'document' : 'documents'}`;
 
@@ -98,13 +191,13 @@ export function sourceSyncNote({ source, binding, report }: SourceStatus): { fai
  */
 export function SourceSettings({ disabled, onChanged, onDraftChange }: { disabled: boolean; onChanged: () => void; onDraftChange?: (drafting: boolean) => void }) {
   const [status, setStatus] = useState<SourceStatus | null>(null);
-  const [form, setForm] = useState<SourceLogin | QontoLogin | null>(null);
+  const [form, setForm] = useState<LoginForm | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [synced, setSynced] = useState<{ failed: boolean; text: string } | null>(null), [syncing, setSyncing] = useState(false);
   const alive = useRef(true);
   /** A login being typed: only Connect sends it, so nothing around this form may discard it unasked. */
-  const formStart = useRef<SourceLogin | QontoLogin | null>(null);
-  const openForm = (start: SourceLogin | QontoLogin) => { formStart.current = start; setForm(start); };
+  const formStart = useRef<LoginForm | null>(null);
+  const openForm = (start: LoginForm) => { formStart.current = start; setForm(start); };
   const drafting = !!form && JSON.stringify(form) !== JSON.stringify(formStart.current);
   useUnsavedDraft(drafting);
   useEffect(() => { onDraftChange?.(drafting); return () => onDraftChange?.(false); }, [drafting]);
@@ -132,9 +225,14 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
     finally { if (alive.current) setSyncing(false); }
   };
   const locked = disabled || busy || syncing;
-  const formReady = !!form && (isQontoLogin(form) ? qontoLoginReady(form) : loginReady(form));
-  const connect = () => { if (form && !locked && formReady) void run(() => connectSource(isQontoLogin(form) ? form : loginPayload(form))); };
-  const qonto = source?.provider === 'canopy.qonto';
+  const formReady = !!form && loginFormReady(form);
+  const connect = () => { if (form && !locked && formReady) void run(() => connectSource(loginFormPayload(form))); };
+  const qonto = source?.provider === 'canopy.qonto', s3 = source?.provider === 'canopy.s3';
+  /** Connect again with what can be shown: never a secret, and an S3 endpoint is typed again. */
+  const again = (): LoginForm => !source ? empty
+    : qonto ? { ...emptyQontoLogin, login: source.account }
+    : s3 ? { ...emptyS3Login, bucket: source.account.slice(source.account.indexOf('/') + 1), folder: source.folder, backup: (status?.backup ?? ['']).map(folder => folder || '/').join(', ') }
+    : { ...empty, companyCode: source.account, user: source.user ?? '', folder: source.folder };
   const alert = error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
   return <section aria-labelledby="settings-source" className="space-y-2"><h3 id="settings-source" className="text-xs font-medium text-muted-foreground">Source</h3>
     {form ? null : alert}
@@ -143,8 +241,8 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
         <div className="flex items-start gap-3"><Icon name="link" size={18} className="mt-0.5 text-muted-foreground"/>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium">{sourceLabel(source.provider)} · {source.account}</p>
-            {source.user ? <p className="truncate text-xs text-muted-foreground">Signs in as {source.user}.</p> : qonto ? null : <p className="text-xs text-muted-foreground">Connect again to show which a3doc user it signs in as.</p>}
-            <p className="truncate text-xs text-muted-foreground">{qonto ? 'Mirrors this Qonto account. Nothing here goes back to Qonto.' : <>Mirrors {source.folder ? `the folder ${source.folder}` : 'every folder'}. {source.canUpload ? 'Uploads go on to a3doc.' : 'This a3doc user can only read, so nothing can be uploaded here.'}</>}</p>
+            {source.user ? <p className="truncate text-xs text-muted-foreground">Signs in as {source.user}.</p> : qonto || s3 ? null : <p className="text-xs text-muted-foreground">Connect again to show which a3doc user it signs in as.</p>}
+            <p className="truncate text-xs text-muted-foreground">{qonto ? 'Mirrors this Qonto account. Nothing here goes back to Qonto.' : s3 ? <>Mirrors {source.folder ? `the folder ${source.folder}` : 'the whole bucket'}. Uploads go on to the bucket.</> : <>Mirrors {source.folder ? `the folder ${source.folder}` : 'every folder'}. {source.canUpload ? 'Uploads go on to a3doc.' : 'This a3doc user can only read, so nothing can be uploaded here.'}</>}</p>
             <p className="text-xs text-muted-foreground">{binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'First sync under way.'}</p>
             {note && (note.failed || report) ? <p className={`text-xs ${note.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{note.text}</p> : null}
             {synced ? <p role="status" className={`text-xs ${synced.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{synced.text}</p> : null}
@@ -153,20 +251,21 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
         <p className="text-xs text-muted-foreground">Folders and documents here follow {sourceLabel(source.provider)}, so they can't be renamed, moved or deleted in Canopy. Disconnecting keeps every file, and the space becomes an ordinary one.</p>
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => void syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</Button>
-          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(qonto ? { ...emptyQontoLogin, login: source.account } : { ...empty, companyCode: source.account, user: source.user ?? '', folder: source.folder })}>Connect again</Button>
+          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(again())}>Connect again</Button>
           <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void run(disconnectSource)}>{busy && !form ? 'Disconnecting…' : 'Disconnect'}</Button>
         </div>
       </div>
     ) : (
       <div className="flex items-center gap-3 rounded-lg border px-3 py-2.5"><Icon name="cloud" size={18} className="text-muted-foreground"/>
         <div className="flex-1"><p className="text-sm font-medium">Canopy storage</p><p className="text-xs text-muted-foreground">Files stay in this install’s storage.</p></div>
-        {!form ? <div className="flex gap-2"><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(empty)}>Connect a3doc</Button><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(emptyQontoLogin)}>Connect Qonto</Button></div> : null}
+        {!form ? <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(empty)}>Connect a3doc</Button><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(emptyQontoLogin)}>Connect Qonto</Button><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(emptyS3Login)}>Connect S3</Button></div> : null}
       </div>
     )}
     {/* These fields sit inside the settings form, where Enter would save the space and not the login. */}
-    {form ? <div role="group" aria-label={isQontoLogin(form) ? 'Connect Qonto' : 'Connect a3doc'} className="space-y-2 rounded-lg border px-3 py-2.5"
+    {source && s3 && !form ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={() => { void load(); onChanged(); }}/> : null}
+    {form ? <div role="group" aria-label={`Connect ${loginFormName(form)}`} className="space-y-2 rounded-lg border px-3 py-2.5"
       onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); connect(); } }}>
-      {isQontoLogin(form) ? <QontoLoginFields value={form} disabled={locked} onChange={setForm}/> : <SourceLoginFields value={form} disabled={locked} onChange={setForm}/>}
+      <LoginFormFields value={form} disabled={locked} onChange={setForm}/>
       {alert}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setForm(null); setError(null); }}>Cancel</Button>

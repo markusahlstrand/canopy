@@ -3,7 +3,7 @@ import type { SpaceSettings } from '../../src/space-settings';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Input, Icon, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@canopy/ui';
 import { connectSource, requestSpace, spaceRequests, type QontoLogin, type SourceLogin, type SpaceRequest } from './api';
-import { emptyLogin, emptyQontoLogin, isQontoLogin, loginPayload, loginReady, QontoLoginFields, qontoLoginReady, SourceLoginFields } from './source-settings';
+import { emptyLogin, emptyQontoLogin, emptyS3Login, loginFormName, loginFormPayload, loginFormReady, QontoLoginFields, S3LoginFields, SourceLoginFields, type LoginForm, type S3LoginForm } from './source-settings';
 /**
  * The platform owns provisioning; the dialog follows its durable result instead of claiming success on enqueue.
  * A space can start on an a3doc folder: the login waits in memory until the space exists, since a
@@ -20,21 +20,22 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
   const [checkFailed, setCheckFailed] = useState(false), [checkRetry, setCheckRetry] = useState(0);
   const [ignoredRequestId, setIgnoredRequestId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now);
-  const [storage, setStorage] = useState<'canopy' | 'a3doc' | 'qonto'>('canopy'), [login, setLogin] = useState<SourceLogin>(emptyLogin), [qontoLogin, setQontoLogin] = useState<QontoLogin>(emptyQontoLogin);
-  const sourceName = storage === 'qonto' ? 'Qonto' : 'a3doc';
-  const held = storage === 'qonto' ? qontoLogin : login;
-  const heldReady = storage === 'qonto' ? qontoLoginReady(qontoLogin) : loginReady(login);
+  const [storage, setStorage] = useState<'canopy' | 'a3doc' | 'qonto' | 's3'>('canopy'), [login, setLogin] = useState<SourceLogin>(emptyLogin), [qontoLogin, setQontoLogin] = useState<QontoLogin>(emptyQontoLogin);
+  const [s3Login, setS3Login] = useState<S3LoginForm>(emptyS3Login);
+  const held: LoginForm = storage === 'qonto' ? qontoLogin : storage === 's3' ? s3Login : login;
+  const sourceName = loginFormName(held);
+  const heldReady = loginFormReady(held);
   const [connecting, setConnecting] = useState(false), [connectFailed, setConnectFailed] = useState<{ slug: string; message: string } | null>(null);
   const active = useRef(true), slug = useRef('');
   /** The login for the request in flight; taken once, when that request is done. Never persisted. */
-  const pendingLogin = useRef<{ requestId: string; login: SourceLogin | QontoLogin } | null>(null);
+  const pendingLogin = useRef<{ requestId: string; login: LoginForm } | null>(null);
   /** The request already finished here: overlapping polls can each report it done before the effect stops. */
   const finished = useRef<string | null>(null);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const connect = async (space: string, value: SourceLogin | QontoLogin) => {
+  const connect = async (space: string, value: LoginForm) => {
     setConnecting(true);
-    try { await connectSource(isQontoLogin(value) ? value : loginPayload(value), space); if (active.current) onCreated(space); }
-    catch (error) { if (active.current) setConnectFailed({ slug: space, message: error instanceof Error ? error.message || `Could not reach ${isQontoLogin(value) ? 'Qonto' : 'a3doc'}.` : String(error) }); }
+    try { await connectSource(loginFormPayload(value), space); if (active.current) onCreated(space); }
+    catch (error) { if (active.current) setConnectFailed({ slug: space, message: error instanceof Error ? error.message || `Could not reach ${loginFormName(value)}.` : String(error) }); }
     finally { if (active.current) setConnecting(false); }
   };
   useEffect(() => {
@@ -105,7 +106,7 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
   const retryConnect = () => { if (connectFailed && !connecting && heldReady) void connect(connectFailed.slug, held); };
   const loginLocked = busy || request?.status === 'pending' || connecting;
   const locked = loginLocked || connectFailed !== null;
-  const choice = (value: 'canopy' | 'a3doc' | 'qonto', icon: 'cloud' | 'link', title: string, detail: string) =>
+  const choice = (value: 'canopy' | 'a3doc' | 'qonto' | 's3', icon: 'cloud' | 'link', title: string, detail: string) =>
     <label className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 has-[:disabled]:cursor-default has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${storage === value ? 'border-primary bg-primary/5' : ''}`}>
       <input type="radio" name="space-storage" value={value} className="sr-only" checked={storage === value} disabled={locked} onChange={() => setStorage(value)}/>
       <Icon name={icon} size={18} className={storage === value ? 'text-primary' : 'text-muted-foreground'} />
@@ -133,8 +134,12 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
           {choice('canopy', 'cloud', 'Canopy storage', 'Files stay in this install’s storage.')}
           {choice('a3doc', 'link', 'a3doc folder', 'The space mirrors a folder from your gestoría’s a3doc and keeps it in sync.')}
           {choice('qonto', 'link', 'Qonto account', 'The space holds your transactions, receipts, invoices and statements, and keeps them in sync.')}
+          {choice('s3', 'link', 'S3 bucket', 'Files stay on your own S3 storage, such as a Synology NAS. Only the backup folders you choose are copied into Canopy.')}
           {storage === 'qonto' ? <div role="group" aria-label="Qonto login" className="space-y-2 rounded-lg border px-3 py-2.5">
             <QontoLoginFields value={qontoLogin} disabled={loginLocked} onChange={setQontoLogin}/>
+          </div> : null}
+          {storage === 's3' ? <div role="group" aria-label="S3 bucket" className="space-y-2 rounded-lg border px-3 py-2.5">
+            <S3LoginFields value={s3Login} disabled={loginLocked} onChange={setS3Login}/>
           </div> : null}
           {storage === 'a3doc' ? <div role="group" aria-label="a3doc login" className="space-y-2 rounded-lg border px-3 py-2.5">
             <SourceLoginFields value={login} disabled={loginLocked} onChange={setLogin}/>
