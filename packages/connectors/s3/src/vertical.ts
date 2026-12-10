@@ -15,7 +15,7 @@ export const S3_VERTICAL_PROVIDER = 'canopy.s3';
 export function s3ConnectorDefinition(config: { journalOperation: string } & S3Options): ConnectorDefinition {
   return {
     label: 'S3 bucket',
-    description: 'Files in an S3-compatible bucket: AWS S3, Cloudflare R2, MinIO, Wasabi, Backblaze B2.',
+    description: 'Files in an S3-compatible bucket: AWS S3, Cloudflare R2, a Synology NAS, MinIO, Wasabi, Backblaze B2.',
     monogram: 'S3',
     fields: [
       { key: 'bucket', label: 'Bucket', secret: false },
@@ -23,7 +23,7 @@ export function s3ConnectorDefinition(config: { journalOperation: string } & S3O
       // D-81: SigV4 signs with this key locally; the key itself is never sent anywhere.
       { key: 'secretAccessKey', label: 'Secret access key', secret: true, sentTo: { hosts: [] } },
       { key: 'region', label: 'Region', secret: false, placeholder: 'us-east-1 (auto for R2)', optional: true },
-      { key: 'endpoint', label: 'Endpoint', secret: false, placeholder: 'Blank for AWS; https://<account>.r2.cloudflarestorage.com', optional: true },
+      { key: 'endpoint', label: 'Endpoint', secret: false, placeholder: 'Blank for AWS; https://nas.example.com:8443 for a NAS', optional: true },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'],

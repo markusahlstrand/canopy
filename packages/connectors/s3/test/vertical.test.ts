@@ -59,7 +59,10 @@ function world() {
       },
     },
   };
-  const bind = async (folder = '') => { ctx.scope.options = await def.bind!(ctx, { folder }); };
+  const bind = async (folder = '', backup?: unknown) => {
+    ctx.scope.options = { folder, ...(backup === undefined ? {} : { backup }) };
+    ctx.scope.options = await def.bind!(ctx, ctx.scope.options);
+  };
   /** Sweep until the pass completes, as the platform's poll would. */
   const sweepAll = async () => { for (let i = 0; i < 50; i++) if (!(await def.sweep!(ctx))?.more) return; throw new Error('sweep never completed'); };
   /** Run a call the way the platform does: its state writes are kept only when it succeeds. */
@@ -336,4 +339,67 @@ it('never carries a held entry onto someone else\'s object when the source is go
   w.s3.objects.delete('a.txt');
   w.s3.put('b.txt', 'theirs');
   await expect(w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'move', kind: 'file', from: 'a.txt', to: 'b.txt' } }))).rejects.toThrow('not in the bucket');
+});
+
+it('copies bytes in only for files under a backup folder; the rest land listed, their content left in the bucket', async () => {
+  const w = world();
+  w.s3.put('nas/Photos/2026/beach.jpg', 'sand');
+  w.s3.put('nas/Papers/tax.pdf', 'owed');
+  w.s3.put('nas/readme.txt', 'hi');
+  await w.bind('nas', ['Papers', 'Papers/old', '/Papers/']);
+  expect(w.ctx.scope.options.backup).toEqual(['Papers']);
+  await w.sweepAll();
+  const upserts = Object.fromEntries(w.changes.filter(c => c.change === 'upsert' && c.kind === 'file').map(c => [c.path, (c as { content: unknown }).content]));
+  expect(upserts).toEqual({ 'Papers/tax.pdf': 'follows', 'Photos/2026/beach.jpg': null, 'readme.txt': null });
+  expect(w.drive.get('nas/Papers/tax.pdf')?.content).toBe('owed');
+  expect(w.drive.get('nas/readme.txt')?.content).toBeUndefined();
+  // Nothing outside the backup folder was downloaded.
+  expect(w.s3.calls.filter(c => c.method === 'GET' && c.key && !c.key.endsWith('/')).map(c => c.key)).toEqual(['nas/Papers/tax.pdf']);
+  const before = w.changes.length;
+  await w.sweepAll();
+  expect(w.changes).toHaveLength(before);
+});
+
+it('backs up a folder named later, and keeps a copy that is still current when its folder stops being backed up', async () => {
+  const w = world();
+  w.s3.put('a/one.txt', 'one'); w.s3.put('b/two.txt', 'two');
+  await w.bind('', []);
+  await w.sweepAll();
+  expect(w.changes.some(c => c.change === 'content')).toBe(false);
+  await w.bind('', ['a']);
+  w.changes.length = 0;
+  await w.sweepAll();
+  expect(w.changes.filter(c => c.change === 'content').map(c => c.itemId)).toEqual(['a/one.txt']);
+  expect(w.drive.get('a/one.txt')?.content).toBe('one');
+  // No longer backed up: the copy matches the bucket, so nothing lands.
+  await w.bind('', []);
+  w.changes.length = 0;
+  await w.sweepAll();
+  expect(w.changes).toEqual([]);
+  // Edited in the bucket: the new content stays there, and the copy is no longer current.
+  w.s3.put('a/one.txt', 'one, edited');
+  await w.sweepAll();
+  expect(w.changes).toMatchObject([{ change: 'upsert', itemId: 'a/one.txt', content: null }]);
+});
+
+it('a binding from before backup folders copies everything, and a bad backup list is refused', async () => {
+  const w = world();
+  w.s3.put('x.txt', 'x');
+  await w.bind();
+  expect(w.ctx.scope.options.backup).toBeUndefined();
+  await w.sweepAll();
+  expect(w.drive.get('x.txt')?.content).toBe('x');
+  await expect(w.bind('', 'Papers')).rejects.toThrow(/list of folders/);
+  await expect(w.bind('', ['a/../b'])).rejects.toThrow(/not a valid folder/);
+  await expect(w.bind('', Array.from({ length: 51 }, (_, i) => `f${i}`))).rejects.toThrow(/at most 50/);
+});
+
+it('matches a backup folder against a key with spaces around its segments, and keeps the key as it is', async () => {
+  const w = world();
+  w.s3.put(' Papers /tax.pdf', 'owed');
+  await w.bind('', [' Papers ']);
+  expect(w.ctx.scope.options.backup).toEqual(['Papers']);
+  await w.sweepAll();
+  expect(w.s3.calls.some(c => c.method === 'GET' && c.key === ' Papers /tax.pdf')).toBe(true);
+  expect(w.changes.find(c => c.change === 'content')).toMatchObject({ itemId: ' Papers /tax.pdf' });
 });

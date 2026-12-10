@@ -12,6 +12,10 @@
  *   not hold yet.
  * - **Folders** are key prefixes. One is landed before the first file under it, and for every
  *   zero-byte `name/` marker object (which is also how {@link S3_ITEMS_EVENT} `mkdir` makes one).
+ * - **Backup folders.** The binding's `backup` names the folders whose bytes are copied in; every
+ *   other file lands with `content: null` and its bytes stay in the bucket, so a NAS or a cheap
+ *   bucket stays the storage and the space pays only for what it backs up. A binding without the
+ *   option (made before it existed) is copied whole.
  * - **Reads.** S3 has no change feed: each pass lists the prefix in key order, `startAfter` the last
  *   key it finished, and compares each object's ETag with the one held. A pass is cut into calls by
  *   a download budget, so a call stays under the platform's outbound ceiling.
@@ -118,6 +122,8 @@ interface ItemEntry {
   /** The attachment the current content landed as. */
   attachmentId: string | null;
   tooLarge?: boolean;
+  /** Landed without its bytes because no backup folder holds it: the content stays in the bucket. */
+  atSource?: boolean;
   seenIn?: string;
   /** Written by the vertical and not landed yet: its own attachment, which is landed as the content. */
   echo?: AttachmentPick;
@@ -180,22 +186,68 @@ function cleanRel(path: string, what: string): string {
 
 // ── the binding ──────────────────────────────────────────────────────────────
 
-/** Normalise a binding's options: the prefix, checked against the bucket once. */
+/** Backup folders one binding may name. */
+export const MAX_BACKUP_FOLDERS = 50;
+
+/**
+ * The backup folders, cleaned: paths in the space (relative to the prefix), `''` for all of it,
+ * deduplicated, and none under another one already named. Throws on a path the bucket cannot hold.
+ */
+export function normalizeBackup(raw: unknown): string[] {
+  if (!Array.isArray(raw)) throw new ConnectorRefusal('backup must be a list of folders');
+  if (raw.length > MAX_BACKUP_FOLDERS) throw new ConnectorRefusal(`at most ${MAX_BACKUP_FOLDERS} backup folders`);
+  const paths = raw.map((p) => {
+    if (typeof p !== 'string') throw new ConnectorRefusal('a backup folder must be a path');
+    const clean = p.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+    if (clean && !validPath(clean)) throw new ConnectorRefusal(`'${p}' is not a valid folder`);
+    return clean;
+  });
+  const unique = [...new Set(paths)].sort();
+  return unique.filter((p) => !unique.some((q) => q !== p && covers(q, p)));
+}
+
+/** Whether backup folder `folder` holds `path` (a file's or a folder's path in the space). */
+const covers = (folder: string, path: string) => folder === '' || path === folder || path.startsWith(`${folder}/`);
+/**
+ * A path as backup folders are named: each segment trimmed. A key may hold ` Papers/` while the
+ * folder is stored as `Papers`, so a listed path is matched in the same form; the key itself is
+ * never changed.
+ */
+const matchForm = (path: string) => path.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+
+/**
+ * Whether a file's bytes are copied in. A binding made before backup folders existed names none
+ * and is copied whole, as it always was; one naming a list copies only what the list holds.
+ */
+export function backedUp(backup: readonly string[] | undefined, path: string): boolean {
+  if (backup === undefined) return true;
+  const p = matchForm(path);
+  return backup.some((folder) => covers(folder, p));
+}
+
+/** Normalise a binding's options: the prefix, checked against the bucket once, and the backup folders. */
 export async function bindS3Context(ctx: ScopedConnectionContext, options: S3Options = {}): Promise<Record<string, unknown>> {
   const folder = typeof ctx.scope.options.folder === 'string' ? ctx.scope.options.folder : '';
   const prefix = normalizePrefix(folder);
   if (prefix && !validPath(prefix.slice(0, -1))) throw new ConnectorRefusal(`'${folder}' is not a valid folder`);
+  const backup = ctx.scope.options.backup === undefined ? undefined : normalizeBackup(ctx.scope.options.backup);
   // A prefix with nothing under it yet is fine (an empty space to fill); a key that cannot list is not.
   await clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), options).list({ prefix, maxKeys: 1 });
   // `canUpload`: the drive gates uploads on it (a3doc's role may forbid them). S3 has no such role
   // to read; a key without write access is refused per write instead.
-  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true };
+  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, ...(backup ? { backup } : {}) };
 }
 
 function prefixOf(ctx: ScopedConnectionContext): string {
   const p = ctx.scope.options.prefix;
   if (typeof p !== 'string') throw new Error('s3 binding has no resolved prefix');
   return p;
+}
+
+/** The binding's backup folders as `bind` stored them; `undefined` = a binding from before them, copied whole. */
+function backupOf(ctx: ScopedConnectionContext): string[] | undefined {
+  const b = ctx.scope.options.backup;
+  return Array.isArray(b) ? b.filter((p): p is string => typeof p === 'string') : undefined;
 }
 
 // ── reads: the sync ──────────────────────────────────────────────────────────
@@ -283,11 +335,21 @@ export async function syncS3Context(
 
   let downloads = 0;
   const maxDownloads = config.maxDownloads ?? (config.folders ? FOLDER_DOWNLOADS_PER_CALL : SYNC_DOWNLOADS_PER_CALL);
-  /** Land one object; false (and nothing done) when its bytes would go over this call's budget. */
+  const backup = backupOf(ctx);
+  /**
+   * Land one object; false (and nothing done) when its bytes would go over this call's budget.
+   *
+   * Bytes are copied in only for a file a backup folder holds. Any other file lands with
+   * `content: null`: the space lists it, and its content stays in the bucket. A copy taken while
+   * its folder was backed up stays as long as it is the bucket's current content; once the object
+   * changes outside a backup folder, the new content stays in the bucket too.
+   */
   const landFile = async (obj: S3Object, path: string): Promise<boolean> => {
     const held = items.get(obj.key);
     const tooLarge = obj.size > FILE_SOURCE_MAX_FILE_BYTES;
-    const unchanged = !!held && !held.echo && held.etag === obj.etag && !!held.tooLarge === tooLarge && (!!held.attachmentId || tooLarge);
+    const copy = backedUp(backup, path);
+    const unchanged = !!held && !held.echo && held.etag === obj.etag && !!held.tooLarge === tooLarge
+      && (tooLarge || !!held.attachmentId || (!copy && !!held.atSource));
     if (unchanged && !held.previousPath) {
       if (held.seenIn !== pass.id) await put(obj.key, { ...held, seenIn: pass.id });
       return true;
@@ -297,7 +359,7 @@ export async function syncS3Context(
       await land({
         change: 'upsert', connectionId: ctx.connection.id, itemId: held.itemId, kind: 'file', path, name: baseName(path),
         previousPath: held.previousPath!, size: obj.size, contentType: contentTypeOf(path), lastModifiedAt: obj.lastModified, webUrl: null,
-        content: tooLarge ? 'too-large' : 'unchanged',
+        content: tooLarge ? 'too-large' : held.attachmentId ? 'unchanged' : null,
       });
       changes++;
       const { previousPath: _landed, ...rest } = held;
@@ -305,24 +367,28 @@ export async function syncS3Context(
       return true;
     }
     const echo = held?.echo && held.etag === obj.etag ? held.echo : undefined;
-    const download = !tooLarge && !echo;
+    // The vertical's own write is already in its storage, so it lands as the content wherever it is.
+    const atSource = !tooLarge && !echo && !copy;
+    const download = !tooLarge && !echo && !atSource;
     if (download && downloads >= maxDownloads) return false;
     const name = baseName(path);
     const contentType = contentTypeOf(name);
     const entry: ItemEntry = {
       kind: 'file', itemId: idOf(obj.key), path, name, etag: obj.etag, size: obj.size,
-      attachmentId: held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
+      attachmentId: atSource ? null : held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
+      ...(atSource ? { atSource: true } : {}),
     };
     // The content that is current at the vertical: its own write when one is pending, else what landed last.
     const replaces = held?.echo?.id ?? held?.attachmentId ?? null;
     const answer = await land({
       change: 'upsert', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'file', path, name,
       previousPath: held?.previousPath ?? null, size: obj.size, contentType, lastModifiedAt: obj.lastModified, webUrl: null,
-      content: tooLarge ? 'too-large' : 'follows',
+      // `null`: the bytes stay in the bucket, so the copy the space held (if any) is no longer current.
+      content: tooLarge ? 'too-large' : atSource ? null : 'follows',
     });
     changes++;
     const target = fileSourceUpsertAnswer.safeParse(answer);
-    if (!tooLarge && target.success && target.data.entity) {
+    if (!tooLarge && !atSource && target.success && target.data.entity) {
       let attachment: AttachmentPick | null = echo ?? null;
       if (!attachment) {
         downloads++;

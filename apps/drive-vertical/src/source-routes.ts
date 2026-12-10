@@ -6,9 +6,17 @@ import type { ScopeStub } from '@substrat-run/kernel';
 import { bindConnection, ConnectionRequestError, listBindings, syncConnections, unbindConnection, upsertConnection, type ConnectionRelayAccess } from '@substrat-run/vertical-host';
 import { a3docSecret, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
 import { qontoSecret, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
+import { MAX_BACKUP_FOLDERS, s3Secret, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
 import { TAKEN_RETRY_MS, UNTAKEN_RETRY_MS } from '@canopy/scope-drive';
 
 export interface DriveSource { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string }
+
+/**
+ * An S3 space's backup folders (paths in the space, `''` for all of it): only their files are
+ * copied into Canopy's storage; the rest stay in the bucket. `null` for a binding from before
+ * backup folders, which copies everything, and for every other provider.
+ */
+export type SourceBackup = string[] | null;
 
 /** What the connector's last full read found; see `A3docSyncReport`. */
 export interface SourceSyncReport { at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }
@@ -37,7 +45,20 @@ export type SourceRelay = ConnectionRelayAccess & { tenantId: TenantId; scopeId:
 
 /** The a3doc login and the folder under its root this space mirrors (`''` is the root). */
 // Bound and reported as `Facturas`, whatever slashes or spaces the user typed around it.
-const connectInput = a3docSecret.extend({ folder: z.string().max(500).transform(folder => folder.split('/').map(s => s.trim()).filter(Boolean).join('/')) });
+const folderPath = z.string().max(500).transform(folder => folder.split('/').map(s => s.trim()).filter(Boolean).join('/'));
+const connectInput = a3docSecret.extend({ folder: folderPath });
+const backupInput = z.array(folderPath).max(MAX_BACKUP_FOLDERS);
+/** An S3 bucket (a NAS, MinIO, R2, AWS): its key, the prefix the space mirrors, and what is backed up. */
+const s3ConnectInput = s3Secret.extend({ folder: folderPath.default(''), backup: backupInput.default([]) });
+
+/** `host/bucket`, so two buckets on one NAS, or one bucket name on two hosts, read apart. */
+function s3Account(secret: { bucket: string; endpoint?: string }): string {
+  const host = secret.endpoint ? secret.endpoint.replace(/^https?:\/\//i, '').replace(/\/.*$/, '') : 'aws';
+  return `${host}/${secret.bucket}`.slice(0, 200);
+}
+
+const backupOf = (options: Record<string, unknown> | undefined): SourceBackup =>
+  Array.isArray(options?.backup) ? options.backup.filter((p): p is string => typeof p === 'string') : null;
 
 /** What to connect, read from the request. A body naming no provider is an a3doc login. */
 function parseConnect(body: unknown) {
@@ -46,10 +67,19 @@ function parseConnect(body: unknown) {
     if (!input.success) throw new HTTPException(400, { message: 'Enter the Qonto login and secret key.' });
     return { provider: QONTO_VERTICAL_PROVIDER, label: `Qonto ${input.data.login}`, account: input.data.login, user: undefined, secret: input.data, folder: '' };
   }
+  if ((body as { provider?: unknown } | null)?.provider === S3_VERTICAL_PROVIDER) {
+    const input = s3ConnectInput.safeParse(body);
+    if (!input.success) throw new HTTPException(400, { message: 'Enter the bucket, access key and secret key, and an endpoint that is an http(s) address.' });
+    const { folder, backup, endpoint, ...rest } = input.data;
+    // The credential is a string map: a blank endpoint (AWS) is left out, never sent as undefined.
+    const secret = { ...rest, ...(endpoint ? { endpoint } : {}) };
+    const account = s3Account(secret);
+    return { provider: S3_VERTICAL_PROVIDER, label: `S3 ${account}`, account, user: undefined, secret, folder, backup };
+  }
   const input = connectInput.safeParse(body);
   if (!input.success) throw new HTTPException(400, { message: 'Enter the a3doc company code, user and password.' });
   const { folder, ...secret } = input.data;
-  return { provider: A3DOC_VERTICAL_PROVIDER, label: `a3doc ${secret.companyCode}`, account: secret.companyCode, user: secret.user, secret, folder };
+  return { provider: A3DOC_VERTICAL_PROVIDER, label: `a3doc ${secret.companyCode}`, account: secret.companyCode, user: secret.user, secret, folder, backup: undefined };
 }
 
 /**
@@ -76,12 +106,13 @@ export function mountSource<E extends Env>(
     if (!source) return c.json({ source: null, binding: null, report: null });
     const { bindings } = await relayed(() => listBindings(relay()));
     const binding = bindings.find((b) => b.connectionId === source.connectionId) ?? null;
-    return c.json({ source, binding: binding && { status: binding.status, lastSyncedAt: binding.lastSyncedAt, lastError: binding.lastError }, report: report ?? null });
+    const backup: SourceBackup = source.provider === S3_VERTICAL_PROVIDER ? backupOf(binding?.options) : null;
+    return c.json({ source, binding: binding && { status: binding.status, lastSyncedAt: binding.lastSyncedAt, lastError: binding.lastError }, report: report ?? null, backup });
   });
 
   app.put('/api/source', async (c) => {
     const { scope, relay } = await resolve(c);
-    const { provider, label, account, user, secret, folder } = parseConnect(await c.req.json().catch(() => null));
+    const { provider, label, account, user, secret, folder, backup } = parseConnect(await c.req.json().catch(() => null));
     const { principal, source: prior } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access');
     const access = relay();
     const { connectionId } = await relayed(() => upsertConnection({
@@ -90,17 +121,19 @@ export function mountSource<E extends Env>(
     }));
     // A space mirrors one folder: another account's binding goes before this one is made.
     const replaced = prior && prior.connectionId !== connectionId ? prior : null;
+    // Put back as it was, backup folders included: a rebind without them would copy a NAS whole.
+    const replacedOptions = replaced ? await priorOptions(access, replaced) : null;
     if (replaced) {
       await relayed(() => unbindConnection({ ...access, connectionId: connectionIdSchema.parse(replaced.connectionId), unboundBy: principal }));
     }
     let bound: Awaited<ReturnType<typeof bindConnection>>;
     try {
-      bound = await relayed(() => bindConnection({ ...access, connectionId, options: { folder }, boundBy: principal }));
+      bound = await relayed(() => bindConnection({ ...access, connectionId, options: { folder, ...(backup ? { backup } : {}) }, boundBy: principal }));
     } catch (error) {
       // The space must not keep recording a source nothing binds any more: put the previous
       // account back on its folder, or, when even that fails, record no source at all.
       if (replaced) {
-        await relayed(() => bindConnection({ ...access, connectionId: connectionIdSchema.parse(replaced.connectionId), options: { folder: replaced.folder }, boundBy: principal }))
+        await relayed(() => bindConnection({ ...access, connectionId: connectionIdSchema.parse(replaced.connectionId), options: replacedOptions ?? { folder: replaced.folder }, boundBy: principal }))
           // The bind's own refusal is what the user needs to read; a failed cleanup must not replace it.
           .catch(() => scope.invoke('drive/clear-source').catch(() => {}));
       }
@@ -115,6 +148,27 @@ export function mountSource<E extends Env>(
     // answer: the poll reads and lands a whole batch. Best effort; the scheduled pass is the backstop.
     background(c, syncConnections({ ...access, provider }).catch(() => {}));
     return c.json(source);
+  });
+
+  /**
+   * An S3 space's backup folders: only files under them are copied into Canopy's storage. The
+   * binding is made again with the new list (the connector checks it); its sync state stays, and the
+   * next pass copies what a newly backed-up folder holds. A folder no longer backed up keeps the
+   * copies that still match the bucket, until the bucket's file changes.
+   */
+  app.put('/api/source/backup', async (c) => {
+    const { scope, relay } = await resolve(c);
+    const body = await c.req.json().catch(() => null) as { backup?: unknown } | null;
+    const parsed = backupInput.safeParse(body?.backup);
+    if (!parsed.success) throw new HTTPException(400, { message: `Name up to ${MAX_BACKUP_FOLDERS} folders to back up.` });
+    const { principal, source } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access');
+    if (source?.provider !== S3_VERTICAL_PROVIDER) throw new HTTPException(409, { message: 'Only a space connected to an S3 bucket has backup folders.' });
+    const access = relay();
+    const bound = await relayed(() => bindConnection({
+      ...access, connectionId: connectionIdSchema.parse(source.connectionId), options: { folder: source.folder, backup: parsed.data }, boundBy: principal,
+    }));
+    background(c, syncConnections({ ...access, provider: source.provider }).catch(() => {}));
+    return c.json({ backup: backupOf(bound.options) ?? parsed.data });
   });
 
   /** **Sync now**: poll this space's binding at once and say what the poll did. */
@@ -194,6 +248,21 @@ export function mountSource<E extends Env>(
     }
     return c.body(null, 204);
   });
+}
+
+/**
+ * The options an S3 source is bound with now, so a failed replacement can bind it again exactly so
+ * (`null` for any other provider, which binds again by its folder alone). Read before the old
+ * binding goes, and a failed read stops the replacement: an S3 binding put back without its backup
+ * folders would copy the whole bucket. One the platform no longer lists has no known folders, so it
+ * goes back copying nothing.
+ */
+async function priorOptions(access: SourceRelay, source: DriveSource): Promise<Record<string, unknown> | null> {
+  if (source.provider !== S3_VERTICAL_PROVIDER) return null;
+  const { bindings } = await relayed(() => listBindings(access));
+  const options = bindings.find((b) => b.connectionId === source.connectionId)?.options;
+  if (!options) return { folder: source.folder, backup: [] };
+  return { folder: source.folder, ...(Array.isArray(options.backup) ? { backup: options.backup } : {}) };
 }
 
 /** Keep work running after the answer where the runtime allows it; elsewhere it simply runs on. */

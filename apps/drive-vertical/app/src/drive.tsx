@@ -212,7 +212,17 @@ const folderItem = (folder: DriveFolder | SharedFolder): FileItem => ({
   description: 'siteName' in folder ? `${folder.siteName} / ${folder.path}` : undefined,
 });
 
-const fileItem = (file: DriveFile, mime?: string | null): FileItem => ({
+/** What a file without content says in the listing; see `emptyContentLabel`. */
+const NO_CONTENT = 'No content yet';
+/**
+ * In an S3 space a file without content is one whose bytes stay in the bucket (outside the backup
+ * folders), or one whose copy is still on its way; either way, the bucket holds it.
+ */
+/** The preview's word for an S3 file Canopy holds no copy of. */
+export const S3_ONLY_MESSAGE = 'This file stays on your S3 storage: Canopy copies only the files in the space’s backup folders. Opening it straight from the bucket is coming; until then, open it on the NAS, or add its folder to the backups in space settings.';
+export const emptyContentLabel = (provider: string | undefined) => provider === 'canopy.s3' ? 'On S3 only' : NO_CONTENT;
+
+const fileItem = (file: DriveFile, mime?: string | null, empty = NO_CONTENT): FileItem => ({
   id: file.id,
   name: file.name,
   betterName: betterName(file),
@@ -221,7 +231,7 @@ const fileItem = (file: DriveFile, mime?: string | null): FileItem => ({
   downloadName: fileNameFor(file),
   // The listing has no MIME; use the filename until an opened version supplies one.
   kind: kindOf(mime, file.name),
-  modified: file.current_version_id ? when(file.updated_at) : 'No content yet',
+  modified: file.current_version_id ? when(file.updated_at) : empty,
   size: '—',
   isFolder: false,
 });
@@ -382,6 +392,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     return () => { current = false; };
   }, [liveSpace, sourceTick]);
   const mirrored = source !== null, canUpload = !source || source.canUpload;
+  const emptyLabel = emptyContentLabel(source?.provider);
+  const itemOf = (file: DriveFile, mime?: string | null) => fileItem(file, mime, emptyLabel);
   // Whether this space runs Document AI: the menus offer "Label with AI" only where it does.
   const [aiLabel, setAiLabel] = useState(false);
   // And whether it reads people and companies from documents: the Details tab offers "Find people and companies" only then.
@@ -696,7 +708,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     const marked = (item: FileItem): FileItem => (savingNow.has(item.id) ? { ...item, saving: true } : item);
     const rows: NestedRow[] = [
       ...sorted(shown, levelSort).map(folder => ({ item: marked(folderItem(folder)), folder, via })),
-      ...sorted(patchRows(contents.entries, patchesRef.current, inside), levelSort, names).map(file => ({ item: marked(fileItem(file)), file, via })),
+      ...sorted(patchRows(contents.entries, patchesRef.current, inside), levelSort, names).map(file => ({ item: marked(itemOf(file)), file, via })),
     ];
     const known = new Map(nestedRef.current);
     if (next === null) {
@@ -711,15 +723,15 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     nestedRef.current = known;
     setNested(known);
     return { entries: rows.map(row => row.item), next: contents.next };
-  }, [auth.principal, hideEmptyFolders, names]);
+  }, [auth.principal, hideEmptyFolders, names, emptyLabel]);
   const folderTree = useMemo<FolderTree>(() => ({ read: readNested, scope: `${folderId}\n${hideEmptyFolders}` }), [readNested, folderId, hideEmptyFolders]);
   // One array per listing: the table reloads (open folders included) when it changes, so a
   // new one on every render would re-read each open folder whenever one finished loading.
   const listed = useMemo(
-    () => [...sorted(shownFolders, sort).map(folder => mark(folderItem(folder))), ...sorted(files, sort, names).map((file) => mark(fileItem(file)))],
+    () => [...sorted(shownFolders, sort).map(folder => mark(folderItem(folder))), ...sorted(files, sort, names).map((file) => mark(itemOf(file)))],
     // `patches` too: folders opened in place re-read, and must show a change made inside them.
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shownFolders` is derived from these
-    [folders, files, patches, sort, view, hideEmptyFolders, names],
+    [folders, files, patches, sort, view, hideEmptyFolders, names, emptyLabel],
   );
   const nestedItems = [...nested.values()].map(row => row.item);
   const nestedFiles = [...nested.values()].flatMap(row => (row.file ? [row.file] : []));
@@ -1305,8 +1317,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
       return;
     }
     if (action === 'Move') {
-      const visible = view === 'search' ? visibleHits.map((hit) => fileItem(hit))
-        : appendRows([...folders.map(folderItem), ...files.map((file) => fileItem(file))], nestedItems);
+      const visible = view === 'search' ? visibleHits.map((hit) => itemOf(hit))
+        : appendRows([...folders.map(folderItem), ...files.map((file) => itemOf(file))], nestedItems);
       setMoving(selection.has(item.id) ? visible.filter((row) => selection.has(row.id)) : [item]);
     }
   };
@@ -1406,7 +1418,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     <EmptyList
       icon="folder"
       title={folderId === ROOT_FOLDER_ID ? activeSpaceName ? `${activeSpaceName} is empty` : 'Your drive is empty' : 'This folder is empty'}
-      description={mirrored ? syncNote?.text ?? (source?.provider === 'canopy.qonto' ? "New Qonto transactions and documents appear here." : "Documents added to this a3doc folder appear here.") : "Create a folder or upload files to get started."}
+      description={mirrored ? syncNote?.text ?? (source?.provider === 'canopy.qonto' ? "New Qonto transactions and documents appear here." : source?.provider === 'canopy.s3' ? "Files added to this folder in the bucket appear here." : "Documents added to this a3doc folder appear here.") : "Create a folder or upload files to get started."}
       actions={[
         ...(mirrored ? [] : [{ label: 'New folder', onClick: () => setCreating(true) }]),
         ...(canUpload ? [{ label: 'Upload files', onClick: () => uploadRef.current?.click() }] : []),
@@ -1539,7 +1551,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         open={cmdOpen}
         offline={offline}
         onOpenChange={setCmdOpen}
-        files={offline ? folders.map(folderItem) : [...folders.map(folderItem), ...files.map((file) => fileItem(file))]}
+        files={offline ? folders.map(folderItem) : [...folders.map(folderItem), ...files.map((file) => itemOf(file))]}
         sites={siteList.sites ?? []}
         onOpenSpace={offline ? undefined : openSpace}
         pluginApps={pluginApps}
@@ -1762,10 +1774,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
       {/* Always rendered at one height, so nothing above the rows appears on select: a
           selection that pushed the table down made a double-click's second click miss. */}
       <div data-selection-bar className={`mb-3 flex h-10 items-center gap-2 overflow-x-auto whitespace-nowrap rounded border px-2 text-sm ${selection.size ? 'border-border' : 'border-transparent'}`}>
-        <SelectionSummary selection={selection} items={view === 'search' ? previewFiles.map(file => fileItem(file)) : view === 'trash' ? trash.map(file => fileItem(file)) : [...folders.map(folderItem), ...files.map(file => fileItem(file)), ...(view === 'drive' ? nestedItems : [])]} onClear={() => setSelection(new Set())} />
+        <SelectionSummary selection={selection} items={view === 'search' ? previewFiles.map(file => itemOf(file)) : view === 'trash' ? trash.map(file => itemOf(file)) : [...folders.map(folderItem), ...files.map(file => itemOf(file)), ...(view === 'drive' ? nestedItems : [])]} onClear={() => setSelection(new Set())} />
         <span ref={setBulkTrigger} className="contents" />
         {(view === 'drive' || view === 'search') && !mirrored && (view === 'drive' ? appendRows(previewFiles, nestedFiles) : previewFiles).some(file => selection.has(file.id)) ? <Button variant="outline" size="sm" disabled={offline || busy} onClick={() => {
-          setMoving((view === 'drive' ? appendRows(previewFiles, nestedFiles) : previewFiles).filter(file => selection.has(file.id)).map(file => fileItem(file)));
+          setMoving((view === 'drive' ? appendRows(previewFiles, nestedFiles) : previewFiles).filter(file => selection.has(file.id)).map(file => itemOf(file)));
         }}>Move selected files…</Button> : null}
       </div>
 
@@ -1783,7 +1795,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         <> {term.trim().length >= SEARCH_MIN ? <SearchMatchFilter hits={hits} value={matchFilter} busy={busy} onChange={changeMatchFilter} /> : null}
         <FileTable
           searchQuery={term.trim()}
-          files={sorted(visibleHits, sort, names).map((hit) => ({ ...mark(fileItem(hit)), snippet: hit.snippet ?? undefined, description: hit.snippet || (hit.via === 'content' ? 'Matched inside the document' : hit.via === 'metadata' ? 'Matched in description or labels' : 'Matched in the name') }))}
+          files={sorted(visibleHits, sort, names).map((hit) => ({ ...mark(itemOf(hit)), snippet: hit.snippet ?? undefined, description: hit.snippet || (hit.via === 'content' ? 'Matched inside the document' : hit.via === 'metadata' ? 'Matched in description or labels' : 'Matched in the name') }))}
           selection={selection}
           onSelectionChange={setSelection}
           onOpen={(item) => setPreviewing(item.id)}
@@ -1799,7 +1811,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         </>
       ) : view === 'trash' ? (
         <FileTable
-          files={sorted(trash, sort, names).map((file) => mark(fileItem(file)))}
+          files={sorted(trash, sort, names).map((file) => mark(itemOf(file)))}
           trashed
           selection={selection}
           onSelectionChange={setSelection}
@@ -1821,7 +1833,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
           categories={spaceViews.categories}
           path={lensPath}
           onPath={path => { setLensPath(path); setSelection(new Set()); }}
-          toRow={rows => sorted(rows as SubtreeFile[], sort, names).map(file => ({ ...fileItem(file, file.mime), category: file.folder_path, labels: file.labels }))}
+          toRow={rows => sorted(rows as SubtreeFile[], sort, names).map(file => ({ ...itemOf(file, file.mime), category: file.folder_path, labels: file.labels }))}
           onOpen={id => setPreviewing(id)}
           loading={busy}
           more={lensMore}
@@ -1833,7 +1845,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         <AllFilesTable
           key={folderId}
           more={subtreeNext !== null}
-          files={sorted(subtreeFiles, sort, names).map((file) => ({ ...fileItem(file), category: file.folder_path, labels: file.labels }))}
+          files={sorted(subtreeFiles, sort, names).map((file) => ({ ...itemOf(file), category: file.folder_path, labels: file.labels }))}
           below={folderId === ROOT_FOLDER_ID ? null : crumbs.at(-1)?.name ?? null}
           sort={sort}
           onSort={onSort}
@@ -1916,6 +1928,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
             mode={previewMode}
             onModeChange={setPreviewMode}
             canRename={!mirrored}
+            emptyMessage={source?.provider === 'canopy.s3' ? S3_ONLY_MESSAGE : undefined}
           />}
         </div>
       ) : null}
