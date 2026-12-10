@@ -609,6 +609,18 @@
               "string",
               "null"
             ]
+          },
+          "show_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "show_before": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -630,7 +642,9 @@
           "repeat_interval",
           "repeat_anchor",
           "next_task_id",
-          "list_id"
+          "list_id",
+          "show_from",
+          "show_before"
         ],
         "additionalProperties": false
       },
@@ -693,6 +707,37 @@
       "erasable": [
         "name"
       ]
+    },
+    "task_settings": {
+      "table": "drive_task_settings",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "show_days_before": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "show_days_before",
+          "updated_at",
+          "updated_by"
+        ],
+        "additionalProperties": false
+      }
     }
   }
 }

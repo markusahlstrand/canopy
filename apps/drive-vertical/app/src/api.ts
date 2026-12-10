@@ -923,24 +923,37 @@ export type TaskFrequency = import('@canopy/scope-drive/spec/model').TaskFrequen
 export type UpdatedTask = import('@canopy/scope-drive/spec/model').UpdatedTask;
 export type TaskList = import('@canopy/scope-drive/spec/model').TaskList;
 export type TaskListKind = import('@canopy/scope-drive/spec/model').TaskListKind;
+export type TaskSettings = import('@canopy/scope-drive/spec/model').TaskSettings;
 export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEvent;
 /**
  * The space's tasks: open ones soonest due first; `all` adds the most recently finished. `me` is
  * who the caller is in this space, which is what a task's `assignee` is compared against.
  */
 export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite = site) =>
-  call<{ tasks: Task[]; lists: TaskList[]; canWrite: boolean; me: string }>(
+  call<{ tasks: Task[]; lists: TaskList[]; settings: TaskSettings; canWrite: boolean; me: string }>(
     `/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}`, undefined, selectedSite);
 export type { AllTasks, SpaceTasks, TaskPerson } from '../../src/task-routes';
 /** The tasks of every space this login can enter, each with who the caller is there and who a task can go to. */
 export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site) =>
   call<import('../../src/task-routes').AllTasks>(`/all-tasks?show=${show}`, undefined, selectedSite);
 /** `assignee` is a principal of the space the task goes to; a principal means nothing in another space. */
-export interface NewTask { title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null }
+export interface NewTask {
+  title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
+  showFrom?: string | null;
+  /** How long before it is due it shows: `P3D`, `P2W`, `always`; null follows the space. */
+  showBefore?: string | null;
+}
 export const createTask = (input: NewTask, selectedSite = site) =>
   call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a task as read: a 409 means someone changed it since, so read it again. */
-export interface TaskChange { title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null }
+export interface TaskChange {
+  title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
+  showFrom?: string | null;
+  showBefore?: string | null;
+}
+/** How many days before it is due the space shows a task that names no show-from date of its own. */
+export const updateTaskSettings = (settings: TaskSettings, selectedSite = site) =>
+  call<TaskSettings>('/task-settings', { method: 'PUT', body: JSON.stringify(settings) }, selectedSite);
 export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite = site) =>
   call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);

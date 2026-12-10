@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TasksView } from './tasks-view';
-import { addDays, instantOf, today } from './schedule-dates';
+import { addDays, formatDay, instantOf, today } from './schedule-dates';
 import { SaveFailures } from './save-status';
 import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
 import { rhythmLabel } from './shopping-list';
@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
   notes: '', status: 'needs-action', due: null, assignee: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
-  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, revision: 1, ...over,
+  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null, revision: 1, ...over,
 });
 
 const ME = 'me';
@@ -63,12 +63,13 @@ describe('the tasks view', () => {
     render(<TasksView />);
     expect(await screen.findByText('Nothing to do')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('New task'), { target: { value: 'Renew passport' } });
-    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: '2026-12-20' } });
+    const due = addDays(today(), 3);
+    fireEvent.change(screen.getByLabelText('Due date'), { target: { value: due } });
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ title: 'Renew passport', due: '2026-12-20' }),
+      method: 'POST', body: JSON.stringify({ title: 'Renew passport', due }),
     })));
-    expect(await screen.findByText('Renew passport')).toBeTruthy();
+    expect(within(await screen.findByRole('region', { name: 'Upcoming' })).getByText('Renew passport')).toBeTruthy();
   });
 
   it('adds an appointment with a time to the calendar instead of the list', async () => {
@@ -121,10 +122,10 @@ describe('the tasks view', () => {
     })));
   });
 
-  it('shows the next one when a repeating task is ticked off, and takes it away when unticked', async () => {
+  it('keeps the next one in Later when a repeating task is ticked off, and takes it away when unticked', async () => {
     const recurrence = { frequency: 'monthly' as const, interval: 1 };
-    const rent = task({ id: 't1', title: 'Pay rent', due: '2026-12-01', recurrence });
-    const next = task({ id: 't2', title: 'Pay rent', due: '2027-01-01', recurrence });
+    const rent = task({ id: 't1', title: 'Pay rent', due: addDays(today(), -9), recurrence });
+    const next = task({ id: 't2', title: 'Pay rent', due: addDays(today(), 22), recurrence });
     const answers = [
       { ...rent, status: 'completed', revision: 2, nextTaskId: 't2', next, withdrawnTaskId: null },
       { ...rent, revision: 3, next: null, withdrawnTaskId: 't2' },
@@ -136,11 +137,17 @@ describe('the tasks view', () => {
     expect(await screen.findByText('Monthly', { selector: 'span' })).toBeTruthy();
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Mark as done: Pay rent' }));
-    await waitFor(() => expect(screen.getAllByRole('checkbox', { name: /Pay rent/ })).toHaveLength(2));
-    expect(screen.getByRole('checkbox', { name: 'Mark as done: Pay rent' })).toBeTruthy();
+    // Due next month: it waits in Later, not on the list straight after this month's.
+    const later = await screen.findByRole('button', { name: 'Later · 1' });
+    expect(screen.getAllByRole('checkbox', { name: /Pay rent/ })).toHaveLength(1);
+    fireEvent.click(later);
+    const waitingRow = within(screen.getByRole('region', { name: 'Later' }));
+    expect(waitingRow.getByRole('checkbox', { name: 'Mark as done: Pay rent' })).toBeTruthy();
+    expect(waitingRow.getByText(/^Shows /)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('checkbox', { name: 'Mark as not done: Pay rent' }));
     await waitFor(() => expect(screen.getAllByRole('checkbox', { name: /Pay rent/ })).toHaveLength(1));
+    expect(screen.queryByRole('region', { name: 'Later' })).toBeNull();
   });
 
   it('changes how often a task repeats, and asks for a date to repeat from', async () => {
@@ -768,5 +775,182 @@ describe('the tasks board', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
       method: 'PATCH', body: JSON.stringify({ revision: 1, title: 'Book dentist', due: null, notes: '', status: 'in-process' }),
     })));
+  });
+});
+
+describe('sections', () => {
+  const on = (days: number) => addDays(today(), days);
+  const kanban = () => document.querySelector('sub-kanban') as SubKanban;
+  const column = (status: string) => (kanban().board.get(status) ?? []).map(key => key.slice(key.indexOf(':') + 1));
+  const titlesIn = (name: string) => within(screen.getByRole('region', { name })).getAllByRole('listitem').map(li => li.textContent);
+  const spread = () => [
+    task({ id: 'o', title: 'Return the library books', due: on(-2) }),
+    task({ id: 'd', title: 'Call the plumber', due: on(0) }),
+    task({ id: 'u', title: 'Book the car service', due: on(7) }),
+    task({ id: 'l', title: 'Pay the electricity bill', due: on(20), assignee: ME }),
+    task({ id: 'w', title: 'Renew the passport', showFrom: on(3) }),
+    task({ id: 'n', title: 'Fix the gate' }),
+  ];
+
+  it('reads Overdue, Today, Upcoming, Later and No date, with Later folded away as a count', async () => {
+    mockApi(spread());
+    render(<TasksView />);
+    await screen.findByText('Call the plumber');
+    const headings = within(screen.getByRole('region', { name: 'Tasks' })).getAllByRole('heading', { level: 3 }).map(h => h.textContent);
+    expect(headings).toEqual(['Overdue', 'Today', 'Upcoming', 'Later · 2', 'No date']);
+    expect(titlesIn('Overdue')[0]).toContain('Return the library books');
+    expect(titlesIn('Today')[0]).toContain('Call the plumber');
+    expect(titlesIn('Upcoming')[0]).toContain('Book the car service');
+    expect(titlesIn('No date')[0]).toContain('Fix the gate');
+    expect(screen.queryByText('Pay the electricity bill')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Later · 2' }));
+    expect(screen.getByRole('button', { name: 'Later · 2' }).getAttribute('aria-expanded')).toBe('true');
+    const later = titlesIn('Later');
+    expect(later[0]).toContain('Pay the electricity bill');
+    // Shown a week before it is due, by the space's default.
+    expect(later[0]).toContain(`Shows on ${formatDay(on(13))}`);
+    expect(later[1]).toContain('Renew the passport');
+  });
+
+  it('finds a task in Later by search, and counts it under “Assigned to me”', async () => {
+    mockApi(spread());
+    render(<TasksView />);
+    await screen.findByText('Call the plumber');
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'electricity' } });
+    expect(titlesIn('Later')).toHaveLength(1);
+    expect(screen.getByText('Pay the electricity bill')).toBeTruthy();
+    expect(screen.queryByText('Call the plumber')).toBeNull();
+    // Accents and case do not matter.
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'PASSPÖRT' } });
+    expect(screen.getByText('Renew the passport')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: 'nothing like it' } });
+    expect(screen.getByText('No tasks match “nothing like it”')).toBeTruthy();
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Search tasks' }), { target: { value: '' } });
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Assigned to me' }));
+    expect(screen.getByText('Nothing due right now.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Later · 1' }));
+    expect(screen.getByText('Pay the electricity bill')).toBeTruthy();
+  });
+
+  it('follows the space’s setting, which an editor changes from Later', async () => {
+    let settings = { showDaysBefore: 7 };
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/people') return new Response(JSON.stringify({ people: [] }));
+      if (init?.method === 'PUT') { settings = JSON.parse(init.body as string) as typeof settings; return new Response(JSON.stringify(settings)); }
+      return new Response(JSON.stringify({ tasks: spread(), settings, canWrite: true, me: ME }));
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later · 2' }));
+    expect(screen.getByText(/Tasks show up 7 days before they’re due/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    fireEvent.change(screen.getByLabelText('Days before due'), { target: { value: '30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/task-settings', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ showDaysBefore: 30 }),
+    })));
+    // A month ahead: the bill is Upcoming; the passport keeps its own day.
+    await waitFor(() => expect(titlesIn('Upcoming').join()).toContain('Pay the electricity bill'));
+    expect(screen.getByRole('button', { name: 'Later · 1' })).toBeTruthy();
+  });
+
+  it('gives one task its own lead time, a day, or none at all', async () => {
+    const fetch = mockApi([task({ id: 't1', title: 'Pay invoice', due: on(5) })]);
+    render(<TasksView />);
+    // Five days off: Upcoming, by the space's week.
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Upcoming' })).getByText('Pay invoice'));
+    const show = screen.getByLabelText('Show') as HTMLSelectElement;
+    expect(show.value).toBe('');
+    expect(screen.getByRole('option', { name: 'Space default (1 week before)' })).toBeTruthy();
+    fireEvent.change(show, { target: { value: 'P3D' } });
+    expect(screen.getByText(`Shows on ${formatDay(on(2))}, 3 days before it’s due.`)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      method: 'PATCH', body: JSON.stringify({ revision: 1, title: 'Pay invoice', due: on(5), notes: '', showBefore: 'P3D' }),
+    })));
+    // Three days before: it waits.
+    fireEvent.click(await screen.findByRole('button', { name: 'Later · 1' }));
+    expect(within(screen.getByRole('region', { name: 'Later' })).getByText(`Shows on ${formatDay(on(2))}`)).toBeTruthy();
+
+    // Read back as the choice it was, and turned into a custom lead.
+    fireEvent.click(screen.getByText('Pay invoice'));
+    expect((screen.getByLabelText('Show') as HTMLSelectElement).value).toBe('P3D');
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'custom' } });
+    fireEvent.change(screen.getByLabelText('Days before due'), { target: { value: '400' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert').textContent).toBe('Show it 0 to 365 days before it’s due.');
+    fireEvent.change(screen.getByLabelText('Days before due'), { target: { value: '14' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      body: JSON.stringify({ revision: 2, title: 'Pay invoice', due: on(5), notes: '', showBefore: 'P2W' }),
+    })));
+
+    // A day of its own, for a one-off: it must come before the due date.
+    fireEvent.click(await screen.findByText('Pay invoice'));
+    expect((screen.getByLabelText('Show') as HTMLSelectElement).value).toBe('P2W');
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'date' } });
+    fireEvent.change(screen.getByLabelText('Show from'), { target: { value: on(6) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert').textContent).toBe('Show it from a day on or before it’s due.');
+    fireEvent.change(screen.getByLabelText('Show from'), { target: { value: on(4) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      body: JSON.stringify({ revision: 3, title: 'Pay invoice', due: on(5), notes: '', showFrom: on(4), showBefore: null }),
+    })));
+  });
+
+  it('never holds back a task set to always show', async () => {
+    const fetch = mockApi([task({ id: 't1', title: 'Renew the radio licence', due: on(60) })]);
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later · 1' }));
+    fireEvent.click(screen.getByText('Renew the radio licence'));
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'always' } });
+    expect(screen.getByText('Never waits in Later.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      body: JSON.stringify({ revision: 1, title: 'Renew the radio licence', due: on(60), notes: '', showBefore: 'always' }),
+    })));
+    expect(within(await screen.findByRole('region', { name: 'Upcoming' })).getByText('Renew the radio licence')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Later' })).toBeNull();
+  });
+
+  it('adds a task with a lead time said in the title', async () => {
+    const fetch = mockApi([]);
+    render(<TasksView />);
+    fireEvent.change(await screen.findByLabelText('New task'), { target: { value: `Boka bilbesiktningen ${on(30)} visa 2 veckor innan` } });
+    expect(screen.getByRole('button', { name: /^Shows 2 weeks before, from “visa 2 veckor innan”/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Boka bilbesiktningen', due: on(30), showBefore: 'P2W' }),
+    })));
+  });
+
+  it('adds a task with a show-from date said in the title', async () => {
+    const fetch = mockApi([]);
+    render(<TasksView />);
+    fireEvent.change(await screen.findByLabelText('New task'), { target: { value: `Betala elräkningen ${on(20)} visa från ${on(14)}` } });
+    expect(screen.getByRole('button', { name: new RegExp(`^Shows on ${formatDay(on(14))}, from`) })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Betala elräkningen', due: on(20), showFrom: on(14) }),
+    })));
+  });
+
+  it('leaves Later out of the board’s To do until asked, but never what is under way', async () => {
+    localStorage.setItem('canopy.tasks.layout', 'board');
+    mockApi([
+      task({ id: 't1', title: 'Book dentist', due: on(1) }),
+      task({ id: 't2', title: 'Pay the electricity bill', due: on(20) }),
+      task({ id: 't3', title: 'Plan the trip', due: on(30), status: 'in-process' }),
+    ]);
+    render(<TasksView />);
+    await waitFor(() => expect(column('needs-action')).toEqual(['t1']));
+    expect(column('in-process')).toEqual(['t3']);
+    fireEvent.click(screen.getByRole('button', { name: 'Show 1 later in To do' }));
+    await waitFor(() => expect(column('needs-action')).toEqual(['t1', 't2']));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide later tasks in To do' }));
+    await waitFor(() => expect(column('needs-action')).toEqual(['t1']));
   });
 });

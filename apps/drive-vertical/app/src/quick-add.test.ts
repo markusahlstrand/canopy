@@ -277,3 +277,61 @@ describe('times', () => {
     expect(parse('flight at 9am', { ignored: new Set([tokenKey(read.tokens[0]!)]) })).toMatchObject({ title: 'flight at 9am' });
   });
 });
+
+describe('show from', () => {
+  it.each([
+    ['betala elräkningen 31/1 visa från 25/1', 'betala elräkningen', '2027-01-31', '2027-01-25'],
+    ['betala elräkningen visas från 25 januari', 'betala elräkningen', undefined, '2027-01-25'],
+    ['pay the electricity bill jan 31 show from jan 25', 'pay the electricity bill', '2027-01-31', '2027-01-25'],
+    ['Pay rent show from friday', 'Pay rent', undefined, '2026-12-04'],
+    ['Pay rent visa från @fre', 'Pay rent', undefined, '2026-12-04'],
+    ['renew passport show in 3 weeks', 'renew passport', undefined, '2026-12-21'],
+    ['förnya passet visa om 2 veckor', 'förnya passet', undefined, '2026-12-14'],
+    ['Book flights Shows from tomorrow', 'Book flights', undefined, '2026-12-01'],
+  ])('reads “%s”', (text, title, due, showFrom) => {
+    const read = parse(text);
+    expect(read).toMatchObject({ title, showFrom });
+    expect(read.due).toBe(due);
+  });
+
+  it('leaves the words when no date follows, and a second one as words', () => {
+    expect(parse('show from the archive')).toEqual({ title: 'show from the archive', tokens: [] });
+    expect(parse('visa från kl 9')).not.toHaveProperty('showFrom');
+    const twice = parse('Tax return show from 1/3 show from 1/4');
+    expect(twice).toMatchObject({ title: 'Tax return show from 1/4', showFrom: '2027-03-01' });
+  });
+
+  it('turns back into words as a whole', () => {
+    const read = parse('Gift visa från 25/1');
+    const token = read.tokens.find(t => t.kind === 'show')!;
+    expect(parse('Gift visa från 25/1', { ignored: new Set([tokenKey(token)]) })).toEqual({ title: 'Gift visa från 25/1', tokens: [] });
+  });
+});
+
+describe('show before', () => {
+  it.each([
+    ['Betala fakturan 31/1 visa 3 dagar innan', 'Betala fakturan', '2027-01-31', 'P3D'],
+    ['Boka bilbesiktningen visa 2 veckor innan', 'Boka bilbesiktningen', undefined, 'P2W'],
+    ['Boka bilbesiktningen visas en vecka före', 'Boka bilbesiktningen', undefined, 'P1W'],
+    ['Pay invoice every month show 3 days before', 'Pay invoice', undefined, 'P3D'],
+    ['Book the car inspection show two weeks ahead', 'Book the car inspection', undefined, 'P2W'],
+    ['Water the plants tomorrow visa 1 dag innan', 'Water the plants', '2026-12-01', 'P1D'],
+    ['Pay rent visa samma dag', 'Pay rent', undefined, 'P0D'],
+    ['Pay rent show on the day', 'Pay rent', undefined, 'P0D'],
+    ['Renew the licence visa alltid', 'Renew the licence', undefined, 'always'],
+    ['Renew the licence always show', 'Renew the licence', undefined, 'always'],
+  ])('reads “%s”', (text, title, due, showBefore) => {
+    const read = parse(text);
+    expect(read).toMatchObject({ title, showBefore });
+    expect(read.due).toBe(due);
+    expect(read).not.toHaveProperty('showFrom');
+  });
+
+  it('leaves a lead past a year, or a second rule, as words', () => {
+    expect(parse('Plan visa 60 veckor innan')).not.toHaveProperty('showBefore');
+    const twice = parse('Tax return visa 3 dagar innan visa från 1/3');
+    expect(twice).toMatchObject({ title: 'Tax return visa från 1/3', showBefore: 'P3D' });
+    expect(twice).not.toHaveProperty('showFrom');
+    expect(twice).not.toHaveProperty('due');
+  });
+});

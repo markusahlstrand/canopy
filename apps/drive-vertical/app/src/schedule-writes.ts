@@ -130,7 +130,7 @@ export const scheduleWrites = {
   addTask: (input: NewTask, space?: OtherSpace) => {
     const task: Task = {
       ...unsaved(), id: placeholderId(), title: input.title, due: input.due ?? null, assignee: input.assignee ?? null, notes: '', status: 'needs-action',
-      recurrence: input.recurrence ?? null, nextTaskId: null, listId: input.listId ?? null, completedAt: null, completedBy: null,
+      recurrence: input.recurrence ?? null, nextTaskId: null, listId: input.listId ?? null, showFrom: input.showFrom ?? null, showBefore: input.showBefore ?? null, completedAt: null, completedBy: null,
     };
     // New rows share one key, so a re-read after one cannot already list the next beside its placeholder.
     return send('task', 'task:new', where(`Add task “${input.title}”`, space), { kind: 'task-add', task, ...(space ? { space: space.slug } : {}) },

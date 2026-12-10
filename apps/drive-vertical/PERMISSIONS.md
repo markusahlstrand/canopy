@@ -173,6 +173,7 @@ shapes.
 | `drive/update-file-details` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/update-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-task-list` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/update-task-settings` | `drive:write` | the scope | `@canopy/scope-drive` |
 
 ## 7. Not covered by this artifact
 

@@ -477,4 +477,25 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     PRIMARY KEY (list_id, item_key)
   );` },
 
+  /**
+   * Tasks that wait to be shown (`spec/scheduling.ts`, `taskSection`).
+   *
+   * - `drive_tasks.show_from`: the local date a task is shown from (JSCalendar's `start`); null
+   *   follows the space's setting.
+   * - `drive_task_settings`: the space's one row of task settings, absent while the defaults hold.
+   */
+  { version: '0026', sql: `ALTER TABLE drive_tasks ADD COLUMN show_from TEXT;
+  CREATE TABLE drive_task_settings (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    show_days_before INTEGER NOT NULL,
+    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
+  );` },
+
+  /**
+   * A lead time per task (`spec/scheduling.ts`, `shownFrom`): `show_before` is how long before it
+   * is due a task shows, as `P3D` or `P2W`, or `always`; null follows the space's setting. Relative,
+   * so the next task of a repeat keeps it.
+   */
+  { version: '0027', sql: 'ALTER TABLE drive_tasks ADD COLUMN show_before TEXT;' },
+
 ];

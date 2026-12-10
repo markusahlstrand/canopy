@@ -85,6 +85,7 @@ describe('the derived route table', () => {
       'PUT /api/files/:fileId/category',
       'PUT /api/files/:fileId/display-name',
       'PUT /api/plugins',
+      'PUT /api/task-settings',
     ]);
   });
 
