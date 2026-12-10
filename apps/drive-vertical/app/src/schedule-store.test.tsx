@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { selectSite, type CalendarEvent, type Task, type TaskList } from './api';
 import { resetWrites } from './pending-writes';
-import { scheduleWrites } from './schedule-writes';
+import { patchTasks, scheduleWrites } from './schedule-writes';
 import {
   clearSchedule, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, refreshAllTasks, refreshCalendar, refreshTasks,
   savedSchedules, scheduleStored, settingsChanged, showScheduleOf, spaceKey, tasksOn,
@@ -367,11 +367,22 @@ describe('lists in the copy', () => {
     });
     await both();
     await scheduleWrites.addTask({ title: 'Milk', listId: 'l1' });
-    expect(rows('l1')).toEqual(['Milk', 'Bananas']);
+    expect(rows('l1')).toEqual(['Bananas', 'Milk']);
     expect(titles()).toEqual(['Post the parcel', 'Pay rent']);
     await scheduleWrites.changeTask(rent, { listId: 'l1' });
-    expect(rows('l1')).toEqual(['Milk', 'Bananas', 'Pay rent']);
+    expect(rows('l1')).toEqual(['Bananas', 'Milk', 'Pay rent']);
     expect(titles()).toEqual(['Post the parcel']);
+  });
+
+  it('shows an unsaved task where the saved one will be, not first', () => {
+    const rows = [
+      task({ id: 'a', title: 'Soon', due: '2026-12-02' }), task({ id: 'b', title: 'Later', due: '2026-12-09' }),
+      task({ id: 'c', title: 'Someday' }), task({ id: 'd', title: 'Done', status: 'completed' }),
+    ];
+    const add = (over: Partial<Task>) => patchTasks(rows, [{ kind: 'task-add', task: task({ id: 'new', title: 'New', ...over }) }]).map(t => t.title);
+    expect(add({})).toEqual(['Soon', 'Later', 'Someday', 'New', 'Done']);
+    expect(add({ due: '2026-12-05' })).toEqual(['Soon', 'New', 'Later', 'Someday', 'Done']);
+    expect(add({ due: '2026-12-31' })).toEqual(['Soon', 'Later', 'New', 'Someday', 'Done']);
   });
 
   it('shows an unsaved item only on the list it is going to', async () => {
