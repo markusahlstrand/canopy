@@ -19,9 +19,9 @@
     "prepare": "pnpm build"
   },
   "dependencies": {
-    "@substrat-run/contracts": "^0.227.0",
-    "@substrat-run/kernel": "^0.233.0",
-    "@substrat-run/vertical-host": "^0.233.0",
+    "@substrat-run/contracts": "^0.249.0",
+    "@substrat-run/kernel": "^0.255.0",
+    "@substrat-run/vertical-host": "^0.255.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
