@@ -17,7 +17,7 @@
 | `drive:receive-mail` | File mail forwarded to this space's address | `@canopy/scope-drive` |
 | `drive:write` | Add files and folders, and supersede a file with a new version | `@canopy/scope-drive` |
 
-## 2. Roles — as defined by this vertical's provisioning code
+## 2. Roles — as defined by this app's provisioning code
 
 Identical in every tenant. Per-tenant customisation is a runtime concern.
 
@@ -49,7 +49,7 @@ no role in §3 but listed here is deliberate, not a gap.
 
 ## 5. Provider connections — what each provider's connections may do here
 
-Every live connection of the provider in a tenant where this vertical is installed is
+Every live connection of the provider in a tenant where this app is installed is
 granted the key shown on each instance, and bound so its data lands through the operation
 shown — by the platform, from the version the instance runs, on the connector pass after the
 connection appears. A connection acts for whoever holds the provider's token, never as a
@@ -69,8 +69,8 @@ A key and binding an earlier version granted every instance stay until they are 
 ## 6. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
-proof walk lists this module's keys only; a composed engine's key it reaches is declared by
-the engine. "Checked in code, not declared" is an operation whose handler makes its own check
+proof walk lists this module's keys only; a composed module's key it reaches is declared by
+the module. "Checked in code, not declared" is an operation whose handler makes its own check
 with nothing declared, so no artifact can name its key. Who holds a key is §3 and the grant
 shapes.
 
