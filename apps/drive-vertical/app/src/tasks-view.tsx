@@ -33,10 +33,10 @@ import {
   type EventInput, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskStatus, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
   type TaskSettings,
 } from './api';
-import { DEFAULT_SHOW_DAYS_BEFORE } from '@canopy/scope-drive/spec/model';
-import { matches, settingsOr, showsFromLabel, ShowAheadDialog, TaskSections, waiting } from './task-sections';
+import { DEFAULT_SHOW_DAYS_BEFORE, leadDays, leadOf, MAX_SHOW_DAYS_BEFORE, SHOW_ALWAYS } from '@canopy/scope-drive/spec/model';
+import { matches, settingsOr, showsFromLabel, showsOn, ShowAheadDialog, TaskSections, waiting } from './task-sections';
 import { ShoppingAdd } from './shopping-list';
-import { dueLabel, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
+import { addDays, dueLabel, formatDay, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
 import { completing, parseQuickAdd, tokenKey, type QuickKind, type QuickToken } from './quick-add';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
@@ -755,6 +755,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
       ...(read.listId ? { listId: read.listId } : {}),
       // A day to show from after the day it is due says nothing a due date does not.
       ...(read.showFrom && (repeats || when ? read.showFrom <= (when || now) : true) ? { showFrom: read.showFrom } : {}),
+      ...(read.showBefore ? { showBefore: read.showBefore } : {}),
     });
     setTitle(''); setCaret(0); setIgnored(new Set()); setDue(''); setFrequency(''); setAssignee('');
     input.current?.focus();
@@ -831,8 +832,31 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
   </form>;
 }
 
-/** When a task with a due date and no show-from date of its own shows, in words. */
-const showAhead = (days: number) => (days === 0 ? 'on the day it’s due' : `${days} ${days === 1 ? 'day' : 'days'} before it’s due`);
+/** When a task with a due date shows, in words: "3 days before it’s due", or shorter, "3 days before". */
+const showAhead = (days: number, short = false) => (days === 0 ? (short ? 'same day' : 'on the day it’s due')
+  : `${days % 7 === 0 ? `${days / 7} ${days === 7 ? 'week' : 'weeks'}` : `${days} ${days === 1 ? 'day' : 'days'}`} before${short ? '' : ' it’s due'}`);
+
+/** The lead times offered by name; anything else is Custom. */
+const SHOW_PRESETS = [['P0D', 'Same day'], ['P3D', '3 days before'], ['P1W', '1 week before'], ['P2W', '2 weeks before']] as const;
+/** What the Show field holds: the space's rule (''), a lead time by name, a custom one, a day, or always. */
+type ShowChoice = '' | (typeof SHOW_PRESETS)[number][0] | 'custom' | 'date' | typeof SHOW_ALWAYS;
+function showChoiceOf(task: Task): ShowChoice {
+  if (task.showFrom) return 'date';
+  if (!task.showBefore) return '';
+  if (task.showBefore === SHOW_ALWAYS) return SHOW_ALWAYS;
+  const days = leadDays(task.showBefore);
+  return SHOW_PRESETS.find(([value]) => leadDays(value) === days)?.[0] ?? 'custom';
+}
+/** What the Show field means for this task, in a sentence. */
+function showHint(show: ShowChoice, due: string, days: number, spaceDays: number, repeats: boolean): string {
+  if (show === SHOW_ALWAYS) return 'Never waits in Later.';
+  if (show === 'date') return `Waits in Later until then.${repeats ? ' The next one keeps the same lead.' : ''}`;
+  const lead = show === '' ? spaceDays : show === 'custom' ? days : leadDays(show) ?? spaceDays;
+  if (!due) return 'Shows now: it has no due date.';
+  if (!Number.isInteger(lead) || lead < 0) return '';
+  const on = addDays(due, -lead);
+  return `Shows ${on <= today() ? 'now' : `on ${formatDay(on)}`}, ${showAhead(lead)}.${repeats ? ' Each repeat shows as long before its own due date.' : ''}`;
+}
 
 /** What a part read from the title says, as its chip reads. */
 function tokenLabel(token: QuickToken, now: string): string {
@@ -842,7 +866,8 @@ function tokenLabel(token: QuickToken, now: string): string {
     case 'repeat': return token.due ? `${repeatLabel(token.recurrence)} from ${dueLabel(token.due, now).text}` : repeatLabel(token.recurrence);
     case 'person': return token.name;
     case 'list': return token.name;
-    case 'show': return `Shows ${dueLabel(token.showFrom, now).text}`;
+    case 'show': return token.showFrom ? showsOn(token.showFrom, now)
+      : token.showBefore === SHOW_ALWAYS ? 'Always shows' : `Shows ${showAhead(leadDays(token.showBefore ?? 'P0D') ?? 0, true)}`;
   }
 }
 
@@ -862,7 +887,9 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
 }) {
   const [title, setTitle] = useState(task.title);
   const [due, setDue] = useState(task.due ?? '');
+  const [show, setShow] = useState<ShowChoice>(() => showChoiceOf(task));
   const [showFrom, setShowFrom] = useState(task.showFrom ?? '');
+  const [showDays, setShowDays] = useState(() => String((task.showBefore && leadDays(task.showBefore)) ?? settings?.showDaysBefore ?? DEFAULT_SHOW_DAYS_BEFORE));
   const [notes, setNotes] = useState(task.notes);
   const [frequency, setFrequency] = useState<TaskFrequency | ''>(task.recurrence?.frequency ?? '');
   const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
@@ -875,7 +902,15 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
   const save = () => {
     const trimmed = title.trim();
     if (!canWrite || !trimmed) return;
-    if (showFrom && due && showFrom > due) { setError('Show it from a day on or before it’s due.'); return; }
+    // One rule at a time: a day of its own, a lead time of its own, or the space's.
+    const lead = Number(showDays);
+    if (show === 'custom' && (showDays.trim() === '' || !Number.isInteger(lead) || lead < 0 || lead > MAX_SHOW_DAYS_BEFORE)) {
+      setError(`Show it 0 to ${MAX_SHOW_DAYS_BEFORE} days before it’s due.`); return;
+    }
+    if (show === 'date' && !showFrom) { setError('Pick the day it shows from.'); return; }
+    if (show === 'date' && due && showFrom > due) { setError('Show it from a day on or before it’s due.'); return; }
+    const nextFrom = show === 'date' ? showFrom : null;
+    const nextBefore = show === '' || show === 'date' ? null : show === 'custom' ? leadOf(lead) : show;
     const interval = Number(every);
     if (frequency && !movedOn) {
       if (!due) { setError('A repeating task needs a due date.'); return; }
@@ -888,11 +923,13 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
     const reassigned = (assignee || null) !== task.assignee;
     const moved = (listId || null) !== task.listId;
     const progressed = status !== task.status;
-    const deferred = (showFrom || null) !== task.showFrom;
-    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed && !deferred) onClose();
+    const deferred = nextFrom !== task.showFrom;
+    const led = nextBefore !== task.showBefore;
+    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed && !deferred && !led) onClose();
     else onSave({
       title: trimmed, due: due || null, notes, ...(repeatChanged ? { recurrence } : {}), ...(reassigned ? { assignee: assignee || null } : {}),
-      ...(moved ? { listId: listId || null } : {}), ...(progressed ? { status } : {}), ...(deferred ? { showFrom: showFrom || null } : {}),
+      ...(moved ? { listId: listId || null } : {}), ...(progressed ? { status } : {}), ...(deferred ? { showFrom: nextFrom } : {}),
+      ...(led ? { showBefore: nextBefore } : {}),
     });
   };
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
@@ -909,14 +946,26 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
             {BOARD_COLUMNS.map(c => <option key={c.status} value={c.status}>{c.name}</option>)}
             {task.status === 'cancelled' ? <option value="cancelled">Cancelled</option> : null}
           </select></label>
-        <label className="block space-y-1 text-sm"><span className="font-medium">Due</span>
-          <Input type="date" value={due} onChange={e => { setDue(e.currentTarget.value); setError(null); }} disabled={!canWrite} /></label>
         <div className="space-y-1 text-sm">
-          <label className="block space-y-1"><span className="font-medium">Show from</span>
-            <Input type="date" value={showFrom} max={due || undefined} onChange={e => { setShowFrom(e.currentTarget.value); setError(null); }} disabled={!canWrite} /></label>
-          <p className="text-muted-foreground">{showFrom ? 'Until then it waits in Later.'
-            : due ? `Left empty, it shows ${showAhead(settings?.showDaysBefore ?? DEFAULT_SHOW_DAYS_BEFORE)}.`
-            : 'Left empty, it shows now.'}{task.recurrence && showFrom && due ? ' The next one keeps the same lead.' : ''}</p>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block space-y-1"><span className="font-medium">Due</span>
+              <Input type="date" value={due} onChange={e => { setDue(e.currentTarget.value); setError(null); }} disabled={!canWrite} /></label>
+            <label className="block space-y-1"><span className="font-medium">Show</span>
+              <select aria-label="Show" value={show} disabled={!canWrite} onChange={e => { setShow(e.currentTarget.value as ShowChoice); setError(null); }} className={cn(FIELD, 'block w-full')}>
+                <option value="">{`Space default (${showAhead(settings?.showDaysBefore ?? DEFAULT_SHOW_DAYS_BEFORE, true)})`}</option>
+                {SHOW_PRESETS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                <option value="custom">Custom…</option>
+                <option value="date">On a date…</option>
+                <option value={SHOW_ALWAYS}>Always</option>
+              </select></label>
+          </div>
+          {show === 'custom' ? <label className="flex items-center gap-2">
+            <Input type="number" min={0} max={MAX_SHOW_DAYS_BEFORE} value={showDays} onChange={e => { setShowDays(e.currentTarget.value); setError(null); }}
+              disabled={!canWrite} aria-label="Days before due" className="w-20" />days before it’s due</label> : null}
+          {show === 'date' ? <label className="flex items-center gap-2">Shows from
+            <Input type="date" value={showFrom} max={due || undefined} onChange={e => { setShowFrom(e.currentTarget.value); setError(null); }}
+              disabled={!canWrite} aria-label="Show from" className="w-44" /></label> : null}
+          <p className="text-muted-foreground">{showHint(show, due, Number(showDays), settings?.showDaysBefore ?? DEFAULT_SHOW_DAYS_BEFORE, task.recurrence !== null)}</p>
         </div>
         {movedOn ? (task.recurrence ? <p className="text-sm text-muted-foreground">Repeats: {repeatLabel(task.recurrence)}. The next one is on the list; change the repeat there.</p> : null)
           : <div className="space-y-1 text-sm">

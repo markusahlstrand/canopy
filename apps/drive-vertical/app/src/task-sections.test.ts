@@ -7,7 +7,7 @@ import { matches, sectionsOf, showsFromLabel, waiting } from './task-sections';
 vi.hoisted(() => { process.env.TZ = 'Europe/Madrid'; });
 
 const task = (over: Partial<Task> & { id: string }): Task => ({
-  title: over.id, notes: '', status: 'needs-action', due: null, assignee: null, showFrom: null,
+  title: over.id, notes: '', status: 'needs-action', due: null, assignee: null, showFrom: null, showBefore: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
   completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, revision: 1, ...over,
 });
@@ -71,8 +71,13 @@ describe('sectionsOf', () => {
     const bill = task({ id: 'bill', due: '2027-01-31' });
     expect(waiting(bill, now, WEEK)).toBe(true);
     expect(waiting({ ...bill, status: 'completed' }, now, WEEK)).toBe(false);
-    expect(showsFromLabel(bill, now, WEEK)).toMatch(/^Shows (24 Jan|Jan 24)$/);
-    expect(showsFromLabel({ ...bill, showFrom: '2026-12-11' }, now, WEEK)).toBe('Shows Tomorrow');
+    expect(showsFromLabel(bill, now, WEEK)).toMatch(/^Shows on (24 Jan|Jan 24)$/);
+    expect(showsFromLabel({ ...bill, showFrom: '2026-12-11' }, now, WEEK)).toBe('Shows tomorrow');
+    // Its own lead time outranks the space's week.
+    expect(showsFromLabel({ ...bill, showBefore: 'P3D' }, now, WEEK)).toMatch(/^Shows on (28 Jan|Jan 28)$/);
+    expect(showsFromLabel({ ...bill, showBefore: 'P2W' }, now, WEEK)).toMatch(/^Shows on (17 Jan|Jan 17)$/);
+    expect(showsFromLabel({ ...bill, showBefore: 'always' }, now, WEEK)).toBeNull();
+    expect(waiting({ ...bill, showBefore: 'always' }, now, WEEK)).toBe(false);
   });
 });
 

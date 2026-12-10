@@ -19,12 +19,15 @@
  * form of a time ("9:30", "9am", "14:00-15:00"). A repeating task keeps the time as words, since
  * events do not repeat yet.
  *
- * "Show from" a date holds a task back until then (`showFrom`, Later in the list): "visa från
- * 25/1", "visas från fredag", "show from Jan 25", and "show in 3 weeks" / "visa om 3 veckor". Any
- * date the reader understands may follow; a time of day may not.
+ * How long before it is due a task shows (`showBefore`, a lead time each repeat keeps): "visa 3
+ * dagar innan", "visa 2 veckor innan", "show 3 days before", "visa samma dag", and "visa alltid" /
+ * "always show" for one never held back. Or a day for a one-off (`showFrom`): "visa från 25/1",
+ * "show from Jan 25", "show in 3 weeks" / "visa om 3 veckor". Any date the reader understands may
+ * follow "från"/"from"; a time of day may not.
  */
 import { addDays, dateAt, localDateOf } from './schedule-dates';
 import type { TaskFrequency, TaskRecurrence } from './api';
+import { MAX_SHOW_DAYS_BEFORE } from '@canopy/scope-drive/spec/model';
 
 interface Span { start: number; end: number; text: string }
 export type QuickToken = Span & (
@@ -34,7 +37,9 @@ export type QuickToken = Span & (
   | { kind: 'time'; at: string; until?: string }
   | { kind: 'person'; principal: string; name: string }
   | { kind: 'list'; listId: string; name: string }
-  | { kind: 'show'; showFrom: string }
+  /** A day to show from, or a lead time (`P3D`, `P2W`, `always`): one or the other. */
+  | { kind: 'show'; showFrom: string; showBefore?: undefined }
+  | { kind: 'show'; showBefore: string; showFrom?: undefined }
 );
 export type QuickKind = QuickToken['kind'];
 
@@ -64,6 +69,8 @@ export interface QuickAdd {
   listId?: string;
   /** The day it is shown from. */
   showFrom?: string;
+  /** How long before it is due it shows. */
+  showBefore?: string;
 }
 
 /** What names a part to keep it as text: its kind and words, so it stays text while typing goes on. */
@@ -223,6 +230,18 @@ const MATCHERS: Matcher[] = [
 
 /** What leads a show-from date: "visa från", "show from", or "show"/"visa" before "in 3 weeks"/"om 3 veckor". */
 const SHOW = /(?:shows?|visas?|syns)\s+(?:(?:from|från)\s+|(?=(?:in|om)\s))/iuy;
+const SHOWS = '(?:shows?|visas?|syns)';
+/** A lead time: "visa 3 dagar innan", "show 2 weeks before", "visa samma dag", "visa alltid". */
+const LEAD = new RegExp(
+  `${SHOWS}\\s+(?:(${NUMBER})\\s+(days|day|dagar|dag|weeks|week|veckor|vecka)\\s+(?:before|ahead|innan|före|i\\s+förväg)|(on\\s+the\\s+day|the\\s+same\\s+day|same\\s+day|samma\\s+dag)|(always|alltid))`
+  + `|(always\\s+show|alltid\\s+synlig)`, 'iuy');
+function leadOf(m: RegExpExecArray): string | null {
+  if (m[4] || m[5]) return 'always';
+  if (m[3]) return 'P0D';
+  const n = numberOf(m[1]!), weeks = /^(?:w|v)/i.test(m[2]!);
+  if (!Number.isInteger(n) || n < 0 || n * (weeks ? 7 : 1) > MAX_SHOW_DAYS_BEFORE) return null;
+  return `P${n}${weeks ? 'W' : 'D'}`;
+}
 
 const startsWord = (text: string, i: number) => i === 0 || /[\s(]/u.test(text[i - 1]!);
 const endsWord = (text: string, i: number) => i === text.length || /[\s,.;:!?)]/u.test(text[i]!);
@@ -303,6 +322,15 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
       }
       continue;
     }
+    LEAD.lastIndex = i;
+    const lead = LEAD.exec(text);
+    const before = lead && endsWord(text, LEAD.lastIndex) ? leadOf(lead) : null;
+    if (lead && before) {
+      // A second one stays words, as a second day to show from does.
+      if (!has('show')) keep({ start: i, end: LEAD.lastIndex, text: text.slice(i, LEAD.lastIndex), kind: 'show', showBefore: before });
+      i = LEAD.lastIndex - 1;
+      continue;
+    }
     SHOW.lastIndex = i;
     if (SHOW.exec(text)) {
       // What follows is a date even in its short forms: "visa från fre" says which word it is.
@@ -348,7 +376,8 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     ...(timeToken ? { time: timeToken.until ? { at: timeToken.at, until: timeToken.until } : { at: timeToken.at } } : {}),
     ...(person ? { assignee: person.principal } : {}),
     ...(list ? { listId: list.listId } : {}),
-    ...(show ? { showFrom: show.showFrom } : {}),
+    ...(show?.showFrom ? { showFrom: show.showFrom } : {}),
+    ...(show?.showBefore ? { showBefore: show.showBefore } : {}),
   };
 }
 

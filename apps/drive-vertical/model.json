@@ -615,6 +615,12 @@
               "string",
               "null"
             ]
+          },
+          "show_before": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -637,7 +643,8 @@
           "repeat_anchor",
           "next_task_id",
           "list_id",
-          "show_from"
+          "show_from",
+          "show_before"
         ],
         "additionalProperties": false
       },

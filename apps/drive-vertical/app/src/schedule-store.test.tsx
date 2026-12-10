@@ -15,7 +15,7 @@ import { SaveFailures } from './save-status';
 
 const stamps = { createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1 };
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
-  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null,
+  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null,
   ...stamps, ...over,
 });
 const event = (over: Partial<CalendarEvent> & { id: string; title: string }): CalendarEvent => ({

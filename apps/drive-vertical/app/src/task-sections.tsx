@@ -13,7 +13,7 @@ import { useState, type ReactNode } from 'react';
 import { DEFAULT_TASK_SETTINGS, MAX_SHOW_DAYS_BEFORE, shownFrom, taskSection, TASK_SECTIONS, type TaskSection } from '@canopy/scope-drive/spec/model';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn } from '@canopy/ui';
 import type { Task, TaskSettings } from './api';
-import { dueLabel } from './schedule-dates';
+import { addDays, formatDay } from './schedule-dates';
 
 export const SECTION_NAMES: Record<TaskSection, string> = {
   overdue: 'Overdue', today: 'Today', upcoming: 'Upcoming', later: 'Later', 'no-date': 'No date',
@@ -33,10 +33,15 @@ export function sectionsOf(tasks: readonly Task[], now: string, settings: TaskSe
 export const waiting = (task: Task, now: string, settings: TaskSettings): boolean =>
   (task.status === 'needs-action' || task.status === 'in-process') && taskSection(task, now, settings) === 'later';
 
+/** When a day comes, as a waiting task says it: "Shows tomorrow", "Shows on 12 Jan". */
+export function showsOn(day: string, now: string): string {
+  return day <= now ? 'Shows now' : day === addDays(now, 1) ? 'Shows tomorrow' : `Shows on ${formatDay(day)}`;
+}
+
 /** When a task in Later comes into view, as its row says it. */
 export function showsFromLabel(task: Task, now: string, settings: TaskSettings): string | null {
   const from = shownFrom(task, settings.showDaysBefore);
-  return from ? `Shows ${dueLabel(from, now).text}` : null;
+  return from ? showsOn(from, now) : null;
 }
 
 /** Words that find a task: its title and notes, without case or accents ("arenden" finds "Ärenden"). */
@@ -73,7 +78,7 @@ export function TaskSections({ tasks, now, settings, later, onLater, rows, onSet
         </h3>
         {later ? <>
           <p className="flex flex-wrap items-center gap-x-2 px-2 pb-1 text-xs text-muted-foreground">
-            {`Tasks show up ${ahead === 0 ? 'on the day they’re due' : `${ahead} ${ahead === 1 ? 'day' : 'days'} before they’re due`}, or from the day you pick.`}
+            {`Tasks show up ${ahead === 0 ? 'on the day they’re due' : `${ahead} ${ahead === 1 ? 'day' : 'days'} before they’re due`}, unless a task says otherwise.`}
             {onSettings ? <button type="button" onClick={onSettings} className="underline underline-offset-2 hover:text-foreground">Change</button> : null}
           </p>
           {rows(run, section)}

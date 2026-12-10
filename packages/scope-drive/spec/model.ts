@@ -208,6 +208,8 @@ export const driveEntities = defineEntities({
       list_id: z.string().nullable(),
       /** The day it is shown from (JSCalendar `start`); null follows the space's `show_days_before`. */
       show_from: z.string().nullable(),
+      /** How long before it is due it shows (`P3D`, `P2W`, `always`); null follows the space. */
+      show_before: z.string().nullable(),
     }),
     erasable: ['title', 'notes'],
   },

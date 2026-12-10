@@ -8,7 +8,7 @@ import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
 import {
-  eventTimesProblem, nextDue, nextShowFrom, taskSection, type CalendarEvent, type Task, type TaskSettings, type UpdatedTask,
+  eventTimesProblem, leadDays, leadOf, nextDue, nextShowBefore, taskSection, type CalendarEvent, type Task, type TaskSettings, type UpdatedTask,
 } from '../spec/model.js';
 
 const dirs: string[] = [];
@@ -449,11 +449,43 @@ describe('tasks shown later', () => {
     const w = await world();
     const rent = await createTask(w.owner.scope, { title: 'Rent', due: '2027-01-31', showFrom: '2027-01-24', recurrence: { frequency: 'monthly' } });
     const next = (await update(w.owner.scope, rent, { status: 'completed' })).next!;
-    // A week before, again — on the last day of a short month too.
-    expect(next).toMatchObject({ due: '2027-02-28', showFrom: '2027-02-21' });
+    // A day named once becomes a lead time: a week before, again, on the last day of a short month too.
+    expect(next).toMatchObject({ due: '2027-02-28', showFrom: null, showBefore: 'P1W' });
+    expect(taskSection(next, '2027-02-20')).toBe('later');
+    expect(taskSection(next, '2027-02-21')).toBe('upcoming');
 
     const bins = await createTask(w.owner.scope, { title: 'Bins', due: '2027-01-05', recurrence: { frequency: 'weekly' } });
     expect((await update(w.owner.scope, bins, { status: 'completed' })).next).toMatchObject({ due: '2027-01-12', showFrom: null });
+  });
+
+  it('keeps a lead time per task, which every task of its repeat keeps', async () => {
+    const w = await world();
+    const invoice = await createTask(w.owner.scope, { title: 'Pay invoice', due: '2027-02-10', showBefore: 'P3D', recurrence: { frequency: 'monthly' } });
+    expect(invoice).toMatchObject({ showBefore: 'P3D', showFrom: null });
+    const inspection = await createTask(w.owner.scope, { title: 'Book the car inspection', due: '2027-03-01', showBefore: 'P2W' });
+    const radio = await createTask(w.owner.scope, { title: 'Renew the radio licence', due: '2027-09-01', showBefore: 'always' });
+    expect((await read(w.member.scope)).tasks.map(t => [t.title, t.showBefore])).toEqual([
+      ['Pay invoice', 'P3D'], ['Book the car inspection', 'P2W'], ['Renew the radio licence', 'always'],
+    ]);
+    // Three days before, not the space's seven.
+    expect(taskSection(invoice, '2027-02-06')).toBe('later');
+    expect(taskSection(invoice, '2027-02-07')).toBe('upcoming');
+    expect(taskSection(inspection, '2027-02-14')).toBe('later');
+    expect(taskSection(inspection, '2027-02-15')).toBe('upcoming');
+    expect(taskSection(radio, '2026-12-10')).toBe('upcoming');
+
+    // Next month's invoice shows three days before its own due date.
+    const next = (await update(w.editor.scope, invoice, { status: 'completed' })).next!;
+    expect(next).toMatchObject({ due: '2027-03-10', showBefore: 'P3D', showFrom: null });
+    expect(taskSection(next, '2027-03-06')).toBe('later');
+    expect(taskSection(next, '2027-03-07')).toBe('upcoming');
+
+    // Left out, it stays; null hands it back to the space.
+    expect((await update(w.owner.scope, inspection, { title: 'Book the MOT' })).showBefore).toBe('P2W');
+    expect((await update(w.owner.scope, { id: inspection.id, revision: 2 }, { showBefore: null })).showBefore).toBeNull();
+    for (const showBefore of ['3 days', 'P1M', 'P53W', 'P400D', 'never', '']) {
+      await expect(createTask(w.owner.scope, { title: 'Bad lead', due: '2027-03-01', showBefore })).rejects.toThrow();
+    }
   });
 
   it('keeps the space’s setting, which only an editor changes', async () => {
@@ -513,10 +545,30 @@ describe('taskSection', () => {
   });
 });
 
-describe('nextShowFrom', () => {
-  it('keeps the lead across months of different lengths', () => {
-    expect(nextShowFrom('2027-01-24', '2027-01-31', '2027-02-28')).toBe('2027-02-21');
-    expect(nextShowFrom('2027-03-25', '2027-03-31', '2027-04-30')).toBe('2027-04-24');
-    expect(nextShowFrom(null, '2027-01-31', '2027-02-28')).toBeNull();
+describe('lead times', () => {
+  it('reads days and weeks, and writes whole weeks as weeks', () => {
+    expect([leadDays('P3D'), leadDays('P2W'), leadDays('P0D'), leadDays('P52W'), leadDays('P365D')]).toEqual([3, 14, 0, 364, 365]);
+    expect([leadDays('always'), leadDays('P53W'), leadDays('P1M'), leadDays('p3d')]).toEqual([null, null, null, null]);
+    expect([leadOf(0), leadOf(3), leadOf(7), leadOf(14), leadOf(10)]).toEqual(['P0D', 'P3D', 'P1W', 'P2W', 'P10D']);
+  });
+
+  it('hands the next task of a repeat its lead time, or the lead of the day it named', () => {
+    expect(nextShowBefore({ due: '2027-01-31', showFrom: null, showBefore: 'P3D' })).toBe('P3D');
+    expect(nextShowBefore({ due: '2027-01-31', showFrom: '2027-01-24', showBefore: null })).toBe('P1W');
+    expect(nextShowBefore({ due: '2027-03-31', showFrom: '2027-03-25', showBefore: 'P2W' })).toBe('P6D');
+    expect(nextShowBefore({ due: '2027-01-31', showFrom: null, showBefore: null })).toBeNull();
+  });
+
+  it('lets a task’s own lead time outrank the space, and its own day outrank both', () => {
+    const today = '2026-12-10';
+    expect(taskSection({ due: '2026-12-14', showBefore: 'P3D' }, today)).toBe('later');
+    expect(taskSection({ due: '2026-12-13', showBefore: 'P3D' }, today)).toBe('upcoming');
+    expect(taskSection({ due: '2026-12-24', showBefore: 'P2W' }, today)).toBe('upcoming');
+    expect(taskSection({ due: '2026-12-25', showBefore: 'P2W' }, today)).toBe('later');
+    expect(taskSection({ due: '2026-12-11', showBefore: 'P0D' }, today)).toBe('later');
+    expect(taskSection({ due: '2027-12-31', showBefore: 'always' }, today)).toBe('upcoming');
+    expect(taskSection({ due: '2026-12-24', showBefore: 'P2W', showFrom: '2026-12-20' }, today)).toBe('later');
+    // Nothing holds back what is due today.
+    expect(taskSection({ due: today, showBefore: 'P0D', showFrom: '2026-12-20' }, today)).toBe('today');
   });
 });

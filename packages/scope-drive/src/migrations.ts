@@ -491,4 +491,11 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
   );` },
 
+  /**
+   * A lead time per task (`spec/scheduling.ts`, `shownFrom`): `show_before` is how long before it
+   * is due a task shows, as `P3D` or `P2W`, or `always`; null follows the space's setting. Relative,
+   * so the next task of a repeat keeps it.
+   */
+  { version: '0027', sql: 'ALTER TABLE drive_tasks ADD COLUMN show_before TEXT;' },
+
 ];

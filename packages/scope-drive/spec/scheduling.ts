@@ -25,11 +25,13 @@
  * stays the space's, and anyone who writes the space can tick the task off or hand it on. The next
  * task of a repeat is assigned to whoever the one before it was.
  *
- * A task can wait to be shown (`showFrom`, JSCalendar's `start` for a task: the date to begin it,
- * here kept as a local date). A bill due next month is not something to see today: until its
- * `showFrom`, or else until `showDaysBefore` days before it is due (a setting of the space), a task
- * waits in Later (`taskSection`). What is overdue or due today is never held back. The next task of
- * a repeat waits the same way: an own `showFrom` moves with its due date, so it keeps its lead.
+ * A task can wait to be shown. A bill due next month is not something to see today: it waits in
+ * Later (`taskSection`) until a lead time before it is due — its own `showBefore` ("pay the
+ * invoice" 3 days before, "book the car inspection" 2 weeks before, or `always` to never wait), or
+ * else the space's `showDaysBefore`. A one-off task may instead name the day it shows
+ * (`showFrom`, JSCalendar's `start`). What is overdue or due today is never held back. A lead time
+ * is relative, so the next task of a repeat shows as long before its own due date; one that named
+ * a day hands its lead on as a lead time.
  *
  * A space has one list of tasks to begin with, and may keep more (`taskList`): a task's `listId`
  * names the list it is on, null for the space's own. A list is `tasks` or `shopping`. A shopping
@@ -126,9 +128,33 @@ export const DEFAULT_TASK_SETTINGS: TaskSettings = { showDaysBefore: DEFAULT_SHO
 export const TASK_SECTIONS = ['overdue', 'today', 'upcoming', 'later', 'no-date'] as const;
 export type TaskSection = (typeof TASK_SECTIONS)[number];
 
-/** The day a task is shown from: its own, or `showDaysBefore` before it is due; null when it always shows. */
-export function shownFrom(task: { due: string | null; showFrom?: string | null }, showDaysBefore: number): string | null {
-  return task.showFrom ?? (task.due ? addDays(task.due, -showDaysBefore) : null);
+/** A task that is never held back in Later. */
+export const SHOW_ALWAYS = 'always';
+const LEAD = /^P(\d{1,3})([DW])$/;
+
+/** Days a lead time (`P3D`, `P2W`) stands for; null for `always`, or for anything else. */
+export function leadDays(showBefore: string): number | null {
+  const m = LEAD.exec(showBefore);
+  if (!m) return null;
+  const days = Number(m[1]) * (m[2] === 'W' ? 7 : 1);
+  return days <= MAX_SHOW_DAYS_BEFORE ? days : null;
+}
+/** A lead time of `days`, in weeks when it is whole weeks: `P2W`, `P3D`, `P0D`. */
+export const leadOf = (days: number): string => (days > 0 && days % 7 === 0 ? `P${days / 7}W` : `P${days}D`);
+const isLead = (value: string) => value === SHOW_ALWAYS || leadDays(value) !== null;
+
+/** What decides when a task shows: its own day, its own lead time, or the space's. */
+export interface ShowRule { due: string | null; showFrom?: string | null; showBefore?: string | null }
+
+/**
+ * The day a task is shown from: its own `showFrom`; else its own lead time, or the space's
+ * `showDaysBefore`, before it is due. Null when it always shows: no date to wait for, or `always`.
+ */
+export function shownFrom(task: ShowRule, showDaysBefore: number): string | null {
+  if (task.showFrom) return task.showFrom;
+  if (!task.due || task.showBefore === SHOW_ALWAYS) return null;
+  const own = task.showBefore ? leadDays(task.showBefore) : null;
+  return addDays(task.due, -(own ?? showDaysBefore));
 }
 
 /**
@@ -137,7 +163,7 @@ export function shownFrom(task: { due: string | null; showFrom?: string | null }
  * a due date, and No date when it has none. A task shown early by its own `showFrom` is Upcoming
  * however far off it is due: someone asked to see it.
  */
-export function taskSection(task: { due: string | null; showFrom?: string | null }, today: string, settings: TaskSettings = DEFAULT_TASK_SETTINGS): TaskSection {
+export function taskSection(task: ShowRule, today: string, settings: TaskSettings = DEFAULT_TASK_SETTINGS): TaskSection {
   if (task.due !== null && task.due < today) return 'overdue';
   if (task.due === today) return 'today';
   const from = shownFrom(task, settings.showDaysBefore);
@@ -146,11 +172,11 @@ export function taskSection(task: { due: string | null; showFrom?: string | null
 }
 
 /**
- * The `showFrom` of the task after a repeating one: as many days before its due date as the one
- * before had. Null stays null: the space's setting decides for it as it did for the one before.
+ * The lead time the task after a repeating one keeps: its own, or, when it named a day to show
+ * from, as many days before its due date as that day was. Null stays null: the space decides.
  */
-export function nextShowFrom(showFrom: string | null, due: string, nextDueDate: string): string | null {
-  return showFrom === null ? null : addDays(nextDueDate, -daysBetween(showFrom, due));
+export function nextShowBefore(task: { due: string; showFrom: string | null; showBefore: string | null }): string | null {
+  return task.showFrom ? leadOf(Math.min(MAX_SHOW_DAYS_BEFORE, Math.max(0, daysBetween(task.showFrom, task.due)))) : task.showBefore;
 }
 
 /** Why a task's dates cannot stand together, or null when they can. */
@@ -234,6 +260,8 @@ export const task = z.object({
   listId: z.string().nullable(),
   /** The day it is shown from (JSCalendar `start`), or null to follow the space's `showDaysBefore`. */
   showFrom: z.string().nullable(),
+  /** How long before it is due it shows (`P3D`, `P2W`, `always`), or null to follow the space's `showDaysBefore`. */
+  showBefore: z.string().nullable(),
   createdAt: z.string(), createdBy: z.string(),
   updatedAt: z.string(), updatedBy: z.string(),
   completedAt: z.string().nullable(), completedBy: z.string().nullable(),
@@ -270,11 +298,15 @@ export type CalendarEvent = z.infer<typeof calendarEvent>;
 const assignee = z.string().min(1).max(100).nullable();
 
 /** Hold a task back until a day: "pay the bill" shown from the 25th. Null follows the space's setting. */
-const showFrom = localDate.nullable().describe('YYYY-MM-DD: keep the task in Later until this day (JSCalendar start); null shows it the space\'s showDaysBefore days before it is due');
+const showFrom = localDate.nullable().describe('YYYY-MM-DD, for a one-off task: keep it in Later until this day (JSCalendar start). Outranks showBefore; null drops it');
+/** How long before it is due a task shows: a lead time that every task of a repeat keeps. */
+const showBefore = z.string().refine(isLead, { message: `a lead time as P<n>D or P<n>W (at most ${MAX_SHOW_DAYS_BEFORE} days), or "${SHOW_ALWAYS}"` }).nullable()
+  .describe('How long before its due date the task shows, kept by every repeat: "P3D" = 3 days, "P2W" = 2 weeks, "P0D" = on the day, "always" = never held back in Later; null follows the space\'s showDaysBefore (7 days unless changed)');
 
 export const createTaskInput = z.object({
   title, notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
   showFrom: showFrom.optional(),
+  showBefore: showBefore.optional(),
   recurrence: recurrenceInput.nullable().optional(),
   assignee: assignee.optional(),
   listId: listRef.optional(),
@@ -283,6 +315,7 @@ export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
   title: title.optional(), notes: notes.optional(), due: localDate.nullable().optional(), status: z.enum(TASK_STATUSES).optional(),
   showFrom: showFrom.optional(),
+  showBefore: showBefore.optional(),
   /**
    * Null stops the repeat; left out, it stays as it is. Ignored when reopening a task whose repeat
    * has moved on to a next one that was since changed or removed.

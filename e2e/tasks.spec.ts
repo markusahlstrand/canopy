@@ -215,6 +215,7 @@ test.describe('sections', () => {
     const prefix = info.project.name;
     const plumber = `${prefix} Call the plumber`, bill = `${prefix} Pay the electricity bill`;
     const passport = `${prefix} Renew the passport`, gate = `${prefix} Mend the fence`, cake = `${prefix} Order the cake`;
+    const invoice = `${prefix} Pay invoice`;
     await signIn(page);
     await nav(page, 'Tasks');
     const list = tasks(page);
@@ -231,6 +232,8 @@ test.describe('sections', () => {
     await expect(list.getByRole('list', { name: 'Read from the title' }).getByRole('button', { name: /^Shows .*, from “visa från/ })).toBeVisible();
     await list.getByRole('button', { name: 'Add', exact: true }).click();
     await addTask(list, gate);
+    // Due in five days, but this one only three days before: it waits too.
+    await addTask(list, `${invoice} ${madrid(5).dm} visa 3 dagar innan`);
     await saved(page);
 
     await expect(row(section('Today'), cake)).toBeVisible();
@@ -246,6 +249,7 @@ test.describe('sections', () => {
     await later.click();
     await expect(row(section('Later'), bill).getByText(/^Shows /)).toBeVisible();
     await expect(row(section('Later'), passport)).toBeVisible();
+    await expect(row(section('Later'), invoice).getByText(/^Shows on /)).toBeVisible();
     if (process.env.SECTION_SHOTS) await page.screenshot({ path: `${process.env.SECTION_SHOTS}/later-${prefix}.png` });
     await later.click();
     await expect(row(list, bill)).toHaveCount(0);
@@ -256,19 +260,30 @@ test.describe('sections', () => {
     await expect(row(list, plumber)).toHaveCount(0);
     await list.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill('');
 
-    // Shown from today: it leaves Later for Upcoming, and the next of a repeat would keep that lead.
+    // Its own lead time: four weeks before it is due, so it shows now; the next of a repeat would keep it.
     await list.getByRole('button', { name: /^Later · \d+$/ }).click();
     await row(section('Later'), bill).getByRole('button').click();
     const dialog = page.getByRole('dialog');
-    await dialog.getByLabel('Show from', { exact: true }).fill(madrid(0).iso);
+    await dialog.getByLabel('Show', { exact: true }).selectOption({ label: 'Custom…' });
+    await dialog.getByLabel('Days before due', { exact: true }).fill('28');
+    // Once the dialog has finished fading in.
+    if (process.env.SECTION_SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: `${process.env.SECTION_SHOTS}/show-field-${prefix}.png` }); }
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await saved(page);
     await expect(row(section('Upcoming'), bill)).toBeVisible();
+    // Always: never held back.
+    await row(section('Later'), invoice).getByRole('button').click();
+    await expect(dialog.getByLabel('Show', { exact: true })).toHaveValue('P3D');
+    await dialog.getByLabel('Show', { exact: true }).selectOption({ label: 'Always' });
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await saved(page);
+    await expect(row(section('Upcoming'), invoice)).toBeVisible();
 
     // Read again from the server: the same sections.
     await page.reload();
     await nav(page, 'Tasks');
     await expect(row(section('Upcoming'), bill)).toBeVisible();
+    await expect(row(section('Upcoming'), invoice)).toBeVisible();
     await expect(row(list, passport)).toHaveCount(0);
   });
 });

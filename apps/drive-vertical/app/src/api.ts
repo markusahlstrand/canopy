@@ -940,6 +940,8 @@ export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site)
 export interface NewTask {
   title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
   showFrom?: string | null;
+  /** How long before it is due it shows: `P3D`, `P2W`, `always`; null follows the space. */
+  showBefore?: string | null;
 }
 export const createTask = (input: NewTask, selectedSite = site) =>
   call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
@@ -947,6 +949,7 @@ export const createTask = (input: NewTask, selectedSite = site) =>
 export interface TaskChange {
   title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
   showFrom?: string | null;
+  showBefore?: string | null;
 }
 /** How many days before it is due the space shows a task that names no show-from date of its own. */
 export const updateTaskSettings = (settings: TaskSettings, selectedSite = site) =>

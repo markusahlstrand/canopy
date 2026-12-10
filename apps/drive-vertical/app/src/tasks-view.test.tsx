@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { TasksView } from './tasks-view';
-import { addDays, dueLabel, instantOf, today } from './schedule-dates';
+import { addDays, formatDay, instantOf, today } from './schedule-dates';
 import { SaveFailures } from './save-status';
 import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
 import { rhythmLabel } from './shopping-list';
@@ -12,7 +12,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
   notes: '', status: 'needs-action', due: null, assignee: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
-  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, revision: 1, ...over,
+  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null, revision: 1, ...over,
 });
 
 const ME = 'me';
@@ -809,7 +809,7 @@ describe('sections', () => {
     const later = titlesIn('Later');
     expect(later[0]).toContain('Pay the electricity bill');
     // Shown a week before it is due, by the space's default.
-    expect(later[0]).toContain(`Shows ${dueLabel(on(13), today()).text}`);
+    expect(later[0]).toContain(`Shows on ${formatDay(on(13))}`);
     expect(later[1]).toContain('Renew the passport');
   });
 
@@ -856,27 +856,82 @@ describe('sections', () => {
     expect(screen.getByRole('button', { name: 'Later · 1' })).toBeTruthy();
   });
 
-  it('sets and clears a task’s show-from date', async () => {
-    const fetch = mockApi([task({ id: 't1', title: 'Pay the electricity bill', due: on(2) })]);
+  it('gives one task its own lead time, a day, or none at all', async () => {
+    const fetch = mockApi([task({ id: 't1', title: 'Pay invoice', due: on(5) })]);
     render(<TasksView />);
-    fireEvent.click(await screen.findByText('Pay the electricity bill'));
-    expect(screen.getByText('Left empty, it shows 7 days before it’s due.')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Show from'), { target: { value: on(3) } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-    expect(screen.getByRole('alert').textContent).toBe('Show it from a day on or before it’s due.');
-    fireEvent.change(screen.getByLabelText('Show from'), { target: { value: on(1) } });
+    // Five days off: Upcoming, by the space's week.
+    fireEvent.click(within(await screen.findByRole('region', { name: 'Upcoming' })).getByText('Pay invoice'));
+    const show = screen.getByLabelText('Show') as HTMLSelectElement;
+    expect(show.value).toBe('');
+    expect(screen.getByRole('option', { name: 'Space default (1 week before)' })).toBeTruthy();
+    fireEvent.change(show, { target: { value: 'P3D' } });
+    expect(screen.getByText(`Shows on ${formatDay(on(2))}, 3 days before it’s due.`)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
-      method: 'PATCH', body: JSON.stringify({ revision: 1, title: 'Pay the electricity bill', due: on(2), notes: '', showFrom: on(1) }),
+      method: 'PATCH', body: JSON.stringify({ revision: 1, title: 'Pay invoice', due: on(5), notes: '', showBefore: 'P3D' }),
     })));
-    expect(await screen.findByRole('button', { name: 'Later · 1' })).toBeTruthy();
+    // Three days before: it waits.
+    fireEvent.click(await screen.findByRole('button', { name: 'Later · 1' }));
+    expect(within(screen.getByRole('region', { name: 'Later' })).getByText(`Shows on ${formatDay(on(2))}`)).toBeTruthy();
+
+    // Read back as the choice it was, and turned into a custom lead.
+    fireEvent.click(screen.getByText('Pay invoice'));
+    expect((screen.getByLabelText('Show') as HTMLSelectElement).value).toBe('P3D');
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'custom' } });
+    fireEvent.change(screen.getByLabelText('Days before due'), { target: { value: '400' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert').textContent).toBe('Show it 0 to 365 days before it’s due.');
+    fireEvent.change(screen.getByLabelText('Days before due'), { target: { value: '14' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      body: JSON.stringify({ revision: 2, title: 'Pay invoice', due: on(5), notes: '', showBefore: 'P2W' }),
+    })));
+
+    // A day of its own, for a one-off: it must come before the due date.
+    fireEvent.click(await screen.findByText('Pay invoice'));
+    expect((screen.getByLabelText('Show') as HTMLSelectElement).value).toBe('P2W');
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'date' } });
+    fireEvent.change(screen.getByLabelText('Show from'), { target: { value: on(6) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert').textContent).toBe('Show it from a day on or before it’s due.');
+    fireEvent.change(screen.getByLabelText('Show from'), { target: { value: on(4) } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      body: JSON.stringify({ revision: 3, title: 'Pay invoice', due: on(5), notes: '', showFrom: on(4), showBefore: null }),
+    })));
+  });
+
+  it('never holds back a task set to always show', async () => {
+    const fetch = mockApi([task({ id: 't1', title: 'Renew the radio licence', due: on(60) })]);
+    render(<TasksView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Later · 1' }));
+    fireEvent.click(screen.getByText('Renew the radio licence'));
+    fireEvent.change(screen.getByLabelText('Show'), { target: { value: 'always' } });
+    expect(screen.getByText('Never waits in Later.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1', expect.objectContaining({
+      body: JSON.stringify({ revision: 1, title: 'Renew the radio licence', due: on(60), notes: '', showBefore: 'always' }),
+    })));
+    expect(within(await screen.findByRole('region', { name: 'Upcoming' })).getByText('Renew the radio licence')).toBeTruthy();
+    expect(screen.queryByRole('region', { name: 'Later' })).toBeNull();
+  });
+
+  it('adds a task with a lead time said in the title', async () => {
+    const fetch = mockApi([]);
+    render(<TasksView />);
+    fireEvent.change(await screen.findByLabelText('New task'), { target: { value: `Boka bilbesiktningen ${on(30)} visa 2 veckor innan` } });
+    expect(screen.getByRole('button', { name: /^Shows 2 weeks before, from “visa 2 veckor innan”/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Boka bilbesiktningen', due: on(30), showBefore: 'P2W' }),
+    })));
   });
 
   it('adds a task with a show-from date said in the title', async () => {
     const fetch = mockApi([]);
     render(<TasksView />);
     fireEvent.change(await screen.findByLabelText('New task'), { target: { value: `Betala elräkningen ${on(20)} visa från ${on(14)}` } });
-    expect(screen.getByRole('button', { name: new RegExp(`^Shows ${dueLabel(on(14), today()).text}, from`) })).toBeTruthy();
+    expect(screen.getByRole('button', { name: new RegExp(`^Shows on ${formatDay(on(14))}, from`) })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ title: 'Betala elräkningen', due: on(20), showFrom: on(14) }),

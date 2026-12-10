@@ -22,10 +22,10 @@
  *    it is on. Reading without naming a list reads every to-do list and no shopping list.
  *    Removing a list removes what is on it. A shopping list suggests what to buy again from what
  *    was ticked off on it (`spec/shopping.ts`); it suggests, it never adds.
- *  - **Later is not gone.** A task may wait to be shown (`show_from`, or the space's
- *    `show_days_before` ahead of its due date). Every open task is still read: the list decides
+ *  - **Later is not gone.** A task may wait to be shown (its own `show_before` lead time or
+ *    `show_from` day, or else the space's `show_days_before` ahead of its due date). Every open task is still read: the list decides
  *    what to put in Later, and search or "assigned to me" still find it. The next task of a repeat
- *    keeps the lead the one before had, so next month's bill waits until a week before it is due.
+ *    keeps the lead time the one before had, so next month's bill waits until its lead before it is due.
  *  - **One rule for times.** An update is checked as the row it would leave behind, so moving one
  *    end of an event cannot produce a span a create would have refused.
  */
@@ -33,7 +33,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  addDays, DEFAULT_TASK_SETTINGS, eventTimesProblem, itemKey, knownItems, nextDue, nextShowFrom, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
+  addDays, DEFAULT_TASK_SETTINGS, eventTimesProblem, itemKey, knownItems, nextDue, nextShowBefore, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
   taskDatesProblem, type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskList, type TaskListKind,
   type TaskSettings, type TaskStatus,
 } from '../spec/model.js';
@@ -43,7 +43,7 @@ type TaskRow = {
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   completed_at: string | null; completed_by: string | null; revision: number; deleted_at: string | null;
   repeat_frequency: TaskFrequency | null; repeat_interval: number | null; repeat_anchor: string | null; next_task_id: string | null;
-  list_id: string | null; show_from: string | null;
+  list_id: string | null; show_from: string | null; show_before: string | null;
 };
 type ListRow = {
   id: string; name: string; kind: TaskListKind;
@@ -57,7 +57,7 @@ type EventRow = {
 const taskOf = (r: TaskRow): Task => ({
   id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due, assignee: r.assignee,
   recurrence: r.repeat_frequency ? { frequency: r.repeat_frequency, interval: r.repeat_interval ?? 1 } : null,
-  nextTaskId: r.next_task_id, listId: r.list_id, showFrom: r.show_from,
+  nextTaskId: r.next_task_id, listId: r.list_id, showFrom: r.show_from, showBefore: r.show_before,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by,
   completedAt: r.completed_at, completedBy: r.completed_by, revision: r.revision,
 });
@@ -147,10 +147,10 @@ function settingsOf(ctx: OperationContext): TaskSettings {
 function insertTask(ctx: OperationContext, row: TaskRow): void {
   ctx.sql.exec(
     `INSERT INTO drive_tasks (id, title, notes, status, due, assignee, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
-       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id, show_from)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id, show_from, show_before)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [row.id, row.title, row.notes, row.status, row.due, row.assignee, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
-      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from],
+      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before],
   );
 }
 
@@ -165,7 +165,9 @@ function successor(ctx: OperationContext, done: TaskRow): TaskRow | null {
   if (!due) return null;
   const now = ctx.now();
   return {
-    ...done, id: ulid(), status: 'needs-action', due, show_from: nextShowFrom(done.show_from, done.due, due),
+    ...done, id: ulid(), status: 'needs-action', due,
+    // A lead time, never a day: each task of the repeat shows as long before its own due date.
+    show_from: null, show_before: nextShowBefore({ due: done.due, showFrom: done.show_from, showBefore: done.show_before }),
     created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
     completed_at: null, completed_by: null, revision: 1,
   };
@@ -261,6 +263,7 @@ export const schedulingHandlers = {
       ...completion(ctx, status), revision: 1, deleted_at: null,
       repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
       repeat_anchor: input.recurrence ? due : null, next_task_id: null, list_id: listId, show_from: input.showFrom ?? null,
+      show_before: input.showBefore ?? null,
     };
     needsDue(row);
     const next = status === 'completed' ? successor(ctx, row) : null;
@@ -297,6 +300,7 @@ export const schedulingHandlers = {
       repeat_anchor: !frequency ? null : due !== before.due || frequency !== before.repeat_frequency ? due : before.repeat_anchor,
       next_task_id: reopened ? null : before.next_task_id, list_id: listId,
       show_from: input.showFrom === undefined ? before.show_from : input.showFrom,
+      show_before: input.showBefore === undefined ? before.show_before : input.showBefore,
       updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,
     };
     needsDue(row);
@@ -305,10 +309,10 @@ export const schedulingHandlers = {
     if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
     ctx.sql.exec(
       `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, assignee = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
-         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?, list_id = ?, show_from = ?
+         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?, list_id = ?, show_from = ?, show_before = ?
        WHERE id = ? AND revision = ?`,
       [row.title, row.notes, row.due, row.assignee, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision,
-        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.id, before.revision],
+        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before, row.id, before.revision],
     );
     return { ...taskOf(row), next: next ? taskOf(next) : null, withdrawnTaskId: withdrawn };
   },
