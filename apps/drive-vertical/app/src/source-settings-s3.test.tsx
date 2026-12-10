@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { backupSummary, SourceSettings } from './source-settings';
+import { backupSummary, folderList, formatFolderList, SourceSettings } from './source-settings';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -78,4 +78,22 @@ it('says what each backup choice copies, and offers to stop copying a bucket con
   fireEvent.click(screen.getByRole('button', { name: 'Copy nothing' }));
   await screen.findByText(/Nothing is copied/);
   expect(fetcher.mock.calls.some(([url, init]) => url.endsWith('/source/backup') && JSON.parse(init!.body as string).backup.length === 0)).toBe(true);
+});
+
+it('reads backup folders back losslessly, commas inside a name included', () => {
+  expect(folderList('Papers, Photos/2026 ,')).toEqual(['Papers', 'Photos/2026']);
+  const names = ['Tax, Private', 'a\\b', 'Papers', '/'];
+  expect(folderList(formatFolderList(names))).toEqual(names);
+  expect(formatFolderList(['Tax, Private'])).toBe('Tax\\, Private');
+});
+
+it('connects again with the backup folders as they are, a comma in a name kept', async () => {
+  const fetcher = platform({ connected: true, backup: ['Tax, Private', 'Papers'] });
+  render(<SourceSettings disabled={false} onChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect again' }));
+  for (const [label, value] of [['Access key ID', 'AK'], ['Secret access key', 'sk']]) fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  await waitFor(() => expect(fetcher.mock.calls.some(([url, init]) => url.endsWith('/source') && init?.method === 'PUT')).toBe(true));
+  const put = fetcher.mock.calls.find(([url, init]) => url.endsWith('/source') && init?.method === 'PUT')!;
+  expect(JSON.parse(put[1]!.body as string).backup).toEqual(['Tax, Private', 'Papers']);
 });

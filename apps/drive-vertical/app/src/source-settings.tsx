@@ -21,8 +21,24 @@ export const isS3Login = (login: LoginForm): login is S3LoginForm => 'provider' 
 const httpAddress = /^https?:\/\/[^/\s?#]+(\/[^\s?#]*)?$/i;
 /** Enough to try a connection: the bucket itself judges the key. A blank endpoint means AWS. */
 export const s3LoginReady = (login: S3LoginForm) => !!login.bucket.trim() && !!login.accessKeyId.trim() && !!login.secretAccessKey && (!login.endpoint.trim() || httpAddress.test(login.endpoint.trim()));
-/** `Papers, Photos/2026` → `['Papers', 'Photos/2026']`; `/` names the whole space. */
-export const folderList = (text: string) => text.split(',').map(folder => folder.trim()).filter(Boolean);
+/**
+ * `Papers, Photos/2026` → `['Papers', 'Photos/2026']`; `/` names the whole space. A comma inside a
+ * name is written `\,` (and a backslash `\\`), so {@link formatFolderList} reads back losslessly.
+ */
+export function folderList(text: string): string[] {
+  const out: string[] = [];
+  let current = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\\' && i + 1 < text.length) { current += text[++i]; continue; }
+    if (ch === ',') { out.push(current); current = ''; continue; }
+    current += ch;
+  }
+  out.push(current);
+  return out.map(folder => folder.trim()).filter(Boolean);
+}
+/** The inverse of {@link folderList}: `['Tax, Private']` → `Tax\, Private`. */
+export const formatFolderList = (folders: string[]) => folders.map(folder => folder.replace(/[\\,]/g, char => `\\${char}`)).join(', ');
 export const s3LoginPayload = (login: S3LoginForm): S3Login => ({
   provider: 'canopy.s3', bucket: login.bucket.trim(), accessKeyId: login.accessKeyId.trim(), secretAccessKey: login.secretAccessKey,
   ...(login.region.trim() ? { region: login.region.trim() } : {}), ...(login.endpoint.trim() ? { endpoint: login.endpoint.trim() } : {}),
@@ -90,7 +106,7 @@ export function S3LoginFields({ value, disabled, onChange }: { value: S3LoginFor
     {field('bucket', 'Bucket')}{field('accessKeyId', 'Access key ID')}{field('secretAccessKey', 'Secret access key', { type: 'password' })}
     {field('region', 'Region (optional)', { placeholder: 'us-east-1' })}
     {field('folder', 'Folder in the bucket (optional)', { placeholder: 'Leave empty for the whole bucket' })}
-    {field('backup', 'Backup folders (optional)', { placeholder: 'Papers, Photos/2026', hint: 'Separate folders with commas. Leave this empty to copy nothing, or type / to copy everything.' })}
+    {field('backup', 'Backup folders (optional)', { placeholder: 'Papers, Photos/2026', hint: 'Separate folders with commas (write \\, for a comma in a name). Leave this empty to copy nothing, or type / to copy everything.' })}
   </>;
 }
 
@@ -231,7 +247,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
   /** Connect again with what can be shown: never a secret, and an S3 endpoint is typed again. */
   const again = (): LoginForm => !source ? empty
     : qonto ? { ...emptyQontoLogin, login: source.account }
-    : s3 ? { ...emptyS3Login, bucket: source.account.slice(source.account.indexOf('/') + 1), folder: source.folder, backup: (status?.backup ?? ['']).map(folder => folder || '/').join(', ') }
+    : s3 ? { ...emptyS3Login, bucket: source.account.slice(source.account.indexOf('/') + 1), folder: source.folder, backup: formatFolderList((status?.backup ?? ['']).map(folder => folder || '/')) }
     : { ...empty, companyCode: source.account, user: source.user ?? '', folder: source.folder };
   const alert = error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
   return <section aria-labelledby="settings-source" className="space-y-2"><h3 id="settings-source" className="text-xs font-medium text-muted-foreground">Source</h3>
