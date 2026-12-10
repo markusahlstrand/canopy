@@ -130,12 +130,13 @@ export function backupSummary(backup: string[] | null | undefined): string {
  * copies what a newly backed-up folder holds. A folder taken off the list keeps the copies that
  * still match the bucket.
  */
-export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] | null | undefined; disabled: boolean; onSaved: () => void }) {
+export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] | null | undefined; disabled: boolean; onSaved: () => Promise<void> }) {
   const [adding, setAdding] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const list = backup ?? [];
   const save = async (next: string[]) => {
     setBusy(true); setError(null);
-    try { await setSourceBackup(next); setAdding(''); onSaved(); }
+    // Locked until the refreshed list is shown: a second change built on the old one would undo the first.
+    try { await setSourceBackup(next); setAdding(''); await onSaved(); }
     catch (e) { setError(e instanceof Error ? e.message || 'Could not save the backup folders.' : String(e)); }
     finally { setBusy(false); }
   };
@@ -278,7 +279,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
       </div>
     )}
     {/* These fields sit inside the settings form, where Enter would save the space and not the login. */}
-    {source && s3 && !form ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={() => { void load(); onChanged(); }}/> : null}
+    {source && s3 && !form ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={async () => { await load(); onChanged(); }}/> : null}
     {form ? <div role="group" aria-label={`Connect ${loginFormName(form)}`} className="space-y-2 rounded-lg border px-3 py-2.5"
       onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); connect(); } }}>
       <LoginFormFields value={form} disabled={locked} onChange={setForm}/>

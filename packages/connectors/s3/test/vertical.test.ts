@@ -393,3 +393,13 @@ it('a binding from before backup folders copies everything, and a bad backup lis
   await expect(w.bind('', ['a/../b'])).rejects.toThrow(/not a valid folder/);
   await expect(w.bind('', Array.from({ length: 51 }, (_, i) => `f${i}`))).rejects.toThrow(/at most 50/);
 });
+
+it('matches a backup folder against a key with spaces around its segments, and keeps the key as it is', async () => {
+  const w = world();
+  w.s3.put(' Papers /tax.pdf', 'owed');
+  await w.bind('', [' Papers ']);
+  expect(w.ctx.scope.options.backup).toEqual(['Papers']);
+  await w.sweepAll();
+  expect(w.s3.calls.some(c => c.method === 'GET' && c.key === ' Papers /tax.pdf')).toBe(true);
+  expect(w.changes.find(c => c.change === 'content')).toMatchObject({ itemId: ' Papers /tax.pdf' });
+});

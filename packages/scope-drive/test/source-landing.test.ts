@@ -432,7 +432,11 @@ it('lists a file whose bytes stay at the source, and stops showing a copy the so
   await w.land({ ...input, change: 'content', attachment, replaces: null });
   const copied = await get(listed.entity.entityId);
   expect(copied.version?.blob_ref).toBe(attachment.id);
-  // Edited at the source outside a backup folder: the copy is history, no longer the content.
+  // Edited at the source outside a backup folder: the copy is history, no longer the content, and
+  // a mirror reading changes hears of it.
+  const written = Number(await w.emitted('drive.file-written'));
   await w.land({ ...input, content: null });
+  expect(Number(await w.emitted('drive.file-written'))).toBe(written + 1);
+  expect(await w.lastPayload('drive.file-written')).toEqual({ id: listed.entity.entityId, folder_id: expect.any(String), current_version_id: null });
   expect(await get(listed.entity.entityId)).toMatchObject({ file: { id: listed.entity.entityId, current_version_id: null }, version: null });
 });

@@ -9,7 +9,7 @@ import { TAKEN_RETRY_MS } from '@canopy/scope-drive';
 const tenantId = '01JZ00000000000000000TEN01' as TenantId, scopeId = '01JZ00000000000000000SC001' as ScopeId;
 const CONNECTION = '01JZ00000000000000000C0N01', OTHER = '01JZ00000000000000000C0N02';
 
-function world(options: { manager?: boolean; prior?: DriveSource | null; backups?: Record<string, string[]>; refuse?: { path: string; status: number; error: string; connectionIds?: string[] } } = {}) {
+function world(options: { manager?: boolean; prior?: DriveSource | null; backups?: Record<string, string[]>; unlisted?: string[]; refuse?: { path: string; status: number; error: string; connectionIds?: string[] } } = {}) {
   let source: DriveSource | null = options.prior ?? null;
   const calls: { path: string; body: Record<string, unknown> }[] = [];
   /** Each connection's backup folders, as the platform holds them on its binding. */
@@ -28,7 +28,7 @@ function world(options: { manager?: boolean; prior?: DriveSource | null; backups
       }
       case '/internal/connections/unbind': return Response.json({ connectionId: body.connectionId, scopeId, unbound: true });
       case '/internal/connections/sync': return Response.json({ bindings: [{ connectionId: CONNECTION, outcome: 'landed', at: boundAt, pending: false }] });
-      case '/internal/connections/bindings': return Response.json({ bindings: [CONNECTION, OTHER].map((id) => ({ connectionId: id, provider: source?.provider ?? 'canopy.a3doc', status: 'active', options: bound.has(id) ? { backup: bound.get(id) } : {}, boundAt, lastSyncedAt: boundAt, lastError: null })) });
+      case '/internal/connections/bindings': return Response.json({ bindings: [CONNECTION, OTHER].filter((id) => !options.unlisted?.includes(id)).map((id) => ({ connectionId: id, provider: source?.provider ?? 'canopy.a3doc', status: 'active', options: bound.has(id) ? { backup: bound.get(id) } : {}, boundAt, lastSyncedAt: boundAt, lastError: null })) });
     }
     return new Response(null, { status: 404 });
   }) as unknown as typeof fetch;
@@ -298,5 +298,22 @@ describe('checking a folder when it is opened', () => {
     expect((await unsupported.open()).body).toMatchObject({ refresh: { state: 'failed', error: expect.stringContaining('checked on request') } });
     const down = folderWorld('start', { status: 500 });
     expect(await down.open()).toMatchObject({ status: 200, body: { refresh: { state: 'failed' } } });
+  });
+});
+
+describe('replacing an S3 bucket', () => {
+  const prior: DriveSource = { provider: 'canopy.s3', connectionId: OTHER, account: 'nas/old', folder: 'Old', canUpload: true, boundAt: 'then' };
+
+  it('stops before unbinding when the platform cannot say which folders the old bucket backs up', async () => {
+    const w = world({ manager: true, prior, refuse: { path: '/internal/connections/bindings', status: 500, error: 'down' } });
+    expect((await w.connect()).status).toBe(502);
+    expect(w.calls.map((c) => c.path)).toEqual(['/internal/connections/upsert', '/internal/connections/bindings']);
+    expect(w.source()).toEqual(prior);
+  });
+
+  it('puts an old bucket the platform no longer lists back copying nothing, never everything', async () => {
+    const w = world({ manager: true, prior, unlisted: [OTHER], refuse: { path: '/internal/connections/bind', status: 500, error: undefined as unknown as string, connectionIds: [CONNECTION] } });
+    expect((await w.connect()).status).toBe(502);
+    expect(w.calls.at(-1)).toMatchObject({ path: '/internal/connections/bind', body: { connectionId: OTHER, options: { folder: 'Old', backup: [] } } });
   });
 });

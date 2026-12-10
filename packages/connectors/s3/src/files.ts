@@ -208,13 +208,21 @@ export function normalizeBackup(raw: unknown): string[] {
 
 /** Whether backup folder `folder` holds `path` (a file's or a folder's path in the space). */
 const covers = (folder: string, path: string) => folder === '' || path === folder || path.startsWith(`${folder}/`);
+/**
+ * A path as backup folders are named: each segment trimmed. A key may hold ` Papers/` while the
+ * folder is stored as `Papers`, so a listed path is matched in the same form; the key itself is
+ * never changed.
+ */
+const matchForm = (path: string) => path.split('/').map((s) => s.trim()).filter(Boolean).join('/');
 
 /**
  * Whether a file's bytes are copied in. A binding made before backup folders existed names none
  * and is copied whole, as it always was; one naming a list copies only what the list holds.
  */
 export function backedUp(backup: readonly string[] | undefined, path: string): boolean {
-  return backup === undefined || backup.some((folder) => covers(folder, path));
+  if (backup === undefined) return true;
+  const p = matchForm(path);
+  return backup.some((folder) => covers(folder, p));
 }
 
 /** Normalise a binding's options: the prefix, checked against the bucket once, and the backup folders. */

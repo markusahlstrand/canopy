@@ -126,7 +126,11 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   // `null` for a file: its bytes stay at the source (an S3 file outside the space's backup folders).
   // A copy held from before is no longer the source's content, so it stops being current; it stays
   // in the file's history.
-  if (change.content === null && prior?.current_version_id) ctx.sql.exec('UPDATE drive_files SET current_version_id = NULL WHERE id = ?', [id]);
+  if (change.content === null && prior?.current_version_id) {
+    ctx.sql.exec('UPDATE drive_files SET current_version_id = NULL WHERE id = ?', [id]);
+    // Said as a write, so a mirror that reads changes incrementally drops the copy too.
+    ctx.emit({ type: 'drive.file-written', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, current_version_id: null } });
+  }
   remember(id, change.content === 'too-large' ? 'too-large' : change.content === null ? 'at-source' : 'ready');
   return { entity: ref('file', id) };
 }

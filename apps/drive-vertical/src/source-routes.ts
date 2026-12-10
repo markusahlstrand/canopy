@@ -250,16 +250,19 @@ export function mountSource<E extends Env>(
   });
 }
 
-/** The options a source is bound with now, so it can be bound again exactly so; `null` when the platform cannot say. */
+/**
+ * The options an S3 source is bound with now, so a failed replacement can bind it again exactly so
+ * (`null` for any other provider, which binds again by its folder alone). Read before the old
+ * binding goes, and a failed read stops the replacement: an S3 binding put back without its backup
+ * folders would copy the whole bucket. One the platform no longer lists has no known folders, so it
+ * goes back copying nothing.
+ */
 async function priorOptions(access: SourceRelay, source: DriveSource): Promise<Record<string, unknown> | null> {
   if (source.provider !== S3_VERTICAL_PROVIDER) return null;
-  try {
-    const { bindings } = await listBindings(access);
-    const options = bindings.find((b) => b.connectionId === source.connectionId)?.options;
-    return options ? { folder: source.folder, ...(Array.isArray(options.backup) ? { backup: options.backup } : {}) } : null;
-  } catch {
-    return null;
-  }
+  const { bindings } = await relayed(() => listBindings(access));
+  const options = bindings.find((b) => b.connectionId === source.connectionId)?.options;
+  if (!options) return { folder: source.folder, backup: [] };
+  return { folder: source.folder, ...(Array.isArray(options.backup) ? { backup: options.backup } : {}) };
 }
 
 /** Keep work running after the answer where the runtime allows it; elsewhere it simply runs on. */
