@@ -123,6 +123,10 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   }
   // New bytes announce themselves in the `content` change, so the date alone needs no event.
   if (prior && (sourceModified || change.content === 'follows')) ctx.sql.exec('UPDATE drive_files SET updated_at = ? WHERE id = ?', [modified, id]);
-  remember(id, change.content === 'too-large' ? 'too-large' : 'ready');
+  // `null` for a file: its bytes stay at the source (an S3 file outside the space's backup folders).
+  // A copy held from before is no longer the source's content, so it stops being current; it stays
+  // in the file's history.
+  if (change.content === null && prior?.current_version_id) ctx.sql.exec('UPDATE drive_files SET current_version_id = NULL WHERE id = ?', [id]);
+  remember(id, change.content === 'too-large' ? 'too-large' : change.content === null ? 'at-source' : 'ready');
   return { entity: ref('file', id) };
 }

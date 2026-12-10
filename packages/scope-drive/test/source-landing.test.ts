@@ -419,3 +419,20 @@ it('refuses to make folders in a Qonto space', async () => {
   await w.connect(false, 'connection', 'canopy.qonto');
   await expect(w.human.invoke('drive/ensure-folder-path', { parentId: ROOT_FOLDER_ID, path: 'X/2026' })).rejects.toThrow('Qonto');
 });
+
+it('lists a file whose bytes stay at the source, and stops showing a copy the source has moved past', async () => {
+  const w = await world();
+  const get = (fileId: string) => w.stub.invoke<{ file: { id: string; current_version_id: string | null }; version: { blob_ref: string } | null }>('drive/get-file', { fileId });
+  const listed = await w.land({ ...w.upsert('nas/plan.txt', 'plan.txt'), content: null });
+  expect(await get(listed.entity.entityId)).toMatchObject({ file: { current_version_id: null }, version: null });
+  // Backed up: the copy lands as its content.
+  const input = w.upsert('nas/plan.txt', 'plan.txt');
+  await w.land(input);
+  const attachment = await w.bytes.upload({ entity: listed.entity, filename: 'plan.txt', contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode('v1') });
+  await w.land({ ...input, change: 'content', attachment, replaces: null });
+  const copied = await get(listed.entity.entityId);
+  expect(copied.version?.blob_ref).toBe(attachment.id);
+  // Edited at the source outside a backup folder: the copy is history, no longer the content.
+  await w.land({ ...input, content: null });
+  expect(await get(listed.entity.entityId)).toMatchObject({ file: { id: listed.entity.entityId, current_version_id: null }, version: null });
+});
