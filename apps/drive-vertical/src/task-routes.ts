@@ -8,7 +8,7 @@
  */
 import type { Context, Env, Hono } from 'hono';
 import { errorCodeOf } from '@substrat-run/contracts';
-import type { Task, TaskList } from '@canopy/scope-drive/spec/model';
+import type { Task, TaskList, TaskSettings } from '@canopy/scope-drive/spec/model';
 
 /** A space the caller can enter, as the caller there. */
 export interface TaskSite {
@@ -28,6 +28,8 @@ export interface SpaceTasks {
   tasks: Task[];
   /** The space's lists, so a task on one can say which. */
   lists: TaskList[];
+  /** How far ahead the space's list looks; absent from a space that has not said. */
+  settings?: TaskSettings;
   people: TaskPerson[];
 }
 
@@ -56,13 +58,13 @@ export function mountTasks<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     const spaces = await Promise.all(sites.map(async (site): Promise<SpaceTasks | null> => {
       try {
         const [list, people] = await Promise.all([
-          site.scope.invoke<{ tasks: Task[]; lists?: TaskList[]; canWrite: boolean; me: string }>('drive/list-tasks', { show }),
+          site.scope.invoke<{ tasks: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }>('drive/list-tasks', { show }),
           // Names are a nicety: a list that cannot say who is still a list.
           site.scope.invoke<{ people: TaskPerson[] }>('drive/list-people', { limit: 200 }).then(r => r.people, () => []),
         ]);
         return {
           slug: site.slug, name: site.name, icon: site.icon, color: site.color, current: site.current,
-          me: list.me, canWrite: list.canWrite, tasks: list.tasks, lists: list.lists ?? [],
+          me: list.me, canWrite: list.canWrite, tasks: list.tasks, lists: list.lists ?? [], ...(list.settings ? { settings: list.settings } : {}),
           people: people.map(({ principal, email, name }) => ({ principal, email, name })),
         };
       } catch (error) {

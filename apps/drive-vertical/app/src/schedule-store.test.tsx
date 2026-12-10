@@ -6,7 +6,7 @@ import { resetWrites } from './pending-writes';
 import { scheduleWrites } from './schedule-writes';
 import {
   clearSchedule, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, refreshAllTasks, refreshCalendar, refreshTasks,
-  savedSchedules, scheduleStored, showScheduleOf, spaceKey, tasksOn,
+  savedSchedules, scheduleStored, settingsChanged, showScheduleOf, spaceKey, tasksOn,
 } from './schedule-store';
 import { clearMirror } from './scope-mirror';
 import { TasksView } from './tasks-view';
@@ -15,7 +15,7 @@ import { SaveFailures } from './save-status';
 
 const stamps = { createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1 };
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
-  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null,
+  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null,
   ...stamps, ...over,
 });
 const event = (over: Partial<CalendarEvent> & { id: string; title: string }): CalendarEvent => ({
@@ -66,6 +66,22 @@ describe('the saved copy', () => {
 
     await reload(null);
     expect(titles()).toEqual(['Pay rent']);
+  });
+
+  it('keeps how far ahead the space looks, for a list drawn offline', async () => {
+    const bill = task({ id: 't1', title: 'Pay the electricity bill', due: '2027-01-31', showFrom: '2027-01-24' });
+    serve({ 'GET /api/tasks': () => json({ ...list([bill]), settings: { showDaysBefore: 14 } }) });
+    await refreshTasks('open');
+    expect(here()!.settings).toEqual({ showDaysBefore: 14 });
+    settingsChanged('', { showDaysBefore: 3 });
+    offline();
+    await reload('anna@example.com');
+    expect(here()!.settings).toEqual({ showDaysBefore: 3 });
+    expect(here()!.tasks![0]!.showFrom).toBe('2027-01-24');
+    // A read that says nothing of it (an older server) leaves what is saved.
+    serve({ 'GET /api/tasks': () => json(list([bill])) });
+    await refreshTasks('open');
+    expect(here()!.settings).toEqual({ showDaysBefore: 3 });
   });
 
   it('is never another login’s', async () => {

@@ -198,3 +198,77 @@ test('tasks show as a board with To do, In progress and Done', async ({ page }, 
   await list.getByRole('button', { name: 'List', exact: true }).click();
   await expect(row(list, under).getByText('In progress', { exact: true })).toBeVisible();
 });
+
+// A to-do list reads in sections, and what is not due to be seen yet waits folded away in Later:
+// next month's bill does not belong on today's list. Read in Madrid, where the household is.
+test.describe('sections', () => {
+  test.use({ timezoneId: 'Europe/Madrid' });
+
+  /** A local date in Madrid, `days` from today. */
+  const madrid = (days: number) => {
+    const [y, m, d] = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(new Date()).split('-').map(Number) as [number, number, number];
+    const at = new Date(Date.UTC(y, m - 1, d + days));
+    return { iso: at.toISOString().slice(0, 10), dm: `${at.getUTCDate()}/${at.getUTCMonth() + 1}` };
+  };
+
+  test('tasks read Today, Upcoming, Later and No date, and Later still answers a search', async ({ page }, info) => {
+    const prefix = info.project.name;
+    const plumber = `${prefix} Call the plumber`, bill = `${prefix} Pay the electricity bill`;
+    const passport = `${prefix} Renew the passport`, gate = `${prefix} Mend the fence`, cake = `${prefix} Order the cake`;
+    await signIn(page);
+    await nav(page, 'Tasks');
+    const list = tasks(page);
+    const section = (name: string) => list.getByRole('region', { name, exact: true });
+
+    await addTask(list, `${cake} idag`);
+    await addTask(list, `${plumber} imorgon`);
+    // Due in three weeks: a week before is when it shows.
+    await list.getByRole('combobox', { name: 'New task', exact: true }).fill(bill);
+    await list.getByLabel('Due date', { exact: true }).fill(madrid(20).iso);
+    await list.getByRole('button', { name: 'Add', exact: true }).click();
+    // No date, but not before the day it is told to show.
+    await list.getByRole('combobox', { name: 'New task', exact: true }).fill(`${passport} visa från ${madrid(10).dm}`);
+    await expect(list.getByRole('list', { name: 'Read from the title' }).getByRole('button', { name: /^Shows .*, from “visa från/ })).toBeVisible();
+    await list.getByRole('button', { name: 'Add', exact: true }).click();
+    await addTask(list, gate);
+    await saved(page);
+
+    await expect(row(section('Today'), cake)).toBeVisible();
+    await expect(row(section('Upcoming'), plumber).getByText('Tomorrow')).toBeVisible();
+    await expect(row(section('No date'), gate)).toBeVisible();
+    await expect(row(list, bill)).toHaveCount(0);
+    await expect(row(list, passport)).toHaveCount(0);
+    const later = section('Later').getByRole('button', { name: /^Later · \d+$/ });
+    await expect(later).toHaveAttribute('aria-expanded', 'false');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (process.env.SECTION_SHOTS) await page.screenshot({ path: `${process.env.SECTION_SHOTS}/sections-${prefix}.png` });
+
+    await later.click();
+    await expect(row(section('Later'), bill).getByText(/^Shows /)).toBeVisible();
+    await expect(row(section('Later'), passport)).toBeVisible();
+    if (process.env.SECTION_SHOTS) await page.screenshot({ path: `${process.env.SECTION_SHOTS}/later-${prefix}.png` });
+    await later.click();
+    await expect(row(list, bill)).toHaveCount(0);
+
+    // A search finds it where it waits.
+    await list.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill(`${prefix} electricity`);
+    await expect(row(section('Later'), bill)).toBeVisible();
+    await expect(row(list, plumber)).toHaveCount(0);
+    await list.getByRole('searchbox', { name: 'Search tasks', exact: true }).fill('');
+
+    // Shown from today: it leaves Later for Upcoming, and the next of a repeat would keep that lead.
+    await list.getByRole('button', { name: /^Later · \d+$/ }).click();
+    await row(section('Later'), bill).getByRole('button').click();
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Show from', { exact: true }).fill(madrid(0).iso);
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await saved(page);
+    await expect(row(section('Upcoming'), bill)).toBeVisible();
+
+    // Read again from the server: the same sections.
+    await page.reload();
+    await nav(page, 'Tasks');
+    await expect(row(section('Upcoming'), bill)).toBeVisible();
+    await expect(row(list, passport)).toHaveCount(0);
+  });
+});

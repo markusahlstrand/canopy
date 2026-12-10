@@ -14,7 +14,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
   ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar,
-  type CalendarEvent, type Task, type TaskList, type TaskPerson,
+  type CalendarEvent, type Task, type TaskList, type TaskPerson, type TaskSettings,
 } from './api';
 import { onReset, onSettled } from './pending-writes';
 import { landedSchedule, patchEvents, patchTasks, type SchedulePatch } from './schedule-writes';
@@ -31,6 +31,8 @@ export interface SavedSchedule {
   tasks: Task[] | null;
   /** The space's lists beside its own. */
   lists: TaskList[];
+  /** How far ahead the space's list looks; null until read (a copy saved before there was a setting has none either). */
+  settings?: TaskSettings | null;
   /** Lists read on their own, by id: a shopping list is in no other read. */
   onList: Record<string, Task[]>;
   events: CalendarEvent[];
@@ -196,7 +198,7 @@ onReset(() => {
 // What a read or a save leaves behind
 
 const blank: SavedSchedule = {
-  me: null, canWrite: false, tasks: null, lists: [], onList: {}, events: [], due: [], read: [], people: null, unread: false,
+  me: null, canWrite: false, tasks: null, lists: [], settings: null, onList: {}, events: [], due: [], read: [], people: null, unread: false,
 };
 const saved = (key: string): SavedSchedule => copy.spaces.get(key) ?? blank;
 
@@ -262,7 +264,7 @@ export function tasksOn(schedule: SavedSchedule, listId: string): Task[] | null 
 }
 
 function withTasks(
-  before: SavedSchedule, answer: { tasks: Task[]; lists?: TaskList[]; canWrite: boolean; me: string }, show: 'open' | 'all',
+  before: SavedSchedule, answer: { tasks: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
   listId?: string,
 ): SavedSchedule {
   const listed = new Set(answer.tasks.map(t => t.id));
@@ -271,7 +273,7 @@ function withTasks(
   // A read of the open tasks says nothing about the finished ones: the saved ones stay.
   const done = show === 'open' ? (old ?? []).filter(t => finished(t) && !listed.has(t.id)) : [];
   const rows = [...answer.tasks, ...done];
-  const next = { ...before, me: answer.me ?? null, canWrite: answer.canWrite, lists, unread: false };
+  const next = { ...before, me: answer.me ?? null, canWrite: answer.canWrite, lists, settings: answer.settings ?? before.settings ?? null, unread: false };
   // One list read on its own says nothing about the others, beyond which of them there are.
   if (listId) {
     return {
@@ -368,6 +370,12 @@ export function listCreated(key: string, list: TaskList): void {
 }
 
 /** A list renamed or given another kind. */
+/** The space's task settings as saved: Later and Upcoming follow at once. */
+export function settingsChanged(key: string, settings: TaskSettings): void {
+  saves++;
+  keep([[key, { ...saved(key), settings }]]);
+}
+
 export function listChanged(key: string, list: TaskList): void {
   saves++;
   const before = saved(key), lists = withList(before, list), rows = tasksOn(before, list.id);

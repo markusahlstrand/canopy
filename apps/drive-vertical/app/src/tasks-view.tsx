@@ -16,6 +16,10 @@
  * A space can keep more lists than its own, and shopping lists. "All tasks" reads every to-do
  * list; a shopping list is read on its own, ticks off what was bought, and suggests what is about
  * time to buy again (`shopping-list.tsx`).
+ *
+ * A to-do list reads in sections — Overdue, Today, Upcoming, Later, No date (`task-sections.tsx`)
+ * — and what is not due to be seen yet waits folded away in Later. A search opens it; the board
+ * leaves it out of To do until asked.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DetailedHTMLProps, type HTMLAttributes, type KeyboardEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -25,16 +29,19 @@ import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, PersonAvatar, cn,
 } from '@canopy/ui';
 import {
-  ApiError, createTaskList, currentSite, deleteTaskList, updateTaskList,
+  ApiError, createTaskList, currentSite, deleteTaskList, updateTaskList, updateTaskSettings,
   type EventInput, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskStatus, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
+  type TaskSettings,
 } from './api';
+import { DEFAULT_SHOW_DAYS_BEFORE } from '@canopy/scope-drive/spec/model';
+import { matches, settingsOr, showsFromLabel, ShowAheadDialog, TaskSections, waiting } from './task-sections';
 import { ShoppingAdd } from './shopping-list';
 import { dueLabel, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
 import { completing, parseQuickAdd, tokenKey, type QuickKind, type QuickToken } from './quick-add';
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
 import {
-  listChanged, listCreated, listRemoved, readPeople, refreshAllTasks, refreshTasks, spaceKey, storedTaskScope, storeTaskScope, tasksOn,
+  listChanged, listCreated, listRemoved, readPeople, refreshAllTasks, refreshTasks, settingsChanged, spaceKey, storedTaskScope, storeTaskScope, tasksOn,
   toDo, unreachable, useRevalidation, useSchedule, type ScheduleCopy, type TaskScope,
 } from './schedule-store';
 import { SavedCopyNote } from './saved-copy-note';
@@ -117,6 +124,10 @@ interface SpaceList {
   /** Its people have not been read here yet, so an unknown assignee has not left. */
   namesPending?: boolean;
   people: TaskPerson[];
+  /** How far ahead its list looks. */
+  settings: TaskSettings;
+  /** Where its saved copy is kept. */
+  copyKey: string;
 }
 
 const LIST_KEY = 'canopy.tasks.list';
@@ -164,6 +175,7 @@ function thisSpace(saved: ScheduleCopy, listId: string | null): SpaceList[] | nu
     // Not offered for changes while "All spaces" last failed to read it and nothing has since.
     key: 'here', name: 'This space', me: here.me, canWrite: here.canWrite && !here.unread, tasks: tasks ?? [], unsaved: tasks === null,
     lists: here.lists, people: here.people ?? [], namesPending: here.people === null,
+    settings: settingsOr(here.settings), copyKey: spaceKey(),
   }];
 }
 
@@ -178,6 +190,7 @@ function allSpaces(saved: ScheduleCopy): SpaceList[] | null {
       ...(current ? {} : { other: { slug: space.slug, name: space.name } }),
       // Such a space is not offered for changes.
       me: copy.me, canWrite: copy.canWrite && !copy.unread, unread: copy.unread, tasks: copy.tasks, lists: copy.lists, people: copy.people ?? [],
+      settings: settingsOr(copy.settings), copyKey: space.key,
     }];
   });
 }
@@ -197,6 +210,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   // The board's Done column shows the last week unless asked for older.
   const [showOlder, setShowOlder] = useState(false);
   const [onlyMine, setOnlyMine] = useState(false);
+  // Later folded away until asked for; a search shows what it finds there too.
+  const [showLater, setShowLater] = useState(false);
+  const [query, setQuery] = useState('');
+  const [settingsFor, setSettingsFor] = useState<SpaceList | null>(null);
   // Why a change to a list or a suggestion failed; a failed read says its own.
   const [error, setError] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
@@ -314,10 +331,24 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const spaceLists = here?.lists ?? [];
   const current = !all && listId ? spaceLists.find(l => l.id === listId) ?? null : null;
   const shopping = current?.kind === 'shopping';
+  const searching = query.trim() !== '';
+  const laterOpen = showLater || searching;
+  const now = today();
   // Kept while nothing changes: the board starts again from every new set of cards.
   const mine = useMemo(() => (lists ?? []).map(list => ({
-    list, tasks: onlyMine ? list.tasks.filter(task => task.assignee !== null && task.assignee === list.me) : list.tasks,
-  })), [lists, onlyMine]);
+    list, tasks: list.tasks.filter(task => (!onlyMine || (task.assignee !== null && task.assignee === list.me)) && (!searching || matches(task, query))),
+  })), [lists, onlyMine, searching, query]);
+  // The board's To do leaves out what waits in Later, unless asked for it.
+  const { onBoard, waitingCount } = useMemo(() => {
+    if (laterOpen) return { onBoard: mine, waitingCount: 0 };
+    let count = 0;
+    const kept = mine.map(({ list, tasks }) => ({ list, tasks: tasks.filter(task => {
+      const later = waiting(task, now, list.settings) && task.status === 'needs-action';
+      if (later) count++;
+      return !later;
+    }) }));
+    return { onBoard: kept, waitingCount: count };
+  }, [mine, laterOpen, now]);
   const shown = mine.map(({ list, tasks }) => {
     return {
       list,
@@ -335,10 +366,23 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   // The rows of the list on screen are not here yet: neither empty nor to be drawn.
   const unsaved = lists?.some(list => list.unsaved) ?? false;
   const loading = <p role="status" className="px-2 py-4 text-sm text-muted-foreground">Loading tasks…</p>;
-  const rows = (list: SpaceList, tasks: Task[]) => <TaskList tasks={tasks} saving={saving} list={list}
+  const rows = (list: SpaceList, tasks: Task[], later = false) => <TaskList tasks={tasks} saving={saving} list={list}
     // On one list, saying which list each is on says nothing.
     showList={!current}
+    showsFrom={later ? task => showsFromLabel(task, now, list.settings) : undefined}
     onToggle={task => toggle(list, task)} onOpen={task => setEditing({ task, key: list.key })} />;
+  // A shopping list is a list of things to buy, not of days: it is read as it is.
+  const sectioned = (list: SpaceList, open: Task[]) => (shopping ? rows(list, open)
+    : <TaskSections tasks={open} now={now} settings={list.settings} later={laterOpen} onLater={setShowLater}
+      rows={(run, section) => rows(list, run, section === 'later')}
+      onSettings={list.canWrite && !searching ? () => setSettingsFor(list) : undefined} />);
+  const saveSettings = (list: SpaceList, next: TaskSettings) => {
+    setSettingsFor(null); setError(null);
+    void (async () => {
+      try { settingsChanged(list.copyKey, await updateTaskSettings(next, list.other?.slug)); } catch (e) { setError(scheduleErrorText(e, 'task')); }
+      void reload();
+    })();
+  };
   /** Change a list of the space on screen; `key` is where its saved copy is, `still` whether it is on screen yet. */
   const writeList = async (run: (key: string, still: () => boolean) => Promise<unknown>) => {
     const key = spaceKey(), site = currentSite();
@@ -358,6 +402,11 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
           <button key={value} type="button" aria-pressed={scope === value} onClick={() => choose(value)}
             className={cn('rounded px-2.5 py-1 text-sm', scope === value ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground')}>{label}</button>)}
       </div> : null}
+      <div className="relative">
+        <Icon name="search" size={14} className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-muted-foreground" />
+        <Input type="search" value={query} onChange={e => setQuery(e.currentTarget.value)} aria-label="Search tasks" placeholder="Search"
+          className="h-8 w-32 pl-7 sm:w-44" />
+      </div>
       <label className="flex items-center gap-2 text-sm text-muted-foreground">
         <Checkbox checked={onlyMine} onCheckedChange={value => setOnlyMine(value === true)} aria-label="Assigned to me" />
         Assigned to me
@@ -415,12 +464,13 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     <div className={cn('min-h-0 flex-1 px-2 py-2', board && lists !== null && !unsaved ? 'flex flex-col overflow-hidden' : 'overflow-y-auto')}>
       {lists === null || unsaved ? (offline ? null : !failed ? loading
         : <div className="px-2 py-4"><Button size="sm" variant="outline" onClick={() => void reload()}>Try again</Button></div>)
-        : board ? <TaskBoard spaces={mine} saving={saving} all={all} showList={!current} showOlder={showOlder} onShowOlder={setShowOlder}
+        : board ? <TaskBoard spaces={onBoard} waitingCount={waitingCount} showWaiting={showLater} onShowWaiting={setShowLater} saving={saving} all={all} showList={!current} showOlder={showOlder} onShowOlder={setShowOlder}
           onMove={move} onOpen={(list, task) => setEditing({ task, key: list.key })} />
         : empty ? <div className="grid place-items-center gap-2 px-4 py-12 text-center">
           <Icon name={shopping ? 'shopping-cart' : 'check-square'} size={28} className="text-muted-foreground" />
-          <p className="font-medium">{onlyMine ? 'Nothing assigned to you' : shopping ? 'Nothing to buy' : 'Nothing to do'}</p>
-          <p className="max-w-sm text-sm text-muted-foreground">{onlyMine ? `Tasks assigned to you in ${all ? 'any of your spaces' : 'this space'} show up here.`
+          <p className="font-medium">{searching ? `No tasks match “${query.trim()}”` : onlyMine ? 'Nothing assigned to you' : shopping ? 'Nothing to buy' : 'Nothing to do'}</p>
+          <p className="max-w-sm text-sm text-muted-foreground">{searching ? 'Search looks through every open task, Later too, and completed ones when they are shown.'
+            : onlyMine ? `Tasks assigned to you in ${all ? 'any of your spaces' : 'this space'} show up here.`
             : shopping ? 'Add what you need above. Tick things off as you buy them, and the list learns what to suggest next time.'
             : all ? 'Tasks from every space you are in show up here.'
             : canWrite ? 'Add the first task above. Everyone in this space sees the same list.' : 'When someone adds a task to this space, it shows up here.'}</p>
@@ -431,10 +481,14 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
               <span aria-hidden className="size-2 rounded-full bg-muted-foreground" style={list.color ? { background: list.color } : undefined} />
               <span className="truncate">{list.name}</span>
             </h3>
-            {rows(list, [...open, ...done])}
+            {sectioned(list, open)}
+            {done.length > 0 ? <>
+              <h3 className="px-2 pb-1 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">Completed</h3>
+              {rows(list, done)}
+            </> : null}
           </section>)
         : shown.map(({ list, open, done }) => <div key={list.key}>
-          {rows(list, open)}
+          {sectioned(list, open)}
           {done.length > 0 ? <>
             <h3 className="px-2 pb-1 pt-4 text-xs font-medium uppercase tracking-wide text-muted-foreground">Completed</h3>
             {rows(list, done)}
@@ -453,16 +507,21 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
         listRemoved(key, list.id);
         if (still()) pickList(null);
       }); }} /> : null}
+    {settingsFor ? <ShowAheadDialog settings={settingsFor.settings} spaceName={all ? settingsFor.name : undefined}
+      onClose={() => setSettingsFor(null)} onSave={next => saveSettings(settingsFor, next)} /> : null}
     {editing && edited ? <TaskDialog task={editing.task} canWrite={edited.canWrite} people={edited.people} me={edited.me} spaceName={all ? edited.name : undefined}
-      lists={edited.lists}
+      lists={edited.lists} settings={edited.settings}
       onClose={() => setEditing(null)}
       onSave={change => { void scheduleWrites.changeTask(editing.task, change, undefined, edited.other); setEditing(null); }}
       onDelete={() => { void scheduleWrites.removeTask(editing.task, edited.other); setEditing(null); }} /> : null}
   </section>;
 }
 
-function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
-  tasks: Task[]; saving: ReadonlySet<string>; list: SpaceList; showList: boolean; onToggle: (task: Task) => void; onOpen: (task: Task) => void;
+function TaskList({ tasks, saving, list, showList, showsFrom, onToggle, onOpen }: {
+  tasks: Task[]; saving: ReadonlySet<string>; list: SpaceList; showList: boolean;
+  /** In Later: when each comes into view. */
+  showsFrom?: (task: Task) => string | null;
+  onToggle: (task: Task) => void; onOpen: (task: Task) => void;
 }) {
   return <ul className="flex flex-col">
     {tasks.map(task => {
@@ -471,6 +530,7 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
       const unnamed = isPlaceholder(task.id);
       const assignee = task.assignee && (!list.namesPending || task.assignee === list.me) ? assigneeName(task.assignee, list.people, list.me) : null;
       const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId)?.name : undefined;
+      const shows = showsFrom?.(task);
       return <li key={task.id} className="group flex items-center gap-3 rounded-md px-2 py-2 hover:bg-accent/60">
         <Checkbox checked={task.status === 'completed'} disabled={!list.canWrite || unnamed} onCheckedChange={() => onToggle(task)}
           aria-label={`${task.status === 'completed' ? 'Mark as not done' : 'Mark as done'}: ${task.title}`} />
@@ -480,6 +540,7 @@ function TaskList({ tasks, saving, list, showList, onToggle, onOpen }: {
             {saving.has(task.id) ? <SavingMark /> : null}
           </span>
           {task.status === 'in-process' ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">In progress</span> : null}
+          {shows ? <span className="shrink-0 text-xs text-muted-foreground">{shows}</span> : null}
           {onList ? <span className="hidden max-w-32 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{onList}</span> : null}
           {task.notes ? <span className="inline-flex shrink-0 text-muted-foreground"><Icon name="note" size={14} /><span className="sr-only">Has notes</span></span> : null}
           {task.recurrence ? <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
@@ -510,8 +571,10 @@ interface BoardCard { key: string; list: SpaceList; task: Task }
  * stand as they are read, Done latest first. Done holds what was finished in the last week;
  * older ones are shown on asking.
  */
-function TaskBoard({ spaces, saving, all, showList, showOlder, onShowOlder, onMove, onOpen }: {
+function TaskBoard({ spaces, waitingCount, showWaiting, onShowWaiting, saving, all, showList, showOlder, onShowOlder, onMove, onOpen }: {
   spaces: { list: SpaceList; tasks: Task[] }[]; saving: ReadonlySet<string>;
+  /** To do tasks left off the board because they wait in Later, and whether they are asked for. */
+  waitingCount: number; showWaiting: boolean; onShowWaiting: (show: boolean) => void;
   /** Among several spaces: each card says which it is in. */
   all: boolean;
   showList: boolean; showOlder: boolean; onShowOlder: (show: boolean) => void;
@@ -560,10 +623,13 @@ function TaskBoard({ spaces, saving, all, showList, showOlder, onShowOlder, onMo
   useEffect(() => { board.current!.cards = cards; }, [cards]);
 
   return <>
-    {older > 0 || showOlder ? <div className="flex justify-end px-1 pb-1">
-      <button type="button" onClick={() => onShowOlder(!showOlder)} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+    {older > 0 || showOlder || waitingCount > 0 || showWaiting ? <div className="flex justify-end gap-1 px-1 pb-1">
+      {waitingCount > 0 || showWaiting ? <button type="button" onClick={() => onShowWaiting(!showWaiting)} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+        {showWaiting ? 'Hide later tasks in To do' : `Show ${waitingCount} later in To do`}
+      </button> : null}
+      {older > 0 || showOlder ? <button type="button" onClick={() => onShowOlder(!showOlder)} className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
         {showOlder ? 'Show only the last week in Done' : `Show ${older} older in Done`}
-      </button>
+      </button> : null}
     </div> : null}
     <sub-kanban ref={board} label="Tasks board" sortable="false" class="canopy-board" />
     {[...mounted].map(([cell, key]) => {
@@ -687,6 +753,8 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
       ...(repeats ? { due: when || now, recurrence: read.recurrence ?? { frequency: repeats, interval: 1 } } : { due: when || null }),
       ...(whom ? { assignee: whom } : {}),
       ...(read.listId ? { listId: read.listId } : {}),
+      // A day to show from after the day it is due says nothing a due date does not.
+      ...(read.showFrom && (repeats || when ? read.showFrom <= (when || now) : true) ? { showFrom: read.showFrom } : {}),
     });
     setTitle(''); setCaret(0); setIgnored(new Set()); setDue(''); setFrequency(''); setAssignee('');
     input.current?.focus();
@@ -751,7 +819,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
           aria-label={`${tokenLabel(token, now)}, from “${token.text}”. Keep as text`} title={`Keep “${token.text}” as text`}
           className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/15">
           {token.kind === 'person' ? <PersonAvatar name={token.name} size="xs" className="ring-0" />
-            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : token.kind === 'time' ? 'clock' : 'hash'} size={12} />}
+            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : token.kind === 'time' ? 'clock' : token.kind === 'show' ? 'eye' : 'hash'} size={12} />}
           {tokenLabel(token, now)}
           <Icon name="x" size={12} className="opacity-60" />
         </button>
@@ -763,6 +831,9 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
   </form>;
 }
 
+/** When a task with a due date and no show-from date of its own shows, in words. */
+const showAhead = (days: number) => (days === 0 ? 'on the day it’s due' : `${days} ${days === 1 ? 'day' : 'days'} before it’s due`);
+
 /** What a part read from the title says, as its chip reads. */
 function tokenLabel(token: QuickToken, now: string): string {
   switch (token.kind) {
@@ -771,6 +842,7 @@ function tokenLabel(token: QuickToken, now: string): string {
     case 'repeat': return token.due ? `${repeatLabel(token.recurrence)} from ${dueLabel(token.due, now).text}` : repeatLabel(token.recurrence);
     case 'person': return token.name;
     case 'list': return token.name;
+    case 'show': return `Shows ${dueLabel(token.showFrom, now).text}`;
   }
 }
 
@@ -778,8 +850,10 @@ function tokenLabel(token: QuickToken, now: string): string {
  * One task, opened: change its title, date, repeat, notes and who it is assigned to, or remove
  * it. Read-only for a viewer. `people` are the people of the task's own space.
  */
-export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, lists = [], onClose, onSave, onDelete }: {
+export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, lists = [], settings, onClose, onSave, onDelete }: {
   task: Task; canWrite: boolean; people?: readonly TaskPerson[]; me?: string | null;
+  /** How far ahead the task's space looks, to say when a task with no show-from date shows. */
+  settings?: TaskSettings;
   /** The lists of the task's space beside its own, to move it between. */
   lists?: readonly ListInfo[];
   /** Said when the task is shown among other spaces' tasks. */
@@ -788,6 +862,7 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
 }) {
   const [title, setTitle] = useState(task.title);
   const [due, setDue] = useState(task.due ?? '');
+  const [showFrom, setShowFrom] = useState(task.showFrom ?? '');
   const [notes, setNotes] = useState(task.notes);
   const [frequency, setFrequency] = useState<TaskFrequency | ''>(task.recurrence?.frequency ?? '');
   const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
@@ -800,6 +875,7 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
   const save = () => {
     const trimmed = title.trim();
     if (!canWrite || !trimmed) return;
+    if (showFrom && due && showFrom > due) { setError('Show it from a day on or before it’s due.'); return; }
     const interval = Number(every);
     if (frequency && !movedOn) {
       if (!due) { setError('A repeating task needs a due date.'); return; }
@@ -812,10 +888,11 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
     const reassigned = (assignee || null) !== task.assignee;
     const moved = (listId || null) !== task.listId;
     const progressed = status !== task.status;
-    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed) onClose();
+    const deferred = (showFrom || null) !== task.showFrom;
+    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed && !deferred) onClose();
     else onSave({
       title: trimmed, due: due || null, notes, ...(repeatChanged ? { recurrence } : {}), ...(reassigned ? { assignee: assignee || null } : {}),
-      ...(moved ? { listId: listId || null } : {}), ...(progressed ? { status } : {}),
+      ...(moved ? { listId: listId || null } : {}), ...(progressed ? { status } : {}), ...(deferred ? { showFrom: showFrom || null } : {}),
     });
   };
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
@@ -834,6 +911,13 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
           </select></label>
         <label className="block space-y-1 text-sm"><span className="font-medium">Due</span>
           <Input type="date" value={due} onChange={e => { setDue(e.currentTarget.value); setError(null); }} disabled={!canWrite} /></label>
+        <div className="space-y-1 text-sm">
+          <label className="block space-y-1"><span className="font-medium">Show from</span>
+            <Input type="date" value={showFrom} max={due || undefined} onChange={e => { setShowFrom(e.currentTarget.value); setError(null); }} disabled={!canWrite} /></label>
+          <p className="text-muted-foreground">{showFrom ? 'Until then it waits in Later.'
+            : due ? `Left empty, it shows ${showAhead(settings?.showDaysBefore ?? DEFAULT_SHOW_DAYS_BEFORE)}.`
+            : 'Left empty, it shows now.'}{task.recurrence && showFrom && due ? ' The next one keeps the same lead.' : ''}</p>
+        </div>
         {movedOn ? (task.recurrence ? <p className="text-sm text-muted-foreground">Repeats: {repeatLabel(task.recurrence)}. The next one is on the list; change the repeat there.</p> : null)
           : <div className="space-y-1 text-sm">
             <span className="font-medium">Repeat</span>

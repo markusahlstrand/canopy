@@ -37,7 +37,7 @@ export * from './names.js';
 import { graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
-  calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, updatedTask,
+  calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, taskSettings, updatedTask,
   updateEventInput, updateTaskInput, updateTaskListInput,
 } from './scheduling.js';
 export * from './shopping.js';
@@ -206,8 +206,21 @@ export const driveEntities = defineEntities({
       repeat_anchor: z.string().nullable(), next_task_id: z.string().nullable(),
       /** The list it is on; null for the space's own. */
       list_id: z.string().nullable(),
+      /** The day it is shown from (JSCalendar `start`); null follows the space's `show_days_before`. */
+      show_from: z.string().nullable(),
     }),
     erasable: ['title', 'notes'],
+  },
+
+  /**
+   * The space's settings for its tasks (`spec/scheduling.ts`): one row, absent until someone
+   * changes the defaults. `show_days_before` is how long before its due date a task is shown.
+   */
+  task_settings: {
+    table: 'drive_task_settings',
+    fields: z.object({
+      id: z.number().int(), show_days_before: z.number().int(), updated_at: z.string(), updated_by: z.string(),
+    }),
   },
 
   /**
@@ -1091,14 +1104,23 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * `me` is the caller's principal here, so a list can tell which tasks are theirs.
    *
    * `listId` reads one list; left out, every to-do list but no shopping list. `lists` are the
-   * space's lists beside its own, whichever is read.
+   * space's lists beside its own, whichever is read. `settings` say how far ahead the list looks:
+   * every open task is returned, and a reader shows what is not yet due to be seen as Later.
    */
   'drive/list-tasks': {
     summary: "List the space's tasks",
     permission: 'drive:read',
     input: z.object({ show: z.enum(['open', 'all']).optional(), listId: z.string().min(1).max(100).optional() }),
-    output: z.object({ tasks: z.array(task), lists: z.array(taskList), canWrite: z.boolean(), me: z.string() }),
+    output: z.object({ tasks: z.array(task), lists: z.array(taskList), settings: taskSettings, canWrite: z.boolean(), me: z.string() }),
     http: { method: 'GET', path: '/tasks' },
+  },
+  /** How many days before it is due a task without its own `showFrom` is shown, for the whole space. */
+  'drive/update-task-settings': {
+    summary: 'Change how far ahead the task list looks',
+    permission: 'drive:write',
+    input: taskSettings,
+    output: taskSettings,
+    http: { method: 'PUT', path: '/task-settings' },
   },
   'drive/create-task': {
     summary: 'Add a task to the space',

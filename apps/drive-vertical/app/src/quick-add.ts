@@ -18,6 +18,10 @@
  * "buy 2-3 apples", "page 3-4"): it needs `kl`, `klockan`, `vid`, `at` or `@` before it, or the
  * form of a time ("9:30", "9am", "14:00-15:00"). A repeating task keeps the time as words, since
  * events do not repeat yet.
+ *
+ * "Show from" a date holds a task back until then (`showFrom`, Later in the list): "visa från
+ * 25/1", "visas från fredag", "show from Jan 25", and "show in 3 weeks" / "visa om 3 veckor". Any
+ * date the reader understands may follow; a time of day may not.
  */
 import { addDays, dateAt, localDateOf } from './schedule-dates';
 import type { TaskFrequency, TaskRecurrence } from './api';
@@ -30,6 +34,7 @@ export type QuickToken = Span & (
   | { kind: 'time'; at: string; until?: string }
   | { kind: 'person'; principal: string; name: string }
   | { kind: 'list'; listId: string; name: string }
+  | { kind: 'show'; showFrom: string }
 );
 export type QuickKind = QuickToken['kind'];
 
@@ -57,6 +62,8 @@ export interface QuickAdd {
   time?: { at: string; until?: string };
   assignee?: string;
   listId?: string;
+  /** The day it is shown from. */
+  showFrom?: string;
 }
 
 /** What names a part to keep it as text: its kind and words, so it stays text while typing goes on. */
@@ -214,6 +221,9 @@ const MATCHERS: Matcher[] = [
   matcher(`(?:every\\s+other|varannan)\\s+(${FULL_DAYS})`, (m, today) => repeat('weekly', 2, nextWeekday(today, weekdayOf(m[1]!), true))),
 ];
 
+/** What leads a show-from date: "visa från", "show from", or "show"/"visa" before "in 3 weeks"/"om 3 veckor". */
+const SHOW = /(?:shows?|visas?|syns)\s+(?:(?:from|från)\s+|(?=(?:in|om)\s))/iuy;
+
 const startsWord = (text: string, i: number) => i === 0 || /[\s(]/u.test(text[i - 1]!);
 const endsWord = (text: string, i: number) => i === text.length || /[\s,.;:!?)]/u.test(text[i]!);
 
@@ -243,6 +253,19 @@ function personNames(ctx: QuickAddContext) {
     for (const key of ['me', 'mig', 'jag']) names.push({ key, value: { principal: ctx.me, name: self?.name ?? 'You' } });
   }
   return names;
+}
+
+/** The longest date, repeat or time `text` reads at `from`; `at` when a `@` came before it. */
+function readAt(text: string, from: number, today: string, at: boolean): { end: number; read: Read } | null {
+  let best: { end: number; read: Read } | null = null;
+  for (const { re, read } of MATCHERS) {
+    re.lastIndex = from;
+    const m = re.exec(text);
+    if (!m || !endsWord(text, re.lastIndex) || (best && re.lastIndex <= best.end)) continue;
+    const result = read(m, today, at);
+    if (result) best = { end: re.lastIndex, read: result };
+  }
+  return best;
 }
 
 /** Read the parts of `text` that say when, how often, for whom and on which list. */
@@ -280,16 +303,20 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
       }
       continue;
     }
-    const at = sign === '@';
-    const from = at ? i + 1 : i;
-    let best: { end: number; read: Read } | null = null;
-    for (const { re, read } of MATCHERS) {
-      re.lastIndex = from;
-      const m = re.exec(text);
-      if (!m || !endsWord(text, re.lastIndex) || (best && re.lastIndex <= best.end)) continue;
-      const result = read(m, ctx.today, at);
-      if (result) best = { end: re.lastIndex, read: result };
+    SHOW.lastIndex = i;
+    if (SHOW.exec(text)) {
+      // What follows is a date even in its short forms: "visa från fre" says which word it is.
+      const lead = SHOW.lastIndex + (text[SHOW.lastIndex] === '@' ? 1 : 0);
+      const found = readAt(text, lead, ctx.today, true);
+      if (found?.read.kind === 'date') {
+        // A second one stays words, date and all: it is not a due date.
+        if (!has('show')) keep({ start: i, end: found.end, text: text.slice(i, found.end), kind: 'show', showFrom: found.read.due });
+        i = found.end - 1;
+        continue;
+      }
     }
+    const at = sign === '@';
+    const best = readAt(text, at ? i + 1 : i, ctx.today, at);
     if (best) {
       // A later part of a kind already read stays words as a whole: "every tuesday" after
       // "every monday" does not leave "tuesday" to be read as a date.
@@ -311,6 +338,7 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   const timeToken = tokens.find(t => t.kind === 'time');
   const person = tokens.find(t => t.kind === 'person');
   const list = tokens.find(t => t.kind === 'list');
+  const show = tokens.find(t => t.kind === 'show');
   // A said date wins over the weekday a repeat starts on.
   const due = dateToken?.due ?? repeatToken?.due;
   return {
@@ -320,6 +348,7 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     ...(timeToken ? { time: timeToken.until ? { at: timeToken.at, until: timeToken.until } : { at: timeToken.at } } : {}),
     ...(person ? { assignee: person.principal } : {}),
     ...(list ? { listId: list.listId } : {}),
+    ...(show ? { showFrom: show.showFrom } : {}),
   };
 }
 
