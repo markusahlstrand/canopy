@@ -7,6 +7,7 @@ import { clearSchedule, openSchedule, projectRemoved, refreshShopping, savedSche
 import { StoreView, storesInOrder } from './store-view';
 import { linksIn, ProjectsView, sortProjects } from './projects-view';
 import { timelineOf } from './project-timeline';
+import { ShoppingAdd } from './shopping-list';
 
 const stamps = { createdAt: '2026-12-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-12-01T00:00:00Z', updatedBy: 'p1', revision: 1 };
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
@@ -250,5 +251,26 @@ describe('projects', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({ method: 'POST' })));
     const sent = JSON.parse(fetch.mock.calls.find(([url, init]) => url === '/api/tasks' && init?.method === 'POST')![1]!.body as string);
     expect(sent).toMatchObject({ title: 'Gjuta plintar', projectId: 'deck' });
+  });
+});
+
+describe('the shopping field', () => {
+  it('reads a store dismissed earlier again once its words left the field and came back', async () => {
+    serve({ 'GET /api/task-lists/l-food/suggestions': () => json({ suggestions: [], known: [] }) });
+    const onAdd = vi.fn();
+    render(<ShoppingAdd listId="l-food" open={[]} canWrite version={0} stores={STORES} onAdd={onAdd} onError={() => {}} />);
+    const field = screen.getByLabelText('New item');
+    fireEvent.change(field, { target: { value: 'Hyllplan $IKEA' } });
+    fireEvent.click(screen.getByTitle('Keep “$IKEA” as text'));
+    expect(screen.queryByText('Only at IKEA')).toBeNull();
+    // Still in the field: still text.
+    fireEvent.change(field, { target: { value: 'Hyllplan $IKEA vit' } });
+    expect(screen.queryByText('Only at IKEA')).toBeNull();
+    // Gone and typed again: read again.
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.change(field, { target: { value: 'Hyllplan $IKEA' } });
+    expect(screen.getByText('Only at IKEA')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hyllplan', storeId: 's-ikea' }));
   });
 });

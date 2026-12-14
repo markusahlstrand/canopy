@@ -104,7 +104,16 @@ export function ShoppingAdd({ listId, open, canWrite, version, projects = [], st
 
   return <div className="border-b">
     {canWrite ? <form onSubmit={e => { e.preventDefault(); submit(); }} className="flex flex-wrap items-center gap-2 px-4 py-3">
-      <Input ref={input} value={title} onChange={e => { setTitle(e.currentTarget.value); if (!e.currentTarget.value) setPicked(null); }}
+      <Input ref={input} value={title} onChange={e => {
+        const value = e.currentTarget.value, lower = value.toLowerCase();
+        setTitle(value);
+        if (!value) setPicked(null);
+        // Words turned back into text are read again once they have left the name and come back, as in the task field.
+        setIgnored(current => {
+          const kept = [...current].filter(key => lower.includes(key.slice(key.indexOf(':') + 1)));
+          return kept.length === current.size ? current : new Set(kept);
+        });
+      }}
         placeholder="Add something to buy, e.g. “Trall 28x120 $bygg”" aria-label="New item"
         maxLength={500} list={`bought-${listId}`} autoComplete="off" className="min-w-48 flex-1" />
       <datalist id={`bought-${listId}`}>
