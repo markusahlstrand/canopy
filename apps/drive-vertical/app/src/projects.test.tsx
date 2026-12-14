@@ -43,7 +43,7 @@ const ITEMS = [
   task({ id: 'i5', title: 'Något', listId: 'l-food' }),
 ];
 const shopping = (over: Partial<ShoppingRead> = {}): ShoppingRead =>
-  ({ items: ITEMS, lists: LISTS, projects: [DECK], stores: STORES, canWrite: true, me: 'me', ...over });
+  ({ items: ITEMS, lists: LISTS, projects: [DECK], stores: STORES, canWrite: true, me: 'me', next: null, ...over });
 
 beforeEach(async () => { await clearSchedule(); await openSchedule('anna@example.com'); });
 afterEach(async () => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); selectSite(null); await scheduleStored(); resetWrites(); });
@@ -131,6 +131,27 @@ describe('at the store', () => {
     await waitFor(() => expect(savedSchedules().spaces.get(spaceKey())?.toBuy?.map(t => t.id)).not.toContain('i1'));
   });
 
+  it('puts an item ticked by mistake back to buy when it is unticked', async () => {
+    let revision = 3;
+    serve({
+      'GET /api/shopping': () => json(shopping()),
+      'PATCH /api/tasks/i1': init => json({ ...ITEMS[0]!, ...JSON.parse(init!.body as string), revision: ++revision }),
+    });
+    localStorage.setItem('canopy.store.recent:', JSON.stringify(['s-leroy']));
+    render(<StoreView />);
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Skruv' }));
+    await waitFor(() => expect(savedSchedules().spaces.get(spaceKey())?.toBuy?.map(t => t.id)).not.toContain('i1'));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Skruv, bought' }));
+    await waitFor(() => expect(savedSchedules().spaces.get(spaceKey())?.toBuy?.find(t => t.id === 'i1')?.status).toBe('needs-action'));
+  });
+
+  it('reads every page of things to buy into the device’s copy', async () => {
+    const more = task({ id: 'i9', title: 'Färg', listId: 'l-food', storeType: 'paint' });
+    serve({ 'GET /api/shopping': (_init, url) => json(url!.includes('after=p2') ? shopping({ items: [more] }) : shopping({ next: 'p2' })) });
+    await refreshShopping();
+    expect(savedSchedules().spaces.get(spaceKey())?.toBuy?.map(t => t.id)).toEqual([...ITEMS.map(t => t.id), 'i9']);
+  });
+
   it('sorts from this device’s copy when the server cannot be reached', async () => {
     serve({ 'GET /api/shopping': () => json(shopping()) });
     await refreshShopping();
@@ -142,7 +163,9 @@ describe('at the store', () => {
     expect(screen.getByText('Nothing to buy at IKEA')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Change store' }));
     fireEvent.click(screen.getByRole('button', { name: /Leroy Merlin/ }));
-    expect(within(screen.getByRole('region', { name: 'Bygga altan' })).getByRole('checkbox', { name: 'Trall' })).toBeTruthy();
+    // Read, not ticked: nothing can be saved without the server.
+    expect(within(screen.getByRole('region', { name: 'Bygga altan' })).getByRole('checkbox', { name: 'Trall' })).toHaveProperty('disabled', true);
+    expect(screen.getByLabelText('Where to buy Något')).toHaveProperty('disabled', true);
   });
 
   it('sends a kind of store for an item nobody sorted', async () => {
@@ -272,5 +295,92 @@ describe('the shopping field', () => {
     expect(screen.getByText('Only at IKEA')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hyllplan', storeId: 's-ikea' }));
+  });
+
+  it('pins the store said in the name even after a kind of shop was picked beside it', async () => {
+    serve({ 'GET /api/task-lists/l-food/suggestions': () => json({ suggestions: [], known: [] }) });
+    const onAdd = vi.fn();
+    render(<ShoppingAdd listId="l-food" open={[]} canWrite version={0} stores={STORES} onAdd={onAdd} onError={() => {}} />);
+    const field = screen.getByLabelText('New item');
+    fireEvent.change(field, { target: { value: 'Hyllplan' } });
+    fireEvent.change(screen.getByLabelText('Where to buy'), { target: { value: 'diy' } });
+    fireEvent.change(field, { target: { value: 'Hyllplan $IKEA' } });
+    expect(screen.getByText('Only at IKEA')).toBeTruthy();
+    expect(screen.queryByLabelText('Where to buy')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }));
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hyllplan', storeId: 's-ikea' }));
+  });
+});
+
+describe('a project’s page', () => {
+  const file = (id: string, name: string) => ({ id, name, pinned_name: null, updated_at: '2026-12-01T00:00:00Z' });
+  const openTab = async (name: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Bygga altan' }));
+    fireEvent.mouseDown(await screen.findByRole('tab', { name }), { button: 0 });
+  };
+
+  it('keeps saying an upload failed when the folder is listed again, and lists the rest of a big folder', async () => {
+    serve({
+      'GET /api/shopping': () => json(shopping()),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'GET /api/folders/f-deck/all-files': (_init, url) => json(url!.includes('after=n1')
+        ? { entries: [file('f2', 'offert.pdf')], next: null } : { entries: [file('f1', 'ritning.jpg')], next: 'n1' }),
+      'POST /api/folders/f-deck/content': () => json({ error: 'too big' }, 413),
+    });
+    render(<ProjectsView />);
+    await openTab('Research');
+    expect(await screen.findByText('ritning.jpg')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show more files' }));
+    expect(await screen.findByText('offert.pdf')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Show more files' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Upload to the project folder'), { target: { files: [new File(['x'], 'stor.png')] } });
+    expect(await screen.findByText('“stor.png” couldn’t be uploaded.')).toBeTruthy();
+    // The listing read after it answered; the failure is still said.
+    await waitFor(() => expect(screen.queryByText('Uploading…')).toBeNull());
+    expect(screen.getByText('“stor.png” couldn’t be uploaded.')).toBeTruthy();
+  });
+
+  it('asks before leaving notes that were not saved', async () => {
+    serve({
+      'GET /api/shopping': () => json(shopping()),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'GET /api/folders/f-deck/all-files': () => json({ entries: [], next: null }),
+    });
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    render(<ProjectsView />);
+    await openTab('Research');
+    fireEvent.change(await screen.findByLabelText('Project notes'), { target: { value: 'Mät två gånger' } });
+    fireEvent.click(screen.getByRole('button', { name: 'All projects' }));
+    expect(confirm).toHaveBeenCalled();
+    expect(screen.getByLabelText('Project notes')).toHaveProperty('value', 'Mät två gånger');
+  });
+
+  it('saves again over someone else’s change with the revision now read, keeping what was typed', async () => {
+    let current = DECK;
+    const fetch = serve({
+      'GET /api/shopping': () => json(shopping({ projects: [current] })),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'PATCH /api/projects/deck': init => {
+        const body = JSON.parse(init!.body as string);
+        if (body.revision !== current.revision) return json({ error: 'conflict' }, 409);
+        current = { ...current, ...body, revision: current.revision + 1 };
+        return json(current);
+      },
+    });
+    render(<ProjectsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Bygga altan' }));
+    // Someone else changes it meanwhile.
+    current = { ...DECK, description: 'Lärk', revision: 2 };
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bygga altan i lärk' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Someone else changed this project meanwhile/)).toBeTruthy();
+    expect(screen.getByLabelText('Name')).toHaveProperty('value', 'Bygga altan i lärk');
+    await waitFor(() => expect(savedSchedules().spaces.get(spaceKey())?.projects?.[0]?.revision).toBe(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('heading', { name: 'Bygga altan i lärk' })).toBeTruthy();
+    const patches = fetch.mock.calls.filter(([url, init]) => url === '/api/projects/deck' && init?.method === 'PATCH').map(([, init]) => JSON.parse(init!.body as string).revision);
+    expect(patches).toEqual([1, 2]);
   });
 });

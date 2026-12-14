@@ -356,6 +356,9 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const [viewersOpen, setViewersOpen] = useState(false);
   const [appPasswordsOpen, setAppPasswordsOpen] = useState(false);
   const [activePluginId, setActivePluginId] = useState<string | null>(null);
+  // The app open now, for a read that answers after the reader may have left it.
+  const openApp = useRef(activePluginId);
+  openApp.current = activePluginId;
   const exitPluginApp = useCallback(() => {
     if (activePluginId && !confirmDiscardDrafts()) return false;
     setActivePluginId(null);
@@ -1064,7 +1067,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
 
   /** A project's folder, from its Research tab: out of the app and into the drive, at that folder. */
   const openProjectFolder = useCallback(async (id: string) => {
+    const generation = linkNavigation.current, site = currentSite();
     const folder = await getFolder(id);
+    // Somewhere else by the time the folder is read: that is where the reader wants to be.
+    if (generation !== linkNavigation.current || openApp.current !== PROJECTS_APP || currentSite() !== site) return;
     if (!navigate('drive')) return;
     setFolderId(folder.id);
     setCrumbs(folder.id === ROOT_FOLDER_ID ? [] : [{ id: folder.id, name: folder.path }]);

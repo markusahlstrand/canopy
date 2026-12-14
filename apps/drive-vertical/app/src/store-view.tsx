@@ -83,7 +83,8 @@ export function StoreView() {
   const stores = useMemo(() => (here?.stores ? storesInOrder(here.stores, recentStores()) : null), [here?.stores, storeId]);
   const store = stores?.find(s => s.id === storeId) ?? null;
   const lists = here?.lists ?? [];
-  const canWrite = (here?.canWrite ?? false) && !here?.unread;
+  // Without the server nothing can be saved: the store is still picked and read, but nothing is ticked.
+  const canWrite = (here?.canWrite ?? false) && !here?.unread && !offline;
   // The open things to buy, with this device's unsaved changes over them, and those ticked off just now.
   const items = useMemo(() => {
     if (!here?.toBuy) return null;
@@ -96,6 +97,7 @@ export function StoreView() {
   const pick = (id: string) => { rememberStore(id); setStoreId(id); setPicking(false); setLingering(new Map()); };
 
   const toggle = (task: Task) => {
+    if (!canWrite) return;
     const done = finished(task);
     if (!done) setLingering(current => new Map(current).set(task.id, task));
     else setLingering(current => { const next = new Map(current); next.delete(task.id); return next; });
@@ -182,7 +184,7 @@ export function StoreView() {
         <ul>{gathered.unsorted.filter(t => !finished(t)).map(task => <li key={task.id} className="flex items-center gap-2 px-1 py-1 text-sm">
           <span className="min-w-0 flex-1 truncate">{task.title}</span>
           <select aria-label={`Where to buy ${task.title}`} value="" disabled={!canWrite}
-            onChange={e => { const type = e.currentTarget.value as StoreType; if (type) void scheduleWrites.changeTask(task, { storeType: type }, `Buy “${task.title}” at ${storeTypeName(type)}`); }}
+            onChange={e => { const type = e.currentTarget.value as StoreType; if (type && canWrite) void scheduleWrites.changeTask(task, { storeType: type }, `Buy “${task.title}” at ${storeTypeName(type)}`); }}
             className={cn(FIELD, 'h-8 w-36')}>
             <option value="">Where to buy…</option>
             {STORE_TYPES.map(type => <option key={type} value={type}>{storeTypeName(type)}</option>)}

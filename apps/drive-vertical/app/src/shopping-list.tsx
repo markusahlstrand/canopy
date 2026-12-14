@@ -94,7 +94,8 @@ export function ShoppingAdd({ listId, open, canWrite, version, projects = [], st
     const known = completions.find(k => k.key === itemKey(trimmed));
     onAdd({
       title: known?.title ?? trimmed, storeType: where || null,
-      ...(said.storeId && picked === null ? { storeId: said.storeId } : {}),
+      // A store said in the name pins it, whatever kind was picked beside the field: its chip says so.
+      ...(said.storeId ? { storeId: said.storeId } : {}),
       ...(said.projectId ? { projectId: said.projectId } : {}),
     });
     hide(itemKey(trimmed));
@@ -119,7 +120,7 @@ export function ShoppingAdd({ listId, open, canWrite, version, projects = [], st
       <datalist id={`bought-${listId}`}>
         {completions.map(k => <option key={k.key} value={k.title} />)}
       </datalist>
-      {said.storeId && picked === null ? null : <select aria-label="Where to buy" value={where} onChange={e => setPicked(e.currentTarget.value as StoreType | '')}
+      {said.storeId ? null : <select aria-label="Where to buy" value={where} onChange={e => setPicked(e.currentTarget.value as StoreType | '')}
         className={cn('h-9 max-w-40 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs', picked === null && guess && 'text-primary')}
         title={picked === null && guess ? 'Guessed from the name: change it if it is wrong' : undefined}>
         <option value="">Where to buy?</option>

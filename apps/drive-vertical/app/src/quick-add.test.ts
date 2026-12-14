@@ -345,6 +345,17 @@ describe('projects and where to buy', () => {
     expect(parse('/konstgräs mät gården', { projects })).toMatchObject({ title: 'mät gården', projectId: 'p-grass' });
   });
 
+  it('reads a project whose name starts with a digit or an emoji, and the one picked when two share a name', () => {
+    const more = [...projects, { id: 'p-2027', name: '2027 deck' }, { id: 'p-sun', name: '🌞 Solceller' }, { id: 'p-deck-2', name: 'Bygga altan' }];
+    expect(parse('köpa virke /2027 deck', { projects: more })).toMatchObject({ title: 'köpa virke', projectId: 'p-2027' });
+    expect(parse('ringa elektriker /🌞 Solceller', { projects: more })).toMatchObject({ title: 'ringa elektriker', projectId: 'p-sun' });
+    // Two named alike: neither, unless one was picked from the suggestions.
+    expect(parse('köpa skruv /Bygga altan', { projects: more }).projectId).toBeUndefined();
+    expect(parse('köpa skruv /Bygga altan', { projects: more, pickedProject: 'p-deck-2' })).toMatchObject({ title: 'köpa skruv', projectId: 'p-deck-2' });
+    // A slash before a space is no project at all.
+    expect(parse('a / b', { projects: more })).toMatchObject({ title: 'a / b' });
+  });
+
   it('leaves a slash that names no project, and one inside a word, as words', () => {
     expect(parse('beställa virke /bygga', { projects })).toMatchObject({ title: 'beställa virke /bygga' });
     expect(parse('köpa och/eller /Okänt', { projects })).toMatchObject({ title: 'köpa och/eller /Okänt' });

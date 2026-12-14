@@ -255,6 +255,8 @@ export function TasksView({ sites, project }: { sites?: readonly Site[] | null; 
   const reading = useRef(false);
   // This space's people are read once: a save re-reads the tasks, not who is here.
   const roster = useRef(false);
+  // Likewise the space's projects and stores.
+  const stores = useRef(false);
   const patches = usePatches<SchedulePatch>('schedule');
   // This device's copy; what is drawn is that with the unsaved changes over it.
   const listed = useMemo(() => (scope === 'all' ? allSpaces(saved) : thisSpace(saved, listId, project)), [saved, scope, listId, project]);
@@ -290,8 +292,11 @@ export function TasksView({ sites, project }: { sites?: readonly Site[] | null; 
         if (!roster.current) {
           roster.current = true;
           void readPeople().then(people => { if (!people) roster.current = false; });
-          // Projects and stores, for the pickers and the chips: read once, as the people are.
-          void refreshShopping().catch(() => { /* The saved ones do until the next read. */ });
+        }
+        // Projects and stores, for the pickers and the chips: read once, as the people are, and again until a read succeeds.
+        if (!stores.current) {
+          stores.current = true;
+          void refreshShopping().catch(() => { stores.current = false; /* The saved ones do until the next read. */ });
         }
         await refreshTasks(show, project ? undefined : listId ?? undefined, project?.id);
       }
@@ -736,6 +741,7 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
   const [caret, setCaret] = useState(0);
   // Parts the reader turned back into words, by `tokenKey`.
   const [ignored, setIgnored] = useState<ReadonlySet<string>>(new Set());
+  const [pickedProject, setPickedProject] = useState<string | null>(null);
   const [due, setDue] = useState('');
   const [frequency, setFrequency] = useState<TaskFrequency | ''>('');
   // The space the reader picked, by name too: if a later read comes back without it, it is still
@@ -760,8 +766,8 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
   // A repeat picked beside the field keeps it a task, with any time left in the title.
   const read = useMemo(() => parseQuickAdd(title, {
     today: now, people, me: list?.me ?? null, lists: taskLists, projects, ignored, repeating: frequency !== '',
-    kinds: QUICK_TASK_KINDS,
-  }), [title, now, people, list, taskLists, projects, ignored, frequency]);
+    kinds: QUICK_TASK_KINDS, pickedProject,
+  }), [title, now, people, list, taskLists, projects, ignored, frequency, pickedProject]);
   const said = <K extends QuickKind>(kind: K) => read.tokens.find((token): token is Extract<QuickToken, { kind: K }> => token.kind === kind);
   /** Put a part back into words, so a pick beside the field is what counts. */
   const unsay = (kind: QuickKind) => {
@@ -783,8 +789,10 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
     : taskLists.map(l => ({ key: l.id, name: l.name })))
     .filter(offer => offer.name.toLowerCase().includes(typing.query.toLowerCase())).slice(0, 6) : [];
   const offering = typing !== null && offers.length > 0;
-  const accept = (name: string) => {
+  const accept = ({ key, name }: { key: string; name: string }) => {
     if (!typing) return;
+    // Its id goes with the name, which another project may share.
+    if (typing.kind === 'project') setPickedProject(key);
     const before = `${title.slice(0, typing.start)}${typing.kind === 'person' ? '+' : typing.kind === 'project' ? '/' : '#'}${name} `;
     const next = before + title.slice(caret).replace(/^\S*\s?/, '');
     setTitle(next); setCaret(before.length); setHighlight(0);
@@ -814,7 +822,7 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
       ...(read.showFrom && (repeats || when ? read.showFrom <= (when || now) : true) ? { showFrom: read.showFrom } : {}),
       ...(read.showBefore ? { showBefore: read.showBefore } : {}),
     });
-    setTitle(''); setCaret(0); setIgnored(new Set()); setDue(''); setFrequency(''); setAssignee('');
+    setTitle(''); setCaret(0); setIgnored(new Set()); setDue(''); setFrequency(''); setAssignee(''); setPickedProject(null);
     input.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
@@ -825,7 +833,7 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
       setHighlight(at => (at + (e.key === 'ArrowDown' ? 1 : offers.length - 1)) % offers.length);
     } else if (e.key === 'Enter' || e.key === 'Tab') {
       e.preventDefault();
-      accept(offers[Math.min(highlight, offers.length - 1)]!.name);
+      accept(offers[Math.min(highlight, offers.length - 1)]!);
     } else if (e.key === 'Escape') {
       e.preventDefault();
       setClosed(true);
@@ -852,7 +860,7 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
         className="absolute left-0 top-full z-20 mt-1 max-h-60 w-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md">
         {offers.map((offer, at) => <li key={offer.key} id={`quick-add-offer-${at}`} role="option" aria-selected={at === highlight}
           // Chosen before the field loses focus, which would close the list.
-          onMouseDown={e => { e.preventDefault(); accept(offer.name); }}
+          onMouseDown={e => { e.preventDefault(); accept(offer); }}
           className={cn('flex cursor-pointer items-center gap-2 rounded px-2 py-1.5', at === highlight && 'bg-accent')}>
           <span aria-hidden className="contents">{typing.kind === 'person' ? <PersonAvatar name={offer.name} size="xs" className="ring-0" /> : <Icon name={typing.kind === 'project' ? 'folder' : 'hash'} size={14} />}</span>
           <span className="truncate">{offer.name}</span>

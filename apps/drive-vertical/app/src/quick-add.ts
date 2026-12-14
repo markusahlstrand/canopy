@@ -60,6 +60,8 @@ export interface QuickAddContext {
   lists?: readonly { id: string; name: string }[];
   /** The space's projects, for `/name`. */
   projects?: readonly { id: string; name: string }[];
+  /** The project last picked from the suggestions: which one `/name` is when two share the name. */
+  pickedProject?: string | null;
   /** The space's stores, for `$name`; `$` reads kinds of shop only when it is given. */
   stores?: readonly { id: string; name: string }[];
   /** Read only these kinds; the rest stays words. Everything when left out. */
@@ -338,11 +340,13 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   for (let i = 0; i < text.length; i++) {
     if (!startsWord(text, i)) continue;
     const sign = text[i];
-    if (sign === '/' && reads('project') && i + 1 < text.length && /\p{L}/u.test(text[i + 1]!)) {
+    if (sign === '/' && reads('project') && i + 1 < text.length && !/\s/u.test(text[i + 1]!)) {
       if (has('project')) continue;
       const found = longestName(text, i + 1, projects);
-      if (!found || found.values.length !== 1) continue;
-      const { id, name } = found.values[0]!;
+      // Two projects of one name: the one picked from the suggestions, or neither.
+      const chosen = !found ? undefined : found.values.length === 1 ? found.values[0] : found.values.find(p => p.id === ctx.pickedProject);
+      if (!found || !chosen) continue;
+      const { id, name } = chosen;
       keep({ start: i, end: found.end, text: text.slice(i, found.end), kind: 'project', projectId: id, name });
       i = found.end - 1;
       continue;

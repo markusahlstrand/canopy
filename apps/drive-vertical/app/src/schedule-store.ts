@@ -352,7 +352,11 @@ function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): 
   if (patch.kind === 'event-change' || patch.kind === 'event-remove') {
     return hasEvent(patch.id) ? { ...before, events: patchEvents(before.events, [patch]).sort(byStart) } : null;
   }
-  if (patch.kind === 'task-add' ? !home : !hasTask(patch.kind === 'task-follow' ? patch.after : patch.id)) return null;
+  // A saved change carries the whole task: one this copy no longer holds (bought, then unticked in
+  // the store) comes back into the space whose list it is on, and into no other.
+  const landed = patch.kind === 'task-change' && (patch.change as Partial<Task>).id === patch.id ? patch.change as Partial<Task> : null;
+  const returning = !!landed?.listId && before.lists.some(list => list.id === landed.listId);
+  if (patch.kind === 'task-add' ? !home : !hasTask(patch.kind === 'task-follow' ? patch.after : patch.id) && !returning) return null;
   // The task as it now is, when the change leaves one.
   const arrived = patch.kind === 'task-add' || patch.kind === 'task-follow' ? patch.task
     : patch.kind === 'task-change' ? patch.change as Task : null;
@@ -533,6 +537,9 @@ export async function refreshTasks(show: 'open' | 'all', listId?: string, projec
   });
 }
 
+/** How many pages of things to buy one read follows: far more than a household has open. */
+const SHOPPING_PAGES = 20;
+
 /**
  * Every open thing to buy in the space on screen, with its lists, projects and stores: what the
  * store view and the projects are drawn from, saved so a shop without a signal still shows them.
@@ -541,12 +548,22 @@ export async function refreshShopping(): Promise<void> {
   const site = currentSite(), key = spaceKey(site);
   // Only a refusal of the space takes its copy: a server without this read (404) says nothing about the rest.
   const refuse = (status: number) => { if (status === 403) forgetSpace(key); };
-  const load = async () => {
-    const answer = await readShopping(site);
+  const page = async (after: string | null) => {
+    const answer = await readShopping(site, after);
     if (!Array.isArray(answer?.items) || !Array.isArray(answer.lists) || !Array.isArray(answer.projects) || !Array.isArray(answer.stores)) {
       throw new Error('The server answered the shopping read with something else.');
     }
     return answer;
+  };
+  // Every page, so a store is sorted from everything there is to buy; the lists, projects and stores are the last page's.
+  const load = async () => {
+    let answer = await page(null);
+    const items = [...answer.items];
+    for (let pages = 1; answer.next && pages < SHOPPING_PAGES; pages++) {
+      answer = await page(answer.next);
+      items.push(...answer.items);
+    }
+    return { ...answer, items };
   };
   await read(`shopping:${key}`, refuse, load, (answer, ticket) => {
     if (refusedSince(key, ticket)) return;

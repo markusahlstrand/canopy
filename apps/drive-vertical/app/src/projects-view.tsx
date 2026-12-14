@@ -20,7 +20,8 @@ import {
 import { FIELD, TasksView } from './tasks-view';
 import { projectChanged, projectRemoved, refreshShopping, refreshTasks, spaceKey, toDo, unreachable, useRevalidation, useSchedule } from './schedule-store';
 import { patchTasks } from './schedule-writes';
-import { usePatches } from './pending-writes';
+import { usePatches, useSettled } from './pending-writes';
+import { confirmDiscardDrafts, useUnsavedDraft } from './drafts';
 import type { SchedulePatch } from './schedule-writes';
 import { SavedCopyNote } from './saved-copy-note';
 import { formatDay, today } from './schedule-dates';
@@ -43,7 +44,7 @@ export const sortProjects = (projects: readonly Project[]): Project[] =>
 
 const errorText = (error: unknown, doing: string): string =>
   unreachable(error) ? `Couldn’t reach the server, so the project wasn’t ${doing}. Try again when you’re back online.`
-  : error instanceof ApiError && error.status === 409 ? 'Someone else changed this project meanwhile. It now shows their version; make your change again.'
+  : error instanceof ApiError && error.status === 409 ? 'Someone else changed this project meanwhile. Check what you wrote against their version, then save again.'
   : error instanceof ApiError && error.status === 403 ? 'You can look at projects in this space, but not change them.'
   : error instanceof Error && error.message ? error.message : `The project wasn’t ${doing}.`;
 
@@ -67,7 +68,8 @@ export function ProjectsView({ onOpenFolder }: { onOpenFolder?: (folderId: strin
   const projects = useMemo(() => (here?.projects ? sortProjects(here.projects) : null), [here?.projects]);
   const canWrite = (here?.canWrite ?? false) && !here?.unread;
   const [openId, setOpenId] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<'new' | Project | null>(null);
+  // The project being edited, by id: the dialog follows what is saved of it, so a save after a conflict names the new revision.
+  const [dialog, setDialog] = useState<'new' | string | null>(null);
   const [failed, setFailed] = useState(false);
   const [offline, setOffline] = useState(false);
   const reads = useRef(0);
@@ -85,6 +87,8 @@ export function ProjectsView({ onOpenFolder }: { onOpenFolder?: (folderId: strin
   }, []);
   useEffect(() => { void reload(); }, [reload]);
   useRevalidation(reload, offline);
+  // A task ticked or moved on a project's page changes the counts on its card.
+  useSettled('schedule', (_patch, outcome) => { if (outcome.ok) void reload(); });
 
   const open = openId ? projects?.find(p => p.id === openId) ?? null : null;
   // A project removed elsewhere takes its page with it.
@@ -94,14 +98,15 @@ export function ProjectsView({ onOpenFolder }: { onOpenFolder?: (folderId: strin
     {projects ? 'Showing the projects saved on this device. Changes can’t be saved until the server answers.' : 'No projects are saved on this device yet.'}
   </SavedCopyNote> : failed ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">The projects couldn’t be read.</p> : null;
 
-  const dialogs = dialog ? <ProjectDialog project={dialog === 'new' ? null : dialog} offline={offline}
+  const editing = dialog && dialog !== 'new' ? projects?.find(p => p.id === dialog) ?? null : null;
+  const dialogs = dialog === 'new' || editing ? <ProjectDialog project={editing} offline={offline}
     onClose={() => setDialog(null)}
     onSaved={project => { setDialog(null); setOpenId(project.id); }}
     onDeleted={() => { setDialog(null); setOpenId(null); }} /> : null;
 
   if (open) {
     return <section aria-label={open.name} className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
-      <ProjectPage project={open} canWrite={canWrite && !offline} offline={offline} onBack={() => setOpenId(null)} onEdit={() => setDialog(open)} onOpenFolder={onOpenFolder} />
+      <ProjectPage project={open} canWrite={canWrite && !offline} offline={offline} onBack={() => { if (confirmDiscardDrafts()) setOpenId(null); }} onEdit={() => setDialog(open.id)} onOpenFolder={onOpenFolder} />
       {note}
       {dialogs}
     </section>;
@@ -166,7 +171,8 @@ function ProjectPage({ project, canWrite, offline, onBack, onEdit, onOpenFolder 
   const buyMode = useMemo(() => ({ id: project.id, listId: project.listId ?? '', mode: 'buy' as const }), [project.id, project.listId]);
   const dates = project.startDate || project.targetDate
     ? `${project.startDate ? formatDay(project.startDate) : 'No start'} → ${project.targetDate ? formatDay(project.targetDate) : 'no target'}` : null;
-  return <Tabs value={tab} onValueChange={value => setTab(value as Tab)} className="flex min-h-0 flex-1 flex-col gap-0">
+  // Leaving a tab unmounts it, unsaved notes and all.
+  return <Tabs value={tab} onValueChange={value => { if (confirmDiscardDrafts()) setTab(value as Tab); }} className="flex min-h-0 flex-1 flex-col gap-0">
     <div className="space-y-3 border-b px-4 py-3">
       <div className="flex items-center gap-2">
         <Button size="sm" variant="ghost" onClick={onBack} aria-label="All projects" className="-ml-2"><Icon name="chevron-left" size={16} /> Projects</Button>
@@ -212,21 +218,28 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [files, setFiles] = useState<SubtreeFile[] | null>(null);
+  // Where the listing goes on, when the folder holds more than one page.
+  const [more, setMore] = useState<string | null>(null);
   const [filesError, setFilesError] = useState<string | null>(null);
+  // An upload that failed stays said when the listing is read again.
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(0);
   const pick = useRef<HTMLInputElement>(null);
   // Someone else's notes arrive unless these are being written.
   const dirty = notes !== project.notes;
+  useUnsavedDraft(dirty);
   const lastSaved = useRef(project.notes);
   useEffect(() => {
     if (notes === lastSaved.current) setNotes(project.notes);
     lastSaved.current = project.notes;
   }, [project.notes]);
 
-  const loadFiles = useCallback(async () => {
+  const loadFiles = useCallback(async (after: string | null = null) => {
     if (!project.folderId) return;
     try {
-      setFiles((await listSubtreeFilesPage(project.folderId)).entries);
+      const page = await listSubtreeFilesPage(project.folderId, after);
+      setFiles(current => (after ? [...(current ?? []), ...page.entries] : page.entries));
+      setMore(page.next ?? null);
       setFilesError(null);
     } catch (e) {
       setFilesError(unreachable(e) ? 'The folder’s files can’t be listed without a connection.' : 'The folder’s files couldn’t be listed.');
@@ -251,10 +264,11 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
   const upload = async (picked: FileList | null) => {
     if (!picked?.length || !project.folderId) return;
     const all = [...picked];
-    setUploading(n => n + all.length); setFilesError(null);
+    setUploading(n => n + all.length); setUploadError(null);
+    const failed: string[] = [];
     for (const file of all) {
       try { await uploadFile(project.folderId, file); }
-      catch { setFilesError(`“${file.name}” couldn’t be uploaded.`); }
+      catch { failed.push(`“${file.name}”`); setUploadError(`${failed.join(', ')} couldn’t be uploaded.`); }
       finally { setUploading(n => n - 1); }
     }
     void loadFiles();
@@ -288,6 +302,7 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
           <input ref={pick} type="file" multiple hidden aria-label="Upload to the project folder" onChange={e => { void upload(e.currentTarget.files); e.currentTarget.value = ''; }} />
         </> : null}
       </div>
+      {uploadError ? <p role="alert" className="text-sm text-destructive">{uploadError}</p> : null}
       {!project.folderId ? <p className="text-sm text-muted-foreground">This space keeps its files elsewhere, so the project has no folder of its own here.</p>
         : filesError ? <p role="status" className="text-sm text-muted-foreground">{filesError}</p>
         : files === null ? <p className="text-sm text-muted-foreground">Loading files…</p>
@@ -297,6 +312,7 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
           <span className="min-w-0 flex-1 truncate">{file.pinned_name ?? file.name}</span>
           <span className="shrink-0 text-xs text-muted-foreground">{formatDay(file.updated_at.slice(0, 10))}</span>
         </li>)}</ul>}
+      {files && more ? <Button size="sm" variant="ghost" onClick={() => void loadFiles(more)}>Show more files</Button> : null}
     </section>
   </div>;
 }

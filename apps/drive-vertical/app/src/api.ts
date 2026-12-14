@@ -1076,4 +1076,5 @@ export const updateStore = (storeId: string, revision: number, change: { name?: 
 /** Items pinned to it keep their type. */
 export const deleteStore = (storeId: string) => call<{ ok: true }>(`/stores/${encodeURIComponent(storeId)}`, { method: 'DELETE' });
 /** Every open thing to buy in the space, with the lists, projects and stores to sort it by store. */
-export const readShopping = (selectedSite = site) => call<ShoppingRead>('/shopping', undefined, selectedSite);
+export const readShopping = (selectedSite = site, after: string | null = null) =>
+  call<ShoppingRead>(`/shopping${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, selectedSite);
