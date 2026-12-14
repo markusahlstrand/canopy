@@ -380,7 +380,68 @@ describe('a project’s page', () => {
     await waitFor(() => expect(savedSchedules().spaces.get(spaceKey())?.projects?.[0]?.revision).toBe(2));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('heading', { name: 'Bygga altan i lärk' })).toBeTruthy();
-    const patches = fetch.mock.calls.filter(([url, init]) => url === '/api/projects/deck' && init?.method === 'PATCH').map(([, init]) => JSON.parse(init!.body as string).revision);
-    expect(patches).toEqual([1, 2]);
+    const patches = fetch.mock.calls.filter(([url, init]) => url === '/api/projects/deck' && init?.method === 'PATCH').map(([, init]) => JSON.parse(init!.body as string));
+    // Only what was changed is sent: their description stays.
+    expect(patches).toEqual([{ revision: 1, name: 'Bygga altan i lärk' }, { revision: 2, name: 'Bygga altan i lärk' }]);
+    expect(current.description).toBe('Lärk');
+  });
+
+  it('never saves a draft over a change read after it was started, unseen', async () => {
+    let current = DECK;
+    const fetch = serve({
+      'GET /api/shopping': () => json(shopping({ projects: [current] })),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'PATCH /api/projects/deck': init => {
+        const body = JSON.parse(init!.body as string);
+        if (body.revision !== current.revision) return json({ error: 'conflict' }, 409);
+        current = { ...current, ...body, revision: current.revision + 1 };
+        return json(current);
+      },
+    });
+    render(<ProjectsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Bygga altan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Tryckimpregnerat' } });
+    // Someone else sets the target, and this device reads it while the dialog is open.
+    current = { ...DECK, targetDate: '2027-06-01', revision: 2 };
+    await refreshShopping();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Someone else changed this project meanwhile/)).toBeTruthy();
+    // Their target is in the form now; the description typed stays.
+    await waitFor(() => expect(screen.getByLabelText('Target')).toHaveProperty('value', '2027-06-01'));
+    expect(screen.getByLabelText('Description')).toHaveProperty('value', 'Tryckimpregnerat');
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(current.revision).toBe(3));
+    expect(current).toMatchObject({ targetDate: '2027-06-01', description: 'Tryckimpregnerat' });
+    const sent = fetch.mock.calls.filter(([url, init]) => url === '/api/projects/deck' && init?.method === 'PATCH').map(([, init]) => JSON.parse(init!.body as string));
+    expect(sent).toEqual([{ revision: 1, description: 'Tryckimpregnerat' }, { revision: 2, description: 'Tryckimpregnerat' }]);
+  });
+
+  it('saves notes with the revision they were written from, and over theirs only once theirs was read', async () => {
+    let current = DECK;
+    const fetch = serve({
+      'GET /api/shopping': () => json(shopping({ projects: [current] })),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'GET /api/folders/f-deck/all-files': () => json({ entries: [], next: null }),
+      'PATCH /api/projects/deck': init => {
+        const body = JSON.parse(init!.body as string);
+        if (body.revision !== current.revision) return json({ error: 'conflict' }, 409);
+        current = { ...current, ...body, revision: current.revision + 1 };
+        return json(current);
+      },
+    });
+    render(<ProjectsView />);
+    await openTab('Research');
+    fireEvent.change(await screen.findByLabelText('Project notes'), { target: { value: 'Mina mått' } });
+    current = { ...DECK, notes: 'Deras mått', revision: 2 };
+    await refreshShopping();
+    // Still what was typed, still unsaved.
+    expect(screen.getByLabelText('Project notes')).toHaveProperty('value', 'Mina mått');
+    fireEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+    expect(await screen.findByText(/Someone else changed this project meanwhile/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Save notes' }));
+    await waitFor(() => expect(current.notes).toBe('Mina mått'));
+    const sent = fetch.mock.calls.filter(([url, init]) => url === '/api/projects/deck' && init?.method === 'PATCH').map(([, init]) => JSON.parse(init!.body as string).revision);
+    expect(sent).toEqual([1, 2]);
   });
 });

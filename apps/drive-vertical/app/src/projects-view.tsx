@@ -18,7 +18,7 @@ import {
   type NewProject, type Project, type ProjectStatus, type SubtreeFile,
 } from './api';
 import { FIELD, TasksView } from './tasks-view';
-import { projectChanged, projectRemoved, refreshShopping, refreshTasks, spaceKey, toDo, unreachable, useRevalidation, useSchedule } from './schedule-store';
+import { projectChanged, projectRemoved, refreshShopping, refreshTasks, savedSchedules, spaceKey, toDo, unreachable, useRevalidation, useSchedule } from './schedule-store';
 import { patchTasks } from './schedule-writes';
 import { usePatches, useSettled } from './pending-writes';
 import { confirmDiscardDrafts, useUnsavedDraft } from './drafts';
@@ -44,7 +44,7 @@ export const sortProjects = (projects: readonly Project[]): Project[] =>
 
 const errorText = (error: unknown, doing: string): string =>
   unreachable(error) ? `Couldn’t reach the server, so the project wasn’t ${doing}. Try again when you’re back online.`
-  : error instanceof ApiError && error.status === 409 ? 'Someone else changed this project meanwhile. Check what you wrote against their version, then save again.'
+  : error instanceof ApiError && error.status === 409 ? 'Someone else changed this project meanwhile. Their changes are shown now, except where you changed the same thing: save again to keep yours.'
   : error instanceof ApiError && error.status === 403 ? 'You can look at projects in this space, but not change them.'
   : error instanceof Error && error.message ? error.message : `The project wasn’t ${doing}.`;
 
@@ -58,6 +58,12 @@ function ProjectBadge({ project, size = 40 }: { project: Pick<Project, 'name' | 
 
 export function StatusChip({ status }: { status: ProjectStatus }) {
   return <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium', STATUS_STYLE[status])}>{STATUS_NAMES[status]}</span>;
+}
+
+/** A project as this device last read it, after a conflict sent it to read again. */
+async function readAgain(id: string): Promise<Project | null> {
+  await refreshShopping().catch(() => {});
+  return savedSchedules().spaces.get(spaceKey())?.projects?.find(p => p.id === id) ?? null;
 }
 
 const progressOf = (p: Project) => (p.openTasks + p.doneTasks === 0 ? null : Math.round((p.doneTasks / (p.openTasks + p.doneTasks)) * 100));
@@ -225,14 +231,19 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(0);
   const pick = useRef<HTMLInputElement>(null);
-  // Someone else's notes arrive unless these are being written.
-  const dirty = notes !== project.notes;
+  // The version these notes were written from: a save names its revision, so another reader's
+  // change is never saved over unseen. It moves on with the project while the notes are untouched,
+  // and after a conflict once their version has been read.
+  const base = useRef({ revision: project.revision, notes: project.notes });
+  const written = useRef(notes);
+  written.current = notes;
+  const dirty = notes !== base.current.notes;
   useUnsavedDraft(dirty);
-  const lastSaved = useRef(project.notes);
   useEffect(() => {
-    if (notes === lastSaved.current) setNotes(project.notes);
-    lastSaved.current = project.notes;
-  }, [project.notes]);
+    if (written.current !== base.current.notes) return;
+    setNotes(project.notes);
+    base.current = { revision: project.revision, notes: project.notes };
+  }, [project.revision, project.notes]);
 
   const loadFiles = useCallback(async (after: string | null = null) => {
     if (!project.folderId) return;
@@ -250,12 +261,16 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
   const save = async () => {
     setSaving(true); setError(null);
     try {
-      const next = await updateProject(project.id, project.revision, { notes });
-      lastSaved.current = next.notes;
+      const next = await updateProject(project.id, base.current.revision, { notes });
+      base.current = { revision: next.revision, notes: next.notes };
       projectChanged(spaceKey(), next);
     } catch (e) {
       setError(errorText(e, 'saved'));
-      if (e instanceof ApiError && e.status === 409) void refreshShopping().catch(() => {});
+      // Their version is read, and the next save is made over it: Undo shows theirs.
+      if (e instanceof ApiError && e.status === 409) {
+        const theirs = await readAgain(project.id);
+        if (theirs) base.current = { revision: theirs.revision, notes: theirs.notes };
+      }
     } finally {
       setSaving(false);
     }
@@ -284,7 +299,8 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       {canWrite ? <div className="flex items-center gap-2">
         <Button size="sm" onClick={() => void save()} disabled={!dirty || saving}>{saving ? 'Saving…' : 'Save notes'}</Button>
-        {dirty ? <Button size="sm" variant="ghost" onClick={() => setNotes(project.notes)} disabled={saving}>Undo changes</Button> : null}
+        {dirty ? <Button size="sm" variant="ghost" disabled={saving}
+          onClick={() => { base.current = { revision: project.revision, notes: project.notes }; setNotes(project.notes); setError(null); }}>Undo changes</Button> : null}
       </div> : null}
       {links.length ? <div className="space-y-1 pt-2">
         <h4 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Links</h4>
@@ -356,17 +372,35 @@ function ProjectTimeline({ project }: { project: Project }) {
   </div>;
 }
 
+/** What the dialog's fields hold, as typed. */
+interface Draft { name: string; description: string; status: ProjectStatus; startDate: string; targetDate: string; emoji: string; color: string }
+const draftOf = (p: Project | null): Draft => ({
+  name: p?.name ?? '', description: p?.description ?? '', status: p?.status ?? 'planned', startDate: p?.startDate ?? '',
+  targetDate: p?.targetDate ?? '', emoji: p?.emoji ?? '', color: p?.color ?? COLORS[0]!,
+});
+const inputOf = (d: Draft): NewProject => ({
+  name: d.name.trim(), description: d.description, status: d.status, startDate: d.startDate || null, targetDate: d.targetDate || null,
+  emoji: d.emoji.trim() || null, color: d.color,
+});
+
 /** New project, or one changed; removing it is here too, with what happens to what it holds. */
 function ProjectDialog({ project, offline, onClose, onSaved, onDeleted }: {
   project: Project | null; offline: boolean; onClose: () => void; onSaved: (project: Project) => void; onDeleted: () => void;
 }) {
-  const [name, setName] = useState(project?.name ?? '');
-  const [description, setDescription] = useState(project?.description ?? '');
-  const [status, setStatus] = useState<ProjectStatus>(project?.status ?? 'planned');
-  const [startDate, setStart] = useState(project?.startDate ?? '');
-  const [targetDate, setTarget] = useState(project?.targetDate ?? '');
-  const [emoji, setEmoji] = useState(project?.emoji ?? '');
-  const [color, setColor] = useState(project?.color ?? COLORS[0]!);
+  const [draft, setDraft] = useState(() => draftOf(project));
+  const field = <K extends keyof Draft>(key: K) => (value: Draft[K]) => setDraft(d => ({ ...d, [key]: value }));
+  const { name, description, status, startDate, targetDate, emoji, color } = draft;
+  const [setName, setDescription, setStatus, setStart, setTarget, setEmoji, setColor] =
+    [field('name'), field('description'), field('status'), field('startDate'), field('targetDate'), field('emoji'), field('color')];
+  // The version the draft was written from. A save names its revision and sends only what was
+  // changed, so another reader's change is never saved over unseen; after a conflict their version
+  // is read, taken into every field left as it was, and the next save is made over it.
+  const origin = useRef(project);
+  const reconcile = (theirs: Project) => {
+    const was = draftOf(origin.current), now = draftOf(theirs);
+    setDraft(d => Object.fromEntries((Object.keys(d) as (keyof Draft)[]).map(key => [key, d[key] === was[key] ? now[key] : d[key]])) as unknown as Draft);
+    origin.current = theirs;
+  };
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -375,19 +409,24 @@ function ProjectDialog({ project, offline, onClose, onSaved, onDeleted }: {
     if (!name.trim()) { setError('Give the project a name.'); return; }
     const dates = projectDatesProblem(startDate || null, targetDate || null);
     if (dates) { setError('The target date can’t be before the start.'); return; }
-    const input: NewProject = {
-      name: name.trim(), description, status, startDate: startDate || null, targetDate: targetDate || null, emoji: emoji.trim() || null, color,
-    };
+    const input = inputOf(draft);
+    const from = origin.current;
+    const was = from ? inputOf(draftOf(from)) : null;
+    const changed = was ? Object.fromEntries((Object.keys(input) as (keyof NewProject)[]).filter(key => input[key] !== was[key]).map(key => [key, input[key]])) : input;
+    if (from && Object.keys(changed).length === 0) { onSaved(from); return; }
     setBusy(true); setError(null);
     try {
-      const saved = project ? await updateProject(project.id, project.revision, input) : await createProject(input);
+      const saved = from ? await updateProject(from.id, from.revision, changed) : await createProject(input);
       projectChanged(spaceKey(), saved);
       // A new project brings its own list: the lists and pickers read it too.
       void refreshShopping().catch(() => {});
       onSaved(saved);
     } catch (e) {
       setError(errorText(e, project ? 'saved' : 'made'));
-      if (e instanceof ApiError && e.status === 409) void refreshShopping().catch(() => {});
+      if (e instanceof ApiError && e.status === 409 && from) {
+        const theirs = await readAgain(from.id);
+        if (theirs) reconcile(theirs);
+      }
     } finally {
       setBusy(false);
     }
