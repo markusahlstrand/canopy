@@ -296,7 +296,8 @@ export function TasksView({ sites, project }: { sites?: readonly Site[] | null; 
         // Projects and stores, for the pickers and the chips: read once, as the people are, and again until a read succeeds.
         if (!stores.current) {
           stores.current = true;
-          void refreshShopping().catch(() => { stores.current = false; /* The saved ones do until the next read. */ });
+          // The saved ones do until the next read; one that kept nothing is not a success either.
+          void refreshShopping().then(outcome => { if (outcome === 'stale') stores.current = false; }, () => { stores.current = false; });
         }
         await refreshTasks(show, project ? undefined : listId ?? undefined, project?.id);
       }

@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { selectSite, type Project, type ShoppingRead, type Store, type Task, type TaskList } from './api';
 import { resetWrites } from './pending-writes';
-import { clearSchedule, openSchedule, projectRemoved, refreshShopping, savedSchedules, scheduleStored, spaceKey } from './schedule-store';
+import {
+  clearSchedule, openSchedule, projectChanged, projectRemoved, READ_AGAIN_MS, refreshShopping, savedSchedules, scheduleStored, spaceKey, writeOrigin,
+} from './schedule-store';
 import { StoreView, storesInOrder } from './store-view';
 import { linksIn, ProjectsView, sortProjects } from './projects-view';
 import { timelineOf } from './project-timeline';
@@ -31,6 +33,14 @@ function serve(routes: Record<string, (init?: RequestInit, url?: string) => Resp
   return fetch;
 }
 const offline = () => vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
+/** The space a request was sent to. */
+const siteOf = (init?: RequestInit) => new Headers(init?.headers).get('x-site');
+/** An answer that waits until `answer` is called. */
+function later<T>() {
+  let answer!: (value: T) => void;
+  const promise = new Promise<T>(resolve => { answer = resolve; });
+  return { promise, answer };
+}
 
 const DECK = project({ id: 'deck', name: 'Bygga altan', emoji: '🪚', toBuy: 2, openTasks: 1, doneTasks: 1 });
 const LISTS = [list({ id: 'l-food', name: 'Mat' }), list({ id: 'l-deck', name: 'Bygga altan', projectId: 'deck' }), list({ id: 'l-todo', name: 'Hemma', kind: 'tasks' })];
@@ -150,6 +160,73 @@ describe('at the store', () => {
     serve({ 'GET /api/shopping': (_init, url) => json(url!.includes('after=p2') ? shopping({ items: [more] }) : shopping({ next: 'p2' })) });
     await refreshShopping();
     expect(savedSchedules().spaces.get(spaceKey())?.toBuy?.map(t => t.id)).toEqual([...ITEMS.map(t => t.id), 'i9']);
+  });
+
+  it('follows every page, however many, and keeps none as all of it while there is more', async () => {
+    const pages = 25;
+    serve({
+      'GET /api/shopping': (_init, url) => {
+        const at = Number(new URL(url!, 'http://x').searchParams.get('after') ?? 0);
+        return json(shopping({ items: [task({ id: `p${at}`, title: `Sak ${at}`, listId: 'l-food' })], next: at + 1 < pages ? String(at + 1) : null }));
+      },
+    });
+    expect(await refreshShopping()).toBe('kept');
+    expect(savedSchedules().spaces.get(spaceKey())?.toBuy).toHaveLength(pages);
+  });
+
+  it('reads from the start again when a store goes between pages', async () => {
+    const unpinned = ITEMS.map(t => (t.storeId === 's-leroy' ? { ...t, storeId: null, revision: 2 } : t));
+    const without = STORES.filter(s => s.id !== 's-leroy');
+    let firsts = 0;
+    serve({
+      'GET /api/shopping': (_init, url) => {
+        if (url!.includes('after=')) return json(shopping({ items: [], stores: without }));
+        // The first page was read while Leroy Merlin was still there, with Trall pinned to it.
+        return json(firsts++ === 0 ? shopping({ next: 'p2' }) : shopping({ items: unpinned, stores: without, next: 'p2' }));
+      },
+    });
+    await refreshShopping();
+    const saved = savedSchedules().spaces.get(spaceKey())!;
+    expect(saved.stores?.map(s => s.id)).toEqual(['s-lidl', 's-ikea']);
+    expect(saved.toBuy?.find(t => t.id === 'i3')?.storeId).toBeNull();
+  });
+
+  it('keeps nothing from a read that saves kept overtaking, says so, and asks again', async () => {
+    serve({ 'GET /api/shopping': () => json(shopping()) });
+    await refreshShopping();
+    offline();
+    localStorage.setItem('canopy.store.recent:', JSON.stringify(['s-ikea']));
+    render(<StoreView />);
+    expect(await screen.findByText(/Couldn’t reach the server/)).toBeTruthy();
+    // Back online, but a save lands during every attempt of the next read.
+    let reads = 0;
+    serve({ 'GET /api/shopping': () => { if (++reads <= 3) projectChanged(writeOrigin(), DECK); return json(shopping({ stores: [...STORES, store('s-new', 'Brico', ['diy'])] })); } });
+    window.dispatchEvent(new Event('online'));
+    await waitFor(() => expect(reads).toBe(3));
+    expect(savedSchedules().spaces.get(spaceKey())?.stores?.some(s => s.id === 's-new')).toBe(false);
+    expect(screen.getByText(/Couldn’t reach the server/)).toBeTruthy();
+    // Asked again shortly, it is kept and the note goes.
+    await waitFor(() => expect(screen.queryByText(/Couldn’t reach the server/)).toBeNull(), { timeout: READ_AGAIN_MS + 2_000 });
+    expect(savedSchedules().spaces.get(spaceKey())?.stores?.some(s => s.id === 's-new')).toBe(true);
+  }, 10_000);
+
+  it('unpins what was to be bought only at a store removed, even when the read after it fails', async () => {
+    let up = true;
+    serve({
+      'GET /api/shopping': () => (up ? json(shopping()) : json({ error: 'down' }, 500)),
+      'DELETE /api/stores/s-leroy': () => { up = false; return json({ ok: true }); },
+    });
+    render(<StoreView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Stores' }));
+    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: /Leroy Merlin/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove store' }));
+    await waitFor(() => expect(savedSchedules().spaces.get(spaceKey())?.stores?.some(s => s.id === 's-leroy')).toBe(false));
+    const trall = savedSchedules().spaces.get(spaceKey())?.toBuy?.find(t => t.id === 'i3');
+    expect(trall).toMatchObject({ storeId: null, storeType: 'diy', revision: 2 });
+    // So it shows in Lidl, which sells its kind.
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Lidl/ }));
+    expect(within(screen.getByRole('region', { name: 'Bygga altan' })).getByRole('checkbox', { name: 'Trall' })).toBeTruthy();
   });
 
   it('sorts from this device’s copy when the server cannot be reached', async () => {
@@ -338,6 +415,64 @@ describe('a project’s page', () => {
     // The listing read after it answered; the failure is still said.
     await waitFor(() => expect(screen.queryByText('Uploading…')).toBeNull());
     expect(screen.getByText('“stor.png” couldn’t be uploaded.')).toBeTruthy();
+  });
+
+  it('uploads every file of a batch to the space it was picked in', async () => {
+    selectSite('home');
+    const first = later<Response>();
+    const sent: (string | null)[] = [];
+    serve({
+      'GET /api/shopping': () => json(shopping()),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'GET /api/folders/f-deck/all-files': () => json({ entries: [], next: null }),
+      'POST /api/folders/f-deck/content': init => { sent.push(siteOf(init)); return sent.length === 1 ? first.promise : json({ id: 'x' }); },
+    });
+    render(<ProjectsView />);
+    await openTab('Research');
+    await screen.findByText(/Nothing here yet/);
+    fireEvent.change(screen.getByLabelText('Upload to the project folder'), { target: { files: [new File(['a'], 'a.png'), new File(['b'], 'b.png')] } });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    // Another space is opened while the first file is on its way.
+    selectSite('away');
+    first.answer(json({ id: 'a' }));
+    await waitFor(() => expect(sent).toEqual(['home', 'home']));
+  });
+
+  it('keeps a project saved after another space was opened in the space it was saved in', async () => {
+    selectSite('home');
+    const answer = later<Response>();
+    serve({
+      'GET /api/shopping': () => json(shopping()),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'PATCH /api/projects/deck': () => answer.promise,
+    });
+    render(<ProjectsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Bygga altan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bygga altan i lärk' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    selectSite('away');
+    answer.answer(json({ ...DECK, name: 'Bygga altan i lärk', revision: 2 }));
+    await waitFor(() => expect(savedSchedules().spaces.get('home')?.projects?.[0]?.name).toBe('Bygga altan i lärk'));
+    expect(savedSchedules().spaces.get('away')?.projects ?? null).toBeNull();
+  });
+
+  it('keeps no answer of a save made before signing out', async () => {
+    const answer = later<Response>();
+    serve({
+      'GET /api/shopping': () => json(shopping()),
+      'GET /api/tasks': () => json({ tasks: [], lists: LISTS, canWrite: true, me: 'me' }),
+      'PATCH /api/projects/deck': () => answer.promise,
+    });
+    render(<ProjectsView />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open Bygga altan' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Bygga altan i lärk' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await clearSchedule();
+    answer.answer(json({ ...DECK, name: 'Bygga altan i lärk', revision: 2 }));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(savedSchedules().spaces.size).toBe(0);
   });
 
   it('asks before leaving notes that were not saved', async () => {

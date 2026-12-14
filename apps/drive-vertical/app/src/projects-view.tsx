@@ -14,11 +14,14 @@ import {
 } from '@canopy/ui';
 import { PROJECT_STATUSES, projectDatesProblem } from '@canopy/scope-drive/spec/model';
 import {
-  ApiError, createProject, deleteProject, listSubtreeFilesPage, updateProject, uploadFile,
+  ApiError, createProject, currentSite, deleteProject, listSubtreeFilesPage, updateProject, uploadFile,
   type NewProject, type Project, type ProjectStatus, type SubtreeFile,
 } from './api';
 import { FIELD, TasksView } from './tasks-view';
-import { projectChanged, projectRemoved, refreshShopping, refreshTasks, savedSchedules, spaceKey, toDo, unreachable, useRevalidation, useSchedule } from './schedule-store';
+import {
+  projectChanged, projectRemoved, READ_AGAIN_MS, refreshShopping, refreshTasks, savedSchedules, spaceKey, stillShown, toDo, unreachable, useRevalidation, useSchedule,
+  writeOrigin, type WriteOrigin,
+} from './schedule-store';
 import { patchTasks } from './schedule-writes';
 import { usePatches, useSettled } from './pending-writes';
 import { confirmDiscardDrafts, useUnsavedDraft } from './drafts';
@@ -60,10 +63,15 @@ export function StatusChip({ status }: { status: ProjectStatus }) {
   return <span className={cn('inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium', STATUS_STYLE[status])}>{STATUS_NAMES[status]}</span>;
 }
 
-/** A project as this device last read it, after a conflict sent it to read again. */
-async function readAgain(id: string): Promise<Project | null> {
+/**
+ * A project as this device last read it, after a conflict sent it to read again; null when the
+ * space on screen is no longer the one the save was sent from.
+ */
+async function readAgain(origin: WriteOrigin, id: string): Promise<Project | null> {
+  if (!stillShown(origin)) return null;
   await refreshShopping().catch(() => {});
-  return savedSchedules().spaces.get(spaceKey())?.projects?.find(p => p.id === id) ?? null;
+  if (!stillShown(origin)) return null;
+  return savedSchedules().spaces.get(origin.key)?.projects?.find(p => p.id === id) ?? null;
 }
 
 const progressOf = (p: Project) => (p.openTasks + p.doneTasks === 0 ? null : Math.round((p.doneTasks / (p.openTasks + p.doneTasks)) * 100));
@@ -79,12 +87,17 @@ export function ProjectsView({ onOpenFolder }: { onOpenFolder?: (folderId: strin
   const [failed, setFailed] = useState(false);
   const [offline, setOffline] = useState(false);
   const reads = useRef(0);
+  const again = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(again.current), []);
 
   const reload = useCallback(async () => {
     const read = ++reads.current;
+    clearTimeout(again.current);
     try {
-      await refreshShopping();
+      const outcome = await refreshShopping();
       if (read !== reads.current) return;
+      // Saves kept landing while it was read, so nothing was kept: what is said stays, and it is asked again.
+      if (outcome === 'stale') { again.current = setTimeout(() => void reload(), READ_AGAIN_MS); return; }
       setFailed(false); setOffline(false);
     } catch (e) {
       if (read !== reads.current) return;
@@ -260,15 +273,17 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
 
   const save = async () => {
     setSaving(true); setError(null);
+    // The space the notes are saved to: its copy keeps the answer, whatever is on screen by then.
+    const origin = writeOrigin();
     try {
-      const next = await updateProject(project.id, base.current.revision, { notes });
+      const next = await updateProject(project.id, base.current.revision, { notes }, currentSite());
       base.current = { revision: next.revision, notes: next.notes };
-      projectChanged(spaceKey(), next);
+      projectChanged(origin, next);
     } catch (e) {
       setError(errorText(e, 'saved'));
       // Their version is read, and the next save is made over it: Undo shows theirs.
       if (e instanceof ApiError && e.status === 409) {
-        const theirs = await readAgain(project.id);
+        const theirs = await readAgain(origin, project.id);
         if (theirs) base.current = { revision: theirs.revision, notes: theirs.notes };
       }
     } finally {
@@ -278,15 +293,17 @@ function Research({ project, canWrite, offline, onOpenFolder }: {
 
   const upload = async (picked: FileList | null) => {
     if (!picked?.length || !project.folderId) return;
+    // Every file goes to the folder in the space it was picked in, if the space on screen changes meanwhile too.
+    const site = currentSite(), folderId = project.folderId;
     const all = [...picked];
     setUploading(n => n + all.length); setUploadError(null);
     const failed: string[] = [];
     for (const file of all) {
-      try { await uploadFile(project.folderId, file); }
+      try { await uploadFile(folderId, file, site); }
       catch { failed.push(`“${file.name}”`); setUploadError(`${failed.join(', ')} couldn’t be uploaded.`); }
       finally { setUploading(n => n - 1); }
     }
-    void loadFiles();
+    if (currentSite() === site) void loadFiles();
   };
 
   const links = linksIn(notes);
@@ -415,16 +432,19 @@ function ProjectDialog({ project, offline, onClose, onSaved, onDeleted }: {
     const changed = was ? Object.fromEntries((Object.keys(input) as (keyof NewProject)[]).filter(key => input[key] !== was[key]).map(key => [key, input[key]])) : input;
     if (from && Object.keys(changed).length === 0) { onSaved(from); return; }
     setBusy(true); setError(null);
+    // The space it is saved to: its copy keeps the answer, whatever is on screen by then.
+    const sentFrom = writeOrigin(), site = currentSite();
     try {
-      const saved = from ? await updateProject(from.id, from.revision, changed) : await createProject(input);
-      projectChanged(spaceKey(), saved);
+      const saved = from ? await updateProject(from.id, from.revision, changed, site) : await createProject(input, site);
+      projectChanged(sentFrom, saved);
+      if (!stillShown(sentFrom)) return;
       // A new project brings its own list: the lists and pickers read it too.
       void refreshShopping().catch(() => {});
       onSaved(saved);
     } catch (e) {
       setError(errorText(e, project ? 'saved' : 'made'));
       if (e instanceof ApiError && e.status === 409 && from) {
-        const theirs = await readAgain(from.id);
+        const theirs = await readAgain(sentFrom, from.id);
         if (theirs) reconcile(theirs);
       }
     } finally {
@@ -435,9 +455,11 @@ function ProjectDialog({ project, offline, onClose, onSaved, onDeleted }: {
   const remove = async () => {
     if (!project) return;
     setBusy(true); setError(null);
+    const sentFrom = writeOrigin(), site = currentSite();
     try {
-      await deleteProject(project.id);
-      projectRemoved(spaceKey(), project.id);
+      await deleteProject(project.id, site);
+      projectRemoved(sentFrom, project.id);
+      if (!stillShown(sentFrom)) return;
       void refreshShopping().catch(() => {});
       onDeleted();
     } catch (e) {

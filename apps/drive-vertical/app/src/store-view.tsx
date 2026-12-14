@@ -14,7 +14,7 @@ import {
 import { gatherStore, STORE_TYPES, storeCovers } from '@canopy/scope-drive/spec/model';
 import { ApiError, createStore, currentSite, deleteStore, updateStore, type Store, type StoreType, type Task } from './api';
 import { FIELD, storeTypeName } from './tasks-view';
-import { buying, refreshShopping, spaceKey, storesChanged, unreachable, useRevalidation, useSchedule } from './schedule-store';
+import { buying, READ_AGAIN_MS, refreshShopping, spaceKey, stillShown, storeRemoved, storesChanged, unreachable, useRevalidation, useSchedule, writeOrigin } from './schedule-store';
 import { patchTasks, savingScheduleIds, scheduleWrites, type SchedulePatch } from './schedule-writes';
 import { usePatches, useSettled } from './pending-writes';
 import { SavedCopyNote } from './saved-copy-note';
@@ -60,12 +60,17 @@ export function StoreView() {
   // Ticked off here since the last read: they stay, struck through, so a slip of the thumb can be undone.
   const [lingering, setLingering] = useState<ReadonlyMap<string, Task>>(new Map());
   const reads = useRef(0);
+  const again = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(again.current), []);
 
   const reload = useCallback(async () => {
     const read = ++reads.current;
+    clearTimeout(again.current);
     try {
-      await refreshShopping();
+      const outcome = await refreshShopping();
       if (read !== reads.current) return;
+      // Saves kept landing while it was read, so nothing was kept: what is shown, ticked rows too, stays, and it is asked again.
+      if (outcome === 'stale') { again.current = setTimeout(() => void reload(), READ_AGAIN_MS); return; }
       setFailed(false); setOffline(false); setLingering(new Map());
     } catch (e) {
       if (read !== reads.current) return;
@@ -217,24 +222,27 @@ function StoresDialog({ stores, onClose }: { stores: readonly Store[]; onClose: 
     if (!name.trim()) { setError('Give the store a name.'); return; }
     if (!types.length) { setError('Pick at least one kind of thing it sells.'); return; }
     setBusy(true); setError(null);
+    // The space the store is saved in: its copy keeps the answer, whatever is on screen by then.
+    const origin = writeOrigin(), site = currentSite();
     try {
-      const saved = editing === 'new' ? await createStore(name.trim(), types) : await updateStore(editing!.id, editing!.revision, { name: name.trim(), types });
-      storesChanged(spaceKey(), [...stores.filter(s => s.id !== saved.id), saved]);
+      const saved = editing === 'new' ? await createStore(name.trim(), types, site) : await updateStore(editing!.id, editing!.revision, { name: name.trim(), types }, site);
+      storesChanged(origin, [...stores.filter(s => s.id !== saved.id), saved]);
       setEditing(null);
     } catch (e) {
       setError(failure(e));
-      if (e instanceof ApiError && e.status === 409) void refreshShopping().catch(() => {});
+      if (e instanceof ApiError && e.status === 409 && stillShown(origin)) void refreshShopping().catch(() => {});
     } finally {
       setBusy(false);
     }
   };
   const remove = async (store: Store) => {
     setBusy(true); setError(null);
+    const origin = writeOrigin(), site = currentSite();
     try {
-      await deleteStore(store.id);
-      storesChanged(spaceKey(), stores.filter(s => s.id !== store.id));
-      // Items only to be bought there are back to their kind of store.
-      void refreshShopping().catch(() => {});
+      await deleteStore(store.id, site);
+      // Items only to be bought there are back to their kind of store, here at once and as read again.
+      storeRemoved(origin, store.id);
+      if (stillShown(origin)) void refreshShopping().catch(() => {});
       setEditing(null);
     } catch (e) {
       setError(failure(e));

@@ -14,7 +14,7 @@ import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
   ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar, readShopping,
-  type CalendarEvent, type Project, type Store, type Task, type TaskList, type TaskPerson, type TaskSettings,
+  type CalendarEvent, type Project, type ShoppingRead, type Store, type Task, type TaskList, type TaskPerson, type TaskSettings,
 } from './api';
 import { onReset, onSettled } from './pending-writes';
 import { landedSchedule, patchEvents, patchTasks, type SchedulePatch } from './schedule-writes';
@@ -104,6 +104,17 @@ export const spaceKey = (slug: string | null = currentSite()): string =>
 const subscribe = (notify: () => void) => { subscribers.add(notify); return () => { subscribers.delete(notify); }; };
 
 export const savedSchedules = (): ScheduleCopy => copy;
+
+/**
+ * The space on screen and the session it is read in, taken when a write is sent: its answer is
+ * kept in that space's copy, and in none once the session has ended or the copy was dropped.
+ */
+export interface WriteOrigin { key: string; generation: number }
+export const writeOrigin = (): WriteOrigin => ({ key: spaceKey(), generation });
+/** Whether a write's answer may still be kept where it was sent from. */
+export const stillHeld = (origin: WriteOrigin): boolean => origin.generation === generation;
+/** Whether the space on screen is still the one a write was sent from, in the same session. */
+export const stillShown = (origin: WriteOrigin): boolean => stillHeld(origin) && spaceKey() === origin.key;
 export const useSchedule = (): ScheduleCopy => useSyncExternalStore(subscribe, savedSchedules);
 
 // ---------------------------------------------------------------------------------------------
@@ -439,14 +450,18 @@ export function listRemoved(key: string, listId: string): void {
 }
 
 /** A project made, changed or read on its own: in the space's projects, where it stands among them. */
-export function projectChanged(key: string, project: Project): void {
+export function projectChanged(origin: WriteOrigin, project: Project): void {
+  if (!stillHeld(origin)) return;
+  const { key } = origin;
   saves++;
   const before = saved(key);
   keep([[key, { ...before, projects: [...(before.projects ?? []).filter(p => p.id !== project.id), project] }]]);
 }
 
 /** A project removed: its tasks stay without it, and its list stays as a list of the space's own. */
-export function projectRemoved(key: string, projectId: string): void {
+export function projectRemoved(origin: WriteOrigin | string, projectId: string): void {
+  if (typeof origin !== 'string' && !stillHeld(origin)) return;
+  const key = typeof origin === 'string' ? origin : origin.key;
   saves++;
   const before = saved(key);
   const unlinked = (rows: Task[]) => rows.map(t => (t.projectId === projectId ? { ...t, projectId: null, milestone: false } : t));
@@ -464,9 +479,30 @@ export function projectRemoved(key: string, projectId: string): void {
 }
 
 /** The space's stores as changed here. */
-export function storesChanged(key: string, stores: Store[]): void {
+export function storesChanged(origin: WriteOrigin, stores: Store[]): void {
+  if (!stillHeld(origin)) return;
   saves++;
-  keep([[key, { ...saved(key), stores }]]);
+  keep([[origin.key, { ...saved(origin.key), stores }]]);
+}
+
+/**
+ * A store removed: what was to be bought only there is unpinned, as the server does (a new
+ * revision, its kind of store kept), so it shows in every store of that kind instead of none.
+ */
+export function storeRemoved(origin: WriteOrigin, storeId: string): void {
+  if (!stillHeld(origin)) return;
+  saves++;
+  const before = saved(origin.key);
+  const unpinned = (rows: Task[]) => rows.map(t => (t.storeId === storeId ? { ...t, storeId: null, revision: t.revision + 1 } : t));
+  keep([[origin.key, {
+    ...before,
+    stores: before.stores && before.stores.filter(s => s.id !== storeId),
+    tasks: before.tasks && unpinned(before.tasks),
+    onList: eachList(before.onList, unpinned),
+    onProject: Object.fromEntries(Object.entries(before.onProject).map(([id, rows]) => [id, unpinned(rows)])),
+    toBuy: before.toBuy && unpinned(before.toBuy),
+    due: unpinned(before.due),
+  }]]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -490,7 +526,7 @@ function forgetSpace(key: string): void {
  */
 async function read<T>(
   what: string, refuse: ((status: number) => void) | null, load: () => Promise<T>, fold: (answer: T, ticket: number) => void,
-): Promise<{ answer: T; kept: boolean }> {
+): Promise<{ answer: T; kept: boolean; superseded: boolean }> {
   const ticket = ++asks;
   asked.set(what, ticket);
   const from = generation;
@@ -505,9 +541,9 @@ async function read<T>(
       if (refused && current()) refuse?.(error.status);
       throw error;
     }
-    if (!current()) return { answer, kept: false };
-    if (before === saves) { fold(answer, ticket); return { answer, kept: true }; }
-    if (attempt === 2) return { answer, kept: false };
+    if (!current()) return { answer, kept: false, superseded: true };
+    if (before === saves) { fold(answer, ticket); return { answer, kept: true, superseded: false }; }
+    if (attempt === 2) return { answer, kept: false, superseded: false };
   }
 }
 
@@ -537,14 +573,28 @@ export async function refreshTasks(show: 'open' | 'all', listId?: string, projec
   });
 }
 
-/** How many pages of things to buy one read follows: far more than a household has open. */
-const SHOPPING_PAGES = 20;
+/** How many times a read of everything to buy starts over because the stores, lists or projects changed under it. */
+const SHOPPING_RESTARTS = 3;
+
+/** What says where an item is bought and whose it is: when it changes between pages, the pages read so far may be sorted wrongly. */
+const catalogueOf = (answer: Pick<ShoppingRead, 'lists' | 'projects' | 'stores'>): string =>
+  [answer.stores, answer.lists, answer.projects].map(rows => rows.map(r => `${r.id}:${r.revision}`).sort().join(',')).join('|');
+
+/**
+ * How a read of everything to buy ended: `kept` in the copy, `superseded` by a newer ask for it
+ * (which keeps its own answer), or `stale`: saves kept landing while it was read, so nothing was
+ * kept and it is worth asking again.
+ */
+export type ShoppingOutcome = 'kept' | 'superseded' | 'stale';
+
+/** How soon a read that kept nothing, because saves landed while it was on its way, is asked again. */
+export const READ_AGAIN_MS = 2_000;
 
 /**
  * Every open thing to buy in the space on screen, with its lists, projects and stores: what the
  * store view and the projects are drawn from, saved so a shop without a signal still shows them.
  */
-export async function refreshShopping(): Promise<void> {
+export async function refreshShopping(): Promise<ShoppingOutcome> {
   const site = currentSite(), key = spaceKey(site);
   // Only a refusal of the space takes its copy: a server without this read (404) says nothing about the rest.
   const refuse = (status: number) => { if (status === 403) forgetSpace(key); };
@@ -555,17 +605,25 @@ export async function refreshShopping(): Promise<void> {
     }
     return answer;
   };
-  // Every page, so a store is sorted from everything there is to buy; the lists, projects and stores are the last page's.
+  // Every page, so a store is sorted from everything there is to buy, and none is kept as all of it
+  // while there is more. Pages read while a store, list or project changed are read again from the start.
   const load = async () => {
-    let answer = await page(null);
-    const items = [...answer.items];
-    for (let pages = 1; answer.next && pages < SHOPPING_PAGES; pages++) {
-      answer = await page(answer.next);
-      items.push(...answer.items);
+    for (let restarts = 0; ; restarts++) {
+      let answer = await page(null);
+      const catalogue = catalogueOf(answer), items = [...answer.items], seen = new Set<string>();
+      let moved = false;
+      while (answer.next) {
+        if (seen.has(answer.next)) throw new Error('The shopping read went round in a circle.');
+        seen.add(answer.next);
+        answer = await page(answer.next);
+        if (catalogueOf(answer) !== catalogue) { moved = true; break; }
+        items.push(...answer.items);
+      }
+      if (!moved) return { ...answer, items };
+      if (restarts === SHOPPING_RESTARTS) throw new Error('The stores and lists kept changing while what to buy was read.');
     }
-    return { ...answer, items };
   };
-  await read(`shopping:${key}`, refuse, load, (answer, ticket) => {
+  const { kept, superseded } = await read(`shopping:${key}`, refuse, load, (answer, ticket) => {
     if (refusedSince(key, ticket)) return;
     const before = saved(key);
     keep([[key, {
@@ -578,6 +636,7 @@ export async function refreshShopping(): Promise<void> {
         .map(([id, rows]) => [id, broughtUpToDate(rows, answer.items)])),
     }]]);
   });
+  return kept ? 'kept' : superseded ? 'superseded' : 'stale';
 }
 
 /** The to-do list of every space the login can enter. `kept` says whether this answer is what is saved now. */

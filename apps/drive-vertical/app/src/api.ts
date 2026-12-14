@@ -1062,19 +1062,22 @@ export interface NewProject {
   name: string; description?: string; status?: ProjectStatus; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null;
 }
 export type ProjectChange = Partial<NewProject> & { notes?: string };
-export const createProject = (input: NewProject) => call<Project>('/projects', { method: 'POST', body: JSON.stringify(input) });
+export const createProject = (input: NewProject, selectedSite = site) => call<Project>('/projects', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a project as read: a 409 means someone changed it since. */
-export const updateProject = (projectId: string, revision: number, change: ProjectChange) =>
-  call<Project>(`/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) });
+export const updateProject = (projectId: string, revision: number, change: ProjectChange, selectedSite = site) =>
+  call<Project>(`/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 /** Removes the project only: its tasks, list and folder stay. */
-export const deleteProject = (projectId: string) => call<{ ok: true }>(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' });
+export const deleteProject = (projectId: string, selectedSite = site) =>
+  call<{ ok: true }>(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }, selectedSite);
 
 export const listStores = () => call<{ stores: Store[]; canWrite: boolean }>('/stores');
-export const createStore = (name: string, types: StoreType[]) => call<Store>('/stores', { method: 'POST', body: JSON.stringify({ name, types }) });
-export const updateStore = (storeId: string, revision: number, change: { name?: string; types?: StoreType[] }) =>
-  call<Store>(`/stores/${encodeURIComponent(storeId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) });
+export const createStore = (name: string, types: StoreType[], selectedSite = site) =>
+  call<Store>('/stores', { method: 'POST', body: JSON.stringify({ name, types }) }, selectedSite);
+export const updateStore = (storeId: string, revision: number, change: { name?: string; types?: StoreType[] }, selectedSite = site) =>
+  call<Store>(`/stores/${encodeURIComponent(storeId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 /** Items pinned to it keep their type. */
-export const deleteStore = (storeId: string) => call<{ ok: true }>(`/stores/${encodeURIComponent(storeId)}`, { method: 'DELETE' });
+export const deleteStore = (storeId: string, selectedSite = site) =>
+  call<{ ok: true }>(`/stores/${encodeURIComponent(storeId)}`, { method: 'DELETE' }, selectedSite);
 /** Every open thing to buy in the space, with the lists, projects and stores to sort it by store. */
 export const readShopping = (selectedSite = site, after: string | null = null) =>
   call<ShoppingRead>(`/shopping${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, selectedSite);
