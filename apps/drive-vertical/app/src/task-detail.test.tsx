@@ -99,8 +99,12 @@ describe('steps', () => {
     })));
     expect(await within(steps).findByText('Pick up the car')).toBeTruthy();
 
+    const reads = () => fetch.mock.calls.filter(([url, init]) => url === '/api/tasks/t1' && (init?.method ?? 'GET') === 'GET').length;
+    const before = reads();
     fireEvent.click(within(steps).getByRole('checkbox', { name: 'Mark step as done: Pay the invoice' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/s2', expect.objectContaining({ method: 'PATCH', body: JSON.stringify({ revision: 1, status: 'completed' }) })));
+    // Once the server has the tick, the task's log is read again: it now says so.
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
     fireEvent.click(within(steps).getByRole('checkbox', { name: 'Mark step as done: Pick up the car' }));
     const offer = await within(steps).findByRole('status');
     expect(offer.textContent).toContain('Every step is done');

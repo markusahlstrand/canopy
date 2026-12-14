@@ -19,7 +19,7 @@ import {
   addTaskNote, ApiError, deleteTaskNote, getTask, linkTask, reorderSteps, search, unlinkTask,
   type SearchHit, type Task, type TaskLink, type TaskList, type TaskPerson,
 } from './api';
-import { isPlaceholder, usePatches } from './pending-writes';
+import { isPlaceholder, onSettled, usePatches } from './pending-writes';
 import { patchTasks, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
 import { activityWritten, refreshActivity, spaceKey, stepsReordered, useSchedule, type SavedSchedule } from './schedule-store';
 import { dueLabel, formatDay, today } from './schedule-dates';
@@ -101,7 +101,7 @@ interface Space {
 }
 
 /** The task's log and links: this device's copy, and the server's answer when there is one. */
-function useTaskWork(task: Task, { copyKey, other }: Space) {
+function useTaskWork(task: Task, { copyKey, other }: Space, steps: readonly Task[]) {
   const saved = useSchedule();
   const copy = saved.spaces.get(copyKey);
   const folded = useMemo(() => foldActivity(copy?.activity ?? []).get(task.id), [copy?.activity, task.id]);
@@ -120,6 +120,15 @@ function useTaskWork(task: Task, { copyKey, other }: Space) {
     }
   }, [task.id, other?.slug]);
   useEffect(() => { void reload(); }, [reload]);
+  // A step ticked, added or removed here is logged on this task once the server has it: read the log again then.
+  const mine = useRef(new Set<string>());
+  mine.current = new Set([task.id, ...steps.map(step => step.id)]);
+  useEffect(() => onSettled('schedule', (entry, outcome) => {
+    const patch = entry.patch as SchedulePatch;
+    const touched = patch.kind === 'task-add' ? patch.task.parentId === task.id
+      : patch.kind === 'task-change' || patch.kind === 'task-remove' ? mine.current.has(patch.id) : false;
+    if (outcome.ok && touched) void reload();
+  }), [reload, task.id]);
   // What this tab wrote since the server answered is in the copy: the two are joined by entry.
   const activity = useMemo(() => {
     const by = new Map<string, Entry>();
@@ -138,8 +147,8 @@ export function TaskWork({ task, canWrite, people, me, lists, space, parent, onC
   task: Task; canWrite: boolean; people: readonly TaskPerson[]; me: string | null; lists: readonly TaskList[];
   space: Space; parent: Task | null; onComplete: () => void; onOpenTask?: (task: Task) => void;
 }) {
-  const work = useTaskWork(task, space);
   const steps = useSteps(space.copyKey, space.other).get(task.id) ?? [];
+  const work = useTaskWork(task, space, steps);
   const [error, setError] = useState<string | null>(null);
   const unsaved = isPlaceholder(task.id);
   const shopping = lists.some(list => list.id === task.listId && list.kind === 'shopping');

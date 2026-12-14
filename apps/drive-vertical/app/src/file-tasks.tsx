@@ -31,7 +31,7 @@ export function FileTasksPanel({ fileId }: { fileId: string }) {
   useEffect(() => { void load(); }, [load]);
   const changed = () => { void load(); void refreshActivity().catch(() => { /* The logs come with the next read. */ }); };
 
-  return <section aria-label="Tasks" className="space-y-2 border-t px-4 py-3">
+  return <section aria-label="Tasks" className="mt-4 space-y-2 border-t pt-3 text-sm">
     <h3 className="flex items-center gap-2 text-sm font-medium"><Icon name="check-square" size={14} />Tasks</h3>
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     {answer?.tasks.length ? <ul className="flex flex-col gap-1">
