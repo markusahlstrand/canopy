@@ -10,7 +10,10 @@ The rules live in `packages/scope-drive/spec/task-work.ts`, shared by the server
 
 A step is a task of its own with the task it belongs to as its parent (JSCalendar `relatedTo`
 with relation `parent`) and its place in the checklist. Steps go one level deep: a step has no
-steps and never repeats. A step is on its task's list; moving the task moves its steps.
+steps and never repeats. A step is on its task's list and in its task's project (`spec/projects.ts`);
+moving the task to another list or project moves its steps, and a step is never a milestone. A
+project's counts are of its tasks: a step counts in its task, not on its own. A thing to buy (an
+item on a shopping list) has no steps.
 
 In the task's dialog the steps are a checklist: tick, add, reorder (up/down) and remove them in
 place. The quick-add words work when adding a step too ("Ring garaget fredag +Anna"). The row and
