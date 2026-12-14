@@ -118,15 +118,23 @@ export function listsOf(ctx: OperationContext): TaskList[] {
   );
   return rows.map(({ open_count, ...row }) => listOf(row, open_count));
 }
+const SHOPPING_LISTS = `SELECT id FROM drive_task_lists WHERE kind = 'shopping'`;
+const NOT_SHOPPING = `AND (list_id IS NULL OR list_id NOT IN (${SHOPPING_LISTS}))`;
 /**
- * Which tasks a read covers: one list, a project's tasks and things to buy on any list, or every
- * to-do list and no shopping list.
+ * Which tasks a read covers, as one or more parts each read within its own limits: one list; a
+ * project's tasks and, apart, its things to buy, so neither crowds the other out of the answer;
+ * or every to-do list and no shopping list.
  */
-function onList(listId: string | undefined, projectId?: string): { sql: string; params: string[] } {
+function onList(listId: string | undefined, projectId?: string): { sql: string; params: string[] }[] {
   const project = projectId ? { sql: ' AND project_id = ?', params: [projectId] } : { sql: '', params: [] };
-  if (listId) return { sql: `AND list_id = ?${project.sql}`, params: [listId, ...project.params] };
-  if (projectId) return { sql: 'AND project_id = ?', params: [projectId] };
-  return { sql: `AND (list_id IS NULL OR list_id NOT IN (SELECT id FROM drive_task_lists WHERE kind = 'shopping'))`, params: [] };
+  if (listId) return [{ sql: `AND list_id = ?${project.sql}`, params: [listId, ...project.params] }];
+  if (projectId) {
+    return [
+      { sql: `AND project_id = ? ${NOT_SHOPPING}`, params: [projectId] },
+      { sql: `AND project_id = ? AND list_id IN (${SHOPPING_LISTS})`, params: [projectId] },
+    ];
+  }
+  return [{ sql: NOT_SHOPPING, params: [] }];
 }
 
 /** A project of the space, still there. */
@@ -268,16 +276,16 @@ export const schedulingHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.read));
     if (input.listId) liveList(ctx, input.listId);
     if (input.projectId) assertProject(ctx, input.projectId);
-    const list = onList(input.listId, input.projectId);
-    const open = ctx.sql.query<TaskRow>(
-      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${list.sql} ${OPEN_ORDER} LIMIT ?`,
-      [...OPEN_TASK_STATUSES, ...list.params, OPEN_LIMIT],
-    );
+    const parts = onList(input.listId, input.projectId);
+    const open = parts.flatMap(part => ctx.sql.query<TaskRow>(
+      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${part.sql} ${OPEN_ORDER} LIMIT ?`,
+      [...OPEN_TASK_STATUSES, ...part.params, OPEN_LIMIT],
+    ));
     const done = input.show === 'all'
-      ? ctx.sql.query<TaskRow>(
-        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${list.sql} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
-        [...OPEN_TASK_STATUSES, ...list.params, DONE_LIMIT],
-      )
+      ? parts.flatMap(part => ctx.sql.query<TaskRow>(
+        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${part.sql} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
+        [...OPEN_TASK_STATUSES, ...part.params, DONE_LIMIT],
+      ))
       : [];
     return { tasks: [...open, ...done].map(taskOf), lists: listsOf(ctx), settings: settingsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
   },

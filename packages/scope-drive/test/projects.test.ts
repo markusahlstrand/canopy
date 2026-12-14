@@ -263,6 +263,25 @@ describe('limits and edges', () => {
     expect(titles(await storeView(owner.scope, diy.id))).toEqual([['Mat', ['Trallskruv']]]);
   }, 60_000);
 
+  it('reads a project’s tasks and its things to buy each within its own limits', async () => {
+    const { owner } = await world();
+    const deck = await newProject(owner.scope, { name: 'Altan' });
+    const milestone = await add(owner.scope, { title: 'Golv lagt', milestone: true, projectId: deck.id, due: '2026-01-01' });
+    await owner.scope.invoke('drive/update-task', { taskId: milestone.id, revision: milestone.revision, status: 'completed' });
+    // Bought after the milestone was reached, so newer among the finished; and more open than one read's open limit.
+    for (let i = 0; i < 100; i++) {
+      const bought = await add(owner.scope, { title: `Skruv ${i}`, listId: deck.listId });
+      await owner.scope.invoke('drive/update-task', { taskId: bought.id, revision: bought.revision, status: 'completed' });
+    }
+    for (let i = 0; i < 500; i++) await add(owner.scope, { title: `Bräda ${i}`, listId: deck.listId, due: '2026-01-01' });
+    await add(owner.scope, { title: 'Gjut plintar', projectId: deck.id, due: '2027-06-01' });
+    const read = await owner.scope.invoke<{ tasks: Task[] }>('drive/list-tasks', { projectId: deck.id, show: 'all' });
+    const titles = new Set(read.tasks.map(t => t.title));
+    expect(titles.has('Gjut plintar')).toBe(true);
+    expect(titles.has('Golv lagt')).toBe(true);
+    expect(read.tasks.filter(t => t.listId === deck.listId && t.status !== 'completed')).toHaveLength(500);
+  }, 120_000);
+
   it('keeps a milestone only in a project', async () => {
     const { owner } = await world();
     const deck = await newProject(owner.scope, { name: 'Altan' });
