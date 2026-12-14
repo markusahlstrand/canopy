@@ -335,3 +335,46 @@ describe('show before', () => {
     expect(twice).not.toHaveProperty('due');
   });
 });
+
+describe('projects and where to buy', () => {
+  const projects = [{ id: 'p-deck', name: 'Bygga altan' }, { id: 'p-grass', name: 'Konstgräs' }];
+  const stores = [{ id: 's-leroy', name: 'Leroy Merlin' }, { id: 's-ikea', name: 'IKEA' }, { id: 's-el', name: 'El' }];
+
+  it('reads a project after a slash by its name, as a list is read after #', () => {
+    expect(parse('köpa skruv /Bygga altan', { projects })).toMatchObject({ title: 'köpa skruv', projectId: 'p-deck' });
+    expect(parse('/konstgräs mät gården', { projects })).toMatchObject({ title: 'mät gården', projectId: 'p-grass' });
+  });
+
+  it('leaves a slash that names no project, and one inside a word, as words', () => {
+    expect(parse('beställa virke /bygga', { projects })).toMatchObject({ title: 'beställa virke /bygga' });
+    expect(parse('köpa och/eller /Okänt', { projects })).toMatchObject({ title: 'köpa och/eller /Okänt' });
+    expect(parse('köpa och/eller', { projects }).projectId).toBeUndefined();
+  });
+
+  it('reads a kind of shop after a dollar sign, in Swedish, Spanish or English', () => {
+    expect(parse('skruv $bygg')).toMatchObject({ title: 'skruv', storeType: 'diy' });
+    expect(parse('$färg vit lasyr')).toMatchObject({ title: 'vit lasyr', storeType: 'paint' });
+    expect(parse('tiritas $farmacia')).toMatchObject({ title: 'tiritas', storeType: 'pharmacy' });
+    expect(parse('milk $groceries')).toMatchObject({ title: 'milk', storeType: 'groceries' });
+  });
+
+  it('pins to one store by its name, and a kind of shop wins a name that is also a kind', () => {
+    expect(parse('hyllplan $IKEA', { stores })).toMatchObject({ title: 'hyllplan', storeId: 's-ikea' });
+    expect(parse('kabel $Leroy Merlin', { stores })).toMatchObject({ title: 'kabel', storeId: 's-leroy' });
+    expect(parse('kabel $el', { stores })).toMatchObject({ title: 'kabel', storeType: 'electrical' });
+    expect(parse('kabel $el', { stores }).storeId).toBeUndefined();
+  });
+
+  it('reads only the kinds it is asked to', () => {
+    const kinds = new Set(['project', 'store'] as const);
+    const read = parse('skruv imorgon /Bygga altan $bygg', { projects, kinds });
+    expect(read).toMatchObject({ title: 'skruv imorgon', projectId: 'p-deck', storeType: 'diy' });
+    expect(read.due).toBeUndefined();
+    expect(parse('skruv $bygg', { kinds: new Set(['date'] as const) })).toMatchObject({ title: 'skruv $bygg' });
+  });
+
+  it('offers projects while a slash word is typed', () => {
+    expect(completing('köpa skruv /byg', 15)).toEqual({ kind: 'project', query: 'byg', start: 11 });
+    expect(completing('1/2', 3)).toBeNull();
+  });
+});

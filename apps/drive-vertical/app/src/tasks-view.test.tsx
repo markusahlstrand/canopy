@@ -5,12 +5,13 @@ import { addDays, formatDay, instantOf, today } from './schedule-dates';
 import { SaveFailures } from './save-status';
 import type { AllTasks, ListSuggestions, Site, Task, TaskList, TaskPerson } from './api';
 import { rhythmLabel } from './shopping-list';
+import { suggestStoreType } from '@canopy/scope-drive/spec/model';
 import type { SubKanban } from '@substrat-run/elements/kanban';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
-  notes: '', status: 'needs-action', due: null, assignee: null,
+  notes: '', status: 'needs-action', due: null, assignee: null, projectId: null, milestone: false, storeType: null, storeId: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
   completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null, revision: 1, ...over,
 });
@@ -432,7 +433,7 @@ describe('tasks across spaces', () => {
 
 describe('lists', () => {
   const groceries: TaskList = {
-    id: 'l1', name: 'Groceries', kind: 'shopping', openCount: 1,
+    id: 'l1', name: 'Groceries', kind: 'shopping', projectId: null, openCount: 1,
     createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1,
   };
   const errands: TaskList = { ...groceries, id: 'l2', name: 'Errands', kind: 'tasks' };
@@ -484,7 +485,8 @@ describe('lists', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Add Toilet paper' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ title: 'Toilet paper', listId: 'l1' }),
+      // Where to buy it is guessed here, from the same words the scope uses.
+      method: 'POST', body: JSON.stringify({ title: 'Toilet paper', storeType: suggestStoreType('Toilet paper'), listId: 'l1' }),
     })));
     expect(screen.queryByRole('button', { name: 'Add Toilet paper' })).toBeNull();
 
@@ -504,7 +506,7 @@ describe('lists', () => {
     fireEvent.change(screen.getByLabelText('New item'), { target: { value: 'coffee ' } });
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
-      method: 'POST', body: JSON.stringify({ title: 'Coffee', listId: 'l1' }),
+      method: 'POST', body: JSON.stringify({ title: 'Coffee', storeType: suggestStoreType('Coffee'), listId: 'l1' }),
     })));
   });
 
@@ -528,7 +530,7 @@ describe('lists', () => {
 
 describe('quick add', () => {
   const errands: TaskList = {
-    id: 'l2', name: 'Errands', kind: 'tasks', openCount: 0,
+    id: 'l2', name: 'Errands', kind: 'tasks', projectId: null, openCount: 0,
     createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1,
   };
   /** A space with a list of errands and two people; what was posted, as sent. */

@@ -20,6 +20,10 @@
  * A to-do list reads in sections — Overdue, Today, Upcoming, Later, No date (`task-sections.tsx`)
  * — and what is not due to be seen yet waits folded away in Later. A search opens it; the board
  * leaves it out of To do until asked.
+ *
+ * The same view is a project's Tasks and To buy (`project`): its to-dos on whichever list they
+ * are, or the things it needs bought, as a shopping list. A task can say which project it is for,
+ * and a thing to buy what kind of shop sells it, or the one store it is to be bought at.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DetailedHTMLProps, type HTMLAttributes, type KeyboardEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
@@ -30,10 +34,10 @@ import {
 } from '@canopy/ui';
 import {
   ApiError, createTaskList, currentSite, deleteTaskList, updateTaskList, updateTaskSettings,
-  type EventInput, type NewTask, type Site, type Task, type TaskChange, type TaskFrequency, type TaskStatus, type TaskList as ListInfo, type TaskListKind, type TaskPerson,
-  type TaskSettings,
+  type EventInput, type NewTask, type Project, type Site, type Store, type StoreType, type Task, type TaskChange, type TaskFrequency, type TaskStatus,
+  type TaskList as ListInfo, type TaskListKind, type TaskPerson, type TaskSettings,
 } from './api';
-import { DEFAULT_SHOW_DAYS_BEFORE, leadDays, leadOf, MAX_SHOW_DAYS_BEFORE, SHOW_ALWAYS } from '@canopy/scope-drive/spec/model';
+import { DEFAULT_SHOW_DAYS_BEFORE, leadDays, leadOf, MAX_SHOW_DAYS_BEFORE, SHOW_ALWAYS, STORE_TYPE_NAMES, STORE_TYPES } from '@canopy/scope-drive/spec/model';
 import { matches, settingsOr, showsFromLabel, showsOn, ShowAheadDialog, TaskSections, waiting } from './task-sections';
 import { ShoppingAdd } from './shopping-list';
 import { addDays, dueLabel, formatDay, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
@@ -41,8 +45,8 @@ import { completing, parseQuickAdd, tokenKey, type QuickKind, type QuickToken } 
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
 import {
-  listChanged, listCreated, listRemoved, readPeople, refreshAllTasks, refreshTasks, settingsChanged, spaceKey, storedTaskScope, storeTaskScope, tasksOn,
-  toDo, unreachable, useRevalidation, useSchedule, type ScheduleCopy, type TaskScope,
+  buying, listChanged, listCreated, listRemoved, readPeople, refreshAllTasks, refreshShopping, refreshTasks, settingsChanged, spaceKey, storedTaskScope,
+  storeTaskScope, tasksOn, toDo, unreachable, useRevalidation, useSchedule, type ScheduleCopy, type TaskScope,
 } from './schedule-store';
 import { SavedCopyNote } from './saved-copy-note';
 import { SavingMark } from './save-status';
@@ -56,7 +60,7 @@ declare module 'react' {
   }
 }
 
-const FIELD = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50';
+export const FIELD = 'h-9 rounded-md border border-input bg-transparent px-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50';
 /** The longest step between repeats the scope accepts. */
 const MAX_INTERVAL = 99;
 
@@ -126,8 +130,24 @@ interface SpaceList {
   people: TaskPerson[];
   /** How far ahead its list looks. */
   settings: TaskSettings;
+  /** Its projects and stores, as last read. */
+  projects: Project[];
+  stores: Store[];
   /** Where its saved copy is kept. */
   copyKey: string;
+}
+
+/** A project's page showing this view: its to-dos, or what it needs bought on its own list. */
+export interface ProjectMode { id: string; listId: string | null; mode: 'tasks' | 'buy' }
+
+/** What a kind of shop is called on screen. */
+export const storeTypeName = (type: string | null): string | null =>
+  (type && (STORE_TYPES as readonly string[]).includes(type) ? STORE_TYPE_NAMES[type as StoreType].en : null);
+
+/** Where an item is to be bought, in words: "Only at IKEA", "DIY & hardware", or nothing. */
+export function whereToBuy(task: Pick<Task, 'storeType' | 'storeId'>, stores: readonly Store[]): string | null {
+  if (task.storeId) return `Only at ${stores.find(s => s.id === task.storeId)?.name ?? 'one store'}`;
+  return storeTypeName(task.storeType);
 }
 
 const LIST_KEY = 'canopy.tasks.list';
@@ -166,16 +186,16 @@ export function recentlyDone(task: Task, now: number): boolean {
   return at === null || now - Date.parse(at) <= RECENT_DAYS * 86_400_000;
 }
 
-/** The space on screen, from this device's copy: one of its lists, or every to-do list. Null while none is saved. */
-function thisSpace(saved: ScheduleCopy, listId: string | null): SpaceList[] | null {
+/** The space on screen, from this device's copy: one of its lists, a project's rows, or every to-do list. Null while none is saved. */
+function thisSpace(saved: ScheduleCopy, listId: string | null, project?: ProjectMode): SpaceList[] | null {
   const here = saved.spaces.get(spaceKey());
-  if (!here || (here.tasks === null && Object.keys(here.onList).length === 0)) return null;
-  const tasks = listId ? tasksOn(here, listId) : here.tasks;
+  if (!here || (here.tasks === null && Object.keys(here.onList).length === 0 && Object.keys(here.onProject).length === 0)) return null;
+  const tasks = project ? here.onProject[project.id] ?? null : listId ? tasksOn(here, listId) : here.tasks;
   return [{
     // Not offered for changes while "All spaces" last failed to read it and nothing has since.
     key: 'here', name: 'This space', me: here.me, canWrite: here.canWrite && !here.unread, tasks: tasks ?? [], unsaved: tasks === null,
     lists: here.lists, people: here.people ?? [], namesPending: here.people === null,
-    settings: settingsOr(here.settings), copyKey: spaceKey(),
+    settings: settingsOr(here.settings), projects: here.projects ?? [], stores: here.stores ?? [], copyKey: spaceKey(),
   }];
 }
 
@@ -190,18 +210,25 @@ function allSpaces(saved: ScheduleCopy): SpaceList[] | null {
       ...(current ? {} : { other: { slug: space.slug, name: space.name } }),
       // Such a space is not offered for changes.
       me: copy.me, canWrite: copy.canWrite && !copy.unread, unread: copy.unread, tasks: copy.tasks, lists: copy.lists, people: copy.people ?? [],
-      settings: settingsOr(copy.settings), copyKey: space.key,
+      settings: settingsOr(copy.settings), projects: copy.projects ?? [], stores: copy.stores ?? [], copyKey: space.key,
     }];
   });
 }
 
-/** `sites` are the spaces this login can enter: with more than one, the list offers to read them all. */
-export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
+/**
+ * `sites` are the spaces this login can enter: with more than one, the list offers to read them all.
+ * `project` makes it a project's Tasks or To buy, in the space on screen.
+ */
+export function TasksView({ sites, project }: { sites?: readonly Site[] | null; project?: ProjectMode } = {}) {
   const saved = useSchedule();
   const [unavailable, setUnavailable] = useState<string[]>([]);
-  const [scope, setScope] = useState<TaskScope>(storedTaskScope);
+  const [chosenScope, setScope] = useState<TaskScope>(storedTaskScope);
+  // A project lives in one space.
+  const scope: TaskScope = project ? 'here' : chosenScope;
   // The list on screen in this space; null is every to-do list.
-  const [listId, setListId] = useState<string | null>(storedList);
+  const [chosenList, setListId] = useState<string | null>(storedList);
+  // A project's To buy is its own list; its Tasks are on whichever lists they are.
+  const listId = project ? (project.mode === 'buy' ? project.listId : null) : chosenList;
   const [listDialog, setListDialog] = useState<'new' | ListInfo | null>(null);
   // Bumped on every read, so what hangs off the list (a shopping list's suggestions) follows it.
   const [readCount, setReadCount] = useState(0);
@@ -230,18 +257,19 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const roster = useRef(false);
   const patches = usePatches<SchedulePatch>('schedule');
   // This device's copy; what is drawn is that with the unsaved changes over it.
-  const listed = useMemo(() => (scope === 'all' ? allSpaces(saved) : thisSpace(saved, listId)), [saved, scope, listId]);
+  const listed = useMemo(() => (scope === 'all' ? allSpaces(saved) : thisSpace(saved, listId, project)), [saved, scope, listId, project]);
   // Nothing saved and nothing to come: an empty list under the reason, rather than loading for ever.
   const lists = useMemo(() => (listed ?? (failed && !offline ? [] : null))?.map(list => ({
     ...list,
     // An unsaved task shows only on the list it is going to.
     tasks: patchTasks(list.tasks, patches, list.other?.slug)
-      .filter(task => (scope === 'here' && listId ? task.listId === listId : toDo(task, list.lists))),
-  })) ?? null, [listed, failed, offline, patches, scope, listId]);
+      .filter(task => (project ? task.projectId === project.id && (project.mode === 'buy' ? buying(task, list.lists) : toDo(task, list.lists))
+        : scope === 'here' && listId ? task.listId === listId : toDo(task, list.lists))),
+  })) ?? null, [listed, failed, offline, patches, scope, listId, project]);
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
 
   // A shopping list is a list to tick off, never a board.
-  const onShopping = scope === 'here' && listId !== null && saved.spaces.get(spaceKey())?.lists.find(l => l.id === listId)?.kind === 'shopping';
+  const onShopping = project?.mode === 'buy' || (scope === 'here' && listId !== null && saved.spaces.get(spaceKey())?.lists.find(l => l.id === listId)?.kind === 'shopping');
   const board = layout === 'board' && !onShopping;
 
   const reload = useCallback(async () => {
@@ -262,8 +290,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
         if (!roster.current) {
           roster.current = true;
           void readPeople().then(people => { if (!people) roster.current = false; });
+          // Projects and stores, for the pickers and the chips: read once, as the people are.
+          void refreshShopping().catch(() => { /* The saved ones do until the next read. */ });
         }
-        await refreshTasks(show, listId ?? undefined);
+        await refreshTasks(show, project ? undefined : listId ?? undefined, project?.id);
       }
       if (stale()) return;
       setUnavailable(missing);
@@ -275,14 +305,14 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     } catch (e) {
       if (stale()) return;
       // The list was removed (here or by someone else): back to every to-do list.
-      if (scope === 'here' && listId && e instanceof ApiError && e.status === 404) { pickList(null); return; }
+      if (!project && scope === 'here' && listId && e instanceof ApiError && e.status === 404) { pickList(null); return; }
       setFailed(true);
       setOffline(unreachable(e));
       if (!unreachable(e)) setReadError(scheduleErrorText(e, 'task'));
     } finally {
       if (read === reads.current) reading.current = false;
     }
-  }, [showDone, board, scope, listId]);
+  }, [showDone, board, scope, listId, project?.id]);
   useEffect(() => { void reload(); }, [reload]);
   useRevalidation(reload, offline);
 
@@ -329,8 +359,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const all = scope === 'all';
   const here = !all ? lists?.[0] ?? null : null;
   const spaceLists = here?.lists ?? [];
+  // A project's own list is its To buy, not one of the space's lists to pick.
+  const ownLists = spaceLists.filter(l => !l.projectId);
   const current = !all && listId ? spaceLists.find(l => l.id === listId) ?? null : null;
-  const shopping = current?.kind === 'shopping';
+  const shopping = current?.kind === 'shopping' || project?.mode === 'buy';
   const searching = query.trim() !== '';
   const laterOpen = showLater || searching;
   const now = today();
@@ -368,7 +400,8 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   const loading = <p role="status" className="px-2 py-4 text-sm text-muted-foreground">Loading tasks…</p>;
   const rows = (list: SpaceList, tasks: Task[], later = false) => <TaskList tasks={tasks} saving={saving} list={list}
     // On one list, saying which list each is on says nothing.
-    showList={!current}
+    showList={!current && !project}
+    showProject={!project}
     showsFrom={later ? task => showsFromLabel(task, now, list.settings) : undefined}
     onToggle={task => toggle(list, task)} onOpen={task => setEditing({ task, key: list.key })} />;
   // A shopping list is a list of things to buy, not of days: it is read as it is.
@@ -392,12 +425,13 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     if (still()) void reload();
   };
 
-  return <section aria-label="Tasks" className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
+  // On a project's page it is part of the project's card, not a card of its own.
+  return <section aria-label="Tasks" className={cn('flex min-h-0 min-w-0 flex-1 flex-col', !project && 'rounded-lg border bg-card')}>
     <header className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b px-4 py-3">
       <Icon name={shopping ? 'shopping-cart' : 'check-square'} size={18} className="-mr-2" />
-      <h2 className="min-w-0 flex-1 truncate font-medium">{current ? current.name : 'Tasks'}</h2>
+      <h2 className="min-w-0 flex-1 truncate font-medium">{project ? (project.mode === 'buy' ? 'To buy' : 'Tasks') : current ? current.name : 'Tasks'}</h2>
       {/* One space decides nothing: the choice is offered once there is more than one to read. */}
-      {all || (sites?.length ?? 0) > 1 ? <div role="group" aria-label="Which tasks" className="flex rounded-md border p-0.5">
+      {!project && (all || (sites?.length ?? 0) > 1) ? <div role="group" aria-label="Which tasks" className="flex rounded-md border p-0.5">
         {([['here', 'This space'], ['all', 'All spaces']] as const).map(([value, label]) =>
           <button key={value} type="button" aria-pressed={scope === value} onClick={() => choose(value)}
             className={cn('rounded px-2.5 py-1 text-sm', scope === value ? 'bg-accent font-medium' : 'text-muted-foreground hover:text-foreground')}>{label}</button>)}
@@ -423,8 +457,8 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
         {shopping ? 'Show bought' : 'Show completed'}
       </label>}
     </header>
-    {here && (spaceLists.length > 0 || here.canWrite) ? <nav aria-label="Lists" className="flex items-center gap-1 overflow-x-auto border-b px-3 py-2">
-      {[null, ...spaceLists].map(l => {
+    {here && !project && (ownLists.length > 0 || here.canWrite) ? <nav aria-label="Lists" className="flex items-center gap-1 overflow-x-auto border-b px-3 py-2">
+      {[null, ...ownLists].map(l => {
         const id = l?.id ?? null;
         return <button key={id ?? 'all'} type="button" aria-pressed={listId === id} onClick={() => { if (listId !== id) pickList(id); }}
           className={cn('inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-sm',
@@ -441,13 +475,18 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
         <Icon name="plus" size={14} /> New list
       </Button> : null}
     </nav> : null}
-    {shopping && here ? <ShoppingAdd listId={current!.id} open={here.tasks.filter(t => !finished(t))} canWrite={here.canWrite} version={readCount}
+    {shopping && here && current ? <ShoppingAdd listId={current.id} open={here.tasks.filter(t => !finished(t))} canWrite={here.canWrite} version={readCount}
+      projects={project ? [] : here.projects} stores={here.stores}
       onError={setError}
-      onAdd={title => { setError(null); void scheduleWrites.addTask({ title, listId: current!.id }); }} />
+      onAdd={item => { setError(null); void scheduleWrites.addTask({ ...item, listId: current.id, ...(project ? { projectId: project.id } : {}) }); }} />
       // Until the list on screen is known, a new task would land on the space's own.
-      : canWrite && (all || !listId || current) ? <NewTaskForm lists={writable} chooseSpace={all}
-      // A list named in the title (`#Errands`) wins over the one on screen.
-      onAdd={(list, input) => { setError(null); void scheduleWrites.addTask(current && !input.listId ? { ...input, listId: current.id } : input, list.other); }}
+      : canWrite && (all || !listId || current) ? <NewTaskForm lists={writable} chooseSpace={all} inProject={!!project}
+      // A list named in the title (`#Errands`) wins over the one on screen, and a project over the one whose page this is.
+      onAdd={(list, input) => {
+        setError(null);
+        const onto = current && !input.listId ? { ...input, listId: current.id } : input;
+        void scheduleWrites.addTask(project && input.projectId === undefined ? { ...onto, projectId: project.id } : onto, list.other);
+      }}
       onAddEvent={(list, input) => { setError(null); void scheduleWrites.addEvent(input, list.other); }} /> : null}
     {error ?? readError ? <p role="alert" className="mx-4 mt-3 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive">{error ?? readError}</p> : null}
     {offline ? <SavedCopyNote onRetry={() => void reload()}>
@@ -471,6 +510,8 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
           <p className="font-medium">{searching ? `No tasks match “${query.trim()}”` : onlyMine ? 'Nothing assigned to you' : shopping ? 'Nothing to buy' : 'Nothing to do'}</p>
           <p className="max-w-sm text-sm text-muted-foreground">{searching ? 'Search looks through every open task, Later too, and completed ones when they are shown.'
             : onlyMine ? `Tasks assigned to you in ${all ? 'any of your spaces' : 'this space'} show up here.`
+            : project && shopping ? 'Add what the project needs. Each thing shows up in every store that sells it, under the project’s name.'
+            : project ? 'Add the first step. Project tasks show up among the space’s tasks too.'
             : shopping ? 'Add what you need above. Tick things off as you buy them, and the list learns what to suggest next time.'
             : all ? 'Tasks from every space you are in show up here.'
             : canWrite ? 'Add the first task above. Everyone in this space sees the same list.' : 'When someone adds a task to this space, it shows up here.'}</p>
@@ -510,15 +551,17 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
     {settingsFor ? <ShowAheadDialog settings={settingsFor.settings} spaceName={all ? settingsFor.name : undefined}
       onClose={() => setSettingsFor(null)} onSave={next => saveSettings(settingsFor, next)} /> : null}
     {editing && edited ? <TaskDialog task={editing.task} canWrite={edited.canWrite} people={edited.people} me={edited.me} spaceName={all ? edited.name : undefined}
-      lists={edited.lists} settings={edited.settings}
+      lists={edited.lists.filter(l => !l.projectId || l.id === editing.task.listId)} settings={edited.settings} projects={edited.projects} stores={edited.stores}
       onClose={() => setEditing(null)}
       onSave={change => { void scheduleWrites.changeTask(editing.task, change, undefined, edited.other); setEditing(null); }}
       onDelete={() => { void scheduleWrites.removeTask(editing.task, edited.other); setEditing(null); }} /> : null}
   </section>;
 }
 
-function TaskList({ tasks, saving, list, showList, showsFrom, onToggle, onOpen }: {
+function TaskList({ tasks, saving, list, showList, showProject = true, showsFrom, onToggle, onOpen }: {
   tasks: Task[]; saving: ReadonlySet<string>; list: SpaceList; showList: boolean;
+  /** Say which project each is for: not on a project's own page. */
+  showProject?: boolean;
   /** In Later: when each comes into view. */
   showsFrom?: (task: Task) => string | null;
   onToggle: (task: Task) => void; onOpen: (task: Task) => void;
@@ -529,8 +572,10 @@ function TaskList({ tasks, saving, list, showList, showsFrom, onToggle, onOpen }
       // Until the server has named a new task there is nothing to tick or open.
       const unnamed = isPlaceholder(task.id);
       const assignee = task.assignee && (!list.namesPending || task.assignee === list.me) ? assigneeName(task.assignee, list.people, list.me) : null;
-      const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId)?.name : undefined;
+      const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId && !l.projectId)?.name : undefined;
       const shows = showsFrom?.(task);
+      const forProject = showProject && task.projectId ? list.projects.find(p => p.id === task.projectId) : undefined;
+      const where = buying(task, list.lists) ? whereToBuy(task, list.stores) : null;
       return <li key={task.id} className="group flex items-center gap-3 rounded-md px-2 py-2 hover:bg-accent/60">
         <Checkbox checked={task.status === 'completed'} disabled={!list.canWrite || unnamed} onCheckedChange={() => onToggle(task)}
           aria-label={`${task.status === 'completed' ? 'Mark as not done' : 'Mark as done'}: ${task.title}`} />
@@ -541,6 +586,10 @@ function TaskList({ tasks, saving, list, showList, showsFrom, onToggle, onOpen }
           </span>
           {task.status === 'in-process' ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">In progress</span> : null}
           {shows ? <span className="shrink-0 text-xs text-muted-foreground">{shows}</span> : null}
+          {task.milestone ? <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-700 dark:text-amber-300"><Icon name="flag" size={12} />Milestone</span> : null}
+          {forProject ? <span className="hidden max-w-36 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">
+            {forProject.emoji ? `${forProject.emoji} ` : ''}{forProject.name}</span> : null}
+          {where ? <span className="max-w-36 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{where}</span> : null}
           {onList ? <span className="hidden max-w-32 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{onList}</span> : null}
           {task.notes ? <span className="inline-flex shrink-0 text-muted-foreground"><Icon name="note" size={14} /><span className="sr-only">Has notes</span></span> : null}
           {task.recurrence ? <span className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
@@ -676,8 +725,11 @@ function BoardCardBody({ card: { list, task }, saving, spaceName, showList }: { 
  * A time of day makes it an appointment, not a task: "däckverkstan idag kl 9" goes to the space's
  * calendar as an event from 9 to 10, and the form says so before and after.
  */
-function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
-  lists: SpaceList[]; chooseSpace: boolean; onAdd: (list: SpaceList, input: NewTask) => void;
+function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent }: {
+  lists: SpaceList[]; chooseSpace: boolean;
+  /** On a project's page: it is that project's unless `/another` says otherwise. */
+  inProject?: boolean;
+  onAdd: (list: SpaceList, input: NewTask) => void;
   onAddEvent: (list: SpaceList, input: EventInput) => void;
 }) {
   const [title, setTitle] = useState('');
@@ -703,10 +755,13 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
   }, [list]);
   // Shopping lists take what is bought on their own page: a task sent to one would vanish from here.
   const taskLists = useMemo(() => (list?.lists ?? []).filter(l => l.kind === 'tasks'), [list]);
+  const projects = useMemo(() => (list?.projects ?? []).filter(p => p.status !== 'done'), [list]);
   const now = today();
   // A repeat picked beside the field keeps it a task, with any time left in the title.
-  const read = useMemo(() => parseQuickAdd(title, { today: now, people, me: list?.me ?? null, lists: taskLists, ignored, repeating: frequency !== '' }),
-    [title, now, people, list, taskLists, ignored, frequency]);
+  const read = useMemo(() => parseQuickAdd(title, {
+    today: now, people, me: list?.me ?? null, lists: taskLists, projects, ignored, repeating: frequency !== '',
+    kinds: QUICK_TASK_KINDS,
+  }), [title, now, people, list, taskLists, projects, ignored, frequency]);
   const said = <K extends QuickKind>(kind: K) => read.tokens.find((token): token is Extract<QuickToken, { kind: K }> => token.kind === kind);
   /** Put a part back into words, so a pick beside the field is what counts. */
   const unsay = (kind: QuickKind) => {
@@ -724,12 +779,13 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
   const typing = closed ? null : completing(title, caret);
   const offers = typing ? (typing.kind === 'person'
     ? people.map(person => ({ key: person.principal, name: person.name }))
+    : typing.kind === 'project' ? projects.map(p => ({ key: p.id, name: p.name }))
     : taskLists.map(l => ({ key: l.id, name: l.name })))
     .filter(offer => offer.name.toLowerCase().includes(typing.query.toLowerCase())).slice(0, 6) : [];
   const offering = typing !== null && offers.length > 0;
   const accept = (name: string) => {
     if (!typing) return;
-    const before = `${title.slice(0, typing.start)}${typing.kind === 'person' ? '+' : '#'}${name} `;
+    const before = `${title.slice(0, typing.start)}${typing.kind === 'person' ? '+' : typing.kind === 'project' ? '/' : '#'}${name} `;
     const next = before + title.slice(caret).replace(/^\S*\s?/, '');
     setTitle(next); setCaret(before.length); setHighlight(0);
     requestAnimationFrame(() => { input.current?.focus(); input.current?.setSelectionRange(before.length, before.length); });
@@ -737,7 +793,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
 
   // An event has no one assigned and sits on no list yet: what was said or picked of those stays unused.
   const unused = !read.time ? [] : [
-    ...read.tokens.filter(token => token.kind === 'person' || token.kind === 'list').map(token => token.text),
+    ...read.tokens.filter(token => token.kind === 'person' || token.kind === 'list' || token.kind === 'project').map(token => token.text),
     ...(whom && !read.assignee ? [people.find(person => person.principal === whom)?.name ?? 'the person picked'] : []),
   ];
   const eventWhen = read.time ? `${dueLabel(when || now, now).text} ${read.time.at}${read.time.until ? `–${read.time.until}` : ''}` : '';
@@ -753,6 +809,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
       ...(repeats ? { due: when || now, recurrence: read.recurrence ?? { frequency: repeats, interval: 1 } } : { due: when || null }),
       ...(whom ? { assignee: whom } : {}),
       ...(read.listId ? { listId: read.listId } : {}),
+      ...(read.projectId ? { projectId: read.projectId } : {}),
       // A day to show from after the day it is due says nothing a due date does not.
       ...(read.showFrom && (repeats || when ? read.showFrom <= (when || now) : true) ? { showFrom: read.showFrom } : {}),
       ...(read.showBefore ? { showBefore: read.showBefore } : {}),
@@ -778,7 +835,7 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
 
   return <form onSubmit={e => { e.preventDefault(); submit(); }} className="flex flex-wrap items-center gap-2 border-b px-4 py-3">
     <div className="relative min-w-48 flex-1">
-      <Input ref={input} value={title} placeholder="Add a task, e.g. “Order Starlink tomorrow +Anna”" aria-label="New task" maxLength={500}
+      <Input ref={input} value={title} placeholder={inProject ? 'Add a step, e.g. “Hyra släp på lördag +Anna”' : 'Add a task, e.g. “Order Starlink tomorrow +Anna”'} aria-label="New task" maxLength={500}
         role="combobox" aria-expanded={offering} aria-autocomplete="list" aria-controls={offering ? 'quick-add-offers' : undefined}
         aria-activedescendant={offering ? `quick-add-offer-${Math.min(highlight, offers.length - 1)}` : undefined}
         onChange={e => {
@@ -791,13 +848,13 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
           });
         }}
         onSelect={track} onKeyDown={onKeyDown} onBlur={() => setClosed(true)} onFocus={() => setClosed(false)} />
-      {offering ? <ul id="quick-add-offers" role="listbox" aria-label={typing.kind === 'person' ? 'People' : 'Lists'}
+      {offering ? <ul id="quick-add-offers" role="listbox" aria-label={typing.kind === 'person' ? 'People' : typing.kind === 'project' ? 'Projects' : 'Lists'}
         className="absolute left-0 top-full z-20 mt-1 max-h-60 w-64 overflow-y-auto rounded-md border bg-popover p-1 text-sm shadow-md">
         {offers.map((offer, at) => <li key={offer.key} id={`quick-add-offer-${at}`} role="option" aria-selected={at === highlight}
           // Chosen before the field loses focus, which would close the list.
           onMouseDown={e => { e.preventDefault(); accept(offer.name); }}
           className={cn('flex cursor-pointer items-center gap-2 rounded px-2 py-1.5', at === highlight && 'bg-accent')}>
-          <span aria-hidden className="contents">{typing.kind === 'person' ? <PersonAvatar name={offer.name} size="xs" className="ring-0" /> : <Icon name="hash" size={14} />}</span>
+          <span aria-hidden className="contents">{typing.kind === 'person' ? <PersonAvatar name={offer.name} size="xs" className="ring-0" /> : <Icon name={typing.kind === 'project' ? 'folder' : 'hash'} size={14} />}</span>
           <span className="truncate">{offer.name}</span>
         </li>)}
       </ul> : null}
@@ -820,7 +877,8 @@ function NewTaskForm({ lists, chooseSpace, onAdd, onAddEvent }: {
           aria-label={`${tokenLabel(token, now)}, from “${token.text}”. Keep as text`} title={`Keep “${token.text}” as text`}
           className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary hover:bg-primary/15">
           {token.kind === 'person' ? <PersonAvatar name={token.name} size="xs" className="ring-0" />
-            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : token.kind === 'time' ? 'clock' : token.kind === 'show' ? 'eye' : 'hash'} size={12} />}
+            : <Icon name={token.kind === 'date' ? 'calendar' : token.kind === 'repeat' ? 'repeat' : token.kind === 'time' ? 'clock' : token.kind === 'show' ? 'eye'
+              : token.kind === 'project' ? 'folder' : token.kind === 'store' ? 'shopping-cart' : 'hash'} size={12} />}
           {tokenLabel(token, now)}
           <Icon name="x" size={12} className="opacity-60" />
         </button>
@@ -858,14 +916,19 @@ function showHint(show: ShowChoice, due: string, days: number, spaceDays: number
   return `Shows ${on <= today() ? 'now' : `on ${formatDay(on)}`}, ${showAhead(lead)}.${repeats ? ' Each repeat shows as long before its own due date.' : ''}`;
 }
 
+/** What a new task's title is read for: everything but where to buy, which is for things to buy. */
+const QUICK_TASK_KINDS: ReadonlySet<QuickKind> = new Set(['date', 'time', 'repeat', 'person', 'list', 'project', 'show']);
+
 /** What a part read from the title says, as its chip reads. */
-function tokenLabel(token: QuickToken, now: string): string {
+export function tokenLabel(token: QuickToken, now: string): string {
   switch (token.kind) {
     case 'date': return dueLabel(token.due, now).text;
     case 'time': return token.until ? `${token.at}–${token.until}` : token.at;
     case 'repeat': return token.due ? `${repeatLabel(token.recurrence)} from ${dueLabel(token.due, now).text}` : repeatLabel(token.recurrence);
     case 'person': return token.name;
     case 'list': return token.name;
+    case 'project': return token.name;
+    case 'store': return token.storeId ? `Only at ${token.name}` : token.name;
     case 'show': return token.showFrom ? showsOn(token.showFrom, now)
       : token.showBefore === SHOW_ALWAYS ? 'Always shows' : `Shows ${showAhead(leadDays(token.showBefore ?? 'P0D') ?? 0, true)}`;
   }
@@ -875,8 +938,12 @@ function tokenLabel(token: QuickToken, now: string): string {
  * One task, opened: change its title, date, repeat, notes and who it is assigned to, or remove
  * it. Read-only for a viewer. `people` are the people of the task's own space.
  */
-export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, lists = [], settings, onClose, onSave, onDelete }: {
+export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, lists = [], settings, projects = [], stores = [], onClose, onSave, onDelete }: {
   task: Task; canWrite: boolean; people?: readonly TaskPerson[]; me?: string | null;
+  /** The projects of the task's space, to put it in one. */
+  projects?: readonly Project[];
+  /** The stores of the task's space, to pin a thing to buy to one. */
+  stores?: readonly Store[];
   /** How far ahead the task's space looks, to say when a task with no show-from date shows. */
   settings?: TaskSettings;
   /** The lists of the task's space beside its own, to move it between. */
@@ -895,7 +962,13 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
   const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
   const [assignee, setAssignee] = useState(task.assignee ?? '');
   const [listId, setListId] = useState(task.listId ?? '');
+  const [projectId, setProjectId] = useState(task.projectId ?? '');
+  const [milestone, setMilestone] = useState(task.milestone);
+  const [storeType, setStoreType] = useState(task.storeType ?? '');
+  const [storeId, setStoreId] = useState(task.storeId ?? '');
   const [status, setStatus] = useState<TaskStatus>(task.status);
+  // A thing to buy says where; a to-do does not.
+  const toBuy = lists.some(l => l.id === (listId || null) && l.kind === 'shopping');
   const [error, setError] = useState<string | null>(null);
   // Ticked off: the repeat has gone on to the next task (or is about to, while the tick is saved).
   const movedOn = task.nextTaskId !== null || (task.status === 'completed' && task.recurrence !== null);
@@ -925,8 +998,17 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
     const progressed = status !== task.status;
     const deferred = nextFrom !== task.showFrom;
     const led = nextBefore !== task.showBefore;
-    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed && !deferred && !led) onClose();
+    const nextProject = projectId || null;
+    const regrouped = nextProject !== task.projectId;
+    const marked = (nextProject !== null && milestone) !== task.milestone;
+    const nextType = (toBuy ? storeType || null : task.storeType) as StoreType | null;
+    const nextStore = toBuy ? storeId || null : task.storeId;
+    const placed = nextType !== task.storeType || nextStore !== task.storeId;
+    if (trimmed === task.title && (due || null) === task.due && notes === task.notes && !repeatChanged && !reassigned && !moved && !progressed && !deferred && !led
+      && !regrouped && !marked && !placed) onClose();
     else onSave({
+      ...(regrouped ? { projectId: nextProject } : {}), ...(marked ? { milestone: nextProject !== null && milestone } : {}),
+      ...(nextType !== task.storeType ? { storeType: nextType } : {}), ...(nextStore !== task.storeId ? { storeId: nextStore } : {}),
       title: trimmed, due: due || null, notes, ...(repeatChanged ? { recurrence } : {}), ...(reassigned ? { assignee: assignee || null } : {}),
       ...(moved ? { listId: listId || null } : {}), ...(progressed ? { status } : {}), ...(deferred ? { showFrom: nextFrom } : {}),
       ...(led ? { showBefore: nextBefore } : {}),
@@ -985,9 +1067,33 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
         {lists.length > 0 ? <label className="block space-y-1 text-sm"><span className="font-medium">List</span>
           <select aria-label="List" value={listId} disabled={!canWrite} onChange={e => setListId(e.currentTarget.value)} className={cn(FIELD, 'block w-full')}>
             <option value="">Tasks</option>
-            {lists.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+            {lists.map(l => <option key={l.id} value={l.id}>{l.projectId ? `${l.name} (project, to buy)` : l.name}</option>)}
             {listId && !lists.some(l => l.id === listId) ? <option value={listId}>A list no longer there</option> : null}
           </select></label> : null}
+        {projects.length > 0 || task.projectId ? <div className="space-y-1 text-sm">
+          <label className="block space-y-1"><span className="font-medium">Project</span>
+            <select aria-label="Project" value={projectId} disabled={!canWrite} onChange={e => setProjectId(e.currentTarget.value)} className={cn(FIELD, 'block w-full')}>
+              <option value="">No project</option>
+              {projects.map(p => <option key={p.id} value={p.id}>{p.emoji ? `${p.emoji} ` : ''}{p.name}</option>)}
+              {projectId && !projects.some(p => p.id === projectId) ? <option value={projectId}>A project no longer there</option> : null}
+            </select></label>
+          {projectId && !toBuy ? <label className="flex items-center gap-2">
+            <Checkbox checked={milestone} disabled={!canWrite} onCheckedChange={value => setMilestone(value === true)} aria-label="Milestone" />
+            A milestone: a point in the project, shown on its timeline</label> : null}
+        </div> : null}
+        {toBuy ? <div className="grid grid-cols-2 gap-2 text-sm">
+          <label className="block space-y-1"><span className="font-medium">Where to buy</span>
+            <select aria-label="Where to buy" value={storeType} disabled={!canWrite} onChange={e => setStoreType(e.currentTarget.value)} className={cn(FIELD, 'block w-full')}>
+              <option value="">Not said</option>
+              {STORE_TYPES.map(type => <option key={type} value={type}>{STORE_TYPE_NAMES[type].en}</option>)}
+            </select></label>
+          <label className="block space-y-1"><span className="font-medium">Only at</span>
+            <select aria-label="Only at" value={storeId} disabled={!canWrite} onChange={e => setStoreId(e.currentTarget.value)} className={cn(FIELD, 'block w-full')}>
+              <option value="">Any store</option>
+              {stores.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              {storeId && !stores.some(s => s.id === storeId) ? <option value={storeId}>A store no longer there</option> : null}
+            </select></label>
+        </div> : null}
         <label className="block space-y-1 text-sm"><span className="font-medium">Notes</span>
           <textarea value={notes} onChange={e => setNotes(e.currentTarget.value)} maxLength={10_000} rows={4} disabled={!canWrite}
             className="w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50" /></label>

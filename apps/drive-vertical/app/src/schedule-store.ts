@@ -13,8 +13,8 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
-  ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar,
-  type CalendarEvent, type Task, type TaskList, type TaskPerson, type TaskSettings,
+  ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar, readShopping,
+  type CalendarEvent, type Project, type Store, type Task, type TaskList, type TaskPerson, type TaskSettings,
 } from './api';
 import { onReset, onSettled } from './pending-writes';
 import { landedSchedule, patchEvents, patchTasks, type SchedulePatch } from './schedule-writes';
@@ -35,6 +35,17 @@ export interface SavedSchedule {
   settings?: TaskSettings | null;
   /** Lists read on their own, by id: a shopping list is in no other read. */
   onList: Record<string, Task[]>;
+  /** A project's tasks and things to buy, by project id, as read for its page. */
+  onProject: Record<string, Task[]>;
+  /** The space's projects; null until read. */
+  projects: Project[] | null;
+  /** The space's stores; null until read. */
+  stores: Store[] | null;
+  /**
+   * Every open thing to buy in the space, on every shopping list and project, as last read
+   * together: what a store is sorted from, with or without a connection. Null until read.
+   */
+  toBuy: Task[] | null;
   events: CalendarEvent[];
   /** The tasks the calendar shows on their due dates. */
   due: Task[];
@@ -198,7 +209,8 @@ onReset(() => {
 // What a read or a save leaves behind
 
 const blank: SavedSchedule = {
-  me: null, canWrite: false, tasks: null, lists: [], settings: null, onList: {}, events: [], due: [], read: [], people: null, unread: false,
+  me: null, canWrite: false, tasks: null, lists: [], settings: null, onList: {}, onProject: {}, projects: null, stores: null, toBuy: null,
+  events: [], due: [], read: [], people: null, unread: false,
 };
 const saved = (key: string): SavedSchedule => copy.spaces.get(key) ?? blank;
 
@@ -221,6 +233,9 @@ const onCalendar = (task: Task) => task.due !== null && !finished(task);
 /** Whether a read that names no list covers a task: every to-do list and no shopping list. */
 export const toDo = (task: Task, lists: readonly TaskList[]): boolean =>
   !lists.some(list => list.id === task.listId && list.kind === 'shopping');
+/** Whether a task is a thing to buy: on a shopping list. */
+export const buying = (task: Task, lists: readonly TaskList[]): boolean =>
+  lists.some(list => list.id === task.listId && list.kind === 'shopping');
 const listStands = (listId: string | null, lists: readonly TaskList[]) => listId === null || lists.some(list => list.id === listId);
 /** `rows` with what another read said of the same tasks, unless that is older than the row. */
 function broughtUpToDate(rows: Task[], read: readonly Task[]): Task[] {
@@ -265,15 +280,26 @@ export function tasksOn(schedule: SavedSchedule, listId: string): Task[] | null 
 
 function withTasks(
   before: SavedSchedule, answer: { tasks: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
-  listId?: string,
+  listId?: string, projectId?: string,
 ): SavedSchedule {
   const listed = new Set(answer.tasks.map(t => t.id));
   const lists = answer.lists ?? [];
-  const old = listId ? tasksOn(before, listId) : before.tasks?.filter(t => toDo(t, lists) && listStands(t.listId, lists));
+  const old = projectId ? before.onProject[projectId] : listId ? tasksOn(before, listId) : before.tasks?.filter(t => toDo(t, lists) && listStands(t.listId, lists));
   // A read of the open tasks says nothing about the finished ones: the saved ones stay.
   const done = show === 'open' ? (old ?? []).filter(t => finished(t) && !listed.has(t.id)) : [];
   const rows = [...answer.tasks, ...done];
   const next = { ...before, me: answer.me ?? null, canWrite: answer.canWrite, lists, settings: answer.settings ?? before.settings ?? null, unread: false };
+  // A project's read says everything about its rows and nothing about the rest, beyond bringing those up to date.
+  if (projectId) {
+    return {
+      ...next,
+      onProject: { ...before.onProject, [projectId]: rows },
+      tasks: before.tasks && broughtUpToDate(before.tasks, answer.tasks).filter(t => toDo(t, lists)),
+      onList: eachList(before.onList, (kept, id) => (listStands(id, lists) ? broughtUpToDate(kept, answer.tasks) : null)),
+      toBuy: before.toBuy && broughtUpToDate(before.toBuy, answer.tasks),
+      due: [...before.due.filter(t => t.projectId !== projectId && !listed.has(t.id)), ...answer.tasks.filter(onCalendar)],
+    };
+  }
   // One list read on its own says nothing about the others, beyond which of them there are.
   if (listId) {
     return {
@@ -319,7 +345,8 @@ function withCalendar(
 
 /** One saved change folded into a space's copy, or null when it is not about anything there. */
 function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): SavedSchedule | null {
-  const hasTask = (id: string) => [before.tasks ?? [], before.due, ...Object.values(before.onList)].some(rows => rows.some(t => t.id === id));
+  const hasTask = (id: string) => [before.tasks ?? [], before.due, before.toBuy ?? [], ...Object.values(before.onList), ...Object.values(before.onProject)]
+    .some(rows => rows.some(t => t.id === id));
   const hasEvent = (id: string) => before.events.some(e => e.id === id);
   if (patch.kind === 'event-add') return home ? { ...before, events: patchEvents(before.events, [patch], patch.space).sort(byStart) } : null;
   if (patch.kind === 'event-change' || patch.kind === 'event-remove') {
@@ -338,6 +365,9 @@ function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): 
     ...before,
     tasks: before.tasks && fold(before.tasks, t => toDo(t, before.lists)),
     onList: eachList(before.onList, (rows, listId) => fold(rows, t => t.listId === listId)),
+    onProject: Object.fromEntries(Object.entries(before.onProject).map(([id, rows]) => [id, fold(rows, t => t.projectId === id)])),
+    // Bought is no longer to buy: a store's list loses it once the tick is saved.
+    toBuy: before.toBuy && fold(before.toBuy, t => !finished(t) && buying(t, before.lists)),
     due: fold(before.due, onCalendar),
   };
 }
@@ -399,8 +429,40 @@ export function listRemoved(key: string, listId: string): void {
     lists: before.lists.filter(l => l.id !== listId),
     onList: eachList(before.onList, (rows, id) => (id === listId ? null : rows)),
     tasks: before.tasks && before.tasks.filter(elsewhere),
+    toBuy: before.toBuy && before.toBuy.filter(elsewhere),
     due: before.due.filter(elsewhere),
   }]]);
+}
+
+/** A project made, changed or read on its own: in the space's projects, where it stands among them. */
+export function projectChanged(key: string, project: Project): void {
+  saves++;
+  const before = saved(key);
+  keep([[key, { ...before, projects: [...(before.projects ?? []).filter(p => p.id !== project.id), project] }]]);
+}
+
+/** A project removed: its tasks stay without it, and its list stays as a list of the space's own. */
+export function projectRemoved(key: string, projectId: string): void {
+  saves++;
+  const before = saved(key);
+  const unlinked = (rows: Task[]) => rows.map(t => (t.projectId === projectId ? { ...t, projectId: null, milestone: false } : t));
+  const { [projectId]: _gone, ...onProject } = before.onProject;
+  keep([[key, {
+    ...before,
+    projects: before.projects && before.projects.filter(p => p.id !== projectId),
+    lists: before.lists.map(l => (l.projectId === projectId ? { ...l, projectId: null } : l)),
+    onProject,
+    tasks: before.tasks && unlinked(before.tasks),
+    onList: eachList(before.onList, unlinked),
+    toBuy: before.toBuy && unlinked(before.toBuy),
+    due: unlinked(before.due),
+  }]]);
+}
+
+/** The space's stores as changed here. */
+export function storesChanged(key: string, stores: Store[]): void {
+  saves++;
+  keep([[key, { ...saved(key), stores }]]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -461,12 +523,43 @@ export async function readPeople(): Promise<TaskPerson[] | null> {
  * The tasks of the space on screen: every to-do list, or `listId` alone. The space's people are
  * read apart (`readPeople`), so the rows never wait for them.
  */
-export async function refreshTasks(show: 'open' | 'all', listId?: string): Promise<void> {
+export async function refreshTasks(show: 'open' | 'all', listId?: string, projectId?: string): Promise<void> {
   const site = currentSite(), key = spaceKey(site);
-  // A list that is not found takes only itself: the rest of the space has not refused anything.
-  const refuse = (status: number) => (listId && status === 404 ? listRemoved(key, listId) : forgetSpace(key));
-  await read(`tasks:${key}:${listId ?? ''}`, refuse, () => listTasks(show, listId, site), (answer, ticket) => {
-    if (!refusedSince(key, ticket)) keep([[key, withTasks(saved(key), answer, show, listId)]]);
+  // A list or project that is not found takes only itself: the rest of the space has not refused anything.
+  const refuse = (status: number) => (status === 404 && projectId ? projectRemoved(key, projectId)
+    : listId && status === 404 ? listRemoved(key, listId) : forgetSpace(key));
+  await read(`tasks:${key}:${listId ?? ''}:${projectId ?? ''}`, refuse, () => listTasks(show, listId, site, projectId), (answer, ticket) => {
+    if (!refusedSince(key, ticket)) keep([[key, withTasks(saved(key), answer, show, listId, projectId)]]);
+  });
+}
+
+/**
+ * Every open thing to buy in the space on screen, with its lists, projects and stores: what the
+ * store view and the projects are drawn from, saved so a shop without a signal still shows them.
+ */
+export async function refreshShopping(): Promise<void> {
+  const site = currentSite(), key = spaceKey(site);
+  // Only a refusal of the space takes its copy: a server without this read (404) says nothing about the rest.
+  const refuse = (status: number) => { if (status === 403) forgetSpace(key); };
+  const load = async () => {
+    const answer = await readShopping(site);
+    if (!Array.isArray(answer?.items) || !Array.isArray(answer.lists) || !Array.isArray(answer.projects) || !Array.isArray(answer.stores)) {
+      throw new Error('The server answered the shopping read with something else.');
+    }
+    return answer;
+  };
+  await read(`shopping:${key}`, refuse, load, (answer, ticket) => {
+    if (refusedSince(key, ticket)) return;
+    const before = saved(key);
+    keep([[key, {
+      ...before, me: answer.me, canWrite: answer.canWrite, lists: answer.lists, projects: answer.projects, stores: answer.stores,
+      toBuy: answer.items, unread: false,
+      // The items it read are the newest there are; the rest of the copy is brought up to them.
+      tasks: before.tasks && broughtUpToDate(before.tasks, answer.items),
+      onList: eachList(before.onList, (rows, id) => (listStands(id, answer.lists) ? broughtUpToDate(rows, answer.items) : null)),
+      onProject: Object.fromEntries(Object.entries(before.onProject).filter(([id]) => answer.projects.some(p => p.id === id))
+        .map(([id, rows]) => [id, broughtUpToDate(rows, answer.items)])),
+    }]]);
   });
 }
 
@@ -521,8 +614,9 @@ export function monthsAround(month: string): DateRange {
 const PREFETCH_LISTS = 10;
 
 async function prefetchTasks(): Promise<void> {
-  await refreshTasks('all');
-  const shopping = saved(spaceKey()).lists.filter(list => list.kind === 'shopping').slice(0, PREFETCH_LISTS);
+  await Promise.allSettled([refreshTasks('all'), refreshShopping()]);
+  // A project's list is read with its project, and its items with everything to buy.
+  const shopping = saved(spaceKey()).lists.filter(list => list.kind === 'shopping' && !list.projectId).slice(0, PREFETCH_LISTS);
   await Promise.allSettled(shopping.map(list => refreshTasks('all', list.id)));
 }
 

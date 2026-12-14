@@ -7,10 +7,18 @@
  */
 export const TASKS_APP = 'canopy:tasks';
 export const CALENDAR_APP = 'canopy:calendar';
+export const PROJECTS_APP = 'canopy:projects';
+export const STORE_APP = 'canopy:store';
 
+/**
+ * `worksOffline`: drawn from this device's copy alone, so it opens without a connection — the
+ * store view is for a shop with no signal, and a project's page is what you look at there.
+ */
 export const BUILTIN_APPS = [
-  { id: TASKS_APP, icon: 'check-square', label: 'Tasks' },
-  { id: CALENDAR_APP, icon: 'calendar', label: 'Calendar' },
+  { id: TASKS_APP, icon: 'check-square', label: 'Tasks', worksOffline: false },
+  { id: CALENDAR_APP, icon: 'calendar', label: 'Calendar', worksOffline: false },
+  { id: PROJECTS_APP, icon: 'projects', label: 'Projects', worksOffline: true },
+  { id: STORE_APP, icon: 'store', label: 'At the store', worksOffline: true },
 ] as const;
 
 export type BuiltinApp = (typeof BUILTIN_APPS)[number];
