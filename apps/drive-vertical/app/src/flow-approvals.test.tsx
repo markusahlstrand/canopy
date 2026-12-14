@@ -27,7 +27,10 @@ type Item = { space: string; flowId: string; fileId: string; versionId: string; 
  * The flow routes, keeping each delivery's state: a decision moves it only from 'proposed', as the
  * route's guard does. `refuse` names documents the space will not let the caller decide.
  */
-function server(proposals: DeliveryView[], refuse: Record<string, string> = {}, hold?: (request: number) => Promise<void>) {
+function server(proposals: DeliveryView[], refuse: Record<string, string> = {}, hold?: (request: number) => Promise<void>, { across }: {
+  /** How many a read across all flows answers at most, as the route can when it caps a space before dropping flows the caller can't see. */
+  across?: number;
+} = {}) {
   const states = new Map(proposals.map((p) => [p.fileId, p.state as string]));
   const decided: { items?: Item[]; single?: Item }[] = [];
   const decideOne = (item: Item): DecisionResult => {
@@ -45,9 +48,11 @@ function server(proposals: DeliveryView[], refuse: Record<string, string> = {}, 
     if (at.pathname.endsWith('/flows') && method === 'GET') return Response.json({ flows: [flow], spaces: [{ slug: 'qonto', name: 'Qonto' }, { slug: 'a3', name: 'a3doc' }] });
     if (at.pathname.endsWith('/flow-deliveries')) {
       const now = proposals.map((p) => ({ ...p, state: states.get(p.fileId) as DeliveryView['state'] }));
-      const listed = at.searchParams.get('state') === 'proposed' ? now.filter((p) => p.state === 'proposed') : now;
+      const flowId = at.searchParams.get('flowId');
+      const listed = (at.searchParams.get('state') === 'proposed' ? now.filter((p) => p.state === 'proposed') : now).filter((p) => !flowId || p.flowId === flowId);
       // As the route does: the latest `limit`, no more.
-      return Response.json({ deliveries: listed.slice(0, Number(at.searchParams.get('limit') ?? 50)) });
+      const limit = Math.min(Number(at.searchParams.get('limit') ?? 50), flowId || across === undefined ? Infinity : across);
+      return Response.json({ deliveries: listed.slice(0, limit) });
     }
     if (at.pathname.endsWith('/flow-deliveries/decide')) {
       const body = JSON.parse(String(init!.body)) as { items?: Item[] } & Item;
@@ -57,6 +62,7 @@ function server(proposals: DeliveryView[], refuse: Record<string, string> = {}, 
         return Response.json({ results: body.items.map(decideOne) });
       }
       decided.push({ single: body });
+      await hold?.(decided.length);
       const result = decideOne(body);
       return result.ok ? Response.json({ ...body, state: result.state }) : Response.json({ detail: result.error }, { status: result.status });
     }
@@ -314,6 +320,70 @@ describe('documents waiting for approval, in the file table', () => {
     await screen.findByText('Flow deleted.');
     await shows(0);
     expect(proposedReads).toBe(before + 1);
+  });
+
+  it('a filtered “all” reads on flow by flow, past a page of other spaces’ proposals', async () => {
+    // Newest first: one Qonto proposal, then a page of another space's, then more of Qonto's.
+    const other = (fileId: string) => proposal(fileId, { space: 'b', flowId: 'f2', flowName: 'Elsewhere', filedIn: undefined });
+    const { decided, states } = server([proposal('q1'), other('b1'), other('b2'), other('b3'), proposal('q2'), proposal('q3')]);
+    const include = { key: 'qonto', test: (d: DeliveryView) => d.space === 'qonto' };
+    render(<FlowApprovals limit={2} include={include} flowIds={['f1']} spaceName={(slug) => slug} refresh="" onDecided={() => {}} onOpen={() => {}} />);
+    await shows(1);
+    fireEvent.click(headerButton());
+    fireEvent.click(within(await confirmation('Approve all 1+ waiting documents?')).getByRole('button', { name: 'Approve 1+' }));
+    await screen.findByText('Approved 3 of 3. They run in a moment.');
+    expect(decided.flatMap((d) => d.items!.map((i) => i.fileId))).toEqual(['q1', 'q2', 'q3']);
+    // The other space's proposals were never in it.
+    expect(['b1', 'b2', 'b3'].map((f) => states.get(f))).toEqual(['proposed', 'proposed', 'proposed']);
+  });
+
+  it('a short look across all flows is not taken as the end of “all”', async () => {
+    // The route answers one at a time across flows (its per-space cap), all of a flow when asked for one.
+    const { decided } = server([proposal('a'), proposal('b'), proposal('c', { flowId: 'f2', flowName: 'Other' })], {}, undefined, { across: 1 });
+    render(<FlowApprovals flowIds={['f1', 'f2']} include={null} spaceName={(slug) => slug} refresh="" onDecided={() => {}} onOpen={() => {}} />);
+    await shows(1);
+    // One listed and no sign of more: the question says one…
+    fireEvent.click(headerButton());
+    fireEvent.click(within(await confirmation('Approve all 1 waiting document?')).getByRole('button', { name: 'Approve 1' }));
+    // …but "all" decides every one waiting.
+    await screen.findByText('Approved 3 of 3. They run in a moment.');
+    expect(decided.flatMap((d) => d.items!.map((i) => i.fileId))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('without its flows, “all” reads across them until a look has nothing new', async () => {
+    const { decided } = server([proposal('a'), proposal('b'), proposal('c', { flowId: 'f2', flowName: 'Other' })], {}, undefined, { across: 1 });
+    render(<FlowApprovals include={null} spaceName={(slug) => slug} refresh="" onDecided={() => {}} onOpen={() => {}} />);
+    await shows(1);
+    fireEvent.click(headerButton());
+    fireEvent.click(within(await confirmation('Approve all 1 waiting document?')).getByRole('button', { name: 'Approve 1' }));
+    await screen.findByText('Approved 3 of 3. They run in a moment.');
+    expect(decided.flatMap((d) => d.items!.map((i) => i.fileId))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('a row still deciding holds the header back, so its late answer can’t overwrite a bulk result', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const { decided } = server([proposal('one'), proposal('two')], {}, (request) => (request === 1 ? held : Promise.resolve()));
+    render(<FlowsDialog open onOpenChange={() => {}} />);
+    await shows(2);
+    fireEvent.click(screen.getByRole('button', { name: 'Approve one.pdf' }));
+    await waitFor(() => expect((headerButton() as HTMLButtonElement).disabled).toBe(true));
+    release();
+    await screen.findByText('Approved. It runs in a moment.');
+    await waitFor(() => expect((headerButton() as HTMLButtonElement).disabled).toBe(false));
+    expect(decided).toHaveLength(1);
+  });
+
+  it('a changed filter takes back an open confirmation', async () => {
+    const { decided } = server([proposal('one'), proposal('two', { space: 'a3' })]);
+    const props = { spaceName: (slug: string) => slug, refresh: '', onDecided: () => {}, onOpen: () => {} };
+    const { rerender } = render(<FlowApprovals {...props} include={null} />);
+    await shows(2);
+    fireEvent.click(headerButton());
+    await confirmation('Approve all 2 waiting documents?');
+    rerender(<FlowApprovals {...props} include={{ key: 'a3', test: (d) => d.space === 'a3' }} />);
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(decided).toHaveLength(0);
   });
 
   it('on a phone: the header decides all, each row has its own icon buttons, and rows can still be ticked', async () => {

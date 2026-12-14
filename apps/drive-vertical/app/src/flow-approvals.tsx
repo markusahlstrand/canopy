@@ -98,15 +98,26 @@ export function flowsOf(rows: readonly DeliveryView[]): { flow: string; count: n
 export interface Refusal { id: string; name: string; why: string }
 /** A decision in flight, or the last one's outcome. `stopped` says why "all" ended before the last look. */
 interface Progress { decision: Decision; done: number; total: number; refused: Refusal[]; running: boolean; stopped?: string }
-/** A header decision waiting for its yes. */
-interface Asking { decision: Decision; scope: Scope; rows: ApprovalRow[]; more: boolean }
+/**
+ * What "all" covers, fixed when it is asked: the list's filter then, and the flows to read on
+ * from (all of them, absent). A filter changed while it runs does not change what it decides.
+ */
+interface Covers { test: ((d: DeliveryView) => boolean) | null; flowIds: readonly string[] | null }
+/** A header decision waiting for its yes. `covers` is set for "all": it reads on past `rows`. */
+interface Asking { decision: Decision; scope: Scope; rows: ApprovalRow[]; more: boolean; covers: Covers | null }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error)) || 'That did not work.';
 
-export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, onRunning, chunk = APPROVAL_CHUNK, limit = APPROVALS_LIMIT }: {
+export function FlowApprovals({ spaceName, include, flowIds, refresh, onDecided, onOpen, onRunning, chunk = APPROVAL_CHUNK, limit = APPROVALS_LIMIT }: {
   spaceName: (slug: string) => string;
   /** Which proposals to show (the dialog's space filter), or all. `include.key` changes when it does. */
   include: { key: string; test: (d: DeliveryView) => boolean } | null;
+  /**
+   * The flows whose proposals this list covers (with a filter, the flows it shows). "All" reads
+   * on one flow at a time: the route filters a flow at its source, so a short answer there means
+   * that flow has no more. Absent, it reads everything until a look has nothing new.
+   */
+  flowIds?: readonly string[];
   /** Changes when there may be news: the table reads the proposals again, unless a decision is running. */
   refresh: string;
   /** A decision was made: what flows did lately has changed. */
@@ -148,9 +159,9 @@ export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, 
   /** Rows deciding on their own, so a second click on one does nothing. */
   const rowsBusy = useRef(new Set<string>());
 
-  /** The waiting proposals, read afresh: as many as one look reads. */
-  const look = async () => {
-    const answer = await flowDeliveries({ state: 'proposed', limit: latest.current.limit });
+  /** The waiting proposals (of one flow, or all), read afresh: as many as one look reads. */
+  const look = async (flowId?: string) => {
+    const answer = await flowDeliveries({ state: 'proposed', limit: latest.current.limit, ...(flowId ? { flowId } : {}) });
     return { rows: answer.filter((d) => d.state === 'proposed').map(rowOf), capped: answer.length >= latest.current.limit };
   };
 
@@ -183,12 +194,15 @@ export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, 
   };
 
   /**
-   * Decide `first` in batches, each row answered ok or refused with why. For "all", a full look
-   * means there may be more than were listed: read again, and decide what that look has that
-   * this run hasn't tried, until a look comes back short or with nothing new.
+   * Decide `first` in batches, each row answered ok or refused with why. For "all" (`covers`),
+   * the list may not have held every waiting document (one look reads at most `limit`, and the
+   * route caps each space before it drops flows the caller can't see), so it reads on: one flow
+   * at a time, deciding what each look has that this run hasn't tried, until that flow's look
+   * comes back short or with nothing new.
    */
-  const run = async (decision: Decision, first: ApprovalRow[], more: boolean) => {
-    if (busy.current) return;
+  const run = async (decision: Decision, first: ApprovalRow[], covers: Covers | null) => {
+    // One decision at a time, a row's own included: a late answer would overwrite this one's.
+    if (busy.current || rowsBusy.current.size) return;
     busy.current = true;
     setRunning(true);
     setAsking(null);
@@ -198,30 +212,37 @@ export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, 
     let done = 0, total = first.length, stopped: string | undefined;
     setProgress({ decision, done, total, refused: [], running: true });
     const size = Math.max(1, Math.min(latest.current.chunk, DECIDE_BATCH_LIMIT));
-    let queue = first;
+    const decideAll = async (queue: ApprovalRow[]) => {
+      for (let i = 0; i < queue.length; i += size) {
+        const part = queue.slice(i, i + size);
+        for (const row of part) tried.add(row.id);
+        let results: Awaited<ReturnType<typeof decideDeliveries>> | null = null;
+        let failure: unknown = null;
+        try { results = await decideDeliveries(part.map((r) => decisionOf(r, decision))); } catch (error) { failure = error; }
+        part.forEach((row, j) => {
+          const result = results?.[j];
+          if (result?.ok) return;
+          refused.push({ id: row.id, name: nameOf(row), why: result ? result.error : messageOf(failure) });
+        });
+        done += part.length;
+        setProgress({ decision, done, total, refused: [...refused], running: true });
+      }
+    };
     try {
-      while (queue.length) {
-        for (let i = 0; i < queue.length; i += size) {
-          const part = queue.slice(i, i + size);
-          for (const row of part) tried.add(row.id);
-          let results: Awaited<ReturnType<typeof decideDeliveries>> | null = null;
-          let failure: unknown = null;
-          try { results = await decideDeliveries(part.map((r) => decisionOf(r, decision))); } catch (error) { failure = error; }
-          part.forEach((row, j) => {
-            const result = results?.[j];
-            if (result?.ok) return;
-            refused.push({ id: row.id, name: nameOf(row), why: result ? result.error : messageOf(failure) });
-          });
-          done += part.length;
-          setProgress({ decision, done, total, refused: [...refused], running: true });
+      await decideAll(first);
+      if (covers) {
+        reading: for (const flowId of covers.flowIds ?? [undefined]) {
+          for (;;) {
+            let next: Awaited<ReturnType<typeof look>>;
+            try { next = await look(flowId); } catch (error) { stopped = `Couldn’t look for more waiting documents: ${messageOf(error)}`; break reading; }
+            const fresh = next.rows.filter((r) => !tried.has(r.id) && (!covers.test || covers.test(r)));
+            if (!fresh.length) break;
+            total += fresh.length;
+            await decideAll(fresh);
+            // A flow's own look is whole when short; a look over all flows may not be.
+            if (flowId && !next.capped) break;
+          }
         }
-        if (!more) break;
-        let next: Awaited<ReturnType<typeof look>>;
-        try { next = await look(); } catch (error) { stopped = `Couldn’t look for more waiting documents: ${messageOf(error)}`; break; }
-        const test = latest.current.include?.test;
-        queue = next.rows.filter((r) => !tried.has(r.id) && (!test || test(r)));
-        more = next.capped;
-        total += queue.length;
       }
     } finally {
       setProgress({ decision, done, total, refused, running: false, ...(stopped ? { stopped } : {}) });
@@ -329,10 +350,14 @@ export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, 
   const ask = (decision: Decision, scope: Scope) => {
     const covered = scope === 'all' ? shown : picked;
     if (!covered.length) return;
-    setAsking({ decision, scope, rows: covered, more: scope === 'all' && more });
+    const covers = scope === 'all' ? { test: include?.test ?? null, flowIds: flowIds ?? null } : null;
+    setAsking({ decision, scope, rows: covered, more: scope === 'all' && more, covers });
   };
+  // What a confirmation names is what it decides: a changed filter takes the question back.
+  useEffect(() => { setAsking(null); }, [filterKey]);
 
   const decideInSheet = async (row: ApprovalRow, decision: Decision) => {
+    if (busy.current) return;
     setSheetBusy(true); setSheetError(null);
     try {
       await decideOne(row, decision);
@@ -345,7 +370,7 @@ export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, 
   const verb = progress ? VERB[progress.decision] : null;
   const scopeWord = picked.length ? 'selected' : 'all';
   const scopeCount = picked.length ? String(picked.length) : allCount;
-  const locked = running || !!asking;
+  const locked = running || !!asking || busyRows.size > 0;
   return (
     <section aria-label="Waiting for approval" className="space-y-2" hidden={loaded && !shown.length && !progress}>
       {shown.length ? <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,7 +405,7 @@ export function FlowApprovals({ spaceName, include, refresh, onDecided, onOpen, 
         </div>
       </div> : null}
       {asking ? <Confirm asking={asking} limit={limit} filtered={!!include} onCancel={() => setAsking(null)}
-        onConfirm={() => void run(asking.decision, asking.rows, asking.more)} /> : null}
+        waiting={busyRows.size > 0} onConfirm={() => void run(asking.decision, asking.rows, asking.covers)} /> : null}
       {progress && verb ? (
         <div className="space-y-1 text-sm">
           <p role="status">{summary(progress)}</p>
@@ -489,8 +514,11 @@ function RowDecisions({ name, narrow, disabled, onDecide }: { name: string; narr
 }
 
 /** "Approve 12 documents?", with which flows they are in and where they would go. */
-function Confirm({ asking, limit, filtered, onConfirm, onCancel }: {
-  asking: Asking; limit: number; filtered: boolean; onConfirm: () => void; onCancel: () => void;
+function Confirm({ asking, limit, filtered, waiting, onConfirm, onCancel }: {
+  asking: Asking; limit: number; filtered: boolean;
+  /** A row's own decision is still out: the yes waits for it. */
+  waiting: boolean;
+  onConfirm: () => void; onCancel: () => void;
 }) {
   const { decision, scope, rows, more } = asking;
   const verb = VERB[decision];
@@ -517,7 +545,7 @@ function Confirm({ asking, limit, filtered, onConfirm, onCancel }: {
       {more ? <p className="text-xs text-muted-foreground">More than {limit} are waiting. After these, the rest are read {limit} at a time and {decision === 'approve' ? 'approved' : 'dismissed'} too, until none are left.</p> : null}
       {scope === 'all' && filtered ? <p className="text-xs text-muted-foreground">Only those the Space filter below shows.</p> : null}
       <div className="flex flex-wrap gap-2 pt-1">
-        <Button type="button" size="sm" variant={decision === 'approve' ? 'default' : 'destructive'} autoFocus onClick={onConfirm}>{verb.verb} {count}</Button>
+        <Button type="button" size="sm" variant={decision === 'approve' ? 'default' : 'destructive'} autoFocus disabled={waiting} onClick={onConfirm}>{verb.verb} {count}</Button>
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
       </div>
     </div>

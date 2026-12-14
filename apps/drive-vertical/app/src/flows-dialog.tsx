@@ -153,7 +153,7 @@ export function FlowsDialog({ open, onOpenChange, space = null, here = null, onO
         ) : (
           <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4 text-sm">
             {!list ? (error ? null : <p role="status" className="text-muted-foreground">Loading flows…</p>) : <>
-              <FlowApprovals spaceName={spaceName} include={include} refresh={lately}
+              <FlowApprovals spaceName={spaceName} include={include} flowIds={shown.map((f) => f.id)} refresh={lately}
                 onDecided={() => void load()} onOpen={openDocument} onRunning={setDeciding} />
 
               <section aria-label="Flows" className="space-y-2">
