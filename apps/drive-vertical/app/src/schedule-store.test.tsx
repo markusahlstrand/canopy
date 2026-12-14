@@ -15,7 +15,7 @@ import { SaveFailures } from './save-status';
 
 const stamps = { createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1 };
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
-  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null,
+  notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null, projectId: null, milestone: false, storeType: null, storeId: null, 
   ...stamps, ...over,
 });
 const event = (over: Partial<CalendarEvent> & { id: string; title: string }): CalendarEvent => ({
@@ -308,7 +308,7 @@ describe('saved changes', () => {
 });
 
 describe('lists in the copy', () => {
-  const shop: TaskList = { id: 'l1', name: 'Groceries', kind: 'shopping', openCount: 1, ...stamps };
+  const shop: TaskList = { id: 'l1', name: 'Groceries', kind: 'shopping', projectId: null, openCount: 1, ...stamps };
   const errands: TaskList = { ...shop, id: 'l2', name: 'Errands', kind: 'tasks' };
   const bananas = task({ id: 'i1', title: 'Bananas', listId: 'l1', due: '2026-12-03' });
   const parcel = task({ id: 't1', title: 'Post the parcel', listId: 'l2' });

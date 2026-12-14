@@ -41,6 +41,8 @@ import {
   updateEventInput, updateTaskInput, updateTaskListInput,
 } from './scheduling.js';
 export * from './shopping.js';
+export * from './projects.js';
+import { createProjectInput, createStoreInput, project, shoppingRead, store, storeView, updateProjectInput, updateStoreInput } from './projects.js';
 
 /**
  * One path segment: a folder or file name, never a path.
@@ -210,6 +212,12 @@ export const driveEntities = defineEntities({
       show_from: z.string().nullable(),
       /** How long before it is due it shows (`P3D`, `P2W`, `always`); null follows the space. */
       show_before: z.string().nullable(),
+      /** The project it belongs to, and whether it marks a point in it (`spec/projects.ts`). */
+      project_id: z.string().nullable(),
+      milestone: z.number().int().min(0).max(1),
+      /** Where to buy it: a kind of shop, or the one store it is pinned to. */
+      store_type: z.string().nullable(),
+      store_id: z.string().nullable(),
     }),
     erasable: ['title', 'notes'],
   },
@@ -235,8 +243,41 @@ export const driveEntities = defineEntities({
       id: z.string(), name: z.string(), kind: z.string(),
       created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
       revision: z.number().int(), deleted_at: z.string().nullable(),
+      /** The project this is the to-buy list of; null for a list of the space's own. */
+      project_id: z.string().nullable(),
     }),
     erasable: ['name'],
+  },
+
+  /**
+   * Something the space is working towards (`spec/projects.ts`): space-wide like its tasks. Its
+   * tasks name it; what it needs bought is on its own shopping list (`list_id`); what was found out
+   * for it is in its folder of the drive (`folder_id`). Removed is `deleted_at`.
+   */
+  project: {
+    table: 'drive_projects',
+    fields: z.object({
+      id: z.string(), name: z.string(), description: z.string(), notes: z.string(),
+      status: z.string(), start_date: z.string().nullable(), target_date: z.string().nullable(),
+      emoji: z.string().nullable(), color: z.string().nullable(),
+      folder_id: z.string().nullable(), list_id: z.string().nullable(),
+      created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
+      revision: z.number().int(), deleted_at: z.string().nullable(),
+    }),
+    erasable: ['name', 'description', 'notes'],
+  },
+
+  /**
+   * A store the space shops at (`spec/projects.ts`): a chain and the kinds of thing it sells
+   * (`types`, a JSON array of store types). Seeded with common Spanish and Swedish chains.
+   */
+  store: {
+    table: 'drive_stores',
+    fields: z.object({
+      id: z.string(), name: z.string(), types: z.string(),
+      created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
+      revision: z.number().int(), deleted_at: z.string().nullable(),
+    }),
   },
 
   /**
@@ -1105,14 +1146,18 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * no date. `show: 'all'` adds the most recently finished. Space-wide: read with the space.
    * `me` is the caller's principal here, so a list can tell which tasks are theirs.
    *
-   * `listId` reads one list; left out, every to-do list but no shopping list. `lists` are the
+   * `listId` reads one list; left out, every to-do list but no shopping list. `projectId` reads a
+   * project's tasks and its things to buy, on whichever lists they are. `lists` are the
    * space's lists beside its own, whichever is read. `settings` say how far ahead the list looks:
    * every open task is returned, and a reader shows what is not yet due to be seen as Later.
    */
   'drive/list-tasks': {
     summary: "List the space's tasks",
     permission: 'drive:read',
-    input: z.object({ show: z.enum(['open', 'all']).optional(), listId: z.string().min(1).max(100).optional() }),
+    input: z.object({
+      show: z.enum(['open', 'all']).optional(), listId: z.string().min(1).max(100).optional(),
+      projectId: z.string().min(1).max(100).optional().describe("A project's tasks and things to buy, on any list"),
+    }),
     output: z.object({ tasks: z.array(task), lists: z.array(taskList), settings: taskSettings, canWrite: z.boolean(), me: z.string() }),
     http: { method: 'GET', path: '/tasks' },
   },
@@ -1194,6 +1239,113 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ listId: z.string(), key: z.string().min(1).max(500) }),
     output: z.object({ until: z.string() }),
     http: { method: 'POST', path: '/task-lists/{listId}/snoozes' },
+  },
+  /**
+   * The space's projects (`spec/projects.ts`), active and planned first, each with how much of it
+   * is done and how much is still to buy. Space-wide, like its tasks.
+   */
+  'drive/list-projects': {
+    summary: "List the space's projects",
+    permission: 'drive:read',
+    input: z.object({}),
+    output: z.object({ projects: z.array(project), canWrite: z.boolean(), me: z.string() }),
+    http: { method: 'GET', path: '/projects' },
+  },
+  'drive/get-project': {
+    summary: 'Read one project',
+    permission: 'drive:read',
+    input: z.object({ projectId: z.string() }),
+    output: project,
+    http: { method: 'GET', path: '/projects/{projectId}' },
+  },
+  /**
+   * A new project, with its own shopping list for what it needs bought and its own folder
+   * (`Projects/<name>`) in the space's drive for what is found out for it. A space whose drive
+   * mirrors a source that cannot make folders gets the project without one.
+   */
+  'drive/create-project': {
+    summary: 'Start a project in the space',
+    permission: 'drive:write',
+    input: createProjectInput,
+    output: project,
+    http: { method: 'POST', path: '/projects' },
+  },
+  /** Change a project the caller read: refused as a conflict when someone changed it since. */
+  'drive/update-project': {
+    summary: 'Change a project, or its notes',
+    permission: 'drive:write',
+    input: updateProjectInput,
+    output: project,
+    http: { method: 'PATCH', path: '/projects/{projectId}' },
+    patchException: 'A partial edit names the revision it read; without it two people editing the same entry would silently overwrite each other.',
+  },
+  /**
+   * Remove a project and nothing else: its tasks and things to buy stay where they are without
+   * it, its own list stays as a shopping list under its name, and its folder stays in the drive.
+   */
+  'drive/delete-project': {
+    summary: 'Remove a project, keeping its tasks, list and folder',
+    permission: 'drive:write',
+    input: z.object({ projectId: z.string() }),
+    output: z.object({ ok: z.literal(true) }),
+    http: { method: 'DELETE', path: '/projects/{projectId}' },
+  },
+  /** The stores the space shops at, by name, and the kinds of thing each sells. */
+  'drive/list-stores': {
+    summary: "List the space's stores",
+    permission: 'drive:read',
+    input: z.object({}),
+    output: z.object({ stores: z.array(store), canWrite: z.boolean() }),
+    http: { method: 'GET', path: '/stores' },
+  },
+  'drive/create-store': {
+    summary: 'Add a store the space shops at',
+    permission: 'drive:write',
+    input: createStoreInput,
+    output: store,
+    http: { method: 'POST', path: '/stores' },
+  },
+  'drive/update-store': {
+    summary: 'Rename a store, or change what it sells',
+    permission: 'drive:write',
+    input: updateStoreInput,
+    output: store,
+    http: { method: 'PATCH', path: '/stores/{storeId}' },
+    patchException: 'A partial edit names the revision it read; without it two people editing the same entry would silently overwrite each other.',
+  },
+  /** Remove a store. Items pinned to it are no longer pinned, and keep their store type. */
+  'drive/delete-store': {
+    summary: 'Remove a store',
+    permission: 'drive:write',
+    input: z.object({ storeId: z.string() }),
+    output: z.object({ ok: z.literal(true) }),
+    http: { method: 'DELETE', path: '/stores/{storeId}' },
+  },
+  /**
+   * Every open thing to buy in the space, on every shopping list and for every project, with the
+   * lists, projects and stores needed to sort them by store. A device keeps it to sort them in a
+   * shop without a connection.
+   */
+  'drive/shopping': {
+    summary: 'Everything still to buy in the space',
+    permission: 'drive:read',
+    input: z.object({
+      after: z.string().min(1).max(200).optional().describe("The previous page's `next`: the items after those, with the same lists, projects and stores"),
+    }),
+    output: shoppingRead,
+    http: { method: 'GET', path: '/shopping' },
+  },
+  /**
+   * Standing in a store: every unbought item, on every shopping list and for every project, that
+   * this store sells (by type, or pinned to it), under the project or list it is for. Ticking one
+   * off is `drive/update-task` on the item itself.
+   */
+  'drive/store-view': {
+    summary: 'What to buy in one store',
+    permission: 'drive:read',
+    input: z.object({ storeId: z.string() }),
+    output: storeView,
+    http: { method: 'GET', path: '/stores/{storeId}/items' },
   },
   /**
    * What the space's calendar shows between two local dates (`to` exclusive): its events, and

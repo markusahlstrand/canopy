@@ -181,6 +181,21 @@ describe('the assistant MCP endpoint', () => {
     for (const t of driveTools) expect(t.inputSchema.required ?? [], t.name).toContain('space');
   });
 
+  it('offers projects, stores and the store view as tools, and a project and a store on a task', async () => {
+    const res = await harness().rpc('tools/list');
+    const { result } = await res.json() as { result: { tools: { name: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }[] } };
+    const byName = new Map(result.tools.map((t) => [t.name, t]));
+    for (const name of ['drive_list-projects', 'drive_get-project', 'drive_create-project', 'drive_update-project', 'drive_delete-project',
+      'drive_list-stores', 'drive_create-store', 'drive_update-store', 'drive_delete-store', 'drive_shopping', 'drive_store-view']) {
+      expect(byName.get(name)?.inputSchema.required ?? [], name).toContain('space');
+    }
+    expect(byName.get('drive_store-view')!.inputSchema.required).toContain('storeId');
+    expect(Object.keys(byName.get('drive_list-tasks')!.inputSchema.properties)).toContain('projectId');
+    for (const name of ['drive_create-task', 'drive_update-task']) {
+      expect(Object.keys(byName.get(name)!.inputSchema.properties), name).toEqual(expect.arrayContaining(['projectId', 'milestone', 'storeType', 'storeId']));
+    }
+  });
+
   it('answers 401 with a challenge when nobody is signed in, so the client starts its sign-in', async () => {
     const res = await harness().rpc('tools/list', undefined, { 'content-type': 'application/json' });
     expect(res.status).toBe(401);

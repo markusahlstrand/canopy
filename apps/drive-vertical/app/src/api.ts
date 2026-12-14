@@ -925,13 +925,18 @@ export type TaskList = import('@canopy/scope-drive/spec/model').TaskList;
 export type TaskListKind = import('@canopy/scope-drive/spec/model').TaskListKind;
 export type TaskSettings = import('@canopy/scope-drive/spec/model').TaskSettings;
 export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEvent;
+export type Project = import('@canopy/scope-drive/spec/model').Project;
+export type ProjectStatus = import('@canopy/scope-drive/spec/model').ProjectStatus;
+export type Store = import('@canopy/scope-drive/spec/model').Store;
+export type StoreType = import('@canopy/scope-drive/spec/model').StoreType;
+export type ShoppingRead = import('@canopy/scope-drive/spec/model').ShoppingRead;
 /**
  * The space's tasks: open ones soonest due first; `all` adds the most recently finished. `me` is
  * who the caller is in this space, which is what a task's `assignee` is compared against.
  */
-export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite = site) =>
+export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite = site, projectId?: string) =>
   call<{ tasks: Task[]; lists: TaskList[]; settings: TaskSettings; canWrite: boolean; me: string }>(
-    `/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}`, undefined, selectedSite);
+    `/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`, undefined, selectedSite);
 export type { AllTasks, SpaceTasks, TaskPerson } from '../../src/task-routes';
 /** The tasks of every space this login can enter, each with who the caller is there and who a task can go to. */
 export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site) =>
@@ -939,6 +944,7 @@ export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site)
 /** `assignee` is a principal of the space the task goes to; a principal means nothing in another space. */
 export interface NewTask {
   title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
+  projectId?: string | null; milestone?: boolean; storeType?: StoreType | null; storeId?: string | null;
   showFrom?: string | null;
   /** How long before it is due it shows: `P3D`, `P2W`, `always`; null follows the space. */
   showBefore?: string | null;
@@ -948,6 +954,7 @@ export const createTask = (input: NewTask, selectedSite = site) =>
 /** Change a task as read: a 409 means someone changed it since, so read it again. */
 export interface TaskChange {
   title?: string; notes?: string; due?: string | null; status?: TaskStatus; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
+  projectId?: string | null; milestone?: boolean; storeType?: StoreType | null; storeId?: string | null;
   showFrom?: string | null;
   showBefore?: string | null;
 }
@@ -1043,3 +1050,34 @@ export const createAppPassword = (name: string) =>
 export const revokeAppPassword = (id: string) => call<void>(`/app-passwords/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Where a WebDAV client connects. Every space this login can enter is a folder under it. */
 export const webdavUrl = () => `${window.location.origin}/dav/`;
+
+// ---------------------------------------------------------------------------------------------
+// Projects and stores (`spec/projects.ts`)
+
+/** The space's projects, active first, each with what is done and still to buy. */
+export const listProjects = (selectedSite = site) =>
+  call<{ projects: Project[]; canWrite: boolean; me: string }>('/projects', undefined, selectedSite);
+export const getProject = (projectId: string, selectedSite = site) => call<Project>(`/projects/${encodeURIComponent(projectId)}`, undefined, selectedSite);
+export interface NewProject {
+  name: string; description?: string; status?: ProjectStatus; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null;
+}
+export type ProjectChange = Partial<NewProject> & { notes?: string };
+export const createProject = (input: NewProject, selectedSite = site) => call<Project>('/projects', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
+/** Change a project as read: a 409 means someone changed it since. */
+export const updateProject = (projectId: string, revision: number, change: ProjectChange, selectedSite = site) =>
+  call<Project>(`/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
+/** Removes the project only: its tasks, list and folder stay. */
+export const deleteProject = (projectId: string, selectedSite = site) =>
+  call<{ ok: true }>(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }, selectedSite);
+
+export const listStores = () => call<{ stores: Store[]; canWrite: boolean }>('/stores');
+export const createStore = (name: string, types: StoreType[], selectedSite = site) =>
+  call<Store>('/stores', { method: 'POST', body: JSON.stringify({ name, types }) }, selectedSite);
+export const updateStore = (storeId: string, revision: number, change: { name?: string; types?: StoreType[] }, selectedSite = site) =>
+  call<Store>(`/stores/${encodeURIComponent(storeId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
+/** Items pinned to it keep their type. */
+export const deleteStore = (storeId: string, selectedSite = site) =>
+  call<{ ok: true }>(`/stores/${encodeURIComponent(storeId)}`, { method: 'DELETE' }, selectedSite);
+/** Every open thing to buy in the space, with the lists, projects and stores to sort it by store. */
+export const readShopping = (selectedSite = site, after: string | null = null) =>
+  call<ShoppingRead>(`/shopping${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, selectedSite);

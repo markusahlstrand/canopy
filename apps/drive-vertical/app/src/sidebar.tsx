@@ -68,6 +68,8 @@ export const SIDEBAR_ICONS = [
   'sparkles',
   'check-square',
   'calendar',
+  'projects',
+  'store',
 ] as const;
 
 /** Collapsed-or-not outlives a reload, the way it did in the portal's settings. */
@@ -319,7 +321,7 @@ export function Sidebar({ active, onNavigate, onNewFolder, onUpload, creators = 
             />
           ))}
           {onOpenPlugin ? BUILTIN_APPS.map(app => <NavRow key={app.id} icon={app.icon} label={app.label} active={activePluginId === app.id}
-            collapsed={narrow} disabled={offline} onClick={() => onOpenPlugin(app.id)} />) : null}
+            collapsed={narrow} disabled={offline && !app.worksOffline} onClick={() => onOpenPlugin(app.id)} />) : null}
           {onFlows ? <NavRow icon="model" label="Flows" active={false} collapsed={narrow} disabled={offline} onClick={onFlows} /> : null}
           {onSuggestions ? <NavRow icon="sparkles" label="Suggestions" active={false} collapsed={narrow} disabled={offline} onClick={onSuggestions} /> : null}
         </nav>

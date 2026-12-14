@@ -33,20 +33,21 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  addDays, DEFAULT_TASK_SETTINGS, eventTimesProblem, itemKey, knownItems, nextDue, nextShowBefore, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
+  addDays, DEFAULT_TASK_SETTINGS, suggestStoreType, eventTimesProblem, itemKey, knownItems, nextDue, nextShowBefore, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
   taskDatesProblem, type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskList, type TaskListKind,
   type TaskSettings, type TaskStatus,
 } from '../spec/model.js';
 
-type TaskRow = {
+export type TaskRow = {
   id: string; title: string; notes: string; status: TaskStatus; due: string | null; assignee: string | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   completed_at: string | null; completed_by: string | null; revision: number; deleted_at: string | null;
   repeat_frequency: TaskFrequency | null; repeat_interval: number | null; repeat_anchor: string | null; next_task_id: string | null;
   list_id: string | null; show_from: string | null; show_before: string | null;
+  project_id: string | null; milestone: number; store_type: string | null; store_id: string | null;
 };
-type ListRow = {
-  id: string; name: string; kind: TaskListKind;
+export type ListRow = {
+  id: string; name: string; kind: TaskListKind; project_id: string | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string; revision: number; deleted_at: string | null;
 };
 type EventRow = {
@@ -54,15 +55,16 @@ type EventRow = {
   created_at: string; created_by: string; updated_at: string; updated_by: string; revision: number; deleted_at: string | null;
 };
 
-const taskOf = (r: TaskRow): Task => ({
+export const taskOf = (r: TaskRow): Task => ({
   id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due, assignee: r.assignee,
   recurrence: r.repeat_frequency ? { frequency: r.repeat_frequency, interval: r.repeat_interval ?? 1 } : null,
   nextTaskId: r.next_task_id, listId: r.list_id, showFrom: r.show_from, showBefore: r.show_before,
+  projectId: r.project_id, milestone: r.milestone === 1, storeType: r.store_type, storeId: r.store_id,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by,
   completedAt: r.completed_at, completedBy: r.completed_by, revision: r.revision,
 });
 const listOf = (r: ListRow, openCount: number): TaskList => ({
-  id: r.id, name: r.name, kind: r.kind, openCount,
+  id: r.id, name: r.name, kind: r.kind, projectId: r.project_id, openCount,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by, revision: r.revision,
 });
 const eventOf = (r: EventRow): CalendarEvent => ({
@@ -74,54 +76,92 @@ const eventOf = (r: EventRow): CalendarEvent => ({
 /** How many open tasks one read returns, and how many finished ones `show: 'all'` adds. */
 const OPEN_LIMIT = 500;
 const DONE_LIMIT = 100;
-/** How many lists a space keeps, and how many purchases a shopping list's suggestions are read from. */
+/** How many lists of its own a space keeps, and how many purchases a shopping list's suggestions are read from. */
 const LIST_LIMIT = 100;
+/** How many projects a space keeps: each brings a list of things to buy. */
+export const PROJECT_LIMIT = 200;
+/**
+ * How many lists there are at most, projects' included, and so how many one read returns. Every
+ * list made, a project's too, is checked against it; a removed project's list that stays becomes
+ * one of the space's own without making more of them.
+ */
+export const ALL_LISTS_LIMIT = LIST_LIMIT + PROJECT_LIMIT;
+/** How many live lists the space has. */
+export const listCount = (ctx: OperationContext, ownOnly = false): number =>
+  ctx.sql.query<{ n: number }>(`SELECT COUNT(*) AS n FROM drive_task_lists WHERE deleted_at IS NULL${ownOnly ? ' AND project_id IS NULL' : ''}`)[0]?.n ?? 0;
 const PURCHASE_LIMIT = 5000;
 /** How many events one calendar window returns: a busy month, several times over. */
 const EVENT_LIMIT = 1000;
 
-const OPEN_IN = `status IN (${OPEN_TASK_STATUSES.map(() => '?').join(', ')})`;
+export const OPEN_IN = `status IN (${OPEN_TASK_STATUSES.map(() => '?').join(', ')})`;
 /** Open first by date, undated after; the order a to-do list is read in. */
 const OPEN_ORDER = 'ORDER BY due IS NULL, due, created_at, id';
 
-const canWrite = async (ctx: OperationContext) => (await ctx.check(DRIVE_PERM.write)).allowed;
+export const canWrite = async (ctx: OperationContext) => (await ctx.check(DRIVE_PERM.write)).allowed;
 
 function liveTask(ctx: OperationContext, id: string): TaskRow {
   const row = ctx.sql.query<TaskRow>('SELECT * FROM drive_tasks WHERE id = ? AND deleted_at IS NULL', [id])[0];
   if (!row) throw substratError('not_found', `task not found: ${id}`);
   return row;
 }
-function liveList(ctx: OperationContext, id: string): ListRow {
+export function liveList(ctx: OperationContext, id: string): ListRow {
   const row = ctx.sql.query<ListRow>('SELECT * FROM drive_task_lists WHERE id = ? AND deleted_at IS NULL', [id])[0];
   if (!row) throw substratError('not_found', `list not found: ${id}`);
   return row;
 }
-/** A list a task can be put on: one of the space's, or null for its own. */
-function assertList(ctx: OperationContext, id: string | null): void {
-  if (id !== null) liveList(ctx, id);
-}
 /** The space's lists, by name, each with how much is open on it. */
-function listsOf(ctx: OperationContext): TaskList[] {
+export function listsOf(ctx: OperationContext): TaskList[] {
   const rows = ctx.sql.query<ListRow & { open_count: number }>(
     `SELECT l.*, (SELECT COUNT(*) FROM drive_tasks t WHERE t.list_id = l.id AND t.deleted_at IS NULL AND t.${OPEN_IN}) AS open_count
      FROM drive_task_lists l WHERE l.deleted_at IS NULL ORDER BY l.name COLLATE NOCASE, l.id LIMIT ?`,
-    [...OPEN_TASK_STATUSES, LIST_LIMIT],
+    [...OPEN_TASK_STATUSES, ALL_LISTS_LIMIT],
   );
   return rows.map(({ open_count, ...row }) => listOf(row, open_count));
 }
-/** Which tasks a read covers: one list, or every to-do list and no shopping list. */
-function onList(listId: string | undefined): { sql: string; params: string[] } {
-  return listId
-    ? { sql: 'AND list_id = ?', params: [listId] }
-    : { sql: `AND (list_id IS NULL OR list_id NOT IN (SELECT id FROM drive_task_lists WHERE kind = 'shopping'))`, params: [] };
+const SHOPPING_LISTS = `SELECT id FROM drive_task_lists WHERE kind = 'shopping'`;
+const NOT_SHOPPING = `AND (list_id IS NULL OR list_id NOT IN (${SHOPPING_LISTS}))`;
+/**
+ * Which tasks a read covers, as one or more parts each read within its own limits: one list; a
+ * project's tasks and, apart, its things to buy, so neither crowds the other out of the answer;
+ * or every to-do list and no shopping list.
+ */
+function onList(listId: string | undefined, projectId?: string): { sql: string; params: string[] }[] {
+  const project = projectId ? { sql: ' AND project_id = ?', params: [projectId] } : { sql: '', params: [] };
+  if (listId) return [{ sql: `AND list_id = ?${project.sql}`, params: [listId, ...project.params] }];
+  if (projectId) {
+    return [
+      { sql: `AND project_id = ? ${NOT_SHOPPING}`, params: [projectId] },
+      { sql: `AND project_id = ? AND list_id IN (${SHOPPING_LISTS})`, params: [projectId] },
+    ];
+  }
+  return [{ sql: NOT_SHOPPING, params: [] }];
 }
+
+/** A project of the space, still there. */
+function assertProject(ctx: OperationContext, id: string | null): void {
+  if (id !== null && ctx.sql.query('SELECT 1 FROM drive_projects WHERE id = ? AND deleted_at IS NULL', [id]).length === 0) {
+    throw substratError('not_found', `project not found: ${id}`);
+  }
+}
+/** A store of the space, still there. */
+function assertStore(ctx: OperationContext, id: string | null): void {
+  if (id !== null && ctx.sql.query('SELECT 1 FROM drive_stores WHERE id = ? AND deleted_at IS NULL', [id]).length === 0) {
+    throw substratError('not_found', `store not found: ${id}`);
+  }
+}
+/** The list a task is put on, when it is a list: its kind, and the project it is the to-buy list of. */
+const listFacts = (ctx: OperationContext, id: string | null): { kind: TaskListKind; projectId: string | null } | null => {
+  if (id === null) return null;
+  const row = liveList(ctx, id);
+  return { kind: row.kind, projectId: row.project_id };
+};
 
 function liveEvent(ctx: OperationContext, id: string): EventRow {
   const row = ctx.sql.query<EventRow>('SELECT * FROM drive_events WHERE id = ? AND deleted_at IS NULL', [id])[0];
   if (!row) throw substratError('not_found', `event not found: ${id}`);
   return row;
 }
-function sameRevision(found: number, read: number, what: string): void {
+export function sameRevision(found: number, read: number, what: string): void {
   if (found !== read) throw substratError('conflict', `${what} changed since it was read — read it again`);
 }
 
@@ -147,10 +187,11 @@ function settingsOf(ctx: OperationContext): TaskSettings {
 function insertTask(ctx: OperationContext, row: TaskRow): void {
   ctx.sql.exec(
     `INSERT INTO drive_tasks (id, title, notes, status, due, assignee, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
-       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id, show_from, show_before)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id, show_from, show_before, project_id, milestone, store_type, store_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [row.id, row.title, row.notes, row.status, row.due, row.assignee, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
-      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before],
+      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before,
+      row.project_id, row.milestone, row.store_type, row.store_id],
   );
 }
 
@@ -234,16 +275,17 @@ export const schedulingHandlers = {
   'drive/list-tasks': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.read));
     if (input.listId) liveList(ctx, input.listId);
-    const list = onList(input.listId);
-    const open = ctx.sql.query<TaskRow>(
-      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${list.sql} ${OPEN_ORDER} LIMIT ?`,
-      [...OPEN_TASK_STATUSES, ...list.params, OPEN_LIMIT],
-    );
+    if (input.projectId) assertProject(ctx, input.projectId);
+    const parts = onList(input.listId, input.projectId);
+    const open = parts.flatMap(part => ctx.sql.query<TaskRow>(
+      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${part.sql} ${OPEN_ORDER} LIMIT ?`,
+      [...OPEN_TASK_STATUSES, ...part.params, OPEN_LIMIT],
+    ));
     const done = input.show === 'all'
-      ? ctx.sql.query<TaskRow>(
-        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${list.sql} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
-        [...OPEN_TASK_STATUSES, ...list.params, DONE_LIMIT],
-      )
+      ? parts.flatMap(part => ctx.sql.query<TaskRow>(
+        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${part.sql} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
+        [...OPEN_TASK_STATUSES, ...part.params, DONE_LIMIT],
+      ))
       : [];
     return { tasks: [...open, ...done].map(taskOf), lists: listsOf(ctx), settings: settingsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
   },
@@ -256,7 +298,14 @@ export const schedulingHandlers = {
     const assignee = input.assignee ?? null;
     if (assignee) assertAssignable(ctx, assignee);
     const listId = input.listId ?? null;
-    assertList(ctx, listId);
+    const onto = listFacts(ctx, listId);
+    // Put on a project's own list, it is that project's unless it says otherwise.
+    const projectId = input.projectId !== undefined ? input.projectId : onto?.projectId ?? null;
+    assertProject(ctx, projectId);
+    const storeId = input.storeId ?? null;
+    assertStore(ctx, storeId);
+    // A thing to buy says what kind of shop sells it; left unsaid, its name is the best guess.
+    const storeType = input.storeType !== undefined ? input.storeType : onto?.kind === 'shopping' ? suggestStoreType(input.title) : null;
     const row: TaskRow = {
       id: ulid(), title: input.title, notes: input.notes ?? '', status, due, assignee,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
@@ -264,6 +313,8 @@ export const schedulingHandlers = {
       repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
       repeat_anchor: input.recurrence ? due : null, next_task_id: null, list_id: listId, show_from: input.showFrom ?? null,
       show_before: input.showBefore ?? null,
+      // A milestone is a point in a project: one in none is a task, as an update leaves it.
+      project_id: projectId, milestone: projectId !== null && input.milestone ? 1 : 0, store_type: storeType, store_id: storeId,
     };
     needsDue(row);
     const next = status === 'completed' ? successor(ctx, row) : null;
@@ -282,7 +333,12 @@ export const schedulingHandlers = {
     // Only a new name is checked: an edit that leaves the assignment alone is not about it.
     if (assignee && assignee !== before.assignee) assertAssignable(ctx, assignee);
     const listId = input.listId === undefined ? before.list_id : input.listId;
-    if (listId !== before.list_id) assertList(ctx, listId);
+    const onto = listId !== before.list_id ? listFacts(ctx, listId) : null;
+    // Moved onto a project's own list, it goes with it unless the change says otherwise.
+    const projectId = input.projectId !== undefined ? input.projectId : onto?.projectId ?? before.project_id;
+    if (projectId !== before.project_id) assertProject(ctx, projectId);
+    const storeId = input.storeId === undefined ? before.store_id : input.storeId;
+    if (storeId !== before.store_id) assertStore(ctx, storeId);
     // Opened again: the next task is taken back if it is as it was added, else the repeat is its now.
     const reopened = before.status === 'completed' && status !== 'completed' && before.next_task_id !== null;
     const withdrawn = reopened && untouched(ctx, before.next_task_id!) ? before.next_task_id : null;
@@ -301,6 +357,11 @@ export const schedulingHandlers = {
       next_task_id: reopened ? null : before.next_task_id, list_id: listId,
       show_from: input.showFrom === undefined ? before.show_from : input.showFrom,
       show_before: input.showBefore === undefined ? before.show_before : input.showBefore,
+      project_id: projectId,
+      // A milestone is a point in a project: one taken out of its project is a task again.
+      milestone: projectId === null ? 0 : input.milestone === undefined ? before.milestone : input.milestone ? 1 : 0,
+      store_type: input.storeType === undefined ? before.store_type : input.storeType,
+      store_id: storeId,
       updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,
     };
     needsDue(row);
@@ -309,10 +370,12 @@ export const schedulingHandlers = {
     if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
     ctx.sql.exec(
       `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, assignee = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
-         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?, list_id = ?, show_from = ?, show_before = ?
+         repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?, list_id = ?, show_from = ?, show_before = ?,
+         project_id = ?, milestone = ?, store_type = ?, store_id = ?
        WHERE id = ? AND revision = ?`,
       [row.title, row.notes, row.due, row.assignee, row.status, row.completed_at, row.completed_by, row.updated_at, row.updated_by, row.revision,
-        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before, row.id, before.revision],
+        row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before,
+        row.project_id, row.milestone, row.store_type, row.store_id, row.id, before.revision],
     );
     return { ...taskOf(row), next: next ? taskOf(next) : null, withdrawnTaskId: withdrawn };
   },
@@ -335,11 +398,13 @@ export const schedulingHandlers = {
 
   'drive/create-task-list': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
-    const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_task_lists WHERE deleted_at IS NULL')[0]?.n ?? 0;
-    if (count >= LIST_LIMIT) throw substratError('validation_failed', `a space keeps at most ${LIST_LIMIT} lists`);
+    // Projects' lists do not count against the space's own; every list counts against what one read returns.
+    if (listCount(ctx, true) >= LIST_LIMIT || listCount(ctx) >= ALL_LISTS_LIMIT) {
+      throw substratError('validation_failed', `a space keeps at most ${LIST_LIMIT} lists`);
+    }
     const now = ctx.now();
     const row: ListRow = {
-      id: ulid(), name: input.name, kind: input.kind,
+      id: ulid(), name: input.name, kind: input.kind, project_id: null,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal, revision: 1, deleted_at: null,
     };
     ctx.sql.exec(
@@ -353,6 +418,7 @@ export const schedulingHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
     const before = liveList(ctx, input.listId);
     sameRevision(before.revision, input.revision, 'this list');
+    if (before.project_id && input.kind && input.kind !== before.kind) throw substratError('conflict', 'a project’s list of things to buy stays a shopping list');
     const row: ListRow = {
       ...before, name: input.name ?? before.name, kind: input.kind ?? before.kind,
       updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,
@@ -368,6 +434,7 @@ export const schedulingHandlers = {
   'drive/delete-task-list': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
     const row = liveList(ctx, input.listId);
+    if (row.project_id) throw substratError('conflict', 'this is a project’s list of things to buy: it goes when the project does, and stays as a list then');
     const now = ctx.now();
     ctx.sql.exec('UPDATE drive_tasks SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE list_id = ? AND deleted_at IS NULL',
       [now, now, ctx.principal, row.id]);

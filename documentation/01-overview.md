@@ -26,3 +26,4 @@ The repository still contains <code>apps/api</code>, <code>@canopy/store</code>,
 - [Storage & files](07-storage-and-files.md) — the current file, version, and byte paths.
 - [Deploying](06-deploying.md) — local development and the Substrat push path.
 - [Sharing & spaces](08-sharing-and-spaces.md) — historical design; verify a feature against the scope module before relying on it.
+- [Projects, shopping and quick add](projects-and-shopping.md) — projects, where to buy, the store view, and what the quick-add field reads.

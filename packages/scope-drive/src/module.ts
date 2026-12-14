@@ -4,6 +4,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin, readSend } from './automation.js';
 import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
+import { projectHandlers } from './projects.js';
 import { folderRefreshHandlers } from './folder-refresh.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
@@ -54,7 +55,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { driveOperations, installedPluginManifest, segment, sourceSyncReport, type DriveSource } from '../spec/model.js';
+import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSyncReport, type DriveSource } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
 
@@ -318,6 +319,26 @@ function insertFolder(ctx: OperationContext, parent: FolderRow, name: string): F
     payload: { id: row.id, parent_id: row.parent_id, path: row.path },
   });
   return row;
+}
+
+/**
+ * A project's folder: `Projects/<name>` in the space's drive, made where missing, under a name no
+ * folder there has yet ("Altan", then "Altan (2)"). A name is one path segment, so a slash in a
+ * project's name becomes a dash. Null in a space whose drive mirrors a source, which cannot make
+ * folders, and the project goes without one.
+ */
+function projectFolder(ctx: OperationContext, name: string): string | null {
+  if (sourceOf(ctx)) return null;
+  const root = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [ROOT_FOLDER_ID])[0];
+  if (!root) return null;
+  const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE path = ?', [PROJECTS_FOLDER])[0] ?? insertFolder(ctx, root, PROJECTS_FOLDER);
+  const base = name.replace(/[\\/]+/g, '-').trim().replace(/^\.{1,2}$/, 'Project') || 'Project';
+  for (let n = 1; n < 100; n++) {
+    const candidate = n === 1 ? base : `${base} (${n})`;
+    if (!ctx.sql.query('SELECT 1 FROM drive_folders WHERE path = ?', [`${parent.path}/${candidate}`])[0]) return insertFolder(ctx, parent, candidate).id;
+  }
+  // A hundred folders of that name already: a name no folder can have yet, rather than none.
+  return insertFolder(ctx, parent, `${base} (${ulid()})`).id;
 }
 
 const operations = {
@@ -1792,6 +1813,7 @@ const operations = {
   ...automationHandlers,
   ...graphHandlers,
   ...schedulingHandlers,
+  ...projectHandlers(projectFolder),
   ...folderRefreshHandlers,
 } satisfies {
   [K in keyof typeof driveOperations]: OperationHandler<
