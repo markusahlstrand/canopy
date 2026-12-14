@@ -13,10 +13,12 @@ with relation `parent`) and its place in the checklist. Steps go one level deep:
 steps and never repeats. A step is on its task's list and in its task's project (`spec/projects.ts`);
 moving the task to another list or project moves its steps, and a step is never a milestone. A
 project's counts are of its tasks: a step counts in its task, not on its own. A thing to buy (an
-item on a shopping list) has no steps.
+item on a shopping list) has no steps: a task with steps cannot be moved onto a shopping list, and
+a list whose tasks have steps cannot be turned into one, until the steps are gone.
 
 In the task's dialog the steps are a checklist: tick, add, reorder (up/down) and remove them in
-place. The quick-add words work when adding a step too ("Ring garaget fredag +Anna"). The row and
+place. The quick-add words for a date and a person work when adding a step too ("Ring garaget
+fredag +Anna"); anything else a step does not have (a time, a repeat, a list) stays in its title. The row and
 the board card of a task with steps show how far it has come (`2/5`).
 
 **Where a step shows.** A step lives in its task's checklist. If it also has a **due date or a
@@ -30,9 +32,10 @@ done" and offers **Complete task**. Leaving it open is a valid choice (there may
 
 **Repeating tasks.** A repeating task's steps are a checklist that starts over. Ticking the task
 off adds the next one with the same steps, none ticked, each with its person, and any date of its
-own moved as far as the task's due date moved. The task ticked off keeps its steps as they were:
-the record of what was done that time. Opening a task again before anyone touched the next one
-takes the next one back with its steps; once a step of the next one was ticked, it stays.
+own (due date or day to show from) moved as far as the task's due date moved. The task ticked off
+keeps its steps as they were: the record of what was done that time. Opening a task again before
+anyone touched the next one takes the next one back with its steps; once anything was done to it
+(a step ticked, changed, added or removed, the steps reordered, a note or a link), it stays.
 
 **Deleting.** Removing a task removes its steps. Removing a step is written in its task's log.
 
@@ -41,7 +44,9 @@ takes the next one back with its steps; once a step of the next one was ticked, 
 Every task has a log in its dialog, oldest first, under "Activity":
 
 - **What changed, by whom, when:** title, status, due date, assignee, when it shows, list and
-  repeat; steps added, ticked off, opened again and removed; documents linked and unlinked.
+  repeat; steps added, ticked off, opened again, removed and put in a new order; documents
+  linked and unlinked. A change that comes with another is logged too: a step's list when its
+  task is moved, and a task's person when they are removed from the space.
   That the task was created is read from the task itself, so tasks from before the log have it.
 - **Notes** people write ("Ringde verkstaden, återkommer fredag"), optionally with a document
   attached. A note is taken back only by whoever wrote it; the log then says a note was taken back.
@@ -73,7 +78,8 @@ document, or attaching it to a note, needs reading it.
 ## For assistants (MCP)
 
 - `drive_create-task` with `parentId` adds a step; `drive_update-task` ticks and edits one.
-- `drive_get-task`: a task with its steps, links and log.
+- `drive_get-task`: a task with its steps, links and log; a long log comes in pages
+  (`hasMoreActivity`, read on with `activityAfter: activityCursor`).
 - `drive_reorder-steps`: put the steps in a new order, naming every one.
 - `drive_add-task-note`, `drive_delete-task-note`: write in (or take back from) the log.
 - `drive_link-task`, `drive_unlink-task`, `drive_file-tasks`: links, from either side.

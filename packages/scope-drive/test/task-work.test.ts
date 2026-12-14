@@ -42,7 +42,7 @@ async function world() {
 }
 
 type Scope = Awaited<ReturnType<typeof world>>['owner']['scope'];
-type Detail = { task: Task; steps: Task[]; links: TaskLink[]; activity: TaskActivity[]; canWrite: boolean };
+type Detail = { task: Task; steps: Task[]; links: TaskLink[]; activity: TaskActivity[]; activityCursor: string | null; hasMoreActivity: boolean; canWrite: boolean };
 const create = (scope: Scope, input: Record<string, unknown>) => scope.invoke<Task>('drive/create-task', input);
 const update = (scope: Scope, task: Pick<Task, 'id' | 'revision'>, change: Record<string, unknown>) =>
   scope.invoke<UpdatedTask>('drive/update-task', { taskId: task.id, revision: task.revision, ...change });
@@ -151,7 +151,63 @@ describe('steps', () => {
     expect((await detail(w.owner.scope, ticked.next!.id)).steps).toHaveLength(1);
   });
 
-  it('removes a task\'s steps with it, and logs a step removed on its own', async () => {
+  it('keeps the next one of a repeat once anything was done to it: a step added, a note, a link, a new order', async () => {
+    const w = await world();
+    const doc = await w.file('receipts.pdf');
+    const work: [string, (next: Detail) => Promise<unknown>][] = [
+      ['a step added', next => create(w.owner.scope, { title: 'Also the balcony', parentId: next.task.id })],
+      ['a note', next => w.owner.scope.invoke('drive/add-task-note', { taskId: next.task.id, body: 'Started' })],
+      ['a note on a step', next => w.owner.scope.invoke('drive/add-task-note', { taskId: next.steps[0]!.id, body: 'Started' })],
+      ['a link', next => w.owner.scope.invoke('drive/link-task', { taskId: next.task.id, ref: doc.id })],
+      ['a new order', next => w.owner.scope.invoke('drive/reorder-steps', { taskId: next.task.id, order: [next.steps[1]!.id, next.steps[0]!.id] })],
+    ];
+    for (const [what, act] of work) {
+      const task = await create(w.owner.scope, { title: `Water the plants (${what})`, due: '2026-12-14', recurrence: { frequency: 'weekly' } });
+      await create(w.owner.scope, { title: 'Living room', parentId: task.id });
+      await create(w.owner.scope, { title: 'Kitchen', parentId: task.id });
+      const ticked = await update(w.owner.scope, task, { status: 'completed' });
+      await act(await detail(w.owner.scope, ticked.next!.id));
+      const reopened = await update(w.owner.scope, ticked, { status: 'needs-action' });
+      expect([what, reopened.withdrawnTaskId]).toEqual([what, null]);
+      expect((await detail(w.owner.scope, ticked.next!.id)).task.id).toBe(ticked.next!.id);
+    }
+    // The order it already has is no new order, and says nothing in the log.
+    const task = await create(w.owner.scope, { title: 'Bins out', due: '2026-12-14', recurrence: { frequency: 'weekly' } });
+    const a = await create(w.owner.scope, { title: 'Paper', parentId: task.id });
+    const b = await create(w.owner.scope, { title: 'Glass', parentId: task.id });
+    await w.owner.scope.invoke('drive/reorder-steps', { taskId: task.id, order: [a.id, b.id] });
+    expect((await detail(w.owner.scope, task.id)).activity.map(e => e.kind)).toEqual(['step-added', 'step-added']);
+    await w.owner.scope.invoke('drive/reorder-steps', { taskId: task.id, order: [b.id, a.id] });
+    expect((await detail(w.owner.scope, task.id)).activity.at(-1)).toMatchObject({ kind: 'steps-reordered', to: `${b.id},${a.id}` });
+  }, 30_000);
+
+  it('moves a step\'s day to show from with its repeat, with or without a date of its own', async () => {
+    const w = await world();
+    const task = await create(w.owner.scope, { title: 'Pay the rent', due: '2026-12-25', recurrence: { frequency: 'monthly' } });
+    await create(w.owner.scope, { title: 'Check the balance', parentId: task.id, showFrom: '2026-12-20' });
+    await create(w.owner.scope, { title: 'Ask for the invoice', parentId: task.id, due: '2026-12-22', showFrom: '2026-12-18' });
+    const { next } = await update(w.owner.scope, task, { status: 'completed' });
+    expect((await detail(w.owner.scope, next!.id)).steps.map(s => [s.title, s.due, s.showFrom])).toEqual([
+      ['Check the balance', null, '2027-01-20'],
+      ['Ask for the invoice', '2027-01-22', '2027-01-18'],
+    ]);
+  });
+
+  it('keeps a task with steps off shopping lists, and a list whose tasks have steps a list of things to do', async () => {
+    const w = await world();
+    const todo = await w.owner.scope.invoke<{ id: string; revision: number }>('drive/create-task-list', { name: 'House' });
+    const groceries = await w.owner.scope.invoke<{ id: string }>('drive/create-task-list', { name: 'Groceries', kind: 'shopping' });
+    const task = await create(w.owner.scope, { title: 'Paint the hall', listId: todo.id });
+    const step = await create(w.owner.scope, { title: 'Buy paint', parentId: task.id });
+    await expect(update(w.owner.scope, task, { listId: groceries.id })).rejects.toThrow(/no steps/);
+    await expect(w.owner.scope.invoke('drive/update-task-list', { listId: todo.id, revision: todo.revision, kind: 'shopping' }))
+      .rejects.toMatchObject({ code: 'conflict' });
+    // Without its steps it may go.
+    await w.owner.scope.invoke('drive/delete-task', { taskId: step.id });
+    await expect(w.owner.scope.invoke('drive/update-task-list', { listId: todo.id, revision: todo.revision, kind: 'shopping' })).resolves.toMatchObject({ kind: 'shopping' });
+  });
+
+    it('removes a task\'s steps with it, and logs a step removed on its own', async () => {
     const w = await world();
     const task = await create(w.owner.scope, { title: 'Move house' });
     const box = await create(w.owner.scope, { title: 'Buy boxes', parentId: task.id, due: '2026-12-20' });
@@ -267,6 +323,35 @@ describe('the log', () => {
     expect(folded.get(a.id)!.links).toEqual([]);
     expect(folded.get(b.id)!.log.map(e => e.body)).toEqual(['two']);
     await expect(feed(w.narrow.scope)).rejects.toMatchObject({ code: 'permission_denied' });
+  });
+});
+
+describe('the log, of what changed along with something else', () => {
+  it('says a step went to another list when its task did, and a task was left by whoever leaves the space', async () => {
+    const w = await world();
+    const errands = await w.owner.scope.invoke<{ id: string }>('drive/create-task-list', { name: 'Errands' });
+    const task = await create(w.owner.scope, { title: 'Car service' });
+    const step = await create(w.owner.scope, { title: 'Book a time', parentId: task.id });
+    await update(w.owner.scope, task, { listId: errands.id });
+    expect((await detail(w.owner.scope, step.id)).activity).toMatchObject([{ kind: 'changed', field: 'list', from: null, to: errands.id, actor: w.owner.id }]);
+
+    await w.editor.scope.invoke('drive/record-person', { name: 'Edda' });
+    const theirs = await create(w.owner.scope, { title: 'Theirs', assignee: w.editor.id });
+    await w.owner.scope.invoke('drive/forget-person', { principal: w.editor.id });
+    expect((await detail(w.owner.scope, theirs.id)).activity).toMatchObject([{ kind: 'changed', field: 'assignee', from: w.editor.id, to: null }]);
+  });
+
+  it('reads a long log of one task in pages', async () => {
+    const w = await world();
+    const task = await create(w.owner.scope, { title: 'Renovate the bathroom' });
+    for (let i = 0; i < 3; i++) await w.owner.scope.invoke('drive/add-task-note', { taskId: task.id, body: `note ${i}` });
+    const first = await detail(w.member.scope, task.id);
+    expect(first).toMatchObject({ hasMoreActivity: false, activityCursor: first.activity.at(-1)!.id });
+    const after = await w.member.scope.invoke<Detail>('drive/get-task', { taskId: task.id, activityAfter: first.activity[0]!.id });
+    expect(after.activity.map(e => e.body)).toEqual(['note 1', 'note 2']);
+    expect(after).toMatchObject({ hasMoreActivity: false, activityCursor: first.activity.at(-1)!.id });
+    const past = await w.member.scope.invoke<Detail>('drive/get-task', { taskId: task.id, activityAfter: first.activityCursor! });
+    expect(past).toMatchObject({ activity: [], hasMoreActivity: false, activityCursor: first.activityCursor });
   });
 });
 

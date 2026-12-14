@@ -32,7 +32,7 @@
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { copySteps, LISTED_PARAMS, LISTED_SQL, logActivity, logChanges, moveSteps, removeSteps, stepPlace, stepsOfMany, stepsUntouched } from './task-work.js';
+import { copySteps, hasSteps, LISTED_PARAMS, LISTED_SQL, logActivity, logChanges, moveSteps, removeSteps, stepPlace, stepsOfMany, stepsUntouched } from './task-work.js';
 import {
   addDays, DEFAULT_TASK_SETTINGS, suggestStoreType, eventTimesProblem, itemKey, knownItems, nextDue, nextShowBefore, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
   taskDatesProblem, type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskList, type TaskListKind,
@@ -219,7 +219,7 @@ function successor(ctx: OperationContext, done: TaskRow): TaskRow | null {
   };
 }
 
-/** Still exactly as it was added: nobody changed, ticked or removed it. */
+/** Still exactly as it was added: nobody changed, ticked or removed it, its steps, or wrote in its log. */
 function untouched(ctx: OperationContext, id: string): boolean {
   return ctx.sql.query('SELECT 1 FROM drive_tasks WHERE id = ? AND revision = 1 AND deleted_at IS NULL', [id]).length > 0 && stepsUntouched(ctx, id);
 }
@@ -251,12 +251,14 @@ function assertAssignable(ctx: OperationContext, assignee: string): void {
   }
 }
 
-/** A person who leaves the space leaves their tasks to whoever picks them up. */
+/** A person who leaves the space leaves their tasks to whoever picks them up, which each task's log says. */
 export function unassignTasksOf(ctx: OperationContext, principal: string): void {
+  const theirs = ctx.sql.query<{ id: string }>('SELECT id FROM drive_tasks WHERE assignee = ? AND deleted_at IS NULL', [principal]);
   ctx.sql.exec(
     'UPDATE drive_tasks SET assignee = NULL, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE assignee = ?',
     [ctx.now(), ctx.principal, principal],
   );
+  for (const task of theirs) logActivity(ctx, task.id, 'changed', { field: 'assignee', from_value: principal, to_value: null });
 }
 
 /** What was bought on a list (ticked off and still there), and what is on it to buy now, by item. */
@@ -360,6 +362,8 @@ export const schedulingHandlers = {
     // Moved onto a project's own list, it goes with it unless the change says otherwise.
     const projectId = input.projectId !== undefined ? input.projectId : onto?.projectId ?? before.project_id;
     if (projectId !== before.project_id && before.parent_id) throw substratError('validation_failed', 'a step is in its task\'s project: move the task');
+    // A thing to buy has no steps: a task with some stays off shopping lists until they are gone.
+    if (onto?.kind === 'shopping' && hasSteps(ctx, before.id)) throw substratError('validation_failed', 'a thing to buy has no steps: remove the steps first');
     if (projectId !== before.project_id) assertProject(ctx, projectId);
     const storeId = input.storeId === undefined ? before.store_id : input.storeId;
     if (storeId !== before.store_id) assertStore(ctx, storeId);
@@ -447,6 +451,9 @@ export const schedulingHandlers = {
     const before = liveList(ctx, input.listId);
     sameRevision(before.revision, input.revision, 'this list');
     if (before.project_id && input.kind && input.kind !== before.kind) throw substratError('conflict', 'a project’s list of things to buy stays a shopping list');
+    const stepped = input.kind === 'shopping' && before.kind !== 'shopping' && ctx.sql.query(
+      'SELECT 1 FROM drive_tasks WHERE list_id = ? AND parent_id IS NOT NULL AND deleted_at IS NULL LIMIT 1', [before.id]).length > 0;
+    if (stepped) throw substratError('conflict', 'a list whose tasks have steps stays a list of things to do: a thing to buy has no steps');
     const row: ListRow = {
       ...before, name: input.name ?? before.name, kind: input.kind ?? before.kind,
       updated_at: ctx.now(), updated_by: ctx.principal, revision: before.revision + 1,

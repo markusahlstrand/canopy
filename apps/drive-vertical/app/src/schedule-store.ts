@@ -13,8 +13,8 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
-  ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar, readShopping, taskActivity,
-  type CalendarEvent, type Project, type ShoppingRead, type Store, type Task, type TaskActivity, type TaskList, type TaskPerson, type TaskSettings,
+  ApiError, currentSite, getTask, listAllTasks, listPeople, listTasks, readCalendar, readShopping, taskActivity,
+  type CalendarEvent, type Project, type ShoppingRead, type Store, type Task, type TaskActivity, type TaskDetail, type TaskList, type TaskPerson, type TaskSettings,
 } from './api';
 import { onReset, onSettled } from './pending-writes';
 import { landedSchedule, patchEvents, patchTasks, type SchedulePatch } from './schedule-writes';
@@ -118,7 +118,7 @@ export const savedSchedules = (): ScheduleCopy => copy;
  * kept in that space's copy, and in none once the session has ended or the copy was dropped.
  */
 export interface WriteOrigin { key: string; generation: number }
-export const writeOrigin = (): WriteOrigin => ({ key: spaceKey(), generation });
+export const writeOrigin = (slug: string | null = currentSite()): WriteOrigin => ({ key: spaceKey(slug), generation });
 /** Whether a write's answer may still be kept where it was sent from. */
 export const stillHeld = (origin: WriteOrigin): boolean => origin.generation === generation;
 /** Whether the space on screen is still the one a write was sent from, in the same session. */
@@ -304,19 +304,19 @@ export function tasksOn(schedule: SavedSchedule, listId: string): Task[] | null 
  */
 function withSteps(before: readonly Task[], read: readonly Task[], steps: readonly Task[] | undefined): Task[] {
   if (!steps) return [...before];
-  const parents = new Set(read.filter(task => task.parentId === null).map(task => task.id));
+  const parents = parentsIn(read);
   return [...before.filter(step => step.parentId === null || !parents.has(step.parentId)), ...steps];
 }
+
+/** The tasks of a read that may have steps. */
+const parentsIn = (read: readonly Task[]) => new Set(read.filter(task => task.parentId === null).map(task => task.id));
 
 /**
  * A read that says every step of the tasks it read also says which are gone: a step of one of those
  * tasks that it no longer has leaves every saved row, or another read's copy would bring it back to
  * the checklist. The steps of tasks outside the read stay as they were.
  */
-function withoutGoneSteps(copy: SavedSchedule, read: readonly Task[], steps: readonly Task[] | undefined): SavedSchedule {
-  if (!steps) return copy;
-  const parents = new Set(read.filter(task => task.parentId === null).map(task => task.id));
-  const kept = new Set([...steps, ...read].map(task => task.id));
+function withoutGoneSteps(copy: SavedSchedule, parents: ReadonlySet<string>, kept: ReadonlySet<string>): SavedSchedule {
   const gone = (task: Task) => task.parentId !== null && parents.has(task.parentId) && !kept.has(task.id);
   const drop = (rows: Task[]) => (rows.some(gone) ? rows.filter(task => !gone(task)) : rows);
   return {
@@ -333,7 +333,9 @@ function withTasks(
   before: SavedSchedule, answer: { tasks: Task[]; steps?: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
   listId?: string, projectId?: string,
 ): SavedSchedule {
-  return withoutGoneSteps(readTasks(before, answer, show, listId, projectId), answer.tasks, answer.steps);
+  const next = readTasks(before, answer, show, listId, projectId);
+  if (!answer.steps) return next;
+  return withoutGoneSteps(next, parentsIn(answer.tasks), new Set([...answer.steps, ...answer.tasks].map(task => task.id)));
 }
 
 function readTasks(
@@ -421,9 +423,11 @@ function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): 
   // The task as it now is, when the change leaves one.
   const arrived = patch.kind === 'task-add' || patch.kind === 'task-follow' ? patch.task
     : patch.kind === 'task-change' ? patch.change as Task : null;
+  // A task removed takes its steps with it, out of every row that lists one.
+  const orphaned = (task: Task) => patch.kind === 'task-remove' && task.parentId === patch.id;
   /** The change made to rows that hold the tasks `belongs` says: a move or a new date takes one out, or brings it. */
   const fold = (rows: Task[], belongs: (task: Task) => boolean) => {
-    const next = patchTasks(rows, [patch], patch.kind === 'task-add' ? patch.space : undefined).filter(belongs);
+    const next = patchTasks(rows, [patch], patch.kind === 'task-add' ? patch.space : undefined).filter(task => belongs(task) && !orphaned(task));
     return arrived?.id && belongs(arrived) && !next.some(t => t.id === arrived.id) ? [...next, arrived] : next;
   };
   return {
@@ -434,8 +438,7 @@ function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): 
     // Bought is no longer to buy: a store's list loses it once the tick is saved.
     toBuy: before.toBuy && fold(before.toBuy, t => !finished(t) && buying(t, before.lists)),
     due: fold(before.due, onCalendar),
-    // A task removed takes its steps with it.
-    steps: fold(before.steps, t => t.parentId !== null).filter(t => patch.kind !== 'task-remove' || t.parentId !== patch.id),
+    steps: fold(before.steps, t => t.parentId !== null),
   };
 }
 
@@ -608,7 +611,8 @@ const ACTIVITY_PAGES = 20;
  */
 export async function refreshActivity(slug: string | null = currentSite()): Promise<void> {
   const key = spaceKey(slug);
-  await read(`activity:${key}`, () => forgetSpace(key), async () => {
+  // Only a space that turned the reader away is forgotten: a 404 here says nothing of its tasks.
+  await read(`activity:${key}`, status => { if (status === 403) forgetSpace(key); }, async () => {
     const entries: TaskActivity[] = [];
     let cursor = saved(key).activityCursor;
     for (let page = 0; page < ACTIVITY_PAGES; page++) {
@@ -627,18 +631,42 @@ export async function refreshActivity(slug: string | null = currentSite()): Prom
   });
 }
 
-/** A task's steps as the server put them in order. */
-export function stepsReordered(slug: string | null, parentId: string, steps: readonly Task[]): void {
-  saves++;
-  const key = spaceKey(slug ?? currentSite()), before = saved(key), order = new Map(steps.map(step => [step.id, step]));
-  keep([[key, { ...before, steps: [...before.steps.filter(step => step.parentId !== parentId), ...steps], tasks: before.tasks && broughtUpToDate(before.tasks, [...order.values()]) }]]);
+/**
+ * Every step a task has now, said by the server: they replace the ones saved for it, and a step
+ * of it that is no longer among them leaves every saved row.
+ */
+function withStepsOf(before: SavedSchedule, parentId: string, steps: readonly Task[]): SavedSchedule {
+  const next = { ...before, steps: [...before.steps.filter(step => step.parentId !== parentId), ...steps] };
+  return withoutGoneSteps(next, new Set([parentId]), new Set(steps.map(step => step.id)));
 }
 
-/** An entry this tab just wrote, shown before the next catch-up reads it. */
-export function activityWritten(slug: string | null, entry: TaskActivity): void {
-  const key = spaceKey(slug ?? currentSite()), before = saved(key);
+/**
+ * A task with its steps, links and log, from the server. The steps of a task (not of a step) are
+ * kept in the copy of the space it was asked in, unless a save was answered meanwhile.
+ */
+export async function readTask(taskId: string, slug: string | null = currentSite()): Promise<TaskDetail> {
+  const key = spaceKey(slug);
+  const { answer } = await read(`task:${key}:${taskId}`, null, () => getTask(taskId, slug), (answer, ticket) => {
+    if (refusedSince(key, ticket) || answer.task.parentId !== null) return;
+    keep([[key, withStepsOf(saved(key), taskId, answer.steps)]]);
+  });
+  return answer;
+}
+
+/** A task's steps as the server put them in order, kept where the reorder was sent from. */
+export function stepsReordered(origin: WriteOrigin, parentId: string, steps: readonly Task[]): void {
+  saves++;
+  if (!stillHeld(origin)) return;
+  const before = saved(origin.key), next = withStepsOf(before, parentId, steps);
+  keep([[origin.key, { ...next, tasks: next.tasks && broughtUpToDate(next.tasks, steps) }]]);
+}
+
+/** An entry this tab just wrote, shown before the next catch-up reads it, where it was written. */
+export function activityWritten(origin: WriteOrigin, entry: TaskActivity): void {
+  if (!stillHeld(origin)) return;
+  const before = saved(origin.key);
   if (before.activity.some(e => e.id === entry.id)) return;
-  keep([[key, { ...before, activity: [...before.activity, entry] }]]);
+  keep([[origin.key, { ...before, activity: [...before.activity, entry] }]]);
 }
 
 /** The people of the space on screen, or null when they could not be read. */

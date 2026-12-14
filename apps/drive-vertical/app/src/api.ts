@@ -970,7 +970,7 @@ export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: tr
 // A task's steps, log and links (`spec/task-work.ts` in `@canopy/scope-drive`).
 export type TaskActivity = import('@canopy/scope-drive/spec/model').TaskActivity;
 export type TaskLink = import('@canopy/scope-drive/spec/model').TaskLink;
-export interface TaskDetail { task: Task; steps: Task[]; links: TaskLink[]; activity: TaskActivity[]; canWrite: boolean }
+export interface TaskDetail { task: Task; steps: Task[]; links: TaskLink[]; activity: TaskActivity[]; activityCursor: string | null; hasMoreActivity: boolean; canWrite: boolean }
 const taskPath = (taskId: string) => `/tasks/${encodeURIComponent(taskId)}`;
 /** A task with its steps, links and log. */
 export const getTask = (taskId: string, selectedSite = site) => call<TaskDetail>(taskPath(taskId), undefined, selectedSite);

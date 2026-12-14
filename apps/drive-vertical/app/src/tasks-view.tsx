@@ -269,11 +269,14 @@ export function TasksView({ sites, project }: { sites?: readonly Site[] | null; 
   // Nothing saved and nothing to come: an empty list under the reason, rather than loading for ever.
   const lists = useMemo(() => (listed ?? (failed && !offline ? [] : null))?.map(list => {
     const copy = saved.spaces.get(list.copyKey);
-    const byId = rowsById(copy);
-    // A step of a task that is finished is not anyone's next thing to do on its own.
+    // The tasks as drawn: a task ticked off or removed a moment ago has its steps go with it at once.
+    const held = rowsById(copy);
+    const byId = new Map(patchTasks([...held.values()], patches, list.other?.slug).map(task => [task.id, task]));
+    // A step of a task that is finished, or being removed, is not anyone's next thing to do on its own.
     const parentOpen = (task: Task) => {
-      const parent = task.parentId === null ? null : byId.get(task.parentId);
-      return !parent || !finished(parent);
+      if (task.parentId === null) return true;
+      const parent = byId.get(task.parentId);
+      return parent ? !finished(parent) : !held.has(task.parentId);
     };
     return {
       ...list, steps: stepsFor(copy, patches, list.other?.slug), byId,

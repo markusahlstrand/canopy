@@ -120,17 +120,23 @@ export function copySteps(ctx: OperationContext, from: TaskRow, to: TaskRow, ins
     const due = moved(step.due);
     insert({
       ...step, id: ulid(), parent_id: to.id, list_id: to.list_id, project_id: to.project_id, status: 'needs-action', due,
-      // A day to show from moves with it, and is never after the day it is due.
-      show_from: step.show_from && due ? [moved(step.show_from)!, due].sort()[0]! : null,
+      // A day to show from moves with the task, and is never after the day the step is due, when it has one.
+      show_from: step.show_from === null ? null : due ? [moved(step.show_from)!, due].sort()[0]! : moved(step.show_from),
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
       completed_at: null, completed_by: null, revision: 1, deleted_at: null, next_task_id: null,
     });
   }
 }
 
-/** The steps of a task as they were added: nobody has changed, ticked or removed one. */
+/**
+ * A task and its steps as they were added: nobody has changed, ticked or removed a step, and
+ * nothing is in the log of the task or of a step (a step added, a note, a link, a new order).
+ */
 export function stepsUntouched(ctx: OperationContext, parentId: string): boolean {
-  return ctx.sql.query('SELECT 1 FROM drive_tasks WHERE parent_id = ? AND (revision != 1 OR deleted_at IS NOT NULL) LIMIT 1', [parentId]).length === 0;
+  return ctx.sql.query('SELECT 1 FROM drive_tasks WHERE parent_id = ? AND (revision != 1 OR deleted_at IS NOT NULL) LIMIT 1', [parentId]).length === 0
+    && ctx.sql.query(
+      'SELECT 1 FROM drive_task_activity WHERE task_id = ? OR task_id IN (SELECT id FROM drive_tasks WHERE parent_id = ?) LIMIT 1', [parentId, parentId],
+    ).length === 0;
 }
 
 /** A task's steps go with it. */
@@ -140,11 +146,22 @@ export function removeSteps(ctx: OperationContext, parentId: string): void {
     [now, now, ctx.principal, parentId]);
 }
 
-/** A task's steps are on its list and in its project: moving it moves them. */
+/**
+ * A task's steps are on its list and in its project: moving it moves them, and each step's log
+ * says it went to another list, as it would had it been moved by itself.
+ */
 export function moveSteps(ctx: OperationContext, parent: Pick<TaskRow, 'id' | 'list_id' | 'project_id'>): void {
+  const moved = ctx.sql.query<{ id: string; list_id: string | null }>(
+    'SELECT id, list_id FROM drive_tasks WHERE parent_id = ? AND deleted_at IS NULL AND list_id IS NOT ?', [parent.id, parent.list_id],
+  );
   ctx.sql.exec('UPDATE drive_tasks SET list_id = ?, project_id = ? WHERE parent_id = ? AND deleted_at IS NULL',
     [parent.list_id, parent.project_id, parent.id]);
+  for (const step of moved) logActivity(ctx, step.id, 'changed', { field: 'list', from_value: step.list_id, to_value: parent.list_id });
 }
+
+/** Whether a task has a step that is not removed: what a thing to buy may not have. */
+export const hasSteps = (ctx: OperationContext, parentId: string): boolean =>
+  ctx.sql.query('SELECT 1 FROM drive_tasks WHERE parent_id = ? AND deleted_at IS NULL LIMIT 1', [parentId]).length > 0;
 
 /**
  * Which of a set of tasks are listed on their own (`listedOnItsOwn`): a task of its own, or a step
@@ -204,6 +221,7 @@ const linkBase = (row: LinkRow) => ({ id: row.id, taskId: row.task_id, kind: row
 
 const canWrite = async (ctx: OperationContext) => (await ctx.check(DRIVE_PERM.write)).allowed;
 
+/** How much of a task's log one read of it holds; the rest is read on from its cursor. */
 const ACTIVITY_LIMIT = 2000;
 const FEED_LIMIT = 200;
 
@@ -217,15 +235,19 @@ export const taskWorkHandlers = {
     const row = liveTask(ctx, input.taskId);
     const canRead = fileReader(ctx);
     const links = ctx.sql.query<LinkRow>('SELECT * FROM drive_task_links WHERE task_id = ? AND unlinked_at IS NULL ORDER BY linked_at, id', [row.id]);
-    // A note taken back is not read; that one was, is.
-    const activity = ctx.sql.query<ActivityRow>(
-      'SELECT * FROM drive_task_activity WHERE task_id = ? AND deleted_at IS NULL ORDER BY id LIMIT ?', [row.id, ACTIVITY_LIMIT],
+    // A note taken back is not read; that one was, is. One more than a page says whether there is more.
+    const rows = ctx.sql.query<ActivityRow>(
+      `SELECT * FROM drive_task_activity WHERE task_id = ? AND deleted_at IS NULL${input.activityAfter ? ' AND id > ?' : ''} ORDER BY id LIMIT ?`,
+      [row.id, ...(input.activityAfter ? [input.activityAfter] : []), ACTIVITY_LIMIT + 1],
     );
+    const activity = rows.slice(0, ACTIVITY_LIMIT);
     return {
       task: taskOf(row),
       steps: row.parent_id ? [] : stepsOf(ctx, row.id).map(taskOf),
       links: await Promise.all(links.map(link => linkOf(ctx, link, canRead))),
       activity: await Promise.all(activity.map(entry => activityOf(entry, canRead))),
+      activityCursor: activity.at(-1)?.id ?? input.activityAfter ?? null,
+      hasMoreActivity: rows.length > ACTIVITY_LIMIT,
       canWrite: await canWrite(ctx),
     };
   },
@@ -238,7 +260,11 @@ export const taskWorkHandlers = {
     if (named.size !== input.order.length || named.size !== steps.length || steps.some(step => !named.has(step.id))) {
       throw substratError('conflict', 'the steps changed since they were read — read them again');
     }
-    input.order.forEach((id, i) => ctx.sql.exec('UPDATE drive_tasks SET position = ? WHERE id = ?', [i + 1, id]));
+    const unchanged = steps.every((step, i) => step.id === input.order[i]);
+    if (!unchanged) {
+      input.order.forEach((id, i) => ctx.sql.exec('UPDATE drive_tasks SET position = ? WHERE id = ?', [i + 1, id]));
+      logActivity(ctx, parent.id, 'steps-reordered', { to_value: input.order.join(',') });
+    }
     return { steps: stepsOf(ctx, parent.id).map(taskOf) };
   },
 

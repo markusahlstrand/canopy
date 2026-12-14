@@ -391,8 +391,8 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     const lead = LEAD.exec(text);
     const before = lead && endsWord(text, LEAD.lastIndex) ? leadOf(lead) : null;
     if (lead && before) {
-      // A second one stays words, as a second day to show from does.
-      if (!has('show')) keep({ start: i, end: LEAD.lastIndex, text: text.slice(i, LEAD.lastIndex), kind: 'show', showBefore: before });
+      // A second one stays words, as a second day to show from does; so does one not read here.
+      if (!has('show') && reads('show')) keep({ start: i, end: LEAD.lastIndex, text: text.slice(i, LEAD.lastIndex), kind: 'show', showBefore: before });
       i = LEAD.lastIndex - 1;
       continue;
     }
@@ -402,8 +402,8 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
       const lead = SHOW.lastIndex + (text[SHOW.lastIndex] === '@' ? 1 : 0);
       const found = readAt(text, lead, ctx.today, true);
       if (found?.read.kind === 'date') {
-        // A second one stays words, date and all: it is not a due date.
-        if (!has('show')) keep({ start: i, end: found.end, text: text.slice(i, found.end), kind: 'show', showFrom: found.read.due });
+        // A second one stays words, date and all: it is not a due date. So does one not read here.
+        if (!has('show') && reads('show')) keep({ start: i, end: found.end, text: text.slice(i, found.end), kind: 'show', showFrom: found.read.due });
         i = found.end - 1;
         continue;
       }
@@ -412,8 +412,9 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     const best = readAt(text, at ? i + 1 : i, ctx.today, at);
     if (best) {
       // A later part of a kind already read stays words as a whole: "every tuesday" after
-      // "every monday" does not leave "tuesday" to be read as a date.
-      if (!has(best.read.kind)) keep({ start: i, end: best.end, text: text.slice(i, best.end), ...best.read });
+      // "every monday" does not leave "tuesday" to be read as a date. A kind not read here stays
+      // words as a whole too: "every week" is not a date because repeats are not read.
+      if (!has(best.read.kind) && reads(best.read.kind)) keep({ start: i, end: best.end, text: text.slice(i, best.end), ...best.read });
       i = best.end - 1;
     }
   }

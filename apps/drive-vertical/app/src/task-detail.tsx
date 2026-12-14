@@ -16,25 +16,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, Input, cn } from '@canopy/ui';
 import { allStepsDone, foldActivity, inStepOrder, stepProgress, type TaskActivity as Entry } from '@canopy/scope-drive/spec/model';
 import {
-  addTaskNote, ApiError, deleteTaskNote, getTask, linkTask, reorderSteps, search, unlinkTask,
+  addTaskNote, ApiError, deleteTaskNote, linkTask, reorderSteps, search, unlinkTask,
   type SearchHit, type Task, type TaskLink, type TaskList, type TaskPerson,
 } from './api';
 import { isPlaceholder, onSettled, usePatches } from './pending-writes';
 import { patchTasks, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
-import { activityWritten, refreshActivity, spaceKey, stepsReordered, useSchedule, type SavedSchedule } from './schedule-store';
+import { activityWritten, readTask, refreshActivity, spaceKey, stepsReordered, useSchedule, writeOrigin, type SavedSchedule } from './schedule-store';
 import { dueLabel, formatDay, today } from './schedule-dates';
-import { parseQuickAdd } from './quick-add';
+import { parseQuickAdd, type QuickKind } from './quick-add';
 import { fileLink } from './file-links';
 import { SavingMark } from './save-status';
 import { assigneeName, DueBadge } from './tasks-view';
 
 const finished = (task: Pick<Task, 'status'>) => task.status === 'completed' || task.status === 'cancelled';
+/** What the quick-add of a step reads: a step has no time, repeat, list, project, store or showing of its own. */
+const STEP_KINDS: ReadonlySet<QuickKind> = new Set<QuickKind>(['date', 'person']);
 
 /** Every row of a space's copy that is a step: read as a step, or listed on its own. */
 function savedSteps(copy: SavedSchedule | undefined): Task[] {
   if (!copy) return [];
   const by = new Map<string, Task>();
-  for (const row of [copy.steps, copy.tasks ?? [], copy.due, ...Object.values(copy.onList)].flat()) {
+  for (const row of [copy.steps, copy.tasks ?? [], copy.due, ...Object.values(copy.onList), ...Object.values(copy.onProject)].flat()) {
     if (row.parentId === null) continue;
     const known = by.get(row.id);
     if (!known || row.revision > known.revision) by.set(row.id, row);
@@ -61,7 +63,7 @@ export function stepsFor(copy: SavedSchedule | undefined, patches: readonly Sche
 export function rowsById(copy: SavedSchedule | undefined): Map<string, Task> {
   const by = new Map<string, Task>();
   if (!copy) return by;
-  for (const row of [copy.tasks ?? [], copy.due, copy.steps, ...Object.values(copy.onList)].flat()) {
+  for (const row of [copy.tasks ?? [], copy.due, copy.steps, ...Object.values(copy.onList), ...Object.values(copy.onProject)].flat()) {
     const known = by.get(row.id);
     if (!known || row.revision > known.revision) by.set(row.id, row);
   }
@@ -113,7 +115,8 @@ function useTaskWork(task: Task, { copyKey, other }: Space, steps: readonly Task
     const ticket = ++asked.current;
     void refreshActivity(other?.slug ?? undefined).catch(() => { /* The saved log stands. */ });
     try {
-      const detail = await getTask(task.id, other?.slug);
+      // The task's steps as the server has them go into the copy too, so a step gone elsewhere leaves the checklist.
+      const detail = await readTask(task.id, other?.slug);
       if (ticket === asked.current) { setFresh({ links: detail.links, activity: detail.activity }); setOffline(false); }
     } catch (e) {
       if (ticket === asked.current) setOffline(!(e instanceof ApiError) || e.status >= 500);
@@ -129,10 +132,11 @@ function useTaskWork(task: Task, { copyKey, other }: Space, steps: readonly Task
       : patch.kind === 'task-change' || patch.kind === 'task-remove' ? mine.current.has(patch.id) : false;
     if (outcome.ok && touched) void reload();
   }), [reload, task.id]);
-  // What this tab wrote since the server answered is in the copy: the two are joined by entry.
+  // What this tab wrote since the server answered is in the copy: the two are joined by entry, and
+  // the server's answer has the last word on an entry both hold (a document linked is named as it is now).
   const activity = useMemo(() => {
     const by = new Map<string, Entry>();
-    for (const entry of [...(fresh?.activity ?? []), ...(folded?.log ?? [])]) by.set(entry.id, entry);
+    for (const entry of [...(folded?.log ?? []), ...(fresh?.activity ?? [])]) by.set(entry.id, entry);
     const removed = new Set([...by.values()].filter(e => e.kind === 'note-removed').map(e => e.refId));
     return [...by.values()].filter(e => !(e.kind === 'note' && removed.has(e.id))).sort((a, b) => a.id.localeCompare(b.id));
   }, [fresh, folded]);
@@ -176,7 +180,10 @@ function Steps({ task, steps, canWrite, people, me, space, onError, onComplete, 
 }) {
   const [text, setText] = useState('');
   const add = () => {
-    const quick = parseQuickAdd(text, { today: today(), people: people.map(p => ({ principal: p.principal, name: p.name ?? p.email ?? '', email: p.email })), me });
+    // A step has a date and a person of its own and nothing more: every other word stays in its title.
+    const quick = parseQuickAdd(text, {
+      today: today(), people: people.map(p => ({ principal: p.principal, name: p.name ?? p.email ?? '', email: p.email })), me, kinds: STEP_KINDS,
+    });
     const title = quick.title.trim() || text.trim();
     if (!title) return;
     onError(null);
@@ -192,8 +199,9 @@ function Steps({ task, steps, canWrite, people, me, space, onError, onComplete, 
     const order = saved.map(s => s.id);
     [order[at], order[to]] = [order[to]!, order[at]!];
     onError(null);
+    const origin = writeOrigin(space.other?.slug);
     void reorderSteps(task.id, order, space.other?.slug)
-      .then(answer => stepsReordered(space.other?.slug ?? null, task.id, answer.steps), e => onError(scheduleErrorText(e, 'task')));
+      .then(answer => stepsReordered(origin, task.id, answer.steps), e => onError(scheduleErrorText(e, 'task')));
   };
   const done = allStepsDone(steps);
   return <section aria-label="Steps" className="space-y-1.5">
@@ -352,6 +360,7 @@ export function activityText(entry: Entry, people: readonly TaskPerson[], me: st
     case 'step-done': return `ticked off ${quoted(entry.title)}`;
     case 'step-reopened': return `opened ${quoted(entry.title)} again`;
     case 'step-removed': return `removed the step ${quoted(entry.title)}`;
+    case 'steps-reordered': return 'put the steps in a new order';
     case 'link-added': return entry.readable ? `linked ${quoted(entry.title)}` : 'linked a document';
     case 'link-removed': return entry.readable ? `unlinked ${quoted(entry.title)}` : 'unlinked a document';
   }
@@ -372,9 +381,10 @@ function Log({ task, entries, known, offline, canWrite, people, me, lists, space
     const text = body.trim();
     if (!text || sending) return;
     setSending(true); onError(null);
+    const origin = writeOrigin(space.other?.slug);
     try {
       const entry = await addTaskNote(task.id, text, attachment?.id, space.other?.slug);
-      activityWritten(space.other?.slug ?? null, entry);
+      activityWritten(origin, entry);
       setBody(''); setAttachment(null);
       onChanged();
     } catch (e) {

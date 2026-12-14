@@ -24,8 +24,10 @@ const ME = 'me';
 const edda: TaskPerson = { principal: 'p2', name: 'Edda', email: 'edda@example.com' };
 
 /** One space, its tasks and steps, the log feed, and what each write is answered. */
-function mockApi({ tasks, steps = [], feed = [], links = [], offlineDetail = false }: {
+function mockApi({ tasks, steps = [], feed = [], links = [], offlineDetail = false, detailActivity }: {
   tasks: Task[]; steps?: Task[]; feed?: TaskActivity[]; links?: TaskLink[]; offlineDetail?: boolean;
+  /** What a read of the task says its log is, when not what the feed says. */
+  detailActivity?: TaskActivity[];
 }) {
   let rows = [...tasks, ...steps];
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
@@ -39,7 +41,7 @@ function mockApi({ tasks, steps = [], feed = [], links = [], offlineDetail = fal
     if (detail && method === 'GET') {
       if (offlineDetail) throw new TypeError('Failed to fetch');
       const id = decodeURIComponent(detail[1]!);
-      return Response.json({ task: rows.find(t => t.id === id), steps: rows.filter(t => t.parentId === id), links, activity: feed.filter(e => e.taskId === id), canWrite: true });
+      return Response.json({ task: rows.find(t => t.id === id), steps: rows.filter(t => t.parentId === id), links, activity: (detailActivity ?? feed).filter(e => e.taskId === id), activityCursor: null, hasMoreActivity: false, canWrite: true });
     }
     if (detail && method === 'PATCH') {
       const id = decodeURIComponent(detail[1]!);
@@ -116,6 +118,30 @@ describe('steps', () => {
     })));
   });
 
+  it('reads only a date and a person in a step\'s quick add: every other word stays in its title', async () => {
+    const fetch = mockApi({ tasks: [car], steps: [call] });
+    render(<TasksView />);
+    fireEvent.click(await screen.findByText('Fix the car'));
+    const steps = await screen.findByRole('region', { name: 'Steps' });
+    fireEvent.change(within(steps).getByLabelText('Add a step'), { target: { value: 'Drop it off tomorrow at 9 every week' } });
+    fireEvent.click(within(steps).getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ title: 'Drop it off at 9 every week', parentId: 't1', due: addDays(today(), 1) }),
+    })));
+  });
+
+  it('takes a step listed on its own off the list as soon as its task is ticked off, before that is saved', async () => {
+    const fetch = mockApi({ tasks: [car], steps: [call, book] });
+    render(<TasksView />);
+    const upcoming = await screen.findByRole('region', { name: 'Upcoming' });
+    expect(await within(upcoming).findByText('Book a time')).toBeTruthy();
+    const answer = fetch.getMockImplementation()!;
+    // The tick is on its way and stays so.
+    fetch.mockImplementation((url: string, init?: RequestInit) => (init?.method === 'PATCH' ? new Promise<Response>(() => {}) : answer(url, init)));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Mark as done: Fix the car' }));
+    await waitFor(() => expect(screen.queryByText('Book a time')).toBeNull());
+  });
+
   it('opens a step on its own and goes back to its task', async () => {
     mockApi({ tasks: [car], steps: [call, book] });
     render(<TasksView />);
@@ -155,6 +181,18 @@ describe('the log and links', () => {
     fireEvent.change(await screen.findByLabelText('Search documents'), { target: { value: 'offert' } });
     fireEvent.click(await screen.findByRole('button', { name: 'Offert verkstad.pdf' }));
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/tasks/t1/links', expect.objectContaining({ method: 'POST', body: JSON.stringify({ kind: 'file', ref: 'f1' }) })));
+  });
+
+  it('shows an entry as the server says it now, over what this device kept of it', async () => {
+    mockApi({
+      tasks: [car], feed: [entry({ id: '01C', taskId: 't1', kind: 'link-added', refId: 'l0', linkKind: 'file', ref: 'f0', title: '', readable: false })],
+      detailActivity: [entry({ id: '01C', taskId: 't1', kind: 'link-added', refId: 'l0', linkKind: 'file', ref: 'f0', title: 'Kvitto.pdf' })],
+    });
+    render(<TasksView />);
+    fireEvent.click(await screen.findByText('Fix the car'));
+    const activity = await screen.findByRole('region', { name: 'Activity' });
+    expect(await within(activity).findByText(/linked “Kvitto.pdf”/)).toBeTruthy();
+    expect(within(activity).queryByText(/linked a document/)).toBeNull();
   });
 
   it('reads a task’s log from this device when the server does not answer', async () => {

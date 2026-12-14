@@ -1204,13 +1204,17 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
   /**
    * One task with what belongs to it (`spec/task-work.ts`): its steps in checklist order, what it
-   * is linked to, and its log, oldest first. A step reads the same way, with no steps.
+   * is linked to, and its log, oldest first. A step reads the same way, with no steps. A long log
+   * comes in pages: `hasMoreActivity` says there is more, read with `activityAfter: activityCursor`.
    */
   'drive/get-task': {
     summary: 'Read a task with its steps, links and log',
     permission: 'drive:read',
-    input: z.object({ taskId: z.string() }),
-    output: z.object({ task, steps: z.array(task), links: z.array(taskLink), activity: z.array(taskActivity), canWrite: z.boolean() }),
+    input: z.object({ taskId: z.string(), activityAfter: z.string().length(26).optional() }),
+    output: z.object({
+      task, steps: z.array(task), links: z.array(taskLink), activity: z.array(taskActivity),
+      activityCursor: z.string().nullable(), hasMoreActivity: z.boolean(), canWrite: z.boolean(),
+    }),
     http: { method: 'GET', path: '/tasks/{taskId}' },
   },
   /** Put a task's steps in a new order. Names every step of it, so a step added meanwhile is not lost. */

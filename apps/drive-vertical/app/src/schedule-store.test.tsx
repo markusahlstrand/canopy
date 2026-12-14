@@ -5,8 +5,8 @@ import { selectSite, type CalendarEvent, type Task, type TaskList } from './api'
 import { resetWrites } from './pending-writes';
 import { patchTasks, scheduleWrites } from './schedule-writes';
 import {
-  clearSchedule, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, refreshAllTasks, refreshCalendar, refreshTasks,
-  savedSchedules, scheduleStored, settingsChanged, showScheduleOf, spaceKey, tasksOn,
+  activityWritten, clearSchedule, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, readTask, refreshActivity, refreshAllTasks,
+  refreshCalendar, refreshTasks, savedSchedules, scheduleStored, settingsChanged, showScheduleOf, spaceKey, stepsReordered, tasksOn, writeOrigin,
 } from './schedule-store';
 import { clearMirror } from './scope-mirror';
 import { TasksView } from './tasks-view';
@@ -652,5 +652,64 @@ describe('steps in the copy', () => {
     expect(ids(here()!.due)).not.toContain('s1');
     expect(ids(here()!.steps)).toEqual(['s9']);
     expect(ids(tasksOn(here()!, 'l2'))).toEqual(['t1']);
+  });
+
+  const ids = (rows: readonly Task[] | null | undefined) => (rows ?? []).map(t => t.id);
+  const errands: TaskList = { id: 'l2', name: 'Errands', kind: 'tasks', projectId: null, openCount: 1, ...stamps };
+  const car = task({ id: 't1', title: 'Fix the car', listId: 'l2' });
+  const call = task({ id: 's1', title: 'Call the garage', listId: 'l2', parentId: 't1', position: 1, due: '2026-12-20' });
+  const wash = task({ id: 's2', title: 'Wash it', listId: 'l2', parentId: 't1', position: 2 });
+  const readAll = async (routes: Record<string, (init?: RequestInit) => Response | Promise<Response>> = {}) => {
+    serve({ 'GET /api/tasks': () => json({ tasks: [car, call], steps: [call, wash], lists: [errands], canWrite: true, me: 'me' }), ...routes });
+    await refreshTasks('open');
+    await refreshTasks('open', 'l2');
+    expect(ids(here()!.tasks)).toEqual(['t1', 's1']);
+  };
+
+  it('takes a removed task\'s steps out of every saved row once the removal is saved', async () => {
+    await readAll({ 'DELETE /api/tasks/t1': () => json({ ok: true }) });
+    await scheduleWrites.removeTask(car);
+    expect(ids(here()!.tasks)).toEqual([]);
+    expect(ids(here()!.due)).toEqual([]);
+    expect(ids(here()!.steps)).toEqual([]);
+    expect(ids(tasksOn(here()!, 'l2'))).toEqual([]);
+  });
+
+  it('keeps the steps a read of the task says it has, and drops the rest everywhere', async () => {
+    const detail = { task: car, steps: [wash], links: [], activity: [], activityCursor: null, hasMoreActivity: false, canWrite: true };
+    await readAll({ 'GET /api/tasks/t1': () => json(detail) });
+    await readTask('t1');
+    expect(ids(here()!.steps)).toEqual(['s2']);
+    expect(ids(here()!.tasks)).toEqual(['t1']);
+    expect(ids(here()!.due)).toEqual([]);
+    expect(ids(tasksOn(here()!, 'l2'))).toEqual(['t1']);
+  });
+
+  it('keeps a new order and a note only in the session they were written in', async () => {
+    await readAll();
+    const origin = writeOrigin();
+    const note = { id: '01JNOTE0000000000000000000', taskId: 't1', kind: 'note' as const, actor: 'me', at: '2026-12-01T10:00:00Z',
+      field: null, from: null, to: null, refId: null, linkKind: null, ref: null, title: null, body: 'Called', readable: true };
+    stepsReordered(origin, 't1', [{ ...wash, position: 1 }, { ...call, position: 2 }]);
+    activityWritten(origin, note);
+    expect(here()!.steps.map(s => [s.id, s.position])).toEqual([['s2', 1], ['s1', 2]]);
+    expect(here()!.activity.map(e => e.body)).toEqual(['Called']);
+
+    // Signed out meanwhile: the answers land nowhere.
+    await clearSchedule();
+    await openSchedule('anna@example.com');
+    stepsReordered(origin, 't1', [call, wash]);
+    activityWritten(origin, { ...note, id: '01JNOTE0000000000000000001' });
+    expect(here()?.steps ?? []).toEqual([]);
+    expect(here()?.activity ?? []).toEqual([]);
+  });
+
+  it('keeps a space whose log is not found, and forgets one that turns the reader away', async () => {
+    await readAll({ 'GET /api/task-activity': () => json({ detail: 'not found' }, 404) });
+    await expect(refreshActivity()).rejects.toThrow();
+    expect(ids(here()!.tasks)).toEqual(['t1', 's1']);
+    serve({ 'GET /api/task-activity': () => json({ detail: 'forbidden' }, 403) });
+    await expect(refreshActivity()).rejects.toThrow();
+    expect(here()).toBeUndefined();
   });
 });

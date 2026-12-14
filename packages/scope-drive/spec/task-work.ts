@@ -59,7 +59,7 @@ export type TaskLink = z.infer<typeof taskLink>;
 
 /** What a log entry records. */
 export const TASK_ACTIVITY_KINDS = [
-  'changed', 'note', 'note-removed', 'step-added', 'step-done', 'step-reopened', 'step-removed', 'link-added', 'link-removed',
+  'changed', 'note', 'note-removed', 'step-added', 'step-done', 'step-reopened', 'step-removed', 'steps-reordered', 'link-added', 'link-removed',
 ] as const;
 export type TaskActivityKind = (typeof TASK_ACTIVITY_KINDS)[number];
 /** Which of a task's fields a `changed` entry is about. */
@@ -74,6 +74,7 @@ export type TaskChangedField = (typeof TASK_CHANGED_FIELDS)[number];
  *  - `note`: `body`, and an attached file as `ref` and `title` (null when none).
  *  - `note-removed`: `refId` is the note taken back.
  *  - `step-*`: `refId` is the step, `title` what it was called.
+ *  - `steps-reordered`: the checklist was put in a new order; `to` is the step ids in it, comma-separated.
  *  - `link-added`, `link-removed`: `refId` is the link, `linkKind` and `ref` what is linked, `title` its name.
  */
 export const taskActivity = z.object({
