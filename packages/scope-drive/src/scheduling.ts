@@ -32,18 +32,20 @@
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
+import { copySteps, LISTED_PARAMS, LISTED_SQL, logActivity, logChanges, moveSteps, removeSteps, stepPlace, stepsOfMany, stepsUntouched } from './task-work.js';
 import {
   addDays, DEFAULT_TASK_SETTINGS, eventTimesProblem, itemKey, knownItems, nextDue, nextShowBefore, OPEN_TASK_STATUSES, snoozeDays, suggestPurchases,
   taskDatesProblem, type CalendarEvent, type driveOperations, type Task, type TaskFrequency, type TaskList, type TaskListKind,
   type TaskSettings, type TaskStatus,
 } from '../spec/model.js';
 
-type TaskRow = {
+export type TaskRow = {
   id: string; title: string; notes: string; status: TaskStatus; due: string | null; assignee: string | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string;
   completed_at: string | null; completed_by: string | null; revision: number; deleted_at: string | null;
   repeat_frequency: TaskFrequency | null; repeat_interval: number | null; repeat_anchor: string | null; next_task_id: string | null;
   list_id: string | null; show_from: string | null; show_before: string | null;
+  parent_id: string | null; position: number | null;
 };
 type ListRow = {
   id: string; name: string; kind: TaskListKind;
@@ -54,10 +56,11 @@ type EventRow = {
   created_at: string; created_by: string; updated_at: string; updated_by: string; revision: number; deleted_at: string | null;
 };
 
-const taskOf = (r: TaskRow): Task => ({
+export const taskOf = (r: TaskRow): Task => ({
   id: r.id, title: r.title, notes: r.notes, status: r.status, due: r.due, assignee: r.assignee,
   recurrence: r.repeat_frequency ? { frequency: r.repeat_frequency, interval: r.repeat_interval ?? 1 } : null,
   nextTaskId: r.next_task_id, listId: r.list_id, showFrom: r.show_from, showBefore: r.show_before,
+  parentId: r.parent_id, position: r.position,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by,
   completedAt: r.completed_at, completedBy: r.completed_by, revision: r.revision,
 });
@@ -86,7 +89,7 @@ const OPEN_ORDER = 'ORDER BY due IS NULL, due, created_at, id';
 
 const canWrite = async (ctx: OperationContext) => (await ctx.check(DRIVE_PERM.write)).allowed;
 
-function liveTask(ctx: OperationContext, id: string): TaskRow {
+export function liveTask(ctx: OperationContext, id: string): TaskRow {
   const row = ctx.sql.query<TaskRow>('SELECT * FROM drive_tasks WHERE id = ? AND deleted_at IS NULL', [id])[0];
   if (!row) throw substratError('not_found', `task not found: ${id}`);
   return row;
@@ -134,6 +137,7 @@ function completion(ctx: OperationContext, status: TaskStatus, before?: TaskRow)
 
 function needsDue(row: TaskRow): void {
   if (row.repeat_frequency && !row.due) throw substratError('validation_failed', 'a repeating task needs a due date');
+  if (row.repeat_frequency && row.parent_id) throw substratError('validation_failed', 'a step does not repeat: its task does');
   const problem = taskDatesProblem(row.due, row.show_from);
   if (problem) throw substratError('validation_failed', problem);
 }
@@ -147,10 +151,10 @@ function settingsOf(ctx: OperationContext): TaskSettings {
 function insertTask(ctx: OperationContext, row: TaskRow): void {
   ctx.sql.exec(
     `INSERT INTO drive_tasks (id, title, notes, status, due, assignee, created_at, created_by, updated_at, updated_by, completed_at, completed_by, revision,
-       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id, show_from, show_before)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       repeat_frequency, repeat_interval, repeat_anchor, next_task_id, list_id, show_from, show_before, parent_id, position)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [row.id, row.title, row.notes, row.status, row.due, row.assignee, row.created_at, row.created_by, row.updated_at, row.updated_by, row.completed_at, row.completed_by, row.revision,
-      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before],
+      row.repeat_frequency, row.repeat_interval, row.repeat_anchor, row.next_task_id, row.list_id, row.show_from, row.show_before, row.parent_id, row.position],
   );
 }
 
@@ -175,13 +179,21 @@ function successor(ctx: OperationContext, done: TaskRow): TaskRow | null {
 
 /** Still exactly as it was added: nobody changed, ticked or removed it. */
 function untouched(ctx: OperationContext, id: string): boolean {
-  return ctx.sql.query('SELECT 1 FROM drive_tasks WHERE id = ? AND revision = 1 AND deleted_at IS NULL', [id]).length > 0;
+  return ctx.sql.query('SELECT 1 FROM drive_tasks WHERE id = ? AND revision = 1 AND deleted_at IS NULL', [id]).length > 0 && stepsUntouched(ctx, id);
 }
 
+/** Removed with its steps. */
 function removeTask(ctx: OperationContext, id: string): void {
   const now = ctx.now();
   ctx.sql.exec('UPDATE drive_tasks SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE id = ?',
     [now, now, ctx.principal, id]);
+  removeSteps(ctx, id);
+}
+
+/** The next task of a repeat, added with the steps of the one before it, none ticked. */
+function addSuccessor(ctx: OperationContext, done: TaskRow, next: TaskRow): void {
+  insertTask(ctx, next);
+  copySteps(ctx, done, next, step => insertTask(ctx, step));
 }
 
 /**
@@ -235,17 +247,23 @@ export const schedulingHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.read));
     if (input.listId) liveList(ctx, input.listId);
     const list = onList(input.listId);
+    // A step is read on its own only with a date or a person of its own (`spec/task-work.ts`).
     const open = ctx.sql.query<TaskRow>(
-      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${list.sql} ${OPEN_ORDER} LIMIT ?`,
-      [...OPEN_TASK_STATUSES, ...list.params, OPEN_LIMIT],
+      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} ${list.sql} AND ${LISTED_SQL} ${OPEN_ORDER} LIMIT ?`,
+      [...OPEN_TASK_STATUSES, ...list.params, ...LISTED_PARAMS, OPEN_LIMIT],
     );
     const done = input.show === 'all'
       ? ctx.sql.query<TaskRow>(
-        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${list.sql} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
-        [...OPEN_TASK_STATUSES, ...list.params, DONE_LIMIT],
+        `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND NOT ${OPEN_IN} ${list.sql} AND ${LISTED_SQL} ORDER BY COALESCE(completed_at, updated_at) DESC, id DESC LIMIT ?`,
+        [...OPEN_TASK_STATUSES, ...list.params, ...LISTED_PARAMS, DONE_LIMIT],
       )
       : [];
-    return { tasks: [...open, ...done].map(taskOf), lists: listsOf(ctx), settings: settingsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
+    const tasks = [...open, ...done];
+    return {
+      tasks: tasks.map(taskOf),
+      steps: stepsOfMany(ctx, tasks.filter(task => task.parent_id === null).map(task => task.id)).map(taskOf),
+      lists: listsOf(ctx), settings: settingsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal,
+    };
   },
 
   'drive/create-task': async (ctx, input) => {
@@ -255,20 +273,23 @@ export const schedulingHandlers = {
     const due = input.due ?? null;
     const assignee = input.assignee ?? null;
     if (assignee) assertAssignable(ctx, assignee);
-    const listId = input.listId ?? null;
-    assertList(ctx, listId);
+    // A step is on its task's list, at the end of its checklist.
+    const place = input.parentId ? stepPlace(ctx, input.parentId) : null;
+    const listId = place ? place.parent.list_id : input.listId ?? null;
+    if (!place) assertList(ctx, listId);
     const row: TaskRow = {
       id: ulid(), title: input.title, notes: input.notes ?? '', status, due, assignee,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
       ...completion(ctx, status), revision: 1, deleted_at: null,
       repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
       repeat_anchor: input.recurrence ? due : null, next_task_id: null, list_id: listId, show_from: input.showFrom ?? null,
-      show_before: input.showBefore ?? null,
+      show_before: input.showBefore ?? null, parent_id: place?.parent.id ?? null, position: place?.position ?? null,
     };
     needsDue(row);
     const next = status === 'completed' ? successor(ctx, row) : null;
     if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
     insertTask(ctx, row);
+    if (place) logActivity(ctx, place.parent.id, 'step-added', { ref_id: row.id, title: row.title });
     return taskOf(row);
   },
 
@@ -282,6 +303,7 @@ export const schedulingHandlers = {
     // Only a new name is checked: an edit that leaves the assignment alone is not about it.
     if (assignee && assignee !== before.assignee) assertAssignable(ctx, assignee);
     const listId = input.listId === undefined ? before.list_id : input.listId;
+    if (listId !== before.list_id && before.parent_id) throw substratError('validation_failed', 'a step is on its task\'s list: move the task');
     if (listId !== before.list_id) assertList(ctx, listId);
     // Opened again: the next task is taken back if it is as it was added, else the repeat is its now.
     const reopened = before.status === 'completed' && status !== 'completed' && before.next_task_id !== null;
@@ -306,7 +328,9 @@ export const schedulingHandlers = {
     needsDue(row);
     if (withdrawn) removeTask(ctx, withdrawn);
     const next = status === 'completed' && before.status !== 'completed' ? successor(ctx, row) : null;
-    if (next) { row.next_task_id = next.id; insertTask(ctx, next); }
+    if (next) { row.next_task_id = next.id; addSuccessor(ctx, row, next); }
+    if (row.list_id !== before.list_id) moveSteps(ctx, row.id, row.list_id);
+    logChanges(ctx, before, row);
     ctx.sql.exec(
       `UPDATE drive_tasks SET title = ?, notes = ?, due = ?, assignee = ?, status = ?, completed_at = ?, completed_by = ?, updated_at = ?, updated_by = ?, revision = ?,
          repeat_frequency = ?, repeat_interval = ?, repeat_anchor = ?, next_task_id = ?, list_id = ?, show_from = ?, show_before = ?
@@ -319,7 +343,9 @@ export const schedulingHandlers = {
 
   'drive/delete-task': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
-    removeTask(ctx, liveTask(ctx, input.taskId).id);
+    const row = liveTask(ctx, input.taskId);
+    removeTask(ctx, row.id);
+    if (row.parent_id) logActivity(ctx, row.parent_id, 'step-removed', { ref_id: row.id, title: row.title });
     return { ok: true as const };
   },
 
@@ -421,8 +447,8 @@ export const schedulingHandlers = {
       [`${addDays(input.to, 1)}T00:00:00.000Z`, `${addDays(input.from, -1)}T00:00:00.000Z`, EVENT_LIMIT],
     );
     const tasks = ctx.sql.query<TaskRow>(
-      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} AND due >= ? AND due < ? ${OPEN_ORDER} LIMIT ?`,
-      [...OPEN_TASK_STATUSES, input.from, input.to, OPEN_LIMIT],
+      `SELECT * FROM drive_tasks WHERE deleted_at IS NULL AND ${OPEN_IN} AND due >= ? AND due < ? AND ${LISTED_SQL} ${OPEN_ORDER} LIMIT ?`,
+      [...OPEN_TASK_STATUSES, input.from, input.to, ...LISTED_PARAMS, OPEN_LIMIT],
     );
     return {
       events: [...allDay, ...timed].map(eventOf).sort((a, b) => a.start.localeCompare(b.start) || a.id.localeCompare(b.id)),

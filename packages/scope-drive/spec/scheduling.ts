@@ -40,8 +40,10 @@
  * tasks" without naming a list reads every to-do list but no shopping list, so the space's to-dos,
  * "assigned to me" and every space's tasks at once stay about things to do.
  *
- * Not here yet, on purpose: recurring events, participants and resources (each its own slice),
- * and links between tasks, events, files and people — those go through the space's graph.
+ * A task may hold steps, keep a log and be linked to documents (`spec/task-work.ts`): a step is a
+ * task with a `parentId`.
+ *
+ * Not here yet, on purpose: recurring events, participants and resources (each its own slice).
  */
 import { z } from '@substrat-run/contracts';
 
@@ -262,6 +264,10 @@ export const task = z.object({
   showFrom: z.string().nullable(),
   /** How long before it is due it shows (`P3D`, `P2W`, `always`), or null to follow the space's `showDaysBefore`. */
   showBefore: z.string().nullable(),
+  /** The task this is a step of (JSCalendar `relatedTo` parent), or null for a task of its own. */
+  parentId: z.string().nullable(),
+  /** A step's place in its task's checklist; null for a task of its own. */
+  position: z.number().int().nullable(),
   createdAt: z.string(), createdBy: z.string(),
   updatedAt: z.string(), updatedBy: z.string(),
   completedAt: z.string().nullable(), completedBy: z.string().nullable(),
@@ -310,6 +316,9 @@ export const createTaskInput = z.object({
   recurrence: recurrenceInput.nullable().optional(),
   assignee: assignee.optional(),
   listId: listRef.optional(),
+  /** Add it as the last step of this task: it goes on that task's list, and cannot repeat. */
+  parentId: z.string().min(1).max(100).optional()
+    .describe('Add this as a step of that task (the last of its checklist). A step is on its task\'s list, never repeats, and has no steps of its own'),
 });
 export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
