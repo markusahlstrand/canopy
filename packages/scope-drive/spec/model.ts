@@ -1329,7 +1329,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/shopping': {
     summary: 'Everything still to buy in the space',
     permission: 'drive:read',
-    input: z.object({}),
+    input: z.object({
+      after: z.string().min(1).max(200).optional().describe("The previous page's `next`: the items after those, with the same lists, projects and stores"),
+    }),
     output: shoppingRead,
     http: { method: 'GET', path: '/shopping' },
   },

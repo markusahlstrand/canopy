@@ -317,6 +317,8 @@ export const shoppingRead = z.object({
   stores: z.array(store),
   canWrite: z.boolean(),
   me: z.string(),
+  /** Where the items go on, as `after`, when there are more than one page holds; null on the last page. */
+  next: z.string().nullable(),
 });
 export type ShoppingRead = z.infer<typeof shoppingRead>;
 

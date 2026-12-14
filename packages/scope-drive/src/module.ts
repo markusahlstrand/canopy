@@ -337,7 +337,8 @@ function projectFolder(ctx: OperationContext, name: string): string | null {
     const candidate = n === 1 ? base : `${base} (${n})`;
     if (!ctx.sql.query('SELECT 1 FROM drive_folders WHERE path = ?', [`${parent.path}/${candidate}`])[0]) return insertFolder(ctx, parent, candidate).id;
   }
-  return null;
+  // A hundred folders of that name already: a name no folder can have yet, rather than none.
+  return insertFolder(ctx, parent, `${base} (${ulid()})`).id;
 }
 
 const operations = {

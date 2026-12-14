@@ -244,3 +244,47 @@ describe('stores', () => {
     await expect(w.owner.scope.invoke('drive/update-store', { storeId: corner.id, revision: 1, name: 'Bazar' })).rejects.toThrow(/changed since/);
   });
 });
+
+describe('limits and edges', () => {
+  it('reads every thing to buy a page at a time, and finds a store’s items however many others there are', async () => {
+    const { owner } = await world();
+    const food = await newList(owner.scope, 'Mat');
+    for (let i = 0; i < 1_000; i++) await add(owner.scope, { title: `Mjölk ${i}`, listId: food.id, storeType: 'groceries' });
+    await add(owner.scope, { title: 'Trallskruv', listId: food.id, storeType: 'diy' });
+    const first = await owner.scope.invoke<ShoppingRead>('drive/shopping', {});
+    expect(first.items).toHaveLength(1_000);
+    expect(first.next).not.toBeNull();
+    const second = await owner.scope.invoke<ShoppingRead>('drive/shopping', { after: first.next });
+    expect(second.items.map(i => i.title)).toEqual(['Trallskruv']);
+    expect(second.next).toBeNull();
+    await expect(owner.scope.invoke('drive/shopping', { after: 'nonsense' })).rejects.toThrow();
+    // The newest item is the one a single page leaves out; the store matches before it limits.
+    const diy = await owner.scope.invoke<Store>('drive/create-store', { name: 'Brico', types: ['diy'] });
+    expect(titles(await storeView(owner.scope, diy.id))).toEqual([['Mat', ['Trallskruv']]]);
+  }, 60_000);
+
+  it('keeps a milestone only in a project', async () => {
+    const { owner } = await world();
+    const deck = await newProject(owner.scope, { name: 'Altan' });
+    expect((await add(owner.scope, { title: 'Klart', milestone: true })).milestone).toBe(false);
+    expect((await add(owner.scope, { title: 'Golv lagt', milestone: true, projectId: deck.id })).milestone).toBe(true);
+  });
+
+  it('starts a project beside a hundred lists, and reads its list with them', async () => {
+    const { owner } = await world();
+    for (let i = 0; i < 100; i++) await newList(owner.scope, `Lista ${String(i).padStart(3, '0')}`, 'tasks');
+    await expect(newList(owner.scope, 'En till')).rejects.toThrow(/at most 100 lists/);
+    // "Ö" sorts after every "Lista": the last list a read returns.
+    const project = await newProject(owner.scope, { name: 'Öppen spis' });
+    const read = await owner.scope.invoke<ShoppingRead>('drive/shopping', {});
+    expect(read.lists.some(l => l.id === project.listId)).toBe(true);
+  }, 60_000);
+
+  it('gives a project a folder of its own even when a hundred share its name', async () => {
+    const { owner } = await world();
+    const folders = new Set<string | null>();
+    for (let i = 0; i < 101; i++) folders.add((await newProject(owner.scope, { name: 'Altan' })).folderId);
+    expect(folders.has(null)).toBe(false);
+    expect(folders.size).toBe(101);
+  }, 60_000);
+});

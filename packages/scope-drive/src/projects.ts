@@ -18,7 +18,7 @@
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { canWrite, listsOf, OPEN_IN, sameRevision, taskOf, type TaskRow } from './scheduling.js';
+import { ALL_LISTS_LIMIT, canWrite, listCount, listsOf, OPEN_IN, PROJECT_LIMIT, sameRevision, taskOf, type TaskRow } from './scheduling.js';
 import {
   gatherStore, OPEN_TASK_STATUSES, projectDatesProblem, SHOPPING_LIMIT, sortedTypes,
   type driveOperations, type Project, type ProjectStatus, type Store, type StoreType,
@@ -49,8 +49,7 @@ const storeOf = (r: StoreRow): Store => {
   return { id: r.id, name: r.name, types, createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by, revision: r.revision };
 };
 
-/** How many projects and stores a space keeps. */
-const PROJECT_LIMIT = 200;
+/** How many stores a space keeps. */
 const STORE_LIMIT = 200;
 /** Active first, then planned, paused and done: the order a household looks at them in. */
 const STATUS_ORDER = `CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END`;
@@ -100,12 +99,29 @@ function liveStore(ctx: OperationContext, id: string): StoreRow {
 const storesOf = (ctx: OperationContext): Store[] =>
   ctx.sql.query<StoreRow>('SELECT * FROM drive_stores WHERE deleted_at IS NULL ORDER BY name COLLATE NOCASE, id LIMIT ?', [STORE_LIMIT]).map(storeOf);
 
-/** Every open item on every shopping list of the space. */
-const openItems = (ctx: OperationContext): TaskRow[] => ctx.sql.query<TaskRow>(
+/** Open items on the space's shopping lists, oldest first: `where` narrows them, and a page holds `limit`. */
+const openItems = (ctx: OperationContext, where = '', params: readonly string[] = [], limit = SHOPPING_LIMIT): TaskRow[] => ctx.sql.query<TaskRow>(
   `SELECT t.* FROM drive_tasks t JOIN drive_task_lists l ON l.id = t.list_id AND l.kind = 'shopping' AND l.deleted_at IS NULL
-   WHERE t.deleted_at IS NULL AND t.${OPEN_IN} ORDER BY t.created_at, t.id LIMIT ?`,
-  [...OPEN_TASK_STATUSES, SHOPPING_LIMIT],
+   WHERE t.deleted_at IS NULL AND t.${OPEN_IN} ${where} ORDER BY t.created_at, t.id LIMIT ?`,
+  [...OPEN_TASK_STATUSES, ...params, limit],
 );
+/** A page's place in that order, and back: the last item's time and id. */
+const cursorOf = (row: TaskRow) => `${row.created_at}|${row.id}`;
+function afterCursor(after: string | undefined): { where: string; params: string[] } {
+  if (after === undefined) return { where: '', params: [] };
+  const at = after.lastIndexOf('|');
+  if (at <= 0 || at === after.length - 1) throw substratError('validation_failed', 'after is not a page of this read');
+  const created = after.slice(0, at), id = after.slice(at + 1);
+  return { where: 'AND (t.created_at > ? OR (t.created_at = ? AND t.id > ?))', params: [created, created, id] };
+}
+/**
+ * What one store sells, or nobody has said where to buy, as SQL over `drive_tasks t`: matched
+ * before any limit, so the items of a store are never the ones a page of others left out.
+ */
+function coveredBy(store: Store): { where: string; params: string[] } {
+  const types = store.types.length ? `OR (t.store_id IS NULL AND t.store_type IN (${store.types.map(() => '?').join(', ')}))` : '';
+  return { where: `AND (t.store_id = ? ${types} OR (t.store_id IS NULL AND t.store_type IS NULL))`, params: [store.id, ...store.types] };
+}
 
 function datesFit(start: string | null, target: string | null): void {
   const problem = projectDatesProblem(start, target);
@@ -139,6 +155,8 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
       assertAllowed(await ctx.check(DRIVE_PERM.write));
       const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_projects WHERE deleted_at IS NULL')[0]?.n ?? 0;
       if (count >= PROJECT_LIMIT) throw substratError('validation_failed', `a space keeps at most ${PROJECT_LIMIT} projects`);
+      // Its list must be one the lists read returns, or its things to buy would not show as such.
+      if (listCount(ctx) >= ALL_LISTS_LIMIT) throw substratError('validation_failed', 'this space has as many lists as it can keep: remove one to start a project');
       const start = input.startDate ?? null, target = input.targetDate ?? null;
       datesFit(start, target);
       const now = ctx.now();
@@ -263,18 +281,24 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
       return { ok: true as const };
     },
 
-    'drive/shopping': async (ctx) => {
+    'drive/shopping': async (ctx, input) => {
       assertAllowed(await ctx.check(DRIVE_PERM.read));
+      const page = afterCursor(input.after);
+      // One past the page says whether there is another.
+      const rows = openItems(ctx, page.where, page.params, SHOPPING_LIMIT + 1);
+      const items = rows.slice(0, SHOPPING_LIMIT);
       return {
-        items: openItems(ctx).map(taskOf), lists: listsOf(ctx), projects: projectsOf(ctx), stores: storesOf(ctx),
+        items: items.map(taskOf), lists: listsOf(ctx), projects: projectsOf(ctx), stores: storesOf(ctx),
         canWrite: await canWrite(ctx), me: ctx.principal,
+        next: rows.length > SHOPPING_LIMIT ? cursorOf(items.at(-1)!) : null,
       };
     },
 
     'drive/store-view': async (ctx, input) => {
       assertAllowed(await ctx.check(DRIVE_PERM.read));
       const found = storeOf(liveStore(ctx, input.storeId));
-      const gathered = gatherStore(found, openItems(ctx).map(taskOf), listsOf(ctx), projectsOf(ctx));
+      const covered = coveredBy(found);
+      const gathered = gatherStore(found, openItems(ctx, covered.where, covered.params).map(taskOf), listsOf(ctx), projectsOf(ctx));
       return { store: found, ...gathered, canWrite: await canWrite(ctx) };
     },
   } satisfies {

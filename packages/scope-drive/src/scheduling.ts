@@ -76,8 +76,19 @@ const eventOf = (r: EventRow): CalendarEvent => ({
 /** How many open tasks one read returns, and how many finished ones `show: 'all'` adds. */
 const OPEN_LIMIT = 500;
 const DONE_LIMIT = 100;
-/** How many lists a space keeps, and how many purchases a shopping list's suggestions are read from. */
+/** How many lists of its own a space keeps, and how many purchases a shopping list's suggestions are read from. */
 const LIST_LIMIT = 100;
+/** How many projects a space keeps: each brings a list of things to buy. */
+export const PROJECT_LIMIT = 200;
+/**
+ * How many lists there are at most, projects' included, and so how many one read returns. Every
+ * list made, a project's too, is checked against it; a removed project's list that stays becomes
+ * one of the space's own without making more of them.
+ */
+export const ALL_LISTS_LIMIT = LIST_LIMIT + PROJECT_LIMIT;
+/** How many live lists the space has. */
+export const listCount = (ctx: OperationContext, ownOnly = false): number =>
+  ctx.sql.query<{ n: number }>(`SELECT COUNT(*) AS n FROM drive_task_lists WHERE deleted_at IS NULL${ownOnly ? ' AND project_id IS NULL' : ''}`)[0]?.n ?? 0;
 const PURCHASE_LIMIT = 5000;
 /** How many events one calendar window returns: a busy month, several times over. */
 const EVENT_LIMIT = 1000;
@@ -103,7 +114,7 @@ export function listsOf(ctx: OperationContext): TaskList[] {
   const rows = ctx.sql.query<ListRow & { open_count: number }>(
     `SELECT l.*, (SELECT COUNT(*) FROM drive_tasks t WHERE t.list_id = l.id AND t.deleted_at IS NULL AND t.${OPEN_IN}) AS open_count
      FROM drive_task_lists l WHERE l.deleted_at IS NULL ORDER BY l.name COLLATE NOCASE, l.id LIMIT ?`,
-    [...OPEN_TASK_STATUSES, LIST_LIMIT],
+    [...OPEN_TASK_STATUSES, ALL_LISTS_LIMIT],
   );
   return rows.map(({ open_count, ...row }) => listOf(row, open_count));
 }
@@ -294,7 +305,8 @@ export const schedulingHandlers = {
       repeat_frequency: input.recurrence?.frequency ?? null, repeat_interval: input.recurrence?.interval ?? null,
       repeat_anchor: input.recurrence ? due : null, next_task_id: null, list_id: listId, show_from: input.showFrom ?? null,
       show_before: input.showBefore ?? null,
-      project_id: projectId, milestone: input.milestone ? 1 : 0, store_type: storeType, store_id: storeId,
+      // A milestone is a point in a project: one in none is a task, as an update leaves it.
+      project_id: projectId, milestone: projectId !== null && input.milestone ? 1 : 0, store_type: storeType, store_id: storeId,
     };
     needsDue(row);
     const next = status === 'completed' ? successor(ctx, row) : null;
@@ -378,8 +390,10 @@ export const schedulingHandlers = {
 
   'drive/create-task-list': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
-    const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_task_lists WHERE deleted_at IS NULL')[0]?.n ?? 0;
-    if (count >= LIST_LIMIT) throw substratError('validation_failed', `a space keeps at most ${LIST_LIMIT} lists`);
+    // Projects' lists do not count against the space's own; every list counts against what one read returns.
+    if (listCount(ctx, true) >= LIST_LIMIT || listCount(ctx) >= ALL_LISTS_LIMIT) {
+      throw substratError('validation_failed', `a space keeps at most ${LIST_LIMIT} lists`);
+    }
     const now = ctx.now();
     const row: ListRow = {
       id: ulid(), name: input.name, kind: input.kind, project_id: null,
