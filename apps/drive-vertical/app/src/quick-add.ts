@@ -4,7 +4,10 @@
  *
  * As in Todoist, a date is plain words and needs no sign; `@` in front works too ("@today") and is
  * what the short, ambiguous forms need ("@fri", "@tom"), since "sat" or "sun" are words as well.
- * `+` picks a person of the space and `#` one of its lists, both by name. Each kind is read once:
+ * `+` picks a person of the space and `#` one of its lists, both by name; `/` one of its projects
+ * ("/Altan", "/Bygga altan"). For something to buy, `$` says where: a kind of shop ("$bygg",
+ * "$färg", "$paint", "$groceries") or one store of the space, which pins it there ("$IKEA",
+ * "$Leroy Merlin"); a kind of shop wins a tie with a store of the same name. Each kind is read once:
  * the first date, repeat, person and list count, and the rest stays part of the title.
  *
  * Nothing here is final: every part read is a token the form shows, and the reader can turn one
@@ -27,7 +30,7 @@
  */
 import { addDays, dateAt, localDateOf } from './schedule-dates';
 import type { TaskFrequency, TaskRecurrence } from './api';
-import { MAX_SHOW_DAYS_BEFORE } from '@canopy/scope-drive/spec/model';
+import { MAX_SHOW_DAYS_BEFORE, STORE_TYPE_NAMES, STORE_TYPES, type StoreType } from '@canopy/scope-drive/spec/model';
 
 interface Span { start: number; end: number; text: string }
 export type QuickToken = Span & (
@@ -37,6 +40,10 @@ export type QuickToken = Span & (
   | { kind: 'time'; at: string; until?: string }
   | { kind: 'person'; principal: string; name: string }
   | { kind: 'list'; listId: string; name: string }
+  | { kind: 'project'; projectId: string; name: string }
+  /** Where to buy it: a kind of shop, or one store it is pinned to. */
+  | { kind: 'store'; storeType: StoreType; storeId?: undefined; name: string }
+  | { kind: 'store'; storeId: string; storeType?: undefined; name: string }
   /** A day to show from, or a lead time (`P3D`, `P2W`, `always`): one or the other. */
   | { kind: 'show'; showFrom: string; showBefore?: undefined }
   | { kind: 'show'; showBefore: string; showFrom?: undefined }
@@ -51,6 +58,14 @@ export interface QuickAddContext {
   /** The reader, for `+me` / `+jag`. */
   me?: string | null;
   lists?: readonly { id: string; name: string }[];
+  /** The space's projects, for `/name`. */
+  projects?: readonly { id: string; name: string }[];
+  /** The project last picked from the suggestions: which one `/name` is when two share the name. */
+  pickedProject?: string | null;
+  /** The space's stores, for `$name`; `$` reads kinds of shop only when it is given. */
+  stores?: readonly { id: string; name: string }[];
+  /** Read only these kinds; the rest stays words. Everything when left out. */
+  kinds?: ReadonlySet<QuickKind>;
   /** Parts the reader turned back into text, by `tokenKey`. */
   ignored?: ReadonlySet<string>;
   /** A repeat picked beside the field: the time stays words, as with one said in it. */
@@ -67,6 +82,10 @@ export interface QuickAdd {
   time?: { at: string; until?: string };
   assignee?: string;
   listId?: string;
+  projectId?: string;
+  /** Where to buy it: a kind of shop, or one store. */
+  storeType?: StoreType;
+  storeId?: string;
   /** The day it is shown from. */
   showFrom?: string;
   /** How long before it is due it shows. */
@@ -78,6 +97,21 @@ export const tokenKey = (token: Pick<QuickToken, 'kind' | 'text'>) => `${token.k
 
 /** The longest step between repeats the scope accepts. */
 const MAX_INTERVAL = 99;
+
+/** Words for each kind of shop after `$`, beside its names: what someone would type in a hurry. */
+const STORE_WORDS: Record<StoreType, readonly string[]> = {
+  groceries: ['groceries', 'grocery', 'food', 'mat', 'livs', 'livsmedel', 'super', 'supermercado', 'comida'],
+  diy: ['diy', 'hardware', 'bygg', 'byggvaruhus', 'järn', 'järnhandel', 'brico', 'ferretería', 'ferreteria'],
+  paint: ['paint', 'färg', 'pintura'],
+  electrical: ['electrical', 'el', 'electricity', 'electricidad'],
+  garden: ['garden', 'trädgård', 'jardín', 'jardin'],
+  furniture: ['furniture', 'möbler', 'inredning', 'home', 'muebles'],
+  sport: ['sport', 'sports', 'deporte', 'deportes'],
+  pharmacy: ['pharmacy', 'apotek', 'farmacia', 'chemist'],
+  other: ['other', 'annat', 'otro', 'otros'],
+};
+const storeTypeNames = STORE_TYPES.flatMap(type => [STORE_TYPE_NAMES[type].en, STORE_TYPE_NAMES[type].sv, ...STORE_WORDS[type]]
+  .map(key => ({ key, value: type })));
 
 // Monday is 0, as the week is read in Spain and Sweden.
 const WEEKDAYS: [full: string[], short: string[]][] = [
@@ -292,6 +326,9 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   const ignored = ctx.ignored ?? new Set<string>();
   const people = personNames(ctx);
   const lists = (ctx.lists ?? []).map(list => ({ key: list.name, value: list }));
+  const projects = (ctx.projects ?? []).map(project => ({ key: project.name, value: project }));
+  const stores = (ctx.stores ?? []).map(store => ({ key: store.name, value: store }));
+  const reads = (kind: QuickKind) => !ctx.kinds || ctx.kinds.has(kind);
   const tokens: QuickToken[] = [];
   // A kind is read once its first part is seen, even one turned back into text: a later part of
   // that kind stays words, so it cannot overrule what the reader picked beside the field.
@@ -303,7 +340,34 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   for (let i = 0; i < text.length; i++) {
     if (!startsWord(text, i)) continue;
     const sign = text[i];
-    if ((sign === '+' || sign === '#') && i + 1 < text.length) {
+    if (sign === '/' && reads('project') && i + 1 < text.length && !/\s/u.test(text[i + 1]!)) {
+      if (has('project')) continue;
+      const found = longestName(text, i + 1, projects);
+      // Two projects of one name: the one picked from the suggestions, or neither.
+      const chosen = !found ? undefined : found.values.length === 1 ? found.values[0] : found.values.find(p => p.id === ctx.pickedProject);
+      if (!found || !chosen) continue;
+      const { id, name } = chosen;
+      keep({ start: i, end: found.end, text: text.slice(i, found.end), kind: 'project', projectId: id, name });
+      i = found.end - 1;
+      continue;
+    }
+    if (sign === '$' && reads('store') && i + 1 < text.length) {
+      if (has('store')) continue;
+      const type = longestName(text, i + 1, storeTypeNames);
+      const store = longestName(text, i + 1, stores);
+      // A kind of shop wins a tie: "$Apotek" is any pharmacy, not the one store of that name.
+      if (store && store.values.length === 1 && (!type || store.end > type.end)) {
+        const { id, name } = store.values[0]!;
+        keep({ start: i, end: store.end, text: text.slice(i, store.end), kind: 'store', storeId: id, name });
+        i = store.end - 1;
+      } else if (type && type.values.length === 1) {
+        const storeType = type.values[0]!;
+        keep({ start: i, end: type.end, text: text.slice(i, type.end), kind: 'store', storeType, name: STORE_TYPE_NAMES[storeType].en });
+        i = type.end - 1;
+      }
+      continue;
+    }
+    if ((sign === '+' || sign === '#') && i + 1 < text.length && reads(sign === '+' ? 'person' : 'list')) {
       const kind = sign === '+' ? 'person' : 'list';
       if (has(kind)) continue;
       if (kind === 'person') {
@@ -322,6 +386,7 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
       }
       continue;
     }
+    if (!reads('date') && !reads('show')) continue;
     LEAD.lastIndex = i;
     const lead = LEAD.exec(text);
     const before = lead && endsWord(text, LEAD.lastIndex) ? leadOf(lead) : null;
@@ -367,6 +432,8 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
   const person = tokens.find(t => t.kind === 'person');
   const list = tokens.find(t => t.kind === 'list');
   const show = tokens.find(t => t.kind === 'show');
+  const project = tokens.find(t => t.kind === 'project');
+  const store = tokens.find(t => t.kind === 'store');
   // A said date wins over the weekday a repeat starts on.
   const due = dateToken?.due ?? repeatToken?.due;
   return {
@@ -376,6 +443,9 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     ...(timeToken ? { time: timeToken.until ? { at: timeToken.at, until: timeToken.until } : { at: timeToken.at } } : {}),
     ...(person ? { assignee: person.principal } : {}),
     ...(list ? { listId: list.listId } : {}),
+    ...(project ? { projectId: project.projectId } : {}),
+    ...(store?.storeType ? { storeType: store.storeType } : {}),
+    ...(store?.storeId ? { storeId: store.storeId } : {}),
     ...(show?.showFrom ? { showFrom: show.showFrom } : {}),
     ...(show?.showBefore ? { showBefore: show.showBefore } : {}),
   };
@@ -385,9 +455,9 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
  * The `+name` or `#list` being typed where the caret is, so the form can offer what it may be:
  * its sign, what is typed after it, and where it starts.
  */
-export function completing(text: string, caret: number): { kind: 'person' | 'list'; query: string; start: number } | null {
+export function completing(text: string, caret: number): { kind: 'person' | 'list' | 'project'; query: string; start: number } | null {
   const before = text.slice(0, caret);
-  const m = /(?:^|\s)([+#])([^\s+#@]*)$/u.exec(before);
+  const m = /(?:^|\s)([+#/])([^\s+#@/]*)$/u.exec(before);
   if (!m) return null;
-  return { kind: m[1] === '+' ? 'person' : 'list', query: m[2]!, start: caret - m[2]!.length - 1 };
+  return { kind: m[1] === '+' ? 'person' : m[1] === '#' ? 'list' : 'project', query: m[2]!, start: caret - m[2]!.length - 1 };
 }

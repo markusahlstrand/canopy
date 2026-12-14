@@ -24,6 +24,7 @@ folder's sharing — the same model as events.
 
 ## See also
 
+- [Projects, shopping and quick add](projects-and-shopping) — projects, where to buy, the store view, and the quick-add syntax.
 - [Calendar](plugin-calendar) — the companion calendar view.
 - [GitHub](plugin-github) — the data source that fills Tasks with live issues.
 - [How plugins work](how-plugins-work) — the data-source and detail-view roles.

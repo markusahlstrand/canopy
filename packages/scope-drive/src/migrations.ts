@@ -499,6 +499,64 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   { version: '0027', sql: 'ALTER TABLE drive_tasks ADD COLUMN show_before TEXT;' },
 
   /**
+   * Projects, and where to buy things (`spec/projects.ts`).
+   *
+   * - `drive_projects`: a thing the space is working towards. `list_id` is its own shopping list,
+   *   `folder_id` its folder in the drive; both stay when it is removed.
+   * - `drive_tasks.project_id` / `milestone`: the project a task belongs to, and whether it marks
+   *   a point in it. `store_type` / `store_id`: what kind of shop sells an item, or the one store
+   *   it is pinned to.
+   * - `drive_task_lists.project_id`: the project a list is the to-buy list of.
+   * - `drive_stores`: the space's stores, each a chain and the store types it sells (a JSON array),
+   *   seeded with common Spanish and Swedish chains for the space to change.
+   *
+   * Every column is new and nullable or defaulted: nothing written before changes meaning.
+   */
+  { version: '0028', sql: `CREATE TABLE drive_projects (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'planned' CHECK (status IN ('planned', 'active', 'paused', 'done')),
+    start_date TEXT, target_date TEXT, emoji TEXT, color TEXT,
+    folder_id TEXT, list_id TEXT,
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    deleted_at TEXT
+  );
+  ALTER TABLE drive_tasks ADD COLUMN project_id TEXT;
+  ALTER TABLE drive_tasks ADD COLUMN milestone INTEGER NOT NULL DEFAULT 0 CHECK (milestone IN (0, 1));
+  ALTER TABLE drive_tasks ADD COLUMN store_type TEXT;
+  ALTER TABLE drive_tasks ADD COLUMN store_id TEXT;
+  CREATE INDEX drive_tasks_project ON drive_tasks (project_id, deleted_at, status);
+  ALTER TABLE drive_task_lists ADD COLUMN project_id TEXT;
+  CREATE TABLE drive_stores (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    types TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    deleted_at TEXT
+  );
+  INSERT INTO drive_stores (id, name, types, created_at, created_by, updated_at, updated_by) VALUES
+    ('store-mercadona', 'Mercadona', '["groceries"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-carrefour', 'Carrefour', '["groceries"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-lidl', 'Lidl', '["groceries","diy"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-ica', 'ICA', '["groceries"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-coop', 'Coop', '["groceries"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-willys', 'Willys', '["groceries"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-leroy-merlin', 'Leroy Merlin', '["diy","paint","electrical","garden"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-bricomart', 'Bricomart', '["diy","paint","electrical","garden"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-bauhaus', 'Bauhaus', '["diy","paint","electrical","garden"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-byggmax', 'Byggmax', '["diy","paint","garden"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-clas-ohlson', 'Clas Ohlson', '["diy","electrical"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-ikea', 'IKEA', '["furniture"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-jysk', 'Jysk', '["furniture"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-decathlon', 'Decathlon', '["sport"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-plantagen', 'Plantagen', '["garden"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-verdecora', 'Verdecora', '["garden"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-farmacia', 'Farmacia', '["pharmacy"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
+    ('store-apotek', 'Apotek', '["pharmacy"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy');` },
+
+  /**
    * Work in several goes (`spec/task-work.ts`). Numbered after 0028 (projects, #449).
    *
    * - `drive_tasks.parent_id`, `position`: a step is a task with the task it belongs to and its

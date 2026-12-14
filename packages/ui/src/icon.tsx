@@ -82,6 +82,11 @@ import {
   LoaderCircle,
   CircleX,
   type LucideIcon,
+  Flag,
+  Store,
+  FolderKanban,
+  Diamond,
+  ExternalLink,
 } from "lucide-react";
 import type { CSSProperties } from "react";
 
@@ -172,6 +177,11 @@ const MAP: Record<string, LucideIcon> = {
   paperclip: Paperclip,
   history: History,
   check: Check,
+  flag: Flag,
+  store: Store,
+  projects: FolderKanban,
+  diamond: Diamond,
+  "external-link": ExternalLink,
 };
 
 /**

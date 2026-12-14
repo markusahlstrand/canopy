@@ -164,6 +164,35 @@ describe('steps', () => {
     await expect(detail(w.owner.scope, box.id)).rejects.toMatchObject({ code: 'not_found' });
     expect(await list(w.owner.scope)).toMatchObject({ tasks: [], steps: [] });
   });
+
+  it('is in its task\'s project: added there, moved with it, carried over a repeat, and counted in its task', async () => {
+    const w = await world();
+    const project = (input: Record<string, unknown>) => w.owner.scope.invoke<{ id: string; openTasks: number }>('drive/create-project', input);
+    const deck = await project({ name: 'Bygga altan' }), shed = await project({ name: 'Måla förrådet' });
+    const build = await create(w.owner.scope, { title: 'Lay the boards', projectId: deck.id, due: '2026-12-15', recurrence: { frequency: 'weekly', interval: 1 } });
+    const saw = await create(w.owner.scope, { title: 'Saw the boards', parentId: build.id, projectId: shed.id, milestone: true });
+    // Its task's project, whatever the step says; never a milestone.
+    expect(saw).toMatchObject({ projectId: deck.id, milestone: false });
+    await expect(update(w.owner.scope, saw, { projectId: shed.id })).rejects.toThrow(/project/);
+    // A project's tasks are its tasks: a step counts in the one it belongs to.
+    expect(await w.owner.scope.invoke('drive/get-project', { projectId: deck.id })).toMatchObject({ openTasks: 1 });
+    const byProject = await w.owner.scope.invoke<{ tasks: Task[]; steps: Task[] }>('drive/list-tasks', { projectId: deck.id });
+    expect(byProject.tasks.map(t => t.title)).toEqual(['Lay the boards']);
+    expect(byProject.steps.map(t => t.title)).toEqual(['Saw the boards']);
+
+    // Ticked off: the next one's steps are in its project.
+    const { next } = await update(w.owner.scope, build, { status: 'completed' });
+    expect((await detail(w.owner.scope, next!.id)).steps).toMatchObject([{ title: 'Saw the boards', projectId: deck.id }]);
+    // Moved to another project: its steps go with it.
+    const moved = await update(w.owner.scope, next!, { projectId: shed.id });
+    expect((await detail(w.owner.scope, moved.id)).steps).toMatchObject([{ projectId: shed.id }]);
+    expect(await w.owner.scope.invoke('drive/get-project', { projectId: shed.id })).toMatchObject({ openTasks: 1 });
+
+    // A thing to buy has no steps.
+    const groceries = await w.owner.scope.invoke<{ id: string }>('drive/create-task-list', { name: 'Groceries', kind: 'shopping' });
+    const milk = await create(w.owner.scope, { title: 'Milk', listId: groceries.id });
+    await expect(create(w.owner.scope, { title: 'Check the date', parentId: milk.id })).rejects.toThrow(/no steps/);
+  });
 });
 
 describe('the log', () => {

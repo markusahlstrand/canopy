@@ -97,6 +97,9 @@ export function stepsOf(ctx: OperationContext, parentId: string): TaskRow[] {
 export function stepPlace(ctx: OperationContext, parentId: string): { parent: TaskRow; position: number } {
   const parent = liveTask(ctx, parentId);
   if (parent.parent_id !== null) throw substratError('validation_failed', 'a step has no steps of its own');
+  const shopping = parent.list_id !== null && ctx.sql.query(
+    "SELECT 1 FROM drive_task_lists WHERE id = ? AND kind = 'shopping'", [parent.list_id]).length > 0;
+  if (shopping) throw substratError('validation_failed', 'a thing to buy has no steps');
   const row = ctx.sql.query<{ n: number; last: number | null }>(
     'SELECT COUNT(*) AS n, MAX(position) AS last FROM drive_tasks WHERE parent_id = ? AND deleted_at IS NULL', [parent.id],
   )[0];
@@ -116,7 +119,7 @@ export function copySteps(ctx: OperationContext, from: TaskRow, to: TaskRow, ins
   for (const step of stepsOf(ctx, from.id)) {
     const due = moved(step.due);
     insert({
-      ...step, id: ulid(), parent_id: to.id, list_id: to.list_id, status: 'needs-action', due,
+      ...step, id: ulid(), parent_id: to.id, list_id: to.list_id, project_id: to.project_id, status: 'needs-action', due,
       // A day to show from moves with it, and is never after the day it is due.
       show_from: step.show_from && due ? [moved(step.show_from)!, due].sort()[0]! : null,
       created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal,
@@ -137,9 +140,10 @@ export function removeSteps(ctx: OperationContext, parentId: string): void {
     [now, now, ctx.principal, parentId]);
 }
 
-/** A task's steps are on its list: moving it moves them. */
-export function moveSteps(ctx: OperationContext, parentId: string, listId: string | null): void {
-  ctx.sql.exec('UPDATE drive_tasks SET list_id = ? WHERE parent_id = ? AND deleted_at IS NULL', [listId, parentId]);
+/** A task's steps are on its list and in its project: moving it moves them. */
+export function moveSteps(ctx: OperationContext, parent: Pick<TaskRow, 'id' | 'list_id' | 'project_id'>): void {
+  ctx.sql.exec('UPDATE drive_tasks SET list_id = ?, project_id = ? WHERE parent_id = ? AND deleted_at IS NULL',
+    [parent.list_id, parent.project_id, parent.id]);
 }
 
 /**

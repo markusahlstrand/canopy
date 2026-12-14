@@ -40,12 +40,19 @@
  * tasks" without naming a list reads every to-do list but no shopping list, so the space's to-dos,
  * "assigned to me" and every space's tasks at once stay about things to do.
  *
- * A task may hold steps, keep a log and be linked to documents (`spec/task-work.ts`): a step is a
- * task with a `parentId`.
+ * A task may belong to a project of the space (`projectId`, `spec/projects.ts`), and one that marks
+ * a point in it rather than work to do is a `milestone`. An item on a shopping list says what kind
+ * of shop sells it (`storeType`), or the one store it is to be bought at (`storeId`), so a shop
+ * can show what to buy there from every list at once.
  *
- * Not here yet, on purpose: recurring events, participants and resources (each its own slice).
+ * A task may hold steps, keep a log and be linked to documents (`spec/task-work.ts`): a step is a
+ * task with a `parentId`, on its task's list and in its task's project.
+ *
+ * Not here yet, on purpose: recurring events, participants and resources (each its own slice),
+ * and links between tasks, events, files and people — those go through the space's graph.
  */
 import { z } from '@substrat-run/contracts';
+import { storeType } from './store-types.js';
 
 /** JSCalendar's `progress` for a task. A checkbox reads `completed` as ticked, everything else as open. */
 export const TASK_STATUSES = ['needs-action', 'in-process', 'completed', 'cancelled'] as const;
@@ -229,6 +236,8 @@ export const taskList = z.object({
   id: z.string(),
   name: z.string(),
   kind: z.enum(TASK_LIST_KINDS),
+  /** The project it is the to-buy list of, or null for a list of the space's own. */
+  projectId: z.string().nullable(),
   /** Open tasks (or items to buy) on it now. */
   openCount: z.number().int(),
   createdAt: z.string(), createdBy: z.string(),
@@ -245,6 +254,11 @@ export const updateTaskListInput = z.object({
 
 /** A list of the space by id; null is the space's own list. */
 const listRef = z.string().min(1).max(100).nullable();
+/** A project of the space by id; null for none. */
+const projectRef = z.string().min(1).max(100).nullable().describe('A project of the space (drive_list-projects); null for none');
+/** Where to buy an item: a kind of shop, or one store of the space. */
+const storeTypeRef = storeType.nullable().describe('What kind of shop sells it: groceries, diy, paint, electrical, garden, furniture, sport, pharmacy or other; null for not said. Left out on a shopping list, it is guessed from the title');
+const storeRef = z.string().min(1).max(100).nullable().describe('Pin it to one store of the space (drive_list-stores): only that store shows it; null for any store of its type');
 
 export const task = z.object({
   id: z.string(),
@@ -268,6 +282,14 @@ export const task = z.object({
   parentId: z.string().nullable(),
   /** A step's place in its task's checklist; null for a task of its own. */
   position: z.number().int().nullable(),
+  /** The project it belongs to, or null. */
+  projectId: z.string().nullable(),
+  /** A point in its project ("the deck is done") rather than work to do. */
+  milestone: z.boolean(),
+  /** What kind of shop sells it (`STORE_TYPES`), for an item to buy; null when not said. */
+  storeType: z.string().nullable(),
+  /** The one store it is to be bought at, outranking its type; null for any store of its type. */
+  storeId: z.string().nullable(),
   createdAt: z.string(), createdBy: z.string(),
   updatedAt: z.string(), updatedBy: z.string(),
   completedAt: z.string().nullable(), completedBy: z.string().nullable(),
@@ -319,6 +341,10 @@ export const createTaskInput = z.object({
   /** Add it as the last step of this task: it goes on that task's list, and cannot repeat. */
   parentId: z.string().min(1).max(100).optional()
     .describe('Add this as a step of that task (the last of its checklist). A step is on its task\'s list, never repeats, and has no steps of its own'),
+  projectId: projectRef.optional(),
+  milestone: z.boolean().optional(),
+  storeType: storeTypeRef.optional(),
+  storeId: storeRef.optional(),
 });
 export const updateTaskInput = z.object({
   taskId: z.string(), revision: z.number().int(),
@@ -333,6 +359,10 @@ export const updateTaskInput = z.object({
   assignee: assignee.optional(),
   /** Moves it to another list of the space; null to the space's own. */
   listId: listRef.optional(),
+  projectId: projectRef.optional(),
+  milestone: z.boolean().optional(),
+  storeType: storeTypeRef.optional(),
+  storeId: storeRef.optional(),
 });
 
 /** What a shopping list suggests buying again, and every item bought on it before. */

@@ -37,9 +37,11 @@ import { activeView, filesUnder, pathLabels, readViewChoice, saveViewChoice, typ
 import { FileTable, type SortKey, type SortState } from './file-table';
 import { AiLabelContext, EntityExtractionContext, FIND_ENTITIES, LABEL_WITH_AI, RELABEL_WITH_AI } from './ai-label';
 import { SuggestionsDialog } from './graph-review';
-import { builtinApp, TASKS_APP } from './builtin-apps';
+import { builtinApp, PROJECTS_APP, STORE_APP, TASKS_APP } from './builtin-apps';
 import { TasksView } from './tasks-view';
 import { CalendarView } from './calendar-view';
+import { ProjectsView } from './projects-view';
+import { StoreView } from './store-view';
 import type { FolderPage, FolderTree } from './file-list';
 import { Topbar } from './topbar';
 import { AccountMenu } from './account-menu';
@@ -354,6 +356,9 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const [viewersOpen, setViewersOpen] = useState(false);
   const [appPasswordsOpen, setAppPasswordsOpen] = useState(false);
   const [activePluginId, setActivePluginId] = useState<string | null>(null);
+  // The app open now, for a read that answers after the reader may have left it.
+  const openApp = useRef(activePluginId);
+  openApp.current = activePluginId;
   const exitPluginApp = useCallback(() => {
     if (activePluginId && !confirmDiscardDrafts()) return false;
     setActivePluginId(null);
@@ -1060,6 +1065,17 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     return true;
   }, [exitPluginApp, folderId, view, linkListingUnavailable, setPreviewing]);
 
+  /** A project's folder, from its Research tab: out of the app and into the drive, at that folder. */
+  const openProjectFolder = useCallback(async (id: string) => {
+    const generation = linkNavigation.current, site = currentSite();
+    const folder = await getFolder(id);
+    // Somewhere else by the time the folder is read: that is where the reader wants to be.
+    if (generation !== linkNavigation.current || openApp.current !== PROJECTS_APP || currentSite() !== site) return;
+    if (!navigate('drive')) return;
+    setFolderId(folder.id);
+    setCrumbs(folder.id === ROOT_FOLDER_ID ? [] : [{ id: folder.id, name: folder.path }]);
+  }, [navigate]);
+
   // The palette advertises G D and G T. Keep those shortcuts out of text fields
   // and drafts, and let the normal navigation guard decide whether to leave.
   useEffect(() => {
@@ -1593,7 +1609,10 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
 
       {/* The one scrolling region: the rail and the topbar stay put. */}
       <div className="flex min-h-0 flex-1 gap-4 overflow-auto p-3 sm:px-8 sm:pb-8 sm:pt-[22px]">
-      {activeBuiltin ? (activeBuiltin.id === TASKS_APP ? <TasksView key={liveSpace} sites={siteList.sites} /> : <CalendarView key={liveSpace} />)
+      {activeBuiltin ? (activeBuiltin.id === TASKS_APP ? <TasksView key={liveSpace} sites={siteList.sites} />
+        : activeBuiltin.id === PROJECTS_APP ? <ProjectsView key={liveSpace} onOpenFolder={offline ? undefined : openProjectFolder} />
+        : activeBuiltin.id === STORE_APP ? <StoreView key={liveSpace} />
+        : <CalendarView key={liveSpace} />)
       : activePluginId ? <section className="flex min-h-0 min-w-0 flex-1 flex-col rounded-lg border bg-card">
         <div className="flex items-center gap-2 border-b px-4 py-3"><Icon name="plugin" size={18} /><h2 className="min-w-0 flex-1 truncate font-medium">{activePlugin ? pluginManifest(activePlugin).name : 'Plugin unavailable'}</h2><Button size="sm" variant="outline" onClick={() => exitPluginApp()}>Back to drive</Button></div>
         {activePlugin ? <div className="min-h-0 flex-1"><SandboxPlugin plugin={activePlugin} /></div> : <p role="alert" className="p-4 text-sm text-muted-foreground">This plugin is no longer enabled in this space.</p>}

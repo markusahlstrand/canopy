@@ -13,7 +13,7 @@ const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
   notes: '', status: 'needs-action', due: null, assignee: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'me', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'me',
   completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null,
-  parentId: null, position: null, revision: 1, ...over,
+  parentId: null, position: null, projectId: null, milestone: false, storeType: null, storeId: null, revision: 1, ...over,
 });
 const entry = (over: Partial<TaskActivity> & { id: string; taskId: string; kind: TaskActivity['kind'] }): TaskActivity => ({
   actor: 'p2', at: '2026-12-10T09:30:00Z', field: null, from: null, to: null, refId: null, linkKind: null, ref: null, title: null, body: null,
