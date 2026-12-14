@@ -13,8 +13,8 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
-  ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar,
-  type CalendarEvent, type Task, type TaskList, type TaskPerson, type TaskSettings,
+  ApiError, currentSite, listAllTasks, listPeople, listTasks, readCalendar, taskActivity,
+  type CalendarEvent, type Task, type TaskActivity, type TaskList, type TaskPerson, type TaskSettings,
 } from './api';
 import { onReset, onSettled } from './pending-writes';
 import { landedSchedule, patchEvents, patchTasks, type SchedulePatch } from './schedule-writes';
@@ -43,6 +43,14 @@ export interface SavedSchedule {
   people: TaskPerson[] | null;
   /** "All spaces" could not read it last time, and nothing has read it since. */
   unread: boolean;
+  /** The steps of the tasks read, done or not, for their checklists (`spec/task-work.ts`). */
+  steps: Task[];
+  /**
+   * Every task's log as far as it has been read, oldest first, and where reading it goes on from:
+   * folded per task (`foldActivity`), it is each task's log and links, offline too.
+   */
+  activity: TaskActivity[];
+  activityCursor: string | null;
 }
 
 /** A space as "All spaces" listed it; `key` is where its copy is: who the reader is there. */
@@ -199,6 +207,7 @@ onReset(() => {
 
 const blank: SavedSchedule = {
   me: null, canWrite: false, tasks: null, lists: [], settings: null, onList: {}, events: [], due: [], read: [], people: null, unread: false,
+  steps: [], activity: [], activityCursor: null,
 };
 const saved = (key: string): SavedSchedule => copy.spaces.get(key) ?? blank;
 
@@ -263,8 +272,18 @@ export function tasksOn(schedule: SavedSchedule, listId: string): Task[] | null 
   return schedule.onList[listId] ?? (toDo ? schedule.tasks?.filter(task => task.listId === listId) ?? null : null);
 }
 
+/**
+ * The steps saved, with what a read said of the steps of the tasks it read: those tasks' steps are
+ * the read's now, every other task keeps the ones saved for it.
+ */
+function withSteps(before: readonly Task[], read: readonly Task[], steps: readonly Task[] | undefined): Task[] {
+  if (!steps) return [...before];
+  const parents = new Set(read.filter(task => task.parentId === null).map(task => task.id));
+  return [...before.filter(step => step.parentId === null || !parents.has(step.parentId)), ...steps];
+}
+
 function withTasks(
-  before: SavedSchedule, answer: { tasks: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
+  before: SavedSchedule, answer: { tasks: Task[]; steps?: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
   listId?: string,
 ): SavedSchedule {
   const listed = new Set(answer.tasks.map(t => t.id));
@@ -273,7 +292,10 @@ function withTasks(
   // A read of the open tasks says nothing about the finished ones: the saved ones stay.
   const done = show === 'open' ? (old ?? []).filter(t => finished(t) && !listed.has(t.id)) : [];
   const rows = [...answer.tasks, ...done];
-  const next = { ...before, me: answer.me ?? null, canWrite: answer.canWrite, lists, settings: answer.settings ?? before.settings ?? null, unread: false };
+  const next = {
+    ...before, me: answer.me ?? null, canWrite: answer.canWrite, lists, settings: answer.settings ?? before.settings ?? null, unread: false,
+    steps: withSteps(before.steps, answer.tasks, answer.steps),
+  };
   // One list read on its own says nothing about the others, beyond which of them there are.
   if (listId) {
     return {
@@ -319,7 +341,7 @@ function withCalendar(
 
 /** One saved change folded into a space's copy, or null when it is not about anything there. */
 function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): SavedSchedule | null {
-  const hasTask = (id: string) => [before.tasks ?? [], before.due, ...Object.values(before.onList)].some(rows => rows.some(t => t.id === id));
+  const hasTask = (id: string) => [before.tasks ?? [], before.due, before.steps, ...Object.values(before.onList)].some(rows => rows.some(t => t.id === id));
   const hasEvent = (id: string) => before.events.some(e => e.id === id);
   if (patch.kind === 'event-add') return home ? { ...before, events: patchEvents(before.events, [patch], patch.space).sort(byStart) } : null;
   if (patch.kind === 'event-change' || patch.kind === 'event-remove') {
@@ -339,6 +361,8 @@ function withSaved(before: SavedSchedule, patch: SchedulePatch, home: boolean): 
     tasks: before.tasks && fold(before.tasks, t => toDo(t, before.lists)),
     onList: eachList(before.onList, (rows, listId) => fold(rows, t => t.listId === listId)),
     due: fold(before.due, onCalendar),
+    // A task removed takes its steps with it.
+    steps: fold(before.steps, t => t.parentId !== null).filter(t => patch.kind !== 'task-remove' || t.parentId !== patch.id),
   };
 }
 
@@ -445,6 +469,48 @@ async function read<T>(
   }
 }
 
+/** How many pages of the log one catch-up reads at most; the next one goes on from there. */
+const ACTIVITY_PAGES = 20;
+
+/**
+ * Catch up with the task logs of a space: what came after the last entry this device has, so every
+ * task's log and links read offline too. `slug` is the space, the one on screen unless said.
+ */
+export async function refreshActivity(slug: string | null = currentSite()): Promise<void> {
+  const key = spaceKey(slug);
+  await read(`activity:${key}`, () => forgetSpace(key), async () => {
+    const entries: TaskActivity[] = [];
+    let cursor = saved(key).activityCursor;
+    for (let page = 0; page < ACTIVITY_PAGES; page++) {
+      const answer = await taskActivity(cursor, slug);
+      entries.push(...answer.entries);
+      cursor = answer.cursor;
+      if (!answer.hasMore) break;
+    }
+    return { entries, cursor, from: saved(key).activityCursor };
+  }, (answer, ticket) => {
+    const before = saved(key);
+    // Another catch-up got there first: this one starts from where that one began, so it adds nothing new.
+    if (refusedSince(key, ticket) || before.activityCursor !== answer.from) return;
+    const known = new Set(before.activity.map(entry => entry.id));
+    keep([[key, { ...before, activity: [...before.activity, ...answer.entries.filter(entry => !known.has(entry.id))], activityCursor: answer.cursor }]]);
+  });
+}
+
+/** A task's steps as the server put them in order. */
+export function stepsReordered(slug: string | null, parentId: string, steps: readonly Task[]): void {
+  saves++;
+  const key = spaceKey(slug ?? currentSite()), before = saved(key), order = new Map(steps.map(step => [step.id, step]));
+  keep([[key, { ...before, steps: [...before.steps.filter(step => step.parentId !== parentId), ...steps], tasks: before.tasks && broughtUpToDate(before.tasks, [...order.values()]) }]]);
+}
+
+/** An entry this tab just wrote, shown before the next catch-up reads it. */
+export function activityWritten(slug: string | null, entry: TaskActivity): void {
+  const key = spaceKey(slug ?? currentSite()), before = saved(key);
+  if (before.activity.some(e => e.id === entry.id)) return;
+  keep([[key, { ...before, activity: [...before.activity, entry] }]]);
+}
+
 /** The people of the space on screen, or null when they could not be read. */
 export async function readPeople(): Promise<TaskPerson[] | null> {
   const site = currentSite(), key = spaceKey(site), from = generation, ticket = ++asks;
@@ -522,6 +588,7 @@ const PREFETCH_LISTS = 10;
 
 async function prefetchTasks(): Promise<void> {
   await refreshTasks('all');
+  await refreshActivity().catch(() => { /* The logs come with the next read. */ });
   const shopping = saved(spaceKey()).lists.filter(list => list.kind === 'shopping').slice(0, PREFETCH_LISTS);
   await Promise.allSettled(shopping.map(list => refreshTasks('all', list.id)));
 }

@@ -7,7 +7,7 @@ import { matches, sectionsOf, showsFromLabel, waiting } from './task-sections';
 vi.hoisted(() => { process.env.TZ = 'Europe/Madrid'; });
 
 const task = (over: Partial<Task> & { id: string }): Task => ({
-  title: over.id, notes: '', status: 'needs-action', due: null, assignee: null, showFrom: null, showBefore: null,
+  title: over.id, notes: '', status: 'needs-action', due: null, assignee: null, showFrom: null, showBefore: null, parentId: null, position: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
   completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, revision: 1, ...over,
 });

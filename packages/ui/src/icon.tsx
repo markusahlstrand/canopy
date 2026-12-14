@@ -1,4 +1,9 @@
 import {
+  ListChecks,
+  ChevronUp,
+  Paperclip,
+  History,
+  Check,
   House,
   HardDrive,
   Users,
@@ -162,6 +167,11 @@ const MAP: Record<string, LucideIcon> = {
   activity: Activity,
   loader: LoaderCircle,
   "circle-x": CircleX,
+  "list-checks": ListChecks,
+  "chevron-up": ChevronUp,
+  paperclip: Paperclip,
+  history: History,
+  check: Check,
 };
 
 /**

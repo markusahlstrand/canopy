@@ -41,10 +41,12 @@ import { completing, parseQuickAdd, tokenKey, type QuickKind, type QuickToken } 
 import { isPlaceholder, usePatches, useSettled } from './pending-writes';
 import { patchTasks, savingScheduleIds, scheduleErrorText, scheduleWrites, type OtherSpace, type SchedulePatch } from './schedule-writes';
 import {
-  listChanged, listCreated, listRemoved, readPeople, refreshAllTasks, refreshTasks, settingsChanged, spaceKey, storedTaskScope, storeTaskScope, tasksOn,
+  listChanged, listCreated, listRemoved, readPeople, refreshActivity, refreshAllTasks, refreshTasks, settingsChanged, spaceKey, storedTaskScope, storeTaskScope, tasksOn,
   toDo, unreachable, useRevalidation, useSchedule, type ScheduleCopy, type TaskScope,
 } from './schedule-store';
 import { SavedCopyNote } from './saved-copy-note';
+import { listedOnItsOwn } from '@canopy/scope-drive/spec/model';
+import { hereKey, rowsById, StepOf, StepProgress, stepsFor, TaskWork } from './task-detail';
 import { SavingMark } from './save-status';
 
 declare module 'react' {
@@ -128,6 +130,10 @@ interface SpaceList {
   settings: TaskSettings;
   /** Where its saved copy is kept. */
   copyKey: string;
+  /** Each task's steps, in order (`task-detail.tsx`); absent until drawn. */
+  steps?: ReadonlyMap<string, Task[]>;
+  /** Every task of the space by id, to name the task a step belongs to. */
+  byId?: ReadonlyMap<string, Task>;
 }
 
 const LIST_KEY = 'canopy.tasks.list';
@@ -232,12 +238,22 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
   // This device's copy; what is drawn is that with the unsaved changes over it.
   const listed = useMemo(() => (scope === 'all' ? allSpaces(saved) : thisSpace(saved, listId)), [saved, scope, listId]);
   // Nothing saved and nothing to come: an empty list under the reason, rather than loading for ever.
-  const lists = useMemo(() => (listed ?? (failed && !offline ? [] : null))?.map(list => ({
-    ...list,
-    // An unsaved task shows only on the list it is going to.
-    tasks: patchTasks(list.tasks, patches, list.other?.slug)
-      .filter(task => (scope === 'here' && listId ? task.listId === listId : toDo(task, list.lists))),
-  })) ?? null, [listed, failed, offline, patches, scope, listId]);
+  const lists = useMemo(() => (listed ?? (failed && !offline ? [] : null))?.map(list => {
+    const copy = saved.spaces.get(list.copyKey);
+    const byId = rowsById(copy);
+    // A step of a task that is finished is not anyone's next thing to do on its own.
+    const parentOpen = (task: Task) => {
+      const parent = task.parentId === null ? null : byId.get(task.parentId);
+      return !parent || !finished(parent);
+    };
+    return {
+      ...list, steps: stepsFor(copy, patches, list.other?.slug), byId,
+      // An unsaved task shows only on the list it is going to; a step only with a date or a person of its own.
+      tasks: patchTasks(list.tasks, patches, list.other?.slug)
+        .filter(task => (scope === 'here' && listId ? task.listId === listId : toDo(task, list.lists)))
+        .filter(task => listedOnItsOwn(task) && parentOpen(task)),
+    };
+  }) ?? null, [listed, failed, offline, patches, scope, listId, saved]);
   const saving = useMemo(() => savingScheduleIds(patches), [patches]);
 
   // A shopping list is a list to tick off, never a board.
@@ -264,6 +280,8 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
           void readPeople().then(people => { if (!people) roster.current = false; });
         }
         await refreshTasks(show, listId ?? undefined);
+        // Every task's log and links, so a task opened later reads offline too.
+        void refreshActivity().catch(() => { /* The saved log stands; the next read catches up. */ });
       }
       if (stale()) return;
       setUnavailable(missing);
@@ -509,8 +527,10 @@ export function TasksView({ sites }: { sites?: readonly Site[] | null } = {}) {
       }); }} /> : null}
     {settingsFor ? <ShowAheadDialog settings={settingsFor.settings} spaceName={all ? settingsFor.name : undefined}
       onClose={() => setSettingsFor(null)} onSave={next => saveSettings(settingsFor, next)} /> : null}
-    {editing && edited ? <TaskDialog task={editing.task} canWrite={edited.canWrite} people={edited.people} me={edited.me} spaceName={all ? edited.name : undefined}
-      lists={edited.lists} settings={edited.settings}
+    {editing && edited ? <TaskDialog key={editing.task.id} task={editing.task} canWrite={edited.canWrite} people={edited.people} me={edited.me} spaceName={all ? edited.name : undefined}
+      lists={edited.lists} settings={edited.settings} copyKey={edited.copyKey} other={edited.other}
+      parent={editing.task.parentId ? edited.byId?.get(editing.task.parentId) ?? null : null}
+      onOpenTask={task => setEditing({ task, key: editing.key })}
       onClose={() => setEditing(null)}
       onSave={change => { void scheduleWrites.changeTask(editing.task, change, undefined, edited.other); setEditing(null); }}
       onDelete={() => { void scheduleWrites.removeTask(editing.task, edited.other); setEditing(null); }} /> : null}
@@ -538,7 +558,9 @@ function TaskList({ tasks, saving, list, showList, showsFrom, onToggle, onOpen }
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <span className={cn('truncate text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
             {saving.has(task.id) ? <SavingMark /> : null}
+            {task.parentId ? <StepOf title={list.byId?.get(task.parentId)?.title ?? 'a task'} /> : null}
           </span>
+          <StepProgress steps={list.steps?.get(task.id)} />
           {task.status === 'in-process' ? <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary">In progress</span> : null}
           {shows ? <span className="shrink-0 text-xs text-muted-foreground">{shows}</span> : null}
           {onList ? <span className="hidden max-w-32 shrink-0 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground sm:inline">{onList}</span> : null}
@@ -644,12 +666,15 @@ function BoardCardBody({ card: { list, task }, saving, spaceName, showList }: { 
   const assignee = task.assignee && (!list.namesPending || task.assignee === list.me) ? assigneeName(task.assignee, list.people, list.me) : null;
   const onList = showList && task.listId ? list.lists.find(l => l.id === task.listId)?.name : undefined;
   const meta = spaceName || onList || task.due || task.recurrence || task.notes || assignee;
+  const steps = list.steps?.get(task.id);
   return <div className="text-left">
     <span className="flex items-start gap-1.5">
       <span className={cn('min-w-0 flex-1 break-words text-sm', done && 'text-muted-foreground line-through')}>{task.title}</span>
       {saving ? <SavingMark /> : null}
     </span>
-    {meta ? <span className="mt-2 flex flex-wrap items-center gap-1.5">
+    {task.parentId ? <span className="mt-1 block"><StepOf title={list.byId?.get(task.parentId)?.title ?? 'a task'} /></span> : null}
+    {meta || steps?.length ? <span className="mt-2 flex flex-wrap items-center gap-1.5">
+      <StepProgress steps={steps} />
       {spaceName ? <span className="inline-flex max-w-32 items-center gap-1 truncate rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
         <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-muted-foreground" style={list.color ? { background: list.color } : undefined} />
         <span className="truncate">{spaceName}</span>
@@ -875,8 +900,16 @@ function tokenLabel(token: QuickToken, now: string): string {
  * One task, opened: change its title, date, repeat, notes and who it is assigned to, or remove
  * it. Read-only for a viewer. `people` are the people of the task's own space.
  */
-export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, lists = [], settings, onClose, onSave, onDelete }: {
+export function TaskDialog({
+  task, canWrite, people = [], me = null, spaceName, lists = [], settings, copyKey, other, parent = null, onOpenTask, onClose, onSave, onDelete,
+}: {
   task: Task; canWrite: boolean; people?: readonly TaskPerson[]; me?: string | null;
+  /** Where the task's space keeps its copy, and where its changes go when it is not the space on screen. */
+  copyKey?: string; other?: OtherSpace;
+  /** The task this one is a step of, when it is one. */
+  parent?: Task | null;
+  /** Open another task in its place: a step, or the task a step belongs to. */
+  onOpenTask?: (task: Task) => void;
   /** How far ahead the task's space looks, to say when a task with no show-from date shows. */
   settings?: TaskSettings;
   /** The lists of the task's space beside its own, to move it between. */
@@ -895,11 +928,12 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
   const [every, setEvery] = useState(String(task.recurrence?.interval ?? 1));
   const [assignee, setAssignee] = useState(task.assignee ?? '');
   const [listId, setListId] = useState(task.listId ?? '');
-  const [status, setStatus] = useState<TaskStatus>(task.status);
+  const [chosenStatus, setStatus] = useState<TaskStatus>(task.status);
   const [error, setError] = useState<string | null>(null);
   // Ticked off: the repeat has gone on to the next task (or is about to, while the tick is saved).
   const movedOn = task.nextTaskId !== null || (task.status === 'completed' && task.recurrence !== null);
-  const save = () => {
+  const save = (finish?: 'completed') => {
+    const status = finish ?? chosenStatus;
     const trimmed = title.trim();
     if (!canWrite || !trimmed) return;
     // One rule at a time: a day of its own, a lead time of its own, or the space's.
@@ -933,7 +967,7 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
     });
   };
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
-    <DialogContent className="sm:max-w-md">
+    <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-lg">
       <DialogHeader>
         <DialogTitle>{canWrite ? 'Edit task' : 'Task'}</DialogTitle>
         <DialogDescription>Everyone in {spaceName ?? 'this space'} sees this task.</DialogDescription>
@@ -942,7 +976,7 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
         <label className="block space-y-1 text-sm"><span className="font-medium">Title</span>
           <Input autoFocus value={title} onChange={e => setTitle(e.currentTarget.value)} maxLength={500} disabled={!canWrite} /></label>
         <label className="block space-y-1 text-sm"><span className="font-medium">Status</span>
-          <select aria-label="Status" value={status} disabled={!canWrite} onChange={e => setStatus(e.currentTarget.value as TaskStatus)} className={cn(FIELD, 'block w-full')}>
+          <select aria-label="Status" value={chosenStatus} disabled={!canWrite} onChange={e => setStatus(e.currentTarget.value as TaskStatus)} className={cn(FIELD, 'block w-full')}>
             {BOARD_COLUMNS.map(c => <option key={c.status} value={c.status}>{c.name}</option>)}
             {task.status === 'cancelled' ? <option value="cancelled">Cancelled</option> : null}
           </select></label>
@@ -1000,6 +1034,8 @@ export function TaskDialog({ task, canWrite, people = [], me = null, spaceName, 
           </div>
         </DialogFooter>
       </form>
+      <TaskWork task={task} canWrite={canWrite} people={people} me={me} lists={lists} parent={parent}
+        space={{ copyKey: copyKey ?? hereKey(), other }} onOpenTask={onOpenTask} onComplete={() => save('completed')} />
     </DialogContent>
   </Dialog>;
 }

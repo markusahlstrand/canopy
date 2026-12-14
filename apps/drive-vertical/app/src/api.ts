@@ -930,7 +930,7 @@ export type CalendarEvent = import('@canopy/scope-drive/spec/model').CalendarEve
  * who the caller is in this space, which is what a task's `assignee` is compared against.
  */
 export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite = site) =>
-  call<{ tasks: Task[]; lists: TaskList[]; settings: TaskSettings; canWrite: boolean; me: string }>(
+  call<{ tasks: Task[]; steps: Task[]; lists: TaskList[]; settings: TaskSettings; canWrite: boolean; me: string }>(
     `/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}`, undefined, selectedSite);
 export type { AllTasks, SpaceTasks, TaskPerson } from '../../src/task-routes';
 /** The tasks of every space this login can enter, each with who the caller is there and who a task can go to. */
@@ -938,6 +938,8 @@ export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site)
   call<import('../../src/task-routes').AllTasks>(`/all-tasks?show=${show}`, undefined, selectedSite);
 /** `assignee` is a principal of the space the task goes to; a principal means nothing in another space. */
 export interface NewTask {
+  /** Added as the last step of this task. */
+  parentId?: string;
   title: string; notes?: string; due?: string | null; recurrence?: TaskRecurrence | null; assignee?: string | null; listId?: string | null;
   showFrom?: string | null;
   /** How long before it is due it shows: `P3D`, `P2W`, `always`; null follows the space. */
@@ -957,6 +959,30 @@ export const updateTaskSettings = (settings: TaskSettings, selectedSite = site) 
 export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite = site) =>
   call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);
+
+// A task's steps, log and links (`spec/task-work.ts` in `@canopy/scope-drive`).
+export type TaskActivity = import('@canopy/scope-drive/spec/model').TaskActivity;
+export type TaskLink = import('@canopy/scope-drive/spec/model').TaskLink;
+export interface TaskDetail { task: Task; steps: Task[]; links: TaskLink[]; activity: TaskActivity[]; canWrite: boolean }
+const taskPath = (taskId: string) => `/tasks/${encodeURIComponent(taskId)}`;
+/** A task with its steps, links and log. */
+export const getTask = (taskId: string, selectedSite = site) => call<TaskDetail>(taskPath(taskId), undefined, selectedSite);
+export const reorderSteps = (taskId: string, order: string[], selectedSite = site) =>
+  call<{ steps: Task[] }>(`${taskPath(taskId)}/steps`, { method: 'PUT', body: JSON.stringify({ order }) }, selectedSite);
+export const addTaskNote = (taskId: string, body: string, fileId?: string, selectedSite = site) =>
+  call<TaskActivity>(`${taskPath(taskId)}/notes`, { method: 'POST', body: JSON.stringify({ body, ...(fileId ? { fileId } : {}) }) }, selectedSite);
+export const deleteTaskNote = (taskId: string, noteId: string, selectedSite = site) =>
+  call<{ ok: true }>(`${taskPath(taskId)}/notes/${encodeURIComponent(noteId)}`, { method: 'DELETE' }, selectedSite);
+export const linkTask = (taskId: string, fileId: string, selectedSite = site) =>
+  call<TaskLink>(`${taskPath(taskId)}/links`, { method: 'POST', body: JSON.stringify({ kind: 'file', ref: fileId }) }, selectedSite);
+export const unlinkTask = (taskId: string, linkId: string, selectedSite = site) =>
+  call<{ ok: true }>(`${taskPath(taskId)}/links/${encodeURIComponent(linkId)}`, { method: 'DELETE' }, selectedSite);
+/** The tasks a document is linked to. */
+export const fileTasks = (fileId: string) =>
+  call<{ tasks: (Task & { linkId: string })[]; canWrite: boolean }>(`/files/${encodeURIComponent(fileId)}/tasks`);
+/** Every task's log after `after`, oldest first. */
+export const taskActivity = (after: string | null, selectedSite = site) =>
+  call<{ entries: TaskActivity[]; cursor: string | null; hasMore: boolean }>(`/task-activity?limit=500${after ? `&after=${after}` : ''}`, undefined, selectedSite);
 /** A further list for the space: of things to do, or a shopping list. */
 export const createTaskList = (name: string, kind: TaskListKind) =>
   call<TaskList>('/task-lists', { method: 'POST', body: JSON.stringify({ name, kind }) });

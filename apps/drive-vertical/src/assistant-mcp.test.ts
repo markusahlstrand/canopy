@@ -181,6 +181,23 @@ describe('the assistant MCP endpoint', () => {
     for (const t of driveTools) expect(t.inputSchema.required ?? [], t.name).toContain('space');
   });
 
+  it('offers a task\'s steps, log and links as tools, and a parent on a new task', async () => {
+    const res = await harness().rpc('tools/list');
+    const { result } = await res.json() as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }[] } };
+    const byName = new Map(result.tools.map((t) => [t.name, t]));
+    for (const name of ['drive_get-task', 'drive_reorder-steps', 'drive_add-task-note', 'drive_delete-task-note', 'drive_link-task', 'drive_unlink-task', 'drive_file-tasks', 'drive_task-activity']) {
+      expect(byName.get(name)?.inputSchema.required ?? [], name).toContain('space');
+    }
+    expect(byName.get('drive_get-task')!.inputSchema.required).toContain('taskId');
+    expect(byName.get('drive_add-task-note')!.inputSchema.required).toEqual(expect.arrayContaining(['taskId', 'body']));
+    expect(Object.keys(byName.get('drive_add-task-note')!.inputSchema.properties)).toContain('fileId');
+    expect(byName.get('drive_link-task')!.inputSchema.required).toEqual(expect.arrayContaining(['taskId', 'ref']));
+    // Only documents can be linked so far: the tool does not offer what would be refused.
+    expect(JSON.stringify(byName.get('drive_link-task')!.inputSchema.properties.kind)).not.toContain('email');
+    expect(Object.keys(byName.get('drive_create-task')!.inputSchema.properties)).toContain('parentId');
+    expect(byName.get('drive_reorder-steps')!.inputSchema.required).toEqual(expect.arrayContaining(['taskId', 'order']));
+  });
+
   it('answers 401 with a challenge when nobody is signed in, so the client starts its sign-in', async () => {
     const res = await harness().rpc('tools/list', undefined, { 'content-type': 'application/json' });
     expect(res.status).toBe(401);

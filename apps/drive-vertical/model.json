@@ -721,6 +721,28 @@
                 "type": "null"
               }
             ]
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -744,12 +766,203 @@
           "next_task_id",
           "list_id",
           "show_from",
-          "show_before"
+          "show_before",
+          "parent_id",
+          "position"
         ],
         "additionalProperties": false
       },
       "erasable": [
         "notes",
+        "title"
+      ]
+    },
+    "task_activity": {
+      "table": "drive_task_activity",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "from_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "to_value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ref_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "link_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "kind",
+          "actor",
+          "at",
+          "field",
+          "from_value",
+          "to_value",
+          "ref_id",
+          "link_kind",
+          "ref",
+          "title",
+          "body",
+          "deleted_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "body",
+        "from_value",
+        "title",
+        "to_value"
+      ]
+    },
+    "task_link": {
+      "table": "drive_task_links",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "linked_by": {
+            "type": "string"
+          },
+          "linked_at": {
+            "type": "string"
+          },
+          "unlinked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "task_id",
+          "kind",
+          "ref",
+          "title",
+          "linked_by",
+          "linked_at",
+          "unlinked_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
         "title"
       ]
     },
