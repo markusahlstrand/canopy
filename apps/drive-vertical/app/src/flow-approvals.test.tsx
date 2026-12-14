@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { FlowsDialog } from './flows-dialog';
 import { FlowApprovals } from './flow-approvals';
 import type { DecisionResult, DeliveryView, FlowView } from './api';
-import { bulkAction, columnHeader, fileRow, fileRows, rowAction, rowText, toggleAll } from './test-table';
+import { columnHeader, fileRow, fileRows, rowCheckbox, rowText, toggleRow } from './test-table';
 
 const navigation = vi.hoisted(() => ({ openSpaceFile: vi.fn((_slug: string, _fileId: string) => true) }));
 vi.mock('./space-navigation', async (original) => ({ ...(await original<typeof import('./space-navigation')>()), openSpaceFile: navigation.openSpaceFile }));
@@ -45,7 +45,9 @@ function server(proposals: DeliveryView[], refuse: Record<string, string> = {}, 
     if (at.pathname.endsWith('/flows') && method === 'GET') return Response.json({ flows: [flow], spaces: [{ slug: 'qonto', name: 'Qonto' }, { slug: 'a3', name: 'a3doc' }] });
     if (at.pathname.endsWith('/flow-deliveries')) {
       const now = proposals.map((p) => ({ ...p, state: states.get(p.fileId) as DeliveryView['state'] }));
-      return Response.json({ deliveries: at.searchParams.get('state') === 'proposed' ? now.filter((p) => p.state === 'proposed') : now });
+      const listed = at.searchParams.get('state') === 'proposed' ? now.filter((p) => p.state === 'proposed') : now;
+      // As the route does: the latest `limit`, no more.
+      return Response.json({ deliveries: listed.slice(0, Number(at.searchParams.get('limit') ?? 50)) });
     }
     if (at.pathname.endsWith('/flow-deliveries/decide')) {
       const body = JSON.parse(String(init!.body)) as { items?: Item[] } & Item;
@@ -70,6 +72,20 @@ const shows = (n: number) => waitFor(() => {
 });
 const rowNames = () => fileRows().map((row) => rowText(row).split('.pdf')[0]!.trim());
 
+
+/** The list header's main decision button ("Approve all (3)", "Approve selected (2)"). */
+const headerButton = () => within(screen.getByRole('group', { name: 'Decide waiting documents' })).getAllByRole('button')[0]!;
+/** Pick an entry of the header's "More decisions" menu. */
+async function fromMenu(name: string) {
+  fireEvent.keyDown(screen.getByRole('button', { name: 'More decisions' }), { key: 'Enter' });
+  fireEvent.click(await screen.findByRole('menuitem', { name }));
+}
+/** The confirmation, and its yes. */
+const confirmation = (name: RegExp | string) => screen.findByRole('alertdialog', { name });
+const phone = () => vi.stubGlobal('matchMedia', (query: string) => ({
+  matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
+}));
+
 describe('documents waiting for approval, in the file table', () => {
   it('says where each comes from, the flow, where it would go and when it arrived, and sorts', async () => {
     server([proposal('b-invoice'), proposal('a-invoice', { space: 'a3', folderPath: '', filedIn: undefined, createdAt: '2026-09-02T10:00:00.000Z' })]);
@@ -91,7 +107,45 @@ describe('documents waiting for approval, in the file table', () => {
     await waitFor(() => expect(rowNames()).toEqual(['b-invoice', 'a-invoice']));
   });
 
-  it('approves everything selected in batches, showing how far it got', async () => {
+  it('approves all three waiting from the header, after saying which flows and where they go', async () => {
+    const { decided, states } = server([
+      proposal('one'), proposal('two'),
+      proposal('three', { flowId: 'f2', flowName: 'Receipts to Gestoria', filedIn: ['Gestoria › Tickets'] }),
+    ]);
+    render(<FlowsDialog open onOpenChange={() => {}} />);
+    await shows(3);
+    expect(headerButton().textContent).toContain('Approve all (3)');
+    fireEvent.click(headerButton());
+    const ask = await confirmation('Approve all 3 waiting documents?');
+    // Nothing is decided before the yes.
+    expect(decided).toHaveLength(0);
+    const flows = within(within(ask).getByRole('list', { name: 'Flows it covers' })).getAllByRole('listitem').map((li) => li.textContent);
+    expect(flows).toEqual([
+      'Invoices to a3doc · 2 documentsGoes to a3doc › Facturas/2026/09',
+      'Receipts to Gestoria · 1 documentGoes to Gestoria › Tickets',
+    ]);
+    fireEvent.click(within(ask).getByRole('button', { name: 'Approve 3' }));
+    await screen.findByText('Approved 3 of 3. They run in a moment.');
+    // One request for the three, each an approval.
+    expect(decided.map((d) => d.items!.map((i) => `${i.fileId}:${i.decision}`))).toEqual([['one:approve', 'two:approve', 'three:approve']]);
+    expect([...states.values()]).toEqual(['approved', 'approved', 'approved']);
+    await shows(0);
+  });
+
+  it('cancelling the confirmation decides nothing', async () => {
+    const { decided } = server([proposal('one'), proposal('two')]);
+    render(<FlowsDialog open onOpenChange={() => {}} />);
+    await shows(2);
+    await fromMenu('Dismiss all (2)');
+    const ask = await confirmation('Dismiss all 2 waiting documents?');
+    expect(ask.textContent).toContain('They won’t go on through their flows');
+    fireEvent.click(within(ask).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(decided).toHaveLength(0);
+    expect(fileRows()).toHaveLength(2);
+  });
+
+  it('approves in batches, showing how far it got', async () => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => { release = resolve; });
     const many = ['a', 'b', 'c', 'd', 'e'].map((f) => proposal(f));
@@ -100,30 +154,50 @@ describe('documents waiting for approval, in the file table', () => {
     const onDecided = vi.fn();
     render(<FlowApprovals chunk={2} spaceName={(slug) => (slug === 'qonto' ? 'Qonto' : slug)} include={null} refresh="" onDecided={onDecided} onOpen={() => {}} />);
     await shows(5);
-    toggleAll();
-    fireEvent.click(await waitFor(() => bulkAction('Approve')));
+    fireEvent.click(headerButton());
+    fireEvent.click(within(await confirmation(/Approve all 5/)).getByRole('button', { name: 'Approve 5' }));
     await screen.findByText('Approving 2 of 5…');
     expect(screen.getByRole('progressbar', { name: 'Approving documents' })).toHaveProperty('value', 2);
+    // While it runs, nothing else can be decided.
+    expect((headerButton() as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Approve e.pdf' }) as HTMLButtonElement).disabled).toBe(true);
     release();
     await screen.findByText('Approved 5 of 5. They run in a moment.');
-    // One request per batch, not one per document; each item says approve.
     expect(decided.map((d) => d.items!.map((i) => i.fileId))).toEqual([['a', 'b'], ['c', 'd'], ['e']]);
-    expect(decided.flatMap((d) => d.items!.map((i) => i.decision))).toEqual(Array(5).fill('approve'));
     expect([...states.values()]).toEqual(Array(5).fill('approved'));
-    // Decided, they leave the table, and what flows did lately is asked again.
     await shows(0);
     expect(onDecided).toHaveBeenCalled();
   });
 
-  it('rejects a selection, keeping what worked and saying which failed and why', async () => {
+  it('“all” means all waiting, past what one look lists', async () => {
+    const many = ['a', 'b', 'c', 'd', 'e'].map((f) => proposal(f));
+    const { decided, states } = server(many, { b: 'You cannot change deliveries here.' });
+    render(<FlowApprovals limit={2} spaceName={(slug) => slug} include={null} refresh="" onDecided={() => {}} onOpen={() => {}} />);
+    await shows(2);
+    // Only two listed, and the header says there are more.
+    expect(screen.getByText('Waiting for you · 2+')).toBeTruthy();
+    expect(headerButton().textContent).toContain('Approve all (2+)');
+    fireEvent.click(headerButton());
+    const ask = await confirmation('Approve all 2+ waiting documents?');
+    expect(ask.textContent).toContain('More than 2 are waiting. After these, the rest are read 2 at a time and approved too, until none are left.');
+    fireEvent.click(within(ask).getByRole('button', { name: 'Approve 2+' }));
+    await screen.findByText('Approved 4 of 5. They run in a moment.');
+    // Every waiting document was decided, the refused one once only.
+    expect(decided.flatMap((d) => d.items!.map((i) => i.fileId)).sort()).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect([...states.entries()].filter(([, s]) => s === 'proposed').map(([f]) => f)).toEqual(['b']);
+    expect(screen.getByRole('list', { name: 'Not decided' }).textContent).toBe('b.pdf — You cannot change deliveries here.');
+    await waitFor(() => expect(rowNames()).toEqual(['b']));
+  });
+
+  it('dismisses all, keeping what worked and saying which failed and why', async () => {
     const { decided, states } = server([proposal('ok'), proposal('locked'), proposal('raced')], { locked: 'You cannot change deliveries here.' });
     render(<FlowsDialog open onOpenChange={() => {}} />);
     await shows(3);
     // Someone else decides one in another tab after it was listed here.
     states.set('raced', 'approved');
-    toggleAll();
-    fireEvent.click(await waitFor(() => bulkAction('Reject')));
-    await screen.findByText('Rejected 1 of 3.');
+    await fromMenu('Dismiss all (3)');
+    fireEvent.click(within(await confirmation('Dismiss all 3 waiting documents?')).getByRole('button', { name: 'Dismiss 3' }));
+    await screen.findByText('Dismissed 1 of 3.');
     expect(decided).toHaveLength(1);
     expect(decided[0]!.items!.map((i) => i.decision)).toEqual(['dismiss', 'dismiss', 'dismiss']);
     const failed = screen.getByRole('list', { name: 'Not decided' });
@@ -131,22 +205,53 @@ describe('documents waiting for approval, in the file table', () => {
       'locked.pdf — You cannot change deliveries here.',
       'raced.pdf — Someone already decided this one.',
     ]);
-    expect(screen.getByRole('alert').textContent).toContain('2 documents couldn’t be rejected');
+    expect(screen.getByRole('alert').textContent).toContain('2 documents couldn’t be dismissed');
     expect(states.get('ok')).toBe('dismissed');
     // What was refused, and still waits, stays to be decided.
     await waitFor(() => expect(rowNames()).toEqual(['locked']));
+  });
+
+  it('with rows ticked, the header decides just those', async () => {
+    const { decided, states } = server([proposal('one'), proposal('two'), proposal('three')]);
+    render(<FlowsDialog open onOpenChange={() => {}} />);
+    await shows(3);
+    toggleRow(fileRow('one.pdf'));
+    toggleRow(fileRow('three.pdf'));
+    await waitFor(() => expect(headerButton().textContent).toContain('Approve selected (2)'));
+    // The menu offers the selection's other decision, and all.
+    fireEvent.keyDown(screen.getByRole('button', { name: 'More decisions' }), { key: 'Enter' });
+    expect((await screen.findAllByRole('menuitem')).map((m) => m.textContent)).toEqual(['Dismiss selected (2)', 'Approve all (3)', 'Dismiss all (3)', 'Clear selection']);
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    fireEvent.click(headerButton());
+    fireEvent.click(within(await confirmation('Approve 2 documents?')).getByRole('button', { name: 'Approve 2' }));
+    await screen.findByText('Approved 2 of 2. They run in a moment.');
+    expect(decided.map((d) => d.items!.map((i) => i.fileId))).toEqual([['one', 'three']]);
+    expect(states.get('two')).toBe('proposed');
+    await waitFor(() => expect(rowNames()).toEqual(['two']));
+    // Decided, the selection is gone: the header is back to all.
+    expect(headerButton().textContent).toContain('Approve all (1)');
   });
 
   it('decides one document from its row, and only once however often it is clicked', async () => {
     const { decided } = server([proposal('one'), proposal('two')]);
     render(<FlowsDialog open onOpenChange={() => {}} />);
     await shows(2);
-    const approve = rowAction(fileRow('one.pdf'), 'Approve');
+    const approve = screen.getByRole('button', { name: 'Approve one.pdf' });
+    expect(approve.textContent).toBe('Approve');
     fireEvent.click(approve);
     fireEvent.click(approve);
     await screen.findByText('Approved. It runs in a moment.');
     await waitFor(() => expect(rowNames()).toEqual(['two']));
     expect(decided).toEqual([{ single: { space: 'qonto', flowId: 'f1', fileId: 'one', versionId: 'v1', decision: 'approve' } }]);
+  });
+
+  it('a row refused on its own says why', async () => {
+    server([proposal('locked')], { locked: 'You cannot change deliveries here.' });
+    render(<FlowsDialog open onOpenChange={() => {}} />);
+    await shows(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss locked.pdf' }));
+    await screen.findByText('Dismissed 0 of 1.');
+    expect(screen.getByRole('list', { name: 'Not decided' }).textContent).toBe('locked.pdf — You cannot change deliveries here.');
   });
 
   it('opens a document of this space in its preview, and one elsewhere in its own space', async () => {
@@ -170,8 +275,8 @@ describe('documents waiting for approval, in the file table', () => {
     const onOpenChange = vi.fn();
     render(<FlowsDialog open onOpenChange={onOpenChange} />);
     await shows(2);
-    toggleAll();
-    fireEvent.click(await waitFor(() => bulkAction('Approve')));
+    fireEvent.click(headerButton());
+    fireEvent.click(within(await confirmation(/Approve all 2/)).getByRole('button', { name: 'Approve 2' }));
     await screen.findByText('Approving 0 of 2…');
     // Nothing that would take the table away while it runs: no editor, no closing.
     const newFlow = screen.getByRole('button', { name: /New flow/ }) as HTMLButtonElement;
@@ -211,10 +316,35 @@ describe('documents waiting for approval, in the file table', () => {
     expect(proposedReads).toBe(before + 1);
   });
 
+  it('on a phone: the header decides all, each row has its own icon buttons, and rows can still be ticked', async () => {
+    phone();
+    const { decided } = server([proposal('one'), proposal('two'), proposal('three')]);
+    render(<FlowsDialog open onOpenChange={() => {}} />);
+    await shows(3);
+    expect(headerButton().textContent).toContain('Approve all (3)');
+    // Icons, named for the document they decide.
+    const approve = screen.getByRole('button', { name: 'Approve one.pdf' });
+    expect(approve.textContent).toBe('');
+    expect(approve.getAttribute('title')).toBe('Approve');
+    expect(screen.getByRole('button', { name: 'Dismiss one.pdf' }).getAttribute('title')).toBe('Dismiss');
+    // A tap on a button decides; it does not open the sheet a tap on the row opens.
+    fireEvent.click(approve);
+    await screen.findByText('Approved. It runs in a moment.');
+    expect(screen.queryByRole('dialog', { name: /one\.pdf/ })).toBeNull();
+    await shows(2);
+    // Ticking works here too, and the header follows it.
+    expect(rowCheckbox(fileRow('two.pdf'))).toBeTruthy();
+    toggleRow(fileRow('two.pdf'));
+    await waitFor(() => expect(headerButton().textContent).toContain('Approve selected (1)'));
+    await fromMenu('Dismiss selected (1)');
+    fireEvent.click(within(await confirmation('Dismiss 1 document?')).getByRole('button', { name: 'Dismiss 1' }));
+    await screen.findByText('Dismissed.');
+    expect(decided.at(-1)).toEqual({ items: [expect.objectContaining({ fileId: 'two', decision: 'dismiss' })] });
+    await waitFor(() => expect(rowNames()).toEqual(['three']));
+  });
+
   it('on a phone, a tap opens the document in a bottom sheet to decide', async () => {
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query === '(max-width: 767px)', media: query, addEventListener: () => {}, removeEventListener: () => {},
-    }));
+    phone();
     const { decided } = server([proposal('phone')]);
     render(<FlowsDialog open onOpenChange={() => {}} />);
     await shows(1);
@@ -222,6 +352,7 @@ describe('documents waiting for approval, in the file table', () => {
     const sheet = await screen.findByRole('dialog', { name: /phone\.pdf/ });
     expect(sheet.textContent).toContain('Qonto › Invoices/2026/09');
     expect(sheet.textContent).toContain('a3doc › Facturas/2026/09');
+    expect(within(sheet).getByRole('button', { name: 'Dismiss' })).toBeTruthy();
     fireEvent.click(within(sheet).getByRole('button', { name: 'Approve' }));
     await screen.findByText('Approved. It runs in a moment.');
     expect(decided).toEqual([{ single: expect.objectContaining({ fileId: 'phone', decision: 'approve' }) }]);
