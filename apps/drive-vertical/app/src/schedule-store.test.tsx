@@ -631,3 +631,26 @@ describe('the views over the copy', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/calendar?from=2026-10-26&to=2027-02-01', expect.anything()));
   });
 });
+
+describe('steps in the copy', () => {
+  it('drops a step its task no longer has from every saved row, after a read of one list too', async () => {
+    const errands: TaskList = { id: 'l2', name: 'Errands', kind: 'tasks', projectId: null, openCount: 1, ...stamps };
+    const car = task({ id: 't1', title: 'Fix the car', listId: 'l2' });
+    const call = task({ id: 's1', title: 'Call the garage', listId: 'l2', parentId: 't1', position: 1, due: '2026-12-20' });
+    const other = task({ id: 't9', title: 'Paint the shed' });
+    const paint = task({ id: 's9', title: 'Buy paint', parentId: 't9', position: 1, due: '2026-12-21' });
+    let answer = { tasks: [car, call, other, paint], steps: [call, paint] };
+    serve({ 'GET /api/tasks': () => json({ ...answer, lists: [errands], canWrite: true, me: 'me' }) });
+    await refreshTasks('open');
+    expect(here()!.tasks!.map(t => t.id)).toEqual(['t1', 's1', 't9', 's9']);
+
+    // Removed elsewhere: a read of its list says its task has no steps now.
+    answer = { tasks: [car], steps: [] };
+    await refreshTasks('open', 'l2');
+    const ids = (rows: readonly Task[] | null | undefined) => (rows ?? []).map(t => t.id);
+    expect(ids(here()!.tasks)).toEqual(['t1', 't9', 's9']);
+    expect(ids(here()!.due)).not.toContain('s1');
+    expect(ids(here()!.steps)).toEqual(['s9']);
+    expect(ids(tasksOn(here()!, 'l2'))).toEqual(['t1']);
+  });
+});

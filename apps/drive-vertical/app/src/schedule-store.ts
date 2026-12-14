@@ -308,7 +308,35 @@ function withSteps(before: readonly Task[], read: readonly Task[], steps: readon
   return [...before.filter(step => step.parentId === null || !parents.has(step.parentId)), ...steps];
 }
 
+/**
+ * A read that says every step of the tasks it read also says which are gone: a step of one of those
+ * tasks that it no longer has leaves every saved row, or another read's copy would bring it back to
+ * the checklist. The steps of tasks outside the read stay as they were.
+ */
+function withoutGoneSteps(copy: SavedSchedule, read: readonly Task[], steps: readonly Task[] | undefined): SavedSchedule {
+  if (!steps) return copy;
+  const parents = new Set(read.filter(task => task.parentId === null).map(task => task.id));
+  const kept = new Set([...steps, ...read].map(task => task.id));
+  const gone = (task: Task) => task.parentId !== null && parents.has(task.parentId) && !kept.has(task.id);
+  const drop = (rows: Task[]) => (rows.some(gone) ? rows.filter(task => !gone(task)) : rows);
+  return {
+    ...copy,
+    tasks: copy.tasks && drop(copy.tasks),
+    due: drop(copy.due),
+    toBuy: copy.toBuy && drop(copy.toBuy),
+    onList: eachList(copy.onList, drop),
+    onProject: Object.fromEntries(Object.entries(copy.onProject).map(([id, rows]) => [id, drop(rows)])),
+  };
+}
+
 function withTasks(
+  before: SavedSchedule, answer: { tasks: Task[]; steps?: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
+  listId?: string, projectId?: string,
+): SavedSchedule {
+  return withoutGoneSteps(readTasks(before, answer, show, listId, projectId), answer.tasks, answer.steps);
+}
+
+function readTasks(
   before: SavedSchedule, answer: { tasks: Task[]; steps?: Task[]; lists?: TaskList[]; settings?: TaskSettings; canWrite: boolean; me: string }, show: 'open' | 'all',
   listId?: string, projectId?: string,
 ): SavedSchedule {
