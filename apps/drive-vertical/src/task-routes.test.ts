@@ -18,9 +18,10 @@ const groceries = {
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1', revision: 1,
 };
 
-it('reads each space as who the caller is there, with its lists and the people a task can go to', async () => {
+it('reads each space as who the caller is there, with its lists, its steps and the people a task can go to', async () => {
+  const step = { ...task('find-the-invoice', 'me-at-home'), parentId: 'pay-rent', position: 1 };
   const home = site('home', op => op === 'drive/list-tasks'
-    ? { tasks: [task('pay-rent', 'me-at-home')], lists: [groceries], canWrite: true, me: 'me-at-home' }
+    ? { tasks: [task('pay-rent', 'me-at-home')], steps: [step], lists: [groceries], canWrite: true, me: 'me-at-home' }
     : { people: [{ principal: 'me-at-home', email: 'm@example.com', name: 'Markus', seen_at: '2026-11-01T00:00:00Z' }] }, { current: true, icon: 'home', color: '#16a34a' });
   const work = site('work', op => op === 'drive/list-tasks'
     ? { tasks: [task('ship-it', 'someone-else')], canWrite: false, me: 'me-at-work' }
@@ -32,9 +33,9 @@ it('reads each space as who the caller is there, with its lists and the people a
   expect(body.unavailable).toEqual([]);
   expect(body.spaces).toEqual([
     { slug: 'home', name: 'Home', icon: 'home', color: '#16a34a', current: true, me: 'me-at-home', canWrite: true,
-      tasks: [task('pay-rent', 'me-at-home')], lists: [groceries], people: [{ principal: 'me-at-home', email: 'm@example.com', name: 'Markus' }] },
-    // A space that names no lists (an older scope) has none.
-    { slug: 'work', name: 'Work', current: false, me: 'me-at-work', canWrite: false, tasks: [task('ship-it', 'someone-else')], lists: [], people: [] },
+      tasks: [task('pay-rent', 'me-at-home')], steps: [step], lists: [groceries], people: [{ principal: 'me-at-home', email: 'm@example.com', name: 'Markus' }] },
+    // A space that names no lists or steps (an older scope) has none.
+    { slug: 'work', name: 'Work', current: false, me: 'me-at-work', canWrite: false, tasks: [task('ship-it', 'someone-else')], steps: [], lists: [], people: [] },
   ]);
   expect(home.scope.invoke).toHaveBeenCalledWith('drive/list-tasks', { show: 'all' });
 });

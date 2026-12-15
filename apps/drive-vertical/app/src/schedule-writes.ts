@@ -131,6 +131,8 @@ export const scheduleWrites = {
     const task: Task = {
       ...unsaved(), id: placeholderId(), title: input.title, due: input.due ?? null, assignee: input.assignee ?? null, notes: '', status: 'needs-action',
       recurrence: input.recurrence ?? null, nextTaskId: null, listId: input.listId ?? null, showFrom: input.showFrom ?? null, showBefore: input.showBefore ?? null, completedAt: null, completedBy: null,
+      // A step's place is the server's to give: until then it is drawn last.
+      parentId: input.parentId ?? null, position: null,
       projectId: input.projectId ?? null, milestone: input.milestone ?? false, storeType: input.storeType ?? null, storeId: input.storeId ?? null,
     };
     // New rows share one key, so a re-read after one cannot already list the next beside its placeholder.

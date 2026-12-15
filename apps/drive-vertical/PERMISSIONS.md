@@ -77,6 +77,7 @@ shapes.
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
 | `drive/add-comment` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/add-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/archive-space` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-ack` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-claim` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -98,12 +99,14 @@ shapes.
 | `drive/delete-store` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/delete-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/delete-task-list` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/delete-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/ensure-file` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/ensure-folder-path` | `drive:write` | one `folder`, id from `parentId` | `@canopy/scope-drive` |
 | `drive/file-by-name` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/file-details` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-facts` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-graph` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/file-tasks` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-text` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-text-excerpt` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-versions` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
@@ -115,6 +118,7 @@ shapes.
 | `drive/get-folder` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/get-project` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/get-source` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/get-task` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/get-version` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/graph-entities` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/graph-entity` | `drive:read` | the scope | `@canopy/scope-drive` |
@@ -122,6 +126,7 @@ shapes.
 | `drive/keep-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/land-source-change` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/legacy-flows` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/link-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/list-comments` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/list-file-entries` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-folder` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
@@ -152,6 +157,7 @@ shapes.
 | `drive/remove-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/rename-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/rename-folder` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
+| `drive/reorder-steps` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/request-folder-refresh` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/request-s3-change` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/request-space` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -175,8 +181,10 @@ shapes.
 | `drive/source-write-journal` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/space-requests` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/store-view` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/task-activity` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/toggle-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/trash-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/unlink-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/unshare-folder` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/update-event` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-file-details` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |

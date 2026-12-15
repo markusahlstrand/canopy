@@ -14,7 +14,7 @@ import { ShoppingAdd } from './shopping-list';
 const stamps = { createdAt: '2026-12-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-12-01T00:00:00Z', updatedBy: 'p1', revision: 1 };
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
   notes: '', status: 'needs-action', due: null, assignee: null, completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null,
-  showFrom: null, showBefore: null, projectId: null, milestone: false, storeType: null, storeId: null, ...stamps, ...over,
+  showFrom: null, showBefore: null, projectId: null, milestone: false, storeType: null, storeId: null, parentId: null, position: null, ...stamps, ...over,
 });
 const list = (over: Partial<TaskList> & { id: string; name: string }): TaskList => ({ kind: 'shopping', projectId: null, ...stamps, ...over } as TaskList);
 const project = (over: Partial<Project> & { id: string; name: string }): Project => ({

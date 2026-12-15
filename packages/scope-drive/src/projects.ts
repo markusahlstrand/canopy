@@ -54,7 +54,7 @@ const STORE_LIMIT = 200;
 /** Active first, then planned, paused and done: the order a household looks at them in. */
 const STATUS_ORDER = `CASE status WHEN 'active' THEN 0 WHEN 'planned' THEN 1 WHEN 'paused' THEN 2 ELSE 3 END`;
 
-/** What is open, done and still to buy of each project, by id. A to-buy item is one on a shopping list. */
+/** What is open, done and still to buy of each project, by id. A to-buy item is one on a shopping list; a step counts in its task. */
 function countsOf(ctx: OperationContext, ids: readonly string[]): Map<string, Counts> {
   const counts = new Map<string, Counts>(ids.map(id => [id, { open_tasks: 0, done_tasks: 0, to_buy: 0 }]));
   if (ids.length === 0) return counts;
@@ -62,6 +62,7 @@ function countsOf(ctx: OperationContext, ids: readonly string[]): Map<string, Co
     `SELECT t.project_id, (l.kind = 'shopping') AS shopping, (t.${OPEN_IN}) AS open, COUNT(*) AS n
      FROM drive_tasks t LEFT JOIN drive_task_lists l ON l.id = t.list_id
      WHERE t.deleted_at IS NULL AND t.project_id IN (${ids.map(() => '?').join(', ')}) AND t.status != 'cancelled'
+       AND t.parent_id IS NULL
      GROUP BY t.project_id, shopping, open`,
     [...OPEN_TASK_STATUSES, ...ids],
   );

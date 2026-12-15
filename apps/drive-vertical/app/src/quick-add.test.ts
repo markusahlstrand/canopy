@@ -382,6 +382,10 @@ describe('projects and where to buy', () => {
     expect(read).toMatchObject({ title: 'skruv imorgon', projectId: 'p-deck', storeType: 'diy' });
     expect(read.due).toBeUndefined();
     expect(parse('skruv $bygg', { kinds: new Set(['date'] as const) })).toMatchObject({ title: 'skruv $bygg' });
+    // Dates without times, repeats or days to show from: those stay words, all of each.
+    const dated = parse('Lämna bilen imorgon kl 9 varje vecka visa från fre', { kinds: new Set(['date', 'person'] as const) });
+    expect(dated).toMatchObject({ title: 'Lämna bilen kl 9 varje vecka visa från fre', due: '2026-12-01' });
+    expect(dated.time ?? dated.recurrence ?? dated.showFrom).toBeUndefined();
   });
 
   it('offers projects while a slash word is typed', () => {

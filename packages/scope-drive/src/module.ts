@@ -4,6 +4,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin, readSend } from './automation.js';
 import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
+import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
 import { folderRefreshHandlers } from './folder-refresh.js';
 /**
@@ -1813,6 +1814,7 @@ const operations = {
   ...automationHandlers,
   ...graphHandlers,
   ...schedulingHandlers,
+  ...taskWorkHandlers,
   ...projectHandlers(projectFolder),
   ...folderRefreshHandlers,
 } satisfies {

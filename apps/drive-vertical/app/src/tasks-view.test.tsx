@@ -13,7 +13,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); localStorage.clear(); });
 const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
   notes: '', status: 'needs-action', due: null, assignee: null, projectId: null, milestone: false, storeType: null, storeId: null,
   createdAt: '2026-11-01T00:00:00Z', createdBy: 'p1', updatedAt: '2026-11-01T00:00:00Z', updatedBy: 'p1',
-  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null, revision: 1, ...over,
+  completedAt: null, completedBy: null, recurrence: null, nextTaskId: null, listId: null, showFrom: null, showBefore: null, parentId: null, position: null, revision: 1, ...over,
 });
 
 const ME = 'me';

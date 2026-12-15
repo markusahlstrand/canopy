@@ -41,6 +41,8 @@ import {
   updateEventInput, updateTaskInput, updateTaskListInput,
 } from './scheduling.js';
 export * from './shopping.js';
+export * from './task-work.js';
+import { addTaskNoteInput, linkTaskInput, reorderStepsInput, taskActivity, taskActivityPage, taskLink } from './task-work.js';
 export * from './projects.js';
 import { createProjectInput, createStoreInput, project, shoppingRead, store, storeView, updateProjectInput, updateStoreInput } from './projects.js';
 
@@ -212,6 +214,8 @@ export const driveEntities = defineEntities({
       show_from: z.string().nullable(),
       /** How long before it is due it shows (`P3D`, `P2W`, `always`); null follows the space. */
       show_before: z.string().nullable(),
+      /** The task this is a step of (`spec/task-work.ts`), and its place in that task's checklist. */
+      parent_id: z.string().nullable(), position: z.number().int().nullable(),
       /** The project it belongs to, and whether it marks a point in it (`spec/projects.ts`). */
       project_id: z.string().nullable(),
       milestone: z.number().int().min(0).max(1),
@@ -220,6 +224,38 @@ export const driveEntities = defineEntities({
       store_id: z.string().nullable(),
     }),
     erasable: ['title', 'notes'],
+  },
+
+  /**
+   * A task's log (`spec/task-work.ts`): what changed on it, who did it and when, and notes people
+   * wrote. Only ever added to — a note taken back is blanked and followed by a `note-removed`
+   * entry — so a device keeps it by reading what came after the last entry it has. Space-wide, as
+   * tasks. Kept here rather than read from the event outbox, which is a transport buffer emptied
+   * after 90 days: a task can run for longer than that.
+   */
+  task_activity: {
+    table: 'drive_task_activity',
+    fields: z.object({
+      id: z.string(), task_id: z.string(), kind: z.string(), actor: z.string(), at: z.string(),
+      field: z.string().nullable(), from_value: z.string().nullable(), to_value: z.string().nullable(),
+      ref_id: z.string().nullable(), link_kind: z.string().nullable(), ref: z.string().nullable(), title: z.string().nullable(),
+      body: z.string().nullable(), deleted_at: z.string().nullable(),
+    }),
+    erasable: ['body', 'title', 'from_value', 'to_value'],
+  },
+
+  /**
+   * What a task is linked to (`spec/task-work.ts`): a document of the space now, an email, a chat
+   * message, an event or a contact later, by `kind` and `ref`. `title` is what it was called when
+   * linked. Taken off is `unlinked_at`, so the link is still there for the log to name.
+   */
+  task_link: {
+    table: 'drive_task_links',
+    fields: z.object({
+      id: z.string(), task_id: z.string(), kind: z.string(), ref: z.string(), title: z.string(),
+      linked_by: z.string(), linked_at: z.string(), unlinked_at: z.string().nullable(),
+    }),
+    erasable: ['title'],
   },
 
   /**
@@ -1158,8 +1194,86 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       show: z.enum(['open', 'all']).optional(), listId: z.string().min(1).max(100).optional(),
       projectId: z.string().min(1).max(100).optional().describe("A project's tasks and things to buy, on any list"),
     }),
-    output: z.object({ tasks: z.array(task), lists: z.array(taskList), settings: taskSettings, canWrite: z.boolean(), me: z.string() }),
+    output: z.object({
+      tasks: z.array(task),
+      /** Every step of the tasks read, done or not, for their checklists (`spec/task-work.ts`). */
+      steps: z.array(task),
+      lists: z.array(taskList), settings: taskSettings, canWrite: z.boolean(), me: z.string(),
+    }),
     http: { method: 'GET', path: '/tasks' },
+  },
+  /**
+   * One task with what belongs to it (`spec/task-work.ts`): its steps in checklist order, what it
+   * is linked to, and its log, oldest first. A step reads the same way, with no steps. A long log
+   * comes in pages: `hasMoreActivity` says there is more, read with `activityAfter: activityCursor`.
+   */
+  'drive/get-task': {
+    summary: 'Read a task with its steps, links and log',
+    permission: 'drive:read',
+    input: z.object({ taskId: z.string(), activityAfter: z.string().length(26).optional() }),
+    output: z.object({
+      task, steps: z.array(task), links: z.array(taskLink), activity: z.array(taskActivity),
+      activityCursor: z.string().nullable(), hasMoreActivity: z.boolean(), canWrite: z.boolean(),
+    }),
+    http: { method: 'GET', path: '/tasks/{taskId}' },
+  },
+  /** Put a task's steps in a new order. Names every step of it, so a step added meanwhile is not lost. */
+  'drive/reorder-steps': {
+    summary: "Reorder a task's steps",
+    permission: 'drive:write',
+    input: reorderStepsInput,
+    output: z.object({ steps: z.array(task) }),
+    http: { method: 'PUT', path: '/tasks/{taskId}/steps' },
+  },
+  /** Write in a task's log ("Ringde verkstaden, återkommer fredag"), optionally with a document of the space attached. */
+  'drive/add-task-note': {
+    summary: "Add a note to a task's log",
+    permission: 'drive:write',
+    input: addTaskNoteInput,
+    output: taskActivity,
+    http: { method: 'POST', path: '/tasks/{taskId}/notes' },
+  },
+  /** Take back a note one wrote. The log keeps that a note was taken back. */
+  'drive/delete-task-note': {
+    summary: 'Remove a note you wrote from a task',
+    permission: 'drive:write',
+    input: z.object({ taskId: z.string(), noteId: z.string() }),
+    output: z.object({ ok: z.literal(true) }),
+    http: { method: 'DELETE', path: '/tasks/{taskId}/notes/{noteId}' },
+  },
+  /** Link a task to what it is about: a document of the space (`kind: 'file'`) for now. Linking it twice is one link. */
+  'drive/link-task': {
+    summary: 'Link a document to a task',
+    permission: 'drive:write',
+    input: linkTaskInput,
+    output: taskLink,
+    http: { method: 'POST', path: '/tasks/{taskId}/links' },
+  },
+  'drive/unlink-task': {
+    summary: 'Take a link off a task',
+    permission: 'drive:write',
+    input: z.object({ taskId: z.string(), linkId: z.string() }),
+    output: z.object({ ok: z.literal(true) }),
+    http: { method: 'DELETE', path: '/tasks/{taskId}/links/{linkId}' },
+  },
+  /** The tasks a document is linked to, open first: what its details show under Tasks. */
+  'drive/file-tasks': {
+    summary: 'Read the tasks a document is linked to',
+    permission: { key: 'drive:read', entity: 'file', idFrom: 'fileId' },
+    input: z.object({ fileId: z.string() }),
+    output: z.object({ tasks: z.array(task.extend({ linkId: z.string() })), canWrite: z.boolean() }),
+    http: { method: 'GET', path: '/files/{fileId}/tasks' },
+  },
+  /**
+   * Every task's log after `after`, oldest first: what a device reads to keep the logs and links
+   * of the space's tasks (`foldActivity` in `spec/task-work.ts`), so a task reads offline too.
+   */
+  'drive/task-activity': {
+    summary: "Read the space's task logs after a cursor",
+    permission: 'drive:read',
+    input: z.object({ after: z.string().length(26).optional(), limit: z.number().int().positive().max(500).optional() }),
+    output: taskActivityPage,
+    http: { method: 'GET', path: '/task-activity' },
   },
   /** How many days before it is due a task without its own `showFrom` is shown, for the whole space. */
   'drive/update-task-settings': {

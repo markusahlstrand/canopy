@@ -556,4 +556,41 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     ('store-farmacia', 'Farmacia', '["pharmacy"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy'),
     ('store-apotek', 'Apotek', '["pharmacy"]', '2026-12-14T00:00:00.000Z', 'canopy', '2026-12-14T00:00:00.000Z', 'canopy');` },
 
+  /**
+   * Work in several goes (`spec/task-work.ts`). Numbered after 0028 (projects, #449).
+   *
+   * - `drive_tasks.parent_id`, `position`: a step is a task with the task it belongs to and its
+   *   place in that task's checklist. Every task written before has neither, and is a task of its own.
+   * - `drive_task_activity`: each task's log, only ever added to, read by `id` (a monotonic ULID)
+   *   so a device can keep it by asking for what came after its last entry.
+   * - `drive_task_links`: what a task is linked to, by kind and ref; at most one live link per
+   *   task and thing, and found again from the thing (a file's details list its tasks).
+   */
+  { version: '0029', sql: `ALTER TABLE drive_tasks ADD COLUMN parent_id TEXT;
+  ALTER TABLE drive_tasks ADD COLUMN position INTEGER;
+  CREATE INDEX drive_tasks_parent ON drive_tasks (parent_id, deleted_at);
+  CREATE TABLE drive_task_activity (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    at TEXT NOT NULL,
+    field TEXT, from_value TEXT, to_value TEXT,
+    ref_id TEXT, link_kind TEXT, ref TEXT, title TEXT,
+    body TEXT,
+    deleted_at TEXT
+  );
+  CREATE INDEX drive_task_activity_task ON drive_task_activity (task_id, id);
+  CREATE TABLE drive_task_links (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('file', 'email', 'message', 'event', 'contact')),
+    ref TEXT NOT NULL,
+    title TEXT NOT NULL,
+    linked_by TEXT NOT NULL, linked_at TEXT NOT NULL,
+    unlinked_at TEXT
+  );
+  CREATE UNIQUE INDEX drive_task_links_live ON drive_task_links (task_id, kind, ref) WHERE unlinked_at IS NULL;
+  CREATE INDEX drive_task_links_ref ON drive_task_links (kind, ref, unlinked_at);` },
+
 ];
