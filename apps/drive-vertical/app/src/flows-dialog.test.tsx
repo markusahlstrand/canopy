@@ -5,7 +5,7 @@ import { FileAutomation } from './file-automation';
 import { categoryIdFor } from './categories-editor';
 import { addStep, connect, describeFlow, describeStep, newGraph, removeSteps, type Names } from './flow-graph-edit';
 import type { DeliveryView, FileDetails, FlowGraph, FlowView } from './api';
-import { fileRow, fileRows, rowAction, rowText } from './test-table';
+import { fileRow, fileRows, rowText } from './test-table';
 
 /**
  * React Flow measures its nodes before it shows them, and jsdom measures nothing: these stand in
@@ -289,10 +289,10 @@ describe('the flows workspace', () => {
     expect(fileRows()).toHaveLength(2);
     expect(within(screen.getByRole('region', { name: 'Recent activity' })).getByText('Bank · Statements: a3doc said no')).toBeTruthy();
 
-    fireEvent.click(rowAction(fileRow('Statement.pdf'), 'Approve'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve Statement.pdf' }));
     await screen.findByText('Approved. It runs in a moment.');
-    await waitFor(() => expect(rowAction(fileRow('Other.pdf'), 'Reject').hasAttribute('disabled')).toBe(false));
-    fireEvent.click(rowAction(fileRow('Other.pdf'), 'Reject'));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Dismiss Other.pdf' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Other.pdf' }));
     await waitFor(() => expect(calls.filter((c) => c.url.includes('/decide'))).toHaveLength(2));
     await waitFor(() => expect((within(screen.getByRole('region', { name: 'Recent activity' })).getByRole('button', { name: 'Retry' }) as HTMLButtonElement).disabled).toBe(false));
     fireEvent.click(within(screen.getByRole('region', { name: 'Recent activity' })).getByRole('button', { name: 'Retry' }));
