@@ -32,7 +32,8 @@ export function reviewedClaims(
 type Review = { input: Decision; reviewed: ReturnType<typeof reviewedClaims> };
 type Mutation = Change & { reason?: string } & (Review | { input: Merge });
 
-async function decide(read: DriveClient, write: DriveClient, { input, reviewed }: Review) {
+async function decide(read: DriveClient, write: DriveClient, { input: decision, reviewed }: Review) {
+  const input = { ...decision, expected: [] as string[] };
   const fileId = input.fileId;
   const [graph, head] = await Promise.all([read.fileGraph({ fileId }), read.getFile({ fileId })]);
   if (!graph.canWrite || !head.canWrite) throw new ApiError(403, 'This document is now read only.', null);
@@ -40,7 +41,6 @@ async function decide(read: DriveClient, write: DriveClient, { input, reviewed }
   const target = input.decision === 'accept' ? 'accepted' : 'rejected';
   // A lost response can leave the entire decision already applied.
   if (selected.every((c) => c?.status === target)) return;
-  const expected: string[] = [];
   for (const claim of selected) {
     if (!claim || claim.status !== 'suggested')
       throw new ApiError(409, 'These suggestions have changed. Review the current evidence.', null);
@@ -54,9 +54,9 @@ async function decide(read: DriveClient, write: DriveClient, { input, reviewed }
       throw new ApiError(409, 'The current facts changed. Review the replacement again.', null);
     if (!snapshot.reviewToken || snapshot.reviewToken !== claim.reviewToken)
       throw new ApiError(409, 'The evidence changed. Refresh and review the suggestion again.', null);
-    expected.push(snapshot.reviewToken);
+    input.expected.push(snapshot.reviewToken);
   }
-  const result = await write.decideGraphClaims({ ...input, expected });
+  const result = await write.decideGraphClaims(input);
   if (result.changed !== input.claimIds.length) throw new ApiError(409, 'Some suggestions were no longer open.', null);
 }
 

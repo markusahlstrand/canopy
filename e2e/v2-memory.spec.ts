@@ -186,8 +186,8 @@ test('Review compares readable sources, retries safely and merges only within th
     quote: null,
     replaces: [],
   };
-  const keys: string[] = [];
   let staleDecision = true;
+  const keys: string[] = [];
   let writable = false,
     capped = false;
   let accepted = false,
