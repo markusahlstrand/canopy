@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { checkedApiFetch, TEXT_PREVIEW_LIMIT, versionContentUrl } from '../../api';
+import { fileBodyAsText, versionContentUrl } from '../../api';
 import { registerImageViewer, viewerRegistry } from '../../image-viewer';
 import type { FileViewerElement } from '@canopy/plugin-sdk/web-component';
 import { CsvTable } from '../../csv-table';
@@ -19,28 +19,7 @@ function TextBody({ file, version, space }: Props) {
     let live = true;
     set(undefined);
     fail('');
-    const controller = new AbortController();
-    async function text() {
-      const response = await checkedApiFetch(
-        versionContentUrl(file.id, version.id, space.site.slug),
-        { signal: controller.signal },
-        space.site.slug,
-      );
-      if (!response.ok || !response.body) throw Error('Cannot read this version (HTTP ' + response.status + ').');
-      const stream = response.body.pipeThrough(new TextDecoderStream('utf-8', { fatal: true })).getReader();
-      let text = '';
-      try {
-        while (text.length <= TEXT_PREVIEW_LIMIT) {
-          const chunk = await stream.read();
-          if (chunk.done) break;
-          text += chunk.value;
-        }
-        return { text: text.slice(0, TEXT_PREVIEW_LIMIT), truncated: text.length > TEXT_PREVIEW_LIMIT };
-      } finally {
-        void stream.cancel().catch(() => {});
-      }
-    }
-    void text().then(
+    void fileBodyAsText(file.id, version.id, space.site.slug).then(
       (value) => {
         if (live) set(value);
       },
@@ -50,7 +29,6 @@ function TextBody({ file, version, space }: Props) {
     );
     return () => {
       live = false;
-      controller.abort();
     };
   }, [active, file.id, version.id, space, retry]);
   if (error)

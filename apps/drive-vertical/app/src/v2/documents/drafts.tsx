@@ -5,8 +5,11 @@ import type { Space } from '../data';
 type Fields = {
   details: { description: string; labels: string; revision: number };
   pin: string;
-  comment: string;
+  comment: { body: string; key: string; pending?: boolean; error?: string };
 };
+function identity(value: Fields[keyof Fields] | undefined) {
+  return typeof value === 'object' && 'key' in value ? value.key : value;
+}
 type Store = Map<string, Fields[keyof Fields]>;
 const Context = createContext<ReturnType<typeof useDraftStore> | null>(null);
 function useDraftStore() {
@@ -27,9 +30,9 @@ export function useFileDraft<K extends keyof Fields>(space: Space, id: string, f
   const value = values.get(key) as Fields[K] | undefined;
   function change(next: Fields[K] | undefined) {
     set((previous) => {
-      if (next === undefined && previous.get(key) !== value) return previous;
+      if (next === undefined && identity(previous.get(key)) !== identity(value)) return previous;
       const updated = new Map(previous);
-      if (next === undefined || (field === 'comment' && next === '')) updated.delete(key);
+      if (next === undefined) updated.delete(key);
       else updated.set(key, next);
       return updated;
     });
