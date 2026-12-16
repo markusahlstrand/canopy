@@ -1,3 +1,4 @@
+import { workerOrigin } from './scripts/acceptance-ports.mjs';
 import { defineConfig, devices } from '@playwright/test';
 
 export default defineConfig({
@@ -7,7 +8,7 @@ export default defineConfig({
   timeout: 60_000,
   expect: { timeout: 10_000 },
   reporter: [['list'], ['html', { open: 'never' }]],
-  use: { baseURL: 'http://127.0.0.1:8987', actionTimeout: 10_000, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
+  use: { baseURL: workerOrigin, actionTimeout: 10_000, trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
     { name: 'mobile', use: { ...devices['Pixel 7'], browserName: 'chromium' } },

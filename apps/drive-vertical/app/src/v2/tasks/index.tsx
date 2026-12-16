@@ -1,14 +1,17 @@
 import { listedOnItsOwn, taskSection, TASK_SECTIONS } from '@canopy/scope-drive/spec/model';
-import { SECTION_NAMES } from '../section-names';
+import { SECTION_NAMES } from '../../section-names';
 import { ChevronRight, ChevronDown } from 'lucide-react';
-import { matches, showsFromLabel } from '../task-labels';
-import { useLeaveWarning } from './unsaved';
+import { matches, showsFromLabel } from '../../task-labels';
+import { useLeaveWarning } from '../unsaved';
 import { useState, useEffect } from 'react';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
-import { quickTaskDates, taskDateError } from '../task-dates';
-import { parseQuickAdd } from '../quick-add';
-import { formatDay } from '../schedule-dates';
-import type { Change, Space, Task } from './data';
+import { quickTaskDates, taskDateError } from '../../task-dates';
+import { parseQuickAdd } from '../../quick-add';
+import { formatDay } from '../../schedule-dates';
+import { tasks, type Change, type TaskSpace as Space, type Task } from './model';
+import { useActive, type SectionProps } from '../data';
+import { ReadError, WriteStatus, Empty, Loading } from '../ui';
+import './style.css';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 function quickTask(text: string, day: string) {
@@ -152,12 +155,6 @@ export function SaveAction({
   day: string;
 }) {
   const [text, setText] = useState(change.input ?? '');
-  if (!change.refusal)
-    return (
-      <wa-button size="small" disabled={!space.writable} onClick={() => space.send(change)}>
-        Retry
-      </wa-button>
-    );
   if (!validation(change)) return null;
   if (change.update?.title !== undefined)
     return (
@@ -432,14 +429,53 @@ export function Tasks({
         ) : null;
       })}
       {loading ? (
-        <p role="status">Loading tasks…</p>
+        <Loading>Loading tasks…</Loading>
       ) : (
         !tasks.some((r) => !myDay || ['today', 'overdue'].includes(r.section)) && (
-          <p className="row muted">
+          <Empty>
             {search ? 'No matching tasks.' : visible.length ? 'No tasks to show.' : 'No spaces in this view.'}
-          </p>
+          </Empty>
         )
       )}
     </>
+  );
+}
+
+export default function TaskSection({
+  visible: spaces,
+  day,
+  agenda,
+}: { agenda?: (ready: Space[]) => React.ReactNode } & SectionProps) {
+  const active = useActive();
+  const visible = spaces.map(tasks);
+  const key = JSON.stringify(spaces.map((s) => s.site.slug));
+  useEffect(() => {
+    if (!active) return;
+    const stop = visible.map((s) => s.start());
+    return () => stop.forEach((f) => f());
+  }, [key, active]);
+  const editor = useTaskEditor();
+  return (
+    <div className="task-section">
+      {visible.map((s) => (
+        <div key={s.site.slug}>
+          <ReadError name="Tasks" space={s.space} error={s.error} />
+          {s.settings && (
+            <WriteStatus
+              queue={s}
+              disabled={!s.writable}
+              edit={(c) => <SaveAction space={s} change={c} editor={editor} day={day} />}
+            />
+          )}
+        </div>
+      ))}
+      {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
+      {agenda ? (
+        agenda(visible.filter((s) => s.settings))
+      ) : (
+        <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
+      )}
+      <Tasks editor={editor} visible={visible} day={day} myDay={!!agenda} loading={visible.some((s) => s.loading)} />
+    </div>
   );
 }

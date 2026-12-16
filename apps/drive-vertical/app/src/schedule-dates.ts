@@ -101,6 +101,8 @@ export const formatDay = (date: string) => dayFormat.format(dateAt(date));
 export const formatLongDay = (date: string) => longDayFormat.format(dateAt(date));
 export const formatTime = (instant: string) => localTimeOf(new Date(instant));
 const spanFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+export const shortDate = (date: string, now = today()) =>
+  date.slice(0, 4) === now.slice(0, 4) ? formatDay(date) : spanFormat.format(dateAt(date));
 /** A run of days as a heading reads it: "30 Nov – 6 Dec 2026". */
 export const formatDays = (first: string, last: string) => spanFormat.formatRange(dateAt(first), dateAt(last));
 
