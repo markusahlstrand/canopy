@@ -566,6 +566,30 @@ it('gives a document of the same name its own file once the sent one is back', a
   expect((await w.freshness(ROOT_FOLDER_ID))?.error).toBeNull();
 });
 
+it('keeps a pending send when an oversized document with the same name is deleted', async () => {
+  const w = await world();
+  const id = await w.upload('Invoice.pdf', 'mine');
+  const stranger = w.a3.add([20], 'Invoice', 'theirs');
+  await w.sweep(); // The first refusal left a provisional claim on the pending file.
+  const oversized = w.a3.add([20], 'Invoice', 'oversized', { sizeKb: 1024 * 1024 });
+  await w.sweep();
+  const warning = (await w.freshness(ROOT_FOLDER_ID))?.error;
+
+  w.a3.remove(stranger);
+  w.a3.remove(oversized);
+  await w.human.invoke('drive/request-folder-refresh', { folderId: ROOT_FOLDER_ID, force: true });
+  await w.sweep();
+  const { file } = await w.human.invoke<{ file: { state: string; name: string } }>('drive/get-file', { fileId: id });
+  expect(file).toMatchObject({ state: 'live', name: 'Invoice.pdf' });
+  expect(warning).toContain('Invoice.pdf: another file in Canopy has this name');
+  expect(await w.send(id)).toMatchObject({ state: 'sending' });
+
+  await w.deliver();
+  await w.sweep();
+  expect(await w.send(id)).toBeNull();
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
+});
+
 it("leaves a person's own version alone, says so on the folder, and tries again once a day", async () => {
   const w = await world();
   const doc = w.a3.add([21], 'Contract', 'one');

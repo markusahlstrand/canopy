@@ -143,6 +143,9 @@ it('lets an item that took a file being sent by its name alone lose it again, un
 
   expect(await entityOf('stranger', 'Scan.pdf')).toBe(file.id);
   await expect(w.land({ ...stranger, change: 'content', attachment: await put('theirs'), replaces: null })).rejects.toThrow('stale source content');
+  for (const itemId of ['stranger', 'oversized']) {
+    await expect(w.land({ ...w.upsert(itemId, 'Scan.pdf'), content: 'too-large' })).rejects.toThrow('source file name is occupied');
+  }
   await w.human.invoke('drive/send-source-file', { fileId: file.id }); // asking again is still harmless
   // Deleted at the source, it takes nothing with it.
   const { connectionId, itemId, kind, path, name } = stranger;

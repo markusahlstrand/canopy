@@ -131,16 +131,21 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   let prior = held ? ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0] : undefined;
   const occupied = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
   let claimed = held?.status === 'claimed';
+  let displacedClaim: Item | undefined;
   if (claimed && prior && (prior.folder_id !== parent.id || prior.name !== change.name)) { prior = undefined; claimed = false; }
   if (!prior && occupied?.state === 'live' && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [occupied.id]).length) {
     const holder = ctx.sql.query<Item>("SELECT * FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id])[0];
     if (!holder || holder.status === 'claimed') {
-      if (holder) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id]);
+      displacedClaim = holder;
       prior = occupied;
       claimed = true;
     }
   }
-  if (occupied && occupied.id !== prior?.id) throw substratError('conflict', 'source file name is occupied');
+  // An oversized item cannot send the bytes needed to confirm that it owns the pending file.
+  if ((occupied && occupied.id !== prior?.id) || (claimed && change.content === 'too-large')) {
+    throw substratError('conflict', 'source file name is occupied');
+  }
+  if (displacedClaim) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [displacedClaim.entity_id]);
   const id = prior?.id ?? ulid();
   // When the source last changed the file, not when it reached this space; without one, now.
   const sourceTime = Date.parse(change.lastModifiedAt ?? '');
