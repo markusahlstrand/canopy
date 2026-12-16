@@ -1,1 +1,19 @@
-/* Scope inbox styles to .inbox. */
+.inbox-decisions .bulk {
+  justify-content: flex-start;
+  margin-bottom: var(--wa-space-s);
+}
+.inbox-decisions .row {
+  flex-wrap: wrap;
+}
+.inbox-decisions .row .grow {
+  flex-basis: 12rem;
+}
+.inbox-decisions .row .tools {
+  margin-inline-start: auto;
+}
+.inbox-decisions a {
+  overflow-wrap: anywhere;
+}
+.inbox-decisions [role='alert'] {
+  color: var(--wa-color-danger-on-quiet);
+}
