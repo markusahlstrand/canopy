@@ -396,7 +396,11 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
     );
     validateDocuments(b.documents);
     // a3doc can match loosely. Check completeness against the raw page before filtering.
-    const complete = b.documents.length < limit && (b.countAllDocuments ?? b.documents.length) <= b.documents.length;
+    const total = b.countAllDocuments;
+    if (total !== undefined && (!Number.isInteger(total) || total < 0)) {
+      throw new Error("a3doc GetDocumentsExtended: invalid document count");
+    }
+    const complete = total === undefined ? b.documents.length < limit : total <= b.documents.length;
     return { documents: b.documents.filter((d) => (d.Title ?? "").trim() === title.trim()), complete };
   }
 

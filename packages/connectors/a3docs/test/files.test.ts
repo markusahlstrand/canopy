@@ -276,6 +276,22 @@ describe('sync', () => {
     expect(w.landed.at(-1)).toMatchObject({ change: 'delete', itemId: `${first.Id}@21`, reason: 'deleted' });
   });
 
+  it('removes a landed file when a complete title search returns exactly 100 namesakes', async () => {
+    const w = await world();
+    const doc = w.a3.add([21], 'Invoice', 'original');
+    await w.bind('Facturas');
+    await w.sync();
+    const id = `${doc.Id}@21`;
+    expect(w.mirror().has(id)).toBe(true);
+
+    w.a3.remove(doc);
+    for (let i = 0; i < 100; i++) w.a3.add([21], 'Invoice', 'another type', { type: '.TXT' });
+    expect(await w.sync({ now: w.tomorrow() })).toMatchObject({ complete: true });
+
+    expect(w.landed.at(-1)).toMatchObject({ change: 'delete', itemId: id, reason: 'deleted' });
+    expect(w.mirror().has(id)).toBe(false);
+  });
+
   it('checks suffix collisions and keeps the chosen name on later syncs', async () => {
     const w = await world();
     w.a3.add([21], 'Tax', 'first');

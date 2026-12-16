@@ -137,8 +137,24 @@ describe('document payload validation', () => {
     await expect(client.listDocuments({ containerId: 1, children: true, pageIndex: 0, pageSize: 100 })).rejects.toThrow('invalid documents');
     await expect(client.findByTitle({ containerId: 1, children: false, title: 'Invoice' })).rejects.toThrow('invalid documents');
   });
+
+  it.each([
+    { rows: 100, total: 100, complete: true },
+    { rows: 100, total: 101, complete: false },
+    { rows: 99, total: 100, complete: false },
+    { rows: 100, total: undefined, complete: false },
+    { rows: 99, total: undefined, complete: true },
+  ])('reports title-search completeness for $rows rows and total $total', async ({ rows, total, complete }) => {
+    const documents = Array.from({ length: rows }, (_, i) => ({ Id: `doc-${i}`, Title: i === 0 ? 'Invoice' : 'Invoice copy' }));
+    const client = clientFor({ errorCode: 0, documents, countAllDocuments: total });
+    expect(await client.searchByTitle({ containerId: 21, children: false, title: 'Invoice' }))
+      .toEqual({ complete, documents: [documents[0]] });
+  });
+
   it('requires a listing count and successful download content', async () => {
     await expect(clientFor({ errorCode: 0, documents: [] }).listDocuments({ containerId: 1, children: true, pageIndex: 0, pageSize: 100 }))
+      .rejects.toThrow('invalid document count');
+    await expect(clientFor({ errorCode: 0, documents: [], countAllDocuments: -1 }).searchByTitle({ containerId: 1, children: false, title: 'Invoice' }))
       .rejects.toThrow('invalid document count');
     await expect(clientFor({ errorCode: 0 }).download('doc')).rejects.toThrow('missing content');
     expect(await clientFor({ errorCode: 2 }).download('doc')).toBeNull();
