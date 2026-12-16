@@ -21,6 +21,7 @@ function fixture() {
     subject: state.subject,
     object: state.object,
     id: 'claim',
+    reviewToken: 'a'.repeat(64),
     versionId: 'v1',
     status: 'suggested',
     replaces: state.replaces,

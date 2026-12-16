@@ -25,6 +25,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsObjectEntity, allowsSubject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
@@ -81,8 +82,25 @@ async function entityVisible(ctx: OperationContext, readable: (fileId: string) =
 const RANK: Record<GraphClaim['status'], number> = { accepted: 0, rejected: 1, suggested: 2, superseded: 3 };
 const tripleKey = (c: ClaimRow) => `${c.subject_type}|${c.subject_id}|${c.predicate}|${c.object_entity_id ?? ''}|${c.object_value ?? ''}`;
 
+function replacements(ctx: OperationContext, row: ClaimRow): ClaimRow[] {
+  if (row.status !== 'suggested' || predicateById(row.predicate)?.cardinality !== 'single') return [];
+  return ctx.sql.query<ClaimRow>(
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted'
+       AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))
+       ORDER BY id`,
+    [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value],
+  );
+}
+
+// IDs distinguish even equal display values from different evidence. Keep other files' IDs off the wire.
+function reviewToken(row: ClaimRow, prior: ClaimRow[]) {
+  const state = (c: ClaimRow) => [c.id, c.version_id, c.subject_type, c.subject_id, c.predicate,
+    c.object_entity_id, c.object_kind, c.object_value, c.status, c.decided_at];
+  return sha256(JSON.stringify([state(row), prior.map(state)]));
+}
+
 /** Claim rows as the UI reads them: names resolved, values displayed, what accepting would replace. */
-function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[]): GraphClaim[] {
+async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], forReview = false): Promise<GraphClaim[]> {
   const entities = new Map<string, EntityRow>();
   const files = new Map<string, string | null>();
   const entity = (id: string) => {
@@ -110,34 +128,28 @@ function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[]): GraphClai
       ? node('entity', row.object_entity_id)
       : { kind: 'value', valueKind: row.object_kind as ValueKind, value: row.object_value!, display: display(row.object_kind, row.object_value!) };
     if (!subject || !object) continue;
-    let replaces: string[] = [];
-    if (row.status === 'suggested' && predicateById(row.predicate)?.cardinality === 'single') {
-      replaces = ctx.sql.query<ClaimRow>(
-        `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted'
-           AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))`,
-        [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value],
-      ).map((other) => (other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)))
-        .filter(Boolean);
-    }
+    const prior = replacements(ctx, row);
+    const replaces = prior.map(other => other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)).filter(Boolean);
     out.push({
       id: row.id, subject, predicate: row.predicate, object,
       fileId: row.file_id, fileName: fileName(row.file_id), versionId: row.version_id,
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces,
+      ...(forReview && row.status === 'suggested' ? { reviewToken: await reviewToken(row, prior) } : {}),
     });
   }
   return out;
 }
 
 /** A file's claims worth showing: this version's open ones, and everything decided. */
-function fileClaims(ctx: OperationContext, fileId: string): GraphClaim[] {
+function fileClaims(ctx: OperationContext, fileId: string, forReview = false) {
   const rows = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE file_id = ? AND status <> 'superseded'
       ORDER BY CASE status WHEN 'suggested' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, subject_type, subject_id, predicate, id`,
     [fileId],
   );
-  return viewClaims(ctx, rows);
+  return viewClaims(ctx, rows, forReview);
 }
 
 /**
@@ -285,13 +297,30 @@ export const graphHandlers = {
     const file = ctx.sql.query<{ state: string }>('SELECT state FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
     const canWrite = (await ctx.check(DRIVE_PERM.write, fileRef(input.fileId))).allowed;
-    return { claims: fileClaims(ctx, input.fileId), canWrite };
+    return { claims: await fileClaims(ctx, input.fileId, true), canWrite };
   },
 
   'drive/decide-graph-claims': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
-    const file = ctx.sql.query<{ state: string }>('SELECT state FROM drive_files WHERE id = ?', [input.fileId])[0];
+    const file = ctx.sql.query<{ state: string; current_version_id: string }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
+    // Scope writes are serialized transactions. Validate the entire batch before its first update.
+    if (input.expected) {
+      const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
+      if (input.expected.length !== input.claimIds.length) throw conflict();
+      const singles = new Set<string>();
+      for (const [i, id] of input.claimIds.entries()) {
+        const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [id, input.fileId])[0];
+        if (!row || row.status !== 'suggested' || row.version_id !== file.current_version_id ||
+            input.expected[i] !== await reviewToken(row, replacements(ctx, row))) throw conflict();
+        // Two accepts in one batch must not silently replace each other.
+        if (input.decision === 'accept' && predicateById(row.predicate)?.cardinality === 'single') {
+          const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate]);
+          if (singles.has(key)) throw conflict();
+          singles.add(key);
+        }
+      }
+    }
     const now = ctx.now();
     let changed = 0;
     for (const claimId of new Set(input.claimIds)) {
@@ -314,7 +343,7 @@ export const graphHandlers = {
         [ctx.principal, now, row.subject_type, row.subject_id, row.predicate, claimId, row.object_entity_id, row.object_value]);
       }
     }
-    return { changed, claims: fileClaims(ctx, input.fileId) };
+    return { changed, claims: await fileClaims(ctx, input.fileId) };
   },
 
   'drive/graph-suggestions': async (ctx, input) => {
@@ -338,7 +367,7 @@ export const graphHandlers = {
       }
       if (rows.length < page) break;
     }
-    return { claims: viewClaims(ctx, out) };
+    return { claims: await viewClaims(ctx, out) };
   },
 
   'drive/graph-entity': async (ctx, input) => {
@@ -405,7 +434,7 @@ export const graphHandlers = {
       .filter((c): c is NonNullable<typeof c> => !!c)
       .sort((a, b) => a.depth - b.depth || a.entity.name.localeCompare(b.entity.name));
 
-    return { entity: entityOf(row), claims: viewClaims(ctx, claims), connections };
+    return { entity: entityOf(row), claims: await viewClaims(ctx, claims), connections };
   },
 
   'drive/graph-entities': async (ctx, input) => {
@@ -436,12 +465,17 @@ export const graphHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
     const readable = readability(ctx);
     const notFound = (id: string) => substratError('not_found', `entity not found: ${id}`);
-    const keep = canonicalEntity(ctx, input.entityId);
-    if (!keep || !(await entityVisible(ctx, readable, keep.id))) throw notFound(input.entityId);
+    const confirmed = async (id: string) => {
+      const row = canonicalEntity(ctx, id);
+      if (!row || !(await entityVisible(ctx, readable, row.id))) throw notFound(id);
+      if (input.strictIds && row.id !== id)
+        throw substratError('conflict', 'The entities changed. Choose and confirm the pair again.');
+      return row;
+    };
+    const keep = await confirmed(input.entityId);
     const merging = new Map<string, EntityRow>();
     for (const raw of new Set(input.mergeIds)) {
-      const row = canonicalEntity(ctx, raw);
-      if (!row || !(await entityVisible(ctx, readable, row.id))) throw notFound(raw);
+      const row = await confirmed(raw);
       if (row.id === keep.id) continue;
       if (row.type !== keep.type) {
         throw substratError('validation_failed', `“${row.name}” is a ${row.type.toLowerCase()} and “${keep.name}” a ${keep.type.toLowerCase()}: only the same kind can be merged`);

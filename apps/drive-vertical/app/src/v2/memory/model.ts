@@ -17,10 +17,13 @@ type Merge = Parameters<DriveClient['mergeGraphEntities']>[0];
 type Claim = Awaited<ReturnType<DriveClient['fileGraph']>>['claims'][number];
 const replacementSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
 const entityId = (node: Claim['subject']) => (node.kind === 'entity' ? node.entity.id : null);
-export function reviewedClaims(claims: Pick<Claim, 'id' | 'versionId' | 'replaces' | 'subject' | 'object'>[]) {
-  return claims.map(({ id, versionId, replaces, subject, object }) => ({
+export function reviewedClaims(
+  claims: Pick<Claim, 'id' | 'versionId' | 'reviewToken' | 'replaces' | 'subject' | 'object'>[],
+) {
+  return claims.map(({ id, versionId, reviewToken, replaces, subject, object }) => ({
     id,
     versionId,
+    reviewToken,
     replacements: replacementSet(replaces),
     subjectId: entityId(subject),
     objectId: entityId(object),
@@ -37,6 +40,7 @@ async function decide(read: DriveClient, write: DriveClient, { input, reviewed }
   const target = input.decision === 'accept' ? 'accepted' : 'rejected';
   // A lost response can leave the entire decision already applied.
   if (selected.every((c) => c?.status === target)) return;
+  const expected: string[] = [];
   for (const claim of selected) {
     if (!claim || claim.status !== 'suggested')
       throw new ApiError(409, 'These suggestions have changed. Review the current evidence.', null);
@@ -48,8 +52,11 @@ async function decide(read: DriveClient, write: DriveClient, { input, reviewed }
       throw new ApiError(409, 'The statement changed after a merge. Review the entities again.', null);
     if (snapshot.replacements !== replacementSet(claim.replaces))
       throw new ApiError(409, 'The current facts changed. Review the replacement again.', null);
+    if (!snapshot.reviewToken || snapshot.reviewToken !== claim.reviewToken)
+      throw new ApiError(409, 'The evidence changed. Refresh and review the suggestion again.', null);
+    expected.push(snapshot.reviewToken);
   }
-  const result = await write.decideGraphClaims(input);
+  const result = await write.decideGraphClaims({ ...input, expected });
   if (result.changed !== input.claimIds.length) throw new ApiError(409, 'Some suggestions were no longer open.', null);
 }
 
@@ -62,7 +69,7 @@ async function merge(read: DriveClient, write: DriveClient, input: Merge) {
   if (canonical.every((id) => id === input.entityId)) return;
   if (canonical.some((id, i) => id !== ids[i]))
     throw new ApiError(409, 'The entities changed. Choose and confirm the pair again.', null);
-  await write.mergeGraphEntities(input);
+  await write.mergeGraphEntities({ ...input, strictIds: true });
 }
 export function changes(space: Space) {
   return space.queue(

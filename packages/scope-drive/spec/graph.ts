@@ -32,6 +32,8 @@ export const graphClaim = z.object({
   status: claimStatus, decidedBy: z.string().nullable(), decidedAt: z.string().nullable(),
   /** For a one-value predicate: the accepted value(s) accepting this one would replace. */
   replaces: z.array(z.string()),
+  /** Opaque precondition for suggestions returned by file-graph. */
+  reviewToken: z.string().optional(),
 });
 export type GraphClaim = z.infer<typeof graphClaim>;
 

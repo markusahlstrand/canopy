@@ -25,6 +25,11 @@ async function world() {
   for (const role of ROLES) await host.admin.defineRole(staff, t, role);
   await host.admin.assignRole(staff, { principalId: owner, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
   const human = await host.getScope(owner, t, s);
+  const secondWriter = async () => {
+    const other = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: other, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
+    return host.getScope(other, t, s);
+  };
   const bytes = await host.attachments(owner, t, s);
   const shared = await human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Shared' });
   // Reads one folder and nothing else: the reader the visibility rules are for.
@@ -43,7 +48,7 @@ async function world() {
   const claims = async (fileId: string) => (await human.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims;
   const decide = (fileId: string, claimIds: string[], decision: 'accept' | 'reject') =>
     human.invoke<{ changed: number; claims: GraphClaim[] }>('drive/decide-graph-claims', { fileId, claimIds, decision });
-  return { human, reader, shared, upload, record, claims, decide };
+  return { human, reader, shared, upload, record, claims, decide, secondWriter };
 }
 
 const triple = (c: GraphClaim) => {
@@ -70,7 +75,49 @@ const invoice = {
   ],
 };
 
+const guarded = (fileId: string, claims: GraphClaim[]) => ({
+  fileId, decision: 'accept', claimIds: claims.map(c => c.id), expected: claims.map(c => c.reviewToken!),
+});
+
 describe('graph suggestions', () => {
+  it('refuses the whole reviewed batch if another writer changed what it would replace', async () => {
+    const w = await world();
+    const other = await w.secondWriter();
+    const address = (value: string) => ({
+      entities: [{ ref: 'p', type: 'Person', name: 'Ana López' }],
+      claims: [{ subject: 'p', predicate: 'address', object: { value } }],
+    });
+    const first = await w.upload('old.txt'), next = await w.upload('proposal.txt'), concurrent = await w.upload('concurrent.txt');
+    await w.record(first, address('1 Pine Road'));
+    await w.decide(first.id, (await w.claims(first.id)).map(c => c.id), 'accept');
+    const proposed = address('2 Pine Road');
+    proposed.claims.push({ subject: 'p', predicate: 'email', object: { value: 'ana@example.org' } });
+    await w.record(next, proposed);
+    const review = await w.claims(next.id);
+    const email = review.find(c => c.predicate === 'email')!;
+    const move = review.find(c => c.predicate === 'address')!;
+    expect(move.replaces).toEqual(['1 Pine Road']);
+    const request = guarded(next.id, [email, move]);
+    await w.record(concurrent, address('3 Pine Road'));
+    await other.invoke('drive/decide-graph-claims', guarded(concurrent.id, await w.claims(concurrent.id)));
+    await expect(w.human.invoke('drive/decide-graph-claims', request)).rejects.toMatchObject({ code: 'conflict' });
+    const refreshed = await w.claims(next.id);
+    expect(refreshed.every(c => c.status === 'suggested')).toBe(true);
+    expect(refreshed.find(c => c.id === move.id)?.replaces).toEqual(['3 Pine Road']);
+    const selected = refreshed.filter(c => request.claimIds.includes(c.id));
+    await expect(w.human.invoke('drive/decide-graph-claims', guarded(next.id, selected))).resolves.toMatchObject({ changed: 2 });
+  });
+
+  it('checks the live file version even before extraction retires old suggestions', async () => {
+    const w = await world();
+    const file = await w.upload('invoice.pdf');
+    await w.record(file, invoice);
+    const request = guarded(file.id, await w.claims(file.id));
+    await w.upload('invoice.pdf', 'revised');
+    await expect(w.human.invoke('drive/decide-graph-claims', request)).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(file.id)).every(c => c.status === 'suggested')).toBe(true);
+  });
+
   it('records what fits the vocabulary as suggestions and drops the rest', async () => {
     const w = await world();
     const file = await w.upload('factura.pdf');
@@ -244,6 +291,30 @@ describe('merging entities', () => {
     const acceptAll = async (fileId: string) => w.decide(fileId, (await w.claims(fileId)).filter((c) => c.status === 'suggested').map((c) => c.id), 'accept');
     return { ...w, list, idOf, view, merge, acceptAll };
   }
+
+  it.each(['source', 'keeper'])('refuses a confirmed merge after a concurrent writer moved the %s', async (side) => {
+    const w = await setup();
+    const other = await w.secondWriter();
+    const ids: string[] = [];
+    for (const name of ['North Press', 'South Press', 'West Press']) {
+      const file = await w.upload(name);
+      await w.record(file, { entities: [org('x', name)], claims: [{ subject: 'document', predicate: 'provider', object: { ref: 'x' } }] });
+      ids.push(await w.idOf(name));
+    }
+    const a = ids[0]!, b = ids[1]!, c = ids[2]!;
+    const confirmed = { entityId: a, mergeIds: [b], strictIds: true };
+    const moved = side === 'source' ? b : a;
+    const untouched = side === 'source' ? a : b;
+    const before = await w.view(untouched);
+    const claim = (await w.view(moved)).claims[0]!;
+    const decision = guarded(claim.fileId, await w.claims(claim.fileId));
+    await other.invoke('drive/merge-graph-entities', { entityId: c, mergeIds: [moved], strictIds: true });
+    const combined = await w.view(c);
+    await expect(w.human.invoke('drive/merge-graph-entities', confirmed)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(w.human.invoke('drive/decide-graph-claims', decision)).rejects.toMatchObject({ code: 'conflict' });
+    expect(await w.view(untouched)).toEqual(before);
+    expect(await w.view(c)).toEqual(combined);
+  });
 
   it('lists the entities the caller’s documents name, with how many documents', async () => {
     const w = await setup();

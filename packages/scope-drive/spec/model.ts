@@ -1173,7 +1173,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/decide-graph-claims': {
     summary: 'Accept or reject graph claims read from a file',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
-    input: z.object({ fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject']) }),
+    input: z.object({
+      fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject']),
+      /** One file-graph token per claim, in claimIds order. All must still match. */
+      expected: z.array(z.string().length(64)).max(100).optional(),
+    }),
     output: z.object({ changed: z.number().int(), claims: z.array(graphClaim) }),
     http: { method: 'POST', path: '/files/{fileId}/graph/decisions' },
   },
@@ -1209,7 +1213,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/merge-graph-entities': {
     summary: 'Merge graph entities into one',
     permission: 'drive:write',
-    input: z.object({ entityId: z.string(), mergeIds: z.array(z.string()).min(1).max(20) }),
+    input: z.object({ entityId: z.string(), mergeIds: z.array(z.string()).min(1).max(20), strictIds: z.boolean().optional() }),
     output: graphMergeResult,
     http: { method: 'POST', path: '/graph/entities/{entityId}/merge' },
   },
