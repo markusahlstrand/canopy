@@ -37,7 +37,11 @@ async function world() {
   const ownerBytes = await host.attachments(owner, t, s);
   const viewerBytes = await host.attachments(viewer, t, s);
   const receive = (input: Record<string, unknown>) => mail.invoke<Answer>('drive/receive-mail', input);
-  return { receive, bytes, ownerBytes, viewerBytes, mail, human, reader };
+  const guest = principalId.parse(ulid());
+  const shared = await host.getScope(guest, t, s);
+  const share = (folderId: string) => host.admin.grant(staff, { principalId: guest, permission: DRIVE_PERM.read,
+    node: { tenantId: t, scopeId: s }, entity: { entityType: 'folder', entityId: folderId }, grantedBy: owner });
+  return { receive, bytes, ownerBytes, viewerBytes, mail, human, reader, shared, share };
 }
 
 const message = (messageId: string, over: Record<string, unknown> = {}) => ({
@@ -173,4 +177,102 @@ it("never files into a person's own Mail folder, and follows its own when rename
   await w.human.invoke('drive/rename-folder', { folderId: folder.parent_id, name: 'Inbox' });
   const second = await w.receive(message('b', { subject: 'Later' }));
   expect((await w.human.invoke<{ path: string }>('drive/get-folder', { folderId: second.entity!.entityId })).path).toBe('Inbox/2026-10-26 Later');
+});
+
+type MailPage = { entries: { id: string; folder_id: string; folder_name: string; received_at: string;
+  parts: { file_id: string; name: string; raw: boolean }[] }[]; next: string | null };
+type RecentPage = { entries: { id: string; name: string; updated_at: string; folder_path: string }[]; next: string | null };
+
+async function land(w: Awaited<ReturnType<typeof world>>, messageId: string) {
+  const { entity } = await w.receive(message(messageId, { subject: messageId }));
+  const file = await w.bytes.upload({ entity: entity!, filename: 'message.eml', contentType: 'message/rfc822',
+    visibility: 'internal', body: new TextEncoder().encode('test') });
+  const { id, filename, contentType, size, sha256 } = file;
+  await w.receive({ change: 'raw', connectionId: CONN, messageId, attachment: { id, filename, contentType, size, sha256 } });
+  return entity!.entityId;
+}
+
+it('pages visible mail and recent files from a shared tree, without counting hidden neighbours', async () => {
+  const w = await world();
+  const top = await w.human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Shared' });
+  for (const id of ['z', 'd', 'c', 'b', 'a']) {
+    const folderId = await land(w, id);
+    if (id === 'd' || id === 'b') await w.human.invoke('drive/move-folder', { folderId, parentId: top.id });
+  }
+  await w.share(top.id);
+  const first = await w.shared.invoke<MailPage>('drive/list-mail', { limit: 1 });
+  expect(first.entries.map(m => m.id)).toEqual(['d']);
+  expect(JSON.parse(first.next!)).toEqual([message('d').receivedAt, 'd']);
+  const second = await w.shared.invoke<MailPage>('drive/list-mail', { limit: 1, after: first.next });
+  expect(second.entries.map(m => m.id)).toEqual(['b']);
+  expect(second.next).toBeNull();
+  const both = await w.shared.invoke<MailPage>('drive/list-mail', { limit: 2 });
+  expect(both).toEqual({ entries: [...first.entries, ...second.entries], next: null });
+  const visible = both.entries.map(m => m.parts[0]!.file_id);
+  const recent = await w.shared.invoke<RecentPage>('drive/list-recent', { limit: 1 });
+  const older = await w.shared.invoke<RecentPage>('drive/list-recent', { limit: 1, after: recent.next });
+  expect(recent.next).toBeTruthy();
+  expect(older.next).toBeNull();
+  expect([recent.entries[0]!.id, older.entries[0]!.id].sort()).toEqual(visible.sort());
+  const full = await w.reader.invoke<RecentPage>('drive/list-recent', {});
+  expect(full.entries).toHaveLength(5);
+  const subtree = await w.reader.invoke<RecentPage>('drive/list-subtree-files', { folderId: ROOT_FOLDER_ID });
+  expect(full.entries).toEqual(subtree.entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)));
+  const one = await w.reader.invoke<RecentPage>('drive/list-recent', { limit: 1 });
+  const rest = await w.reader.invoke<RecentPage>('drive/list-recent', { after: one.next });
+  expect([...one.entries, ...rest.entries]).toEqual(full.entries);
+  expect(full.entries.filter(f => visible.includes(f.id))).toEqual([...recent.entries, ...older.entries]);
+  expect((await w.reader.invoke<MailPage>('drive/list-mail', { limit: 2 })).entries.map(m => m.id)).toEqual(['z', 'd']);
+  await w.human.invoke('drive/move-folder', { folderId: second.entries[0]!.folder_id, parentId: ROOT_FOLDER_ID });
+  expect(await w.shared.invoke('drive/list-mail', { after: first.next })).toEqual({ entries: [], next: null });
+  expect((await w.shared.invoke<RecentPage>('drive/list-recent', {})).entries).toHaveLength(1);
+});
+
+it('keeps moved originals for authorized readers only and excludes trashed parts', async () => {
+  const w = await world();
+  const folderId = await land(w, 'invoice');
+  await w.human.invoke('drive/rename-folder', { folderId, name: 'Filed' });
+  await w.share(folderId);
+  const raw = (await children(w.human, folderId)).entries[0]!;
+  const pdf = await w.bytes.upload({ entity: { entityType: 'folder', entityId: folderId }, filename: 'invoice.pdf',
+    contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode('%PDF') });
+  const { id, filename, contentType, size, sha256 } = pdf;
+  await w.receive({ change: 'attachment', connectionId: CONN, messageId: 'invoice', index: 0,
+    attachment: { id, filename, contentType, size, sha256 } });
+  const file = (await children(w.human, folderId)).entries.find(f => f.name === filename)!;
+  const list = async (scope = w.shared) => (await scope.invoke<MailPage>('drive/list-mail', {})).entries[0]!;
+  expect(await list()).toEqual({ id: 'invoice', folder_id: folderId, folder_name: 'Filed', received_at: message('invoice').receivedAt,
+    parts: [{ file_id: raw.id, name: 'message.eml', mime: 'message/rfc822', size: 4, raw: true },
+      { file_id: file.id, name: filename, mime: contentType, size, raw: false }] });
+  await w.human.invoke('drive/move-file', { fileId: raw.id, folderId: ROOT_FOLDER_ID });
+  expect((await list()).parts.map(p => p.file_id)).toEqual([file.id]);
+  expect((await list(w.reader)).parts).toHaveLength(2);
+  await w.human.invoke('drive/trash-file', { fileId: file.id });
+  expect((await list()).parts).toEqual([]);
+  expect((await list(w.reader)).parts.map(p => p.file_id)).toEqual([raw.id]);
+  expect(await w.shared.invoke('drive/list-recent', {})).toEqual({ entries: [], next: null });
+});
+
+it('answers empty and connected spaces and rejects malformed cursors', async () => {
+  const w = await world();
+  for (const op of ['drive/list-mail', 'drive/list-recent']) {
+    await expect(w.shared.invoke(op, {})).rejects.toThrow();
+    expect(await w.reader.invoke(op, {})).toEqual({ entries: [], next: null });
+    await expect(w.reader.invoke(op, { after: 'bad' })).rejects.toThrow('Invalid page cursor');
+  }
+  await land(w, 'before');
+  await w.human.invoke('drive/record-source', { provider: 'canopy.a3doc', connectionId: CONN, account: 'ACME', folder: 'Facturas', canUpload: true });
+  expect((await w.reader.invoke<MailPage>('drive/list-mail', {})).entries[0]?.id).toBe('before');
+  expect((await w.reader.invoke<RecentPage>('drive/list-recent', {})).entries[0]?.name).toBe('message.eml');
+});
+
+it('sorts by receipt time before id and keeps messages without a raw part', async () => {
+  const w = await world();
+  await w.receive(message('z'));
+  await w.receive(message('a', { receivedAt: '2026-10-28T00:00:00.000Z' }));
+  const first = await w.reader.invoke<MailPage>('drive/list-mail', { limit: 1 });
+  expect(first.entries[0]).toMatchObject({ id: 'a', parts: [] });
+  const second = await w.reader.invoke<MailPage>('drive/list-mail', { limit: 1, after: first.next });
+  expect(second.entries[0]?.id).toBe('z');
+  expect(second.next).toBeNull();
 });

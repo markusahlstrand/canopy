@@ -475,6 +475,16 @@ const sourceChangeInput = z.object({
   }
 });
 
+const subtreeFile = driveEntities.file.fields.extend({
+  folder_path: z.string(), labels: z.array(z.string()),
+  category: z.string().nullable(), category_source: z.enum(['ai', 'person']).nullable(),
+  mime: z.string().nullable(),
+});
+const newestPage = z.object({
+  after: z.string().optional(),
+  limit: z.number().int().min(1).max(100).optional(),
+});
+
 export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS)({
   /** Stage one ordinary uploaded file for a3doc; its echo adopts this row. */
   'drive/send-source-file': {
@@ -1661,6 +1671,29 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     }),
   },
 
+  'drive/list-mail': {
+    summary: 'Forwarded messages in readable folders, newest first, with their readable live parts',
+    permission: { key: 'drive:read', entity: 'folder', resolved: 'readable folder trees and independently checked message parts' },
+    input: newestPage,
+    output: z.object({
+      entries: z.array(z.object({
+        id: z.string(), received_at: z.string(), folder_id: z.string(), folder_name: z.string(),
+        parts: z.array(z.object({
+          file_id: z.string(), name: z.string(), mime: z.string().nullable(), size: z.number().nullable(), raw: z.boolean(),
+        })),
+      })),
+      next: z.string().nullable(),
+    }),
+    http: { method: 'GET', path: '/mail/messages' },
+  },
+  'drive/list-recent': {
+    summary: 'Live files in readable folders, most recently updated first',
+    permission: { key: 'drive:read', entity: 'folder', resolved: 'readable folder trees only' },
+    input: newestPage,
+    output: z.object({ entries: z.array(subtreeFile), next: z.string().nullable() }),
+    http: { method: 'GET', path: '/recent' },
+  },
+
   /**
    * Every live file at or below a folder, flat, with where it sits, its labels, its category
    * (and whether a person or Document AI chose it) and its current version's type: everything a
@@ -1675,11 +1708,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       limit: z.number().int().min(1).max(500).optional(),
     }),
     output: z.object({
-      entries: z.array(driveEntities.file.fields.extend({
-        folder_path: z.string(), labels: z.array(z.string()),
-        category: z.string().nullable(), category_source: z.enum(['ai', 'person']).nullable(),
-        mime: z.string().nullable(),
-      })),
+      entries: z.array(subtreeFile),
       next: z.string().nullable(),
     }),
     http: { method: 'GET', path: '/folders/{folderId}/all-files' },

@@ -164,7 +164,7 @@ describe('the assistant MCP endpoint', () => {
     const res = await harness().rpc('tools/list');
     const { result } = await res.json() as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, { properties?: Record<string, unknown> }>; required?: string[] } }[] } };
     const byName = new Map(result.tools.map((t) => [t.name, t]));
-    for (const name of ['drive_list-spaces', 'drive_list-space-folders', 'drive_list-flows', 'drive_get-flow', 'drive_save-flow', 'drive_remove-flow', 'drive_preview-flow', 'drive_run-flow', 'drive_list-flow-deliveries', 'drive_decide-flow-delivery']) {
+    for (const name of ['drive_list-mail', 'drive_list-recent', 'drive_list-spaces', 'drive_list-space-folders', 'drive_list-flows', 'drive_get-flow', 'drive_save-flow', 'drive_remove-flow', 'drive_preview-flow', 'drive_run-flow', 'drive_list-flow-deliveries', 'drive_decide-flow-delivery']) {
       expect(byName.has(name), name).toBe(true);
     }
     // The save tool's schema is the shared `flowSaveInput`, rendered: the model sees every node type.

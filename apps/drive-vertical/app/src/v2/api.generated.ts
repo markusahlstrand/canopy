@@ -612,6 +612,13 @@ export interface DriveClient {
   listFolders(input: { folderId: string; limit?: number; order?: "asc" | "desc"; sort?: "name" }): Promise<Paged<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; empty: boolean }>>;
 
   /**
+   * Forwarded messages in readable folders, newest first, with their readable live parts
+   *
+   * `GET /mail/messages` — `drive/list-mail`
+   */
+  listMail(input: { after?: string; limit?: number }): Promise<{ entries: ({ id: string; received_at: string; folder_id: string; folder_name: string; parts: ({ file_id: string; name: string; mime: string | null; size: number | null; raw: boolean })[] })[]; next: string | null }>;
+
+  /**
    * The people this install has seen in this space
    *
    * `GET /people` — `drive/list-people`
@@ -631,6 +638,13 @@ export interface DriveClient {
    * `GET /projects` — `drive/list-projects`
    */
   listProjects(input: Record<string, never>): Promise<{ projects: ({ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; canWrite: boolean; me: string }>;
+
+  /**
+   * Live files in readable folders, most recently updated first
+   *
+   * `GET /recent` — `drive/list-recent`
+   */
+  listRecent(input: { after?: string; limit?: number }): Promise<{ entries: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; folder_path: string; labels: string[]; category: string | null; category_source: "ai" | "person" | null; mime: string | null })[]; next: string | null }>;
 
   /**
    * Folders shared directly with the caller in this space
@@ -996,12 +1010,16 @@ export const reads = {
   listFolderShares: read("drive/list-folder-shares", "listFolderShares"),
   /** The folders directly inside a folder */
   listFolders: read("drive/list-folders", "listFolders", { paged: true }),
+  /** Forwarded messages in readable folders, newest first, with their readable live parts */
+  listMail: read("drive/list-mail", "listMail"),
   /** The people this install has seen in this space */
   listPeople: read("drive/list-people", "listPeople"),
   /** Installed plugins for this person and space */
   listPlugins: read("drive/list-plugins", "listPlugins"),
   /** List the space's projects */
   listProjects: read("drive/list-projects", "listProjects"),
+  /** Live files in readable folders, most recently updated first */
+  listRecent: read("drive/list-recent", "listRecent"),
   /** Folders shared directly with the caller in this space */
   listSharedFolders: read("drive/list-shared-folders", "listSharedFolders"),
   /** List the space's stores */
@@ -1208,12 +1226,16 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/folders/${encodeURIComponent(String(input.folderId))}/shares`, "GET", undefined, omit(input, ["folderId"])),
     listFolders: (input: Args) =>
       page(`/folders/${encodeURIComponent(String(input.folderId))}/folders`, "GET", undefined, omit(input, ["folderId"])),
+    listMail: (input: Args) =>
+      send("/mail/messages", "GET", undefined, input),
     listPeople: (input: Args) =>
       send("/people", "GET", undefined, input),
     listPlugins: (input: Args) =>
       send("/plugins", "GET", undefined, input),
     listProjects: (input: Args) =>
       send("/projects", "GET", undefined, input),
+    listRecent: (input: Args) =>
+      send("/recent", "GET", undefined, input),
     listSharedFolders: (input: Args) =>
       send("/folders/shared-with-me", "GET", undefined, input),
     listStores: (input: Args) =>

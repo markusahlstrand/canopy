@@ -1,3 +1,4 @@
+import { newestHandlers } from './newest.js';
 import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
@@ -1811,6 +1812,7 @@ const operations = {
     }
     return { hits };
   },
+  ...newestHandlers,
   ...automationHandlers,
   ...graphHandlers,
   ...schedulingHandlers,
