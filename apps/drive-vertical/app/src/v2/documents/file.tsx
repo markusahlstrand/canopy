@@ -1,3 +1,6 @@
+import { Access } from './access';
+import { SourceNote } from './source';
+import { Actions } from './actions';
 import { timestamp } from './display';
 import { useRef, useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
@@ -356,6 +359,15 @@ export function FileView(props: Props) {
         </small>
         <a href={fileLink(fileId, space.site.slug)}>Plugins and text editing in v1</a>
       </div>
+      <SourceNote
+        space={space}
+        fileId={fileId}
+        info={source.data}
+        writable={canWrite && !!details.data?.canWrite && !source.error && !details.error}
+        send={details.data?.send}
+      />
+      <ReadError name="Source" space={space} error={source.error} />
+      {canWrite && !source.error && source.data?.source === null && <Actions item={file} space={space} />}
       {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
       <ReadError space={space} name="Details" error={details.error} />
       <details className="panel">
@@ -407,6 +419,7 @@ export function FileView(props: Props) {
           )}
         </Pages>
       </details>
+      <Access inherited space={space} id={file.folder_id} />
       <Comments {...props} />
       <Related {...props} />
     </>

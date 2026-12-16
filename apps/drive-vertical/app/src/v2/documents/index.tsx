@@ -1,20 +1,22 @@
 import { FileDrafts } from './drafts';
 import { DocumentIcon, Spaces, displayDate } from './display';
-import { useState, type ReactNode } from 'react';
+import { Access } from './access';
+import { SourceNote } from './source';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Folder } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource } from '../../names';
 import { FileView } from './file';
-import { reads, useRead, type SectionProps, type Space } from '../data';
+import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, ReadError } from '../ui';
 import { Pages } from './pages';
+import { Actions } from './actions';
+import { Upload, Uploads } from './uploads';
 import './style.css';
 
-export const base = '/v2/documents';
-export const url = (s: Space, kind = 'folder', id = root) =>
-  base + '?' + new URLSearchParams({ space: s.site.slug, [kind]: id });
+import { base, url } from './links';
 export function Link({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a
@@ -72,6 +74,7 @@ export function Crumbs({ space, id }: { space: Space; id: string }) {
   );
 }
 function Browse({ space, id }: { space: Space; id: string }) {
+  const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
   const { data, error, loading } = snapshot;
   const [sort, set] = useState('name-asc');
@@ -95,6 +98,17 @@ function Browse({ space, id }: { space: Space; id: string }) {
         </wa-select>
       </div>
       <ReadError space={space} name="Folder" error={error} />
+      <SourceNote space={space} info={source.data} writable={data.canWrite} />
+      <Access space={space} id={id} />
+      <ReadError name="Source" space={space} error={source.error} />
+      {!error && !source.error && source.data && (
+        <>
+          {source.data.source === null && (data.canWrite || id === root) && <Actions item={data} space={space} />}
+          {data.canWrite && (source.data.source === null || source.data.source?.canUpload) && (
+            <Upload space={space} id={id} path={data.path} connection={source.data.source} />
+          )}
+        </>
+      )}
       <div className="panel" key={sort}>
         <Pages
           label="folders"
@@ -145,7 +159,65 @@ function Open({ space, id }: { space: Space; id: string }) {
           <h2>
             <Names file={data.file} />
           </h2>
-          <FileView space={space} {...data} />
+          <FileView space={space} {...data} canWrite={data.canWrite && !error} />
+        </>
+      )}
+    </>
+  );
+}
+function Start(props: SectionProps) {
+  const term = useRoute().query.get('q')?.trim() ?? '';
+  const [text, set] = useState(term);
+  useEffect(() => set(term), [term]);
+  const results = useReads(term.length >= 2 ? props.visible : [], reads.search({ term }));
+  const hits = results.flatMap(({ data, space, error }) =>
+    error ? [] : (data?.hits.map((file) => ({ file, space })) ?? []),
+  );
+  return (
+    <>
+      <form
+        className="tools"
+        onSubmit={(e) => {
+          e.preventDefault();
+          navigate(text.trim() ? base + '?' + new URLSearchParams({ q: text.trim() }) : base);
+        }}
+      >
+        <input
+          className="grow"
+          aria-label="Search documents"
+          placeholder="Search visible spaces"
+          value={text}
+          onChange={(e) => set(e.target.value)}
+        />
+        <wa-button
+          disabled={text.trim().length < 2}
+          onClick={() => navigate(base + '?' + new URLSearchParams({ q: text.trim() }))}
+        >
+          Search
+        </wa-button>
+        {term && <Link href={base}>Spaces</Link>}
+      </form>
+      {(text.trim().length === 1 || term.length === 1) && (
+        <small role="status">Enter at least two characters to search.</small>
+      )}
+      {term.length < 2 ? (
+        <Spaces {...props} />
+      ) : (
+        <>
+          <h2>Results for “{term}”</h2>
+          {results.map((r) => (
+            <ReadError key={r.space.site.slug} space={r.space} name="Search" error={r.error} />
+          ))}
+          {results.some((r) => r.loading) ? (
+            <Loading />
+          ) : (
+            !hits.length && results.some((r) => r.data && !r.error) && <Empty>No matching documents</Empty>
+          )}
+          <div className="panel">
+            {hits.map(({ file, space }) => (
+              <Row key={url(space, 'file', file.id)} space={space} file={file} />
+            ))}
+          </div>
         </>
       )}
     </>
@@ -165,23 +237,25 @@ function DocumentRoute(props: SectionProps) {
     folder = query.get('folder') || root;
   return (
     <section className="documents">
-      {!query.has('space') ? (
-        <Spaces {...props} />
-      ) : (
-        <>
-          <nav>
-            <Link href={base}>Documents</Link>
-            {space && !file && <Crumbs space={space} id={folder} />}
-          </nav>
-          {!space ? (
-            <Empty>Space unavailable in this view</Empty>
-          ) : file ? (
-            <Open key={url(space, 'file', file)} space={space} id={file} />
-          ) : (
-            <Browse key={url(space, 'folder', folder)} space={space} id={folder} />
-          )}
-        </>
-      )}
+      <Uploads visible={props.visible}>
+        {!query.has('space') ? (
+          <Start {...props} />
+        ) : (
+          <>
+            <nav>
+              <Link href={base}>Documents</Link>
+              {space && !file && <Crumbs space={space} id={folder} />}
+            </nav>
+            {!space ? (
+              <Empty>Space unavailable in this view</Empty>
+            ) : file ? (
+              <Open key={url(space, 'file', file)} space={space} id={file} />
+            ) : (
+              <Browse key={url(space, 'folder', folder)} space={space} id={folder} />
+            )}
+          </>
+        )}
+      </Uploads>
     </section>
   );
 }

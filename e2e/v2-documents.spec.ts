@@ -1,3 +1,4 @@
+import { signIn } from './support';
 import { test, expect } from '@playwright/test';
 
 test('Document spaces, keyboard and refusal', async ({ page }, info) => {
@@ -45,6 +46,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
     release = resolve;
   });
   const scans: string[] = [];
+  const searches: string[] = [];
   page.on('request', (r) => {
     if (r.url().includes('/all-files')) scans.push(r.url());
   });
@@ -59,6 +61,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
     };
     const home = slug === 'home';
     for (const read of r.request().postDataJSON().reads) {
+      if (read.operation === 'drive/search') searches.push(read.input.term);
       if (read.operation === 'drive/list-folder' && read.pages > 1) {
         deeperReads.push(read.pages);
         await secondPage;
@@ -87,6 +90,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
               return { id, result: (home ? files(true) : studioFiles).slice(0, pages * 50), more: !home && pages === 1 };
             const data: Record<string, unknown> = {
               'drive/get-source': { source: provider[slug] ? { provider: provider[slug], canUpload: false } : null },
+              'drive/search': { hits: home || slug === 'studio' ? [files(home)[0]] : [] },
               'drive/file-details': { labels: [], description: '', revision: 0 },
               'drive/file-tasks': { tasks: [] },
               'drive/file-graph': { claims: [] },
@@ -117,6 +121,20 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
         scale: 'css',
       });
   }
+  await page.goto('/v2/documents?q=%20X%20');
+  await expect(page.getByText('Enter at least two characters to search.')).toBeVisible();
+  await page.getByLabel('Search documents').fill(' Y ');
+  await page.getByLabel('Search documents').press('Enter');
+  await expect(page).toHaveURL(/q=Y$/);
+  await expect(page.getByText('No matching documents')).toHaveCount(0);
+  expect(searches).toEqual([]);
+  await page.getByLabel('Search documents').fill('notes');
+  await page.getByLabel('Search documents').press('Enter');
+  await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();
+  await expect(page.locator('.documents .panel a')).toHaveCount(2);
+  await expect(page.locator('.documents .panel')).toContainText('Studio');
+  await expect(page.locator('.documents .panel')).toContainText('Home');
+  await page.getByRole('link', { name: 'Spaces', exact: true }).click();
   await page.locator('.places').getByText('Studio', { exact: false }).click();
   await expect(page.getByText('June workshop')).toBeVisible();
   await expect(page.getByRole('link', { name: /June workshop/ })).toContainText(/Jun 16|16 Jun/);
@@ -143,6 +161,19 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   await expect(page.getByText('Print schedule.csv')).toBeVisible();
   expect(deeperReads).toEqual([2]);
   await expect(page.getByText('June workshop')).toBeVisible();
+  const sorted = page.waitForRequest(
+    (r) =>
+      r.url().endsWith('/api/reads') &&
+      r
+        .postDataJSON()
+        .reads.some(
+          (read: { operation: string; input?: { sort: string; order: string } }) =>
+            read.operation === 'drive/list-folder' && read.input?.sort === 'updated_at' && read.input.order === 'desc',
+        ),
+  );
+  await page.locator('.documents wa-select').click();
+  await page.getByText('Newest first', { exact: true }).click();
+  await sorted;
   await page.goBack();
   denied = true;
   await page.goto('/v2/documents');
@@ -151,7 +182,6 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   expect(scans).toEqual([]);
 });
 
-import { signIn } from './support';
 test('Browse nested folders on the acceptance worker', async ({ page }, info) => {
   await signIn(page);
   const name = 'Sketches ' + info.project.name;
@@ -228,6 +258,237 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   await page.getByText('Post comment').click();
   await expect(editor).toHaveValue('');
   await expect(page.locator('.documents .row').filter({ hasText: 'Check the title' })).toBeVisible();
+});
+
+test('Create, upload, rename, trash and restore in a writable space', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/documents');
+  await page.locator('.places').getByText('Acceptance Drive').click();
+  const folder = 'Paper ' + info.project.name;
+  const name = 'Original-' + info.project.name + '.txt';
+  const changed = 'Renamed-' + info.project.name + '.txt';
+  const click = async (label: string) => page.getByText(label, { exact: true }).first().click();
+  await click('New folder');
+  await page.getByLabel('New folder name').fill(folder);
+  await click('Create folder');
+  await page.getByRole('link', { name: folder, exact: true }).click();
+  await page
+    .locator('.documents input[type=file]')
+    .setInputFiles({ name, buffer: Buffer.from('Paper boats'), mimeType: 'text/plain' });
+  await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();
+  const dataTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['Fold twice'], 'Instructions.txt', { type: 'text/plain' }));
+    return transfer;
+  });
+  await page.getByText(/Or drop files here/).dispatchEvent('drop', { dataTransfer });
+  await expect(page.getByRole('link', { name: /Instructions.txt/ })).toBeVisible();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await click('Rename');
+  await page.getByLabel('Rename name').fill(changed);
+  await click('Save name');
+  await expect(page.getByRole('heading', { name: new RegExp(changed) })).toBeVisible();
+  await click('Trash');
+  await click('Move to trash');
+  await page.locator('.documents nav').getByText('Acceptance Drive').click();
+  await click('View trash');
+  await page.locator('.row').filter({ hasText: changed }).getByText('Restore').click();
+  await expect(page.getByText(changed)).toHaveCount(0);
+  await page.getByRole('link', { name: folder, exact: true }).click();
+  await expect(page.getByRole('link', { name: new RegExp(changed) })).toBeVisible();
+});
+
+test('Review folder grants, remove direct access and retry only a failed a3doc send', async ({ page }) => {
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'studio', name: 'Studio' }] }));
+  const person = { principal: 'alex', name: 'Alex Lane', email: null };
+  let manageOnly = false,
+    refuseWrite = false;
+  let shared = false,
+    state = 'waiting';
+  let canUpload = false;
+  const writes: string[] = [];
+  await page.route('**/api/folders/docs/shares*', (r) => {
+    writes.push(r.request().method());
+    if (manageOnly) {
+      if (r.request().method() === 'POST') {
+        expect(r.request().postDataJSON().permission).toBe('drive:write');
+        if (refuseWrite) return r.fulfill({ status: 403, json: { detail: 'Write grant refused' } });
+        shared = true;
+      } else {
+        expect(new URL(r.request().url()).searchParams.get('permission')).toBe('drive:manage');
+        manageOnly = false;
+      }
+    } else shared = r.request().method() === 'POST';
+    return r.fulfill({ json: {} });
+  });
+  await page.route('**/api/files/ink/retry-send', (r) => {
+    writes.push('retry');
+    state = 'sending';
+    return r.fulfill({ json: {} });
+  });
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id, operation, input }: { id: string; operation: string; input?: { folderId: string } }) => {
+            const parent = input?.folderId === 'team';
+            const data: Record<string, unknown> = {
+              'drive/get-folder': {
+                id: input?.folderId,
+                name: parent ? 'Team' : 'Invoices',
+                path: parent ? 'Team' : 'Team/Invoices',
+                parent_id: parent ? 'root' : 'team',
+                canManage: true,
+                canWrite: true,
+              },
+              'drive/list-folder-shares': {
+                shares: parent
+                  ? [{ principal: 'merle', name: 'Merle', permission: 'drive:write' }]
+                  : manageOnly
+                    ? [{ ...person, permission: 'drive:manage' }]
+                    : shared
+                      ? [{ ...person, permission: 'drive:write' }]
+                      : [],
+              },
+              'drive/list-people': { people: [person] },
+              'drive/people-access': { canManage: true },
+              'drive/get-source': {
+                source: { provider: 'canopy.a3doc', connectionId: 'first', folder: 'original', canUpload },
+                ...(state === 'waiting' ? { signIn: {}, waiting: 1 } : {}),
+              },
+              'drive/get-file': {
+                file: { id: 'ink', name: 'Ink.pdf', folder_id: 'docs' },
+                canWrite: true,
+                version: null,
+              },
+              'drive/file-details': { send: { state, error: 'Timeout', attempts: 1 }, canWrite: true, labels: [] },
+              'drive/file-graph': { claims: [] },
+              'drive/file-tasks': { tasks: [] },
+            };
+            return { id, result: data[operation] ?? [] };
+          }),
+      },
+    }),
+  );
+  await page.goto('/v2/documents?space=studio&folder=docs');
+  await expect(page.getByText('Upload files')).toHaveCount(0);
+  await page.getByText('Who has access?').click();
+  await expect(page.getByText(/You manage this space/)).toBeVisible();
+  await expect(page.getByText('Inherited from Team')).toBeVisible();
+  await expect(page.getByText(/Merle/)).toBeVisible();
+  await page.getByLabel('Share folder with').selectOption('alex');
+  await expect(page.getByText(/Studio \/ Team\/Invoices and its contents/)).toBeVisible();
+  expect(writes).toEqual([]);
+  await page.getByText('Save access').click();
+  await page.getByText('Remove', { exact: true }).click();
+  await page.getByText('Confirm removal').click();
+  await expect(page.getByText('No direct grants')).toBeVisible();
+  manageOnly = true;
+  refuseWrite = true;
+  await page.reload();
+  await page.getByText('Who has access?').click();
+  await expect(page.getByText('Alex Lane · Share only')).toBeVisible();
+  await page.getByLabel('Share folder with').selectOption('alex');
+  await page.getByText('Save access').click();
+  await expect(page.getByText(/Write grant refused/)).toBeVisible();
+  expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'POST']);
+  refuseWrite = false;
+  await page.getByText('Save access').click();
+  await expect(page.getByText('Alex Lane · Edit', { exact: true })).toBeVisible();
+  canUpload = true;
+  await page.route('**/api/folders/docs/metadata', (r) =>
+    r.fulfill({ json: { canWrite: true, path: 'Team/Invoices' } }),
+  );
+  await page.route('**/api/source', (r) =>
+    r.fulfill({
+      json: { source: { provider: 'canopy.a3doc', connectionId: 'first', folder: 'replacement', canUpload: true } },
+    }),
+  );
+  await page.route('**/api/folders/docs/content*', (r) => {
+    writes.push('unexpected upload');
+    return r.abort();
+  });
+  await page.reload();
+  await page
+    .locator('.documents input[type=file]')
+    .setInputFiles({ name: 'Ink.pdf', buffer: Buffer.from('No transfer'), mimeType: 'application/pdf' });
+  await expect(page.getByText(/Destination changed/)).toBeVisible();
+  await expect(page.getByText('Retry failed uploads')).toHaveCount(0);
+  await page.goto('/v2/documents?space=studio&file=ink');
+  await expect(page.getByText(/Waiting for sign-in/)).toBeVisible();
+  await expect(page.getByText('Retry')).toHaveCount(0);
+  state = 'failed';
+  await page.reload();
+  await page.getByText('Retry', { exact: true }).click();
+  await expect(page.getByText(/Sending to source/)).toBeVisible();
+  expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'POST', 'POST', 'DELETE', 'retry']);
+});
+
+test('Keep and restore a version, then move to an explicit destination', async ({ page }, info) => {
+  await signIn(page);
+  const folder = 'Archive ' + info.project.name,
+    name = 'Versions-' + info.project.name + '.txt';
+  expect((await page.request.post('/api/folders/root/folders', { data: { name: folder } })).ok()).toBeTruthy();
+  for (const data of ['First draft', 'Second draft']) {
+    const response = await page.request.post('/api/folders/root/content?name=' + name, {
+      data,
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(response.ok()).toBeTruthy();
+  }
+  await page.goto('/v2/documents');
+  await page.locator('.places').getByText('Acceptance Drive').click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await expect(page.getByText('Second draft')).toBeVisible();
+  await page.getByText('Versions', { exact: true }).click();
+  await page.getByText('Keep', { exact: true }).last().click();
+  await expect(page.getByText('Stop keeping')).toBeVisible();
+  page.once('dialog', (d) => d.accept());
+  await page.getByText('Restore', { exact: true }).click();
+  await expect(page.getByText('First draft')).toBeVisible();
+  await page.getByText('Move', { exact: true }).click();
+  await page.getByText(folder, { exact: true }).click();
+  await expect(page.getByText('Move ' + name + ' to Acceptance Drive / ' + folder)).toBeVisible();
+  await page.getByText('Move here', { exact: true }).click();
+  await page.getByRole('link', { name: folder, exact: true }).click();
+  await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();
+});
+
+test('A subfolder writer can open trash without root write access', async ({ page }) => {
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+  let restored = false;
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id, operation }: { id: string; operation: string }) => {
+            const results: Record<string, unknown> = {
+              'drive/get-folder': { id: 'root', canWrite: false, name: 'Home', path: '' },
+              'drive/get-source': { source: null },
+              'drive/list-trash': restored ? [] : [{ id: 'paper', folder_id: 'shared', name: 'Paper.txt' }],
+            };
+            return { id, result: results[operation] ?? [] };
+          }),
+      },
+    }),
+  );
+  await page.route('**/api/files/paper/restore', (r) => {
+    restored = true;
+    return r.fulfill({ json: {} });
+  });
+  await page.goto('/v2/documents?space=home&folder=root');
+  await page.getByText('View trash').click();
+  await expect(page.getByText('New folder')).toHaveCount(0);
+  await expect(page.getByText('Upload files')).toHaveCount(0);
+  await page.getByText('Restore', { exact: true }).click();
+  await expect(page.getByText('No trashed files')).toBeVisible();
+  expect(restored).toBe(true);
 });
 
 test('Reader comments retain the pending post and retry identity across navigation', async ({ page }) => {

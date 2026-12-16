@@ -6,7 +6,8 @@ import { FileIcon } from '../../file-icon';
 import { shortDate, formatTime, localDateOf } from '../../schedule-dates';
 import { reads, useReads, type SectionProps } from '../data';
 import { Empty, ReadError } from '../ui';
-import { Link, url } from './index';
+import { Link } from './index';
+import { url } from './links';
 
 export const providers: Record<string, string> = {
   'canopy.a3doc': 'a3doc',
