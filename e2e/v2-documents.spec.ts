@@ -31,6 +31,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
       ...(!i ? (home ? { pinned_name: 'Kitchen roof' } : { suggested_name: 'June workshop' }) : {}),
     }));
   const scans: string[] = [];
+  const searches: string[] = [];
   page.on('request', (r) => {
     if (r.url().includes('/all-files')) scans.push(r.url());
   });
@@ -45,6 +46,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
     };
     const home = slug === 'home';
     for (const read of r.request().postDataJSON().reads) {
+      if (read.operation === 'drive/search') searches.push(read.input.term);
       if (read.operation === 'drive/list-subtree-files') scans.push(read.operation);
       if (read.operation === 'drive/list-folders' && new URL(page.url()).search === '') {
         expect(read.input).toMatchObject({ folderId: 'root', limit: 3 });
@@ -100,6 +102,13 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
         scale: 'css',
       });
   }
+  await page.goto('/v2/documents?q=%20X%20');
+  await expect(page.getByText('Enter at least two characters to search.')).toBeVisible();
+  await page.getByLabel('Search documents').fill(' Y ');
+  await page.getByLabel('Search documents').press('Enter');
+  await expect(page).toHaveURL(/q=Y$/);
+  await expect(page.getByText('No matching documents')).toHaveCount(0);
+  expect(searches).toEqual([]);
   await page.getByLabel('Search documents').fill('notes');
   await page.getByLabel('Search documents').press('Enter');
   await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();

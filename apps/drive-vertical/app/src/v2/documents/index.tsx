@@ -166,10 +166,10 @@ function Open({ space, id }: { space: Space; id: string }) {
   );
 }
 function Start(props: SectionProps) {
-  const term = useRoute().query.get('q') ?? '';
+  const term = useRoute().query.get('q')?.trim() ?? '';
   const [text, set] = useState(term);
   useEffect(() => set(term), [term]);
-  const results = useReads(term ? props.visible : [], reads.search({ term }));
+  const results = useReads(term.length >= 2 ? props.visible : [], reads.search({ term }));
   const hits = results.flatMap(({ data, space, error }) =>
     error ? [] : (data?.hits.map((file) => ({ file, space })) ?? []),
   );
@@ -190,14 +190,17 @@ function Start(props: SectionProps) {
           onChange={(e) => set(e.target.value)}
         />
         <wa-button
-          disabled={!text.trim()}
+          disabled={text.trim().length < 2}
           onClick={() => navigate(base + '?' + new URLSearchParams({ q: text.trim() }))}
         >
           Search
         </wa-button>
         {term && <Link href={base}>Spaces</Link>}
       </form>
-      {!term ? (
+      {(text.trim().length === 1 || term.length === 1) && (
+        <small role="status">Enter at least two characters to search.</small>
+      )}
+      {term.length < 2 ? (
         <Spaces {...props} />
       ) : (
         <>
@@ -205,7 +208,11 @@ function Start(props: SectionProps) {
           {results.map((r) => (
             <ReadError key={r.space.site.slug} space={r.space} name="Search" error={r.error} />
           ))}
-          {results.some((r) => r.loading) ? <Loading /> : !hits.length && <Empty>No matching documents</Empty>}
+          {results.some((r) => r.loading) ? (
+            <Loading />
+          ) : (
+            !hits.length && results.some((r) => r.data && !r.error) && <Empty>No matching documents</Empty>
+          )}
           <div className="panel">
             {hits.map(({ file, space }) => (
               <Row key={url(space, 'file', file.id)} space={space} file={file} />
