@@ -32,17 +32,25 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
           .reads.map(({ operation, id, pages }: { operation: string; id: string; pages: number }) =>
             home && denied
               ? { id, problem: { status: 403 } }
-              : operation === 'drive/list-folder'
-                ? { id, result: files(home).slice(0, pages), more: pages === 1 }
-                : operation === 'drive/list-folders'
-                  ? { id, result: [] }
-                  : {
-                      id,
-                      result:
-                        operation === 'drive/get-file'
-                          ? { file: files(home)[0], version: null }
-                          : { id: 'root', name: 'Root' },
-                    },
+              : operation === 'drive/file-details'
+                ? { id, result: { labels: [], description: '', revision: 0 } }
+                : operation === 'drive/file-tasks'
+                  ? { id, result: { tasks: [] } }
+                  : operation === 'drive/file-graph'
+                    ? { id, result: { claims: [] } }
+                    : operation === 'drive/list-comments' || operation === 'drive/file-versions'
+                      ? { id, result: [] }
+                      : operation === 'drive/list-folder'
+                        ? { id, result: files(home).slice(0, pages), more: pages === 1 }
+                        : operation === 'drive/list-folders'
+                          ? { id, result: [] }
+                          : {
+                              id,
+                              result:
+                                operation === 'drive/get-file'
+                                  ? { file: files(home)[0], version: null }
+                                  : { id: 'root', name: 'Root' },
+                            },
           ),
       },
     });
@@ -92,4 +100,35 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   await expect(page.getByText('No files', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Acceptance Drive' }).click();
   await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+});
+
+test('Open stored text and keep refused comments editable', async ({ page }, info) => {
+  await signIn(page);
+  const name = 'Notebook-' + info.project.name + '.txt';
+  const upload = await page.request.post('/api/folders/root/content?name=' + name, {
+    data: 'Pencil and ink',
+    headers: { 'content-type': 'text/plain' },
+  });
+  expect(upload.ok()).toBeTruthy();
+  await page.goto('/v2/documents');
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await expect(page.getByText('Pencil and ink')).toBeVisible();
+  await page.getByText('Versions', { exact: true }).click();
+  await expect(page.getByText(/Current ·/)).toBeVisible();
+  await page.getByText('Comments', { exact: true }).click();
+  const editor = page.getByLabel('New comment');
+  await editor.fill('Please check the cover');
+  await page.route(
+    '**/api/files/*/comments',
+    (r) =>
+      r.request().method() === 'POST' ? r.fulfill({ status: 403, json: { detail: 'Comment refused' } }) : r.continue(),
+    { times: 1 },
+  );
+  await page.getByText('Post comment').click();
+  await expect(page.getByRole('alert')).toContainText('Comment refused');
+  await expect(editor).toHaveValue('Please check the cover');
+  await editor.fill('Check the title');
+  await page.getByText('Post comment').click();
+  await expect(editor).toHaveValue('');
+  await expect(page.locator('.documents .row').filter({ hasText: 'Check the title' })).toBeVisible();
 });

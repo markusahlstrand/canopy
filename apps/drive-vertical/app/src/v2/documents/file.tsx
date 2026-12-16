@@ -1,0 +1,392 @@
+import { useState } from 'react';
+import { getSpaceSettings, versionContentUrl } from '../../api';
+import { fileLink } from '../../file-links';
+import { reads, useRead, type Space } from '../data';
+import type { DriveClient } from '../api.generated';
+import { useLeaveWarning } from '../unsaved';
+import { ReadError } from '../ui';
+import { Pages } from './pages';
+import { Preview } from './preview';
+import { useWrite } from './write';
+
+type Props = { space: Space } & Awaited<ReturnType<DriveClient['getFile']>>;
+type Details = Awaited<ReturnType<DriveClient['fileDetails']>>;
+type Draft = { description: string; labels: string; revision: number };
+function Metadata({ space, file, details, canWrite }: Props & { details: Details }) {
+  const { run, busy, status } = useWrite(space);
+  const [edit, set] = useState<Draft>();
+  const [categories, choices] = useState<Awaited<ReturnType<typeof getSpaceSettings>>['categories']>();
+  const [category, choose] = useState(details.category?.id ?? '');
+  const [pin, name] = useState<string>();
+  const fileId = file.id;
+  useLeaveWarning(!!edit || pin !== undefined);
+  const save = () => {
+    if (!edit) return;
+    const input = {
+      fileId,
+      expectedRevision: edit.revision,
+      description: edit.description,
+      labels: edit.labels
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean),
+    };
+    void run(
+      input,
+      (c) => c.updateFileDetails(input),
+      () => set(undefined),
+    );
+  };
+  const writable = canWrite && details.canWrite;
+  return (
+    <div className="editor">
+      {status}
+      {edit && writable ? (
+        <>
+          <label>
+            Description
+            <textarea
+              disabled={busy}
+              value={edit.description}
+              onChange={(e) => set({ ...edit, description: e.target.value })}
+            />
+          </label>
+          <label>
+            Labels, one per line
+            <textarea disabled={busy} value={edit.labels} onChange={(e) => set({ ...edit, labels: e.target.value })} />
+          </label>
+          {details.revision !== edit.revision && (
+            <p role="alert">Changed elsewhere. Cancel to load the latest details.</p>
+          )}
+          <div>
+            <wa-button disabled={busy || details.revision !== edit.revision} onClick={save}>
+              Save details
+            </wa-button>{' '}
+            <wa-button disabled={busy} onClick={() => set(undefined)}>
+              Cancel
+            </wa-button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p>{details.description || 'No description'}</p>
+          <small>{details.labels.join(' · ') || 'No labels'}</small>
+          {writable && (
+            <wa-button
+              onClick={() =>
+                set({ description: details.description, labels: details.labels.join('\n'), revision: details.revision })
+              }
+            >
+              Edit details
+            </wa-button>
+          )}
+        </>
+      )}
+      <div className="tools">
+        Category · {details.category?.id || 'None'} {details.category?.id && details.category.source === 'ai' && '(AI)'}
+        {writable &&
+          (!categories ? (
+            <wa-button
+              disabled={busy}
+              onClick={() =>
+                run('categories', async () => choices((await getSpaceSettings(space.site.slug)).categories ?? []))
+              }
+            >
+              Change category
+            </wa-button>
+          ) : (
+            <>
+              <select aria-label="Category" disabled={busy} value={category} onChange={(e) => choose(e.target.value)}>
+                <option value="">None</option>
+                {categories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <wa-button
+                disabled={busy}
+                onClick={() =>
+                  run(
+                    ['category', category],
+                    (c) => c.setFileCategory({ fileId, category: category || null }),
+                    () => choices(undefined),
+                  )
+                }
+              >
+                Save category
+              </wa-button>
+            </>
+          ))}
+      </div>
+      {writable && (
+        <div className="tools">
+          {pin === undefined ? (
+            <wa-button onClick={() => name(file.pinned_name ?? file.suggested_name ?? file.name)}>
+              Pin display name
+            </wa-button>
+          ) : (
+            <>
+              <input
+                aria-label="Display name"
+                value={pin}
+                maxLength={200}
+                disabled={busy}
+                onChange={(e) => name(e.target.value)}
+              />
+              <wa-button
+                disabled={!pin.trim() || busy}
+                onClick={() =>
+                  run(
+                    ['pin', pin],
+                    (c) => c.setFileName({ fileId, name: pin.trim() }),
+                    () => name(undefined),
+                  )
+                }
+              >
+                Pin
+              </wa-button>
+              <wa-button onClick={() => name(undefined)}>Cancel</wa-button>
+            </>
+          )}
+          {file.pinned_name && (
+            <wa-button
+              disabled={busy}
+              onClick={() =>
+                run(
+                  'unpin',
+                  (c) => c.setFileName({ fileId, name: null }),
+                  () => name(undefined),
+                )
+              }
+            >
+              Remove pin
+            </wa-button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+function Comments({ space, file, canWrite }: Props) {
+  const { run, busy, status } = useWrite(space);
+  const [body, set] = useState('');
+  useLeaveWarning(!!body);
+  const fileId = file.id;
+  return (
+    <details className="panel">
+      <summary>Comments</summary>
+      <Pages space={space} label="comments" query={reads.listComments({ fileId, limit: 30, order: 'asc' })}>
+        {(comment) => (
+          <div key={comment.id} className="row">
+            <div className="grow">
+              <small>
+                {comment.authorLabel} · {new Date(comment.created_at).toLocaleString()}
+              </small>
+              {comment.body}
+            </div>
+            {canWrite && comment.canDelete && (
+              <wa-button
+                disabled={busy}
+                onClick={() =>
+                  window.confirm('Delete this comment?') &&
+                  run(comment.id, (c) => c.deleteComment({ fileId, commentId: comment.id }))
+                }
+              >
+                Delete
+              </wa-button>
+            )}
+          </div>
+        )}
+      </Pages>
+      {status}
+      {canWrite && (
+        <div className="editor">
+          <textarea aria-label="New comment" disabled={busy} value={body} onChange={(e) => set(e.target.value)} />
+          <wa-button
+            disabled={busy || !body.trim()}
+            onClick={() =>
+              run(
+                body,
+                (c) => c.addComment({ fileId, body: body.trim() }),
+                () => set(''),
+              )
+            }
+          >
+            Post comment
+          </wa-button>
+        </div>
+      )}
+    </details>
+  );
+}
+function Related({ space, file, canWrite }: Props) {
+  const fileId = file.id;
+  const links = useRead(space, reads.fileTasks({ fileId }));
+  const graph = useRead(space, reads.fileGraph({ fileId }));
+  const { run, status, busy } = useWrite(space);
+  const [choose, set] = useState(false);
+  const writable = canWrite && links.data?.canWrite;
+  return (
+    <>
+      <details className="panel">
+        <summary>Linked tasks</summary>
+        <ReadError space={space} name="Linked tasks" error={links.error} />
+        {links.data?.tasks.map((t) => (
+          <div key={t.linkId} className="row">
+            <span className="grow">
+              {t.title}
+              <small>
+                {t.status} {t.due}
+              </small>
+            </span>
+            {writable && (
+              <wa-button
+                disabled={busy}
+                onClick={() => run(t.linkId, (c) => c.unlinkTask({ taskId: t.id, linkId: t.linkId }))}
+              >
+                Unlink
+              </wa-button>
+            )}
+          </div>
+        ))}
+        {links.data && !links.data.tasks.length && <p>No linked tasks</p>}
+        {writable && <wa-button onClick={() => set(!choose)}>{choose ? 'Close' : 'Link a task'}</wa-button>}
+        {choose && writable && (
+          <TaskPicker
+            space={space}
+            linked={links.data!.tasks.map((t) => t.id)}
+            busy={busy}
+            link={(ref) =>
+              run(
+                ['link', ref],
+                (c) => c.linkTask({ taskId: ref, ref: fileId }),
+                () => set(false),
+              )
+            }
+          />
+        )}
+        {status}
+      </details>
+      <details className="panel">
+        <summary>Graph evidence</summary>
+        <ReadError space={space} name="Graph" error={graph.error} />
+        {graph.data && !graph.data.claims.length && <p>No claims for this file</p>}
+        {graph.data?.claims.map((claim) => {
+          const label = (node: typeof claim.subject) =>
+            node.kind === 'entity' ? node.entity.name : node.kind === 'document' ? node.name : node.display;
+          return (
+            <div className="editor" key={claim.id}>
+              <strong>
+                {label(claim.subject)} · {claim.predicate} · {label(claim.object)}
+              </strong>
+              {claim.quote && <q>{claim.quote}</q>}
+              <small>
+                {claim.status} · Version {claim.versionId} · {claim.ingestTime}
+              </small>
+            </div>
+          );
+        })}
+      </details>
+    </>
+  );
+}
+function TaskPicker({
+  space,
+  linked,
+  busy,
+  link,
+}: {
+  space: Space;
+  linked: string[];
+  busy: boolean;
+  link: (id: string) => void;
+}) {
+  const { data, error } = useRead(space, reads.listTasks({ show: 'open' }));
+  const [term, set] = useState('');
+  return (
+    <div className="editor">
+      <ReadError space={space} name="Tasks" error={error} />
+      <input aria-label="Find task" value={term} onChange={(e) => set(e.target.value)} />
+      {data?.canWrite &&
+        data.tasks
+          .filter((t) => !linked.includes(t.id) && t.title.toLowerCase().includes(term.toLowerCase()))
+          .slice(0, 20)
+          .map((t) => (
+            <wa-button disabled={busy} key={t.id} onClick={() => link(t.id)}>
+              {t.title}
+            </wa-button>
+          ))}
+    </div>
+  );
+}
+export function FileView(props: Props) {
+  const { space, file, version, canWrite } = props;
+  const fileId = file.id;
+  const details = useRead(space, reads.fileDetails({ fileId }));
+  const source = useRead(space, reads.getSource());
+  const { run, busy, status } = useWrite(space);
+  return (
+    <>
+      <div className="tools">
+        <small>
+          {space.site.name} · {canWrite ? 'Can edit' : 'Read only'}
+        </small>
+        <a href={fileLink(fileId, space.site.slug)}>Plugins and text editing in v1</a>
+      </div>
+      {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
+      <ReadError space={space} name="Details" error={details.error} />
+      <details className="panel">
+        <summary>Details</summary>
+        {details.data && <Metadata {...props} details={details.data} />}
+      </details>
+      <details className="panel">
+        <summary>Versions</summary>
+        {status}
+        <Pages space={space} label="versions" query={reads.fileVersions({ fileId, limit: 20, order: 'desc' })}>
+          {(v) => (
+            <div key={v.id} className="row tools">
+              <div className="grow">
+                {v.id === version?.id ? 'Current · ' : ''}
+                {new Date(v.created_at).toLocaleString()}
+                <small>
+                  {v.created_by} · {v.size} bytes {v.keep ? ' · Kept' : ''}
+                </small>
+              </div>
+              {v.source === 'blob' && v.blob_ref && (
+                <>
+                  <a href={versionContentUrl(fileId, v.id, space.site.slug)} download={file.name}>
+                    Download
+                  </a>
+                  {canWrite && source.data?.source === null && v.id !== version?.id && (
+                    <wa-button
+                      disabled={busy}
+                      onClick={() =>
+                        window.confirm('Restore this version of ' + file.name + ' in ' + space.site.name + '?') &&
+                        run(['restore', v.id], (c) => c.restoreVersion({ fileId, versionId: v.id }))
+                      }
+                    >
+                      Restore
+                    </wa-button>
+                  )}
+                </>
+              )}
+              {canWrite && (
+                <wa-button
+                  disabled={busy}
+                  onClick={() =>
+                    run(['keep', v.id, !v.keep], (c) => c.keepVersion({ fileId, versionId: v.id, keep: !v.keep }))
+                  }
+                >
+                  {v.keep ? 'Stop keeping' : 'Keep'}
+                </wa-button>
+              )}
+            </div>
+          )}
+        </Pages>
+      </details>
+      <Comments {...props} />
+      <Related {...props} />
+    </>
+  );
+}

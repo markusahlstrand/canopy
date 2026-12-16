@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { Folder, FileText } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource } from '../../names';
-import { fileLink } from '../../file-links';
+import { FileView } from './file';
 import { reads, useActive, useRead, type SectionProps, type Space, type Result } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
@@ -210,7 +210,7 @@ function Open({ space, id }: { space: Space; id: string }) {
           <h2>
             <Names file={data.file} />
           </h2>
-          <a href={fileLink(id, space.site.slug)}>Preview and manage in v1</a>
+          <FileView space={space} {...data} />
         </>
       )}
     </>
