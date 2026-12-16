@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { formOf, inputOf, type EventForm } from '../../calendar-model';
-import { viewerTimeZone, addDays } from '../../schedule-dates';
+import { addDays, daysBetween } from '@canopy/scope-drive/spec/model';
+import { viewerTimeZone } from '../../schedule-dates';
 import type { CalendarEvent } from '../../api';
 import type { Space } from '../data';
 import { SidePanel, Confirm } from '../ui';
@@ -67,9 +68,10 @@ export function Editor({
         onInput={(e) => {
           const v = value(e);
           const next = { ...form, [key]: v };
-          if (key === 'startDate' && v && form.startDate && form.endDate) {
-            const days = (Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000;
-            next.endDate = addDays(v, days);
+          // Chromium emits years like 0002 while typing. The scope's ISO date
+          // helpers keep those years intact instead of shifting them into the 1900s.
+          if (key === 'startDate' && v.length === 10 && form.startDate.length === 10 && form.endDate.length === 10) {
+            next.endDate = addDays(v, daysBetween(form.startDate, form.endDate));
           }
           setForm(next);
         }}
