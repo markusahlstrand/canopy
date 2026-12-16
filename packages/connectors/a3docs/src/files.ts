@@ -133,7 +133,7 @@ interface RefusedFile {
   error: string;
   /** What was tried: the same again can only be refused again, so it waits for the next full pass. */
   tried: string;
-  /** The ordinary pass that last saw it. An on-demand folder check leaves this alone. */
+  /** The ordinary pass that last saw it or attempted to verify it. Folder checks leave this alone. */
   seenIn?: string;
 }
 
@@ -902,11 +902,12 @@ async function syncFiles(
     const anywhere = held && refusal && containerId !== A3DOC_ROOT_CONTAINER
       ? (await lookup(A3DOC_ROOT_CONTAINER)).doc : undefined;
     const { doc, complete } = anywhere?.ContainersId ? { doc: anywhere, complete: true } : await lookup(containerId);
-    if (doc && (!doc.ContainersId || doc.ContainersId.includes(containerId))) {
+    const present = doc && (!doc.ContainersId || doc.ContainersId.includes(containerId));
+    if (present || (!doc && !complete)) {
+      // An inconclusive lookup keeps the warning, but only the next full pass should retry it.
       if (refusal && observed) refusal.seenIn = observed;
       return;
     }
-    if (!doc && !complete) return;
 
     // A refusal is about the old placement. Global access to bytes does not confirm it.
     delete refused.items[id];

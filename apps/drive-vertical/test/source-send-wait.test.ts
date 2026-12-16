@@ -1078,6 +1078,36 @@ it('keeps a refusal when the title search in its own folder is capped', async ()
   }));
 });
 
+it('finishes verification across calls when several refusal lookups are capped', async () => {
+  const w = await world();
+  await w.upload('Invoice.pdf', 'mine');
+  const refused = Array.from({ length: 6 }, () => w.a3.add([20], 'Invoice', 'theirs', { sizeKb: 1024 * 1024 }));
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('6 items were not updated') });
+
+  for (const doc of refused) w.a3.remove(doc);
+  const namesakes = Array.from({ length: 101 }, () => w.a3.add([20], 'Invoice', 'another type', { type: '.TXT' }));
+  w.clock.now += DAY;
+  for (let i = 0; i < 4; i++) expect(await w.sweep()).toMatchObject({ more: true });
+  // The last page queues six missing refusals. The call budget verifies five, then one.
+  expect(await w.sweep()).toMatchObject({ more: true });
+  expect(await w.sweep()).toMatchObject({ more: false });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('6 items were not updated') });
+
+  w.a3.add([20], 'New after verification', 'new');
+  expect(await w.sweep()).toMatchObject({ landed: 1 });
+  expect(await w.shown('New after verification.pdf')).toEqual({ text: 'new', versions: 1 });
+  for (let i = 0; i < 3; i++) expect(await w.sweep()).toMatchObject({ more: true });
+  expect(await w.sweep()).toMatchObject({ more: false });
+
+  // A later full pass retries verification. The title lookup fits after two namesakes are removed.
+  for (const doc of namesakes.slice(0, 2)) w.a3.remove(doc);
+  w.clock.now += DAY;
+  for (let i = 0; i < 5; i++) expect(await w.sweep()).toMatchObject({ more: true });
+  expect(await w.sweep()).toMatchObject({ more: false });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: null });
+});
+
 it('still fails the sweep when more files are refused than can be about the files', async () => {
   const w = await world();
   for (let i = 0; i < 60; i++) await w.upload(`F${i}.pdf`, 'mine');
