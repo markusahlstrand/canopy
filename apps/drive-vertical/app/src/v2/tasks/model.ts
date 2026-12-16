@@ -33,7 +33,8 @@ export class TaskSpace extends Queue<Change> {
   error?: string;
   start() {
     return this.space.watch(reads.listTasks({}), (result) => {
-      this.snapshot = result.data;
+      // A new watch has no local data on its first failed refresh.
+      if (result.data || result.denied) this.snapshot = result.data;
       this.error = result.error;
     });
   }
