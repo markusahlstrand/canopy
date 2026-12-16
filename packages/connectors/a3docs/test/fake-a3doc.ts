@@ -38,6 +38,8 @@ export class FakeA3doc {
   completion: string | null = null;
   /** What the web app's silent refresh (`signIn`) answers: a new token, or an error. */
   refresh: 'ok' | { errorCode: number; errorMessage?: string } = 'ok';
+  /** What the login form answers instead of checking the login, while set. */
+  loginError: { errorCode: number; errorMessage?: string } | null = null;
   private issued = 0;
   private code = 1000;
   private clock = Date.UTC(2026, 9, 1, 8, 0, 0);
@@ -125,6 +127,7 @@ export class FakeA3doc {
       return this.refresh === 'ok' ? { errorCode: 0, token: this.issue() } : this.refresh;
     }
     if (method === 'LoginMfaBegin' || method === 'LoginMfaComplete') {
+      if (this.loginError) return this.loginError;
       if (body.devicePlatform !== 13 || body.deviceType !== 0 || body.deviceId !== '123456789123456789123456789') return refused;
       if (body.tenant !== COMPANY || body.user !== USER || body.password !== PASSWORD) {
         return { errorCode: 4, errorMessage: 'Login incorrecto.' };

@@ -256,6 +256,32 @@ it('sends at once after a sign-in what a3doc refused because the session had end
   expect(await w.send(id)).toMatchObject({ state: 'sending', error: null });
 });
 
+it('calls a login error that may pass by itself a failure, with Retry, not a wait', async () => {
+  const w = await world();
+  const id = await w.upload('Hiccup.pdf');
+  w.a3.token = null;
+  w.a3.loginError = { errorCode: 1, errorMessage: 'Error interno.' };
+  await w.deliver(8); // until the platform gives up
+  expect(await w.send(id)).toMatchObject({ state: 'failed', attempts: 8, error: expect.stringContaining('LoginMfaBegin failed: error 1') });
+  expect(await w.waiting()).toBe(0);
+  w.a3.loginError = null;
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  await w.deliver();
+  expect(w.a3.titlesIn(20)).toEqual(['Hiccup.pdf']);
+});
+
+it('sends what an earlier release gave up on once the login works again, with nobody signing in', async () => {
+  const w = await world();
+  const id = await w.upload('Blocked.pdf');
+  const [event] = await w.requests();
+  await w.asConnection.invoke('drive/source-write-journal', { key: `a3doc:failed:${id}`, value: { error: 'a3doc LoginMfaBegin failed: error 5 (Usuario bloqueado)', eventId: event!.id } });
+  expect(await w.send(id)).toMatchObject({ state: 'waiting' });
+  await w.sweep(); // unblocked since: a3doc answers
+  expect(await w.send(id)).toMatchObject({ state: 'sending' });
+  await w.deliver(2);
+  expect(w.a3.titlesIn(20)).toEqual(['Blocked.pdf']);
+});
+
 it('does not send waiting files to another folder by itself', async () => {
   const w = await world();
   const id = await w.upload('Elsewhere.pdf');

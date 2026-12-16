@@ -36,9 +36,11 @@ const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, fai
 
 /**
  * How sends failed for want of a sign-in before the connector could say so. They wait too: these
- * files were given up on, and nothing but the sign-in was ever wrong with them.
+ * files were given up on, and nothing but the sign-in was ever wrong with them. The codes are the
+ * ones the connector takes for a login only a person can fix (its `LOGIN_REFUSED`); any other may
+ * pass by itself, so that send failed like any other and a person can retry it.
  */
-const SIGN_IN_FAILURE = /^a3doc (requires this user to confirm sign-in with MFA|(LoginMfaBegin|LoginMfaComplete|signIn) failed: error \d+)/;
+const SIGN_IN_FAILURE = /^a3doc (requires this user to confirm sign-in with MFA|(LoginMfaBegin|LoginMfaComplete|signIn) failed: error (4|5|8)\b)/;
 const isWaiting = (error: string | null, outcome: Outcome) => !!error && (outcome.waiting === true || SIGN_IN_FAILURE.test(error));
 
 type PendingRow = { file_id: string; attachment_id: string; last_error: string | null; failed_at: string | null; attempts: number };
@@ -92,12 +94,19 @@ export function recordOutcome(ctx: OperationContext, fileId: string, value: unkn
   ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + ? WHERE file_id = ?',
     [error.slice(0, 500), ctx.now(), held ? 0 : 1, fileId]);
   if (id) putWrite(ctx, failedKey(fileId), { eventId: id, ...(held ? { waiting: true } : {}) } satisfies Outcome);
-  // A send that ends after the sign-in it waits for would be heard of too late. An open mark that
-  // asks nobody for anything makes the connector's next good call answer it, and so release this one.
-  if (held && !readWrite(ctx, SIGN_IN_KEY)) {
-    const source = ctx.sql.query<{ connection_id: string }>('SELECT connection_id FROM drive_source WHERE id = 1')[0];
-    if (source) putWrite(ctx, SIGN_IN_KEY, { connectionId: source.connection_id, mark: 'waiting', reason: 'expired', since: ctx.now(), needed: false });
-  }
+}
+
+/**
+ * The sign-in mark, as the connector asks for it at the start of each call; a call a3doc then answers
+ * clears it, which releases what waits. Files can wait with no mark left: a send that ended after the
+ * sign-in it waited for, or one from before there were marks whose login works again. Then the answer
+ * is a mark that asks nobody for anything, so that the next good call still releases them.
+ */
+export function signInMark(ctx: OperationContext): unknown {
+  const held = readWrite(ctx, SIGN_IN_KEY);
+  if (held || !countWaiting(ctx)) return held;
+  const source = ctx.sql.query<{ connection_id: string }>('SELECT connection_id FROM drive_source WHERE id = 1')[0];
+  return source ? { connectionId: source.connection_id, mark: 'waiting', reason: 'expired', since: ctx.now(), needed: false } : null;
 }
 
 type Build = (fileId: string) => { payload: Record<string, unknown> & { files: unknown[] }; attachmentId: string; folderId: string };

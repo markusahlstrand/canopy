@@ -2,7 +2,7 @@ import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
-import { alsoInKey, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, stopWaiting, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { alsoInKey, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopWaiting, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -451,6 +451,7 @@ const operations = {
       return { value: readWrite(ctx, input.key) };
     }
     if (input.key === RENEWAL_KEY && input.value) return { value: claimRenewal(ctx, input.key, input.value) };
+    if (input.key === SIGN_IN_KEY && input.value === undefined) return { value: signInMark(ctx) };
     // a3doc took the space's sign-in: what waited for one goes now.
     if (input.key === SIGN_IN_KEY && input.value === null) {
       ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY]);
