@@ -1,0 +1,205 @@
+/**
+ * What a file's send to a3doc does between the request and its echo: fail, be retried, or wait for
+ * someone to sign the space in again.
+ *
+ * - **Waiting is not failing.** The connector says a send found no session (`waiting`); the file then
+ *   keeps its pending row, uses no attempt, and its request is over. Nothing is redelivered.
+ * - **Once signed in, each waiting file is asked for anew, once.** {@link releaseWaiting} runs in the
+ *   transaction that learns of the sign-in, and takes the files off the waiting list as it asks.
+ * - **The older request can never upload as well.** a3doc has no delete, so asking anew first closes
+ *   the older request's ledger ({@link supersede}). The connector must write that ledger before each
+ *   upload, so a late redelivery is refused before it reaches a3doc. The new request starts from a
+ *   copy of it (`retryOf`): an upload nobody answered is looked for in a3doc before it is repeated.
+ */
+import { ulid, type OperationContext } from '@substrat-run/kernel';
+
+/** Stored JSON, or null when it is not: a row an older or interrupted writer left must read as absent. */
+export function parsedOrNull(text: string | undefined): unknown {
+  if (text === undefined) return null;
+  try { return JSON.parse(text) as unknown; } catch { return null; }
+}
+
+export const readWrite = (ctx: OperationContext, key: string): unknown =>
+  parsedOrNull(ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [key])[0]?.value);
+export const putWrite = (ctx: OperationContext, key: string, value: unknown) =>
+  ctx.sql.exec('INSERT INTO drive_source_writes (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+
+/** Where the a3doc connector says it needs a person to sign in (its `SIGN_IN_KEY`); holds no secret. */
+export const SIGN_IN_KEY = 'a3doc:sign-in';
+const ledgerKey = (eventId: string) => `a3doc:write:${eventId}`;
+export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
+export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
+
+/** The newest request known to have failed or waited, and whether it waits. */
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string };
+const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
+
+/** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
+export function beginSourceSend(ctx: OperationContext, fileId: string, retryOf?: string) {
+  const requestId = ulid();
+  putWrite(ctx, failedKey(fileId), { requestId, retryOf } satisfies Outcome);
+  return requestId;
+}
+
+/** A stopped send can be retried, but a same-name document cannot take it over. */
+export function canAdoptPendingSend(ctx: OperationContext, fileId: string, connectionId: string) {
+  const { requestId, s3ConnectionId } = outcomeOf(ctx, fileId);
+  const activeBucket = requestId === null && s3ConnectionId === connectionId
+    && ctx.sql.query("SELECT id FROM drive_source WHERE id = 1 AND provider = 'canopy.s3' AND connection_id = ?", [connectionId]).length > 0;
+  return (requestId !== null || activeBucket)
+    && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [fileId]).length > 0;
+}
+
+/** A new bucket send can land while older a3doc deliveries remain fenced off. */
+export function allowS3Echo(ctx: OperationContext, fileId: string, connectionId: string) {
+  if (outcomeOf(ctx, fileId).requestId === null) putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId } satisfies Outcome);
+}
+
+/**
+ * How sends failed for want of a sign-in before the connector could say so. They wait too: these
+ * files were given up on, and nothing but the sign-in was ever wrong with them. The codes are the
+ * ones the connector takes for a login only a person can fix (its `LOGIN_REFUSED`); any other may
+ * pass by itself, so that send failed like any other and a person can retry it.
+ */
+const SIGN_IN_FAILURE = /^a3doc (requires this user to confirm sign-in with MFA|(LoginMfaBegin|LoginMfaComplete|signIn) failed: error (4|5|8)\b)/;
+const isWaiting = (error: string | null, outcome: Outcome) => !!error && (outcome.waiting === true || SIGN_IN_FAILURE.test(error));
+
+type PendingRow = { file_id: string; attachment_id: string; last_error: string | null; failed_at: string | null; attempts: number };
+const COLUMNS = 'file_id, attachment_id, last_error, failed_at, attempts';
+
+/** A send to the source still out, and how its last try went. */
+export function readSend(ctx: OperationContext, fileId: string) {
+  const row = ctx.sql.query<PendingRow>(`SELECT ${COLUMNS} FROM drive_source_pending WHERE file_id = ?`, [fileId])[0];
+  if (!row) return null;
+  const outcome = outcomeOf(ctx, fileId), waiting = isWaiting(row.last_error, outcome);
+  return {
+    state: waiting ? 'waiting' as const : row.last_error ? 'failed' as const : 'sending' as const,
+    error: waiting && !outcome.waiting ? 'a3doc needs someone to sign in to this space again.' : row.last_error,
+    failedAt: row.failed_at, attempts: row.attempts,
+  };
+}
+
+const waitingRows = (ctx: OperationContext) =>
+  ctx.sql.query<PendingRow>(`SELECT ${COLUMNS} FROM drive_source_pending WHERE last_error IS NOT NULL ORDER BY failed_at, file_id`)
+    .filter((row) => isWaiting(row.last_error, outcomeOf(ctx, row.file_id)));
+export const countWaiting = (ctx: OperationContext) => waitingRows(ctx).length;
+
+/** Close a request for good: its ledger takes no more writes, so the connector uploads nothing for it. */
+export function supersede(ctx: OperationContext, eventId: string) {
+  const ledger = readWrite(ctx, ledgerKey(eventId)) as Record<string, unknown> | null;
+  putWrite(ctx, ledgerKey(eventId), { ...(ledger ?? { status: 'pending', startedAt: ctx.now(), files: [] }), superseded: true });
+}
+export const isSuperseded = (ctx: OperationContext, eventId: string) =>
+  (readWrite(ctx, ledgerKey(eventId)) as { superseded?: unknown } | null)?.superseded === true;
+
+/** Take a file's last outcome off it, closing that request: the id a new one carries as `retryOf`. */
+export function takeFailedRequest(ctx: OperationContext, fileId: string): string | undefined {
+  const { eventId, requestId, retryOf } = outcomeOf(ctx, fileId);
+  if (!eventId || requestId === null) return undefined;
+  const ledger = readWrite(ctx, ledgerKey(eventId)) as { files?: unknown[]; status?: string } | null;
+  supersede(ctx, eventId);
+  // A retry can meet another sign-in wait before the connector has copied the earlier ledger.
+  return ledger?.files?.length || ledger?.status === 'done' ? eventId : retryOf ?? eventId;
+}
+
+/** The connector's word on one try: it went through (`error: null`), it failed, or it waits for a sign-in. */
+export function recordOutcome(ctx: OperationContext, fileId: string, value: unknown) {
+  const { error, eventId, waiting, requestId } = (value ?? {}) as { error?: unknown; eventId?: unknown; waiting?: unknown; requestId?: unknown };
+  const outcome = outcomeOf(ctx, fileId);
+  const id = typeof eventId === 'string' ? eventId : undefined;
+  // A request the drive has replaced says nothing about the one that replaced it.
+  if ((requestId !== undefined && requestId !== (outcome.requestId ?? null)) || outcome.requestId === null || (id && isSuperseded(ctx, id))) return;
+  if (error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
+  if (typeof error !== 'string') return;
+  const held = waiting === true;
+  ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + ? WHERE file_id = ?',
+    [error.slice(0, 500), ctx.now(), held ? 0 : 1, fileId]);
+  if (id) putWrite(ctx, failedKey(fileId), { requestId: outcome.requestId, retryOf: outcome.retryOf, eventId: id, ...(held ? { waiting: true } : {}) } satisfies Outcome);
+}
+
+/**
+ * The sign-in mark, as the connector asks for it at the start of each call; a call a3doc then answers
+ * clears it, which releases what waits. Files can wait with no mark left: a send that ended after the
+ * sign-in it waited for, or one from before there were marks whose login works again. Then the answer
+ * is a mark that asks nobody for anything, so that the next good call still releases them.
+ */
+export function signInMark(ctx: OperationContext): unknown {
+  const held = readWrite(ctx, SIGN_IN_KEY);
+  if (held || !countWaiting(ctx)) return held;
+  const source = ctx.sql.query<{ connection_id: string }>('SELECT connection_id FROM drive_source WHERE id = 1')[0];
+  return source ? { connectionId: source.connection_id, mark: 'waiting', reason: 'expired', since: ctx.now(), needed: false } : null;
+}
+
+type Build = (fileId: string) => { payload: Record<string, unknown> & { files: unknown[] }; attachmentId: string; folderId: string };
+
+/** The space is signed in: ask for every waiting file anew. Each leaves the waiting list as it is asked for. */
+export function releaseWaiting(ctx: OperationContext, build: Build) {
+  for (const row of waitingRows(ctx)) {
+    let built: ReturnType<Build>;
+    try {
+      built = build(row.file_id);
+      if (built.attachmentId !== row.attachment_id) throw new Error('changed');
+    } catch {
+      // In the trash, or no longer the bytes that were asked for: a person decides, with Retry.
+      failWaiting(ctx, row.file_id, 'This file changed or was in the trash when the space was signed in again.');
+      continue;
+    }
+    const retryOf = takeFailedRequest(ctx, row.file_id);
+    ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL, failed_at = NULL, attempts = 0 WHERE file_id = ?', [row.file_id]);
+    // Whoever sent it could write to these folders then; one that is gone now is left out.
+    const alsoIn: string[] = [];
+    for (const id of (readWrite(ctx, alsoInKey(row.file_id)) as string[] | null) ?? []) {
+      const folder = ctx.sql.query<{ path: string }>('SELECT path FROM drive_folders WHERE id = ?', [id])[0];
+      if (folder && id !== built.folderId && !alsoIn.includes(folder.path)) alsoIn.push(folder.path);
+    }
+    ctx.emit({
+      type: 'a3doc.files-requested', schemaVersion: 1, entity: { entityType: 'file', entityId: row.file_id }, piiClass: 'none',
+      payload: { ...built.payload, alsoIn, requestId: beginSourceSend(ctx, row.file_id, retryOf), ...(retryOf ? { retryOf } : {}) },
+    });
+  }
+}
+
+function failWaiting(ctx: OperationContext, fileId: string, error: string) {
+  const { eventId, requestId, retryOf } = outcomeOf(ctx, fileId);
+  putWrite(ctx, failedKey(fileId), { eventId, requestId, retryOf } satisfies Outcome);
+  ctx.sql.exec('UPDATE drive_source_pending SET last_error = ? WHERE file_id = ?', [error, fileId]);
+}
+
+/** Stop sends for the old destination, including those whose failure could not be recorded. */
+export function stopSourceSends(ctx: OperationContext, customerChanged = false) {
+  for (const row of ctx.sql.query<{ file_id: string }>('SELECT file_id FROM drive_source_pending')) {
+    const { eventId } = outcomeOf(ctx, row.file_id);
+    if (eventId) supersede(ctx, eventId);
+    putWrite(ctx, failedKey(row.file_id), { requestId: null } satisfies Outcome);
+  }
+  ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?',
+    [customerChanged
+      ? 'The a3doc upload customer changed before this send was confirmed. Retry sends it with the current customer.'
+      : 'This space was connected to another a3doc account or folder before this send was confirmed. Retry sends it there.', ctx.now()]);
+}
+
+/** The one renewal a dead session token gets: the first claim for it stands, and is answered to every later one. */
+export function claimRenewal(ctx: OperationContext, key: string, value: unknown) {
+  const asked = value as { mark?: unknown; dead?: unknown }, held = readWrite(ctx, key) as typeof asked | null;
+  if (held && held.mark === asked.mark && held.dead === asked.dead) return held;
+  putWrite(ctx, key, value);
+  return value;
+}
+
+/** How long a person has to enter a3doc's code and come back with the address. */
+const SIGN_IN_ATTEMPT_MS = 15 * 60_000;
+type Attempt = { id: string; login: string; expiresAt: string };
+const attemptKey = (principal: string) => `a3doc:attempt:${principal}`;
+
+/** Open this person's one sign-in attempt for `login`; an earlier one of theirs ends. */
+export function openSignInAttempt(ctx: OperationContext, id: string, login: string) {
+  putWrite(ctx, attemptKey(ctx.principal), { id, login, expiresAt: new Date(Date.parse(ctx.now()) + SIGN_IN_ATTEMPT_MS).toISOString() } satisfies Attempt);
+}
+
+/** Use the attempt up, whatever comes of it: false when it is not this person's, not for this login, over, or used. */
+export function useSignInAttempt(ctx: OperationContext, id: string, login: string): boolean {
+  const key = attemptKey(ctx.principal), held = readWrite(ctx, key) as Attempt | null;
+  if (!held || held.id !== id) return false;
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
+  return held.login === login && Date.parse(held.expiresAt) > Date.parse(ctx.now());
+}

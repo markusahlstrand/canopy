@@ -56,14 +56,6 @@ function currentCategory(category: FileCategory | null, versionId: string | null
   return category?.source === 'ai' && category.versionId !== versionId ? null : category;
 }
 
-type PendingRow = { file_id: string; last_error: string | null; failed_at: string | null; attempts: number };
-/** A send to the source still out, and how its last try went. */
-export function readSend(ctx: OperationContext, fileId: string) {
-  const row = ctx.sql.query<PendingRow>('SELECT file_id, last_error, failed_at, attempts FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  if (!row) return null;
-  return { state: row.last_error ? 'failed' as const : 'sending' as const, error: row.last_error, failedAt: row.failed_at, attempts: row.attempts };
-}
-
 type OriginRow = { flow_id: string; source_scope: string; source_file_id: string; source_version_id: string; created_at: string };
 export function readOrigin(ctx: OperationContext, fileId: string) {
   const row = ctx.sql.query<OriginRow>('SELECT * FROM drive_file_origins WHERE file_id = ?', [fileId])[0];

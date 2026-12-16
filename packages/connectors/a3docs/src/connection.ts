@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { tenantId as tenantIdSchema } from '@substrat-run/contracts';
-import { deadlineFetch, settleConnectionUse, type FetchLike, type HostAdmin } from '@substrat-run/kernel';
-import { createA3docClient, type A3docClient, type A3docSession } from './client.js';
+import { deadlineFetch, settleConnectionUse, type FetchLike, type HostAdmin, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { createA3docClient, type A3docClient, type A3docClientConfig, type A3docSession } from './client.js';
 
 /** The provider slug: what connection rows, dispatch kinds and grants are keyed by. */
 export const A3DOC_PROVIDER = 'a3doc';
@@ -19,8 +19,27 @@ export const a3docSecret = z.object({
    * the bound folder's documents already carry.
    */
   customerId: z.string().trim().min(1).max(32).optional(),
+  /**
+   * The session a person signed in for by passing a3doc's MFA. With it, the connector never uses the
+   * login form: it starts from this token and renews it as the web app does. Set by the vertical's
+   * sign-in, never typed. Absent for a login a3doc lets in without MFA.
+   */
+  sessionToken: z.string().min(1).max(8000).optional(),
+  /**
+   * A random key made at each connect. Connector state is not sealed the way this credential is, so
+   * a token kept there is encrypted with this (see `./session`). Never sent anywhere.
+   */
+  sessionKey: z.string().min(1).max(200).optional(),
 });
 export type A3docSecret = z.infer<typeof a3docSecret>;
+
+/** A scope-local comparison value for the effective upload customer, without storing the tax ID in Drive. */
+export async function a3docUploadCustomerMark(ctx: ScopedConnectionContext, sampled = ctx.scope.options.customerId): Promise<string | null> {
+  const customer = ctx.secret.customerId?.trim() ?? (typeof sampled === 'string' ? sampled : undefined);
+  if (!customer) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([ctx.scope.scopeId, customer])));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 export interface A3docOptions {
   fetch: FetchLike;
@@ -36,12 +55,18 @@ export type ConnectionRef = { id: string; tenantId: string; vertical: string };
 
 export const nowOf = (o: Pick<A3docOptions, 'now'>) => (o.now ? o.now() : new Date());
 
-/** A client over `fetch` for this credential. */
-export function clientFor(fetchImpl: FetchLike, secret: A3docSecret, options: A3docOptions, session?: A3docSession): A3docClient {
+/**
+ * A client over `fetch` for this credential. `session` is one a later call renewed; without it, a
+ * credential from an MFA sign-in starts from the token that sign-in gave. Such a credential never
+ * signs in by itself: its session ends with its token unless `renew` says how to get the next one.
+ */
+export function clientFor(fetchImpl: FetchLike, secret: A3docSecret, options: A3docOptions, session?: A3docSession, renew?: A3docClientConfig['renew']): A3docClient {
+  const start = session ?? (secret.sessionToken ? { token: secret.sessionToken } : undefined);
   return createA3docClient({
     credentials: { companyCode: secret.companyCode, user: secret.user, password: secret.password },
     fetch: fetchImpl,
-    ...(session ? { session } : {}),
+    renew: renew ?? (secret.sessionToken ? 'none' : 'login'),
+    ...(start ? { session: start } : {}),
     ...(options.apiBase ? { apiBase: options.apiBase } : {}),
     ...(options.addressProvider ? { addressProvider: options.addressProvider } : {}),
   });

@@ -9,7 +9,8 @@ import { useUnsavedDraft, confirmDiscardDrafts } from './drafts';
 import { CategoriesEditor } from './categories-editor';
 import { ViewsEditor } from './views-editor';
 import { FlowsDialog } from './flows-dialog';
-export function SpaceSettingsDialog({open,onOpenChange,onSaved}: {open:boolean;onOpenChange:(open:boolean)=>void;onSaved:()=>void}) {
+/** `signIn`: opened from the space's "Sign in again", so it starts on the source's sign-in form. */
+export function SpaceSettingsDialog({open,onOpenChange,onSaved,signIn=false}: {open:boolean;onOpenChange:(open:boolean)=>void;onSaved:()=>void;signIn?:boolean}) {
   const [settings,setSettings] = useState<SpaceSettings>(defaultSpaceSettings(''));
   const [initial,setInitial] = useState(''), [busy,setBusy] = useState(false), [loaded,setLoaded] = useState(false), [error,setError] = useState<string|null>(null), [retry,setRetry] = useState(0), [sourceDraft,setSourceDraft] = useState(false), [mailDraft,setMailDraft] = useState(false), [flowsOpen,setFlowsOpen] = useState(false);
   useUnsavedDraft(open && loaded && JSON.stringify(settings) !== initial);
@@ -105,7 +106,7 @@ export function SpaceSettingsDialog({open,onOpenChange,onSaved}: {open:boolean;o
               <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setFlowsOpen(true)}>Flows…</Button>
             </div>
           </section>
-          <SourceSettings disabled={busy} onChanged={onSaved} onDraftChange={setSourceDraft}/>
+          <SourceSettings startSignIn={signIn} disabled={busy} onChanged={onSaved} onDraftChange={setSourceDraft}/>
           <MailSettings disabled={busy} onDraftChange={setMailDraft}/>
           {currentSite() ? <DeleteSpace name={JSON.parse(initial || '{}').name ?? ''} disabled={busy} onDelete={() => void remove()}/> : null}
         </form>}

@@ -1,15 +1,19 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
-import { bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
-import { probeA3docSecret } from './probe.js';
-import type { A3docOptions } from './connection.js';
+import { a3docWriteRequest, bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
+import { A3docRenewalPendingError, A3docSignInNeededError } from './session.js';
+import { probeA3docLive, probeA3docSecret } from './probe.js';
+import { a3docUploadCustomerMark, type A3docOptions } from './connection.js';
 
 /** Where a send's failure is reported, per file: the drive keeps it on the file's pending send. */
 export const FAILED_KEY = 'a3doc:failed:';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
 export const A3DOC_VERTICAL_PROVIDER = 'canopy.a3doc';
+
+/** Where the login and session may go: the address provider, and the API it names, always under these. */
+export const A3DOC_HOSTS = ['*.a3software.com', '*.wolterskluwer.es'];
 
 /** Hosted definition: credentials, fetch and scope authority come only from the platform. */
 export function a3docConnectorDefinition(
@@ -23,13 +27,17 @@ export function a3docConnectorDefinition(
       { key: 'user', label: 'User', secret: false },
       // D-81: the password travels only in the login body to the a3doc API, whose host the
       // address provider names at runtime — always under these, the vertical's declared outbound.
-      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['*.a3software.com', '*.wolterskluwer.es'] } },
+      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: A3DOC_HOSTS } },
       { key: 'customerId', label: 'Customer NIF/CIF for uploads', secret: false, optional: true },
+      // Set by the space's own sign-in, never typed: the session of a person who passed a3doc's MFA,
+      // and the key that encrypts the tokens it is renewed with. The key is sent nowhere.
+      { key: 'sessionToken', label: 'Session (set when you sign in from the space)', secret: true, optional: true, sentTo: { hosts: A3DOC_HOSTS } },
+      { key: 'sessionKey', label: 'Session key (set when you sign in from the space)', secret: true, optional: true, sentTo: { hosts: [] } },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'], events: [A3DOC_FILES_EVENT],
     probeCandidate: (secret, io) => probeA3docSecret({ ...secret }, options(io.fetch)),
-    probe: (ctx) => probeA3docSecret({ ...ctx.secret }, options(ctx.fetch)),
+    probe: (ctx) => probeA3docLive(ctx.secret, options(ctx.fetch)),
     bind: (ctx, binding) => bindA3docContext({ ...ctx, scope: { ...ctx.scope, options: binding } }, options(ctx.fetch)),
     sweep: async (ctx) => {
       const result = await syncA3docContext(ctx, options(ctx.fetch));
@@ -47,14 +55,32 @@ export function a3docConnectorDefinition(
     dispatch: async (ctx, event) => {
       // Each try's outcome goes to the file it sends, so the drive can show a failure and offer a retry.
       // Best effort: telling the drive must never turn a send that worked into one that failed.
-      const tell = (error: string | null) => event.entity.entityType !== 'file' ? Promise.resolve() : ctx
-        .invoke(config.journalOperation, { key: `${FAILED_KEY}${event.entity.entityId}`, value: { error, eventId: event.id } })
-        .then(() => undefined, () => undefined);
+      const key = event.entity.entityType === 'file' ? `${FAILED_KEY}${event.entity.entityId}` : null;
+      let requestId: string | undefined;
+      const tell = (error: string | null, waiting = false) => !key ? Promise.resolve(false) : ctx
+        .invoke(config.journalOperation, { key, value: { error, eventId: event.id, requestId: requestId ?? null, ...(waiting ? { waiting } : {}) } })
+        .then(() => true, () => false);
       try {
+        ({ requestId } = a3docWriteRequest.parse(event.payload));
+        if (key) {
+          type Destination = { connectionId: string; account: string; folder: string; uploadCustomerMark?: string | null };
+          const { value } = await ctx.invoke<{ value: { requestId?: string | null; destination?: Destination | null } | null }>(config.journalOperation, { key });
+          if (value?.requestId !== requestId || value?.destination === null) return;
+          // The platform binds the connector before Drive records the new destination.
+          const expected = value?.destination;
+          if (expected && (expected.connectionId !== ctx.connection.id || expected.account !== ctx.connection.externalAccountRef || expected.folder !== ctx.scope.options.folder
+            || ((expected.uploadCustomerMark !== undefined || ctx.scope.options.uploadCustomerMark !== undefined)
+              && expected.uploadCustomerMark !== await a3docUploadCustomerMark(ctx)))) {
+            throw new Error('Canopy is changing the a3doc destination. This send is tried again by the platform.');
+          }
+        }
         if (ctx.scope.options.canUpload !== true) throw new ConnectorRefusal('This a3doc user may only read.');
         await dispatchA3docContext(ctx, event, options(ctx.fetch), config.journalOperation);
       } catch (error) {
-        await tell(error instanceof Error ? error.message : String(error));
+        const signedOut = error instanceof A3docSignInNeededError || error instanceof A3docRenewalPendingError;
+        // Without a session there is nothing to retry. The drive holds the file and asks for it anew
+        // once there is one, so this request ends here and none of its tries go to waste.
+        if (await tell(error instanceof Error ? error.message : String(error), signedOut) && signedOut) return;
         throw error;
       }
       await tell(null);
@@ -68,7 +94,7 @@ export function a3docConnectorDefinition(
  * call that signs in at most once. Paths are the space's (`''` is the bound folder).
  */
 export function a3docFolderChecks(
-  config: Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>> = {},
+  config: { journalOperation?: string } & Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>> = {},
 ): (ctx: ScopedConnectionContext, paths: string[]) => Promise<A3docFolderCheck[]> {
   return (ctx, paths) => checkA3docFoldersContext(ctx, paths, { ...config, fetch: ctx.fetch });
 }

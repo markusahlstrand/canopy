@@ -1,7 +1,8 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
-    "rootDir": ".",
+    // The tests share the a3docs connector's fake a3doc; nothing is emitted, so the root only bounds what may be read.
+    "rootDir": "../..",
     "noEmit": true,
     // A worker is bundled, never consumed as a package: no .d.ts, so an inferred
     // DO class type naming an adapter-internal env shape is not a problem here.

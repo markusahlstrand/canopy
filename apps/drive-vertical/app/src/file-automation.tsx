@@ -5,7 +5,7 @@ import type { SpaceCategory } from '../../src/space-settings';
 
 /**
  * What automation knows about a file, above its description: its category (Document AI's
- * choice, or a person's), a send to a3doc that failed and can be retried, and whether a flow
+ * choice, or a person's), a send to a3doc that failed or waits for a sign-in, and whether a flow
  * copied it here.
  */
 export function FileAutomation({ details, onChanged }: { details: FileDetails; onChanged: () => void }) {
@@ -42,6 +42,11 @@ export function FileAutomation({ details, onChanged }: { details: FileDetails; o
           <p className="font-medium">Not sent to a3doc</p>
           <p className="text-xs text-muted-foreground">{details.send.error ?? 'The last try failed.'}{details.send.attempts > 1 ? ` (${details.send.attempts} tries)` : ''}</p>
           {details.canWrite ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void act(() => retrySourceSend(details.fileId))}>{busy ? 'Sending…' : 'Retry'}</Button> : null}
+        </div>
+      ) : details.send?.state === 'waiting' ? (
+        <div role="status" className="space-y-1 rounded border p-2">
+          <p className="font-medium">Waiting for sign-in</p>
+          <p className="text-xs text-muted-foreground">{details.send.error} This file is kept and goes to a3doc by itself after that.</p>
         </div>
       ) : details.send?.state === 'sending' ? <p role="status" className="text-xs text-muted-foreground">Sending to a3doc…</p> : null}
       {details.origin ? <p className="text-xs text-muted-foreground">Copied here by a flow.</p> : null}
