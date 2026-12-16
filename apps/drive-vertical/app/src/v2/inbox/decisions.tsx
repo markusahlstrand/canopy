@@ -1,0 +1,278 @@
+import { localDateOf, shortDate } from '../../schedule-dates';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { predicateById } from '@canopy/scope-drive/spec/model';
+import type { DriveClient } from '../api.generated';
+import { reads, useActive, useRead, useReads, type Space } from '../data';
+import { Confirm, Empty, ReadError, SpaceLabel } from '../ui';
+import {
+  decide,
+  outcome,
+  outstanding,
+  proposals,
+  reason,
+  subscribe,
+  type Decision,
+  type Page,
+  type Proposal,
+} from './approvals';
+import './style.css';
+
+type Props = { visible: Space[]; limit?: number };
+type Claim = Awaited<ReturnType<DriveClient['graphSuggestions']>>['claims'][number];
+const evidence = (site: string, file: string) => '/?' + new URLSearchParams({ site, file });
+const label = (n: Claim['subject']) =>
+  n.kind === 'entity' ? n.entity.name : n.kind === 'document' ? n.name : n.display;
+
+function Suggestion({ space, claim }: { space: Space; claim: Claim }) {
+  const { fileId, id } = claim;
+  const access = useRead(space, reads.fileGraph({ fileId }));
+  const busy = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(decision: 'accept' | 'reject') {
+    if (busy.current || !access.data?.canWrite) return;
+    busy.current = true;
+    setSaving(true);
+    try {
+      await space.client(crypto.randomUUID()).decideGraphClaims({ fileId, claimIds: [id], decision });
+      space.saved();
+      space.refresh();
+    } catch (e) {
+      setError(reason(e));
+      busy.current = false;
+      setSaving(false);
+    }
+  }
+  if (access.error) return <ReadError name="Suggestion" space={space} error={access.error} />;
+  if (access.data && !access.data.claims.some((c) => c.id === id && c.status === 'suggested')) return null;
+  return (
+    <div className="row">
+      <div className="grow">
+        <SpaceLabel space={space} />{' '}
+        <small>· Suggested fact {claim.confidence != null && '· ' + Math.round(100 * claim.confidence) + '%'}</small>
+        <div>
+          {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
+        </div>
+        {!!claim.replaces?.length && <div>Accepting replaces {claim.replaces.join(', ')}.</div>}
+        {claim.quote && <small>“{claim.quote}” </small>}
+        <a target="_blank" rel="noopener" href={evidence(space.site.slug, fileId)}>
+          {claim.fileName || 'Open evidence'}
+        </a>
+        {error && <p role="alert">{error}</p>}
+      </div>
+      {access.data?.canWrite ? (
+        <div className="tools">
+          <wa-button variant="brand" size="small" disabled={saving} onClick={() => submit('accept')}>
+            Accept
+          </wa-button>
+          <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit('reject')}>
+            Reject
+          </wa-button>
+        </div>
+      ) : (
+        <small>{access.loading ? 'Checking access…' : 'Read only'}</small>
+      )}
+    </div>
+  );
+}
+
+function Details({ row, space }: { row: Proposal; space: Space }) {
+  const d = row.delivery;
+  const day = localDateOf(new Date(d.createdAt));
+  return (
+    <div className="grow">
+      <SpaceLabel space={space} />{' '}
+      <small>
+        · {d.flowName} · {shortDate(day)}
+      </small>
+      <div>
+        <a target="_blank" rel="noopener" href={evidence(d.space, d.fileId)}>
+          {d.fileName || d.fileId}
+        </a>
+      </div>
+      {row.actions.map((action, i) => (
+        <div key={i} className="muted">
+          {action}
+        </div>
+      ))}
+      {row.a3doc && <small>Goes to a3doc. Can’t be undone there.</small>}
+      {row.blocked && (
+        <p>
+          {row.blocked} <a href={evidence(d.space, d.fileId)}>Open in v1</a>
+        </p>
+      )}
+    </div>
+  );
+}
+
+export function Decisions(props: Props) {
+  const active = useActive();
+  return active ? <List key={JSON.stringify(props.visible.map((s) => s.site.slug))} {...props} /> : null;
+}
+
+function List({ visible, limit }: Props) {
+  const status = useSyncExternalStore(subscribe, outcome);
+  const [page, setPage] = useState<Page>();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [ask, setAsk] = useState<{ rows: Proposal[]; decision: Decision }>();
+  const suggestions = useReads(visible, reads.graphSuggestions({ limit: 50 }));
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    let stopped = false,
+      loading = false;
+    async function load() {
+      if (document.hidden || loading || !visible.length) return;
+      loading = true;
+      const next = await proposals(visible.map((s) => s.site.slug)).catch((e) => ({
+        rows: [],
+        errors: [reason(e)],
+        capped: false,
+      }));
+      loading = false;
+      // Leave the reviewed snapshot in place. decide() checks every batch
+      // against fresh proposals and never includes arrivals during review.
+      if (!stopped) setPage(next);
+    }
+    void load();
+    const interval = setInterval(load, 60000);
+    document.addEventListener('visibilitychange', load);
+    return () => {
+      stopped = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', load);
+    };
+  }, [refresh, status.revision]);
+  const all = page?.rows.filter(outstanding) ?? [];
+  const rows = all.slice(0, limit);
+  const chosen = rows.filter((r) => selected.includes(r.id));
+  const batch = chosen.length ? chosen : rows;
+  const space = (r: Proposal) => visible.find((s) => s.site.slug === r.delivery.space)!;
+  const claims = suggestions
+    .flatMap((r) => (r.data?.claims ?? []).map((claim) => ({ claim, space: r.space })))
+    .slice(0, limit === undefined ? undefined : limit - rows.length);
+  const busy = status.running;
+  const scope = chosen.length ? 'selected' : 'all';
+  if (!visible.length) return null;
+  return (
+    <section className="inbox-decisions" aria-label="Decisions">
+      <h2>Waiting for you {limit && <a href="/v2/inbox">See all in Inbox</a>}</h2>
+      {suggestions.map((r) => (
+        <ReadError key={r.space.site.slug} space={r.space} name="Suggestions" error={r.error} />
+      ))}
+      {page?.errors.map((error, i) => (
+        <p key={i} role="alert">
+          {error}{' '}
+          <wa-button appearance="outlined" size="small" onClick={() => setRefresh((x) => x + 1)}>
+            Refresh
+          </wa-button>
+        </p>
+      ))}
+      {page?.capped && (
+        <p>Showing up to 200 proposals per flow. Review the next group separately after deciding these.</p>
+      )}
+      {status.message && <p role="status">{status.message}</p>}
+      {status.errors.map((error, i) => (
+        <p key={i} role="alert">
+          {error}
+        </p>
+      ))}
+      {!limit && !!rows.length && (
+        <div className="tools bulk">
+          <wa-button
+            size="small"
+            variant="brand"
+            disabled={busy || batch.some((r) => !!r.blocked)}
+            onClick={() => setAsk({ rows: batch, decision: 'approve' })}
+          >
+            Approve {scope} ({batch.length})
+          </wa-button>
+          <wa-button
+            appearance="outlined"
+            size="small"
+            disabled={busy}
+            onClick={() => setAsk({ rows: batch, decision: 'dismiss' })}
+          >
+            Dismiss {scope} ({batch.length})
+          </wa-button>
+          {!!chosen.length && (
+            <wa-button appearance="outlined" size="small" onClick={() => setSelected([])}>
+              Clear selection
+            </wa-button>
+          )}
+        </div>
+      )}
+      <div
+        className="panel"
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+          const links = Array.from(
+            e.currentTarget.querySelectorAll<HTMLAnchorElement>('.row .grow > div > a, .row .grow > a'),
+          );
+          const i = links.indexOf(e.target as HTMLAnchorElement);
+          if (i < 0) return;
+          e.preventDefault();
+          links[i + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
+        }}
+      >
+        {rows.map((row) => (
+          <div className="row" key={row.id}>
+            {!limit && (
+              <wa-checkbox
+                disabled={busy}
+                checked={selected.includes(row.id)}
+                onChange={() =>
+                  setSelected((ids) => (ids.includes(row.id) ? ids.filter((id) => id !== row.id) : [...ids, row.id]))
+                }
+              >
+                <span className="wa-visually-hidden">Select {row.delivery.fileName}</span>
+              </wa-checkbox>
+            )}
+            <Details row={row} space={space(row)} />
+            <div className="tools">
+              <wa-button
+                size="small"
+                variant="brand"
+                disabled={busy || !!row.blocked}
+                onClick={() => setAsk({ rows: [row], decision: 'approve' })}
+              >
+                Approve
+              </wa-button>
+              <wa-button
+                appearance="outlined"
+                size="small"
+                disabled={busy}
+                onClick={() => void decide([row], 'dismiss')}
+              >
+                Dismiss
+              </wa-button>
+            </div>
+          </div>
+        ))}
+        {claims.map((r) => (
+          <Suggestion key={r.space.site.slug + ':' + r.claim.id} {...r} />
+        ))}
+        {!rows.length && !claims.length && (
+          <Empty>{!page || suggestions.some((s) => s.loading) ? 'Loading decisions…' : 'No decisions to show.'}</Empty>
+        )}
+      </div>
+      {ask && (
+        <Confirm
+          title={ask.decision === 'approve' ? 'Approve these deliveries?' : 'Dismiss these deliveries?'}
+          confirm={(ask.decision === 'approve' ? 'Approve ' : 'Dismiss ') + ask.rows.length}
+          onClose={() => setAsk(undefined)}
+          onConfirm={() => {
+            setAsk(undefined);
+            setSelected([]);
+            void decide(ask.rows, ask.decision);
+          }}
+        >
+          {ask.rows.map((row) => (
+            <div className="row" key={row.id}>
+              <Details row={row} space={space(row)} />
+            </div>
+          ))}
+        </Confirm>
+      )}
+    </section>
+  );
+}
