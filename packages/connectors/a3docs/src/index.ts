@@ -6,5 +6,7 @@
 export * from './client.js';
 export * from './connection.js';
 export * from './probe.js';
+export * from './session.js';
+export * from './sign-in.js';
 export * from './files.js';
 export * from './vertical.js';

@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ScopeId, TenantId } from '@substrat-run/contracts';
-import type { ScopeStub } from '@substrat-run/kernel';
+import type { FetchLike, ScopeStub } from '@substrat-run/kernel';
 import { FOLDER_RECHECK_WINDOW_MS, mountSource, type DriveSource } from './source-routes';
 import { TAKEN_RETRY_MS } from '@canopy/scope-drive';
 
 const tenantId = '01JZ00000000000000000TEN01' as TenantId, scopeId = '01JZ00000000000000000SC001' as ScopeId;
 const CONNECTION = '01JZ00000000000000000C0N01', OTHER = '01JZ00000000000000000C0N02';
 
-function world(options: { manager?: boolean; prior?: DriveSource | null; backups?: Record<string, string[]>; unlisted?: string[]; refuse?: { path: string; status: number; error: string; connectionIds?: string[] } } = {}) {
+function world(options: { manager?: boolean; prior?: DriveSource | null; backups?: Record<string, string[]>; unlisted?: string[]; signIn?: unknown; a3doc?: (method: string, body: Record<string, unknown>) => unknown; refuse?: { path: string; status: number; error: string; connectionIds?: string[] } } = {}) {
   let source: DriveSource | null = options.prior ?? null;
   const calls: { path: string; body: Record<string, unknown> }[] = [];
   /** Each connection's backup folders, as the platform holds them on its binding. */
@@ -33,25 +33,35 @@ function world(options: { manager?: boolean; prior?: DriveSource | null; backups
     return new Response(null, { status: 404 });
   }) as unknown as typeof fetch;
   const invoke = vi.fn(async (operation: string, input?: unknown) => {
-    if (['drive/source-access', 'drive/record-source', 'drive/clear-source'].includes(operation) && !options.manager) throw new HTTPException(403);
+    if (['drive/source-access', 'drive/source-sign-in', 'drive/record-source', 'drive/clear-source'].includes(operation) && !options.manager) throw new HTTPException(403);
     switch (operation) {
-      case 'drive/get-source': return { source };
+      case 'drive/get-source': return { source, ...(options.signIn ? { signIn: options.signIn } : {}) };
       case 'drive/source-access': return { principal: 'owner', source };
+      case 'drive/source-sign-in': { const { attempt } = input as { attempt?: string }; return { attempt: attempt ?? 'attempt-1', valid: attempt === undefined || attempt === 'attempt-1' }; }
       case 'drive/record-source': return (source = { ...(input as DriveSource), boundAt: 'now' });
       case 'drive/clear-source': source = null; return { ok: true };
     }
     throw new Error(operation);
   });
+  /** a3doc as the sign-in reaches it. Out of reach unless a test answers for it. */
+  const a3docCalls: { method: string; body: Record<string, unknown> }[] = [];
+  const a3docFetch = (async (url: string, init?: { body?: unknown }) => {
+    if (!options.a3doc) throw new Error('offline');
+    if (url.includes('/v1/Address/')) return Response.json({ URL: 'https://api.a3software.com/WebAPI' });
+    const method = url.split('/').pop()!, body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    a3docCalls.push({ method, body });
+    return Response.json(options.a3doc(method, body));
+  }) as unknown as FetchLike;
   const app = new Hono();
   mountSource(app, async () => ({
     scope: { invoke } as unknown as ScopeStub,
     relay: () => ({ controlPlaneUrl: 'https://cp.example', platformSecret: 'secret', tenantId, scopeId, fetchImpl }),
-  }));
+  }), { a3docFetch });
   const connect = (body: unknown = { companyCode: 'ACME', user: 'ana', password: 'pw', folder: 'Facturas/2026' }) =>
     app.request('/api/source', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   const putBackup = (backup: unknown) =>
     app.request('/api/source/backup', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ backup }) });
-  return { app, calls, invoke, connect, putBackup, source: () => source };
+  return { app, calls, a3docCalls, invoke, connect, putBackup, source: () => source };
 }
 
 const NAS = { provider: 'canopy.s3', bucket: 'family', accessKeyId: 'AK', secretAccessKey: 'sk', endpoint: 'https://nas.example.com:8443', folder: '/Shared/ ', backup: ['Papers', ' Photos/2026 '] };
@@ -166,7 +176,7 @@ it('records no source when neither the replacement nor the previous account bind
   expect(res.status).toBe(502);
   expect(await res.text()).toContain(`bind connection ${CONNECTION} (500)`);
   expect(w.source()).toBeNull();
-  expect(await (await w.app.request('/api/source/status')).json()).toEqual({ source: null, binding: null, report: null });
+  expect(await (await w.app.request('/api/source/status')).json()).toEqual({ source: null, binding: null, report: null, signIn: null });
 });
 
 it('connects even when the first sync cannot be started', async () => {
@@ -315,5 +325,79 @@ describe('replacing an S3 bucket', () => {
     const w = world({ manager: true, prior, unlisted: [OTHER], refuse: { path: '/internal/connections/bind', status: 500, error: undefined as unknown as string, connectionIds: [CONNECTION] } });
     expect((await w.connect()).status).toBe(502);
     expect(w.calls.at(-1)).toMatchObject({ path: '/internal/connections/bind', body: { connectionId: OTHER, options: { folder: 'Old', backup: [] } } });
+  });
+});
+
+describe('signing in to a3doc', () => {
+  const LOGIN = { companyCode: 'ACME', user: 'ana', password: 'long-password', folder: 'Facturas/2026' };
+  const ADDRESS = 'https://a3doc.wolterskluwer.es/mfa/success?mfaCompletionId=done-123456';
+  const wantsCode = (method: string, body: Record<string, unknown>) =>
+    method === 'LoginMfaBegin' ? { errorCode: 0, mfaStatus: 2, MfaUiUrl: 'https://mfa.wolterskluwer.es/challenge/1' }
+    : body.mfaCompletionId === 'done-123456' ? { errorCode: 0, token: 'the-session-token' } : { errorCode: 98, errorMessage: 'C\u00f3digo' };
+
+  it('hands over a3doc\'s page when it wants a code, and stores nothing yet', async () => {
+    const w = world({ manager: true, a3doc: wantsCode });
+    const res = await w.connect(LOGIN);
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ mfa: { url: 'https://mfa.wolterskluwer.es/challenge/1', attempt: 'attempt-1' } });
+    expect(w.calls).toEqual([]);
+    expect(w.source()).toBeNull();
+  });
+
+  it('finishes with the address the person pasted, and stores the session only with the platform', async () => {
+    const w = world({ manager: true, a3doc: wantsCode });
+    const res = await w.connect({ ...LOGIN, mfaAddress: ADDRESS, attempt: 'attempt-1' });
+    expect(res.status).toBe(200);
+    expect(w.a3docCalls).toMatchObject([{ method: 'LoginMfaComplete', body: { mfaCompletionId: 'done-123456', mfaStatus: 2 } }]);
+    const { secret } = w.calls[0]!.body as { secret: Record<string, string> };
+    expect(secret).toEqual({ companyCode: 'ACME', user: 'ana', password: 'long-password', sessionToken: 'the-session-token', sessionKey: expect.any(String) });
+    expect(w.calls.map((c) => c.path)).toEqual(['/internal/connections/upsert', '/internal/connections/bind', '/internal/connections/sync']);
+    const elsewhere = JSON.stringify([w.calls.slice(1), w.invoke.mock.calls, await res.json()]);
+    for (const value of ['the-session-token', 'long-password', 'done-123456', secret.sessionKey!]) expect(elsewhere).not.toContain(value);
+  });
+
+  it('says in plain words what went wrong, without storing anything', async () => {
+    const cases: [unknown, (method: string, body: Record<string, unknown>) => unknown, string][] = [
+      [{ ...LOGIN, mfaAddress: 'https://a3doc.wolterskluwer.es/mfa/error' }, wantsCode, 'could not confirm the code'],
+      [{ ...LOGIN, mfaAddress: 'https://a3doc.wolterskluwer.es/' }, wantsCode, 'not the address of a3doc\u2019s last page'],
+      [{ ...LOGIN, mfaAddress: '' }, wantsCode, 'not the address of a3doc\u2019s last page'],
+      [{ ...LOGIN, mfaAddress: 'done-123456', attempt: 'attempt-1' }, wantsCode, 'not the address of a3doc\u2019s last page'],
+      [{ ...LOGIN, mfaAddress: ADDRESS }, wantsCode, 'Start again'],
+      [{ ...LOGIN, mfaAddress: ADDRESS.replace('done', 'old'), attempt: 'attempt-1' }, wantsCode, 'did not confirm the code'],
+      [LOGIN, () => ({ errorCode: 4, errorMessage: 'Login incorrecto.' }), 'refused this user or password'],
+    ];
+    for (const [body, a3doc, message] of cases) {
+      const w = world({ manager: true, a3doc });
+      const res = await w.connect(body);
+      expect(res.status).toBe(422);
+      expect(await res.text()).toContain(message);
+      expect(w.calls).toEqual([]);
+    }
+  });
+
+  it('connects a login without MFA as before, and leaves one it cannot check to the platform', async () => {
+    for (const a3doc of [() => ({ errorCode: 0, mfaStatus: 0 }), undefined]) {
+      const w = world({ manager: true, ...(a3doc ? { a3doc } : {}) });
+      expect((await w.connect(LOGIN)).status).toBe(200);
+      expect(w.calls[0]!.body.secret).toEqual({ companyCode: 'ACME', user: 'ana', password: 'long-password', sessionKey: expect.any(String) });
+    }
+    const cut = world({ manager: true });
+    expect((await cut.connect({ ...LOGIN, mfaAddress: ADDRESS, attempt: 'attempt-1' })).status).toBe(502);
+    expect(cut.calls).toEqual([]);
+  });
+
+  it('never takes a session from the request, nor signs in for someone who may not manage the space', async () => {
+    const w = world({ manager: true, a3doc: () => ({ errorCode: 0, mfaStatus: 0 }) });
+    await w.connect({ ...LOGIN, sessionToken: 'planted', sessionKey: 'planted' });
+    expect(JSON.stringify(w.calls)).not.toContain('planted');
+    const member = world({ a3doc: wantsCode });
+    expect((await member.connect(LOGIN)).status).toBe(403);
+    expect(member.a3docCalls).toEqual([]);
+  });
+
+  it('tells the settings that the source needs a person', async () => {
+    const signIn = { reason: 'mfa', since: '2026-12-16T10:00:00.000Z' };
+    const w = world({ signIn, prior: { provider: 'canopy.a3doc', connectionId: CONNECTION, account: 'ACME', folder: '', canUpload: false, boundAt: 'then' } });
+    expect(await (await w.app.request('/api/source/status')).json()).toMatchObject({ signIn });
   });
 });

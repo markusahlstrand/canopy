@@ -419,3 +419,35 @@ test('a linked edit remains copyable after another tab deletes the event', async
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect.poll(warns).toBe(false);
 });
+
+test('typing the start year preserves the chosen calendar span', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/calendar/day/2026-06-16');
+  await page.getByRole('button', { name: 'New event', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Title' }).fill(info.project.name + ' Summer festival');
+  await page.getByRole('checkbox', { name: 'All day' }).press('Space');
+  const start = page.getByRole('textbox', { name: 'Start date' });
+  const end = page.getByRole('textbox', { name: 'End date' });
+  await end.fill('2026-06-18');
+  // Exercise Chromium's native year segment, which emits an input for each digit.
+  if (info.project.name === 'desktop') {
+    await start.focus();
+    // Chromium uses the platform's date order. Probe the focused segment and restore it.
+    for (let i = 0; i < 2; i++) {
+      await page.keyboard.press('ArrowUp');
+      const year = (await start.inputValue()).startsWith('2027-');
+      await page.keyboard.press('ArrowDown');
+      if (year) break;
+      await page.keyboard.press('ArrowRight');
+    }
+    await page.keyboard.type('2027');
+  } else {
+    // Mobile Chromium uses a picker instead of keyboard-editable segments.
+    for (const year of ['0002', '0020', '0202', '2027']) await start.fill(year + '-06-16');
+  }
+  await expect(start).toHaveValue('2027-06-16');
+  await expect(end).toHaveValue('2027-06-18');
+  const saved = page.waitForResponse((r) => r.url().endsWith('/api/events') && r.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Save event' }).click();
+  expect(await (await saved).json()).toMatchObject({ start: '2027-06-16', end: '2027-06-18' });
+});

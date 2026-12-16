@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
-import { connectSource, disconnectSource, getSourceStatus, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceStatus, type SourceSyncOutcome, type SourceSyncReport } from './api';
+import { connectSource, disconnectSource, getSourceStatus, isSourceMfa, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus, type SourceSyncOutcome, type SourceSyncReport } from './api';
 import { useUnsavedDraft } from './drafts';
 
 export const emptyLogin: SourceLogin = { companyCode: '', user: '', password: '', customerId: '', folder: '' };
@@ -79,6 +79,25 @@ export function SourceLoginFields({ value, disabled, onChange }: { value: Source
     {field('folder', 'a3doc folder', { placeholder: 'Leave empty for every folder' })}
     {field('customerId', 'Customer NIF/CIF for uploads (optional)')}
   </>;
+}
+/**
+ * a3doc's MFA, between the two halves of its sign-in. a3doc ends on a page of its own that tells
+ * the person to go back to the application, and the id Canopy needs is only in that page's address.
+ * The link has no opener on purpose: with one, a3doc closes that page before its address can be copied.
+ */
+export function A3docMfaStep({ url, value, disabled, onChange }: { url: string; value: string; disabled: boolean; onChange: (address: string) => void }) {
+  return <div className="space-y-3">
+    <p className="text-sm">a3doc wants to confirm that this is you. Keep this page open and follow these steps:</p>
+    <ol className="list-decimal space-y-2 pl-5 text-sm">
+      <li><a href={url} target="_blank" rel="noopener noreferrer" className="font-medium underline">Open a3doc’s page</a> in a new tab.</li>
+      <li>a3doc emails a code to the address it has for this user. Enter the code there.</li>
+      <li>When a3doc says to go back to the application, copy the whole address from the top of the browser. It starts with <span className="break-all font-mono text-xs">https://a3doc.wolterskluwer.es/mfa/success</span></li>
+      <li>Come back here, paste it below and choose Finish signing in.</li>
+    </ol>
+    <label className="block space-y-1"><span className="text-xs text-muted-foreground">Address of a3doc’s last page</span>
+      <Input value={value} disabled={disabled} autoComplete="off" spellCheck={false} placeholder="https://a3doc.wolterskluwer.es/mfa/success?…" onChange={event => onChange(event.target.value)}/>
+    </label>
+  </div>;
 }
 /** The Qonto API key fields, shared by space settings and the create dialog. */
 export function QontoLoginFields({ value, disabled, onChange }: { value: QontoLogin; disabled: boolean; onChange: (next: QontoLogin) => void }) {
@@ -184,12 +203,31 @@ export function fullReadSummary(report: Pick<SourceSyncReport, 'total' | 'read' 
   return `${read}, ${files}`;
 }
 
+/** Why a3doc wants a person, and what that means for the space. */
+export function signInNote({ reason, since }: SourceSignIn, provider?: string, waiting = 0): string {
+  const label = sourceLabel(provider);
+  const why = reason === 'mfa' ? `${label} now asks for a code when this user signs in.`
+    : reason === 'refused' ? `${label} refused the saved login.` : `The ${label} sign-in has ended.`;
+  const held = waiting === 1 ? ' 1 file waits to be sent, and goes by itself after a sign-in.' : waiting ? ` ${waiting} files wait to be sent, and go by themselves after a sign-in.` : '';
+  return `${why} Nothing has synced since ${when(since)}.${held}`;
+}
+
+/** In the space itself: files here are no longer kept up to date, and who can fix that. */
+export function SourceSignInBanner({ signIn, provider, waiting, onSignIn }: { signIn: SourceSignIn; provider: string; waiting?: number; onSignIn?: () => void }) {
+  return <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+    <p className="min-w-0 flex-1 basis-60">{signInNote(signIn, provider, waiting)}{onSignIn ? '' : ' Ask someone who manages this space to sign in again.'}</p>
+    {onSignIn ? <Button type="button" size="sm" onClick={onSignIn}>Sign in again</Button> : null}
+  </div>;
+}
+
 /**
  * Why a connected space holds what it holds, in the order worth reading: a failure, then what the
  * last full read found. Shared by space settings and the empty folder, where the question comes up.
  */
-export function sourceSyncNote({ source, binding, report }: SourceStatus): { failed: boolean; text: string } | null {
+export function sourceSyncNote({ source, binding, report, signIn, waiting }: SourceStatus): { failed: boolean; text: string } | null {
   if (!source) return null;
+  // First: every failure after it only repeats that nobody has signed in.
+  if (signIn) return { failed: true, text: signInNote(signIn, source.provider, waiting) };
   if (binding?.lastError && (!binding.lastSyncedAt || binding.lastError.at > binding.lastSyncedAt)) return { failed: true, text: `Last sync failed ${when(binding.lastError.at)}: ${binding.lastError.message}` };
   if (binding && binding.status !== 'active') return { failed: true, text: `The ${sourceLabel(source.provider)} login needs attention (${binding.status}). Connect again with current details.` };
   if (!report) return { failed: false, text: binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'The first sync is under way. Folders and documents appear here as it lands them.' };
@@ -206,15 +244,18 @@ export function sourceSyncNote({ source, binding, report }: SourceStatus): { fai
  * Where this space's files come from (#358): Canopy storage, or one a3doc folder the space
  * mirrors. Connecting and disconnecting take effect at once, apart from the dialog's Save.
  */
-export function SourceSettings({ disabled, onChanged, onDraftChange }: { disabled: boolean; onChanged: () => void; onDraftChange?: (drafting: boolean) => void }) {
+export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn = false }: { disabled: boolean; onChanged: () => void; onDraftChange?: (drafting: boolean) => void; startSignIn?: boolean }) {
   const [status, setStatus] = useState<SourceStatus | null>(null);
   const [form, setForm] = useState<LoginForm | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [synced, setSynced] = useState<{ failed: boolean; text: string } | null>(null), [syncing, setSyncing] = useState(false);
+  /** Set while a3doc waits for the person to enter its code; the login stays in `form` to be sent again. */
+  const [mfa, setMfa] = useState<{ url: string; attempt: string; address: string } | null>(null);
   const alive = useRef(true);
   /** A login being typed: only Connect sends it, so nothing around this form may discard it unasked. */
   const formStart = useRef<LoginForm | null>(null);
-  const openForm = (start: LoginForm) => { formStart.current = start; setForm(start); };
+  const openForm = (start: LoginForm) => { formStart.current = start; setMfa(null); setForm(start); };
+  const closeForm = () => { setForm(null); setMfa(null); };
   const drafting = !!form && JSON.stringify(form) !== JSON.stringify(formStart.current);
   useUnsavedDraft(drafting);
   useEffect(() => { onDraftChange?.(drafting); return () => onDraftChange?.(false); }, [drafting]);
@@ -222,11 +263,11 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, []);
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setError(null);
-    try { await work(); if (alive.current) { setForm(null); await load(); onChanged(); } }
+    try { await work(); if (alive.current) { closeForm(); await load(); onChanged(); } }
     catch (e) { if (alive.current) setError(message(e)); }
     finally { if (alive.current) setBusy(false); }
   };
-  const source = status?.source, binding = status?.binding, report = status?.report;
+  const source = status?.source, binding = status?.binding, report = status?.report, signIn = status?.signIn;
   const note = status ? sourceSyncNote(status) : null;
   // Connecting starts the first sync in the background: follow it here until it has finished once.
   const firstSync = !!source && !binding?.lastSyncedAt && !binding?.lastError;
@@ -243,13 +284,34 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
   };
   const locked = disabled || busy || syncing;
   const formReady = !!form && loginFormReady(form);
-  const connect = () => { if (form && !locked && formReady) void run(() => connectSource(loginFormPayload(form))); };
+  /** `address` finishes an MFA sign-in; without it, a3doc is asked from the start (and emails a new code). */
+  const connect = async (address?: string) => {
+    if (!form || locked || !formReady) return;
+    setBusy(true); setError(null);
+    try {
+      const result = await connectSource({ ...loginFormPayload(form), ...(address && mfa ? { mfaAddress: address, attempt: mfa.attempt } : {}) });
+      if (!alive.current) return;
+      if (isSourceMfa(result)) { setMfa({ ...result.mfa, address: '' }); return; }
+      closeForm(); setSynced(null); await load(); onChanged();
+    } catch (e) { if (alive.current) setError(message(e)); }
+    finally { if (alive.current) setBusy(false); }
+  };
+  const submit = () => { if (!mfa) void connect(); else if (mfa.address.trim()) void connect(mfa.address.trim()); };
   const qonto = source?.provider === 'canopy.qonto', s3 = source?.provider === 'canopy.s3';
   /** Connect again with what can be shown: never a secret, and an S3 endpoint is typed again. */
   const again = (): LoginForm => !source ? empty
     : qonto ? { ...emptyQontoLogin, login: source.account }
     : s3 ? { ...emptyS3Login, bucket: source.account.slice(source.account.indexOf('/') + 1), folder: source.folder, backup: formatFolderList((status?.backup ?? ['']).map(folder => folder || '/')) }
     : { ...empty, companyCode: source.account, user: source.user ?? '', folder: source.folder };
+  // Someone came here to sign in: open the form once the source is known, and bring it into view.
+  const started = useRef(false), formBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!startSignIn || started.current || !signIn) return;
+    started.current = true;
+    openForm(again());
+  }, [startSignIn, signIn]);
+  const formOpen = !!form;
+  useEffect(() => { if (startSignIn && formOpen) formBox.current?.scrollIntoView?.({ block: 'start' }); }, [startSignIn, formOpen, !!mfa]);
   const alert = error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
   return <section aria-labelledby="settings-source" className="space-y-2"><h3 id="settings-source" className="text-xs font-medium text-muted-foreground">Source</h3>
     {form ? null : alert}
@@ -261,14 +323,15 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
             {source.user ? <p className="truncate text-xs text-muted-foreground">Signs in as {source.user}.</p> : qonto || s3 ? null : <p className="text-xs text-muted-foreground">Connect again to show which a3doc user it signs in as.</p>}
             <p className="truncate text-xs text-muted-foreground">{qonto ? 'Mirrors this Qonto account. Nothing here goes back to Qonto.' : s3 ? <>Mirrors {source.folder ? `the folder ${source.folder}` : 'the whole bucket'}. Uploads go on to the bucket.</> : <>Mirrors {source.folder ? `the folder ${source.folder}` : 'every folder'}. {source.canUpload ? 'Uploads go on to a3doc.' : 'This a3doc user can only read, so nothing can be uploaded here.'}</>}</p>
             <p className="text-xs text-muted-foreground">{binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'First sync under way.'}</p>
-            {note && (note.failed || report) ? <p className={`text-xs ${note.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{note.text}</p> : null}
+            {note && !signIn && (note.failed || report) ? <p className={`text-xs ${note.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{note.text}</p> : null}
             {synced ? <p role="status" className={`text-xs ${synced.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{synced.text}</p> : null}
           </div>
         </div>
+        {signIn && !form ? <SourceSignInBanner signIn={signIn} provider={source.provider} waiting={status?.waiting} onSignIn={() => { if (!locked) openForm(again()); }}/> : null}
         <p className="text-xs text-muted-foreground">Folders and documents here follow {sourceLabel(source.provider)}, so they can't be renamed, moved or deleted in Canopy. Disconnecting keeps every file, and the space becomes an ordinary one.</p>
         <div className="flex gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => void syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</Button>
-          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(again())}>Connect again</Button>
+          <Button type="button" variant="outline" size="sm" disabled={locked || !!signIn} onClick={() => void syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</Button>
+          {signIn ? null : <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(again())}>Connect again</Button>}
           <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void run(disconnectSource)}>{busy && !form ? 'Disconnecting…' : 'Disconnect'}</Button>
         </div>
       </div>
@@ -280,14 +343,19 @@ export function SourceSettings({ disabled, onChanged, onDraftChange }: { disable
     )}
     {/* These fields sit inside the settings form, where Enter would save the space and not the login. */}
     {source && s3 && !form ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={async () => { await load(); onChanged(); }}/> : null}
-    {form ? <div role="group" aria-label={`Connect ${loginFormName(form)}`} className="space-y-2 rounded-lg border px-3 py-2.5"
-      onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); connect(); } }}>
-      <LoginFormFields value={form} disabled={locked} onChange={setForm}/>
+    {form ? <div ref={formBox} role="group" aria-label={`Connect ${loginFormName(form)}`} className="space-y-2 rounded-lg border px-3 py-2.5"
+      onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); } }}>
+      {mfa ? <A3docMfaStep url={mfa.url} value={mfa.address} disabled={locked} onChange={address => setMfa({ ...mfa, address })}/> : <>
+        {source?.provider === 'canopy.a3doc' && !isQontoLogin(form) && !isS3Login(form) ? <p className="text-sm">Type the password again, and the customer NIF/CIF if you entered one before: Canopy can’t show what it has saved. If a3doc asks for a code, the next step explains where to find it.</p> : null}
+        <LoginFormFields value={form} disabled={locked} onChange={setForm}/>
+      </>}
       {alert}
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { setForm(null); setError(null); }}>Cancel</Button>
-        <Button type="button" size="sm" disabled={locked || !formReady}
-          onClick={connect}>{busy ? 'Connecting…' : 'Connect'}</Button>
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { closeForm(); setError(null); }}>Cancel</Button>
+        {mfa ? <>
+          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => { setMfa(null); void connect(); }}>Start again</Button>
+          <Button type="button" size="sm" disabled={locked || !mfa.address.trim()} onClick={submit}>{busy ? 'Signing in…' : 'Finish signing in'}</Button>
+        </> : <Button type="button" size="sm" disabled={locked || !formReady} onClick={submit}>{busy ? 'Connecting…' : 'Connect'}</Button>}
       </div>
     </div> : null}
   </section>;

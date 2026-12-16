@@ -12,7 +12,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, instant, platformActorId, principalId, scopeId, tenantId, type AttachmentRecord } from '@substrat-run/contracts';
 import { Hono } from 'hono';
 import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
-import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER, newSessionKey } from '@canopy/connector-a3docs';
 import { DRIVE_PERM, driveManifest, driveModule } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { hasFolderChecks, withFolderChecks } from '../src/folder-checks';
@@ -90,7 +90,7 @@ async function world() {
   const state = new Map<string, unknown>();
   const ctx: ScopedConnectionContext = {
     connection: { id: conn, tenantId: t, provider: A3DOC_VERTICAL_PROVIDER, vertical: 'drive', externalAccountRef: LOGIN.companyCode, expiresAt: null },
-    secret: LOGIN, fetch: a3.fetch,
+    secret: { ...LOGIN, sessionKey: newSessionKey() }, fetch: a3.fetch,
     state: {
       get: async key => structuredClone(state.get(key)),
       put: async (key, value) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
