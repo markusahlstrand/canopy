@@ -125,6 +125,18 @@ it('keeps the line and its button for a folder that has never been checked', asy
   expect((screen.getByRole('button', { name: 'Check this folder in a3doc now' }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+it('allows a long refusal notice to wrap while keeping the check button available', () => {
+  const notice = `1 item was not updated. ${'LongFilename'.repeat(12)}.pdf: another file in Canopy has this name.`;
+  const onCheck = vi.fn();
+  render(<FolderFreshness refresh={state('unchecked', { notice })} asking={false} label="a3doc" onCheck={onCheck} />);
+
+  const status = screen.getByText(`Not checked against a3doc yet. ${notice}`);
+  expect(status.classList.contains('truncate')).toBe(false);
+  expect(status.classList.contains('[overflow-wrap:anywhere]')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Check this folder in a3doc now' }));
+  expect(onCheck).toHaveBeenCalledOnce();
+});
+
 it('tries a failed recheck again while "Checking…", and stops spinning when the window is up', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   let calls = 0;

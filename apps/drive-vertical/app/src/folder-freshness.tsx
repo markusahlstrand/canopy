@@ -134,8 +134,8 @@ export function FolderFreshness({ refresh, asking, stalled = false, label, disab
     : freshnessText(refresh, label, now) ?? (checking ? `Checking ${label} for changes…` : null);
   if (!text) return null;
   const warning = refresh?.state === 'failed' || !!refresh?.notice;
-  return <div role="status" aria-live="polite" className="-mt-2 mb-3 flex items-center gap-2 text-xs text-muted-foreground" data-testid="folder-freshness">
-    <span className={cn('min-w-0 truncate', warning && 'text-amber-700 dark:text-amber-400')} title={text}>{text}</span>
+  return <div role="status" aria-live="polite" className="-mt-2 mb-3 flex items-start gap-2 text-xs text-muted-foreground" data-testid="folder-freshness">
+    <span className={cn('min-w-0 whitespace-normal [overflow-wrap:anywhere]', warning && 'text-amber-700 dark:text-amber-400')}>{text}</span>
     <button type="button" className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-muted hover:text-foreground disabled:opacity-50"
       disabled={disabled || checking || asking} onClick={onCheck} aria-label={`Check this folder in ${label} now`} title={`Check this folder in ${label} now`}>
       <Icon name="refresh" size={13} className={cn(checking && 'animate-spin')} />
