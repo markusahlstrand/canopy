@@ -43,6 +43,13 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
       group6: 'canopy.github',
     };
     const home = slug === 'home';
+    for (const read of r.request().postDataJSON().reads) {
+      if (read.operation === 'drive/list-subtree-files') scans.push(read.operation);
+      if (read.operation === 'drive/list-folders' && new URL(page.url()).search === '') {
+        expect(read.input).toMatchObject({ folderId: 'root', limit: 3 });
+        expect(read.pages).toBe(1);
+      }
+    }
     return r.fulfill({
       json: {
         answers: r
@@ -58,7 +65,11 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
                   : operation === 'drive/list-folder'
                     ? { id, result: files(home).slice(0, pages), more: pages === 1 }
                     : operation === 'drive/list-folders'
-                      ? { id, result: [] }
+                      ? {
+                          id,
+                          result: home ? ['Bills', 'Photos', 'Receipts'].map((name) => ({ id: name, name })) : [],
+                          more: home,
+                        }
                       : {
                           id,
                           result:
@@ -73,8 +84,12 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
     await page.goto('/v2/documents');
-    await expect(page.locator('.places a')).toHaveCount(10);
+    await expect(page.locator('.places > a')).toHaveCount(10);
     await expect(page.getByText('Mirrors a3doc').first()).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Bills', exact: true })).toHaveAttribute(
+      'href',
+      '/v2/documents?space=home&folder=Bills',
+    );
     await expect(page.getByText('Recent files')).toHaveCount(0);
     expect(scans).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();

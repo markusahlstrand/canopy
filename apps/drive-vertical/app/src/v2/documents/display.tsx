@@ -1,3 +1,5 @@
+import { Fragment } from 'react';
+import { ROOT_FOLDER_ID } from '../../api';
 import { FileSpreadsheet, Folder, Cloud, ChevronRight } from 'lucide-react';
 import { kindForName } from '../../items';
 import { FileIcon } from '../../file-icon';
@@ -26,6 +28,11 @@ export function DocumentIcon({ name }: { name: string }) {
 }
 export function Spaces({ visible }: SectionProps) {
   const sources = useReads(visible, reads.getSource());
+  // Start with one bounded page per space. Opening the space provides the full paged list.
+  const roots = useReads(
+    visible,
+    reads.listFolders({ folderId: ROOT_FOLDER_ID, limit: 3, sort: 'name', order: 'asc' }),
+  );
   const shared = useReads(visible, reads.listSharedFolders({}));
   const folders = shared.flatMap((r) =>
     r.error ? [] : (r.data?.folders?.map((folder) => ({ folder, space: r.space })) ?? []),
@@ -35,20 +42,35 @@ export function Spaces({ visible }: SectionProps) {
       <h2>Spaces</h2>
       <nav className="places panel" aria-label="Document spaces">
         {!visible.length && <Empty>No spaces in this view</Empty>}
-        {sources.map(({ space, data }) => {
+        {sources.map(({ space, data }, index) => {
+          const top = roots[index]!;
           const source = data?.source;
           const Icon = source ? Cloud : Folder;
           return (
-            <Link key={space.site.slug} href={url(space)}>
-              <span className="row">
-                <Icon size={20} aria-hidden />
-                <span className="grow">
-                  {space.site.name}
-                  {source && <small>Mirrors {providers[source.provider] ?? source.provider}</small>}
+            <Fragment key={space.site.slug}>
+              <Link href={url(space)}>
+                <span className="row">
+                  <Icon size={20} aria-hidden />
+                  <span className="grow">
+                    {space.site.name}
+                    {source && <small>Mirrors {providers[source.provider] ?? source.provider}</small>}
+                  </span>
+                  <ChevronRight size={16} aria-hidden />
                 </span>
-                <ChevronRight size={16} aria-hidden />
-              </span>
-            </Link>
+              </Link>
+              {!top.error && !!top.data?.length && (
+                <div className="top-folders">
+                  {top.data.map((folder) => (
+                    <Link key={folder.id} href={url(space, 'folder', folder.id)}>
+                      <Folder size={15} aria-hidden />
+                      {folder.name}
+                    </Link>
+                  ))}
+                  {top.hasMore && <Link href={url(space)}>All folders</Link>}
+                </div>
+              )}
+              <ReadError name="Top folders" space={space} error={top.error} />
+            </Fragment>
           );
         })}
       </nav>
