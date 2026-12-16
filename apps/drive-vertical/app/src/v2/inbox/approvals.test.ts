@@ -153,3 +153,16 @@ it('checks the graph again for file 21 after sending the first batch', async () 
   expect(outcome().message).toContain('20 of 21');
   expect(outcome().errors.join()).toContain('changed');
 });
+
+it('accepts an account root, preserving its empty binding separately from the local folder', async () => {
+  const [item] = setup(1);
+  item!.fileId = 'account-root';
+  source.mockResolvedValue({ source: { ...binding, folder: '' } });
+  const { rows } = await proposals(['home']);
+  expect(rows[0]?.destinations.books?.folder).toBe('');
+  expect(rows[0]?.actions.join(' ')).toContain('Birch › Account root › June');
+  await decide(rows, 'approve');
+  expect(decideDeliveries).toHaveBeenCalledTimes(1);
+  source.mockResolvedValue({ source: { ...binding, folder: null } });
+  expect((await proposals(['home'])).rows[0]?.blocked).toBeTruthy();
+});
