@@ -130,6 +130,38 @@ it('adopts the upload echo without duplicating the local file or its version', a
   expect(after.file.current_version_id).toBe(first.file.current_version_id);
 });
 
+it('lets an item that took a file being sent by its name alone lose it again, until its content lands there', async () => {
+  const w = await world();
+  await w.connect();
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Scan.pdf' });
+  const put = (text: string) => w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Scan.pdf', contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode(text) });
+  await w.human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: (await put('mine')).id } });
+  await w.human.invoke('drive/send-source-file', { fileId: file.id });
+  const entityOf = async (itemId: string, name: string) => (await w.land(w.upsert(itemId, name))).entity.entityId;
+  const state = async () => (await w.human.invoke<{ file: { state: string; name: string } }>('drive/get-file', { fileId: file.id })).file;
+  const stranger = { ...w.upsert('stranger', 'Scan.pdf') };
+
+  expect(await entityOf('stranger', 'Scan.pdf')).toBe(file.id);
+  await expect(w.land({ ...stranger, change: 'content', attachment: await put('theirs'), replaces: null })).rejects.toThrow('stale source content');
+  await w.human.invoke('drive/send-source-file', { fileId: file.id }); // asking again is still harmless
+  // Deleted at the source, it takes nothing with it.
+  const { connectionId, itemId, kind, path, name } = stranger;
+  await w.land({ change: 'delete', connectionId, itemId, kind, path, name, reason: 'deleted' });
+  expect(await state()).toMatchObject({ state: 'live', name: 'Scan.pdf' });
+  // Renamed at the source, it is a file of its own.
+  await entityOf('stranger', 'Scan.pdf');
+  expect(await entityOf('stranger', 'Theirs.pdf')).not.toBe(file.id);
+  expect(await state()).toMatchObject({ state: 'live', name: 'Scan.pdf' });
+
+  // The next of that name takes the file over, and the one whose content lands keeps it.
+  expect(await entityOf('another', 'Scan.pdf')).toBe(file.id);
+  expect(await entityOf('echo', 'Scan.pdf')).toBe(file.id);
+  await w.land({ ...w.upsert('echo', 'Scan.pdf'), change: 'content', attachment: await put('mine'), replaces: null });
+  await expect(entityOf('another', 'Scan.pdf')).rejects.toThrow('source file name is occupied');
+  await entityOf('echo', 'Renamed.pdf');
+  expect(await state()).toMatchObject({ state: 'live', name: 'Renamed.pdf' });
+});
+
 it('moves a renamed folder\'s descendants and leaves look-alike siblings alone', async () => {
   const w = await world();
   const top = await w.land(w.upsert('top', 'Año 🧾_%', 'folder'));

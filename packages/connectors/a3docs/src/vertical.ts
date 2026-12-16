@@ -1,7 +1,7 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
-import { bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
+import { bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck, type A3docShowRefused } from './files.js';
 import { A3docRenewalPendingError, A3docSignInNeededError } from './session.js';
 import { probeA3docLive, probeA3docSecret } from './probe.js';
 import type { A3docOptions } from './connection.js';
@@ -17,7 +17,7 @@ export const A3DOC_HOSTS = ['*.a3software.com', '*.wolterskluwer.es'];
 
 /** Hosted definition: credentials, fetch and scope authority come only from the platform. */
 export function a3docConnectorDefinition(
-  config: { journalOperation: string } & Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>>,
+  config: { journalOperation: string; showRefused?: A3docShowRefused } & Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>>,
 ): ConnectorDefinition {
   const options = (fetch: A3docOptions['fetch']) => ({ ...config, fetch });
   return {
@@ -79,7 +79,7 @@ export function a3docConnectorDefinition(
  * call that signs in at most once. Paths are the space's (`''` is the bound folder).
  */
 export function a3docFolderChecks(
-  config: { journalOperation?: string } & Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>> = {},
+  config: { journalOperation?: string; showRefused?: A3docShowRefused } & Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>> = {},
 ): (ctx: ScopedConnectionContext, paths: string[]) => Promise<A3docFolderCheck[]> {
   return (ctx, paths) => checkA3docFoldersContext(ctx, paths, { ...config, fetch: ctx.fetch });
 }

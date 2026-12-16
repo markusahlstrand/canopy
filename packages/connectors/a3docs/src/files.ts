@@ -29,10 +29,12 @@
  *   its bytes hash to the attachment's.
  */
 import {
+  errorCodeOf,
   FILE_SOURCE_MAX_FILE_BYTES,
   fileSourceChange,
   fileSourceUpsertAnswer,
   fileSourceWriteRequest,
+  isScopeGateRefusal,
   scopeId as scopeIdSchema,
   substratError,
   tenantId as tenantIdSchema,
@@ -94,6 +96,8 @@ export const FOLDER_PAGES_PER_CHECK = 4;
 export const FOLDER_DOWNLOADS_PER_CALL = 15;
 /** Held documents a folder check asks about one by one when the folder no longer lists them. */
 export const FOLDER_VERIFY_PER_CHECK = 5;
+/** More files newly refused in one pass than this is not about the files: the sync fails as a whole. */
+export const MAX_REFUSED = 50;
 
 // ── state ────────────────────────────────────────────────────────────────────
 
@@ -103,8 +107,28 @@ export const bindingKey = (scope: string) => `${BINDING_PREFIX}${scope}`;
 /** Per item. Keyed by the bound container too, so a binding to another container starts clean. */
 const itemPrefix = (b: Pick<A3docBinding, 'scopeId' | 'containerId'>) => `${KEY}item:${b.scopeId}:${b.containerId}:`;
 const writeKey = (eventId: string) => `${KEY}write:${eventId}`;
-/** The name an upload asked for, by the document a3doc made for it. */
+/** What an upload sent, by the document a3doc made for it ({@link Requested}). */
 const requestedKey = (scope: string, documentId: string) => `${KEY}requested:${scope}:${documentId}`;
+const refusedKey = (b: Pick<A3docBinding, 'scopeId' | 'containerId'>) => `${KEY}refused:${b.scopeId}:${b.containerId}`;
+
+/**
+ * The name a file was sent under, and the version that was sent. The version proves where the
+ * document came from: while the drive still shows it, newer content of the document follows it.
+ */
+interface Requested { name?: string; attachmentId?: string }
+
+/** Files the drive refused, until they land or a3doc no longer has them, and what each folder was told of it. */
+interface RefusedFiles { items: Record<string, RefusedFile>; told: Record<string, string> }
+interface RefusedFile {
+  documentId: string;
+  containerId: number;
+  name: string;
+  error: string;
+  /** What was tried: the same again can only be refused again, so it waits for the next full pass. */
+  tried: string;
+  /** When a pass last met it. */
+  at: string;
+}
 
 export interface A3docBinding {
   scopeId: string;
@@ -146,6 +170,8 @@ interface SyncPass {
   highWater?: string;
   /** Set once every page was read: held items the pass did not present, still to be checked one by one. */
   verify?: string[];
+  /** Files newly refused in this pass. */
+  refused?: number;
   /** What this pass has read so far; absent on a pass from before reports existed. */
   tally?: Pick<A3docSyncReport, 'total' | 'read' | 'skipped' | 'skippedContainers'>;
 }
@@ -400,7 +426,7 @@ async function dispatchFiles(
     }
     if (prior?.status === 'done') {
       for (const file of prior.files) if (file.documentId) {
-        await ctx.admin.putConnectorState(conn.id, requestedKey(binding.scopeId, file.documentId), { name: file.name });
+        await ctx.admin.putConnectorState(conn.id, requestedKey(binding.scopeId, file.documentId), { name: file.name, attachmentId: file.attachmentId } satisfies Requested);
       }
       return;
     }
@@ -456,7 +482,7 @@ async function dispatchFiles(
       // Either path above left `row` in the ledger: adopted means it was attempted, uploaded means it was just pushed.
       row!.documentId = documentId;
       // The sync names this document as asked, which is how the vertical recognises its own upload.
-      await ctx.admin.putConnectorState(conn.id, requestedKey(binding.scopeId, documentId), { name });
+      await ctx.admin.putConnectorState(conn.id, requestedKey(binding.scopeId, documentId), { name, attachmentId: f.attachmentId } satisfies Requested);
       await ctx.admin.putConnectorState(conn.id, key, ledger);
     }
     await ctx.admin.putConnectorState(conn.id, key, { ...ledger, status: 'done' });
@@ -584,12 +610,22 @@ export interface A3docFolderCheck {
   missing?: true;
   /** Set when this folder's check failed: a3doc's own words. */
   error?: string;
+  /** Files in it the drive refused, while the rest of the check went well. */
+  notice?: string;
 }
+
+/**
+ * The vertical's operation that records how a folder's check went (`{ folderId, changes, error }`),
+ * and the id of the space's top folder. With it a refused file is shown on its folder and the sync
+ * carries on; without it nobody would see the refusal, so it fails the sync.
+ */
+export interface A3docShowRefused { operation: string; rootFolderId: string }
 
 type SyncFilesOptions = A3docOptions & {
   maxPages?: number; maxVerify?: number; pageSize?: number;
   /** Check these folders (paths in the space) instead of continuing the pass. */
   folders?: string[]; maxDownloads?: number; folderPages?: number; folderVerify?: number;
+  showRefused?: A3docShowRefused;
 };
 
 /**
@@ -712,9 +748,10 @@ async function syncFiles(
   // and a folder lands when a document this login can see lands in it (`landFolder`). A folder
   // that has already landed still follows renames and moves here.
   const folderPath = new Map<number, string>([[binding.containerId, '']]);
+  const parentOf = new Map<number, number>();
   const planned = new Map<number, { id: string; parentId: number; entry: ItemEntry }>();
   const upsertFolder = async (id: string, entry: ItemEntry, prior: ItemEntry | undefined) => {
-    await invoke({
+    const answer = await invoke({
       change: 'upsert',
       connectionId,
       itemId: id,
@@ -729,14 +766,15 @@ async function syncFiles(
       content: null,
     });
     changes++;
+    return answer;
   };
   /** Land a planned folder, after the folders above it: a document is about to land in it, or a landed folder is moving under it. */
   const landFolder = async (containerId: number): Promise<void> => {
     const plan = planned.get(containerId);
     if (!plan) return;
     await landFolder(plan.parentId);
-    planned.delete(containerId);
     await upsertFolder(plan.id, plan.entry, undefined);
+    planned.delete(containerId);
     await put(plan.id, plan.entry);
   };
   const walkFolders = async (parentId: number, parentPath: string, nodes: A3Container[] | null | undefined) => {
@@ -748,6 +786,7 @@ async function syncFiles(
       if ((!prior || prior.name !== name) && siblings.some((s) => s.name === name && s !== prior)) name = `${name} (${node.id})`;
       const path = join(parentPath, name);
       folderPath.set(node.id, path);
+      parentOf.set(node.id, parentId);
       const entry: ItemEntry = { kind: 'folder', parentId, path, name, source: node.name, attachmentId: null, seenIn: pass.id };
       siblings.push(entry);
       if (prior?.kind === 'folder') {
@@ -765,6 +804,48 @@ async function syncFiles(
   };
   await walkFolders(binding.containerId, '', bound.children);
 
+  // ── refused files ──
+  // The drive refuses a file it cannot place safely: a person wrote the version it shows, say. That
+  // is about the one file, so it is kept here, shown on its folder, and the rest goes on.
+  const refused = ((await host.admin.getConnectorState(connectionId, refusedKey(binding))) as RefusedFiles | undefined) ?? { items: {}, told: {} };
+  const dropRefused = (gone: (item: RefusedFile) => boolean) => {
+    for (const [id, item] of Object.entries(refused.items)) if (gone(item)) delete refused.items[id];
+  };
+  dropRefused((item) => !folderPath.has(item.containerId));
+  /** The folder that shows a container's refusals: itself, or the nearest one above it that has landed. */
+  const shownOn = (containerId: number): number => (containerId === binding.containerId || index.has(`c${containerId}`) ? containerId : shownOn(parentOf.get(containerId) ?? binding.containerId));
+  const noticeOf = (containerId: number): string | undefined => {
+    const items = Object.values(refused.items).filter((item) => shownOn(item.containerId) === containerId);
+    if (!items.length) return undefined;
+    return `${items.length === 1 ? '1 item was' : `${items.length} items were`} not updated. ${items.map((i) => `${i.name}: ${i.error}`).join('; ')}`.slice(0, 500);
+  };
+  /** Tell each folder what changed about its refused files, and keep them. A folder check answers for `checked` itself. */
+  const settleRefused = async (checked: ReadonlySet<number> = new Set()) => {
+    const show = options.showRefused;
+    if (show) {
+      for (const containerId of new Set([...Object.keys(refused.told).map(Number), ...Object.values(refused.items).map((item) => shownOn(item.containerId))])) {
+        const notice = noticeOf(containerId);
+        if (checked.has(containerId) || refused.told[containerId] === notice) continue;
+        const entry = index.get(`c${containerId}`);
+        if (containerId === binding.containerId || entry) {
+          try {
+            // Landing a folder again changes nothing and answers which one it is.
+            const folderId = entry ? fileSourceUpsertAnswer.parse(await upsertFolder(`c${containerId}`, entry, entry)).entity?.entityId : show.rootFolderId;
+            if (entry) changes--;
+            if (!folderId) continue;
+            await scope.invoke(show.operation, { folderId, changes: 0, error: notice ?? null });
+          } catch (error) {
+            if (!aboutTheItem(error)) throw error;
+            continue; // told at the next sync instead
+          }
+        }
+        if (notice) refused.told[containerId] = notice; else delete refused.told[containerId];
+      }
+    }
+    const empty = !Object.keys(refused.items).length && !Object.keys(refused.told).length;
+    await host.admin.putConnectorState(connectionId, refusedKey(binding), empty ? null : refused);
+  };
+
   // ── documents ──
   /** Every document's bytes go through here, so a folder check can stop at its budget. */
   let downloads = 0;
@@ -772,6 +853,7 @@ async function syncFiles(
   /** A placement held for this document that its own record no longer lists has moved out. */
   const landMovedOut = async (doc: A3Document, placements: number[]) => {
     if (doc.ContainersId === undefined) return;
+    dropRefused((item) => item.documentId === doc.Id && !placements.includes(item.containerId));
     for (const id of [...(itemsByDocument.get(doc.Id) ?? [])]) {
       const e = index.get(id)!;
       if (!placements.includes(e.parentId)) await landDelete(id, e, 'moved-out');
@@ -793,17 +875,37 @@ async function syncFiles(
    */
   const observed = options.folders ? undefined : pass.id;
   const seen = (prior: ItemEntry | undefined) => observed ?? prior?.seenIn;
+  /** How far {@link landDoc} got with a file the drive then refused. */
+  interface Attempt { name: string; tried: string; landed?: Pick<ItemEntry, 'parentId' | 'path' | 'name' | 'source'> }
+  /** Land one document in one folder. A refusal of that file alone is kept, and the sync carries on. */
   const landDoc = async (doc: A3Document, containerId: number) => {
-    await landFolder(containerId);
     const id = `${doc.Id}@${containerId}`;
+    const attempt: Attempt = { name: fileNameOf(doc), tried: '' };
+    try {
+      if (await tryDoc(id, doc, containerId, attempt)) delete refused.items[id];
+    } catch (error) {
+      if (!(options.showRefused || options.folders) || !aboutTheItem(error)) throw error;
+      if (!refused.items[id]) pass.refused = (pass.refused ?? 0) + 1;
+      if ((pass.refused ?? 0) > MAX_REFUSED) throw error;
+      refused.items[id] = { documentId: doc.Id, containerId, name: attempt.name, error: refusalText(error), tried: attempt.tried, at: now.toISOString() };
+      // Held from before: it is still there, so this pass must not ask whether a3doc deleted it.
+      const prior = index.get(id);
+      if (prior) await put(id, { ...prior, ...attempt.landed, ...(seen(prior) ? { seenIn: seen(prior) } : {}) });
+    }
+  };
+  /** False when this file was refused before and nothing about it has changed. */
+  const tryDoc = async (id: string, doc: A3Document, containerId: number, attempted: Attempt): Promise<boolean> => {
+    await landFolder(containerId);
     const prior = index.get(id);
     const dir = folderPath.get(containerId)!;
     const source = sourceOf(doc);
+    const before = refused.items[id];
+    const requested = !prior || before || prior.source !== source || !prior.attachmentId
+      ? ((await host.admin.getConnectorState(connectionId, requestedKey(binding.scopeId, doc.Id))) as Requested | undefined) : undefined;
     let name: string;
     if (prior && prior.source === source && prior.parentId === containerId) {
       name = prior.name;
     } else {
-      const requested = (await host.admin.getConnectorState(connectionId, requestedKey(binding.scopeId, doc.Id))) as { name?: string } | undefined;
       name = requested?.name ?? fileNameOf(doc);
       const baseName = name;
       let attempt = 0;
@@ -815,6 +917,12 @@ async function syncFiles(
       }
     }
     const path = join(dir, name);
+    attempted.name = name;
+    attempted.tried = JSON.stringify([doc.DateModified, doc.Size, path, requested?.attachmentId]);
+    if (before?.tried === attempted.tried && !(observed && pass.full)) {
+      before.at = now.toISOString();
+      return false;
+    }
     const tooLarge = doc.Size == null || doc.Size * 1024 > FILE_SOURCE_MAX_FILE_BYTES;
     let bytes: Uint8Array | null = null;
     let contentChanged =
@@ -826,7 +934,7 @@ async function syncFiles(
     }
     if (prior?.dated && prior.path === path && !contentChanged && !!prior.tooLarge === tooLarge) {
       if (observed && prior.seenIn !== observed) await put(id, { ...prior, seenIn: observed });
-      return;
+      return true;
     }
     const content = tooLarge ? 'too-large' : contentChanged ? 'follows' : 'unchanged';
     const answer = await invoke({
@@ -844,6 +952,7 @@ async function syncFiles(
       content,
     });
     changes++;
+    attempted.landed = { parentId: containerId, path, name, source };
     const entry: ItemEntry = {
       kind: 'file',
       parentId: containerId,
@@ -868,7 +977,11 @@ async function syncFiles(
         // A call that failed after landing forgot what it landed, so the vertical's word on that comes
         // first. Content it says a person wrote is never named, so it is never written over.
         const current = (target.data as { current?: { attachmentId?: string | null; landed?: boolean } | null }).current;
-        const replaces = current?.landed ? current.attachmentId ?? null : entry.attachmentId;
+        // A file sent from the space shows the version that was sent until its document first lands,
+        // and a3doc can have a newer one by then. That version is named, so it is replaced (and kept in
+        // the file's history) only if the drive still shows it.
+        const sent = current ? requested?.attachmentId : undefined;
+        const replaces = current?.landed ? current.attachmentId ?? null : entry.attachmentId ?? sent ?? null;
         // Bytes read before that answer may be older than a version another call landed meanwhile.
         if (replaces !== entry.attachmentId) bytes = null;
         bytes ??= await download(doc.Id);
@@ -889,6 +1002,7 @@ async function syncFiles(
       }
     }
     await put(id, entry);
+    return true;
   };
 
   const pageSize = options.pageSize ?? PAGE_SIZE;
@@ -931,6 +1045,7 @@ async function syncFiles(
         let complete = !stopped;
         // Only a complete listing says which held documents the folder no longer has.
         if (listed) {
+          dropRefused((item) => item.containerId === containerId && !presented.has(item.documentId));
           const gone = [...index.entries()]
             .filter(([, e]) => e.kind === 'file' && e.parentId === containerId && e.documentId && !presented.has(e.documentId))
             .map(([id]) => id);
@@ -947,6 +1062,17 @@ async function syncFiles(
         checks.push({ path, changes: changes - before, complete: false, error: err instanceof Error ? err.message : String(err) });
       }
     }
+    const checked = new Set<number>();
+    for (const check of checks) {
+      const containerId = containerAt.get(check.path);
+      if (containerId === undefined) continue;
+      checked.add(containerId);
+      const notice = noticeOf(containerId);
+      if (check.complete && notice) { check.notice = notice; refused.told[containerId] = notice; }
+      // Its answer replaces what the folder said, so a refusal it does not name is told again later.
+      else if (check.complete || check.error) delete refused.told[containerId];
+    }
+    await settleRefused(checked);
     return { scopeId: binding.scopeId, changes, full: false, pages, complete: true, folders: checks };
   }
 
@@ -986,7 +1112,10 @@ async function syncFiles(
     changes = 0;
     if (!(await save({ pass }))) return outcome(pages, false, true);
   }
-  if (!listed) return outcome(pages, false);
+  if (!listed) {
+    await settleRefused();
+    return outcome(pages, false);
+  }
 
   // ── held items a full pass never presented: each checked on its own ──
   const verifyBudget = options.maxVerify ?? SYNC_VERIFY_PER_CALL;
@@ -999,9 +1128,14 @@ async function syncFiles(
   pass.changes += changes;
   if (queue.length) {
     pass.verify = queue;
+    await settleRefused();
     await save({ pass });
     return outcome(pages, false);
   }
+
+  // A full pass reads everything, so what it did not meet a3doc no longer has.
+  if (pass.full) dropRefused((item) => item.at < pass.startedAt);
+  await settleRefused();
 
   const done: Partial<A3docBinding> = {
     lastSync: { syncedAt: nowOf(options).toISOString(), changes: pass.changes },
@@ -1012,6 +1146,16 @@ async function syncFiles(
   if (!(await save(done, { endPass: true }))) return outcome(pages, false, true);
   return outcome(pages, true);
 }
+
+/** A refusal about one file, not the call: the drive would not take it as it is. */
+const aboutTheItem = (error: unknown) => !isScopeGateRefusal(error) && ['conflict', 'validation_failed'].includes(errorCodeOf(error) ?? '');
+/** The drive's reason, for the people who read the folder. */
+const refusalText = (error: unknown) => {
+  const text = error instanceof Error ? error.message : String(error);
+  if (text.includes('stale source content')) return "Canopy has a version that did not come from a3doc, so a3doc's was not put over it";
+  if (text.includes('source file name is occupied')) return 'another file in Canopy has this name';
+  return text.slice(0, 200);
+};
 
 function findContainer(tree: A3Container[], id: number): A3Container | null {
   if (id === A3DOC_ROOT_CONTAINER) return tree.find((c) => c.id === id) ?? { id, name: '', children: tree };
@@ -1079,7 +1223,7 @@ async function bindWith(client: A3docClient, ctx: ScopedConnectionContext): Prom
 }
 
 /** Adapt a capability scoped by the platform to the shared state and sync engine. */
-export async function syncA3docContext(ctx: ScopedConnectionContext, options: A3docCallOptions): Promise<A3docSyncResult> {
+export async function syncA3docContext(ctx: ScopedConnectionContext, options: A3docCallOptions & { showRefused?: A3docShowRefused }): Promise<A3docSyncResult> {
   return runInContext(ctx, options, { maxPages: 1, maxVerify: 5, pageSize: 25 });
 }
 
@@ -1088,12 +1232,12 @@ export async function syncA3docContext(ctx: ScopedConnectionContext, options: A3
  * and ones gone from it, each asked about on its own), within one call's outbound budget. One
  * sign-in serves every folder of the call, and the session is kept for the next call.
  */
-export async function checkA3docFoldersContext(ctx: ScopedConnectionContext, paths: string[], options: A3docCallOptions): Promise<A3docFolderCheck[]> {
+export async function checkA3docFoldersContext(ctx: ScopedConnectionContext, paths: string[], options: A3docCallOptions & { showRefused?: A3docShowRefused }): Promise<A3docFolderCheck[]> {
   const result = await runInContext(ctx, options, { pageSize: 25, folders: paths });
   return result.folders ?? [];
 }
 
-async function runInContext(ctx: ScopedConnectionContext, options: A3docCallOptions, mode: Omit<SyncFilesOptions, keyof A3docOptions>): Promise<A3docSyncResult> {
+async function runInContext(ctx: ScopedConnectionContext, options: A3docCallOptions & { showRefused?: A3docShowRefused }, mode: Omit<SyncFilesOptions, keyof A3docOptions>): Promise<A3docSyncResult> {
   const resolved = contextBinding(ctx, options);
   const key = bindingKey(ctx.scope.scopeId);
   const previous = await ctx.state.get(key) as A3docBinding | undefined;

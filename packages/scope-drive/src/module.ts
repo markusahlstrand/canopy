@@ -354,7 +354,7 @@ const operations = {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     sourceFor(ctx, 'canopy.a3doc');
-    if (ctx.sql.query('SELECT item_id FROM drive_source_items WHERE kind = ? AND entity_id = ?', ['file', file.id]).length) {
+    if (ctx.sql.query("SELECT item_id FROM drive_source_items WHERE kind = ? AND entity_id = ? AND status != 'claimed'", ['file', file.id]).length) {
       throw substratError('conflict', 'a3doc cannot replace a connected file');
     }
     const { payload: write, attachmentId } = sourceWrite(ctx, file, 'rename', 'a3doc');

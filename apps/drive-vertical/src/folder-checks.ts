@@ -18,6 +18,8 @@ export interface FolderCheckResult {
    */
   complete: boolean;
   error?: string;
+  /** What to show on the folder after a check that went well: files in it the drive refused. */
+  notice?: string;
 }
 
 /** The drive operations the capability is wired through; see `@canopy/scope-drive` `folder-refresh.ts`. */
@@ -60,7 +62,7 @@ export function withFolderChecks(definition: ConnectorDefinition, check: FolderC
         // A check a budget stopped (or one the connector did not answer) is not an answer: back in
         // the queue, for the `more` call to finish.
         const requeue = !found || (!found.error && !found.complete);
-        await tell(f.folderId, found?.changes ?? 0, found?.error ? reason(found.error) : null, requeue);
+        await tell(f.folderId, found?.changes ?? 0, found?.error ? reason(found.error) : requeue ? null : found?.notice ?? null, requeue);
       }
       // Every folder failed the same way: the call failed, and the platform should record it so.
       const errors = checks.filter((r) => r.error);

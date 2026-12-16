@@ -4,7 +4,7 @@
  * platform's relay are fake; the relay redelivers a request that failed, as the platform does.
  * a3doc has no delete, so every test counts the documents that reached it.
  */
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,12 +12,15 @@ import { Hono } from 'hono';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, connectorCallRequest, domainEvent, instant, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
-import { a3docConnectorDefinition, A3DOC_ADDRESS_PROVIDER, A3DOC_MFA_REDIRECTS, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_ADDRESS_PROVIDER, A3DOC_MFA_REDIRECTS, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
 import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { ADDRESS, API, COMPANY, CUSTOMER, FakeA3doc, PASSWORD, USER } from '../../../packages/connectors/a3docs/test/fake-a3doc';
+import { FOLDER_CHECKED_OPERATION, withFolderChecks } from '../src/folder-checks';
 import { mountSource } from '../src/source-routes';
 
+// Some of these repeat a request as often as the platform does, a hundred times.
+vi.setConfig({ testTimeout: 30_000 });
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -48,7 +51,7 @@ async function world() {
   for (const p of [owner, other, connection]) await host.admin.assignRole(staff, { principalId: p, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
   await host.admin.grant(staff, { principalId: connection, permission: DRIVE_PERM.landSource, node: { tenantId: t, scopeId: s }, grantedBy: connection });
   const human = await host.getScope(owner, t, s), second = await host.getScope(other, t, s), asConnection = await host.getScope(connection, t, s);
-  const bytes = await host.attachments(connection, t, s);
+  const bytes = await host.attachments(connection, t, s), personal = await host.attachments(owner, t, s);
 
   const a3 = new FakeA3doc();
   const conn = connectionId.parse(ulid());
@@ -58,7 +61,8 @@ async function world() {
     put: async (key, value) => { if (value === null) held.delete(key); else held.set(key, structuredClone(value)); },
     list: async (prefix = '') => [...held].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
   });
-  const def = a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now) });
+  const config = { addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now), showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID } };
+  const def = withFolderChecks(a3docConnectorDefinition(config), a3docFolderChecks(config)); // as `connectors.ts` wires it
   const ctx: ScopedConnectionContext = {
     connection: { id: conn, tenantId: t, provider: A3DOC_VERTICAL_PROVIDER, vertical: 'drive', externalAccountRef: COMPANY, expiresAt: null },
     secret: {}, fetch: a3.fetch,
@@ -79,7 +83,14 @@ async function world() {
     const before = structuredClone(state);
     try { return await fn(); } catch (e) { state.clear(); for (const [k, v] of before) state.set(k, v); throw e; }
   };
-  const sweep = () => call(() => def.sweep!(ctx));
+  let forget = false;
+  /** The next sweep fails after all of its work: what it landed stays, what it meant to remember is lost. */
+  const forgetNextSweep = () => { forget = true; };
+  const sweep = () => call(async () => {
+    const result = await def.sweep!(ctx);
+    if (forget) { forget = false; throw new Error('the call died'); }
+    return result;
+  });
 
   const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_type, entity_id, payload FROM _substrat_outbox WHERE type = 'a3doc.files-requested' ORDER BY id" })).rows
     .map(([id, entityType, entityId, payload]) => domainEvent.parse({ id, type: 'a3doc.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: owner, entity: { entityType, entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
@@ -149,7 +160,28 @@ async function world() {
     const opened = await bytes.open(String(rows[0]![0]) as Parameters<typeof bytes.open>[0]);
     return { text: await new Response(opened!.body as BodyInit).text(), versions: Number(rows[0]![1]) };
   };
-  return { shown, a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
+  /** Every version's text, oldest first. */
+  const history = async (name: string) => {
+    const { rows } = await host.admin.queryScope(staff, t, s, { sql: `SELECT v.blob_ref FROM drive_files f JOIN drive_file_versions v ON v.file_id = f.id WHERE f.name = '${name}' ORDER BY v.rowid` });
+    return Promise.all(rows.map(async ([ref]) => new Response((await bytes.open(String(ref) as Parameters<typeof bytes.open>[0]))!.body as BodyInit).text()));
+  };
+  const idOf = async (table: string, name: string) => String((await host.admin.queryScope(staff, t, s, { sql: `SELECT id FROM ${table} WHERE name = '${name}'` })).rows[0]![0]);
+  const folder = (name: string) => idOf('drive_folders', name);
+  /** What the folder says about its last check. */
+  const freshness = async (folderId: string) => {
+    const { rows } = await host.admin.queryScope(staff, t, s, { sql: `SELECT checked_at, error FROM drive_source_refresh WHERE folder_id = '${folderId}'` });
+    return rows[0] ? { state: rows[0][1] ? 'failed' : 'checked', checkedAt: rows[0][0], error: rows[0][1] } : null;
+  };
+  /** A version of a person's own: possible only while the space is disconnected. */
+  const personWrites = async (name: string, text: string) => {
+    const { source } = await human.invoke<{ source: Record<string, unknown> }>('drive/get-source');
+    await human.invoke('drive/clear-source', {});
+    const entityId = await idOf('drive_files', name);
+    const a = await personal.upload({ entity: { entityType: 'file', entityId }, filename: name, contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode(text) });
+    await human.invoke('drive/record-version', { fileId: entityId, location: { source: 'blob', blobRef: a.id } });
+    await human.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: conn, account: source.account, folder: source.folder, canUpload: true });
+  };
+  return { history, folder, freshness, personWrites, forgetNextSweep, shown, a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
 }
 
 it('holds uploads while signed out, and sends each once by itself after the sign-in', async () => {
@@ -453,4 +485,136 @@ it('recovers when a failed sync forgot what it landed and the document changed a
   await w.sweep();
   expect(await w.shown('Invoice.pdf')).toEqual({ text: 'three', versions: 3 });
   expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 });
+});
+
+const bytesOf = (text: string) => new TextEncoder().encode(text);
+const DAY = 25 * 60 * 60_000;
+
+it('takes over a newer version a3doc has of a sent file before its first sync, and keeps the sent one', async () => {
+  const w = await world();
+  const id = await w.upload('Sent.pdf', 'as sent');
+  await w.deliver();
+  w.a3.edit(w.a3.docs[0]!, { bytes: bytesOf('corrected') });
+  w.a3.add([20], 'Other', 'other');
+  await w.sweep();
+  expect(await w.shown('Sent.pdf')).toEqual({ text: 'corrected', versions: 2 });
+  expect(await w.history('Sent.pdf')).toEqual(['as sent', 'corrected']);
+  expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 });
+  expect(await w.send(id)).toBeNull();
+  expect((await w.freshness(ROOT_FOLDER_ID))?.error ?? null).toBeNull();
+  await w.sweep();
+  expect(await w.shown('Sent.pdf')).toEqual({ text: 'corrected', versions: 2 });
+});
+
+it("takes it over too when the sync forgot the sent file's first landing", async () => {
+  const w = await world();
+  await w.upload('Sent.pdf', 'as sent');
+  await w.deliver();
+  w.forgetNextSweep();
+  await expect(w.sweep()).rejects.toThrow();
+  w.a3.edit(w.a3.docs[0]!, { bytes: bytesOf('corrected') });
+  await w.sweep();
+  expect(await w.history('Sent.pdf')).toEqual(['as sent', 'corrected']);
+});
+
+it("does not put another document's content over a file of the same name that is being sent", async () => {
+  const w = await world();
+  const id = await w.upload('Invoice.pdf', 'mine');
+  const theirs = w.a3.add([20], 'Invoice', 'theirs');
+  w.a3.add([21], 'Other', 'other');
+  await w.sweep();
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
+  expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 }); // the rest still landed
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'failed', error: expect.stringContaining('1 item was not updated. Invoice.pdf: ') });
+  expect(await w.send(id)).toMatchObject({ state: 'sending' });
+
+  // Renamed in a3doc meanwhile, it is a file of its own: it must not take the person's along.
+  w.a3.edit(theirs, { Title: 'Theirs' });
+  await w.sweep();
+  expect(await w.shown('Theirs.pdf')).toEqual({ text: 'theirs', versions: 1 });
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'checked', error: null });
+
+  await w.deliver(2);
+  await w.sweep();
+  expect(await w.send(id)).toBeNull();
+  expect(await w.history('Invoice.pdf')).toEqual(['mine']);
+});
+
+it('gives a document of the same name its own file once the sent one is back', async () => {
+  const w = await world();
+  const id = await w.upload('Invoice.pdf', 'mine');
+  const theirs = w.a3.add([20], 'Invoice', 'theirs');
+  await w.sweep();
+  await w.deliver();
+  // Edited after the upload, so it is read first and claims the name again.
+  w.a3.edit(theirs, { bytes: bytesOf('theirs, later') });
+  await w.sweep();
+  expect(await w.send(id)).toBeNull();
+  expect(await w.history('Invoice.pdf')).toEqual(['mine']);
+  await w.sweep();
+  expect(await w.shown(`Invoice (${theirs.Code}).pdf`)).toEqual({ text: 'theirs, later', versions: 1 });
+  expect(await w.history('Invoice.pdf')).toEqual(['mine']);
+  expect((await w.freshness(ROOT_FOLDER_ID))?.error).toBeNull();
+});
+
+it("leaves a person's own version alone, says so on the folder, and tries again once a day", async () => {
+  const w = await world();
+  const doc = w.a3.add([21], 'Contract', 'one');
+  await w.sweep();
+  await w.personWrites('Contract.pdf', 'by hand');
+  w.a3.edit(doc, { bytes: bytesOf('two') });
+  w.a3.add([21], 'Other', 'other');
+  await w.sweep();
+  expect(await w.history('Contract.pdf')).toEqual(['one', 'by hand']);
+  expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 });
+  const folder = await w.folder('Recibidas');
+  expect(await w.freshness(folder)).toMatchObject({ state: 'failed', error: expect.stringContaining('Contract.pdf') });
+
+  // Sweeps in between download nothing and announce nothing again.
+  const downloads = w.count('Download'), told = (await w.freshness(folder))!.checkedAt;
+  w.clock.now += 60_000;
+  await w.sweep(); await w.sweep();
+  expect(w.count('Download')).toBe(downloads);
+  expect((await w.freshness(folder))!.checkedAt).toBe(told);
+
+  // Opening the folder checks it, and the refusal is still what it says, not "Checked just now".
+  await w.human.invoke('drive/request-folder-refresh', { folderId: folder, force: true });
+  await w.sweep();
+  expect(await w.freshness(folder)).toMatchObject({ state: 'failed', error: expect.stringContaining('Contract.pdf') });
+  expect(w.count('Download')).toBe(downloads);
+
+  w.clock.now += DAY;
+  await w.sweep();
+  expect(w.count('Download')).toBe(downloads + 1);
+  expect(await w.history('Contract.pdf')).toEqual(['one', 'by hand']);
+
+  // Gone from a3doc, there is nothing left to say.
+  w.a3.remove(doc);
+  w.clock.now += DAY;
+  await w.sweep();
+  expect(await w.freshness(folder)).toMatchObject({ state: 'checked', error: null });
+});
+
+it('a folder check lands the rest of the folder when one file is refused', async () => {
+  const w = await world();
+  const doc = w.a3.add([21], 'Contract', 'one');
+  await w.sweep();
+  await w.personWrites('Contract.pdf', 'by hand');
+  w.a3.add([21], 'Before', 'before');
+  w.a3.edit(doc, { bytes: bytesOf('two') });
+  const folder = await w.folder('Recibidas');
+  await w.human.invoke('drive/request-folder-refresh', { folderId: folder, force: true });
+  await w.sweep();
+  expect(await w.shown('Before.pdf')).toEqual({ text: 'before', versions: 1 });
+  expect(await w.freshness(folder)).toMatchObject({ state: 'failed', error: expect.stringContaining('Contract.pdf') });
+});
+
+it('still fails the sweep when more files are refused than can be about the files', async () => {
+  const w = await world();
+  for (let i = 0; i < 60; i++) await w.upload(`F${i}.pdf`, 'mine');
+  for (let i = 0; i < 60; i++) w.a3.add([20], `F${i}`, 'theirs');
+  await w.sweep();
+  await w.sweep();
+  await expect(w.sweep()).rejects.toThrow();
 });

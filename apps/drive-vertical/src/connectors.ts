@@ -2,9 +2,11 @@ import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
 import { qontoConnectorDefinition, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
 import { s3ConnectorDefinition, s3FolderChecks, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
+import { ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from './folder-checks.js';
 
 const journalOperation = 'drive/source-write-journal';
+const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID } };
 
 /**
  * Bundled by the worker and read by `substrat push` from the same entry.
@@ -14,7 +16,7 @@ const journalOperation = 'drive/source-write-journal';
  * folder check there runs its ordinary incremental pass, which reads what changed since the last.
  */
 export const connectors = defineConnectors({
-  [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition({ journalOperation }), a3docFolderChecks({ journalOperation })),
+  [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition(a3doc), a3docFolderChecks(a3doc)),
   [QONTO_VERTICAL_PROVIDER]: qontoConnectorDefinition({ folderCheckedOperation: FOLDER_CHECKED_OPERATION }),
   [S3_VERTICAL_PROVIDER]: withFolderChecks(s3ConnectorDefinition({ journalOperation }), s3FolderChecks({ journalOperation })),
 });
