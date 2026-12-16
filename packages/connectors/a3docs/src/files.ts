@@ -118,7 +118,7 @@ const refusedKey = (b: Pick<A3docBinding, 'scopeId' | 'containerId'>) => `${KEY}
  */
 interface Requested { name?: string; attachmentId?: string }
 
-/** Files the drive refused, until they land or a3doc no longer has them, and what each folder was told of it. */
+/** Refused placements and the warning last sent to each folder. */
 interface RefusedFiles {
   items: Record<string, RefusedFile>;
   /** Null when a folder check may have changed the warning and a sweep must confirm it. */
@@ -882,19 +882,30 @@ async function syncFiles(
     const containerId = refusal?.containerId ?? held?.parentId;
     if (!documentId || containerId === undefined) return;
     const title = refusal?.title ?? held?.title;
-    const doc = title === undefined ? undefined : (await client.findByTitle({ containerId, children: false, title }))
+    const lookup = async (containerId: number) => title === undefined ? undefined : (await client.findByTitle({ containerId, children: false, title }))
       .find((candidate) => candidate.Id === documentId);
+    // A held refusal may have moved outside the binding. Root metadata can identify the move
+    // without downloading the document. Without placement metadata, ask the original folder.
+    let anywhere: A3Document | undefined;
+    let doc: A3Document | undefined;
+    if (held && refusal) {
+      anywhere = await lookup(A3DOC_ROOT_CONTAINER);
+      doc = anywhere && !anywhere.ContainersId ? await lookup(containerId) : anywhere;
+    } else {
+      doc = await lookup(containerId);
+    }
     if (doc && (!doc.ContainersId || doc.ContainersId.includes(containerId))) {
       if (refusal && observed) refusal.seenIn = observed;
       return;
     }
 
-    // A title lookup can miss a rename. Keep the warning if the document still exists and
-    // a3doc has given no placement information. A later listing can resolve the new placement.
-    const exists = doc ? true : (await download(documentId)) !== null;
-    if (!exists || doc) delete refused.items[id];
-    else if (refusal && observed) refusal.seenIn = observed;
-    if (held) await landDelete(id, held, exists ? 'moved-out' : 'deleted');
+    // A refusal is about the old placement. Global access to bytes does not confirm it.
+    delete refused.items[id];
+    if (held) {
+      // Only a landed item needs the delete reason when its last known title no longer matches.
+      const exists = doc || anywhere || (await download(documentId)) !== null;
+      await landDelete(id, held, exists ? 'moved-out' : 'deleted');
+    }
   };
   /** How far {@link landDoc} got with a file the drive then refused. */
   interface Attempt { name: string; tried: string; landed?: Pick<ItemEntry, 'parentId' | 'path' | 'name' | 'source'> }
@@ -1067,7 +1078,8 @@ async function syncFiles(
         let complete = !stopped;
         // Only a complete listing says which held documents the folder no longer has.
         if (listed) {
-          dropRefused((item) => item.containerId === containerId && !presented.has(item.documentId));
+          dropRefused((item) => item.containerId === containerId && !presented.has(item.documentId)
+            && !index.has(`${item.documentId}@${containerId}`));
           const gone = [...index.entries()]
             .filter(([, e]) => e.kind === 'file' && e.parentId === containerId && e.documentId && !presented.has(e.documentId))
             .map(([id]) => id);

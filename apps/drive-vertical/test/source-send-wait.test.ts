@@ -810,6 +810,34 @@ it('keeps a pending send when an oversized document with the same name is delete
   expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
 });
 
+it.each([false, true])('clears a refusal when a still-downloadable document leaves the bound tree (held: %s)', async (held) => {
+  const w = await world();
+  const name = 'Invoice.pdf';
+  const doc = w.a3.add([20], 'Invoice', 'theirs', held ? {} : { sizeKb: 1024 * 1024 });
+  let pending: string | undefined;
+  if (held) {
+    await w.sweep();
+    await w.personWrites(name, 'by hand');
+    w.a3.edit(doc, { bytes: bytesOf('theirs changed') });
+  } else {
+    pending = await w.upload(name, 'mine');
+  }
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining(name) });
+
+  w.a3.edit(doc, { ContainersId: [11] });
+  const downloads = w.count('Download');
+  w.clock.now += DAY;
+  expect(await w.sweep()).toMatchObject({ more: false });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: null });
+  expect(w.count('Download')).toBe(downloads);
+  if (pending) {
+    const { file } = await w.human.invoke<{ file: { state: string } }>('drive/get-file', { fileId: pending });
+    expect(file.state).toBe('live');
+    expect(await w.send(pending)).toMatchObject({ state: 'sending' });
+  }
+});
+
 it("leaves a person's own version alone, says so on the folder, and tries again once a day", async () => {
   const w = await world();
   const doc = w.a3.add([21], 'Contract', 'one');
