@@ -14,6 +14,7 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
     confidence: 0.91,
     subject: { kind: 'entity', entity: { name: 'Maple Studio' } },
     predicate: 'location',
+    replaces: ['Bath'],
     object: { kind: 'value', display: 'Bristol' },
   };
   let refused = false;
@@ -31,6 +32,19 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
       );
     return r.fulfill({ json: { answers } });
   });
+  await page.route('**/api/source', (r) =>
+    r.fulfill({
+      json: {
+        source: {
+          provider: 'canopy.a3doc',
+          canUpload: true,
+          account: 'Birch Studio',
+          folder: 'Invoices',
+          connectionId: 'fictional',
+        },
+      },
+    }),
+  );
   await page.route('**/api/flows', (r) =>
     r.fulfill({
       json: {
@@ -116,9 +130,11 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
   await page.getByRole('link', { name: 'Lamp receipt.pdf' }).focus();
   await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('link', { name: 'Paper order.pdf' })).toBeFocused();
+  await expect(page.getByText('Accepting replaces Bath.')).toBeVisible();
   await all.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Accounts › June');
+  await expect(dialog).toContainText('Birch Studio › Invoices');
   await expect(dialog).toContainText('Goes to a3doc. Can’t be undone there.');
   await expect(dialog).toContainText('Lamp receipt.pdf');
   await expect(dialog).toContainText('Paper order.pdf');

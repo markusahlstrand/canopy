@@ -4,10 +4,19 @@ import { decide, outcome, proposals } from './approvals';
 import { decideDeliveries, flowDeliveries, listFlows } from '../../api';
 
 vi.mock('../../api', () => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), decideDeliveries: vi.fn() }));
+const source = vi.hoisted(() => vi.fn());
+const binding = {
+  provider: 'canopy.a3doc',
+  canUpload: true,
+  connectionId: 'source-1',
+  account: 'Birch',
+  folder: 'Receipts',
+};
 const folder = vi.hoisted(() => vi.fn());
 vi.mock('../api.generated', () => ({
   createClient: () => ({
     getFolder: folder,
+    getSource: source,
     getFile: async ({ fileId }: { fileId: string }) => ({
       file: { state: 'live', name: 'Order.pdf', current_version_id: 'v' },
       canWrite: fileId !== 'denied',
@@ -17,6 +26,7 @@ vi.mock('../api.generated', () => ({
 }));
 
 function setup(count: number) {
+  source.mockReset().mockResolvedValue({ source: binding });
   const graph = {
     nodes: [
       { id: 'start', type: 'trigger' },
@@ -73,6 +83,7 @@ it('checks fixed destinations once per folder and does not hide another flow on 
   expect(page.capped).toBe(true);
   expect(page.errors).toEqual(['unavailable · Access refused']);
   expect(folder).toHaveBeenCalledTimes(2);
+  expect(source).toHaveBeenCalledTimes(1);
   expect(page.rows[0]?.a3doc).toBe(true);
   expect(page.rows[0]?.actions.join(' ')).toMatch(/June.*Tax/);
 });
@@ -107,4 +118,38 @@ it('isolates a newly refused file before sending a mixed batch', async () => {
   await decide(rows, 'approve');
   expect(outcome().errors.join()).toContain('no longer writable');
   expect(decideDeliveries).toHaveBeenCalledWith([expect.objectContaining({ fileId: 'allowed' })]);
+});
+
+it.each(['account', 'folder', 'connectionId'])(
+  'blocks a changed a3doc %s even with the same local path',
+  async (field) => {
+    const [item] = setup(1);
+    item!.fileId = 'rebound-' + field;
+    const { rows } = await proposals(['home']);
+    expect(rows[0]?.actions.join(' ')).toContain('Birch › Receipts');
+    source.mockResolvedValue({ source: { ...binding, [field]: 'different' } });
+    await decide(rows, 'approve');
+    expect(outcome().errors.join()).toContain('changed');
+    expect(decideDeliveries).not.toHaveBeenCalled();
+  },
+);
+it('blocks an unavailable destination source', async () => {
+  setup(1);
+  source.mockRejectedValue(Error('Source unavailable'));
+  expect((await proposals(['home'])).rows[0]?.blocked).toBe('Source unavailable');
+});
+it('checks the graph again for file 21 after sending the first batch', async () => {
+  const items = setup(21);
+  items.forEach((item) => (item.fileId = 'batch-' + item.fileId));
+  const { rows } = await proposals(['home']);
+  const changed = structuredClone(await listFlows());
+  changed.flows[0]!.graph.nodes.push({ id: 'extra', type: 'label', value: 'unexpected' });
+  vi.mocked(decideDeliveries).mockImplementationOnce(async (items) => {
+    vi.mocked(listFlows).mockResolvedValue(changed);
+    return items.map((item) => ({ ...item, ok: true as const, state: 'approved' as const }));
+  });
+  await decide(rows, 'approve');
+  expect(decideDeliveries).toHaveBeenCalledTimes(1);
+  expect(outcome().message).toContain('20 of 21');
+  expect(outcome().errors.join()).toContain('changed');
 });

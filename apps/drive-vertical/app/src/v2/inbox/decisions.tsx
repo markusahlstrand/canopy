@@ -53,6 +53,7 @@ function Suggestion({ space, claim }: { space: Space; claim: Claim }) {
         <div>
           {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
         </div>
+        {!!claim.replaces?.length && <div>Accepting replaces {claim.replaces.join(', ')}.</div>}
         {claim.quote && <small>“{claim.quote}” </small>}
         <a target="_blank" rel="noopener" href={evidence(space.site.slug, fileId)}>
           {claim.fileName || 'Open evidence'}

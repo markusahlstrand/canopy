@@ -8,10 +8,12 @@ import {
   type FlowList,
 } from '../../api';
 import { DECIDE_BATCH_LIMIT } from '../../../../src/flow-contract';
-import { createClient } from '../api.generated';
+import { createClient, type DriveClient } from '../api.generated';
 
 export type Decision = 'approve' | 'dismiss';
+type Source = Awaited<ReturnType<DriveClient['getSource']>>['source'];
 export type Proposal = {
+  destinations: Record<string, Source>;
   id: string;
   graph: FlowGraph;
   delivery: DeliveryView;
@@ -30,6 +32,17 @@ function identity({ space, flowId, fileId, versionId }: DeliveryView) {
 // The route supplies templated paths only. Resolve fixed destinations once per
 // folder, including extra a3doc categories, using the destination's access.
 function destinations(list: FlowList) {
+  const sources = new Map<string, Promise<Source>>();
+  function sourceFor(slug: string) {
+    if (!sources.has(slug)) {
+      const client = createClient({ headers: () => ({ 'x-site': slug }) });
+      sources.set(
+        slug,
+        client.getSource().then(({ source }) => source),
+      );
+    }
+    return sources.get(slug)!;
+  }
   const paths = new Map<string, Promise<string>>();
   function folder(slug: string, folderId: string) {
     const key = JSON.stringify([slug, folderId]);
@@ -46,7 +59,13 @@ function destinations(list: FlowList) {
     return paths.get(key)!;
   }
   return async (delivery: DeliveryView, flow: FlowList['flows'][number]): Promise<Proposal> => {
-    const row: Proposal = { delivery, graph: flow.graph, id: JSON.stringify(identity(delivery)), actions: [] };
+    const row: Proposal = {
+      delivery,
+      destinations: {},
+      graph: flow.graph,
+      id: JSON.stringify(identity(delivery)),
+      actions: [],
+    };
     const detail = delivery.detail as DeliveryDetail;
     const unknown = 'Cannot verify this delivery. Review the flow in v1.';
     try {
@@ -60,8 +79,21 @@ function destinations(list: FlowList) {
         if (node.type !== 'copy') continue;
         const site = list.spaces.find((s) => s.slug === node.space);
         if (!site) throw Error(unknown);
-        const target = site.name + ' (' + site.slug + ')';
-        if (site.a3doc) row.a3doc = true;
+        const source = await sourceFor(node.space);
+        const external = source?.provider === 'canopy.a3doc' && source.canUpload;
+        if (
+          source === undefined ||
+          external !== site.a3doc ||
+          (external && (!source.connectionId || !source.account || !source.folder))
+        ) {
+          throw Error(unknown);
+        }
+        row.destinations[node.space] = source;
+        let target = site.name + ' (' + site.slug + ')';
+        if (external) {
+          row.a3doc = true;
+          target += ' · a3doc ' + source.account + ' › ' + source.folder;
+        }
         if (node.subfolder?.trim() || node.alsoInPaths?.some((p) => p.trim())) {
           dynamic = true;
           if (!delivery.filedIn?.some((p) => p.startsWith(site.name + ' › '))) throw Error(unknown);
@@ -158,15 +190,6 @@ export async function decide(rows: Proposal[], decision: Decision) {
   let succeeded = 0;
   publish('Checking proposals…', errors, true);
   try {
-    const fresh = await proposals([...new Set(rows.map((r) => r.delivery.space))]);
-    const current = new Map(fresh.rows.map((r) => [r.id, r]));
-    if (
-      rows.some(
-        (row) => JSON.stringify(row) !== JSON.stringify(current.get(row.id)) || (decision === 'approve' && row.blocked),
-      )
-    ) {
-      throw Error('A proposal changed or could not be verified. Review the list again.');
-    }
     const size = Math.min(20, DECIDE_BATCH_LIMIT);
     for (let i = 0; i < rows.length; i += size) {
       const part = rows.slice(i, i + size);
@@ -184,6 +207,18 @@ export async function decide(rows: Proposal[], decision: Decision) {
         }
       } else batch.push(...part);
       if (!batch.length) continue;
+      // Earlier batches may have taken minutes. Compare the current graph,
+      // folder paths and external bindings with exactly what was confirmed.
+      const fresh = await proposals([...new Set(batch.map((r) => r.delivery.space))]);
+      const current = new Map(fresh.rows.map((r) => [r.id, r]));
+      if (
+        batch.some(
+          (row) =>
+            JSON.stringify(row) !== JSON.stringify(current.get(row.id)) || (decision === 'approve' && row.blocked),
+        )
+      ) {
+        throw Error('A proposal changed or could not be verified. Review the list again.');
+      }
       const results = await decideDeliveries(batch.map((r) => ({ ...identity(r.delivery), decision })));
       batch.forEach((row, j) => {
         const result = results[j];
