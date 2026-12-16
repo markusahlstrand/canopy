@@ -156,6 +156,20 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
 });
 
+test('Preview CSV with generic MIME as a table', async ({ page }, info) => {
+  await signIn(page);
+  const name = 'Report-' + info.project.name + '.csv';
+  const response = await page.request.post('/api/folders/root/content?name=' + name, {
+    data: 'Name,Amount\nSketch,20',
+    headers: { 'content-type': 'application/octet-stream' },
+  });
+  expect(response.ok()).toBeTruthy();
+  await page.goto('/v2/documents');
+  await page.locator('.places').getByText('Acceptance Drive').click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await expect(page.locator('.preview table')).toContainText('Sketch');
+});
+
 test('Open stored text and keep refused comments editable', async ({ page }, info) => {
   await signIn(page);
   const name = 'Notebook-' + info.project.name + '.txt';
@@ -181,6 +195,16 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   );
   await page.getByText('Post comment').click();
   await expect(page.getByRole('alert')).toContainText('Comment refused');
+  await expect(editor).toHaveValue('Please check the cover');
+  await page.getByText('Details', { exact: true }).click();
+  await page.getByText('Edit details', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Description', exact: true }).fill('Draft description');
+  await page.locator('.documents nav').getByText('Acceptance Drive').click();
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await page.getByText('Details', { exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Draft description');
+  await page.getByText('Cancel', { exact: true }).click();
+  await page.getByText('Comments', { exact: true }).click();
   await expect(editor).toHaveValue('Please check the cover');
   await editor.fill('Check the title');
   await page.getByText('Post comment').click();

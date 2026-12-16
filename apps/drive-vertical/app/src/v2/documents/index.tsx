@@ -1,3 +1,4 @@
+import { FileDrafts } from './drafts';
 import { DocumentIcon, Spaces, displayDate } from './display';
 import { Access } from './access';
 import { SourceNote } from './source';
@@ -216,6 +217,13 @@ function Start(props: SectionProps) {
   );
 }
 export default function Documents(props: SectionProps) {
+  return (
+    <FileDrafts>
+      <DocumentRoute {...props} />
+    </FileDrafts>
+  );
+}
+function DocumentRoute(props: SectionProps) {
   const { query } = useRoute();
   const space = props.visible.find((s) => s.site.slug === query.get('space')),
     file = query.get('file'),

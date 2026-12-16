@@ -7,7 +7,7 @@ import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
-import { useLeaveWarning } from '../unsaved';
+import { useFileDraft } from './drafts';
 import { ReadError } from '../ui';
 import { Pages } from './pages';
 import { Preview } from './preview';
@@ -15,15 +15,15 @@ import { useWrite } from './write';
 
 type Props = { space: Space } & Awaited<ReturnType<DriveClient['getFile']>>;
 type Details = Awaited<ReturnType<DriveClient['fileDetails']>>;
-type Draft = { description: string; labels: string; revision: number };
+
 function Metadata({ space, file, details, canWrite }: Props & { details: Details }) {
   const { run, busy, status } = useWrite(space);
-  const [edit, set] = useState<Draft>();
+  const [edit, set] = useFileDraft(space, file.id, 'details');
   const [categories, choices] = useState<Awaited<ReturnType<typeof getSpaceSettings>>['categories']>();
   const [category, choose] = useState(details.category?.id ?? '');
-  const [pin, name] = useState<string>();
+  const [pin, name] = useFileDraft(space, file.id, 'pin');
   const fileId = file.id;
-  useLeaveWarning(!!edit || pin !== undefined);
+
   const save = () => {
     if (!edit) return;
     const input = {
@@ -174,8 +174,7 @@ function Metadata({ space, file, details, canWrite }: Props & { details: Details
 }
 function Comments({ space, file, canWrite }: Props) {
   const { run, busy, status } = useWrite(space);
-  const [body, set] = useState('');
-  useLeaveWarning(!!body);
+  const [body = '', set] = useFileDraft(space, file.id, 'comment');
   const fileId = file.id;
   return (
     <details className="panel">
@@ -213,7 +212,7 @@ function Comments({ space, file, canWrite }: Props) {
               run(
                 body,
                 (c) => c.addComment({ fileId, body: body.trim() }),
-                () => set(''),
+                () => set(undefined),
               )
             }
           >
