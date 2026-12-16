@@ -168,6 +168,7 @@ test('Review compares readable sources, retries safely and merges only within th
   const address = (display: string) => ({ kind: 'value', valueKind: 'text', value: display, display });
   const proposal = {
     id: 'new',
+    reviewToken: 'a'.repeat(64),
     subject: { kind: 'entity', entity },
     predicate: 'address',
     object: address('7 Tree Walk'),
@@ -195,11 +196,13 @@ test('Review compares readable sources, retries safely and merges only within th
   const phone = {
     ...proposal,
     id: 'phone',
+    reviewToken: 'b'.repeat(64),
     predicate: 'telephone',
     object: address('555-0101'),
     quote: null,
     replaces: [],
   };
+  let staleDecision = true;
   const keys: string[] = [];
   const mergeKeys: string[] = [];
   let writable = false,
@@ -250,11 +253,19 @@ test('Review compares readable sources, retries safely and merges only within th
     const body = r.request().postDataJSON();
     if (body.decision === 'accept') {
       expect(body.claimIds).toEqual(['new']);
+      expect(body.expected).toEqual([proposal.reviewToken]);
+      if (staleDecision) {
+        staleDecision = false;
+        return r.fulfill({
+          status: 409,
+          json: { error: 'The document or current facts changed. Review the evidence again.' },
+        });
+      }
       keys.push(r.request().headers()['idempotency-key']!);
       if (keys.length === 1) return r.fulfill({ status: 503, json: { error: 'Storage is busy' } });
       accepted = true;
     } else {
-      expect(body).toEqual({ claimIds: ['phone'], decision: 'reject' });
+      expect(body).toEqual({ claimIds: ['phone'], decision: 'reject', expected: [phone.reviewToken] });
       rejected = true;
     }
     return r.fulfill({
@@ -269,7 +280,7 @@ test('Review compares readable sources, retries safely and merges only within th
   });
   await page.route('**/api/graph/entities/a/merge', (r) => {
     expect(r.request().headers()['x-site']).toBe('home');
-    expect(r.request().postDataJSON()).toEqual({ mergeIds: ['b'] });
+    expect(r.request().postDataJSON()).toEqual({ mergeIds: ['b'], strictIds: true });
     if (++attempts === 1) return r.fulfill({ status: 409, json: { error: 'Conflicting identifiers' } });
     mergeKeys.push(r.request().headers()['idempotency-key']!);
     if (attempts === 2) return r.fulfill({ status: 503, json: { error: 'Merge busy' } });
@@ -296,6 +307,10 @@ test('Review compares readable sources, retries safely and merges only within th
   await expect(page.getByText(/now read only/)).toBeVisible();
   expect(keys).toHaveLength(0);
   writable = true;
+  await button('Discard').click();
+  await button('Accept').first().press('Enter');
+  await expect(page.getByText(/current facts changed/)).toBeVisible();
+  await expect(button('Retry')).toHaveCount(0);
   await button('Discard').click();
   await button('Accept').first().press('Enter');
   await expect(page.getByText(/Storage is busy/)).toBeVisible();

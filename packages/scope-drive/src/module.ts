@@ -1,3 +1,4 @@
+import { sha256 as sourceDigest, web as pluginWeb } from './digest.js';
 import { newestHandlers } from './newest.js';
 import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
@@ -270,8 +271,6 @@ async function pluginForMutation(ctx: OperationContext, id: string, mutate = tru
   return row;
 }
 const capabilityKeys = (caps: {kind:string;hosts?:string[]}[]) => [...new Set(caps.flatMap(cap => cap.kind === 'net:fetch' ? (cap.hosts ?? []).map(host => `net:fetch:${host}`) : [cap.kind]))].sort();
-const pluginWeb = globalThis as unknown as {crypto:{subtle:{digest(algorithm:string,bytes:Uint8Array):Promise<ArrayBuffer>}};TextEncoder:new()=>{encode(source:string):Uint8Array}};
-async function sourceDigest(source:string) {return [...new Uint8Array(await pluginWeb.crypto.subtle.digest('SHA-256',new pluginWeb.TextEncoder().encode(source)))].map(byte=>byte.toString(16).padStart(2,'0')).join('');}
 /**
  * This caller's space-creation requests. A journal row that no longer decodes is skipped
  * rather than failing the whole read (Substrat #1637): it cannot be shown or matched.
