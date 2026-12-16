@@ -176,8 +176,14 @@ export async function withA3docSession<T>(ctx: ScopedConnectionContext, options:
     }
     const token = await signIn();
     const apiBase = client.session()!.apiBase;
-    // Best effort: this call still has its session when the journal fails.
-    await journal(SESSION_KEY, await sealed({ apiBase, token })).catch(() => undefined);
+    const saved = await sealed({ apiBase, token });
+    try {
+      await journal(SESSION_KEY, saved);
+    } catch {
+      // a3doc already rotated the token. Retry the same journal write, without another renewal.
+      try { await journal(SESSION_KEY, saved); }
+      catch { throw new Error('Canopy renewed the a3doc session but could not save it.'); }
+    }
     return token;
   };
   // Work that goes on past a failure (folder checks) gets the same answer again, not another wait.

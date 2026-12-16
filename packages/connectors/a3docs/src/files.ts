@@ -64,6 +64,7 @@ export const A3DOC_FILES_EVENT = 'a3doc.files-requested';
 /** Its payload: a file-source write, plus the other folders each document is filed in. */
 export const a3docWriteRequest = fileSourceWriteRequest.extend({
   alsoIn: z.array(z.string()).max(10).default([]),
+  requestId: z.string().optional(),
   /**
    * A person's retry of a request that failed for good: its id. The retry starts from that
    * request's ledger, so a document the failed request did file is adopted, never filed again.

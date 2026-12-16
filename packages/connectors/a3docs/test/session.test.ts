@@ -16,6 +16,7 @@ function world() {
   const config = { addressProvider: ADDRESS, journalOperation: JOURNAL, joinWaitMs: 5, now: () => new Date(clock.now) };
   const def = a3docConnectorDefinition(config);
   const state = new Map<string, unknown>(), journal = new Map<string, unknown>();
+  const sessionWrites = { failures: 0, tried: [] as unknown[] };
   const landed: unknown[] = [];
   const t = tenantId.parse(ulid()), s = scopeId.parse(ulid());
   const record = attachmentRecord.parse({ id: 'upload', entity: { entityType: 'file', entityId: 'file' }, filename: 'Upload.pdf', contentType: 'application/pdf', size: 5, sha256: 'a'.repeat(64), visibility: 'internal', createdBy: 'author', createdAt: '2026-10-27T09:00:00.000Z' });
@@ -32,6 +33,15 @@ function world() {
     invoke: async (operation: string, input?: unknown) => {
       if (operation !== JOURNAL) return ctx.land(input);
       const { key, value } = input as { key: string; value?: unknown };
+      // These fixture events predate request IDs, so the drive has no active ID to return.
+      if (key.startsWith('a3doc:failed:') && value === undefined) return { value: {} };
+      if (key === SESSION_KEY && value) {
+        sessionWrites.tried.push(structuredClone(value));
+        if (sessionWrites.failures > 0) {
+          sessionWrites.failures--;
+          throw new Error('journal unavailable');
+        }
+      }
       // As the drive keeps it: the first claim for a token stands.
       const held = journal.get(key) as RenewalClaim | undefined;
       if (key === RENEWAL_KEY && value && held?.dead === (value as RenewalClaim).dead) return { value: structuredClone(held) };
@@ -50,7 +60,7 @@ function world() {
   };
   const client = () => createA3docClient({ credentials: LOGIN, fetch: a3.fetch, addressProvider: ADDRESS });
   return {
-    a3, def, ctx, state, journal, landed, clock,
+    a3, def, ctx, state, journal, landed, clock, sessionWrites,
     /** Later than a space must leave between two renewals. */
     later: () => { clock.now += RENEW_PAUSE_MS + 1_000; },
     sent: () => [...journal].filter(([key]) => key.startsWith('a3doc:failed:')).map(([, value]) => value),
@@ -109,6 +119,25 @@ it('renews an ended session as the web app does, and keeps the new token sealed 
   // Neither the tokens nor the password rest in the open anywhere the drive or the platform keeps.
   const kept = JSON.stringify([[...w.state], [...w.journal], w.landed]);
   for (const secret of ['tok-secret', PASSWORD, btoa(PASSWORD), w.ctx.secret.sessionKey!]) expect(kept).not.toContain(secret);
+});
+
+it.each([1, 2])('retries the same sealed renewal after %i journal write failure(s)', async (failures) => {
+  const w = world();
+  await w.signIn();
+  await w.bind();
+  w.a3.token = null;
+  w.sessionWrites.failures = failures;
+  if (failures === 1) {
+    await w.sweep();
+    expect(w.journal.get(SESSION_KEY)).toEqual(w.sessionWrites.tried[0]);
+    await w.check();
+  } else {
+    await expect(w.sweep()).rejects.toThrow('could not save it');
+    expect(w.journal.has(SESSION_KEY)).toBe(false);
+  }
+  expect(w.sessionWrites.tried).toHaveLength(2);
+  expect(w.sessionWrites.tried[0]).toEqual(w.sessionWrites.tried[1]);
+  expect(w.count('signIn')).toBe(1);
 });
 
 it('keeps a renewed session when the call that renewed it fails', async () => {
@@ -212,7 +241,7 @@ it('marks a login that needs MFA, stops asking a3doc, and goes on after a person
   await expect(w.check()).rejects.toThrow('Sign in again');
   // A send is told to wait, and ends there: an error would have the platform try it again and give up.
   await w.send();
-  expect(w.sent()).toEqual([{ error: expect.stringContaining('Sign in again'), eventId: expect.any(String), waiting: true }]);
+  expect(w.sent()).toEqual([{ error: expect.stringContaining('Sign in again'), eventId: expect.any(String), requestId: null, waiting: true }]);
   expect(w.a3.calls).toHaveLength(before);
 
   await w.signIn();

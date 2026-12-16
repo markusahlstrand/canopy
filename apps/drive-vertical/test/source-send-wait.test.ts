@@ -59,13 +59,21 @@ async function world() {
     list: async (prefix = '') => [...held].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
   });
   const def = a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now) });
+  const platform: { busy: boolean; loseWaitingOutcome: boolean; afterBind?: () => Promise<void> } = { busy: false, loseWaitingOutcome: false };
   const ctx: ScopedConnectionContext = {
     connection: { id: conn, tenantId: t, provider: A3DOC_VERTICAL_PROVIDER, vertical: 'drive', externalAccountRef: COMPANY, expiresAt: null },
     secret: {}, fetch: a3.fetch,
     state: stateOf(state),
     scope: { tenantId: t, scopeId: s, operation: 'drive/land-source-change', options: {} },
     land: async <O>(input: unknown) => asConnection.invoke<O>('drive/land-source-change', input),
-    invoke: async <O>(operation: string, input?: unknown) => asConnection.invoke<O>(operation, input),
+    invoke: async <O>(operation: string, input?: unknown) => {
+      const { key, value } = (input ?? {}) as { key?: string; value?: { waiting?: boolean } };
+      if (operation === 'drive/source-write-journal' && key?.startsWith('a3doc:failed:') && value?.waiting && platform.loseWaitingOutcome) {
+        platform.loseWaitingOutcome = false;
+        throw new Error('the send outcome did not reach the drive');
+      }
+      return asConnection.invoke<O>(operation, input);
+    },
     attachments: {
       upload: async (input) => bytes.upload({ ...input, body: input.body instanceof Uint8Array ? input.body : new Uint8Array(await new Response(input.body.stream as ReadableStream).arrayBuffer()) }),
       open: async (id) => {
@@ -84,6 +92,7 @@ async function world() {
   const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_type, entity_id, payload FROM _substrat_outbox WHERE type = 'a3doc.files-requested' ORDER BY id" })).rows
     .map(([id, entityType, entityId, payload]) => domainEvent.parse({ id, type: 'a3doc.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: owner, entity: { entityType, entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
   const settled = new Set<string>(), tries = new Map<string, number>();
+  const deliveryOf = (eventId: string) => ({ tries: tries.get(eventId) ?? 0, settled: settled.has(eventId) });
   const dispatch = (event: Awaited<ReturnType<typeof requests>>[number]) => call(() => def.dispatch!(ctx, event));
   /** Deliver what is out, as the platform does: a request that fails is tried again, {@link TRIES} times in all, then given up. */
   const deliver = async (rounds = 1) => {
@@ -96,7 +105,6 @@ async function world() {
     }
   };
 
-  const platform = { busy: false };
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as { secret?: Record<string, string>; options?: Record<string, unknown> };
     if (path.endsWith('/upsert')) { (ctx as { secret: unknown }).secret = body.secret; return Response.json({ connectionId: conn, created: false, granted: [] }); }
@@ -106,6 +114,7 @@ async function world() {
       const written = new Map<string, unknown>();
       ctx.scope.options = await def.bind!({ ...ctx, state: stateOf(written), land: () => Promise.reject(new Error('a bind lands nothing')) }, body.options!);
       for (const [key, value] of written) state.set(key, value);
+      await platform.afterBind?.();
       return Response.json({ connectionId: conn, scopeId: s, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString(), status: 'active' });
     }
     if (path.endsWith('/sync')) return Response.json({ bindings: [] });
@@ -126,6 +135,11 @@ async function world() {
   };
   /** The whole sign-in, as the settings page does it. */
   const signIn = async () => { const res = await connect(await begin()); expect(await res.text()).toContain('connectionId'); };
+  const changeAccount = async () => {
+    const newConnection = connectionId.parse(ulid()), account = 'another-test-account';
+    Object.assign(ctx.connection, { id: newConnection, externalAccountRef: account });
+    await human.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: newConnection, account, folder: 'Facturas', canUpload: true });
+  };
 
   const upload = async (name: string, text = name) => {
     const file = await human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name });
@@ -149,7 +163,7 @@ async function world() {
     const opened = await bytes.open(String(rows[0]![0]) as Parameters<typeof bytes.open>[0]);
     return { text: await new Response(opened!.body as BodyInit).text(), versions: Number(rows[0]![1]) };
   };
-  return { shown, a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
+  return { shown, a3, clock, platform, sweep, deliver, deliveryOf, dispatch, requests, connect, connectAsOther, begin, signIn, changeAccount, upload, send, waiting, count, human, asConnection, kept };
 }
 
 it('holds uploads while signed out, and sends each once by itself after the sign-in', async () => {
@@ -161,6 +175,7 @@ it('holds uploads while signed out, and sends each once by itself after the sign
   const later = await w.upload('While.pdf');
   await w.deliver(12);
 
+  for (const event of await w.requests()) expect(w.deliveryOf(event.id)).toEqual({ tries: 1, settled: true });
   for (const id of [queued, later]) expect(await w.send(id)).toMatchObject({ state: 'waiting', attempts: 0, error: expect.stringContaining('Sign in again') });
   expect(await w.waiting()).toBe(2);
   expect(w.a3.calls).toHaveLength(asked); // a3doc is not asked at all meanwhile
@@ -402,6 +417,65 @@ it('does not send waiting files to another folder by itself', async () => {
   await w.deliver(2);
   expect(w.a3.docs).toEqual([]);
   expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
+});
+
+it('settles a replay after a rebind even when the sign-in wait could not be recorded', async () => {
+  const w = await world();
+  const id = await w.upload('Elsewhere.pdf');
+  const [original] = await w.requests();
+  w.a3.mfa = 2; w.a3.token = null;
+  w.platform.loseWaitingOutcome = true;
+  await w.deliver();
+  expect(w.deliveryOf(original!.id)).toEqual({ tries: 1, settled: false });
+  expect(await w.send(id)).toMatchObject({ state: 'sending' });
+
+  w.platform.afterBind = async () => {
+    await expect(w.dispatch(original!)).rejects.toThrow('changing the a3doc destination');
+    expect(w.a3.docs).toEqual([]);
+  };
+  expect((await w.connect({ ...await w.begin(), folder: 'Fiscal' })).status).toBe(200);
+  await w.deliver(2);
+  expect(w.deliveryOf(original!.id)).toEqual({ tries: 2, settled: true });
+  expect(w.a3.docs).toEqual([]);
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
+
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  await w.deliver();
+  expect(w.a3.titlesIn(10)).toEqual(['Elsewhere.pdf']);
+});
+
+it('keeps an undelivered send available for explicit retry after an account change', async () => {
+  const w = await world();
+  w.a3.add([21], 'Already synced', 'old account');
+  await w.sweep();
+  const id = await w.upload('Pending.pdf');
+  await w.changeAccount();
+  await w.deliver();
+  expect(w.count('Upload')).toBe(0);
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  await w.deliver();
+  expect(w.a3.titlesIn(20)).toEqual(['Pending.pdf']);
+});
+
+it('does not adopt an unanswered upload from the old folder when a person retries to the rebound folder', async () => {
+  const w = await world();
+  const id = await w.upload('Unanswered.pdf');
+  w.a3.lostAnswers.push((method) => method === 'Upload');
+  await w.deliver();
+  expect(w.a3.titlesIn(20)).toEqual(['Unanswered.pdf']);
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.deliver();
+  expect(await w.send(id)).toMatchObject({ state: 'waiting' });
+
+  expect((await w.connect({ ...await w.begin(), folder: 'Fiscal' })).status).toBe(200);
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  const retry = (await w.requests()).at(-1)!;
+  expect(retry.payload).not.toHaveProperty('retryOf');
+  await w.deliver();
+  expect(w.a3.titlesIn(20)).toEqual(['Unanswered.pdf']);
+  expect(w.a3.titlesIn(10)).toEqual(['Unanswered.pdf']);
+  expect(w.count('Upload')).toBe(2);
 });
 
 it('takes the pasted address once, from the person who started, for that login, in time', async () => {

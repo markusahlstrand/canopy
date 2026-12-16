@@ -25,6 +25,8 @@ function world() {
     invoke: async <O>(operation: string, input?: unknown) => {
       if (operation === 'drive/source-write-journal') {
         const { key, value } = input as { key: string; value?: unknown };
+        // These fixture events predate request IDs, so the drive has no active ID to return.
+        if (key.startsWith('a3doc:failed:') && value === undefined) return { value: {} } as O;
         if (value !== undefined) journal.set(key, structuredClone(value));
         return { value: structuredClone(journal.get(key)) } as O;
       }
@@ -196,13 +198,13 @@ it('tells the drive how each send went, and a retry of a failed request adopts w
   // The upload lands in a3doc, but its answer never comes back: the request fails for good.
   w.a3.lostAnswers.push(method => method === 'Upload');
   await expect(w.def.dispatch!(w.ctx, failed)).rejects.toThrow('answer was lost');
-  expect(w.journal.get('a3doc:failed:file')).toEqual({ error: expect.stringContaining('answer was lost'), eventId: failed.id });
+  expect(w.journal.get('a3doc:failed:file')).toEqual({ error: expect.stringContaining('answer was lost'), eventId: failed.id, requestId: null });
   // A person retries: a new request naming the failed one. It finds the document, and files nothing new.
   const retry = domainEvent.parse({ ...failed, id: ulid(), payload: { ...(failed.payload as Record<string, unknown>), retryOf: failed.id } });
   await w.def.dispatch!(w.ctx, retry);
   expect(w.a3.docs).toHaveLength(1);
   expect(w.a3.calls.filter(c => c.method === 'Upload')).toHaveLength(1);
-  expect(w.journal.get('a3doc:failed:file')).toEqual({ error: null, eventId: retry.id });
+  expect(w.journal.get('a3doc:failed:file')).toEqual({ error: null, eventId: retry.id, requestId: null });
 });
 
 it('replaces the version a failed call landed and forgot, but never names one a person wrote', async () => {

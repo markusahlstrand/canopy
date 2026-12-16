@@ -1,7 +1,7 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
-import { bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
+import { a3docWriteRequest, bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
 import { A3docRenewalPendingError, A3docSignInNeededError } from './session.js';
 import { probeA3docLive, probeA3docSecret } from './probe.js';
 import type { A3docOptions } from './connection.js';
@@ -55,10 +55,23 @@ export function a3docConnectorDefinition(
     dispatch: async (ctx, event) => {
       // Each try's outcome goes to the file it sends, so the drive can show a failure and offer a retry.
       // Best effort: telling the drive must never turn a send that worked into one that failed.
-      const tell = (error: string | null, waiting = false) => event.entity.entityType !== 'file' ? Promise.resolve(false) : ctx
-        .invoke(config.journalOperation, { key: `${FAILED_KEY}${event.entity.entityId}`, value: { error, eventId: event.id, ...(waiting ? { waiting } : {}) } })
+      const key = event.entity.entityType === 'file' ? `${FAILED_KEY}${event.entity.entityId}` : null;
+      let requestId: string | undefined;
+      const tell = (error: string | null, waiting = false) => !key ? Promise.resolve(false) : ctx
+        .invoke(config.journalOperation, { key, value: { error, eventId: event.id, requestId: requestId ?? null, ...(waiting ? { waiting } : {}) } })
         .then(() => true, () => false);
       try {
+        ({ requestId } = a3docWriteRequest.parse(event.payload));
+        if (key) {
+          type Destination = { connectionId: string; account: string; folder: string };
+          const { value } = await ctx.invoke<{ value: { requestId?: string | null; destination?: Destination | null } | null }>(config.journalOperation, { key });
+          if (value?.requestId !== requestId || value?.destination === null) return;
+          // The platform binds the connector before Drive records the new destination.
+          const expected = value?.destination;
+          if (expected && (expected.connectionId !== ctx.connection.id || expected.account !== ctx.connection.externalAccountRef || expected.folder !== ctx.scope.options.folder)) {
+            throw new Error('Canopy is changing the a3doc destination. This send is tried again by the platform.');
+          }
+        }
         if (ctx.scope.options.canUpload !== true) throw new ConnectorRefusal('This a3doc user may only read.');
         await dispatchA3docContext(ctx, event, options(ctx.fetch), config.journalOperation);
       } catch (error) {
