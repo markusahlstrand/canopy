@@ -254,3 +254,168 @@ test.describe('repeated hour', () => {
     await expect(row).toHaveCount(0);
   });
 });
+
+test('My Day links select their event and new calendar drafts remain independent', async ({ page }) => {
+  const sites = [
+    { slug: 'home', name: 'Home', icon: 'home' },
+    { slug: 'studio', name: 'Studio' },
+  ];
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 9));
+  await page.addInitScript(() => localStorage.setItem(JSON.stringify(['canopy.v2.group', 'studio', 'ada']), 'Work'));
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/flow-deliveries*', (r) => r.fulfill({ json: { deliveries: [] } }));
+  await page.route('**/api/reads', (r) => {
+    const home = r.request().headers()['x-site'] === 'home';
+    const event = {
+      id: 'same-id',
+      title: home ? 'Swim' : 'Design review',
+      revision: 1,
+      location: '',
+      notes: '',
+      allDay: true,
+      start: '2026-06-16',
+      end: '2026-06-16',
+    };
+    return r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id }: { id: string }) => ({
+            id,
+            result: { events: [event], canWrite: true, tasks: [], steps: [], settings: {}, lists: [] },
+          })),
+      },
+    });
+  });
+  const calendar = page.getByRole('link', { name: 'Calendar' });
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  await page.goto('/v2');
+  await calendar.click();
+  await page.getByRole('button', { name: /Swim/ }).click();
+  await title.fill('Pool draft');
+  await page.goBack();
+  await page.getByRole('button', { name: /Design review/ }).click();
+  await expect(title).toHaveValue('Design review');
+  await expect(page.getByRole('dialog')).toContainText('Studio');
+  await click('Close');
+  await page.getByRole('button', { name: /Swim/ }).click();
+  await expect(title).toHaveValue('Pool draft');
+  await click('Close');
+  await click('Discard');
+  await page.goBack();
+  await click('Personal');
+  await calendar.click();
+  await click('New event');
+  await title.fill('Picnic');
+  await page.goBack();
+  await click('Work');
+  await calendar.click();
+  await click('New event');
+  await expect(title).toHaveValue('');
+  await expect(page.getByRole('dialog')).toContainText('Studio');
+  await title.fill('Workshop');
+  await page.goBack();
+  await click('All');
+  await calendar.click();
+  await expect(title).toHaveValue('Workshop');
+  await page.getByRole('combobox', { name: 'Save to space' }).click();
+  await page.getByRole('option', { name: 'Home', exact: true }).click();
+  await expect(title).toHaveValue('Workshop');
+  await click('Close');
+  await click('Discard');
+  await page.getByRole('button', { name: /Resume draft.*Home.*Picnic/ }).click();
+  await expect(title).toHaveValue('Picnic');
+});
+
+test.describe('independent endpoints in the repeated hour', () => {
+  test.use({ timezoneId: 'Europe/Madrid' });
+  for (const endpoint of ['Start', 'End'] as const) {
+    test('changing only ' + endpoint + ' preserves the other instant', async ({ page }) => {
+      const start = endpoint === 'Start';
+      const repeated = '2026-10-25T01:30:00Z';
+      const event = {
+        id: 'rail',
+        title: 'Train',
+        revision: 1,
+        notes: '',
+        location: '',
+        allDay: false,
+        start: start ? '2026-10-24T23:30:00Z' : repeated,
+        end: start ? repeated : '2026-10-25T02:30:00Z',
+        timeZone: 'Europe/Madrid',
+      };
+      await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+      await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+      await page.route('**/api/reads', (r) =>
+        r.fulfill({
+          json: {
+            answers: r
+              .request()
+              .postDataJSON()
+              .reads.map(({ id }: { id: string }) => ({ id, result: { events: [event], canWrite: true, tasks: [] } })),
+          },
+        }),
+      );
+      await page.route('**/api/events/*', (r) =>
+        r.fulfill({ json: { ...event, ...r.request().postDataJSON(), revision: 2 } }),
+      );
+      await page.goto('/v2/calendar/day/2026-10-25?space=home&event=rail');
+      const time = page.getByRole('textbox', { name: endpoint + ' time' });
+      const save = page.getByRole('button', { name: 'Save event' });
+      if (!start) {
+        await time.fill('02:45');
+        await expect(save).toBeDisabled();
+        await expect(page.getByRole('alert')).toContainText('end after it starts');
+      }
+      await time.fill(start ? '02:40' : '04:00');
+      const request = page.waitForRequest((r) => r.method() === 'PATCH' && r.url().endsWith('/api/events/rail'));
+      await save.click();
+      expect((await request).postDataJSON()).toMatchObject({
+        start: start ? '2026-10-25T00:40:00.000Z' : repeated,
+        end: start ? repeated : '2026-10-25T03:00:00.000Z',
+      });
+    });
+  }
+});
+
+test('a linked edit remains copyable after another tab deletes the event', async ({ page }, info) => {
+  await signIn(page);
+  const title = info.project.name + ' Garden walk';
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.goto('/v2/calendar');
+  await button('New event').click();
+  await page.getByRole('textbox', { name: 'Title' }).fill(title);
+  await page.getByRole('checkbox', { name: 'All day' }).press('Space');
+  await button('Save event').click();
+  await expect(page.getByRole('button', { name: new RegExp(title) })).toBeEnabled();
+  await page.getByRole('link', { name: 'My Day' }).click();
+  await page.getByRole('button', { name: new RegExp(title) }).click();
+  await expect(page).toHaveURL(/event=/);
+  const notes = page.getByRole('textbox', { name: 'Notes' });
+  const text = 'Meet on the south path.\nBring a map.';
+  await notes.fill(text);
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await other.getByRole('button', { name: 'Delete event' }).click();
+  await other.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(other.getByText(/Saving to/)).toHaveCount(0);
+  await expect(other.getByRole('button', { name: new RegExp(title) })).toHaveCount(0);
+  await other.close();
+  await page.bringToFront();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('alert')).toContainText('copy your changes');
+  await expect(notes).toHaveValue(text);
+  await expect(notes).toHaveJSProperty('readOnly', true);
+  await notes.selectText();
+  await expect(button('Save event')).toHaveCount(0);
+  await expect(button('Delete event')).toHaveCount(0);
+  const warns = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await warns()).toBe(true);
+  await button('Discard draft').click();
+  await button('Discard').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(warns).toBe(false);
+});

@@ -20,7 +20,7 @@ export function formOf(event: CalendarEvent | undefined, day: string, at = '09:0
 }
 
 /** The form as the scope stores it, or why it cannot be one. */
-export function inputOf(form: EventForm): EventInput | string {
+export function inputOf(form: EventForm, edit?: { initial: EventForm; original: CalendarEvent }): EventInput | string {
   const title = form.title.trim();
   if (!title) return 'Give the event a title.';
   if (form.allDay) {
@@ -29,9 +29,15 @@ export function inputOf(form: EventForm): EventInput | string {
     return { title, allDay: true, start: form.startDate, end: form.endDate, location: form.location.trim(), notes: form.notes, timeZone: null };
   }
   if (!form.startDate || !form.startTime || !form.endDate || !form.endTime) return 'Choose when it starts and ends.';
-  const start = instantOf(form.startDate, form.startTime), end = instantOf(form.endDate, form.endTime);
+  // Each wall time may occur twice. Only convert the endpoints the user edited.
+  const timed = edit && !edit.initial.allDay ? edit : undefined;
+  const keepStart = timed && form.startDate === timed.initial.startDate && form.startTime === timed.initial.startTime;
+  const keepEnd = timed && form.endDate === timed.initial.endDate && form.endTime === timed.initial.endTime;
+  const start = keepStart ? timed.original.start : instantOf(form.startDate, form.startTime);
+  const end = keepEnd ? timed.original.end : instantOf(form.endDate, form.endTime);
+  const timeZone = keepStart && keepEnd ? timed.original.timeZone : viewerTimeZone();
   if (Date.parse(end) <= Date.parse(start)) return 'The event has to end after it starts.';
-  return { title, allDay: false, start, end, location: form.location.trim(), notes: form.notes, timeZone: viewerTimeZone() };
+  return { title, allDay: false, start, end, location: form.location.trim(), notes: form.notes, timeZone };
 }
 
 /** The height of an hour, in pixels: room for a half-hour event's title. */

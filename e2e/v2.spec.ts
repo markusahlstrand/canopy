@@ -12,7 +12,10 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       json: { principal: r.request().headers()['x-site'] === 'studio' ? viewer : 'ada', user: { name: 'Ada Green' } },
     }),
   );
-  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/sites', (r) => {
+    const current = r.request().headers()['x-site'] ?? 'home';
+    return r.fulfill({ json: sites.map((site) => ({ ...site, current: site.slug === current })) });
+  });
   await page.route('**/api/flow-deliveries*', (r) =>
     r.fulfill({ json: { deliveries: [{ space: 'studio', fileName: 'Garden plans.pdf', flowName: 'Design review' }] } }),
   );
@@ -149,11 +152,15 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByText('Dark mode', { exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
+  await page.goto('/v2/tasks?site=studio');
   await page.getByText(/Sort spaces · 1 not sorted/).click();
   const studio = page.getByRole('combobox', { name: 'Studio' });
   await studio.click();
   await page.getByRole('option', { name: 'Work', exact: true }).click();
-  await page.reload();
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem(JSON.stringify(['canopy.v2.group', 'studio', 'p2']))))
+    .toBe('Work');
+  await page.goto('/v2/tasks?site=home');
   await page.getByText('Work', { exact: true }).first().click();
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);

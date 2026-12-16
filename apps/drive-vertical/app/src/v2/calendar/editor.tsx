@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { formOf, type EventForm } from '../../calendar-model';
+import { formOf, inputOf, type EventForm } from '../../calendar-model';
 import { viewerTimeZone, addDays } from '../../schedule-dates';
 import type { CalendarEvent } from '../../api';
 import type { Space } from '../data';
 import { SidePanel, Confirm } from '../ui';
-import { eventInput, events, type EventChange } from './model';
+import { events, type EventChange } from './model';
 
 export type Draft = {
   space: Space;
@@ -17,12 +17,14 @@ export type Draft = {
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 export function Editor({
   draft,
+  missing,
   targets,
   onClose,
   remember,
 }: {
   remember: (draft: Draft | undefined) => void;
   draft: Draft;
+  missing: boolean;
   targets: Space[];
   onClose: () => void;
 }) {
@@ -40,8 +42,8 @@ export function Editor({
   const [confirm, setConfirm] = useState<'delete' | 'discard'>();
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
 
-  const input = eventInput(form, initial, original);
-  const disabled = !targets.includes(space);
+  const input = inputOf(form, original ? { initial, original } : undefined);
+  const disabled = missing || !targets.includes(space);
   const submit = (remove = false) => {
     if ((original && events(space).pending.has(original.id)) || disabled || (!remove && typeof input === 'string'))
       return;
@@ -60,7 +62,7 @@ export function Editor({
       <wa-input
         label={label}
         type={type}
-        disabled={disabled}
+        readonly={disabled}
         value={form[key]}
         onInput={(e) => {
           const v = value(e);
@@ -97,6 +99,11 @@ export function Editor({
           ))}
         </wa-select>
       )}
+      {missing && (
+        <p role="alert">
+          This event is no longer in this calendar view. You can copy your changes or discard the draft.
+        </p>
+      )}
       <small>
         {original?.timeZone && original.timeZone !== viewerTimeZone()
           ? 'Planned in ' + original.timeZone + '. Shown in your time.'
@@ -120,7 +127,7 @@ export function Editor({
       <wa-textarea
         label="Notes"
         value={form.notes}
-        disabled={disabled}
+        readonly={disabled}
         onInput={(e) => setForm({ ...form, notes: value(e) })}
       />
       {failed && <p role="alert">{failed.error}</p>}
@@ -141,7 +148,12 @@ export function Editor({
           )}
         </div>
       )}
-      {confirm && (
+      {missing && dirty && (
+        <wa-button variant="danger" appearance="plain" onClick={() => setConfirm('discard')}>
+          Discard draft
+        </wa-button>
+      )}
+      {confirm && !(disabled && confirm === 'delete') && (
         <Confirm
           title={confirm === 'delete' ? 'Delete event?' : 'Discard changes?'}
           confirm={confirm === 'delete' ? 'Delete' : 'Discard'}
