@@ -17,7 +17,7 @@ export async function probeA3docSecret(raw: Record<string, string>, options: A3d
     return probeOf({ ok: false, refused: true, error: `incomplete credential: ${fields}` });
   }
   // A candidate from an MFA sign-in is judged by its token alone, so a wrong one is refused, not renewed.
-  return probeWith(clientFor(options.fetch, parsed.data, options, undefined, parsed.data.sessionToken ? 'none' : 'login'), parsed.data.companyCode, !!parsed.data.sessionToken);
+  return probeWith(clientFor(options.fetch, parsed.data, options), parsed.data.companyCode, !!parsed.data.sessionToken);
 }
 
 /** Check the live connection's credential: **Test connection**. */
@@ -29,7 +29,11 @@ export async function probeA3docConnection(host: ScopeHost, connection: Connecti
 /** {@link probeA3docSecret} for a stored credential a vertical-defined connector was handed. */
 export async function probeA3docLive(raw: Readonly<Record<string, string>>, options: A3docOptions): Promise<ConnectionProbe> {
   const secret = a3docSecret.parse(raw);
-  return probeWith(clientFor(options.fetch, secret, options), secret.companyCode, !!secret.sessionToken);
+  const probe = await probeWith(clientFor(options.fetch, secret, options), secret.companyCode, !!secret.sessionToken);
+  // The stored token is the one the person's sign-in gave. The syncs have renewed it since, out of
+  // this check's reach, so a3doc no longer taking it says nothing about the space's own session.
+  return secret.sessionToken && probe.refused
+    ? { ...probe, refused: false, error: 'a3doc has replaced the session of the last sign-in. Whether the space still has one shows in its last sync.' } : probe;
 }
 
 /**
@@ -59,7 +63,7 @@ async function probeWith(client: A3docClient, companyCode: string, hasSession = 
       ],
     });
   } catch (e) {
-    return probeOf({ ok: false, refused: !!client.signInRefusal()?.sure, error: messageOf(e) });
+    return probeOf({ ok: false, refused: !!client.signInRefusal(), error: messageOf(e) });
   }
 }
 

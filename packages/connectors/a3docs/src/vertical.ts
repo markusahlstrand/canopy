@@ -2,6 +2,7 @@ import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
 import { bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
+import { A3docRenewalPendingError, A3docSignInNeededError } from './session.js';
 import { probeA3docLive, probeA3docSecret } from './probe.js';
 import type { A3docOptions } from './connection.js';
 
@@ -54,14 +55,17 @@ export function a3docConnectorDefinition(
     dispatch: async (ctx, event) => {
       // Each try's outcome goes to the file it sends, so the drive can show a failure and offer a retry.
       // Best effort: telling the drive must never turn a send that worked into one that failed.
-      const tell = (error: string | null) => event.entity.entityType !== 'file' ? Promise.resolve() : ctx
-        .invoke(config.journalOperation, { key: `${FAILED_KEY}${event.entity.entityId}`, value: { error, eventId: event.id } })
-        .then(() => undefined, () => undefined);
+      const tell = (error: string | null, waiting = false) => event.entity.entityType !== 'file' ? Promise.resolve(false) : ctx
+        .invoke(config.journalOperation, { key: `${FAILED_KEY}${event.entity.entityId}`, value: { error, eventId: event.id, ...(waiting ? { waiting } : {}) } })
+        .then(() => true, () => false);
       try {
         if (ctx.scope.options.canUpload !== true) throw new ConnectorRefusal('This a3doc user may only read.');
         await dispatchA3docContext(ctx, event, options(ctx.fetch), config.journalOperation);
       } catch (error) {
-        await tell(error instanceof Error ? error.message : String(error));
+        const signedOut = error instanceof A3docSignInNeededError || error instanceof A3docRenewalPendingError;
+        // Without a session there is nothing to retry. The drive holds the file and asks for it anew
+        // once there is one, so this request ends here and none of its tries go to waste.
+        if (await tell(error instanceof Error ? error.message : String(error), signedOut) && signedOut) return;
         throw error;
       }
       await tell(null);

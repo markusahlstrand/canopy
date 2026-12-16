@@ -615,7 +615,8 @@ export const deleteComment = (fileId: string, commentId: string) => call(`/files
 
 export interface FileCategory { id: string | null; confidence: number | null; source: 'ai' | 'person'; versionId: string | null }
 /** A send to the space's source still out, and how its last try went. */
-export interface SourceSend { state: 'sending' | 'failed'; error: string | null; failedAt: string | null; attempts: number }
+/** `waiting`: held until someone signs the space in to its source again; it then goes by itself. */
+export interface SourceSend { state: 'sending' | 'failed' | 'waiting'; error: string | null; failedAt: string | null; attempts: number }
 export interface FileOrigin { flowId: string; sourceScope: string; sourceFileId: string; createdAt: string }
 export interface FileDetails {
   fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean;
@@ -1022,17 +1023,18 @@ export type DriveSource = import('../../src/source-routes').DriveSource;
 export const deleteSite = (slug: string) => call<void>(`/sites/${encodeURIComponent(slug)}`, { method: 'DELETE' });
 /** The source wants a person to sign in again: nothing syncs until someone who manages the space does. */
 export type SourceSignIn = import('../../src/source-routes').SourceSignIn;
-export type ConnectedSource = DriveSource & { signIn?: SourceSignIn };
-export const getSource = () => call<{ source: DriveSource | null; signIn?: SourceSignIn }>('/source')
-  .then(({ source, signIn }): ConnectedSource | null => source && signIn ? { ...source, signIn } : source);
+/** `waiting`: how many files are held until then. */
+export type ConnectedSource = DriveSource & { signIn?: SourceSignIn; waiting?: number };
+export const getSource = () => call<{ source: DriveSource | null; signIn?: SourceSignIn; waiting?: number }>('/source')
+  .then(({ source, signIn, waiting }): ConnectedSource | null => source && signIn ? { ...source, signIn, ...(waiting ? { waiting } : {}) } : source);
 export interface SourceSyncReport { at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }
 /** `backup`: an S3 space's backup folders (see `SourceBackup`); `null` copies everything, or the source has none. */
-export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null; signIn?: SourceSignIn | null; backup?: string[] | null }
+export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null; signIn?: SourceSignIn | null; waiting?: number; backup?: string[] | null }
 export const getSourceStatus = () => call<SourceStatus>('/source/status');
-/** `mfaAddress`: the address a3doc's MFA page ended on, sent with the login to finish a sign-in. */
-export interface SourceLogin { companyCode: string; user: string; password: string; customerId?: string; folder: string; mfaAddress?: string }
+/** `mfaAddress`: the address a3doc's MFA page ended on, sent with the login and its `attempt` to finish a sign-in. */
+export interface SourceLogin { companyCode: string; user: string; password: string; customerId?: string; folder: string; mfaAddress?: string; attempt?: string }
 /** a3doc wants a code first: nothing was connected, and the login is sent again with `mfaAddress`. */
-export interface SourceMfa { mfa: { url: string } }
+export interface SourceMfa { mfa: { url: string; attempt: string } }
 export const isSourceMfa = (result: DriveSource | SourceMfa): result is SourceMfa => 'mfa' in result;
 export interface QontoLogin { provider: 'canopy.qonto'; login: string; secretKey: string }
 /** An S3 bucket (a NAS, MinIO, R2, AWS), the prefix the space mirrors, and the folders copied into Canopy. */

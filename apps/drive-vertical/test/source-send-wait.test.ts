@@ -1,0 +1,299 @@
+/**
+ * Uploads to a3doc while the space is signed out, end to end on a real scope: the drive asks, the
+ * real connector answers, and a person signs in through the space's own route. Only a3doc and the
+ * platform's relay are fake; the relay redelivers a request that failed, as the platform does.
+ * a3doc has no delete, so every test counts the documents that reached it.
+ */
+import { afterEach, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Hono } from 'hono';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { connectionId, domainEvent, instant, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ulid, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { a3docConnectorDefinition, A3DOC_ADDRESS_PROVIDER, A3DOC_MFA_REDIRECTS, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
+import { ROLES } from '@canopy/scope-drive/provision';
+import { ADDRESS, API, COMPANY, CUSTOMER, FakeA3doc, PASSWORD, USER } from '../../../packages/connectors/a3docs/test/fake-a3doc';
+import { mountSource } from '../src/source-routes';
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const REAL_API = 'https://api.a3software.com/WebAPI/v1';
+/** The same fake behind a3doc's real hosts, which are the only ones the sign-in may send a login to. */
+const behindRealHosts = (fetch: FetchLike) => (async (url: string, init?: never) => {
+  const answer = await fetch(url.replace(A3DOC_ADDRESS_PROVIDER, ADDRESS).replace(REAL_API, API), init);
+  return url.startsWith(A3DOC_ADDRESS_PROVIDER) ? Response.json({ URL: REAL_API.replace(/\/v1$/, '') }) : answer;
+}) as unknown as FetchLike;
+
+interface Send { state: string; error: string | null; attempts: number }
+
+async function world() {
+  const dir = mkdtempSync(join(tmpdir(), 'source-send-')); dirs.push(dir);
+  const clock = { now: Date.parse('2026-12-16T10:00:00.000Z') };
+  const host = new SqliteScopeHost({ dir, clock: () => instant.parse(new Date(clock.now).toISOString()) }); host.registerModule(driveModule);
+  const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid()), s = scopeId.parse(ulid());
+  const [owner, other, connection] = [ulid(), ulid(), ulid()].map((id) => principalId.parse(id)) as [ReturnType<typeof principalId.parse>, ReturnType<typeof principalId.parse>, ReturnType<typeof principalId.parse>];
+  await host.admin.createTenant(staff, { id: t, slug: 'a3docs', name: 'a3docs' });
+  await host.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
+  await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'drive' });
+  await host.admin.activateScope(staff, t, s);
+  await host.provisionBlobStore(staff, { tenantId: t, vertical: 'drive', binding: 'BLOBS' });
+  for (const role of ROLES) await host.admin.defineRole(staff, t, role);
+  for (const p of [owner, other, connection]) await host.admin.assignRole(staff, { principalId: p, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
+  await host.admin.grant(staff, { principalId: connection, permission: DRIVE_PERM.landSource, node: { tenantId: t, scopeId: s }, grantedBy: connection });
+  const human = await host.getScope(owner, t, s), second = await host.getScope(other, t, s), asConnection = await host.getScope(connection, t, s);
+  const bytes = await host.attachments(connection, t, s);
+
+  const a3 = new FakeA3doc();
+  const conn = connectionId.parse(ulid());
+  const state = new Map<string, unknown>();
+  const def = a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now) });
+  const ctx: ScopedConnectionContext = {
+    connection: { id: conn, tenantId: t, provider: A3DOC_VERTICAL_PROVIDER, vertical: 'drive', externalAccountRef: COMPANY, expiresAt: null },
+    secret: {}, fetch: a3.fetch,
+    state: {
+      get: async (key) => structuredClone(state.get(key)),
+      put: async (key, value) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
+      list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
+    },
+    scope: { tenantId: t, scopeId: s, operation: 'drive/land-source-change', options: {} },
+    land: async <O>(input: unknown) => asConnection.invoke<O>('drive/land-source-change', input),
+    invoke: async <O>(operation: string, input?: unknown) => asConnection.invoke<O>(operation, input),
+    attachments: {
+      upload: async (input) => bytes.upload({ ...input, body: input.body instanceof Uint8Array ? input.body : new Uint8Array(await new Response(input.body.stream as ReadableStream).arrayBuffer()) }),
+      open: async (id) => {
+        const opened = await bytes.open(id);
+        return opened ? { record: opened.record, contentType: opened.contentType, body: opened.body } : null;
+      },
+    },
+  } as ScopedConnectionContext;
+  /** One platform call: its state writes stay only if it succeeds. */
+  const call = async <T>(fn: () => Promise<T>) => {
+    const before = structuredClone(state);
+    try { return await fn(); } catch (e) { state.clear(); for (const [k, v] of before) state.set(k, v); throw e; }
+  };
+  const sweep = () => call(() => def.sweep!(ctx));
+
+  const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_type, entity_id, payload FROM _substrat_outbox WHERE type = 'a3doc.files-requested' ORDER BY id" })).rows
+    .map(([id, entityType, entityId, payload]) => domainEvent.parse({ id, type: 'a3doc.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: owner, entity: { entityType, entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
+  const settled = new Set<string>(), tries = new Map<string, number>();
+  const dispatch = (event: Awaited<ReturnType<typeof requests>>[number]) => call(() => def.dispatch!(ctx, event));
+  /** Deliver what is out, as the platform does: a request that fails is tried again, eight times in all, then given up. */
+  const deliver = async (rounds = 1) => {
+    for (let i = 0; i < rounds; i++) {
+      for (const event of await requests()) {
+        if (settled.has(event.id)) continue;
+        const n = (tries.get(event.id) ?? 0) + 1; tries.set(event.id, n);
+        await dispatch(event).then(() => settled.add(event.id), () => { if (n >= 8) settled.add(event.id); });
+      }
+    }
+  };
+
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as { secret?: Record<string, string>; options?: Record<string, unknown> };
+    if (path.endsWith('/upsert')) { (ctx as { secret: unknown }).secret = body.secret; return Response.json({ connectionId: conn, created: false, granted: [] }); }
+    if (path.endsWith('/bind')) {
+      ctx.scope.options = await call(() => def.bind!(ctx, body.options!));
+      return Response.json({ connectionId: conn, scopeId: s, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString(), status: 'active' });
+    }
+    if (path.endsWith('/sync')) return Response.json({ bindings: [] });
+    return new Response(null, { status: 404 });
+  }) as typeof fetch;
+  const routes = (scope: typeof human) => {
+    const app = new Hono();
+    mountSource(app, async () => ({ scope, relay: () => ({ controlPlaneUrl: 'https://cp.test', platformSecret: 'secret', tenantId: t, scopeId: s, fetchImpl }) }), { a3docFetch: behindRealHosts(a3.fetch) });
+    return (body: Record<string, unknown>) => app.request('/api/source', { method: 'PUT', body: JSON.stringify({ companyCode: COMPANY, user: USER, password: PASSWORD, customerId: CUSTOMER, folder: 'Facturas', ...body }) });
+  };
+  const connect = routes(human), connectAsOther = routes(second);
+  const begin = async (as = connect) => {
+    const res = await as({});
+    expect(res.status).toBe(202);
+    const { mfa } = await res.json() as { mfa: { attempt: string } };
+    a3.completion = `challenge-${ulid()}`;
+    return { attempt: mfa.attempt, mfaAddress: `${A3DOC_MFA_REDIRECTS.successRedirectUrl}?mfaCompletionId=${a3.completion}` };
+  };
+  /** The whole sign-in, as the settings page does it. */
+  const signIn = async () => { const res = await connect(await begin()); expect(await res.text()).toContain('connectionId'); };
+
+  const upload = async (name: string, text = name) => {
+    const file = await human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name });
+    const a = await bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: name, contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode(text) });
+    await human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: a.id } });
+    await human.invoke('drive/send-source-file', { fileId: file.id });
+    return file.id;
+  };
+  const send = async (fileId: string) => (await human.invoke<{ send: Send | null }>('drive/file-details', { fileId })).send;
+  const waiting = async () => (await human.invoke<{ waiting?: number }>('drive/get-source')).waiting ?? 0;
+  const count = (method: string) => a3.calls.filter((c) => c.method === method).length;
+  /** Everything the scope keeps, to look for secrets in. */
+  const kept = async () => JSON.stringify([
+    (await host.admin.queryScope(staff, t, s, { sql: 'SELECT key, value FROM drive_source_writes' })).rows,
+    (await host.admin.queryScope(staff, t, s, { sql: 'SELECT type, payload FROM _substrat_outbox' })).rows, [...state]]);
+  await connect({}); // first connected while a3doc asked for no code
+  a3.calls.length = 0;
+  return { a3, clock, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
+}
+
+it('holds uploads while signed out, and sends each once by itself after the sign-in', async () => {
+  const w = await world();
+  const queued = await w.upload('Before.pdf'); // asked for while signed in, not delivered yet
+  w.a3.mfa = 2; w.a3.token = null;
+  await expect(w.sweep()).rejects.toThrow('MFA');
+  const asked = w.a3.calls.length;
+  const later = await w.upload('While.pdf');
+  await w.deliver(12);
+
+  for (const id of [queued, later]) expect(await w.send(id)).toMatchObject({ state: 'waiting', attempts: 0, error: expect.stringContaining('Sign in again') });
+  expect(await w.waiting()).toBe(2);
+  expect(w.a3.calls).toHaveLength(asked); // a3doc is not asked at all meanwhile
+  expect(w.a3.docs).toEqual([]);
+
+  await w.signIn();
+  expect(await w.send(queued)).toMatchObject({ state: 'sending' });
+  expect(await w.waiting()).toBe(0);
+  await w.deliver(3);
+  await w.sweep();
+  await w.deliver(3);
+  expect(w.a3.titlesIn(20)).toEqual(['Before.pdf', 'While.pdf']);
+  expect(await w.send(queued)).toBeNull(); // its echo came back
+  // Signing in again sends nothing again.
+  await w.signIn();
+  await w.deliver(3);
+  expect(w.count('Upload')).toBe(2);
+});
+
+it('sends what the previous release had already given up on, and leaves other failures to a person', async () => {
+  const w = await world();
+  const old = await w.upload('Given up.pdf'), refused = await w.upload('Refused.pdf');
+  const [first, second] = await w.requests();
+  // What the connector before this one recorded, try after try.
+  for (let i = 0; i < 8; i++) await w.asConnection.invoke('drive/source-write-journal', { key: `a3doc:failed:${old}`, value: { error: 'a3doc requires this user to confirm sign-in with MFA, which Canopy cannot do yet.', eventId: first!.id } });
+  await w.asConnection.invoke('drive/source-write-journal', { key: `a3doc:failed:${refused}`, value: { error: "a3doc can't create folders", eventId: second!.id } });
+  expect(await w.send(old)).toMatchObject({ state: 'waiting' });
+  expect(await w.send(refused)).toMatchObject({ state: 'failed' });
+
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.signIn();
+  // The platform may still redeliver the old request, before or after the new one.
+  await w.dispatch(first!);
+  const released = (await w.requests()).at(-1)!;
+  expect(released.payload).toMatchObject({ retryOf: first!.id });
+  await w.dispatch(released);
+  await w.dispatch(first!);
+  await w.dispatch(released);
+  expect(w.a3.titlesIn(20)).toEqual(['Given up.pdf']);
+  expect(await w.send(refused)).toMatchObject({ state: 'failed', error: "a3doc can't create folders" });
+});
+
+it('an upload a3doc never answered is looked for before it is sent again', async () => {
+  for (const arrived of [true, false]) {
+    const w = await world();
+    const id = await w.upload('Lost.pdf');
+    w.a3.lostAnswers.push((method) => method === 'Upload');
+    await w.deliver();
+    if (!arrived) w.a3.docs.length = 0; // it never got there
+    w.a3.mfa = 2; w.a3.token = null;
+    await w.deliver();
+    expect(await w.send(id)).toMatchObject({ state: 'waiting', attempts: 1 });
+
+    await w.signIn();
+    await w.deliver();
+    if (!arrived) {
+      // Too soon to know: the request may still be on its way.
+      expect(w.a3.docs).toEqual([]);
+      expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('whether it arrived') });
+      w.clock.now += 3 * 60_000;
+      await w.deliver();
+    }
+    expect(w.a3.titlesIn(20), String(arrived)).toEqual(['Lost.pdf']);
+    expect(w.count('Upload')).toBe(arrived ? 1 : 2);
+  }
+});
+
+it('finds an unanswered upload the gestoría has refiled while the space was signed out', async () => {
+  const w = await world();
+  await w.upload('Moved.pdf');
+  w.a3.lostAnswers.push((method) => method === 'Upload');
+  await w.deliver();
+  w.a3.edit(w.a3.docs[0]!, { ContainersId: [21], DateModified: '17/12/2026 09:00:00' });
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.deliver();
+  w.clock.now += 2 * 24 * 60 * 60_000;
+  await w.signIn();
+  await w.deliver(2);
+  expect(w.count('Upload')).toBe(1);
+});
+
+it('sends a file whose request ended only after the sign-in was recorded', async () => {
+  const w = await world();
+  const id = await w.upload('Late.pdf');
+  const [event] = await w.requests();
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.signIn();
+  // A call that started before the sign-in says now that it found none.
+  await w.asConnection.invoke('drive/source-write-journal', { key: `a3doc:failed:${id}`, value: { error: 'a3doc requires this user to confirm sign-in with MFA.', eventId: event!.id, waiting: true } });
+  expect(await w.human.invoke('drive/get-source')).not.toHaveProperty('signIn');
+  await w.sweep(); // a3doc answers, so the file goes
+  const released = (await w.requests()).at(-1)!;
+  expect(released.id).not.toBe(event!.id);
+  await w.dispatch(released);
+  await w.dispatch(event!);
+  expect(w.a3.titlesIn(20)).toEqual(['Late.pdf']);
+});
+
+it('sends at once after a sign-in what a3doc refused because the session had ended', async () => {
+  const w = await world();
+  const id = await w.upload('Refused.pdf');
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.deliver(); // a3doc answers the upload itself with "no such session"
+  expect(w.count('Upload')).toBe(1);
+  await w.signIn();
+  await w.deliver();
+  expect(w.a3.titlesIn(20)).toEqual(['Refused.pdf']);
+  expect(await w.send(id)).toMatchObject({ state: 'sending', error: null });
+});
+
+it('does not send waiting files to another folder by itself', async () => {
+  const w = await world();
+  const id = await w.upload('Elsewhere.pdf');
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.deliver();
+  expect((await w.connect({ ...await w.begin(), folder: 'Fiscal' })).status).toBe(200);
+  await w.deliver(2);
+  expect(w.a3.docs).toEqual([]);
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
+});
+
+it('takes the pasted address once, from the person who started, for that login, in time', async () => {
+  const w = await world();
+  w.a3.mfa = 2; w.a3.token = null;
+  const over = async (res: Response) => { expect(res.status).toBe(422); expect(await res.text()).toContain('Start again'); };
+
+  const started = await w.begin();
+  const completed = w.count('LoginMfaComplete');
+  // A wrong paste costs nothing; the attempt is still open after it.
+  expect((await w.connect({ ...started, mfaAddress: 'challenge-123456' })).status).toBe(422);
+  await over(await w.connect({ mfaAddress: started.mfaAddress }));
+  await over(await w.connect({ ...started, attempt: ulid() }));
+  await over(await w.connectAsOther(started));
+  expect(w.count('LoginMfaComplete')).toBe(completed);
+  expect((await w.connect(started)).status).toBe(200);
+  await over(await w.connect(started));
+
+  const otherLogin = await w.begin();
+  await over(await w.connect({ ...otherLogin, user: 'someone-else' }));
+  await over(await w.connect(otherLogin)); // used up by that
+  const late = await w.begin();
+  w.clock.now += 16 * 60_000;
+  await over(await w.connect(late));
+  const replaced = await w.begin();
+  await w.begin();
+  await over(await w.connect(replaced));
+  expect(w.count('LoginMfaComplete')).toBe(completed + 1);
+
+  const kept = await w.kept();
+  for (const value of ['challenge-', 'mfaCompletionId', PASSWORD, btoa(PASSWORD), 'tok-secret']) expect(kept, value).not.toContain(value);
+});

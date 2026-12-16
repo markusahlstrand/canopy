@@ -33,10 +33,11 @@ function world(options: { manager?: boolean; prior?: DriveSource | null; backups
     return new Response(null, { status: 404 });
   }) as unknown as typeof fetch;
   const invoke = vi.fn(async (operation: string, input?: unknown) => {
-    if (['drive/source-access', 'drive/record-source', 'drive/clear-source'].includes(operation) && !options.manager) throw new HTTPException(403);
+    if (['drive/source-access', 'drive/source-sign-in', 'drive/record-source', 'drive/clear-source'].includes(operation) && !options.manager) throw new HTTPException(403);
     switch (operation) {
       case 'drive/get-source': return { source, ...(options.signIn ? { signIn: options.signIn } : {}) };
       case 'drive/source-access': return { principal: 'owner', source };
+      case 'drive/source-sign-in': { const { attempt } = input as { attempt?: string }; return { attempt: attempt ?? 'attempt-1', valid: attempt === undefined || attempt === 'attempt-1' }; }
       case 'drive/record-source': return (source = { ...(input as DriveSource), boundAt: 'now' });
       case 'drive/clear-source': source = null; return { ok: true };
     }
@@ -338,14 +339,14 @@ describe('signing in to a3doc', () => {
     const w = world({ manager: true, a3doc: wantsCode });
     const res = await w.connect(LOGIN);
     expect(res.status).toBe(202);
-    expect(await res.json()).toEqual({ mfa: { url: 'https://mfa.wolterskluwer.es/challenge/1' } });
+    expect(await res.json()).toEqual({ mfa: { url: 'https://mfa.wolterskluwer.es/challenge/1', attempt: 'attempt-1' } });
     expect(w.calls).toEqual([]);
     expect(w.source()).toBeNull();
   });
 
   it('finishes with the address the person pasted, and stores the session only with the platform', async () => {
     const w = world({ manager: true, a3doc: wantsCode });
-    const res = await w.connect({ ...LOGIN, mfaAddress: ADDRESS });
+    const res = await w.connect({ ...LOGIN, mfaAddress: ADDRESS, attempt: 'attempt-1' });
     expect(res.status).toBe(200);
     expect(w.a3docCalls).toMatchObject([{ method: 'LoginMfaComplete', body: { mfaCompletionId: 'done-123456', mfaStatus: 2 } }]);
     const { secret } = w.calls[0]!.body as { secret: Record<string, string> };
@@ -360,7 +361,9 @@ describe('signing in to a3doc', () => {
       [{ ...LOGIN, mfaAddress: 'https://a3doc.wolterskluwer.es/mfa/error' }, wantsCode, 'could not confirm the code'],
       [{ ...LOGIN, mfaAddress: 'https://a3doc.wolterskluwer.es/' }, wantsCode, 'not the address of a3doc\u2019s last page'],
       [{ ...LOGIN, mfaAddress: '' }, wantsCode, 'not the address of a3doc\u2019s last page'],
-      [{ ...LOGIN, mfaAddress: ADDRESS.replace('done', 'old') }, wantsCode, 'did not confirm the code'],
+      [{ ...LOGIN, mfaAddress: 'done-123456', attempt: 'attempt-1' }, wantsCode, 'not the address of a3doc\u2019s last page'],
+      [{ ...LOGIN, mfaAddress: ADDRESS }, wantsCode, 'Start again'],
+      [{ ...LOGIN, mfaAddress: ADDRESS.replace('done', 'old'), attempt: 'attempt-1' }, wantsCode, 'did not confirm the code'],
       [LOGIN, () => ({ errorCode: 4, errorMessage: 'Login incorrecto.' }), 'refused this user or password'],
     ];
     for (const [body, a3doc, message] of cases) {
@@ -379,7 +382,7 @@ describe('signing in to a3doc', () => {
       expect(w.calls[0]!.body.secret).toEqual({ companyCode: 'ACME', user: 'ana', password: 'long-password', sessionKey: expect.any(String) });
     }
     const cut = world({ manager: true });
-    expect((await cut.connect({ ...LOGIN, mfaAddress: ADDRESS })).status).toBe(502);
+    expect((await cut.connect({ ...LOGIN, mfaAddress: ADDRESS, attempt: 'attempt-1' })).status).toBe(502);
     expect(cut.calls).toEqual([]);
   });
 

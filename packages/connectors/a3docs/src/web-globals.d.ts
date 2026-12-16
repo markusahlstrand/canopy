@@ -17,3 +17,4 @@ declare const crypto: {
 };
 declare function btoa(data: string): string;
 declare function atob(data: string): string;
+declare function setTimeout(run: (value?: unknown) => void, ms: number): unknown;

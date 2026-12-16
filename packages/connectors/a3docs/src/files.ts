@@ -43,6 +43,9 @@ import {
 import { z } from 'zod';
 import { bytesStream, connectorUploadBody, type ConnectorHandler, type ConnectorOptions, type ScopeHost, type SizedByteStream, type ConnectorContext, type ScopedConnectionContext } from '@substrat-run/kernel';
 import {
+  A3docError,
+  A3docMfaRequiredError,
+  A3docSessionEndedError,
   A3DOC_ROOT_CONTAINER,
   canUploadAs,
   isAmbiguousA3Date,
@@ -52,7 +55,7 @@ import {
   type A3Document,
 } from './client.js';
 import { A3DOC_PROVIDER, a3docSecret, clientFor, nowOf, openA3docConnection, type A3docOptions } from './connection.js';
-import { withA3docSession, type A3docCallOptions } from './session.js';
+import { A3docRenewalPendingError, withA3docSession, type A3docCallOptions } from './session.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
 
@@ -72,6 +75,8 @@ export const a3docWriteRequest = fileSourceWriteRequest.extend({
 export const OVERLAP_MS = 2 * 60 * 60 * 1000;
 /** How often a pass is a full one, whatever the cursor says. */
 export const FULL_PASS_EVERY_MS = 24 * 60 * 60 * 1000;
+/** How long an upload nobody answered may still turn up in a3doc: more than a dispatch may run. */
+const UPLOAD_SETTLE_MS = 150_000;
 /** Documents per page of `GetDocumentsExtended`. */
 export const PAGE_SIZE = 100;
 /** Pages one call reads before it stops and leaves the rest to the next. */
@@ -304,6 +309,8 @@ async function readItems(host: { admin: A3docState }, connectionId: string, bind
 /** The write ledger row for one event. */
 interface WriteLedger {
   status: 'pending' | 'done';
+  /** The drive has asked for the file anew (a `retryOf` this event): this one must not upload any more. */
+  superseded?: boolean;
   startedAt: string;
   files: {
     attachmentId: string;
@@ -378,11 +385,13 @@ async function dispatchFiles(
 
     const key = writeKey(event.id);
     let prior = (await ctx.admin.getConnectorState(conn.id, key)) as WriteLedger | undefined;
+    if (prior?.superseded) return;
     if (!prior && payload.retryOf) {
       // Its attempts and documents carry over: an `attempted` row is reconciled below, a filed one skipped.
       const earlier = (await ctx.admin.getConnectorState(conn.id, writeKey(payload.retryOf))) as WriteLedger | undefined;
       if (earlier) {
-        prior = JSON.parse(JSON.stringify(earlier)) as WriteLedger;
+        const { superseded: _, ...rest } = earlier;
+        prior = JSON.parse(JSON.stringify(rest)) as WriteLedger;
         await ctx.admin.putConnectorState(conn.id, key, prior);
       }
     }
@@ -412,7 +421,13 @@ async function dispatchFiles(
       const extension = dot > 0 ? name.slice(dot + 1) : '';
 
       let documentId: string | null = null;
-      if (row?.attempted) documentId = await adoptOwnUpload(client, row.attempted);
+      if (row?.attempted) {
+        documentId = await adoptOwnUpload(client, row.attempted, binding.containerId);
+        // The earlier request may still be on its way into a3doc, and then uploading now files it twice.
+        if (!documentId && payload.retryOf && nowOf(options).getTime() - Date.parse(row.attempted.at) < UPLOAD_SETTLE_MS) {
+          throw new Error('a3doc did not answer the last upload of this file. Canopy checks in a few minutes whether it arrived before sending it again.');
+        }
+      }
       if (!documentId) {
         if (payload.conflict === 'fail' && (namesHere.has(name) || (await client.findByTitle({ containerId, children: false, title })).length)) {
           throw substratError('conflict', `'${name}' already exists in that a3doc folder`);
@@ -421,9 +436,19 @@ async function dispatchFiles(
           row = { attachmentId: f.attachmentId, name };
           ledger.files.push(row);
         }
+        const before = row.attempted;
         row.attempted = { at: nowOf(options).toISOString(), containerId, title, sha256 };
         await ctx.admin.putConnectorState(conn.id, key, ledger);
-        documentId = await client.upload({ containerIds, customerId, title, extension, bytes });
+        try {
+          documentId = await client.upload({ containerIds, customerId, title, extension, bytes });
+        } catch (error) {
+          // a3doc said no, so this attempt filed nothing and leaves no doubt behind it.
+          if (refusedOutright(error)) {
+            if (before) row.attempted = before; else delete row.attempted;
+            await ctx.admin.putConnectorState(conn.id, key, ledger).catch(() => undefined);
+          }
+          throw error;
+        }
       }
       // Either path above left `row` in the ledger: adopted means it was attempted, uploaded means it was just pushed.
       row!.documentId = documentId;
@@ -434,13 +459,30 @@ async function dispatchFiles(
     await ctx.admin.putConnectorState(conn.id, key, { ...ledger, status: 'done' });
 }
 
-/** The document an earlier attempt made, if one in its container has its title and its bytes. */
-async function adoptOwnUpload(client: A3docClient, attempted: NonNullable<WriteLedger['files'][number]['attempted']>) {
-  for (const doc of await client.findByTitle({ containerId: attempted.containerId, children: false, title: attempted.title })) {
-    const bytes = await client.download(doc.Id);
-    if (bytes && (await sha256Hex(bytes)) === attempted.sha256) return doc.Id;
-  }
-  return null;
+/** Whether a3doc answered an upload with a refusal, the session's included, rather than not at all. */
+const refusedOutright = (error: unknown) => error instanceof A3docRenewalPendingError || error instanceof A3docMfaRequiredError
+  || error instanceof A3docSessionEndedError || (error instanceof A3docError && error.code !== 0);
+
+/**
+ * The document an earlier attempt made, if one in its container has its title and its bytes. A
+ * send can wait days for a sign-in, and the gestoría may have refiled the document by then: so one
+ * anywhere under the bound folder counts too, when a3doc dates it no earlier than the attempt.
+ */
+async function adoptOwnUpload(client: A3docClient, attempted: NonNullable<WriteLedger['files'][number]['attempted']>, boundId: number) {
+  const tried = new Set<string>();
+  const ours = async (docs: A3Document[]) => {
+    for (const doc of docs) {
+      if (tried.has(doc.Id)) continue;
+      tried.add(doc.Id);
+      const bytes = await client.download(doc.Id);
+      if (bytes && (await sha256Hex(bytes)) === attempted.sha256) return doc.Id;
+    }
+    return null;
+  };
+  const since = Date.parse(attempted.at) - 5 * 60_000;
+  return (await ours(await client.findByTitle({ containerId: attempted.containerId, children: false, title: attempted.title })))
+    ?? ours((await client.findByTitle({ containerId: boundId, children: true, title: attempted.title }))
+      .filter((doc) => Date.parse(parseA3Date(doc.DateModified) ?? '') >= since));
 }
 
 /** The container a held folder path names, under the bound folder. */

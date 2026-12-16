@@ -204,17 +204,18 @@ export function fullReadSummary(report: Pick<SourceSyncReport, 'total' | 'read' 
 }
 
 /** Why a3doc wants a person, and what that means for the space. */
-export function signInNote({ reason, since }: SourceSignIn, provider?: string): string {
+export function signInNote({ reason, since }: SourceSignIn, provider?: string, waiting = 0): string {
   const label = sourceLabel(provider);
   const why = reason === 'mfa' ? `${label} now asks for a code when this user signs in.`
     : reason === 'refused' ? `${label} refused the saved login.` : `The ${label} sign-in has ended.`;
-  return `${why} Nothing has synced since ${when(since)}.`;
+  const held = waiting === 1 ? ' 1 file waits to be sent, and goes by itself after a sign-in.' : waiting ? ` ${waiting} files wait to be sent, and go by themselves after a sign-in.` : '';
+  return `${why} Nothing has synced since ${when(since)}.${held}`;
 }
 
 /** In the space itself: files here are no longer kept up to date, and who can fix that. */
-export function SourceSignInBanner({ signIn, provider, onSignIn }: { signIn: SourceSignIn; provider: string; onSignIn?: () => void }) {
+export function SourceSignInBanner({ signIn, provider, waiting, onSignIn }: { signIn: SourceSignIn; provider: string; waiting?: number; onSignIn?: () => void }) {
   return <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
-    <p className="min-w-0 flex-1 basis-60">{signInNote(signIn, provider)}{onSignIn ? '' : ' Ask someone who manages this space to sign in again.'}</p>
+    <p className="min-w-0 flex-1 basis-60">{signInNote(signIn, provider, waiting)}{onSignIn ? '' : ' Ask someone who manages this space to sign in again.'}</p>
     {onSignIn ? <Button type="button" size="sm" onClick={onSignIn}>Sign in again</Button> : null}
   </div>;
 }
@@ -223,10 +224,10 @@ export function SourceSignInBanner({ signIn, provider, onSignIn }: { signIn: Sou
  * Why a connected space holds what it holds, in the order worth reading: a failure, then what the
  * last full read found. Shared by space settings and the empty folder, where the question comes up.
  */
-export function sourceSyncNote({ source, binding, report, signIn }: SourceStatus): { failed: boolean; text: string } | null {
+export function sourceSyncNote({ source, binding, report, signIn, waiting }: SourceStatus): { failed: boolean; text: string } | null {
   if (!source) return null;
   // First: every failure after it only repeats that nobody has signed in.
-  if (signIn) return { failed: true, text: signInNote(signIn, source.provider) };
+  if (signIn) return { failed: true, text: signInNote(signIn, source.provider, waiting) };
   if (binding?.lastError && (!binding.lastSyncedAt || binding.lastError.at > binding.lastSyncedAt)) return { failed: true, text: `Last sync failed ${when(binding.lastError.at)}: ${binding.lastError.message}` };
   if (binding && binding.status !== 'active') return { failed: true, text: `The ${sourceLabel(source.provider)} login needs attention (${binding.status}). Connect again with current details.` };
   if (!report) return { failed: false, text: binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'The first sync is under way. Folders and documents appear here as it lands them.' };
@@ -249,7 +250,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [synced, setSynced] = useState<{ failed: boolean; text: string } | null>(null), [syncing, setSyncing] = useState(false);
   /** Set while a3doc waits for the person to enter its code; the login stays in `form` to be sent again. */
-  const [mfa, setMfa] = useState<{ url: string; address: string } | null>(null);
+  const [mfa, setMfa] = useState<{ url: string; attempt: string; address: string } | null>(null);
   const alive = useRef(true);
   /** A login being typed: only Connect sends it, so nothing around this form may discard it unasked. */
   const formStart = useRef<LoginForm | null>(null);
@@ -288,9 +289,9 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
     if (!form || locked || !formReady) return;
     setBusy(true); setError(null);
     try {
-      const result = await connectSource({ ...loginFormPayload(form), ...(address ? { mfaAddress: address } : {}) });
+      const result = await connectSource({ ...loginFormPayload(form), ...(address && mfa ? { mfaAddress: address, attempt: mfa.attempt } : {}) });
       if (!alive.current) return;
-      if (isSourceMfa(result)) { setMfa({ url: result.mfa.url, address: '' }); return; }
+      if (isSourceMfa(result)) { setMfa({ ...result.mfa, address: '' }); return; }
       closeForm(); setSynced(null); await load(); onChanged();
     } catch (e) { if (alive.current) setError(message(e)); }
     finally { if (alive.current) setBusy(false); }
@@ -326,7 +327,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
             {synced ? <p role="status" className={`text-xs ${synced.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{synced.text}</p> : null}
           </div>
         </div>
-        {signIn && !form ? <SourceSignInBanner signIn={signIn} provider={source.provider} onSignIn={() => { if (!locked) openForm(again()); }}/> : null}
+        {signIn && !form ? <SourceSignInBanner signIn={signIn} provider={source.provider} waiting={status?.waiting} onSignIn={() => { if (!locked) openForm(again()); }}/> : null}
         <p className="text-xs text-muted-foreground">Folders and documents here follow {sourceLabel(source.provider)}, so they can't be renamed, moved or deleted in Canopy. Disconnecting keeps every file, and the space becomes an ordinary one.</p>
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" disabled={locked || !!signIn} onClick={() => void syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</Button>

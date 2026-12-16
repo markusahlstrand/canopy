@@ -1,7 +1,7 @@
 /**
  * Signing a person in from the space itself, outside any connector call: the two halves of a3doc's
- * login form with its MFA page between them. The vertical runs each half in a request of its own
- * and keeps nothing in between; what comes out is the credential to store.
+ * login form with its MFA page between them. The vertical runs each half in a request of its own,
+ * and remembers only that this person started; what comes out is the credential to store.
  */
 import { credentialBoundFetch, deadlineFetch, globalFetch, type FetchLike } from '@substrat-run/kernel';
 import { A3DOC_MFA, A3docError, createA3docClient, readMfaAddress } from './client.js';
@@ -22,12 +22,21 @@ export class A3docSignInRefusedError extends Error {
 
 const SIGN_IN_TIMEOUT_MS = 20_000;
 
+/** The id in the address a person pasted, or a refusal that never repeats what they pasted. */
+export function mfaCompletionOf(address: string): string {
+  const read = readMfaAddress(address);
+  if ('id' in read) return read.id;
+  throw new A3docSignInRefusedError(read.problem === 'failed'
+    ? 'a3doc could not confirm the code. Start again and enter the new code it emails.'
+    : 'That is not the address of a3doc’s last page. Copy all of it, from https:// to the end.');
+}
+
 /**
- * Sign in with `login`, and with `mfaAddress` once the person has passed a3doc's MFA page. Throws
+ * Sign in with `login`, and with `mfaCompletionId` once the person has passed a3doc's MFA page. Throws
  * {@link A3docSignInRefusedError} for a refusal the person can act on, and whatever the transport
  * threw when a3doc could not be reached.
  */
-export async function signInToA3doc(login: A3docLogin, mfaAddress?: string, options: Partial<A3docOptions> = {}): Promise<A3docSignIn> {
+export async function signInToA3doc(login: A3docLogin, mfaCompletionId?: string, options: Partial<A3docOptions> = {}): Promise<A3docSignIn> {
   const client = createA3docClient({
     credentials: login,
     fetch: boundFetch(options.fetch ?? globalFetch, login),
@@ -35,20 +44,14 @@ export async function signInToA3doc(login: A3docLogin, mfaAddress?: string, opti
     ...(options.addressProvider ? { addressProvider: options.addressProvider } : {}),
   });
   try {
-    if (mfaAddress === undefined) {
+    if (mfaCompletionId === undefined) {
       const { mfaStatus, challengeUrl } = await client.beginSignIn();
       // Without MFA the connector signs in by itself, as it always has.
       if (mfaStatus === A3DOC_MFA.NONE || mfaStatus === A3DOC_MFA.OPTIONAL) return { secret: { ...login, sessionKey: newSessionKey() } };
       if (!challengeUrl) throw new A3docSignInRefusedError('a3doc wants a code to confirm this sign-in, but gave no page to enter it on. Check that the user has an email address in a3doc.');
       return { challengeUrl };
     }
-    const read = readMfaAddress(mfaAddress);
-    if ('problem' in read) {
-      throw new A3docSignInRefusedError(read.problem === 'failed'
-        ? 'a3doc could not confirm the code. Start again and enter the new code it emails.'
-        : 'That is not the address of a3doc’s last page. Copy all of it, from https:// to the end.');
-    }
-    const { token } = await client.completeSignIn(read.id);
+    const { token } = await client.completeSignIn(mfaCompletionId);
     return { secret: { ...login, sessionToken: token, sessionKey: newSessionKey() } };
   } catch (error) {
     if (!(error instanceof A3docError)) throw error;

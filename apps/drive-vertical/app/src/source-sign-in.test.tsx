@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SourceSettings, sourceSyncNote } from './source-settings';
 import { DriveScreen } from './drive';
+import { FileAutomation } from './file-automation';
 vi.mock('./live-updates', () => ({ watchDriveChanges: () => () => {} }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
@@ -25,7 +26,7 @@ function platform(answers: (() => Response)[]) {
   }));
   return puts;
 }
-const wantsCode = (n: number) => () => Response.json({ mfa: { url: `https://mfa.example/${n}` } }, { status: 202 });
+const wantsCode = (n: number) => () => Response.json({ mfa: { url: `https://mfa.example/${n}`, attempt: `attempt-${n}` } }, { status: 202 });
 
 it('signs in again through a3doc\'s code page, from the alert to a working source', async () => {
   const puts = platform([wantsCode(1), () => Response.json(source)]), changed = vi.fn();
@@ -56,7 +57,7 @@ it('signs in again through a3doc\'s code page, from the alert to a working sourc
   expect(screen.queryByLabelText(/last page/)).toBeNull();
   expect(puts).toEqual([
     { companyCode: 'ACME', user: 'ana', password: 'pw', folder: 'Facturas' },
-    { companyCode: 'ACME', user: 'ana', password: 'pw', folder: 'Facturas', mfaAddress: ADDRESS },
+    { companyCode: 'ACME', user: 'ana', password: 'pw', folder: 'Facturas', mfaAddress: ADDRESS, attempt: 'attempt-1' },
   ]);
 });
 
@@ -87,6 +88,8 @@ it('starts on the form when someone came to sign in, once', async () => {
 it('puts the needed sign-in before any other sync note', () => {
   const status = { source, signIn: { reason: 'expired' as const, since: signIn.since }, report: null, binding: { status: 'active', lastSyncedAt: null, lastError: { at: signIn.since, message: 'anything' } } };
   expect(sourceSyncNote(status)).toMatchObject({ failed: true, text: expect.stringContaining('The a3doc sign-in has ended.') });
+  expect(sourceSyncNote(status)!.text).not.toContain('wait');
+  expect(sourceSyncNote({ ...status, waiting: 3 })!.text).toContain('3 files wait to be sent, and go by themselves after a sign-in.');
 });
 
 it.each([[true, 'Sign in again'], [false, null]])('says so in the space itself (manager: %s)', async (canManage, button) => {
@@ -98,4 +101,15 @@ it.each([[true, 'Sign in again'], [false, null]])('says so in the space itself (
   else expect(alert.textContent).toContain('Ask someone who manages this space');
   // No folder check either: it could only fail the same way.
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/refresh'))).toBe(false);
+});
+
+it('shows a file held by the sign-in as waiting, with nothing to press, and a failed one with Retry', () => {
+  const details = { fileId: 'f', description: '', labels: [], revision: 0, canWrite: true, send: { state: 'waiting' as const, error: 'a3doc requires this user to confirm sign-in with MFA.', failedAt: signIn.since, attempts: 0 } };
+  const { rerender } = render(<FileAutomation details={details} onChanged={() => {}} />);
+  expect(screen.getByRole('status').textContent).toContain('Waiting for sign-in');
+  expect(screen.getByRole('status').textContent).toContain('goes to a3doc by itself after that');
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+  rerender(<FileAutomation details={{ ...details, send: { ...details.send, state: 'failed' } }} onChanged={() => {}} />);
+  expect(screen.getByRole('alert').textContent).toContain('Not sent to a3doc');
+  expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
 });

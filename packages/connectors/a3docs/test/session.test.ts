@@ -3,7 +3,7 @@ import { attachmentRecord, connectionId, domainEvent, scopeId, tenantId } from '
 import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { createA3docClient, readMfaAddress, A3DOC_MFA_REDIRECTS } from '../src/client.js';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '../src/vertical.js';
-import { newSessionKey, SESSION_KEY, SIGN_IN_KEY, type A3docSignInNeeded } from '../src/session.js';
+import { newSessionKey, RENEWAL_KEY, RENEW_PAUSE_MS, SESSION_KEY, SIGN_IN_KEY, type A3docSignInNeeded, type RenewalClaim } from '../src/session.js';
 import { FakeA3doc, ADDRESS, COMPANY, USER, PASSWORD, CUSTOMER } from './fake-a3doc.js';
 
 const JOURNAL = 'drive/source-write-journal';
@@ -12,7 +12,8 @@ const LOGIN = { companyCode: COMPANY, user: USER, password: PASSWORD };
 /** The platform's side of a hosted call. Unlike state, the journal survives a call that fails. */
 function world() {
   const a3 = new FakeA3doc();
-  const config = { addressProvider: ADDRESS, journalOperation: JOURNAL };
+  const clock = { now: Date.now() };
+  const config = { addressProvider: ADDRESS, journalOperation: JOURNAL, joinWaitMs: 5, now: () => new Date(clock.now) };
   const def = a3docConnectorDefinition(config);
   const state = new Map<string, unknown>(), journal = new Map<string, unknown>();
   const landed: unknown[] = [];
@@ -31,6 +32,9 @@ function world() {
     invoke: async (operation: string, input?: unknown) => {
       if (operation !== JOURNAL) return ctx.land(input);
       const { key, value } = input as { key: string; value?: unknown };
+      // As the drive keeps it: the first claim for a token stands.
+      const held = journal.get(key) as RenewalClaim | undefined;
+      if (key === RENEWAL_KEY && value && held?.dead === (value as RenewalClaim).dead) return { value: structuredClone(held) };
       if (value === null) journal.delete(key); else if (value !== undefined) journal.set(key, structuredClone(value));
       return { value: structuredClone(journal.get(key)) };
     },
@@ -46,7 +50,11 @@ function world() {
   };
   const client = () => createA3docClient({ credentials: LOGIN, fetch: a3.fetch, addressProvider: ADDRESS });
   return {
-    a3, def, ctx, state, journal, landed,
+    a3, def, ctx, state, journal, landed, clock,
+    /** Later than a space must leave between two renewals. */
+    later: () => { clock.now += RENEW_PAUSE_MS + 1_000; },
+    sent: () => [...journal].filter(([key]) => key.startsWith('a3doc:failed:')).map(([, value]) => value),
+    hosted,
     bind: () => call(async () => { ctx.scope.options = await def.bind!(hosted, { folder: 'Facturas' }); }),
     sweep: () => call(() => def.sweep!(hosted)),
     check: () => call(() => a3docFolderChecks(config)(hosted, ['Recibidas'])),
@@ -88,6 +96,7 @@ it('renews an ended session as the web app does, and keeps the new token sealed 
   await w.signIn();
   await w.bind();
   for (let i = 1; i <= 3; i++) {
+    w.later();
     w.a3.token = null; // ended
     await w.sweep();
     expect(w.count('signIn')).toBe(i);
@@ -95,14 +104,14 @@ it('renews an ended session as the web app does, and keeps the new token sealed 
     expect(w.count('signIn')).toBe(i);
   }
   expect(w.a3.token).toMatch(/^tok-secret-/);
-  expect(w.state.get(SESSION_KEY)).toMatchObject({ sealed: expect.any(String) });
+  expect(w.journal.get(SESSION_KEY)).toMatchObject({ sealed: expect.any(String) });
   expect(w.needed()).toBeUndefined();
   // Neither the tokens nor the password rest in the open anywhere the drive or the platform keeps.
   const kept = JSON.stringify([[...w.state], [...w.journal], w.landed]);
   for (const secret of ['tok-secret', PASSWORD, btoa(PASSWORD), w.ctx.secret.sessionKey!]) expect(kept).not.toContain(secret);
 });
 
-it('recovers when the call that renewed the session failed, and its new token was lost', async () => {
+it('keeps a renewed session when the call that renewed it fails', async () => {
   const w = world();
   await w.signIn();
   await w.bind();
@@ -110,10 +119,65 @@ it('recovers when the call that renewed the session failed, and its new token wa
   w.a3.add([21], 'Invoice', 'bytes');
   w.a3.lostAnswers.push((method) => method === 'Download');
   await expect(w.sweep()).rejects.toThrow('answer was lost');
-  expect(w.count('signIn')).toBe(1);
   await w.sweep();
+  expect(w.count('signIn')).toBe(1);
+  expect(w.needed()).toBeUndefined();
+});
+
+it('asks a3doc for one new session however many calls find the old one ended at once', async () => {
+  const w = world();
+  await w.signIn();
+  await w.bind();
+  w.a3.token = null;
+  await Promise.all([w.def.sweep!(w.hosted), w.check(), w.send(), w.check(), w.def.sweep!(w.hosted)]);
+  expect(w.count('signIn')).toBe(1);
+  expect(w.a3.docs).toHaveLength(1);
+  expect(w.needed()).toBeUndefined();
+});
+
+it('asks once for a session a3doc will not renew, from calls at once and after', async () => {
+  const w = world();
+  await w.signIn();
+  await w.bind();
+  w.a3.token = null;
+  w.a3.refresh = { errorCode: 1, errorMessage: 'Error interno.' }; // no reason a3doc's web app knows
+  await Promise.allSettled([w.def.sweep!(w.hosted), w.check(), w.send(), w.check()]);
+  for (let i = 0; i < 5; i++) { w.later(); await w.sweep().catch(() => undefined); await w.send(); await w.check().catch(() => undefined); }
+  expect(w.count('signIn')).toBe(1);
+  expect(w.needed()).toMatchObject({ reason: 'expired', needed: true });
+});
+
+it('does not ask again for a renewal a3doc never answered', async () => {
+  const w = world();
+  await w.signIn();
+  await w.bind();
+  w.a3.token = null;
+  w.a3.lostAnswers.push((method) => method === 'signIn');
+  await expect(w.sweep()).rejects.toThrow('answer was lost');
+  await expect(w.sweep()).rejects.toThrow('in another call');
+  expect(w.needed()).toBeUndefined();
+  w.clock.now += 61_000;
+  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  expect(w.count('signIn')).toBe(1);
+  expect(w.needed()).toMatchObject({ reason: 'expired' });
+});
+
+it('two spaces that end each other\'s session each renew at most once per half hour, and uploads wait meanwhile', async () => {
+  const w = world();
+  await w.signIn();
+  await w.bind();
+  // The fake takes one session per user, so the other space's renewal ends this one's.
+  for (let minute = 0; minute < 60; minute += 5) {
+    w.a3.token = 'tok-other-space';
+    await w.sweep().catch(() => undefined);
+    w.a3.token = 'tok-other-space';
+    await w.check().catch(() => undefined);
+    await w.send();
+    w.clock.now += 5 * 60_000;
+  }
   expect(w.count('signIn')).toBe(2);
   expect(w.needed()).toBeUndefined();
+  expect(w.sent().at(-1)).toMatchObject({ waiting: true, error: expect.stringContaining('within half an hour') });
 });
 
 it('does not use a kept session that is another sign-in\'s, or another space\'s', async () => {
@@ -122,16 +186,17 @@ it('does not use a kept session that is another sign-in\'s, or another space\'s'
   await w.bind();
   w.a3.token = null;
   await w.sweep();
-  expect(w.count('signIn')).toBe(1);
-  // The same sealed row under another space will not open, so the credential's own (old) token is renewed.
-  const scope = w.ctx.scope.scopeId;
+  const kept = w.journal.get(SESSION_KEY);
+  // The same sealed row under another space will not open, so that space has only the credential's own (ended) token.
   w.ctx.scope.scopeId = scopeId.parse(ulid());
-  w.state.set(`a3doc:${w.ctx.scope.scopeId}`, w.state.get(`a3doc:${scope}`));
-  await w.sweep();
-  expect(w.count('signIn')).toBe(2);
+  w.clock.now += 61_000;
+  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  // Nor does a row from another sign-in.
+  w.journal.clear();
+  w.journal.set(SESSION_KEY, kept);
   w.ctx.secret = { ...w.ctx.secret, sessionKey: newSessionKey() };
   await w.sweep();
-  expect(w.count('signIn')).toBe(3);
+  expect(w.count('signIn')).toBe(2);
 });
 
 it('marks a login that needs MFA, stops asking a3doc, and goes on after a person signs in', async () => {
@@ -145,7 +210,9 @@ it('marks a login that needs MFA, stops asking a3doc, and goes on after a person
   const before = w.a3.calls.length;
   await expect(w.sweep()).rejects.toThrow('Sign in again');
   await expect(w.check()).rejects.toThrow('Sign in again');
-  await expect(w.send()).rejects.toThrow('Sign in again');
+  // A send is told to wait, and ends there: an error would have the platform try it again and give up.
+  await w.send();
+  expect(w.sent()).toEqual([{ error: expect.stringContaining('Sign in again'), eventId: expect.any(String), waiting: true }]);
   expect(w.a3.calls).toHaveLength(before);
 
   await w.signIn();
@@ -181,37 +248,6 @@ it('says a changed password as that', async () => {
   expect(w.needed()).toMatchObject({ reason: 'refused', needed: true });
 });
 
-it('asks for a person only after an unexplained refusal repeats', async () => {
-  const w = world();
-  await w.signIn();
-  await w.bind();
-  w.a3.token = null;
-  w.a3.refresh = { errorCode: 1, errorMessage: 'Error interno.' };
-  await expect(w.sweep()).rejects.toThrow();
-  await expect(w.sweep()).rejects.toThrow();
-  expect(w.needed()).toMatchObject({ needed: false, tries: 2 });
-  w.a3.refresh = 'ok';
-  await w.sweep();
-  expect(w.needed()).toBeUndefined();
-
-  w.a3.token = null;
-  w.a3.refresh = { errorCode: 1 };
-  for (let i = 0; i < 3; i++) await expect(w.sweep()).rejects.toThrow();
-  expect(w.needed()).toMatchObject({ needed: true, tries: 3 });
-});
-
-it('a network failure is never a reason to sign in again', async () => {
-  const w = world();
-  await w.signIn();
-  await w.bind();
-  w.a3.token = null;
-  for (let i = 0; i < 5; i++) {
-    w.a3.lostAnswers.push((method) => method === 'signIn');
-    await expect(w.sweep()).rejects.toThrow('answer was lost');
-  }
-  expect(w.needed()).toBeUndefined();
-});
-
 it('refuses a wrong token before it is stored, without trying to renew it', async () => {
   const w = world();
   await w.signIn();
@@ -244,18 +280,32 @@ it('still syncs when the drive cannot keep the mark', async () => {
 });
 
 it('never quotes a sign-in answer it cannot read', async () => {
-  const client = createA3docClient({ credentials: LOGIN, apiBase: 'https://a3.example/v1', renew: 'refresh', fetch: async () => ({ status: 500, text: async () => '{"token":"tok-secret"}' }) });
+  const client = createA3docClient({ credentials: LOGIN, apiBase: 'https://a3.example/v1', session: { token: 'tok-old' }, renew: (_, signIn) => signIn(), fetch: async () => ({ status: 500, text: async () => '{"token":"tok-secret"}' }) });
   const error = await client.signIn().catch((e: Error) => e.message);
   expect(error).toContain('HTTP 500');
   expect(error).not.toContain('tok-secret');
 });
 
-it('reads the address a3doc\'s MFA page ends on, or the bare id', () => {
+it('reads only the completion id, and only from the exact address a3doc\'s MFA page ends on', () => {
   const { successRedirectUrl: ok, errorRedirectUrl: bad } = A3DOC_MFA_REDIRECTS;
   expect(readMfaAddress(` ${ok}?mfaCompletionId=ab%2Fc%3D&x=1#top\n`)).toEqual({ id: 'ab/c=' });
-  expect(readMfaAddress('0123456789-abc')).toEqual({ id: '0123456789-abc' });
   expect(readMfaAddress(`${bad}?error=1`)).toEqual({ problem: 'failed' });
-  for (const text of ['', ok, `${ok}?mfaCompletionId=`, 'https://elsewhere.example/mfa/success?mfaCompletionId=abcdefgh', '123456', `${ok}?mfaCompletionId=%`]) {
+  const query = '?mfaCompletionId=abcdefgh';
+  for (const text of ['', ok, `${ok}?mfaCompletionId=`, `${ok}?mfaCompletionId=%`, `${ok}?mfaCompletionId=a&mfaCompletionId=b`, `${ok}?mfaCompletionId=a%0Ab`, `${ok}?id=1`,
+    'abcdefgh', '0123456789-abc', `${ok}/${query}`, `${ok}/../success${query}`, `${ok.replace('https', 'http')}${query}`, `${ok.replace('.es/', '.es:8443/')}${query}`,
+    `https://a3doc.wolterskluwer.es@elsewhere.example/mfa/success${query}`, `https://elsewhere.example/mfa/success${query}`, `https://a3doc.wolterskluwer.es.elsewhere.example/mfa/success${query}`]) {
     expect(readMfaAddress(text), text).toEqual({ problem: 'unreadable' });
   }
+});
+
+it('a token a3doc stops taking right after a renewal is not renewed again at once', async () => {
+  const w = world();
+  await w.signIn();
+  await w.bind();
+  const fetch = w.ctx.fetch;
+  w.a3.token = null;
+  w.ctx.fetch = (async (url: string, init?: never) => { const answer = await (fetch as (u: string, i?: never) => Promise<Response>)(url, init); w.a3.token = null; return answer; }) as unknown as typeof fetch;
+  await expect(w.sweep()).rejects.toThrow('within half an hour');
+  expect(w.count('signIn')).toBe(1);
+  expect(w.needed()).toBeUndefined();
 });

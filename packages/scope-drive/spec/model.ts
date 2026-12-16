@@ -401,9 +401,12 @@ export const fileCategory = z.object({
 });
 export type FileCategory = z.infer<typeof fileCategory>;
 
-/** A send to the space's source that has not come back yet, and why the last try failed. */
+/**
+ * A send to the space's source that has not come back yet, and why the last try failed. `waiting` is
+ * a send held until someone signs the space in again: it uses no tries and then goes by itself.
+ */
 export const sourceSend = z.object({
-  state: z.enum(['sending', 'failed']), error: z.string().nullable(), failedAt: z.string().nullable(), attempts: z.number().int(),
+  state: z.enum(['sending', 'failed', 'waiting']), error: z.string().nullable(), failedAt: z.string().nullable(), attempts: z.number().int(),
 });
 
 /** The file a flow copied this one from. */
@@ -455,7 +458,7 @@ export type SourceSyncReport = z.infer<typeof sourceSyncReport>;
 /** The source asks for a person: nothing syncs until someone who manages the space signs in again. */
 export const sourceSignIn = z.object({ reason: z.enum(['mfa', 'refused', 'expired']), since: z.string() });
 export type SourceSignIn = z.infer<typeof sourceSignIn>;
-/** What the connector keeps of it. Until `needed`, it is still trying on its own. */
+/** What the connector keeps of it. A mark that is not `needed` asks nobody for anything. */
 export const sourceSignInMark = sourceSignIn.extend({ connectionId: z.string(), needed: z.literal(true) });
 
 /**
@@ -510,7 +513,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|s3:moves$)/).max(200), value: z.unknown().optional() }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|s3:moves$)/).max(200), value: z.unknown().optional() }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -521,7 +524,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** The file source this space is connected to, or null; what members need to know what they may do here. */
   'drive/get-source': {
     summary: 'The file source this space is connected to', permission: 'drive:read',
-    output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional(), signIn: sourceSignIn.optional() }),
+    output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional(), signIn: sourceSignIn.optional(),
+      /** Files held until someone signs in again; absent when there are none. */
+      waiting: z.number().int().optional() }),
     http: { method: 'GET', path: '/source' },
   },
   /**
@@ -531,6 +536,17 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/source-access': {
     summary: 'Authorize a change to the space\'s file source', permission: 'drive:manage',
     output: z.object({ principal: z.string(), source: driveSource.nullable() }),
+  },
+  /**
+   * One person's sign-in to a3doc, across the code a3doc emails them. Without `attempt` it opens one
+   * for `login` (a one-way mark of the company and user), ending an earlier one of theirs. With it,
+   * the attempt is used up, and `valid` only for the person who opened it, the same login, within 15
+   * minutes. Holds neither a password nor anything a3doc gave.
+   */
+  'drive/source-sign-in': {
+    summary: 'Open, or use up, one sign-in to the space\'s file source', permission: 'drive:manage',
+    input: z.object({ login: z.string().length(64), attempt: z.string().max(64).optional() }),
+    output: z.object({ attempt: z.string(), valid: z.boolean() }),
   },
   /** Record a binding the relay made. A different connection makes the old identities ordinary files. */
   'drive/record-source': {

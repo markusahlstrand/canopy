@@ -49,14 +49,15 @@ export const nowOf = (o: Pick<A3docOptions, 'now'>) => (o.now ? o.now() : new Da
 
 /**
  * A client over `fetch` for this credential. `session` is one a later call renewed; without it, a
- * credential from an MFA sign-in starts from the token that sign-in gave.
+ * credential from an MFA sign-in starts from the token that sign-in gave. Such a credential never
+ * signs in by itself: its session ends with its token unless `renew` says how to get the next one.
  */
 export function clientFor(fetchImpl: FetchLike, secret: A3docSecret, options: A3docOptions, session?: A3docSession, renew?: A3docClientConfig['renew']): A3docClient {
   const start = session ?? (secret.sessionToken ? { token: secret.sessionToken } : undefined);
   return createA3docClient({
     credentials: { companyCode: secret.companyCode, user: secret.user, password: secret.password },
     fetch: fetchImpl,
-    renew: renew ?? (secret.sessionToken ? 'refresh' : 'login'),
+    renew: renew ?? (secret.sessionToken ? 'none' : 'login'),
     ...(start ? { session: start } : {}),
     ...(options.apiBase ? { apiBase: options.apiBase } : {}),
     ...(options.addressProvider ? { addressProvider: options.addressProvider } : {}),

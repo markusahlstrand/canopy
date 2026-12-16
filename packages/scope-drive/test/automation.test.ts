@@ -218,6 +218,32 @@ describe('a3doc send failures', () => {
     expect((await w.human.invoke<{ send: unknown }>('drive/file-details', { fileId: a.id })).send).toMatchObject({ state: 'sending' });
   });
 
+  it('closes the request a retry replaces, so a late redelivery of it can send nothing', async () => {
+    const w = await world();
+    const a = await w.upload('Recibo.txt', 'one');
+    await w.human.invoke('drive/record-source', { provider: 'canopy.a3doc', connectionId: 'c', account: 'ACME', folder: 'F', canUpload: true });
+    await w.human.invoke('drive/send-source-file', { fileId: a.id });
+    const journal = (key: string, value?: unknown) => w.connector.invoke<{ value: unknown }>('drive/source-write-journal', { key, ...(value === undefined ? {} : { value }) });
+    const attempted = { status: 'pending', startedAt: 'then', files: [{ attachmentId: 'x', name: 'Recibo.txt' }] };
+    await journal('a3doc:write:evt-1', attempted);
+    await journal(`a3doc:failed:${a.id}`, { error: 'a3doc said no', eventId: 'evt-1' });
+    await w.human.invoke('drive/retry-source-send', { fileId: a.id });
+    // The new request still reads what the old one did; the old one can write no more, nor speak for the file.
+    expect((await journal('a3doc:write:evt-1')).value).toEqual({ ...attempted, superseded: true });
+    await expect(journal('a3doc:write:evt-1', attempted)).rejects.toThrow('asked for again');
+    await journal(`a3doc:failed:${a.id}`, { error: 'again no', eventId: 'evt-1' });
+    expect((await w.human.invoke<{ send: unknown }>('drive/file-details', { fileId: a.id })).send).toMatchObject({ state: 'sending', error: null });
+  });
+
+  it('gives a dead session token one renewal, however often it is claimed', async () => {
+    const w = await world();
+    const claim = async (dead: string, id: string) => (await w.connector.invoke<{ value: { claim: string } }>('drive/source-write-journal', { key: 'a3doc:renewal', value: { mark: 'm', dead, claim: id, at: 'now' } })).value.claim;
+    expect(await Promise.all([claim('one', 'a'), claim('one', 'b'), claim('one', 'c')])).toEqual(['a', 'a', 'a']);
+    expect(await claim('two', 'd')).toBe('d');
+    await expect(w.member.invoke('drive/source-write-journal', { key: 'a3doc:session' })).rejects.toThrow();
+    await expect(w.member.invoke('drive/source-sign-in', { login: 'a'.repeat(64) })).rejects.toThrow();
+  });
+
   it('lets only the connector record a failure', async () => {
     const w = await world();
     await expect(w.member.invoke('drive/source-write-journal', { key: 'a3doc:failed:x', value: { error: 'e' } })).rejects.toThrow();

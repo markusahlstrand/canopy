@@ -33,14 +33,14 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
   const finished = useRef<string | null>(null);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
   /** a3doc waits for a code before it connects the created space; the login is sent again with the address. */
-  const [mfa, setMfa] = useState<{ slug: string; url: string; address: string } | null>(null);
+  const [mfa, setMfa] = useState<{ slug: string; url: string; attempt: string; address: string } | null>(null);
   const connect = async (space: string, value: LoginForm, address?: string) => {
     setConnecting(true);
     try {
-      const result = await connectSource({ ...loginFormPayload(value), ...(address ? { mfaAddress: address } : {}) }, space);
+      const result = await connectSource({ ...loginFormPayload(value), ...(address && mfa ? { mfaAddress: address, attempt: mfa.attempt } : {}) }, space);
       if (!active.current) return;
       setConnectFailed(null);
-      if (isSourceMfa(result)) setMfa({ slug: space, url: result.mfa.url, address: '' });
+      if (isSourceMfa(result)) setMfa({ slug: space, ...result.mfa, address: '' });
       else onCreated(space);
     }
     catch (error) { if (active.current) setConnectFailed({ slug: space, message: error instanceof Error ? error.message || `Could not reach ${loginFormName(value)}.` : String(error) }); }

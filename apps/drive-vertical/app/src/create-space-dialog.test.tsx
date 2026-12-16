@@ -111,7 +111,7 @@ it('connects a new space to a3doc once it exists, then opens it', async () => {
 it('takes a new space through a3doc\'s code page before opening it', async () => {
   const created = vi.fn();
   const answers = [
-    () => new Response(JSON.stringify({ mfa: { url: 'https://mfa.example/1' } }), { status: 202 }),
+    () => new Response(JSON.stringify({ mfa: { url: 'https://mfa.example/1', attempt: 'attempt-1' } }), { status: 202 }),
     () => new Response(JSON.stringify({ detail: 'a3doc did not confirm the code.' }), { status: 422 }),
     () => new Response(JSON.stringify({ provider: 'canopy.a3doc' })),
   ];
@@ -128,6 +128,7 @@ it('takes a new space through a3doc\'s code page before opening it', async () =>
   await waitFor(() => expect(created).toHaveBeenCalledOnce());
   const puts = fetcher.mock.calls.filter(([url]) => url === '/api/source').map(([, init]) => JSON.parse(init!.body as string) as Record<string, unknown>);
   expect(puts.map(put => 'mfaAddress' in put)).toEqual([false, true, true]);
+  expect(puts.map(put => (put as { attempt?: string }).attempt)).toEqual([undefined, 'attempt-1', 'attempt-1']);
 });
 it('keeps the created space when a3doc refuses the login, and offers to open it', async () => {
   const created = vi.fn();

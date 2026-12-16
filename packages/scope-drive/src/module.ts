@@ -1,7 +1,8 @@
 import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
-import { automationHandlers, queueArrival, readCategory, readOrigin, readSend } from './automation.js';
+import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
+import { alsoInKey, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, stopWaiting, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -109,18 +110,16 @@ interface DetailsRow {
   revision: number; updated_at: string; updated_by: string;
 }
 
-/** Stored JSON, or null when it is not: a row an older or interrupted writer left must read as absent. */
-function parsedOrNull(text: string): unknown {
-  try { return JSON.parse(text) as unknown; } catch { return null; }
-}
-
 /**
  * Where a connector keeps its last full read in the source journal. The a3doc connector writes it
  * under the same key (its `SYNC_REPORT_KEY`), and `drive/journal-source-write`'s schema allows it.
  */
 const SYNC_REPORT_KEY = 'a3doc:sync-report';
-/** Where the a3doc connector says it needs a person to sign in (its `SIGN_IN_KEY`); holds no secret. */
-const SIGN_IN_KEY = 'a3doc:sign-in';
+/**
+ * The a3doc connector's session for this space (encrypted by it with a key only its credential
+ * holds; the drive cannot open it) and its claim to renew one. See the connector's `session.ts`.
+ */
+const SESSION_KEY = 'a3doc:session', RENEWAL_KEY = 'a3doc:renewal';
 /** A folder path as a connector binds it: `/Facturas/ ` and `Facturas` are one folder. */
 const sameFolder = (a: string, b: string) => normalFolder(a) === normalFolder(b);
 export const normalFolder = (path: string) => path.split('/').map(s => s.trim()).filter(Boolean).join('/');
@@ -285,6 +284,12 @@ function sourceWrite(ctx: OperationContext, file: { id: string; folder_id: strin
   return { payload, attachmentId: version.blob_ref };
 }
 
+/** A file that waited for a sign-in, as it is asked for now; throws for one that is no longer there to send. */
+function waitingSend(ctx: OperationContext, fileId: string) {
+  const file = liveFile(ctx, fileId);
+  return { ...sourceWrite(ctx, file, 'rename', 'a3doc'), folderId: file.folder_id };
+}
+
 /** A new folder below `parent`, linked for the permission walk; a path already taken is a conflict. */
 function insertFolder(ctx: OperationContext, parent: FolderRow, name: string): FolderRow {
   // A path is the parent's path plus the name. It stays a derived column rather
@@ -390,10 +395,9 @@ const operations = {
     const { payload, attachmentId } = sourceWrite(ctx, file, 'rename', 'a3doc');
     if (attachmentId !== pending.attachment_id) throw substratError('conflict', 'this file changed since it was sent');
     // The failed request's ledger: the connector looks there first, so a document it did file is adopted, not filed again.
-    const failed = ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [`a3doc:failed:${file.id}`])[0];
-    const retryOf = (parsedOrNull(failed?.value ?? '') as { eventId?: unknown } | null)?.eventId;
+    const retryOf = takeFailedRequest(ctx, file.id);
     // The other categories as they are now: a folder gone, or one the caller can no longer write, is left out.
-    const alsoInIds = (parsedOrNull(ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [`a3doc:also-in:${file.id}`])[0]?.value ?? '') as string[] | null) ?? [];
+    const alsoInIds = (readWrite(ctx, alsoInKey(file.id)) as string[] | null) ?? [];
     const alsoIn: string[] = [];
     for (const id of alsoInIds) {
       const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [id])[0];
@@ -401,7 +405,7 @@ const operations = {
       if (folder.id !== file.folder_id && !alsoIn.includes(folder.path)) alsoIn.push(folder.path);
     }
     ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [file.id]);
-    const event = { ...payload, alsoIn, ...(typeof retryOf === 'string' ? { retryOf } : {}) };
+    const event = { ...payload, alsoIn, ...(retryOf ? { retryOf } : {}) };
     ctx.emit({ type: 'a3doc.files-requested', schemaVersion: 1, entity: fileRef(file.id), piiClass: 'none', payload: event });
     return { id: file.id, ...event };
   },
@@ -443,20 +447,18 @@ const operations = {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
     // A send that failed: kept on the file's pending row, where the file shows it and a retry finds it.
     if (input.key.startsWith('a3doc:failed:')) {
-      const failure = input.value as { error?: unknown; eventId?: unknown } | undefined;
-      const fileId = input.key.slice('a3doc:failed:'.length);
-      // `error: null` is the connector saying a later try went through: the file is no longer failing.
-      if (failure && failure.error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
-      if (failure && typeof failure.error === 'string') {
-        ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + 1 WHERE file_id = ?',
-          [failure.error.slice(0, 500), ctx.now(), fileId]);
-        if (typeof failure.eventId === 'string') {
-          ctx.sql.exec('INSERT INTO drive_source_writes (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
-            [`a3doc:failed:${fileId}`, JSON.stringify({ eventId: failure.eventId })]);
-        }
-      }
-      const row = ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [input.key])[0];
-      return { value: row ? parsedOrNull(row.value) : null };
+      recordOutcome(ctx, input.key.slice('a3doc:failed:'.length), input.value);
+      return { value: readWrite(ctx, input.key) };
+    }
+    if (input.key === RENEWAL_KEY && input.value) return { value: claimRenewal(ctx, input.key, input.value) };
+    // a3doc took the space's sign-in: what waited for one goes now.
+    if (input.key === SIGN_IN_KEY && input.value === null) {
+      ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY]);
+      if (sourceOf(ctx)?.provider === 'canopy.a3doc') releaseWaiting(ctx, (id) => waitingSend(ctx, id));
+      return { value: null };
+    }
+    if (input.value !== undefined && input.key.startsWith('a3doc:write:') && isSuperseded(ctx, input.key.slice('a3doc:write:'.length))) {
+      throw substratError('conflict', 'this file has been asked for again since: the older request sends nothing');
     }
     if (input.value !== undefined) {
       const value = JSON.stringify(input.value);
@@ -484,11 +486,21 @@ const operations = {
     const asked = ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY])[0];
     const mark = asked ? sourceSignInMark.safeParse(parsedOrNull(asked.value)).data : undefined;
     const signIn = mark && mark.connectionId === source?.connectionId ? { reason: mark.reason, since: mark.since } : null;
-    return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}) };
+    const waiting = source?.provider === 'canopy.a3doc' ? countWaiting(ctx) : 0;
+    return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}), ...(waiting ? { waiting } : {}) };
   },
   'drive/source-access': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     return { principal: ctx.principal, source: sourceOf(ctx) };
+  },
+  'drive/source-sign-in': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    if (input.attempt === undefined) {
+      const attempt = ulid();
+      openSignInAttempt(ctx, attempt, input.login);
+      return { attempt, valid: true };
+    }
+    return { attempt: input.attempt, valid: useSignInAttempt(ctx, input.attempt, input.login) };
   },
   'drive/record-source': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
@@ -508,12 +520,16 @@ const operations = {
       ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, connection_id = excluded.connection_id, account = excluded.account,
         user_name = excluded.user_name, folder = excluded.folder, can_upload = excluded.can_upload, bound_at = excluded.bound_at`,
       [input.provider, input.connectionId, input.account, input.user ?? null, input.folder, input.canUpload ? 1 : 0, boundAt]);
+    // The same place again is the sign-in its waiting files waited for. Anywhere else is a person's call.
+    if (prior?.connectionId === input.connectionId && prior.account === input.account && sameFolder(prior.folder, input.folder)) {
+      if (input.provider === 'canopy.a3doc') releaseWaiting(ctx, (id) => waitingSend(ctx, id));
+    } else stopWaiting(ctx);
     return { ...input, boundAt };
   },
   'drive/clear-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
-    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY]);
+    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY]);
     return { ok: true as const };
   },
   'drive/request-space': async (ctx, input) => {

@@ -52,8 +52,6 @@ const tokenRefused = (body: { errorCode: number; errorMessage?: string }) =>
   body.errorCode === TOKEN_INVALID || (body.errorCode !== 0 && body.errorMessage?.trim() === SESSION_EXPIRED_MESSAGE);
 /** `errorCode`s of a sign-in that repeating cannot fix: wrong login, blocked user, password to be changed. */
 const LOGIN_REFUSED = new Set([4, 5, 8]);
-/** `errorCode`s about MFA itself: it failed, the user has no address for the code, or it was not entered. */
-const MFA_REFUSED = new Set([95, 96, 97, 98]);
 /** The attribute id the web app filters on to find documents by title. */
 const TITLE_ATTRIBUTE_ID = 3;
 
@@ -87,11 +85,16 @@ export interface A3docClientConfig {
   session?: { apiBase?: string; token: string };
   /**
    * How a new token is had when there is none, or a3doc refuses this one. `login` (the default) is
-   * the login form, which stops at mandatory MFA. `refresh` is the web app's silent refresh, only
-   * for a session a person passed MFA for. `none` never signs in: the token stands or falls.
+   * the login form, which stops at mandatory MFA. `none` never signs in: the token stands or falls.
+   * A function is for a session a person passed MFA for: it is given the token a3doc no longer takes
+   * and the web app's silent refresh (`v1/signIn`), and decides whether that may be called. There is
+   * no way to have the silent refresh without one, because asking it again and again could lock the user.
    */
-  renew?: "login" | "refresh" | "none";
+  renew?: "login" | "none" | A3docRenewal;
 }
+
+/** Answers a token to go on with instead of `deadToken`, or throws. See {@link A3docClientConfig.renew}. */
+export type A3docRenewal = (deadToken: string, signIn: () => Promise<string>) => Promise<string>;
 
 /**
  * Why a3doc will not sign this login in until a person does something: it wants MFA, it refused the
@@ -127,8 +130,7 @@ export class A3docMfaRequiredError extends A3docError {
 
 /** The session a person signed in for has ended, and a3doc gives no new one without them. */
 export class A3docSessionEndedError extends A3docError {
-  /** `sure` is false when a3doc refused without a reason this client knows: it may pass by itself. */
-  constructor(method: string, code = TOKEN_INVALID, readonly sure = true) {
+  constructor(method: string, code = TOKEN_INVALID) {
     super(code, method);
     this.message = "The a3doc session has ended. Sign in again from the space's source settings.";
     this.name = "A3docSessionEndedError";
@@ -136,24 +138,26 @@ export class A3docSessionEndedError extends A3docError {
 }
 
 /**
- * The completion id in what a person pasted after a3doc's MFA page: the address that page ended on,
- * or the bare id. `failed` is a3doc's own "could not be validated" page; `unreadable` is anything else.
+ * The completion id in the address a3doc's MFA page ended on, as a person pasted it. Only that exact
+ * https address is read (compared as text, so no other host, port, user or path passes for it), and
+ * only its one `mfaCompletionId` comes out. `failed` is a3doc's own "could not be validated" page;
+ * `unreadable` is anything else.
  */
 export function readMfaAddress(text: string): { id: string } | { problem: "failed" | "unreadable" } {
-  const pasted = text.trim();
-  const success = A3DOC_MFA_REDIRECTS.successRedirectUrl, error = A3DOC_MFA_REDIRECTS.errorRedirectUrl;
-  const [page = "", query = ""] = pasted.split("#")[0]!.split("?");
-  if (page === error) return { problem: "failed" };
-  if (page === success) {
-    for (const pair of query.split("&")) {
-      const at = pair.indexOf("=");
-      if (at < 0 || pair.slice(0, at) !== "mfaCompletionId") continue;
-      // As the web app reads it: percent-decoded, with a plus sign left as one.
-      try { const id = decodeURIComponent(pair.slice(at + 1)); if (id) return { id }; } catch { /* unreadable */ }
-    }
+  const address = text.trim().split("#")[0]!;
+  const at = address.indexOf("?");
+  const page = at < 0 ? address : address.slice(0, at);
+  if (page === A3DOC_MFA_REDIRECTS.errorRedirectUrl) return { problem: "failed" };
+  if (page !== A3DOC_MFA_REDIRECTS.successRedirectUrl || at < 0) return { problem: "unreadable" };
+  const ids = address.slice(at + 1).split("&").filter((pair) => pair.startsWith("mfaCompletionId=")).map((pair) => pair.slice("mfaCompletionId=".length));
+  if (ids.length !== 1) return { problem: "unreadable" };
+  try {
+    // As the web app reads it: percent-decoded, with a plus sign left as one.
+    const id = decodeURIComponent(ids[0]!);
+    return /^[\x21-\x7e]{1,2000}$/.test(id) ? { id } : { problem: "unreadable" };
+  } catch {
     return { problem: "unreadable" };
   }
-  return /^[\w+/=.~-]{8,2000}$/.test(pasted) ? { id: pasted } : { problem: "unreadable" };
 }
 
 /** One node of `ContainersTree`: a folder. */
@@ -233,8 +237,8 @@ export interface A3docClient {
   upload(input: UploadInput): Promise<string>;
   /** The session this client holds now (possibly one it signed in for), or null before it has one. */
   session(): A3docSession | null;
-  /** Set once a3doc refused to sign this login in for a reason only a person can fix; not `sure` when a3doc did not say why. */
-  signInRefusal(): { reason: A3docSignInReason; sure: boolean } | null;
+  /** Set once a3doc refused to sign this login in, for a reason only a person can fix. */
+  signInRefusal(): A3docSignInReason | null;
 }
 
 /** Roles the web app hides its upload page from (`userRol` 1 and 6). */
@@ -253,7 +257,7 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
   let token: string | null = config.session && (!config.apiBase || !config.session.apiBase || config.session.apiBase === apiBase) ? config.session.token : null;
   const renew = config.renew ?? "login";
   /** The refusal, and the error it came as: a login a3doc refused is never tried twice in one call. */
-  let refusal: { reason: A3docSignInReason; sure: boolean; error: Error } | null = null;
+  let refusal: { reason: A3docSignInReason; error: Error } | null = null;
 
   async function post<T>(url: string, body: unknown, what: string): Promise<T> {
     const res = await doFetch(url, {
@@ -328,7 +332,7 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
     try { encoded = btoa(password); } catch { throw new A3docSessionEndedError("signIn", 0); }
     const body = await post<Envelope & { token?: string }>(`${base}/signIn`, { ...loginBody(), password: encoded }, "signIn");
     if (LOGIN_REFUSED.has(body.errorCode)) throw new A3docError(body.errorCode, "signIn", body.errorMessage);
-    if (body.errorCode || !body.token) throw new A3docSessionEndedError("signIn", body.errorCode, tokenRefused(body) || MFA_REFUSED.has(body.errorCode));
+    if (body.errorCode || !body.token) throw new A3docSessionEndedError("signIn", body.errorCode);
     token = body.token;
     return token;
   }
@@ -337,12 +341,15 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
     if (refusal) throw refusal.error;
     try {
       if (renew === "none") throw new A3docSessionEndedError("UserInfo");
-      return renew === "refresh" ? await refresh() : await login();
+      if (renew === "login") return await login();
+      // A session is only renewed, never started, from here: without a token there is nothing to renew.
+      if (!token) throw new A3docSessionEndedError("UserInfo");
+      return (token = await renew(token, refresh));
     } catch (error) {
       const reason = error instanceof A3docMfaRequiredError ? "mfa" as const
         : error instanceof A3docSessionEndedError ? "expired" as const
         : error instanceof A3docError && LOGIN_REFUSED.has(error.code) ? "refused" as const : null;
-      if (reason) refusal = { reason, sure: !(error instanceof A3docSessionEndedError) || error.sure, error: error as Error };
+      if (reason) refusal = { reason, error: error as Error };
       throw error;
     }
   }
@@ -352,16 +359,9 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
     const base = await resolveApiBase();
     const run = (t: string) => post<T>(`${base}/${method}`, { ...params, token: t }, method);
     let body = await run(token ?? (await signIn()));
-    if (tokenRefused(body)) {
-      body = await run(await signIn());
-      if (tokenRefused(body) && renew === "refresh") {
-        // A new token refused at once. Another call renewing at the same moment can do that, so it is
-        // not sure; but one call does not keep renewing.
-        const error = new A3docSessionEndedError(method, body.errorCode, false);
-        refusal = { reason: "expired", sure: false, error };
-        throw error;
-      }
-    }
+    if (tokenRefused(body)) body = await run(await signIn());
+    // A renewed token refused at once: the renewal's keeper says what happens next, which is not another sign-in.
+    if (tokenRefused(body) && typeof renew === "function") body = await run(await signIn());
     return body;
   }
 
@@ -389,7 +389,7 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
     },
     beginSignIn,
     completeSignIn: (id, mfaStatus = A3DOC_MFA.REQUIRED) => completeSignIn(id, mfaStatus),
-    signInRefusal: () => refusal && { reason: refusal.reason, sure: refusal.sure },
+    signInRefusal: () => refusal?.reason ?? null,
 
     session() {
       return apiBase && token ? { apiBase, token } : null;
