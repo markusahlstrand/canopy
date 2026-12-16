@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { attachmentRecord, connectionId, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
 import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '../src/vertical.js';
-import { SESSION_KEY } from '../src/files.js';
+import { newSessionKey, SESSION_KEY } from '../src/session.js';
 import { FakeA3doc, ADDRESS, COMPANY, USER, PASSWORD, CUSTOMER } from './fake-a3doc.js';
 
 /** The platform's side of a call, as `vertical.test.ts` builds it, plus the drive's view by item id. */
@@ -97,19 +97,21 @@ it('lands a document moved to another folder as moved out, and its new placement
 
 it('signs in once for every folder of a call, and reuses the session on the next call', async () => {
   const w = world();
+  (w.ctx as { secret: unknown }).secret = { ...w.ctx.secret, sessionKey: newSessionKey() };
   w.a3.add([21], 'Invoice', 'bytes');
   await w.bind('Facturas');
-  const afterBind = w.logins();
+  const afterBind = w.logins() - 1;
   await w.sweep();
   expect(w.logins()).toBe(afterBind + 1);
-  expect(w.state.get(SESSION_KEY)).toMatchObject({ token: expect.any(String) });
+  expect(w.state.get(SESSION_KEY)).toMatchObject({ sealed: expect.any(String) });
+  expect(JSON.stringify(w.state.get(SESSION_KEY))).not.toContain('tok-');
 
   await w.check(['Recibidas', '']);
   await w.check(['Recibidas']);
   expect(w.logins()).toBe(afterBind + 1);
 
   // a3doc expires the token: the call signs in once more, carries on, and keeps the new session.
-  (w.a3 as unknown as { token: string }).token = 'expired-elsewhere';
+  w.a3.token = 'expired-elsewhere';
   w.a3.add([21], 'Late invoice', 'bytes');
   expect(await w.check(['Recibidas'])).toEqual([{ path: 'Recibidas', changes: 1, complete: true }]);
   expect(w.logins()).toBe(afterBind + 2);

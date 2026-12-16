@@ -2,7 +2,7 @@ import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
 import { bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
-import { probeA3docSecret } from './probe.js';
+import { probeA3docLive, probeA3docSecret } from './probe.js';
 import type { A3docOptions } from './connection.js';
 
 /** Where a send's failure is reported, per file: the drive keeps it on the file's pending send. */
@@ -10,6 +10,9 @@ export const FAILED_KEY = 'a3doc:failed:';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
 export const A3DOC_VERTICAL_PROVIDER = 'canopy.a3doc';
+
+/** Where the login and session may go: the address provider, and the API it names, always under these. */
+export const A3DOC_HOSTS = ['*.a3software.com', '*.wolterskluwer.es'];
 
 /** Hosted definition: credentials, fetch and scope authority come only from the platform. */
 export function a3docConnectorDefinition(
@@ -23,13 +26,17 @@ export function a3docConnectorDefinition(
       { key: 'user', label: 'User', secret: false },
       // D-81: the password travels only in the login body to the a3doc API, whose host the
       // address provider names at runtime — always under these, the vertical's declared outbound.
-      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: ['*.a3software.com', '*.wolterskluwer.es'] } },
+      { key: 'password', label: 'Password', secret: true, sentTo: { hosts: A3DOC_HOSTS } },
       { key: 'customerId', label: 'Customer NIF/CIF for uploads', secret: false, optional: true },
+      // Set by the space's own sign-in, never typed: the session of a person who passed a3doc's MFA,
+      // and the key that encrypts the tokens it is renewed with. The key is sent nowhere.
+      { key: 'sessionToken', label: 'Session (set when you sign in from the space)', secret: true, optional: true, sentTo: { hosts: A3DOC_HOSTS } },
+      { key: 'sessionKey', label: 'Session key (set when you sign in from the space)', secret: true, optional: true, sentTo: { hosts: [] } },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'], events: [A3DOC_FILES_EVENT],
     probeCandidate: (secret, io) => probeA3docSecret({ ...secret }, options(io.fetch)),
-    probe: (ctx) => probeA3docSecret({ ...ctx.secret }, options(ctx.fetch)),
+    probe: (ctx) => probeA3docLive(ctx.secret, options(ctx.fetch)),
     bind: (ctx, binding) => bindA3docContext({ ...ctx, scope: { ...ctx.scope, options: binding } }, options(ctx.fetch)),
     sweep: async (ctx) => {
       const result = await syncA3docContext(ctx, options(ctx.fetch));
@@ -68,7 +75,7 @@ export function a3docConnectorDefinition(
  * call that signs in at most once. Paths are the space's (`''` is the bound folder).
  */
 export function a3docFolderChecks(
-  config: Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>> = {},
+  config: { journalOperation?: string } & Partial<Pick<A3docOptions, 'apiBase' | 'addressProvider' | 'now'>> = {},
 ): (ctx: ScopedConnectionContext, paths: string[]) => Promise<A3docFolderCheck[]> {
   return (ctx, paths) => checkA3docFoldersContext(ctx, paths, { ...config, fetch: ctx.fetch });
 }

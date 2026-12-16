@@ -49,10 +49,10 @@ import {
   parseA3Date,
   type A3Container,
   type A3docClient,
-  type A3docSession,
   type A3Document,
 } from './client.js';
 import { A3DOC_PROVIDER, a3docSecret, clientFor, nowOf, openA3docConnection, type A3docOptions } from './connection.js';
+import { withA3docSession, type A3docCallOptions } from './session.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
 
@@ -86,8 +86,6 @@ export const FOLDER_PAGES_PER_CHECK = 4;
 export const FOLDER_DOWNLOADS_PER_CALL = 15;
 /** Held documents a folder check asks about one by one when the folder no longer lists them. */
 export const FOLDER_VERIFY_PER_CHECK = 5;
-/** How long a signed-in session is reused across calls before the connector signs in afresh. */
-export const SESSION_REUSE_MS = 30 * 60 * 1000;
 
 // ── state ────────────────────────────────────────────────────────────────────
 
@@ -338,6 +336,7 @@ async function dispatchFiles(
   ctx: { scopeId: string; admin: A3docState; connection(provider: string): Promise<Pick<Awaited<ReturnType<ConnectorContext['connection']>>, 'id' | 'secret' | 'fetch' | 'openAttachmentStream'>> },
   event: DomainEvent,
   options: A3docOptions,
+  session?: A3docClient,
 ): Promise<void> {
     const payload = a3docWriteRequest.parse(event.payload);
     if (payload.conflict === 'replace') {
@@ -354,7 +353,7 @@ async function dispatchFiles(
     if (!customerId) throw new Error('a3doc upload needs a customer: set it on the connection, or bind a folder that has documents');
 
     const items = await readItems(ctx, conn.id, binding);
-    const client = clientFor(conn.fetch, secret, options);
+    const client = session ?? clientFor(conn.fetch, secret, options);
     // The names the sync gave folders first (they may carry a clash suffix); a folder not synced
     // yet is found in a3doc's live tree, under the bound container.
     let tree: A3Container[] | undefined;
@@ -977,7 +976,7 @@ function findContainer(tree: A3Container[], id: number): A3Container | null {
  * A hosted dispatch uses a scope operation for its write journal: call-state writes are committed
  * only on success, but an upload attempt must survive a lost provider answer and a failed call.
  */
-export async function dispatchA3docContext(ctx: ScopedConnectionContext, event: DomainEvent, options: A3docOptions, journalOperation: string): Promise<void> {
+export async function dispatchA3docContext(ctx: ScopedConnectionContext, event: DomainEvent, options: A3docCallOptions, journalOperation: string): Promise<void> {
   const binding = contextBinding(ctx, options);
   const admin = contextState(ctx);
   const durable: A3docState = {
@@ -989,7 +988,7 @@ export async function dispatchA3docContext(ctx: ScopedConnectionContext, event: 
       else await admin.putConnectorState(id, key, value);
     },
   };
-  await dispatchFiles({ scopeId: ctx.scope.scopeId, admin: durable,
+  await withA3docSession(ctx, options, (client) => dispatchFiles({ scopeId: ctx.scope.scopeId, admin: durable,
     connection: async () => ({ id: ctx.connection.id, secret: { ...ctx.secret }, fetch: ctx.fetch,
       openAttachmentStream: async (id) => {
         const opened = await ctx.attachments.open(id);
@@ -997,7 +996,7 @@ export async function dispatchA3docContext(ctx: ScopedConnectionContext, event: 
         return { record: opened.record, contentType: opened.contentType, body: bytesStream(opened.body) };
       },
     }),
-  }, event, options);
+  }, event, options, client));
 }
 
 /** Rebuild provider metadata from the platform's binding; no tenant/scope is read from state. */
@@ -1013,8 +1012,11 @@ function contextBinding(ctx: ScopedConnectionContext, options: A3docOptions): A3
 }
 
 /** Resolve a platform-owned binding, returning only provider options to the platform. */
-export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3docOptions): Promise<Record<string, unknown>> {
-  const client = clientFor(ctx.fetch, a3docSecret.parse(ctx.secret), options);
+export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3docCallOptions): Promise<Record<string, unknown>> {
+  return withA3docSession(ctx, options, (client) => bindWith(client, ctx), true);
+}
+
+async function bindWith(client: A3docClient, ctx: ScopedConnectionContext): Promise<Record<string, unknown>> {
   const folder = typeof ctx.scope.options.folder === 'string' ? ctx.scope.options.folder : '';
   const segments = folder.split('/').map((s) => s.trim()).filter(Boolean);
   const container = containerAtPath(await client.containersTree(), segments);
@@ -1026,7 +1028,7 @@ export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3
 }
 
 /** Adapt a capability scoped by the platform to the shared state and sync engine. */
-export async function syncA3docContext(ctx: ScopedConnectionContext, options: A3docOptions): Promise<A3docSyncResult> {
+export async function syncA3docContext(ctx: ScopedConnectionContext, options: A3docCallOptions): Promise<A3docSyncResult> {
   return runInContext(ctx, options, { maxPages: 1, maxVerify: 5, pageSize: 25 });
 }
 
@@ -1035,12 +1037,12 @@ export async function syncA3docContext(ctx: ScopedConnectionContext, options: A3
  * and ones gone from it, each asked about on its own), within one call's outbound budget. One
  * sign-in serves every folder of the call, and the session is kept for the next call.
  */
-export async function checkA3docFoldersContext(ctx: ScopedConnectionContext, paths: string[], options: A3docOptions): Promise<A3docFolderCheck[]> {
+export async function checkA3docFoldersContext(ctx: ScopedConnectionContext, paths: string[], options: A3docCallOptions): Promise<A3docFolderCheck[]> {
   const result = await runInContext(ctx, options, { pageSize: 25, folders: paths });
   return result.folders ?? [];
 }
 
-async function runInContext(ctx: ScopedConnectionContext, options: A3docOptions, mode: Omit<SyncFilesOptions, keyof A3docOptions>): Promise<A3docSyncResult> {
+async function runInContext(ctx: ScopedConnectionContext, options: A3docCallOptions, mode: Omit<SyncFilesOptions, keyof A3docOptions>): Promise<A3docSyncResult> {
   const resolved = contextBinding(ctx, options);
   const key = bindingKey(ctx.scope.scopeId);
   const previous = await ctx.state.get(key) as A3docBinding | undefined;
@@ -1050,38 +1052,10 @@ async function runInContext(ctx: ScopedConnectionContext, options: A3docOptions,
   if (previous && previous.folder !== resolved.folder && binding.reported) { const { reported: _stale, ...rest } = binding; binding = rest; }
   await ctx.state.put(key, binding);
   const admin = contextState(ctx);
-  const { client, keep } = await sessionClient(ctx, options);
-  const result = await syncFiles({ admin,
+  return withA3docSession(ctx, options, (client) => syncFiles({ admin,
     getConnectorScope: async () => ({ invoke: async <O>(operation: string, input?: unknown) => ctx.invoke<O>(operation, input) }),
     getConnectorAttachments: async () => ({ upload: ctx.attachments.upload }),
-  }, ctx.connection.id, binding, { ...options, ...mode }, client);
-  await keep();
-  return result;
-}
-
-/** Where a call keeps the a3doc session it signed in for, in the platform's connector state for this scope. */
-export const SESSION_KEY = `${KEY}session`;
-interface KeptSession extends A3docSession { login: string; signedInAt: string }
-
-/**
- * A client that starts from the session an earlier call kept, for the same login and for at most
- * {@link SESSION_REUSE_MS}, so a call signs in (`LoginMfaBegin` + `LoginMfaComplete`) only when it
- * has to. The token lives where the credential already does, in the platform's connector state,
- * never in a scope row; a3doc refusing it as expired makes the client sign in once more.
- */
-async function sessionClient(ctx: ScopedConnectionContext, options: A3docOptions) {
-  const secret = a3docSecret.parse(ctx.secret);
-  const login = `${secret.companyCode}\u0000${secret.user}`;
-  const kept = await ctx.state.get(SESSION_KEY) as KeptSession | undefined;
-  const now = nowOf(options).getTime();
-  const reuse = kept && kept.login === login && now - Date.parse(kept.signedInAt) < SESSION_REUSE_MS ? kept : undefined;
-  const client = clientFor(ctx.fetch, secret, options, reuse ? { apiBase: reuse.apiBase, token: reuse.token } : undefined);
-  const keep = async () => {
-    const session = client.session();
-    if (!session || (reuse && reuse.token === session.token && reuse.apiBase === session.apiBase)) return;
-    await ctx.state.put(SESSION_KEY, { ...session, login, signedInAt: nowOf(options).toISOString() } satisfies KeptSession);
-  };
-  return { client, keep };
+  }, ctx.connection.id, binding, { ...options, ...mode }, client));
 }
 
 /** Connection ids are already fenced by the platform; state keys stay scope-local. */

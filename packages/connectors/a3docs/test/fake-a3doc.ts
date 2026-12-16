@@ -32,7 +32,13 @@ export class FakeA3doc {
   role = 5;
   /** `mfaStatus` LoginMfaBegin answers: 0 none, 1 optional, 2 mandatory. */
   mfa = 0;
-  private token: string | null = null;
+  /** The session a3doc takes now. A new sign-in replaces it; null is an ended one. */
+  token: string | null = null;
+  /** The id a person's MFA challenge ended in, until it is used once. */
+  completion: string | null = null;
+  /** What the web app's silent refresh (`signIn`) answers: a new token, or an error. */
+  refresh: 'ok' | { errorCode: number; errorMessage?: string } = 'ok';
+  private issued = 0;
   private code = 1000;
   private clock = Date.UTC(2026, 9, 1, 8, 0, 0);
   readonly docs: FakeDoc[] = [];
@@ -106,10 +112,18 @@ export class FakeA3doc {
     return `${yyyy}${mm}${dd}${time}`;
   }
 
+  private issue(): string {
+    return (this.token = `tok-secret-${++this.issued}`);
+  }
+
   private handle(method: string, body: Record<string, unknown>): unknown {
     const refused = { errorCode: 3, errorMessage: 'Error en los parámetros indicados en la llamada.' };
-    // Real a3doc answers a plain login on signIn (the web app's silent refresh) with errorCode 3.
-    if (method === 'signIn') return refused;
+    // The web app's silent refresh: the same login, with the password base64-encoded. Real a3doc
+    // answers one sent as typed with errorCode 3.
+    if (method === 'signIn') {
+      if (body.password !== btoa(PASSWORD) || body.tenant !== COMPANY || body.user !== USER || body.devicePlatform !== 13) return refused;
+      return this.refresh === 'ok' ? { errorCode: 0, token: this.issue() } : this.refresh;
+    }
     if (method === 'LoginMfaBegin' || method === 'LoginMfaComplete') {
       if (body.devicePlatform !== 13 || body.deviceType !== 0 || body.deviceId !== '123456789123456789123456789') return refused;
       if (body.tenant !== COMPANY || body.user !== USER || body.password !== PASSWORD) {
@@ -119,9 +133,12 @@ export class FakeA3doc {
         if (typeof body.successRedirectUrl !== 'string' || typeof body.errorRedirectUrl !== 'string') return refused;
         return { errorCode: 0, mfaStatus: this.mfa, MfaUiUrl: this.mfa ? 'https://mfa.a3.example/challenge' : '' };
       }
-      if (body.mfaCompletionId !== '' || body.mfaStatus !== this.mfa || this.mfa === 2) return refused;
-      this.token = `tok-${this.calls.length}`;
-      return { errorCode: 0, token: this.token };
+      if (body.mfaStatus !== this.mfa) return refused;
+      if (this.mfa === 2 ? !this.completion || body.mfaCompletionId !== this.completion : body.mfaCompletionId !== '') {
+        return { errorCode: 98, errorMessage: 'No se ha podido validar el código.' };
+      }
+      this.completion = null;
+      return { errorCode: 0, token: this.issue() };
     }
     if (!this.token || body.token !== this.token) return { errorCode: 6, errorMessage: 'El token de seguridad no es válido.' };
     switch (method) {

@@ -1,0 +1,9 @@
+---
+"@canopy/connector-a3docs": minor
+"@canopy/scope-drive": minor
+"@canopy/drive-vertical": minor
+---
+
+A space connected to a3doc works with a3doc's mandatory MFA. "Sign in again" in the space's source settings opens a3doc's own page for the emailed code and finishes with the address that page ends on; creating a space on an a3doc folder takes the same step. The connector then keeps that session, renewing it the way a3doc's web app does, and keeps renewed tokens encrypted.
+
+When a3doc will only accept a person (MFA wanted, login refused, session ended), the space and its settings say so, and Canopy stops calling a3doc until someone signs in again. Logins without MFA keep working. One saved before this release signs in on every sync until it is connected again, because its session is no longer kept unencrypted.

@@ -16,23 +16,31 @@ export async function probeA3docSecret(raw: Record<string, string>, options: A3d
     const fields = parsed.error.issues.map((i) => i.path.join('.')).join(', ');
     return probeOf({ ok: false, refused: true, error: `incomplete credential: ${fields}` });
   }
-  return probeWith(clientFor(options.fetch, parsed.data, options), parsed.data.companyCode);
+  // A candidate from an MFA sign-in is judged by its token alone, so a wrong one is refused, not renewed.
+  return probeWith(clientFor(options.fetch, parsed.data, options, undefined, parsed.data.sessionToken ? 'none' : 'login'), parsed.data.companyCode, !!parsed.data.sessionToken);
 }
 
 /** Check the live connection's credential: **Test connection**. */
 export async function probeA3docConnection(host: ScopeHost, connection: ConnectionRef, options: A3docOptions): Promise<ConnectionProbe> {
   const conn = await openA3docConnection(host.admin, options, connection);
-  return probeWith(conn.client, conn.secret.companyCode);
+  return probeWith(conn.client, conn.secret.companyCode, !!conn.secret.sessionToken);
+}
+
+/** {@link probeA3docSecret} for a stored credential a vertical-defined connector was handed. */
+export async function probeA3docLive(raw: Readonly<Record<string, string>>, options: A3docOptions): Promise<ConnectionProbe> {
+  const secret = a3docSecret.parse(raw);
+  return probeWith(clientFor(options.fetch, secret, options), secret.companyCode, !!secret.sessionToken);
 }
 
 /**
  * Sign in, then read who that is. A refusal from a3doc (an `errorCode` while signing in) is a definite
  * answer about the credential; anything else (a timeout, a page that is not a3doc's JSON) is the
- * probe not being able to tell, which must never block a connect.
+ * probe not being able to tell, which must never block a connect. With a session there is no
+ * sign-in to make: reading who it is tests it, and a3doc refusing it is the same definite answer.
  */
-async function probeWith(client: A3docClient, companyCode: string): Promise<ConnectionProbe> {
+async function probeWith(client: A3docClient, companyCode: string, hasSession = false): Promise<ConnectionProbe> {
   try {
-    await client.signIn();
+    if (!hasSession) await client.signIn();
   } catch (e) {
     // An A3docError is a3doc answering: the address provider knows no such company, or sign-in
     // refused the user and password, or wants MFA. Anything else is the network, and says nothing either way.
@@ -51,7 +59,7 @@ async function probeWith(client: A3docClient, companyCode: string): Promise<Conn
       ],
     });
   } catch (e) {
-    return probeOf({ ok: false, refused: false, error: messageOf(e) });
+    return probeOf({ ok: false, refused: !!client.signInRefusal()?.sure, error: messageOf(e) });
   }
 }
 
