@@ -39,11 +39,13 @@ async function world() {
   const take = (limit = 3) => connector.invoke<{ folders: { folderId: string; path: string }[] }>('drive/source-folder-requests', { limit });
   const checked = (folderId: string, changes: number, error?: string, requeue?: boolean, notice?: string) =>
     connector.invoke<{ refresh: FolderRefresh | null }>('drive/source-folder-checked', { folderId, changes, error, requeue, notice });
+  const updateNotice = (folderId: string, notice: string | null) =>
+    connector.invoke<{ refresh: FolderRefresh | null }>('drive/source-folder-checked', { folderId, changes: 0, notice, noticeOnly: true });
   const settle = (folderId: string, outcome: 'checked' | 'failed', error?: string) =>
     member.invoke<{ refresh: FolderRefresh }>('drive/settle-folder-refresh', { folderId, outcome, ...(error ? { error } : {}) });
   const emitted = async () => Number((await host.admin.queryScope(staff, t, s, { sql: `SELECT COUNT(*) FROM _substrat_outbox WHERE type = 'drive.folder-checked'` })).rows[0]![0]);
   const advance = (byMs: number) => { now += byMs; };
-  return { connect, folder, ask, take, checked, settle, emitted, advance, member, human };
+  return { connect, folder, ask, take, checked, updateNotice, settle, emitted, advance, member, human };
 }
 
 it('asks nothing of a space with no source', async () => {
@@ -161,6 +163,27 @@ it('settles a poll for a source that reads no single folder, but never over a co
   const before = await w.emitted();
   expect((await w.settle(untaken, 'failed', 'late')).refresh.state).toBe('checked');
   expect(await w.emitted()).toBe(before);
+});
+
+it('updates a warning without replacing the check result or settling a pending request', async () => {
+  const w = await world();
+  await w.connect();
+  const id = await w.folder('Facturas');
+  const { refresh: unchecked } = await w.updateNotice(id, '1 item was refused.');
+  expect(unchecked).toMatchObject({ state: 'unchecked', checkedAt: null, notice: '1 item was refused.' });
+  expect((await w.ask(id)).decision).toBe('start');
+  await w.take();
+  const { refresh: checked } = await w.checked(id, 2);
+  w.advance(5_000);
+  expect((await w.updateNotice(id, '2 items were refused.')).refresh).toEqual({ ...checked, notice: '2 items were refused.' });
+
+  await w.ask(id, { force: true });
+  expect((await w.updateNotice(id, null)).refresh).toEqual({ ...checked, state: 'checking' });
+  expect(await w.take()).toEqual({ folders: [{ folderId: id, path: 'Facturas' }] });
+  expect((await w.updateNotice(id, '1 item was refused.')).refresh).toEqual({ ...checked, state: 'checking' });
+  expect(await w.take()).toEqual({ folders: [] });
+  expect((await w.ask(id)).decision).toBe('joined');
+  expect(await w.emitted()).toBe(5);
 });
 
 it('refuses the connector operations to a member, and asking about a folder that does not exist', async () => {

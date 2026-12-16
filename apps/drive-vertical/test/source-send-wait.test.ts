@@ -198,10 +198,10 @@ async function world(legacyBinding = false) {
   /** What the folder says about its last check. */
   const freshness = async (folderId: string) => {
     const { rows } = await host.admin.queryScope(staff, t, s, { sql: `SELECT checked_at, error,
-      (SELECT value FROM drive_source_writes WHERE key = 'drive:folder-notice:' || folder_id)
-      FROM drive_source_refresh WHERE folder_id = '${folderId}'` });
+      (SELECT value FROM drive_source_writes WHERE key = 'drive:folder-notice:' || f.id)
+      FROM drive_folders f LEFT JOIN drive_source_refresh r ON r.folder_id = f.id WHERE f.id = '${folderId}'` });
     const row = rows[0];
-    return row ? { state: row[1] ? 'failed' : 'checked', checkedAt: row[0], error: row[1], notice: row[2] ? JSON.parse(String(row[2])) : null } : null;
+    return row ? { state: row[1] ? 'failed' : row[0] ? 'checked' : 'unchecked', checkedAt: row[0], error: row[1], notice: row[2] ? JSON.parse(String(row[2])) : null } : null;
   };
   /** A version of a person's own: possible only while the space is disconnected. */
   const personWrites = async (name: string, text: string) => {
@@ -753,7 +753,7 @@ it("does not put another document's content over a file of the same name that is
   await w.sweep();
   expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
   expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 }); // the rest still landed
-  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'checked', error: null, notice: expect.stringContaining('1 item was not updated. Invoice.pdf: ') });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'unchecked', checkedAt: null, error: null, notice: expect.stringContaining('1 item was not updated. Invoice.pdf: ') });
   expect(await w.send(id)).toMatchObject({ state: 'sending' });
 
   // Renamed in a3doc meanwhile, it is a file of its own: it must not take the person's along.
@@ -761,7 +761,7 @@ it("does not put another document's content over a file of the same name that is
   await w.sweep();
   expect(await w.shown('Theirs.pdf')).toEqual({ text: 'theirs', versions: 1 });
   expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
-  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'checked', error: null, notice: null });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'unchecked', checkedAt: null, error: null, notice: null });
 
   await w.deliver(2);
   await w.sweep();
@@ -821,7 +821,7 @@ it("leaves a person's own version alone, says so on the folder, and tries again 
   expect(await w.history('Contract.pdf')).toEqual(['one', 'by hand']);
   expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 });
   const folder = await w.folder('Recibidas');
-  expect(await w.freshness(folder)).toMatchObject({ state: 'checked', error: null, notice: expect.stringContaining('Contract.pdf') });
+  expect(await w.freshness(folder)).toMatchObject({ state: 'unchecked', checkedAt: null, error: null, notice: expect.stringContaining('Contract.pdf') });
 
   // Sweeps in between download nothing and announce nothing again.
   const downloads = w.count('Download'), told = (await w.freshness(folder))!.checkedAt;
@@ -878,6 +878,11 @@ it('retries showing and clearing a refusal when a folder check answer is lost', 
   await checkWithLostAnswer();
   expect((await w.freshness(folderId))?.notice).toBeNull();
   await w.sweep();
+  expect(await w.freshness(folderId)).toMatchObject({ state: 'unchecked', checkedAt: null, error: null, notice: expect.stringContaining('Contract.pdf') });
+
+  // The lost answer left the request taken. It can be taken again once the wait expires.
+  w.clock.now += 3 * 60_000;
+  await w.sweep();
   expect(await w.freshness(folderId)).toMatchObject({ state: 'checked', error: null, notice: expect.stringContaining('Contract.pdf') });
 
   w.a3.remove(doc);
@@ -885,6 +890,30 @@ it('retries showing and clearing a refusal when a folder check answer is lost', 
   expect(await w.freshness(folderId)).toMatchObject({ state: 'checked', error: null, notice: expect.stringContaining('Contract.pdf') });
   await w.sweep();
   expect(await w.freshness(folderId)).toMatchObject({ state: 'checked', error: null, notice: null });
+});
+
+it('keeps a failed folder check when the next ordinary page republishes its refusal warning', async () => {
+  const w = await world();
+  const doc = w.a3.add([21], 'Contract', 'one');
+  w.a3.add([20], 'Sibling', 'one');
+  await w.sweep();
+  await w.personWrites('Contract.pdf', 'by hand');
+  w.a3.edit(doc, { bytes: bytesOf('two') });
+  await w.sweep();
+  const folderId = await w.folder('Recibidas');
+  const sibling = ROOT_FOLDER_ID;
+  await w.human.invoke('drive/request-folder-refresh', { folderId, force: true });
+  await w.human.invoke('drive/request-folder-refresh', { folderId: sibling, force: true });
+  w.a3.lostAnswers.push((method) => method === 'GetDocumentsExtended');
+  expect(await w.sweep()).toMatchObject({ more: true });
+  const failed = await w.freshness(folderId);
+  expect(failed).toMatchObject({ state: 'failed', error: expect.stringContaining('answer was lost'), notice: null });
+  expect(await w.freshness(sibling)).toMatchObject({ state: 'checked' });
+
+  for (let i = 0; i < 25; i++) w.a3.add([20], `New ${i}`, 'another file');
+  w.clock.now += 30_000;
+  expect(await w.sweep()).toMatchObject({ more: true, landed: 25 });
+  expect(await w.freshness(folderId)).toEqual({ ...failed, notice: expect.stringContaining('Contract.pdf') });
 });
 
 it.each([false, true])('clears a refusal for a document seen only by a folder check during a paused full pass (edited: %s)', async (edited) => {

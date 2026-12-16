@@ -839,7 +839,7 @@ async function syncFiles(
             const folderId = entry ? fileSourceUpsertAnswer.parse(await upsertFolder(`c${containerId}`, entry, entry)).entity?.entityId : show.rootFolderId;
             if (entry) changes--;
             if (!folderId) continue;
-            await scope.invoke(show.operation, { folderId, changes: 0, notice: notice ?? null });
+            await scope.invoke(show.operation, { folderId, changes: 0, notice: notice ?? null, noticeOnly: true });
           } catch (error) {
             if (!aboutTheItem(error)) throw error;
             continue; // told at the next sync instead

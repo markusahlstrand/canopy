@@ -28,11 +28,12 @@ export function checkedAgo(iso: string, now = Date.now()): string {
 /** What the line says, for the folder's state. `label` names the source ("a3doc"). */
 export function freshnessText(refresh: FolderRefresh | null, label: string, now = Date.now()): string | null {
   if (!refresh) return null;
+  const notice = refresh.notice ? ` ${refresh.notice}` : '';
   switch (refresh.state) {
     case 'checking': return `Checking ${label} for changes…`;
-    case 'checked': return `Checked ${checkedAgo(refresh.checkedAt!, now)}.${refresh.notice ? ` ${refresh.notice}` : ''}`;
-    case 'failed': return `Couldn't check ${label}${refresh.checkedAt ? ` (${checkedAgo(refresh.checkedAt, now)})` : ''}: ${refresh.error ?? 'no reason given'}. Showing what's already here.`;
-    case 'unchecked': return `Not checked against ${label} yet.`;
+    case 'checked': return `Checked ${checkedAgo(refresh.checkedAt!, now)}.${notice}`;
+    case 'failed': return `Couldn't check ${label}${refresh.checkedAt ? ` (${checkedAgo(refresh.checkedAt, now)})` : ''}: ${refresh.error ?? 'no reason given'}. Showing what's already here.${notice}`;
+    case 'unchecked': return `Not checked against ${label} yet.${notice}`;
   }
 }
 
@@ -132,7 +133,7 @@ export function FolderFreshness({ refresh, asking, stalled = false, label, disab
     ? `No answer from ${label} yet. Check now to ask again.`
     : freshnessText(refresh, label, now) ?? (checking ? `Checking ${label} for changes…` : null);
   if (!text) return null;
-  const warning = refresh?.state === 'failed' || (refresh?.state === 'checked' && !!refresh.notice);
+  const warning = refresh?.state === 'failed' || !!refresh?.notice;
   return <div role="status" aria-live="polite" className="-mt-2 mb-3 flex items-center gap-2 text-xs text-muted-foreground" data-testid="folder-freshness">
     <span className={cn('min-w-0 truncate', warning && 'text-amber-700 dark:text-amber-400')} title={text}>{text}</span>
     <button type="button" className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-muted hover:text-foreground disabled:opacity-50"

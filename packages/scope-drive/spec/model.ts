@@ -587,11 +587,12 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /**
    * The connector checked a folder it took (or failed to). `requeue`: a budget stopped the check
    * part way, so the request goes back to wait for the next call instead of reading as checked.
+   * `noticeOnly` updates the warning from an ordinary sweep without answering a check.
    */
   'drive/source-folder-checked': {
     summary: 'Record that the source checked a folder', permission: 'drive:land-source',
     input: z.object({ folderId: z.string(), changes: z.number().int().min(0), error: z.string().max(500).nullable().optional(),
-      notice: z.string().max(500).nullable().optional(), requeue: z.boolean().optional() }),
+      notice: z.string().max(500).nullable().optional(), noticeOnly: z.boolean().optional(), requeue: z.boolean().optional() }),
     output: z.object({ folderId: z.string(), refresh: folderRefresh.nullable() }),
     emits: { entity: 'folder', entityIdFrom: 'folderId', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['folderId'] },
   },
