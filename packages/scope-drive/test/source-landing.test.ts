@@ -280,6 +280,28 @@ it('keeps a connector sync report any member can read, until the source changes'
   expect(await w.member.invoke('drive/get-source')).toEqual({ source: null });
 });
 
+it('says when the source needs a person to sign in, until someone connects it again', async () => {
+  const w = await world();
+  await w.connect();
+  const mark = { connectionId: 'connection', mark: 'abc', reason: 'mfa', since: '2026-12-16T10:00:00.000Z', tries: 1, needed: true };
+  const tell = (value: unknown) => w.stub.invoke('drive/source-write-journal', { key: 'a3doc:sign-in', value });
+  await tell(mark);
+  // Any member is told why nothing syncs, and nothing of the sign-in itself.
+  expect(await w.member.invoke('drive/get-source')).toMatchObject({ signIn: { reason: 'mfa', since: mark.since } });
+  expect((await w.member.invoke<{ signIn: object }>('drive/get-source')).signIn).toEqual({ reason: 'mfa', since: mark.since });
+  for (const other of [{ ...mark, needed: false }, { ...mark, connectionId: 'another-connection' }, { needed: true }, null]) {
+    await tell(other);
+    expect(await w.member.invoke('drive/get-source')).not.toHaveProperty('signIn');
+  }
+  await tell(mark);
+  await w.connect();
+  expect(await w.member.invoke('drive/get-source')).not.toHaveProperty('signIn');
+  await tell(mark);
+  await w.human.invoke('drive/clear-source');
+  expect(await w.member.invoke('drive/get-source')).toEqual({ source: null });
+  await expect(w.member.invoke('drive/source-write-journal', { key: 'a3doc:sign-in', value: mark })).rejects.toThrow();
+});
+
 it('still answers with the source when the stored report does not parse', async () => {
   const w = await world();
   await w.connect();

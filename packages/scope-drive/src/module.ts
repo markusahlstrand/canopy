@@ -56,7 +56,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSyncReport, type DriveSource } from '../spec/model.js';
+import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
 
@@ -119,6 +119,8 @@ function parsedOrNull(text: string): unknown {
  * under the same key (its `SYNC_REPORT_KEY`), and `drive/journal-source-write`'s schema allows it.
  */
 const SYNC_REPORT_KEY = 'a3doc:sync-report';
+/** Where the a3doc connector says it needs a person to sign in (its `SIGN_IN_KEY`); holds no secret. */
+const SIGN_IN_KEY = 'a3doc:sign-in';
 /** A folder path as a connector binds it: `/Facturas/ ` and `Facturas` are one folder. */
 const sameFolder = (a: string, b: string) => normalFolder(a) === normalFolder(b);
 export const normalFolder = (path: string) => path.split('/').map(s => s.trim()).filter(Boolean).join('/');
@@ -479,7 +481,10 @@ const operations = {
     const report = row ? sourceSyncReport.safeParse(parsedOrNull(row.value)) : null;
     // A sweep can finish after a rebind; its report describes the old source, so it is not this one's.
     const current = report?.success && report.data.connectionId === source?.connectionId && sameFolder(report.data.folder, source.folder);
-    return { source, ...(current ? { report: report.data } : {}) };
+    const asked = ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY])[0];
+    const mark = asked ? sourceSignInMark.safeParse(parsedOrNull(asked.value)).data : undefined;
+    const signIn = mark && mark.connectionId === source?.connectionId ? { reason: mark.reason, since: mark.since } : null;
+    return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}) };
   },
   'drive/source-access': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
@@ -496,6 +501,8 @@ const operations = {
     // The same folder again keeps its report: its cursor survives too, so no new full read will replace it.
     const prior = sourceOf(ctx);
     if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
+    // Connecting is the sign-in the old mark asked for.
+    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY]);
     const boundAt = ctx.now();
     ctx.sql.exec(`INSERT INTO drive_source (id, provider, connection_id, account, user_name, folder, can_upload, bound_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, connection_id = excluded.connection_id, account = excluded.account,
@@ -506,7 +513,7 @@ const operations = {
   'drive/clear-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
-    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
+    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY]);
     return { ok: true as const };
   },
   'drive/request-space': async (ctx, input) => {

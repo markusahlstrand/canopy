@@ -452,6 +452,12 @@ export const sourceSyncReport = z.object({
 });
 export type SourceSyncReport = z.infer<typeof sourceSyncReport>;
 
+/** The source asks for a person: nothing syncs until someone who manages the space signs in again. */
+export const sourceSignIn = z.object({ reason: z.enum(['mfa', 'refused', 'expired']), since: z.string() });
+export type SourceSignIn = z.infer<typeof sourceSignIn>;
+/** What the connector keeps of it. Until `needed`, it is still trying on its own. */
+export const sourceSignInMark = sourceSignIn.extend({ connectionId: z.string(), needed: z.literal(true) });
+
 /**
  * Where one folder of a connected space stands against its source: `checking` while a check asked
  * for is under way, then `checked` (or `failed`, with the source's reason) and when.
@@ -504,7 +510,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|s3:moves$)/).max(200), value: z.unknown().optional() }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|s3:moves$)/).max(200), value: z.unknown().optional() }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -515,7 +521,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** The file source this space is connected to, or null; what members need to know what they may do here. */
   'drive/get-source': {
     summary: 'The file source this space is connected to', permission: 'drive:read',
-    output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional() }),
+    output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional(), signIn: sourceSignIn.optional() }),
     http: { method: 'GET', path: '/source' },
   },
   /**
