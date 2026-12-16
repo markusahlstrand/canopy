@@ -1,14 +1,19 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { nameKey, type GraphEntity } from '@canopy/scope-drive/spec/model';
-import { reads, useReads, useRead, type SectionProps, type Space } from '../data';
+import { reads, useReads, type Result, type SectionProps, type Space } from '../data';
+import type { DriveClient } from '../api.generated';
 import { navigate, useRoute } from '../route';
-import { Empty, Loading, ReadError, SpaceLabel } from '../ui';
+import { Empty, Loading, ReadError, SpaceLabel, WriteStatus } from '../ui';
 import { EntityLink, Evidence, matches } from './evidence';
 import { Facts } from './facts';
+import { IdentifierMatches } from './matches';
+import { Merge } from './merge';
+import { Review } from './review';
+import { changes, useMemoryReview } from './model';
 import './style.css';
 
 const kinds = { people: 'Person', organizations: 'Organization', places: 'Place' } as const;
-const tabs = ['people', 'organizations', 'places', 'facts'];
+const tabs = ['people', 'organizations', 'places', 'facts', 'review'];
 type Entry = { space: Space; entity: GraphEntity; documents: number };
 function Directory({ items }: { items: Entry[] }) {
   return (
@@ -29,21 +34,30 @@ function Directory({ items }: { items: Entry[] }) {
     </div>
   );
 }
-function Detail({ space, id, items }: { space: Space; id: string; items: Entry[] }) {
-  const { data, loading, error } = useRead(space, reads.graphEntity({ entityId: id, depth: 2 }));
+type DetailResult = Result<Awaited<ReturnType<DriveClient['graphEntity']>>>;
+function Detail({ result, items, canMerge }: { result: DetailResult; items: Entry[]; canMerge: boolean }) {
+  const { space, data, loading, error } = result;
   if (!data) return loading ? <Loading /> : <ReadError space={space} name="Entity" error={error} />;
   const { entity, connections, claims } = data;
   const key = nameKey(entity.type, entity.name);
-  const similar = items.filter(
-    (i) => i.space !== space && entity.type === i.entity.type && key && nameKey(entity.type, i.entity.name) === key,
-  );
+  const others = items.filter((i) => i.space !== space && entity.type === i.entity.type);
+  const similar = others.filter((i) => key && nameKey(entity.type, i.entity.name) === key);
   return (
     <>
       <ReadError space={space} name="Entity" error={error} />
-      <h2>{entity.name}</h2>
+      <h1 className="entity-name">{entity.name}</h1>
       <small>
-        {entity.type} · {space.site.name} · {entity.status}
+        {entity.type} · {space.site.name}
+        {entity.status === 'suggested' ? ' · Suggested' : ''}
       </small>
+      {canMerge && !error && (
+        <Merge
+          key={JSON.stringify([space.site.slug, entity.id])}
+          space={space}
+          entity={entity}
+          items={items.filter((i) => i.space === space)}
+        />
+      )}
       {(['accepted', 'suggested'] as const).map((status) => {
         const rows = claims.filter((c) => c.status === status);
         if (!rows.length && status === 'suggested') return null;
@@ -54,7 +68,7 @@ function Detail({ space, id, items }: { space: Space; id: string; items: Entry[]
               {rows.length ? (
                 rows.map((c) => (
                   <div className="row" key={c.id}>
-                    <Evidence space={space} claim={c} />
+                    <Evidence space={space} claim={c} self={entity.id} />
                   </div>
                 ))
               ) : (
@@ -87,17 +101,56 @@ function Detail({ space, id, items }: { space: Space; id: string; items: Entry[]
           <Directory items={similar} />
         </>
       )}
+      {!error && (
+        <IdentifierMatches
+          key={JSON.stringify([space.site.slug, entity.id])}
+          entity={entity}
+          claims={claims}
+          candidates={others.filter((i) => !similar.includes(i))}
+        />
+      )}
     </>
   );
 }
+const title = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
+type Origin = { tab: string; scroll: number; link: HTMLAnchorElement };
 export default function Memory({ visible }: SectionProps) {
   const { path, query } = useRoute();
   const tab = path[0] ?? 'people';
   const [search, setSearch] = useState('');
-  const results = useReads(tab === 'facts' ? [] : visible, reads.graphEntities({ limit: 500 }));
+  const [origin, remember] = useState<Origin>();
+  const detail = tab === 'entity';
+  const list = detail ? origin?.tab : tab;
+  useLayoutEffect(() => {
+    if (detail || !origin) return;
+    if (origin.tab !== tab) {
+      remember(undefined);
+      return;
+    }
+    // navigate() scrolls to the top after dispatching the route change.
+    const frame = requestAnimationFrame(() => {
+      if (origin.link.getClientRects().length) {
+        origin.link.focus({ preventScroll: true });
+        window.scrollTo(0, origin.scroll);
+      }
+      remember(undefined);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [tab, detail, origin]);
+  const review = useMemoryReview(visible);
+  const count = review.reduce((n, r) => n + (r.error ? 0 : (r.count ?? 0)), 0);
+  const incomplete = review.some((r) => r.atLimit || r.error || r.loading);
+  const results = useReads(tab === 'facts' || tab === 'review' ? [] : visible, reads.graphEntities({ limit: 500 }));
   const items = results.flatMap(({ space, data }) => data?.entities.map((item) => ({ ...item, space })) ?? []);
   const space = visible.find((s) => s.site.slug === query.get('space'));
-  const kind = kinds[tab as keyof typeof kinds];
+  const id = query.get('id');
+  const [selected] = useReads(
+    detail && space && id ? [space] : [],
+    reads.graphEntity({ entityId: id ?? '', depth: 2 }),
+  );
+  const activeTab = detail ? Object.entries(kinds).find(([, type]) => type === selected?.data?.entity.type)?.[0] : tab;
+  const backTab = origin?.tab ?? activeTab ?? 'people';
+  const kind = kinds[list as keyof typeof kinds];
   const filtered = items
     .filter((i) => i.entity.type === kind && matches(i.entity.name + ' ' + i.space.site.name, search))
     .sort((a, b) => a.entity.name.localeCompare(b.entity.name));
@@ -106,21 +159,26 @@ export default function Memory({ visible }: SectionProps) {
     <>
       <nav className="tools" aria-label="Memory views">
         {tabs.map((t) => (
-          <wa-button
-            size="small"
+          <button
+            type="button"
             key={t}
-            variant={tab === t ? 'brand' : 'neutral'}
-            appearance={tab === t ? 'filled' : 'outlined'}
+            aria-pressed={activeTab === t ? 'true' : 'false'}
             onClick={() => {
-              setSearch('');
+              if (t !== list) setSearch('');
               navigate('/v2/memory/' + t);
             }}
           >
-            {t[0]!.toUpperCase() + t.slice(1)}
-          </wa-button>
+            {title(t)}
+            {t === 'review' && count > 0 ? ' ' + count + (incomplete ? '+' : '') : ''}
+          </button>
         ))}
       </nav>
-      {tab !== 'entity' && (
+      {detail && (
+        <wa-button size="small" appearance="plain" onClick={() => navigate('/v2/memory/' + backTab)}>
+          ← Back to {title(backTab)}
+        </wa-button>
+      )}
+      {!detail && (
         <wa-input
           type="search"
           className="wa-visually-hidden-label"
@@ -130,6 +188,38 @@ export default function Memory({ visible }: SectionProps) {
           onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
         />
       )}
+      {visible.map((s) => {
+        const queue = changes(s);
+        const conflict = Array.from(queue.pending.values()).find((c) => c.refusal === 409 && c.reason);
+        const failed = review.find((r) => r.space === s)?.error;
+        if (!queue.pending.size && (!failed || tab === 'review')) return null;
+        return (
+          <div key={s.site.slug}>
+            {tab !== 'review' && <ReadError name="Review count" space={s} error={failed} />}
+            {conflict ? (
+              <wa-callout variant="danger" role="alert">
+                {s.site.name} · {conflict.title} · {conflict.reason}{' '}
+                <wa-button size="small" onClick={() => queue.discard(conflict.id)}>
+                  Discard
+                </wa-button>
+              </wa-callout>
+            ) : (
+              <WriteStatus queue={queue} disabled={!!failed} />
+            )}
+            {Array.from(queue.pending.values()).map(
+              (c) =>
+                c !== conflict &&
+                c.error &&
+                c.reason &&
+                c.reason !== c.error && (
+                  <p role="alert" key={c.id}>
+                    {s.site.name} · {c.reason}
+                  </p>
+                ),
+            )}
+          </div>
+        );
+      })}
       {results.map((r) => (
         <ReadError key={r.space.site.slug} space={r.space} name="Directory" error={r.error} />
       ))}
@@ -139,26 +229,41 @@ export default function Memory({ visible }: SectionProps) {
         .map((r) => (
           <small key={r.space.site.slug}>Showing the first 500 entities in {r.space.site.name}.</small>
         ))}
-      {tab === 'entity' ? (
-        space && query.get('id') ? (
-          <Detail space={space} id={query.get('id')!} items={items} />
+      {detail &&
+        (selected ? (
+          <Detail
+            canMerge={results.some((r) => r.space === space && !r.error && r.data?.canMerge)}
+            result={selected}
+            items={items}
+          />
         ) : (
           <Empty>Entity unavailable in the visible spaces.</Empty>
-        )
-      ) : tab === 'facts' ? (
-        visible.map((s) => (
-          <section key={s.site.slug}>
-            <h2>{s.site.name}</h2>
-            <Facts space={s} query={search} />
-          </section>
-        ))
-      ) : filtered.length ? (
-        <Directory items={filtered} />
-      ) : (
-        !busy && <Empty>No matching {tab} in the visible spaces.</Empty>
-      )}
+        ))}
+      <div
+        hidden={detail}
+        onClickCapture={(e) => {
+          const link = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[data-entity]');
+          if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey)
+            remember({ tab, scroll: window.scrollY, link });
+        }}
+      >
+        {list === 'review' ? (
+          <Review results={review} query={search} />
+        ) : list === 'facts' ? (
+          visible.map((s) => (
+            <section key={s.site.slug}>
+              <h2>{s.site.name}</h2>
+              <Facts space={s} query={search} />
+            </section>
+          ))
+        ) : filtered.length ? (
+          <Directory items={filtered} />
+        ) : (
+          list && !busy && <Empty>No matching {list} in the visible spaces.</Empty>
+        )}
+      </div>
       <p className="muted">
-        For extraction, review and merging, open <a href="/">Canopy v1</a>.
+        For document extraction and backfill, open <a href="/">Canopy v1</a>.
       </p>
     </>
   );

@@ -1,16 +1,20 @@
 import { test, expect } from '@playwright/test';
+import { signIn } from './support';
+test.use({ locale: 'en-GB' });
 
 test('Memory keeps evidence and matching names in their own spaces', async ({ page }, info) => {
   const sites = [
     { name: 'Home', slug: 'home', icon: 'home' },
     { name: 'Studio', slug: 'studio', icon: 'folder' },
   ];
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
   let denied = false;
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
   await page.route('**/api/reads', (r) => {
     const home = r.request().headers()['x-site'] === 'home';
     const entity = { id: 'one', name: 'Robin Vale', type: 'Person', status: 'accepted' };
+    const alias = { ...entity, id: 'other', name: 'R. Pine' };
     const org = { id: 'two', name: 'Linden Press', type: 'Organization', status: 'accepted' };
     const place = { id: 'three', name: 'Willow Park', type: 'Place', status: 'accepted' };
     const fileName = home ? 'Garden club.pdf' : 'Print order.pdf';
@@ -30,20 +34,57 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
       confidence: 0.97,
       replaces: [],
     };
+    const otherClaim = {
+      ...claim,
+      subject: { kind: 'entity', entity: alias },
+      object: { ...claim.object, value: 'editor@example.org', display: 'editor@example.org' },
+    };
+    const dismissed = { ...claim, id: 'r', status: 'rejected', decidedAt: '2025-03-19T15:00:00Z' };
     const answers = r
       .request()
       .postDataJSON()
-      .reads.map(({ operation, id }: { operation: string; id: string }) =>
+      .reads.map(({ operation, id, input }: { operation: string; id: string; input?: { entityId: string } }) =>
         home && denied
           ? { id, problem: { status: 403 } }
           : {
               id,
               result:
                 operation === 'drive/graph-entities'
-                  ? { entities: [entity, org, place].map((entity) => ({ entity, documents: 1 })), canMerge: home }
-                  : operation === 'drive/list-subtree-files'
-                    ? { entries: [{ id: 'doc' }], next: null }
-                    : { entity, claims: [claim], connections: home ? [] : [{ entity: org, depth: 2 }], canWrite: home },
+                  ? {
+                      entities: [
+                        entity,
+                        org,
+                        place,
+                        ...(home
+                          ? [alias]
+                          : Array.from({ length: 25 }, (_, i) => ({
+                              ...entity,
+                              id: 'person' + i,
+                              name: 'Alex Vale ' + i,
+                            }))),
+                      ].map((entity) => ({
+                        entity,
+                        documents: 1,
+                      })),
+                      canMerge: home,
+                    }
+                  : operation === 'drive/graph-entity' && input?.entityId === 'other'
+                    ? { entity: alias, claims: [otherClaim], connections: [] }
+                    : operation === 'drive/list-subtree-files'
+                      ? { entries: [{ id: 'doc' }], next: null }
+                      : {
+                          entity,
+                          claims:
+                            operation === 'drive/file-graph'
+                              ? [claim, dismissed]
+                              : operation === 'drive/graph-suggestions'
+                                ? home
+                                  ? [{ ...claim, status: 'suggested' }]
+                                  : []
+                                : [claim],
+                          connections: home ? [] : [{ entity: org, depth: 2 }],
+                          canWrite: home,
+                        },
             },
       );
     return r.fulfill({ json: { answers } });
@@ -53,12 +94,27 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     await page.goto('/v2/memory');
     const robin = page.getByRole('link', { name: 'Robin Vale' });
     await expect(robin).toHaveCount(2);
+    const search = page.getByRole('searchbox', { name: 'Search Memory' });
+    await search.fill('Vale');
+    await robin.last().focus();
+    const position = await page.evaluate(() => scrollY);
+    expect(position).toBeGreaterThan(0);
+    await robin.last().press('Enter');
+    await expect(page.getByRole('heading', { name: 'Robin Vale', level: 1 })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'People', pressed: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Review 1' })).toBeVisible();
+    await expect(page.getByText('Email: editor@example.org')).toBeVisible();
+    await expect(page.locator('.evidence').getByRole('link', { name: 'Robin Vale' })).toHaveCount(0);
+    await page.getByRole('button', { name: /Back to People/ }).click();
+    await expect(search).toHaveValue('Vale');
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(position);
+    await expect(robin.last()).toBeFocused();
     await robin.last().press('Enter');
     await expect(page.getByText('editor@example.org', { exact: true })).toBeVisible();
     await expect(page.getByText('robin@example.org', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Print order.pdf' })).toHaveAttribute('href', /site=studio&file=doc/);
     await expect(page.getByText('Similar names in other spaces')).toBeVisible();
-    await expect(page.getByText(/Applied 2026-03-12 · Recorded 2026-03-16/)).toBeVisible();
+    await expect(page.getByText(/Applied 12 Mar · Recorded 16 Mar/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (process.env.V2_SHOTS)
       await page.screenshot({
@@ -68,15 +124,178 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
         fullPage: info.project.name === 'desktop',
       });
   }
+  await page.getByRole('button', { name: 'Check 1 more' }).click();
+  await expect(page.getByRole('link', { name: 'R. Pine' })).toHaveAttribute('href', /space=home&id=other/);
+  await expect(page.getByText('Home · Same email')).toBeVisible();
   await page.getByRole('button', { name: 'Facts', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toBeVisible();
+  await page.getByText('Rejected · Garden club.pdf (1)').click();
+  await expect(page.getByText('Rejected 19 Mar 2025').first()).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search Memory' }).fill('editor');
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toHaveCount(0);
-  await expect(page.getByRole('link', { name: 'Print order.pdf' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Print order.pdf' }).first()).toBeVisible();
   denied = true;
   await page.getByRole('button', { name: 'Organizations' }).click();
   await expect(page.getByText(/Home · Directory · Access refused/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Linden Press' })).toHaveCount(1);
   await page.getByRole('button', { name: 'Places' }).click();
   await expect(page.getByRole('link', { name: 'Willow Park' })).toBeVisible();
+});
+
+test('Review compares readable sources, retries safely and merges only within the selected space', async ({ page }) => {
+  const sites = [
+    { name: 'Home', slug: 'home', icon: 'home' },
+    { name: 'Studio', slug: 'studio', icon: 'folder' },
+  ];
+  const entity = { id: 'a', type: 'Organization', name: 'Willow Books', status: 'accepted' };
+  const alias = { ...entity, id: 'b', name: 'Willow Books Ltd', status: 'suggested' };
+  const address = (display: string) => ({ kind: 'value', valueKind: 'text', value: display, display });
+  const proposal = {
+    id: 'new',
+    subject: { kind: 'entity', entity },
+    predicate: 'address',
+    object: address('7 Tree Walk'),
+    fileId: 'invoice',
+    fileName: 'New invoice.pdf',
+    versionId: 'v4',
+    quote: 'Office at 7 Tree Walk',
+    confidence: 0.91,
+    validTime: '2026-04-04',
+    ingestTime: '2026-04-12',
+    status: 'suggested',
+    replaces: ['Unverified raw value'],
+  };
+  const current = {
+    ...proposal,
+    id: 'old',
+    object: address('4 Pine Road'),
+    fileId: 'receipt',
+    fileName: 'Receipt.pdf',
+    versionId: 'v1',
+    quote: 'Office at 4 Pine Road',
+    status: 'accepted',
+    replaces: [],
+  };
+  const phone = {
+    ...proposal,
+    id: 'phone',
+    predicate: 'telephone',
+    object: address('555-0101'),
+    quote: null,
+    replaces: [],
+  };
+  const keys: string[] = [];
+  let writable = false,
+    capped = false;
+  let accepted = false,
+    rejected = false,
+    merged = false,
+    attempts = 0;
+  const open = () => [...(accepted ? [] : [proposal]), ...(rejected ? [] : [phone])];
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/reads', (r) => {
+    const home = r.request().headers()['x-site'] === 'home';
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(({ operation, id }: { operation: string; id: string }) => {
+        const claims = home ? open() : [phone];
+        if (capped && home && operation === 'drive/graph-suggestions')
+          return { id, result: { claims: Array.from({ length: 100 }, (_, i) => ({ ...phone, id: String(i) })) } };
+        if (operation === 'drive/graph-entities')
+          return {
+            id,
+            result: {
+              entities: (home && !merged ? [entity, alias] : [entity]).map((entity) => ({ entity, documents: 1 })),
+              canMerge: home,
+            },
+          };
+        if (operation === 'drive/graph-entity')
+          return {
+            id,
+            result: { entity, claims: accepted ? [{ ...proposal, status: 'accepted' }] : [current], connections: [] },
+          };
+        return { id, result: { claims, canWrite: home } };
+      });
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/files/invoice', (r) =>
+    r.fulfill({ json: { file: { current_version_id: 'v4' }, canWrite: writable } }),
+  );
+  for (const record of [entity, alias]) {
+    await page.route('**/api/graph/entities/' + record.id + '?*', (r) => r.fulfill({ json: { entity: record } }));
+  }
+  await page.route('**/api/files/invoice/graph', (r) => r.fulfill({ json: { claims: open(), canWrite: writable } }));
+  await page.route('**/api/files/invoice/graph/decisions', (r) => {
+    expect(r.request().headers()['x-site']).toBe('home');
+    const body = r.request().postDataJSON();
+    if (body.decision === 'accept') {
+      expect(body.claimIds).toEqual(['new']);
+      keys.push(r.request().headers()['idempotency-key']!);
+      if (keys.length === 1) return r.fulfill({ status: 503, json: { error: 'Storage is busy' } });
+      accepted = true;
+    } else {
+      expect(body).toEqual({ claimIds: ['phone'], decision: 'reject' });
+      rejected = true;
+    }
+    return r.fulfill({ json: { changed: 1, claims: open() } });
+  });
+  await page.route('**/api/graph/entities/a/merge', (r) => {
+    expect(r.request().headers()['x-site']).toBe('home');
+    expect(r.request().postDataJSON()).toEqual({ mergeIds: ['b'] });
+    if (++attempts === 1) return r.fulfill({ status: 409, json: { error: 'Conflicting identifiers' } });
+    merged = true;
+    return r.fulfill({ json: { entity, merged: 1, moved: 1, superseded: 0 } });
+  });
+  await page.goto('/v2/memory/review');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(button('Review 3')).toBeVisible();
+  await expect(page.getByText('Read only')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Receipt.pdf' })).toBeVisible();
+  await expect(page.getByText('Unverified raw value')).toHaveCount(0);
+  await expect(button('Accept')).toHaveCount(2);
+  await button('Accept').first().press('ArrowDown');
+  await expect(button('Accept').last()).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(button('Accept').first()).toBeFocused();
+  await button('Accept').first().press('Enter');
+  await expect(page.getByText(/now read only/)).toBeVisible();
+  expect(keys).toHaveLength(0);
+  writable = true;
+  await button('Discard').click();
+  await button('Accept').first().press('Enter');
+  await expect(page.getByText(/Storage is busy/)).toBeVisible();
+  await button('Retry').press('Enter');
+  await expect(button('Review 2')).toBeVisible();
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  await button('Reject').press('Enter');
+  await expect(button('Review 1')).toBeVisible();
+  await button('Organizations').click();
+  await page.getByRole('link', { name: 'Willow Books', exact: true }).first().click();
+  await page.getByText('Merge a duplicate in Home').click();
+  await button('Choose').press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Merge in Home' })).toBeVisible();
+  await expect(page.getByRole('radio').first()).toBeChecked();
+  await button('Merge permanently').press('Enter');
+  await expect(page.getByText(/Conflicting identifiers/)).toBeVisible();
+  await button('Discard').click();
+  await button('Review merge').click();
+  await button('Merge permanently').click();
+  await expect(page.getByText('Merge a duplicate in Home')).toHaveCount(0);
+  expect(merged).toBe(true);
+  capped = true;
+  await page.goto('/v2/memory');
+  await expect(button('Review 101+')).toBeVisible();
+});
+
+test('Memory reads the disposable worker graph', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/v2/memory');
+  await expect(page.getByText('No matching people in the visible spaces.')).toBeVisible();
+  await page.getByRole('button', { name: 'Facts', exact: true }).click();
+  await expect(page.getByText(/No matching facts in these/).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Review', exact: true }).click();
+  await expect(page.getByText(/No matching suggestions in Acceptance Drive/)).toBeVisible();
 });

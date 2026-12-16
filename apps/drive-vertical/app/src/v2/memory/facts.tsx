@@ -7,16 +7,28 @@ import { Evidence, matches, searchable } from './evidence';
 type Props = { space: Space; query: string };
 function FileFacts({ space, query, id }: { id: string } & Props) {
   const { data, error, loading } = useRead(space, reads.fileGraph({ fileId: id }));
-  const facts = data?.claims.filter((c) => c.status === 'accepted' && matches(searchable(c), query));
+  const matching = data?.claims.filter((c) => matches(searchable(c), query)) ?? [];
+  const rejected = matching.filter((c) => c.status === 'rejected');
+  const facts = matching.filter((c) => c.status === 'accepted');
   return (
     <>
       <ReadError name="Document facts" error={error} space={space} />
       {loading && <Loading />}
-      {facts?.map((c) => (
+      {facts.map((c) => (
         <div className="row" key={c.id}>
           <Evidence space={space} claim={c} />
         </div>
       ))}
+      {!!rejected.length && (
+        <details className="editor">
+          <summary>
+            Rejected · {rejected[0]!.fileName ?? 'Document'} ({rejected.length})
+          </summary>
+          {rejected.map((c) => (
+            <Evidence key={c.id} space={space} claim={c} />
+          ))}
+        </details>
+      )}
     </>
   );
 }
@@ -41,7 +53,9 @@ export function Facts({ space, query, after }: Props & { after?: string }) {
           {data.entries.map((f) => (
             <FileFacts space={space} query={query} key={f.id} id={f.id} />
           ))}
-          <Empty>No matching facts in these {data.entries.length} documents.</Empty>
+          <Empty>
+            No matching facts in these {data.entries.length} {data.entries.length === 1 ? 'document' : 'documents'}.
+          </Empty>
         </div>
       )}
       {data?.next &&

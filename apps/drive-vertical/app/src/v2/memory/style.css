@@ -19,3 +19,61 @@
 .memory .panel a {
   font-weight: 550;
 }
+.memory .comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: var(--wa-space-m);
+}
+.memory .actions {
+  display: flex;
+  gap: var(--wa-space-s);
+}
+.memory .editor:first-child {
+  border-top: none;
+}
+.memory details > *,
+.memory dialog > * {
+  margin-top: var(--wa-space-s);
+}
+.memory summary {
+  cursor: pointer;
+  color: var(--wa-color-brand-on-quiet);
+}
+.memory dialog {
+  max-width: min(28rem, 85vw);
+  box-sizing: border-box;
+}
+.memory fieldset {
+  min-width: 0;
+}
+.memory fieldset label {
+  display: block;
+}
+.memory .candidates {
+  max-height: 14rem;
+  overflow: auto;
+}
+.memory .entity-name {
+  font-size: var(--wa-font-size-2xl);
+  line-height: 1.2;
+}
+.memory nav button {
+  font: inherit;
+  font-size: var(--wa-font-size-s);
+  padding: var(--wa-space-xs) var(--wa-space-s);
+  color: var(--wa-color-text-quiet);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  cursor: pointer;
+}
+.memory nav button:hover,
+.memory nav button:focus-visible {
+  border-color: var(--wa-color-focus);
+}
+.memory nav button[aria-pressed='true'] {
+  border-color: var(--wa-color-brand-fill-loud);
+  font-weight: 650;
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+}
