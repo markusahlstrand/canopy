@@ -1,14 +1,14 @@
-import { expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { defineConnectors } from '@substrat-run/vertical-host/connectors';
-import { attachmentRecord, connectionId, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
+import { attachmentRecord, connectionId, scopeId, substratError, tenantId, type FileSourceChange } from '@substrat-run/contracts';
 import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { qontoConnectorDefinition, QONTO_VERTICAL_PROVIDER } from '../src/vertical.js';
 import { FakeQonto, API, FILES, KEY, LOGIN } from './fake-qonto.js';
 
-function world(start = '2026-11-09T12:00:00.000Z') {
+function world(start = '2026-11-09T12:00:00.000Z', options: { folderCheckedOperation?: string } = {}) {
   const q = new FakeQonto();
   const clock = { now: new Date(start) };
-  const def = qontoConnectorDefinition({ apiBase: API, now: () => clock.now });
+  const def = qontoConnectorDefinition({ apiBase: API, now: () => clock.now, ...options });
   const state = new Map<string, unknown>();
   const changes: FileSourceChange[] = [];
   const uploads: { filename: string }[] = [];
@@ -226,4 +226,68 @@ it('lands a file over the size cap without its bytes', async () => {
   await w.sweep();
   expect(w.changes.find((c) => c.change === 'upsert' && c.itemId === `att:${a.id}`)).toMatchObject({ content: 'too-large' });
   expect(w.q.calls.some((c) => c.url.startsWith(FILES))).toBe(false);
+});
+
+it('stops landing well inside the platform\'s lease, and carries on in the next call', async () => {
+  const w = world();
+  for (let i = 0; i < 4; i++) w.q.tx();
+  const land = w.ctx.invoke;
+  // Each landed file takes four minutes.
+  (w.ctx as { invoke: typeof land }).invoke = async (op, input) => {
+    if ((input as FileSourceChange).change === 'content') w.clock.now = new Date(w.clock.now.getTime() + 4 * 60_000);
+    return land(op, input);
+  };
+  await expect(w.sweep()).resolves.toMatchObject({ more: true });
+  expect(w.files()).toHaveLength(3);
+  await expect(w.sweep()).resolves.toMatchObject({ more: false });
+  expect(w.files()).toHaveLength(4);
+});
+
+describe('an item the drive refuses', () => {
+  const refuse = (w: ReturnType<typeof world>, refused: () => boolean, error: () => Error = () => substratError('conflict', 'source file name is occupied')) => {
+    const land = w.ctx.invoke, told: { folderId: string; error: string | null }[] = [];
+    (w.ctx as { invoke: typeof land }).invoke = async (op, input) => {
+      if (op === 'drive/source-folder-checked') { told.push(input as never); return {} as never; }
+      const change = input as FileSourceChange;
+      if (change.kind === 'file' && change.path.includes('Bad') && refused()) throw error();
+      return land(op, input);
+    };
+    return told;
+  };
+
+  it('is passed over, told, and tried again on the daily re-read', async () => {
+    const w = world('2026-11-09T12:00:00.000Z', { folderCheckedOperation: 'drive/source-folder-checked' });
+    let bad = true;
+    const told = refuse(w, () => bad);
+    w.q.tx({ clean_counterparty_name: 'Bad' }); w.q.tx();
+    await expect(w.sweep()).resolves.toMatchObject({ more: false });
+    expect(w.files()).toHaveLength(1);
+    expect(told.at(-1)!.error).toMatch(/Bad.*name is occupied/);
+    bad = false;
+    w.clock.now = new Date('2026-11-10T12:30:00.000Z');
+    await w.sweep();
+    expect(w.files()).toHaveLength(2);
+    expect(told.at(-1)!.error).toBeNull();
+    const count = told.length;
+    await w.sweep();
+    expect(told).toHaveLength(count);
+  });
+
+  it('fails the sweep when nothing could show it, when it is about the space, or when it is most items', async () => {
+    const silent = world();
+    refuse(silent, () => true);
+    silent.q.tx({ clean_counterparty_name: 'Bad' });
+    await expect(silent.sweep()).rejects.toThrow('name is occupied');
+
+    const reports = { folderCheckedOperation: 'drive/source-folder-checked' };
+    const suspended = world(undefined, reports);
+    refuse(suspended, () => true, () => substratError('conflict', 'scope not active', { reason: 'scope_not_active' }));
+    suspended.q.tx({ clean_counterparty_name: 'Bad' });
+    await expect(suspended.sweep()).rejects.toThrow('scope not active');
+
+    const many = world(undefined, reports);
+    refuse(many, () => true);
+    for (let i = 0; i <= 50; i++) many.q.tx({ clean_counterparty_name: 'Bad' });
+    await expect(many.sweep()).rejects.toThrow('name is occupied');
+  });
 });

@@ -378,8 +378,6 @@ export async function syncS3Context(
       attachmentId: atSource ? null : held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
       ...(atSource ? { atSource: true } : {}),
     };
-    // The content that is current at the vertical: its own write when one is pending, else what landed last.
-    const replaces = held?.echo?.id ?? held?.attachmentId ?? null;
     const answer = await land({
       change: 'upsert', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'file', path, name,
       previousPath: held?.previousPath ?? null, size: obj.size, contentType, lastModifiedAt: obj.lastModified, webUrl: null,
@@ -402,6 +400,11 @@ export async function syncS3Context(
         }
       }
       if (attachment) {
+        // The content that is current at the vertical: its own write when one is pending, else what
+        // landed last. A call that failed after landing forgot what it landed, so the vertical's word
+        // on that comes first; content it says a person wrote is never named here.
+        const current = (answer as { current?: { attachmentId?: string | null; landed?: boolean } | null } | null)?.current;
+        const replaces = !echo && current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null;
         await land({ change: 'content', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'file', path, name, attachment, replaces });
         entry.attachmentId = attachment.id;
       }
