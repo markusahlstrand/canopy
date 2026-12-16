@@ -1,4 +1,4 @@
-import { formatDay, formatDays, localDateOf, today } from '../../schedule-dates';
+import { localDateOf, shortDate } from '../../schedule-dates';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { predicateById } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
@@ -83,7 +83,7 @@ function Details({ row, space }: { row: Proposal; space: Space }) {
     <div className="grow">
       <SpaceLabel space={space} />{' '}
       <small>
-        · {d.flowName} · {day.slice(0, 4) === today().slice(0, 4) ? formatDay(day) : formatDays(day, day)}
+        · {d.flowName} · {shortDate(day)}
       </small>
       <div>
         <a target="_blank" rel="noopener" href={evidence(d.space, d.fileId)}>
