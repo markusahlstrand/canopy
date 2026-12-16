@@ -1,1 +1,48 @@
-/* Scope documents styles to .documents. */
+.documents {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--wa-space-m);
+  overflow-wrap: anywhere;
+}
+.documents a {
+  color: var(--wa-color-text-link);
+}
+.documents .places {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wa-space-s);
+}
+.documents .places a {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  padding: var(--wa-space-s) var(--wa-space-m);
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+  border-radius: var(--wa-border-radius-m);
+  text-decoration: none;
+}
+.documents .panel > a {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+}
+.documents .panel > a + a {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.documents .panel > a:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.documents small {
+  display: block;
+  color: var(--wa-color-text-quiet);
+  font-weight: normal;
+  font-size: var(--wa-font-size-s);
+}
+.documents svg {
+  flex: none;
+}
+.documents .row > small {
+  text-align: right;
+  max-width: 35%;
+}
