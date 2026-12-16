@@ -1,14 +1,9 @@
+import { providers, timestamp } from './display';
 import type { DriveClient } from '../api.generated';
 import type { Space } from '../data';
 import { useWrite } from './write';
 type Source = Awaited<ReturnType<DriveClient['getSource']>> & { signIn?: unknown; waiting?: number };
 type Send = { state: string; error: string | null; attempts: number };
-const providers: Record<string, string> = {
-  'canopy.a3doc': 'a3doc',
-  'canopy.s3': 'NAS / S3',
-  'canopy.qonto': 'Qonto',
-  'canopy.github': 'GitHub',
-};
 export function SourceNote({
   space,
   info,
@@ -39,7 +34,7 @@ export function SourceNote({
       )}
       {info?.report && (
         <small>
-          Last sync {new Date(info.report.at).toLocaleString()} · {info.report.read} of {info.report.total} read
+          Last sync {timestamp(info.report.at)} · {info.report.read} of {info.report.total} read
         </small>
       )}
       {(!!info?.signIn || send?.state === 'waiting') && (

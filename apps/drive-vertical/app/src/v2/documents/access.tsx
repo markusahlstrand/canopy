@@ -15,33 +15,60 @@ export function Access(props: Props & { inherited?: boolean }) {
       <summary>Who has access?</summary>
       {open && (
         <>
-          <p>
-            {props.space.site.name} · Space roles still apply. This list covers folder grants. People with space-wide
-            roles may also have access.
-          </p>
-          <Grants {...props} />
-          <a href={'/?site=' + encodeURIComponent(props.space.site.slug)}>Manage space members and invitations in v1</a>
+          <SpaceAudience {...props} />
         </>
       )}
     </details>
   );
 }
-function Grants({ space, id, inherited = false }: Props & { inherited?: boolean }) {
+function SpaceAudience(props: Props & { inherited?: boolean }) {
+  const { space } = props;
+  const access = useRead(space, reads.peopleAccess());
+  const people = useRead(space, reads.listPeople({}));
+  return (
+    <>
+      <p>
+        <strong>{space.site.name}</strong>
+        {access.data &&
+          !access.error &&
+          (access.data.canManage ? ' · You manage this space.' : ' · You can read this space.')}
+      </p>
+      <ReadError name="Space access" space={space} error={access.error} />
+      <p>Space roles also grant access. The full membership and each person’s role are unavailable here.</p>
+      <ReadError name="People" space={space} error={people.error} />
+      {people.data && !people.error && (
+        <details>
+          <summary>People seen in this space ({people.data.people.length})</summary>
+          <small>This directory records sign-ins. It cannot confirm current access and may omit members.</small>
+          {people.data.people.map((person) => (
+            <p key={person.principal}>{label(person)}</p>
+          ))}
+        </details>
+      )}
+      <Grants {...props} people={people.error ? [] : (people.data?.people ?? [])} />
+      <a href={'/?site=' + encodeURIComponent(space.site.slug)}>Open {space.site.name} in v1 → People</a>
+    </>
+  );
+}
+type WithPeople = Props & { people: import('../api.generated').Person[] };
+function Grants({ space, id, people, inherited = false }: WithPeople & { inherited?: boolean }) {
   const { data, error } = useRead(space, reads.getFolder({ folderId: id }));
   if (id === root) return null;
   if (!data) return <ReadError name="Inherited access" space={space} error={error} />;
   return (
     <>
       {data.canManage && !error ? (
-        <FolderGrants space={space} id={id} path={data.path} inherited={inherited} />
+        <FolderGrants people={people} space={space} id={id} path={data.path} inherited={inherited} />
       ) : (
         <p>Grants on {data.name} are unavailable. Only managers can see them.</p>
       )}
-      {data.parent_id && data.parent_id !== id && <Grants space={space} id={data.parent_id} inherited />}
+      {data.parent_id && data.parent_id !== id && (
+        <Grants people={people} space={space} id={data.parent_id} inherited />
+      )}
     </>
   );
 }
-function FolderGrants({ space, id, path, inherited }: Props & { path: string; inherited: boolean }) {
+function FolderGrants({ space, id, path, inherited, people }: WithPeople & { path: string; inherited: boolean }) {
   const { data, error } = useRead(space, reads.listFolderShares({ folderId: id }));
   return (
     <div className="editor">
@@ -54,7 +81,7 @@ function FolderGrants({ space, id, path, inherited }: Props & { path: string; in
         (inherited ? (
           <Audience shares={data.shares} />
         ) : (
-          <Manage id={id} space={space} path={path} shares={data.shares} />
+          <Manage people={people} id={id} space={space} path={path} shares={data.shares} />
         ))}
     </div>
   );
@@ -72,13 +99,12 @@ function Audience({ shares }: { shares: Share[] }) {
     <small>No folder grants</small>
   );
 }
-function Manage({ space, id, path, shares }: Props & { path: string; shares: Share[] }) {
-  const people = useRead(space, reads.listPeople({}));
+function Manage({ space, id, path, shares, people }: WithPeople & { path: string; shares: Share[] }) {
   const { busy, run, status } = useWrite(space);
   const [selected, pick] = useState('');
   const [manage, set] = useState(false);
   const [remove, withdraw] = useState('');
-  const roster = people.error ? [] : (people.data?.people.filter((p) => p.principal !== space.viewer) ?? []);
+  const roster = people.filter((p) => p.principal !== space.viewer);
   const current = sharesByPerson(shares);
   const target = remove ? current.find((p) => p.principal === remove) : roster.find((p) => p.principal === selected);
   const member = target && current.find((p) => p.principal === target.principal);
@@ -136,7 +162,7 @@ function Manage({ space, id, path, shares }: Props & { path: string; shares: Sha
       ))}
       {!current.length && <small>No direct grants</small>}
       {status}
-      <ReadError name="People" space={space} error={people.error} />
+
       {space.viewer && roster.length > 0 && (
         <>
           <label>

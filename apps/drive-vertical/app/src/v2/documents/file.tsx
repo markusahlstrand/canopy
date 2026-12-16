@@ -1,6 +1,7 @@
 import { Access } from './access';
 import { SourceNote } from './source';
 import { Actions } from './actions';
+import { timestamp } from './display';
 import { useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
@@ -184,7 +185,7 @@ function Comments({ space, file, canWrite }: Props) {
           <div key={comment.id} className="row">
             <div className="grow">
               <small>
-                {comment.authorLabel} · {new Date(comment.created_at).toLocaleString()}
+                {comment.authorLabel} · {timestamp(comment.created_at)}
               </small>
               {comment.body}
             </div>
@@ -285,7 +286,7 @@ function Related({ space, file, canWrite }: Props) {
               </strong>
               {claim.quote && <q>{claim.quote}</q>}
               <small>
-                {claim.status} · Version {claim.versionId} · {claim.ingestTime}
+                {claim.status} · Version {claim.versionId} · {timestamp(claim.ingestTime)}
               </small>
             </div>
           );
@@ -360,7 +361,7 @@ export function FileView(props: Props) {
             <div key={v.id} className="row tools">
               <div className="grow">
                 {v.id === version?.id ? 'Current · ' : ''}
-                {new Date(v.created_at).toLocaleString()}
+                {timestamp(v.created_at)}
                 <small>
                   {v.created_by} · {v.size} bytes {v.keep ? ' · Kept' : ''}
                 </small>
