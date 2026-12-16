@@ -165,6 +165,32 @@ it('lets an item that took a file being sent by its name alone lose it again, un
   expect(await state()).toMatchObject({ state: 'live', name: 'Renamed.pdf' });
 });
 
+it('drops an existing provisional claim when the upload customer changes', async () => {
+  const w = await world();
+  const connect = (uploadCustomerMark: string) => w.human.invoke('drive/record-source', {
+    provider: 'canopy.a3doc', connectionId: 'connection', account: 'ACME', folder: 'Facturas', canUpload: true, uploadCustomerMark,
+  });
+  await connect('a'.repeat(64));
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Scan.pdf' });
+  const attachment = await w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Scan.pdf', contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode('mine') });
+  await w.human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
+  await w.human.invoke('drive/send-source-file', { fileId: file.id });
+  const claim = w.upsert('unrelated', 'Scan.pdf');
+  expect((await w.land(claim)).entity.entityId).toBe(file.id);
+
+  await connect('b'.repeat(64));
+  await expect(w.land({ ...claim, change: 'content', attachment, replaces: null })).rejects.toThrow('source content has no live item');
+  await w.land({ ...claim, change: 'delete', reason: 'deleted' });
+  expect(await w.human.invoke('drive/get-file', { fileId: file.id })).toMatchObject({ file: { state: 'live', name: 'Scan.pdf' } });
+  await expect(w.land(w.upsert('new-stranger', 'Scan.pdf'))).rejects.toThrow('source file name is occupied');
+
+  await w.human.invoke('drive/retry-source-send', { fileId: file.id });
+  const echo = w.upsert('echo', 'Scan.pdf');
+  expect((await w.land(echo)).entity.entityId).toBe(file.id);
+  await w.land({ ...echo, change: 'content', attachment, replaces: null });
+  expect(await w.human.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ send: null });
+});
+
 it('moves a renamed folder\'s descendants and leaves look-alike siblings alone', async () => {
   const w = await world();
   const top = await w.land(w.upsert('top', 'Año 🧾_%', 'folder'));

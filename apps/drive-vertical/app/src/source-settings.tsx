@@ -353,7 +353,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { closeForm(); setError(null); }}>Cancel</Button>
         {mfa ? <>
-          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => void connect()}>Start again</Button>
+          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => { setMfa(null); void connect(); }}>Start again</Button>
           <Button type="button" size="sm" disabled={locked || !mfa.address.trim()} onClick={submit}>{busy ? 'Signing in…' : 'Finish signing in'}</Button>
         </> : <Button type="button" size="sm" disabled={locked || !formReady} onClick={submit}>{busy ? 'Connecting…' : 'Connect'}</Button>}
       </div>

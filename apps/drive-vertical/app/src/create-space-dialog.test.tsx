@@ -113,6 +113,7 @@ it('takes a new space through a3doc\'s code page before opening it', async () =>
   const answers = [
     () => new Response(JSON.stringify({ mfa: { url: 'https://mfa.example/1', attempt: 'attempt-1' } }), { status: 202 }),
     () => new Response(JSON.stringify({ detail: 'a3doc did not confirm the code.' }), { status: 422 }),
+    () => new Response(JSON.stringify({ mfa: { url: 'https://mfa.example/2', attempt: 'attempt-2' } }), { status: 202 }),
     () => new Response(JSON.stringify({ provider: 'canopy.a3doc' })),
   ];
   const fetcher = a3docWorld(() => answers.shift()!());
@@ -124,11 +125,17 @@ it('takes a new space through a3doc\'s code page before opening it', async () =>
   fireEvent.change(address, { target: { value: 'https://a3doc.wolterskluwer.es/mfa/success?mfaCompletionId=x' } });
   fireEvent.click(screen.getByRole('button', { name: 'Finish signing in' }));
   await screen.findByText(/did not confirm the code/);
+  expect(created).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Start again' }));
+  const nextAddress = await screen.findByLabelText(/last page/);
+  expect(screen.getByRole('link', { name: /Open a3doc/ }).getAttribute('href')).toBe('https://mfa.example/2');
+  expect(created).not.toHaveBeenCalled();
+  fireEvent.change(nextAddress, { target: { value: 'https://a3doc.wolterskluwer.es/mfa/success?mfaCompletionId=y' } });
   fireEvent.click(screen.getByRole('button', { name: 'Finish signing in' }));
-  await waitFor(() => expect(created).toHaveBeenCalledOnce());
+  await waitFor(() => expect(created).toHaveBeenCalledExactlyOnceWith('books-1'));
   const puts = fetcher.mock.calls.filter(([url]) => url === '/api/source').map(([, init]) => JSON.parse(init!.body as string) as Record<string, unknown>);
-  expect(puts.map(put => 'mfaAddress' in put)).toEqual([false, true, true]);
-  expect(puts.map(put => (put as { attempt?: string }).attempt)).toEqual([undefined, 'attempt-1', 'attempt-1']);
+  expect(puts.map(put => 'mfaAddress' in put)).toEqual([false, true, false, true]);
+  expect(puts.map(put => put.attempt)).toEqual([undefined, 'attempt-1', undefined, 'attempt-2']);
 });
 it('keeps the created space when a3doc refuses the login, and offers to open it', async () => {
   const created = vi.fn();

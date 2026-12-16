@@ -447,6 +447,7 @@ export const driveSource = z.object({
   boundAt: z.string(),
 });
 export type DriveSource = z.infer<typeof driveSource>;
+const uploadCustomerMark = z.string().regex(/^[a-f0-9]{64}$/).nullable().optional();
 
 /** What a connector's last full read found: counts and provider folder ids, never document names. */
 export const sourceSyncReport = z.object({
@@ -513,7 +514,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|s3:moves$)/).max(200), value: z.unknown().optional() }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -553,7 +554,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** Record a binding the relay made. A different connection makes the old identities ordinary files. */
   'drive/record-source': {
     summary: 'Record the file source this space is bound to', permission: 'drive:manage',
-    input: driveSource.omit({ boundAt: true }), output: driveSource,
+    input: driveSource.omit({ boundAt: true }).extend({ uploadCustomerMark }), output: driveSource,
   },
   /** Forget the binding; the landed files stay, and keep their identities for a rebind to the same account. */
   'drive/clear-source': {

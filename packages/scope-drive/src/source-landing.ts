@@ -3,6 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
+import { canAdoptPendingSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
@@ -133,7 +134,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   let claimed = held?.status === 'claimed';
   let displacedClaim: Item | undefined;
   if (claimed && prior && (prior.folder_id !== parent.id || prior.name !== change.name)) { prior = undefined; claimed = false; }
-  if (!prior && occupied?.state === 'live' && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [occupied.id]).length) {
+  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id)) {
     const holder = ctx.sql.query<Item>("SELECT * FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id])[0];
     if (!holder || holder.status === 'claimed') {
       displacedClaim = holder;

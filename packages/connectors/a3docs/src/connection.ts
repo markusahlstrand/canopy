@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { tenantId as tenantIdSchema } from '@substrat-run/contracts';
-import { deadlineFetch, settleConnectionUse, type FetchLike, type HostAdmin } from '@substrat-run/kernel';
+import { deadlineFetch, settleConnectionUse, type FetchLike, type HostAdmin, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { createA3docClient, type A3docClient, type A3docClientConfig, type A3docSession } from './client.js';
 
 /** The provider slug: what connection rows, dispatch kinds and grants are keyed by. */
@@ -32,6 +32,14 @@ export const a3docSecret = z.object({
   sessionKey: z.string().min(1).max(200).optional(),
 });
 export type A3docSecret = z.infer<typeof a3docSecret>;
+
+/** A scope-local comparison value for the effective upload customer, without storing the tax ID in Drive. */
+export async function a3docUploadCustomerMark(ctx: ScopedConnectionContext, sampled = ctx.scope.options.customerId): Promise<string | null> {
+  const customer = ctx.secret.customerId?.trim() ?? (typeof sampled === 'string' ? sampled : undefined);
+  if (!customer) return null;
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([ctx.scope.scopeId, customer])));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+}
 
 export interface A3docOptions {
   fetch: FetchLike;

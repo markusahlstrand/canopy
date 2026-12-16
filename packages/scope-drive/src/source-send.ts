@@ -11,7 +11,7 @@
  *   upload, so a late redelivery is refused before it reaches a3doc. The new request starts from a
  *   copy of it (`retryOf`): an upload nobody answered is looked for in a3doc before it is repeated.
  */
-import { type OperationContext } from '@substrat-run/kernel';
+import { ulid, type OperationContext } from '@substrat-run/kernel';
 
 /** Stored JSON, or null when it is not: a row an older or interrupted writer left must read as absent. */
 export function parsedOrNull(text: string | undefined): unknown {
@@ -31,8 +31,20 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string };
 const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
+
+/** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
+export function beginSourceSend(ctx: OperationContext, fileId: string, retryOf?: string) {
+  const requestId = ulid();
+  putWrite(ctx, failedKey(fileId), { requestId, retryOf } satisfies Outcome);
+  return requestId;
+}
+
+/** A stopped send can be retried, but a same-name document cannot take it over. */
+export const canAdoptPendingSend = (ctx: OperationContext, fileId: string) =>
+  outcomeOf(ctx, fileId).requestId !== null
+    && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [fileId]).length > 0;
 
 /**
  * How sends failed for want of a sign-in before the connector could say so. They wait too: these
@@ -73,27 +85,27 @@ export const isSuperseded = (ctx: OperationContext, eventId: string) =>
 
 /** Take a file's last outcome off it, closing that request: the id a new one carries as `retryOf`. */
 export function takeFailedRequest(ctx: OperationContext, fileId: string): string | undefined {
-  const { eventId } = outcomeOf(ctx, fileId);
-  if (typeof eventId === 'string') {
-    supersede(ctx, eventId);
-    putWrite(ctx, failedKey(fileId), { eventId });
-    return eventId;
-  }
-  return undefined;
+  const { eventId, requestId, retryOf } = outcomeOf(ctx, fileId);
+  if (!eventId || requestId === null) return undefined;
+  const ledger = readWrite(ctx, ledgerKey(eventId)) as { files?: unknown[]; status?: string } | null;
+  supersede(ctx, eventId);
+  // A retry can meet another sign-in wait before the connector has copied the earlier ledger.
+  return ledger?.files?.length || ledger?.status === 'done' ? eventId : retryOf ?? eventId;
 }
 
 /** The connector's word on one try: it went through (`error: null`), it failed, or it waits for a sign-in. */
 export function recordOutcome(ctx: OperationContext, fileId: string, value: unknown) {
-  const { error, eventId, waiting } = (value ?? {}) as { error?: unknown; eventId?: unknown; waiting?: unknown };
+  const { error, eventId, waiting, requestId } = (value ?? {}) as { error?: unknown; eventId?: unknown; waiting?: unknown; requestId?: unknown };
+  const outcome = outcomeOf(ctx, fileId);
   const id = typeof eventId === 'string' ? eventId : undefined;
   // A request the drive has replaced says nothing about the one that replaced it.
-  if (id && isSuperseded(ctx, id)) return;
+  if ((requestId !== undefined && requestId !== (outcome.requestId ?? null)) || outcome.requestId === null || (id && isSuperseded(ctx, id))) return;
   if (error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
   if (typeof error !== 'string') return;
   const held = waiting === true;
   ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + ? WHERE file_id = ?',
     [error.slice(0, 500), ctx.now(), held ? 0 : 1, fileId]);
-  if (id) putWrite(ctx, failedKey(fileId), { eventId: id, ...(held ? { waiting: true } : {}) } satisfies Outcome);
+  if (id) putWrite(ctx, failedKey(fileId), { requestId: outcome.requestId, retryOf: outcome.retryOf, eventId: id, ...(held ? { waiting: true } : {}) } satisfies Outcome);
 }
 
 /**
@@ -133,20 +145,30 @@ export function releaseWaiting(ctx: OperationContext, build: Build) {
     }
     ctx.emit({
       type: 'a3doc.files-requested', schemaVersion: 1, entity: { entityType: 'file', entityId: row.file_id }, piiClass: 'none',
-      payload: { ...built.payload, alsoIn, ...(retryOf ? { retryOf } : {}) },
+      payload: { ...built.payload, alsoIn, requestId: beginSourceSend(ctx, row.file_id, retryOf), ...(retryOf ? { retryOf } : {}) },
     });
   }
 }
 
 function failWaiting(ctx: OperationContext, fileId: string, error: string) {
-  const { eventId } = outcomeOf(ctx, fileId);
-  putWrite(ctx, failedKey(fileId), eventId ? { eventId } : {});
+  const { eventId, requestId, retryOf } = outcomeOf(ctx, fileId);
+  putWrite(ctx, failedKey(fileId), { eventId, requestId, retryOf } satisfies Outcome);
   ctx.sql.exec('UPDATE drive_source_pending SET last_error = ? WHERE file_id = ?', [error, fileId]);
 }
 
-/** The space is connected to another account or folder now, so what waited for the old one is not sent there by itself. */
-export function stopWaiting(ctx: OperationContext) {
-  for (const row of waitingRows(ctx)) failWaiting(ctx, row.file_id, 'This space was connected to another a3doc account or folder before this file was sent. Retry sends it there.');
+/** Stop sends for the old destination, including those whose failure could not be recorded. */
+export function stopSourceSends(ctx: OperationContext, customerChanged = false) {
+  for (const row of ctx.sql.query<{ file_id: string }>('SELECT file_id FROM drive_source_pending')) {
+    const { eventId } = outcomeOf(ctx, row.file_id);
+    if (eventId) supersede(ctx, eventId);
+    putWrite(ctx, failedKey(row.file_id), { requestId: null } satisfies Outcome);
+  }
+  // A provisional claim has no confirmed content. Once its send stops, late content cannot finish it.
+  ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND status = 'claimed' AND entity_id IN (SELECT file_id FROM drive_source_pending)");
+  ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?',
+    [customerChanged
+      ? 'The a3doc upload customer changed before this send was confirmed. Retry sends it with the current customer.'
+      : 'This space was connected to another a3doc account or folder before this send was confirmed. Retry sends it there.', ctx.now()]);
 }
 
 /** The one renewal a dead session token gets: the first claim for it stands, and is answered to every later one. */

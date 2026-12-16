@@ -20,7 +20,7 @@
  */
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { A3docSessionEndedError, base64ToBytes, bytesToBase64, type A3docClient, type A3docRenewal, type A3docSession, type A3docSignInReason } from './client.js';
-import { a3docSecret, clientFor, nowOf, type A3docOptions, type A3docSecret } from './connection.js';
+import { a3docSecret, a3docUploadCustomerMark, clientFor, nowOf, type A3docOptions, type A3docSecret } from './connection.js';
 
 /**
  * Where a call keeps the a3doc session it has, sealed: in the vertical's journal for one a person
@@ -132,7 +132,11 @@ export async function withA3docSession<T>(ctx: ScopedConnectionContext, options:
   const secret = a3docSecret.parse(ctx.secret);
   const mark = await markOf(secret);
   const journal = async <V>(key: string, value?: V | null) => options.journalOperation
-    ? (await ctx.invoke<{ value: unknown }>(options.journalOperation, { key, ...(value === undefined ? {} : { value }) })).value as V | null | undefined
+    ? (await ctx.invoke<{ value: unknown }>(options.journalOperation, {
+        key, ...(value === undefined ? {} : { value }),
+        ...(key === SIGN_IN_KEY && value === null && ctx.scope.options.uploadCustomerMark !== undefined
+          ? { uploadCustomerMark: await a3docUploadCustomerMark(ctx) } : {}),
+      })).value as V | null | undefined
     : undefined;
   // A vertical too old to keep the mark answers with a refusal: the call then runs as it always did.
   const told = fresh ? undefined : await journal<A3docSignInNeeded>(SIGN_IN_KEY).catch(() => undefined);
@@ -176,8 +180,14 @@ export async function withA3docSession<T>(ctx: ScopedConnectionContext, options:
     }
     const token = await signIn();
     const apiBase = client.session()!.apiBase;
-    // Best effort: this call still has its session when the journal fails.
-    await journal(SESSION_KEY, await sealed({ apiBase, token })).catch(() => undefined);
+    const saved = await sealed({ apiBase, token });
+    try {
+      await journal(SESSION_KEY, saved);
+    } catch {
+      // a3doc already rotated the token. Retry the same journal write, without another renewal.
+      try { await journal(SESSION_KEY, saved); }
+      catch { throw new Error('Canopy renewed the a3doc session but could not save it.'); }
+    }
     return token;
   };
   // Work that goes on past a failure (folder checks) gets the same answer again, not another wait.
