@@ -1,1 +1,71 @@
-/* Scope documents styles to .documents. */
+section.documents {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--wa-space-m);
+  overflow-wrap: anywhere;
+}
+.documents a {
+  color: var(--wa-color-text-link);
+}
+.documents .places .row {
+  padding-block: var(--wa-space-s);
+}
+.documents .places svg:first-child {
+  color: var(--wa-color-brand-on-quiet);
+}
+.documents .top-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--wa-space-m);
+  padding: 0 var(--wa-space-m) var(--wa-space-s) calc(var(--wa-space-m) + 20px + var(--wa-space-s));
+}
+.documents .top-folders a {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-xs);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2rem;
+  color: var(--wa-color-brand-on-quiet);
+  text-decoration: none;
+  font-size: var(--wa-font-size-s);
+}
+.documents .top-folders a:hover {
+  text-decoration: underline;
+}
+.documents .top-folders + a {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.documents .sheet {
+  color: var(--wa-color-success-on-quiet);
+  margin-inline: 5px;
+}
+.documents .file-icon > div {
+  display: grid;
+  place-items: center;
+  border-radius: var(--wa-border-radius-s);
+}
+.documents .panel > a {
+  display: block;
+  text-decoration: none;
+  color: inherit;
+}
+.documents .panel > a + a {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.documents .panel > a:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.documents small {
+  display: block;
+  color: var(--wa-color-text-quiet);
+  font-weight: normal;
+  font-size: var(--wa-font-size-s);
+}
+.documents svg {
+  flex: none;
+}
+.documents .row > small {
+  text-align: right;
+  max-width: 35%;
+}
