@@ -279,7 +279,7 @@ function leadOf(m: RegExpExecArray): string | null {
 
 const startsWord = (text: string, i: number) => i === 0 || /[\s(]/u.test(text[i - 1]!);
 /** A possible reference needs its lookup before it can be parsed as a name or literal text. */
-export function hasQuickReference(text: string, prefix: '$' | '/'): boolean {
+export function hasQuickReference(text: string, prefix: '$' | '/' | '+'): boolean {
   for (let i = text.indexOf(prefix); i >= 0; i = text.indexOf(prefix, i + 1)) {
     if (startsWord(text, i) && /\S/u.test(text[i + 1] ?? '')) return true;
   }

@@ -518,3 +518,80 @@ for (const lookup of ['stores', 'projects']) {
     expect(writes[0]).toMatchObject({ title: 'Paint', listId: 'list', projectId: 't', storeId: 'd' });
   });
 }
+
+for (const lookup of ['people', 'projects']) {
+  test('quick add and rejected corrections guard failed ' + lookup + ' references', async ({ page }) => {
+    await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+    await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+    let failed = true;
+    const result = {
+      canWrite: true,
+      settings: {},
+      lists: [],
+      tasks: [],
+      steps: [],
+      people: [{ principal: 'sam', name: 'Sam' }],
+      projects: [{ id: 'p', name: 'Terrace' }],
+    };
+    await page.route('**/api/reads', (r) => {
+      const reads = r.request().postDataJSON().reads as { operation: string; id: string }[];
+      return r.fulfill({
+        json: {
+          answers: reads.map(({ operation, id }) =>
+            failed && operation === 'drive/list-' + lookup ? { id, problem: { status: 503 } } : { id, result },
+          ),
+        },
+      });
+    });
+    const writes: unknown[] = [];
+    await page.route('**/api/tasks', (r) => {
+      const draft = r.request().postDataJSON();
+      writes.push(draft);
+      if (writes.length === 1) {
+        failed = true;
+        return r.fulfill({ status: 422, json: { detail: 'Choose another title.' } });
+      }
+      return r.fulfill({ json: { ...draft, id: 'task', revision: 1, status: 'needs-action' } });
+    });
+    await page.goto('/v2/tasks');
+    const error = page.getByText(new RegExp(lookup + ' · Could not refresh', 'i'));
+    const input = field(page, 'New task');
+    const add = button(page, 'Add');
+    const refs = ' +Sam /Terrace';
+    const literal = 'Read 1/2 of the C++ guide';
+    await input.fill('Paint' + refs);
+    await expect(error).toBeVisible();
+    await expect(add).toBeDisabled();
+    await input.press('Enter');
+    await expect(input).toHaveValue('Paint' + refs);
+    expect(writes).toEqual([]);
+    await input.fill(literal);
+    await expect(error).toHaveCount(0);
+    await expect(add).toBeEnabled();
+    await input.fill('Paint' + refs);
+    await expect(error).toBeVisible();
+    failed = false;
+    await button(page, 'Refresh').click();
+    await expect(add).toBeEnabled();
+    await input.press('Enter');
+    const correction = field(page, 'Correct task');
+    const save = button(page, 'Save correction');
+    await expect(correction).toHaveValue('Paint' + refs);
+    await correction.fill('Repaint' + refs);
+    await expect(error).toBeVisible();
+    await expect(save).toBeDisabled();
+    expect(writes).toHaveLength(1);
+    await correction.fill(literal);
+    await expect(error).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    await correction.fill('Repaint' + refs);
+    await expect(error).toBeVisible();
+    failed = false;
+    await button(page, 'Refresh').click();
+    await save.click();
+    await expect(correction).toHaveCount(0);
+    await expect.poll(() => writes.length).toBe(2);
+    expect(writes[0]).toMatchObject({ title: 'Paint', assignee: 'sam', projectId: 'p' });
+    expect(writes[1]).toMatchObject({ title: 'Repaint', assignee: 'sam', projectId: 'p' });
+  });
+}

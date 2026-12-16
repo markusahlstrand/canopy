@@ -11,7 +11,7 @@ import { useLeaveWarning } from '../unsaved';
 import { useState, useEffect } from 'react';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { quickTaskDates, taskDateError } from '../../task-dates';
-import { parseQuickAdd } from '../../quick-add';
+import { hasQuickReference, parseQuickAdd } from '../../quick-add';
 import { formatDay, timedSpan, viewerTimeZone } from '../../schedule-dates';
 import { tasks, type Change, type TaskSpace as Space, type Task } from './model';
 import { useReads, reads, useActive, type SectionProps } from '../data';
@@ -20,9 +20,18 @@ import './style.css';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 function useQuickTask(space: Space | undefined, text: string, day: string) {
-  const [people] = useReads(space && text.includes('+') ? [space.space] : [], reads.listPeople({ limit: 200 }));
-  const [projects] = useReads(space && text.includes('/') ? [space.space] : [], reads.listProjects({}));
-  const busy = people?.loading || projects?.loading;
+  const [people] = useReads(
+    space && hasQuickReference(text, '+') ? [space.space] : [],
+    reads.listPeople({ limit: 200 }),
+  );
+  const [projects] = useReads(space && hasQuickReference(text, '/') ? [space.space] : [], reads.listProjects({}));
+  const blocked = !!(people?.loading || projects?.loading || people?.error || projects?.error);
+  const errors = (
+    <>
+      {people && <ReadError name="People" space={people.space} error={people.error} />}
+      {projects && <ReadError name="Projects" space={projects.space} error={projects.error} />}
+    </>
+  );
   const { tokens, time, showFrom, ...task } = parseQuickAdd(text, {
     today: day,
     lists: space?.lists,
@@ -32,18 +41,18 @@ function useQuickTask(space: Space | undefined, text: string, day: string) {
     kinds: new Set(['date', 'show', 'repeat', 'person', 'list', 'project', 'time']),
   });
   const draft = { ...task, ...quickTaskDates(day, task.due, !!task.recurrence, showFrom) };
-  return { tokens, time, draft, busy };
+  return { tokens, time, draft, blocked, errors };
 }
 export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
   useLeaveWarning(!!text.trim());
   const space = spaces.find((s) => s.site.slug === target) ?? (!target ? spaces[0] : undefined);
-  const { tokens, time, draft, busy } = useQuickTask(space, text, day);
+  const { tokens, time, draft, blocked, errors } = useQuickTask(space, text, day);
   const [eventAdded, setEvent] = useState('');
 
   const add = () => {
-    if (!space || !draft.title.trim() || busy) return;
+    if (!space || !draft.title.trim() || blocked) return;
     if (time) {
       const date = draft.due ?? day;
       run(space, draft.title, {
@@ -92,9 +101,10 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
           </wa-option>
         ))}
       </wa-select>
-      <wa-button variant="brand" disabled={!draft.title.trim() || !space || busy} onClick={add}>
+      <wa-button variant="brand" disabled={!draft.title.trim() || !space || blocked} onClick={add}>
         {time ? 'Add to calendar' : 'Add'}
       </wa-button>
+      {errors}
       {time && (draft.assignee || draft.listId || draft.projectId) && (
         <small>Calendar events do not use task assignees, lists or projects.</small>
       )}
@@ -233,13 +243,15 @@ export function SaveAction({
         value={text}
         onInput={(e) => setText(value(e))}
       />
+      {quick.errors}
       {!structured && quick.time && <small>Remove the time to save as a task.</small>}
       <wa-button
         size="small"
         disabled={
-          !space.writable || !draft.title.trim() || text === initial || quick.busy || (!structured && !!quick.time)
+          !space.writable || !draft.title.trim() || text === initial || quick.blocked || (!structured && !!quick.time)
         }
         onClick={() => {
+          if (quick.blocked) return;
           space.discard(change.id);
           space.add(draft, structured ? undefined : text);
         }}
