@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
+import { FILE_SOURCE_MAX_FILE_BYTES, platformActorId, principalId, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
@@ -317,6 +317,23 @@ it('sends a file to the bucket, follows its newest version, and adopts the echo 
   await w.land({ ...w.upsert('Scan.txt', 'Scan.txt'), change: 'content', attachment: two, replaces: two.id });
   const after = await w.stub.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: file.id });
   expect(after.file.current_version_id).toBe(before.file.current_version_id);
+});
+
+it('lands an oversized S3 object that replaced a sent file before its first sync', async () => {
+  const w = await world();
+  await w.connect(true, 'connection', 'canopy.s3');
+  const file = await w.stub.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Pending.txt' });
+  const attachment = await w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Pending.txt', contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode('mine') });
+  const original = await w.stub.invoke<{ current_version_id: string }>('drive/record-version',
+    { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
+  await w.stub.invoke('drive/send-s3-file', { fileId: file.id });
+
+  const oversized = { ...w.upsert('Pending.txt', 'Pending.txt'), size: FILE_SOURCE_MAX_FILE_BYTES + 1, content: 'too-large' as const };
+  expect((await w.land(oversized)).entity.entityId).toBe(file.id);
+  expect((await w.land(oversized)).entity.entityId).toBe(file.id);
+  expect(await w.stub.invoke('drive/get-file', { fileId: file.id })).toMatchObject({ file: { current_version_id: original.current_version_id } });
+  await w.land({ ...oversized, change: 'delete', reason: 'deleted' });
+  await expect(w.stub.invoke('drive/get-file', { fileId: file.id })).rejects.toThrow('file not found');
 });
 
 it('bounds an S3 change request by the folder it was made in', async () => {

@@ -21,7 +21,7 @@ type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean;
  * landed here and loses everything it meant to remember, so what the connector holds can be older
  * than the file: `current` is how it learns which version its next `content` really replaces.
  *
- * A new item takes a file being sent to the source by its NAME, which proves nothing: the source can
+ * A new a3doc item takes a file being sent to the source by its NAME, which proves nothing: a3doc can
  * hold another document called the same. So it only has a claim (`claimed`) until its content has
  * landed in the file. Until then the next item of that name takes the file over, and an item that
  * goes by another name, or is deleted, leaves the file where it is.
@@ -131,15 +131,22 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   }
   let prior = held ? ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0] : undefined;
   const occupied = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
-  let claimed = held?.status === 'claimed';
+  const usesProvisionalClaims = () => ctx.sql.query(
+    "SELECT id FROM drive_source WHERE id = 1 AND connection_id = ? AND provider = 'canopy.a3doc'", [change.connectionId],
+  ).length > 0;
+  let claimed = held?.status === 'claimed' && usesProvisionalClaims();
   let displacedClaim: Item | undefined;
   if (claimed && prior && (prior.folder_id !== parent.id || prior.name !== change.name)) { prior = undefined; claimed = false; }
   if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) {
-    const holder = ctx.sql.query<Item>("SELECT * FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id])[0];
-    if (!holder || holder.status === 'claimed') {
-      displacedClaim = holder;
+    if (!usesProvisionalClaims()) {
       prior = occupied;
-      claimed = true;
+    } else {
+      const holder = ctx.sql.query<Item>("SELECT * FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id])[0];
+      if (!holder || holder.status === 'claimed') {
+        displacedClaim = holder;
+        prior = occupied;
+        claimed = true;
+      }
     }
   }
   // An oversized item cannot send the bytes needed to confirm that it owns the pending file.
