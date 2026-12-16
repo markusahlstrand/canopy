@@ -2,7 +2,7 @@ import { isLocalDate } from '@canopy/scope-drive/spec/model';
 import type { CalendarEvent, EventInput } from '../../api';
 import { addDays, addMonths, dateAt, monthOf, monthGrid, weekOf } from '../../schedule-dates';
 import { Queue, type Change, type Space, type Result } from '../data';
-import { inputOf, type EventForm } from '../../calendar-model';
+import { type EventForm } from '../../calendar-model';
 
 export const modes = ['day', 'week', 'month', 'year'] as const;
 export type Mode = (typeof modes)[number];
@@ -21,33 +21,6 @@ export function daysIn(day: string, mode: Mode) {
   return [day];
 }
 export type EventChange = Change & { original?: CalendarEvent; input?: EventInput; form?: EventForm };
-export function eventInput(form: EventForm, initial: EventForm, original?: CalendarEvent): EventInput | string {
-  if (
-    original &&
-    !form.allDay &&
-    !initial.allDay &&
-    form.startDate === initial.startDate &&
-    form.endDate === initial.endDate &&
-    form.startTime === initial.startTime &&
-    form.endTime === initial.endTime
-  ) {
-    // Wall time alone cannot identify the second occurrence of a repeated hour.
-    const { start, end, timeZone } = original;
-    return form.title.trim()
-      ? {
-          title: form.title.trim(),
-          notes: form.notes,
-          location: form.location.trim(),
-          start,
-          end,
-          timeZone,
-          allDay: false,
-        }
-      : inputOf(form);
-  }
-  return inputOf(form);
-}
-
 function calendarQueue(space: Space) {
   // Different ranges can refresh independently. Only patch snapshots older than a save.
   const saved = new Map<string, { version: number; event?: CalendarEvent }>();

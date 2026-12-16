@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { formOf, type EventForm } from '../../calendar-model';
+import { formOf, inputOf, type EventForm } from '../../calendar-model';
 import { viewerTimeZone, addDays } from '../../schedule-dates';
 import type { CalendarEvent } from '../../api';
 import type { Space } from '../data';
 import { SidePanel, Confirm } from '../ui';
-import { eventInput, events, type EventChange } from './model';
+import { events, type EventChange } from './model';
 
 export type Draft = {
   space: Space;
@@ -40,7 +40,7 @@ export function Editor({
   const [confirm, setConfirm] = useState<'delete' | 'discard'>();
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
 
-  const input = eventInput(form, initial, original);
+  const input = inputOf(form, original ? { initial, original } : undefined);
   const disabled = !targets.includes(space);
   const submit = (remove = false) => {
     if ((original && events(space).pending.has(original.id)) || disabled || (!remove && typeof input === 'string'))

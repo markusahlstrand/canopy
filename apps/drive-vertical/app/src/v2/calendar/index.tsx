@@ -77,7 +77,7 @@ function Quarter({ spaces, start, today }: { spaces: Space[]; start: string; tod
   );
 }
 export default function Calendar({ visible, day: today }: SectionProps) {
-  const { path, query } = useRoute();
+  const { path, query, href } = useRoute();
   const active = useActive();
   const mode = modes.find((m) => m === path[0]) ?? (matchMedia('(max-width:48rem)').matches ? 'day' : 'week');
   const day = calendarDate(path[1], today);
@@ -94,7 +94,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
     .flatMap((r) => overlay(r).map((e) => ({ ...e, space: r.space })))
     .sort((a, b) => a.start.localeCompare(b.start));
   const tasks = rows.flatMap(({ space, data }) => (data?.tasks ?? []).map((t) => ({ ...t, space })));
-  const [draft, setDraft] = useState<Draft>();
+  const [selection, setSelection] = useState<{ route: string; key: string; draft: Draft }>();
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (active && scroller.current)
@@ -108,26 +108,38 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   useEffect(() => {
     if (pending && active) navigate('/v2/calendar/' + mode + '/' + day, true);
   }, [pending, active, mode, day]);
+  // A grid selection belongs to its route. Explicit event links own the
+  // selection even while loading, but do not replace other unsaved forms.
   const linked = match && original ? { space: match.space, original, date: day } : undefined;
-  const selected = draft ?? linked;
+  const local = !id && selection?.route === href ? selection : undefined;
   const [forms, setForms] = useState(new Map<string, Draft>());
-  const formKey = selected?.original ? JSON.stringify([selected.space.site.slug, selected.original.id]) : 'new';
+  const formKey = local?.key ?? JSON.stringify([slug, id]);
+  const selected = id ? linked : local?.draft;
   const editing = selected && (forms.get(formKey) ?? selected);
-  const remember = (value?: Draft) =>
+  const remember = (value?: Draft, key = formKey) =>
     setForms((old) => {
       const next = new Map(old);
-      if (value) next.set(formKey, value);
-      else next.delete(formKey);
+      if (value) next.set(key, value);
+      else next.delete(key);
       return next;
     });
-  useLeaveWarning(forms.size > 0 || !!draft?.failed);
+  useLeaveWarning(forms.size > 0);
+  const base = '/v2/calendar/' + mode + '/' + day;
   const close = () => {
     remember();
-    setDraft(undefined);
-    if (id) navigate('/v2/calendar/' + mode + '/' + day, true);
+    setSelection(undefined);
+    if (id) navigate(base, true);
   };
+  function open(
+    draft: Draft,
+    key = draft.original ? JSON.stringify([draft.space.site.slug, draft.original.id]) : crypto.randomUUID(),
+  ) {
+    if (draft.failed) remember(draft, key);
+    setSelection({ route: id ? base : href, key, draft });
+    if (id) navigate(base, true);
+  }
   const create = (date: string, at?: string) => {
-    if (targets[0]) setDraft({ date, at, space: targets[0] });
+    if (targets[0]) open({ date, at, space: targets[0] });
   };
   function eventButton(e: (typeof items)[number], style?: React.CSSProperties) {
     const { space } = e;
@@ -139,7 +151,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
         style={{ ...accent(space.site.slug), ...style }}
         title={e.title + ' · ' + space.site.name + (e.location ? ' · ' + e.location : '')}
         disabled={!source || events(space).pending.has(e.id)}
-        onClick={() => setDraft({ date: day, space, original: source })}
+        onClick={() => open({ date: day, space, original: source })}
       >
         <small>
           {e.allDay ? 'All day' : formatTime(e.start) + '–' + formatTime(e.end)} · {space.site.name}
@@ -238,7 +250,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                   <wa-button
                     disabled={!data.canWrite}
                     onClick={() => {
-                      setDraft({ space, date: day, original: c.original, failed: c });
+                      open({ space, date: day, original: c.original, failed: c });
                       events(space).discard(c.id);
                     }}
                   >
@@ -250,6 +262,16 @@ export default function Calendar({ visible, day: today }: SectionProps) {
           )}
         </div>
       ))}
+      {[...forms].map(
+        ([key, draft]) =>
+          !draft.original &&
+          key !== formKey &&
+          targets.includes(draft.space) && (
+            <wa-button key={key} size="small" appearance="outlined" onClick={() => open(draft, key)}>
+              Resume draft · {draft.space.site.name} · {draft.form?.title || draft.failed?.title || draft.date}
+            </wa-button>
+          ),
+      )}
       {loading && <Loading />}
       {id && !loading && !pending && !linked && <Empty>Event unavailable in this view.</Empty>}
       {editing &&
