@@ -1,3 +1,4 @@
+import { navigate } from '../route';
 import { useEffect, useState } from 'react';
 import { Clock, CircleCheck } from 'lucide-react';
 import { addDays, formatTime, touches } from '../../schedule-dates';
@@ -62,14 +63,20 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
       </h2>
       <div className="panel">
         {events.map(({ s, e }) => (
-          <div key={s.site.slug + ':' + e.id} className="row">
+          <button
+            key={s.site.slug + ':' + e.id}
+            className="row agenda-event"
+            onClick={() =>
+              navigate('/v2/calendar/day/' + day + '?' + new URLSearchParams({ space: s.site.slug, event: e.id }))
+            }
+          >
             <time>{e.allDay ? 'All day' : formatTime(e.start)}</time>
-            <div className="grow">
+            <span className="grow">
               {e.title}
               {e.location && <small> · {e.location}</small>}
-            </div>
+            </span>
             <SpaceLabel space={s} />
-          </div>
+          </button>
         ))}
         {!events.length && <Empty>{loading ? 'Loading…' : 'No events to show today.'}</Empty>}
       </div>

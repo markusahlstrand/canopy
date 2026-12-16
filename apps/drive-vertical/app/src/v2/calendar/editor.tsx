@@ -1,0 +1,133 @@
+import { useState } from 'react';
+import { formOf, inputOf, type EventForm } from '../../calendar-model';
+import { viewerTimeZone, addDays } from '../../schedule-dates';
+import type { CalendarEvent } from '../../api';
+import type { Space } from '../data';
+import { SidePanel, Confirm } from '../ui';
+import { useLeaveWarning } from '../unsaved';
+import { events, type EventChange } from './model';
+
+export type Draft = { space: Space; date: string; at?: string; original?: CalendarEvent; failed?: EventChange };
+const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
+export function Editor({ draft, targets, onClose }: { draft: Draft; targets: Space[]; onClose: () => void }) {
+  const { date, failed } = draft;
+  const [original] = useState(draft.original);
+  const [space, setSpace] = useState(draft.space);
+  const [initial] = useState(() => formOf(original, date, draft.at));
+  const [form, setForm] = useState(failed?.form ?? initial);
+  const [confirm, setConfirm] = useState<'delete' | 'discard'>();
+  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+  useLeaveWarning(dirty);
+  const input = inputOf(form);
+  const disabled = !targets.includes(space);
+  const submit = (remove = false) => {
+    if (disabled || (!remove && typeof input === 'string')) return;
+    const key = crypto.randomUUID();
+    void events(space).send({
+      id: original?.id ?? key,
+      key,
+      title: remove ? original!.title : form.title,
+      original,
+      ...(remove || typeof input === 'string' ? {} : { input, form }),
+    });
+    onClose();
+  };
+  function field(label: string, key: Exclude<keyof EventForm, 'allDay'>, type: 'text' | 'date' | 'time' = 'text') {
+    return (
+      <wa-input
+        label={label}
+        type={type}
+        disabled={disabled}
+        value={form[key]}
+        onInput={(e) => {
+          const v = value(e);
+          const next = { ...form, [key]: v };
+          if (key === 'startDate' && v && form.startDate && form.endDate) {
+            const days = (Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000;
+            next.endDate = addDays(v, days);
+          }
+          setForm(next);
+        }}
+      />
+    );
+  }
+  return (
+    <SidePanel
+      title={original ? (disabled ? 'Event' : 'Edit event') : 'New event'}
+      onClose={() => (dirty ? setConfirm('discard') : onClose())}
+    >
+      {original ? (
+        <strong>Space · {space.site.name}</strong>
+      ) : (
+        <wa-select
+          label="Save to space"
+          value={space.site.slug}
+          onChange={(e) => {
+            const target = targets.find((s) => s.site.slug === value(e));
+            if (target) setSpace(target);
+          }}
+        >
+          {targets.map((s) => (
+            <wa-option key={s.site.slug} value={s.site.slug}>
+              {s.site.name}
+            </wa-option>
+          ))}
+        </wa-select>
+      )}
+      <small>
+        {original?.timeZone && original.timeZone !== viewerTimeZone()
+          ? 'Planned in ' + original.timeZone + '. Shown in your time.'
+          : 'Everyone in this space sees this event.'}
+      </small>
+      {field('Title', 'title')}
+      <wa-checkbox
+        checked={form.allDay}
+        disabled={disabled}
+        onChange={() => setForm({ ...form, allDay: !form.allDay })}
+      >
+        All day
+      </wa-checkbox>
+      <div className="event-dates">
+        {field('Start date', 'startDate', 'date')}
+        {!form.allDay && field('Start time', 'startTime', 'time')}
+        {field('End date', 'endDate', 'date')}
+        {!form.allDay && field('End time', 'endTime', 'time')}
+      </div>
+      {field('Location', 'location')}
+      <wa-textarea
+        label="Notes"
+        value={form.notes}
+        disabled={disabled}
+        onInput={(e) => setForm({ ...form, notes: value(e) })}
+      />
+      {failed && <p role="alert">{failed.error}</p>}
+      {dirty && typeof input === 'string' && <p role="alert">{input}</p>}
+      {!disabled && (
+        <div className="tools">
+          <wa-button
+            variant="brand"
+            disabled={!dirty || typeof input === 'string' || JSON.stringify(form) === JSON.stringify(failed?.form)}
+            onClick={() => submit()}
+          >
+            Save event
+          </wa-button>
+          {original && (
+            <wa-button variant="danger" appearance="plain" onClick={() => setConfirm('delete')}>
+              Delete event
+            </wa-button>
+          )}
+        </div>
+      )}
+      {confirm && (
+        <Confirm
+          title={confirm === 'delete' ? 'Delete event?' : 'Discard changes?'}
+          confirm={confirm === 'delete' ? 'Delete' : 'Discard'}
+          onClose={() => setConfirm(undefined)}
+          onConfirm={() => (confirm === 'delete' ? submit(true) : onClose())}
+        >
+          {form.title} · {space.site.name}
+        </Confirm>
+      )}
+    </SidePanel>
+  );
+}
