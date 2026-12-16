@@ -1,3 +1,4 @@
+import { workerPort, issuerPort, registryPort, workerOrigin } from './acceptance-ports.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
@@ -20,7 +21,7 @@ const node = { tenantId: '01JZ00000000000000000DEV01', scopeId: '01JZ00000000000
 const acceptancePersonas = ['desktop', 'mobile'].flatMap(viewport => ['viewer', 'editor', 'restricted', 'webdav'].map(role => ({
   sub: `acceptance|${viewport}|${role}`, name: `${viewport} ${role}`, email: `${viewport}-${role}@canopy.test`,
 })));
-const issuer = serve({ fetch: createDevIssuer({ personas: [...PERSONAS, ...acceptancePersonas] }).fetch, hostname: '127.0.0.1', port: 8989 });
+const issuer = serve({ fetch: createDevIssuer({ personas: [...PERSONAS, ...acceptancePersonas] }).fetch, hostname: '127.0.0.1', port: issuerPort });
 // Local npm registry: serves the in-repo fixture package, packed by the real `npm pack`, so the
 // successful npm import runs the real tarball/integrity path. Every other package is proxied to
 // registry.npmjs.org with its tarball URL rewritten, keeping the "not a plugin" check on real data.
@@ -35,7 +36,7 @@ try {
   throw error;
 }
 const fixturePackage = JSON.parse(await readFile(join(fixtureDir, 'package.json'), 'utf8'));
-const registryPort = 8990, registryOrigin = `http://127.0.0.1:${registryPort}`;
+const registryOrigin = `http://127.0.0.1:${registryPort}`;
 const fixtureName = fixturePackage.name, fixtureFile = `${fixtureName}-${fixturePackage.version}.tgz`;
 const registry = createServer(async (req, res) => {
   try {
@@ -71,7 +72,7 @@ await writeFile(config, JSON.stringify({
   durable_objects: { bindings: ['SCOPE', 'AUTH', 'SWEEPER'].map((name, i) => ({ name, class_name: ['ScopeDO', 'IdentityDO', 'SweeperDO'][i] })) },
   migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO', 'IdentityDO', 'SweeperDO'] }],
 }));
-const worker = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--config', config, '--ip', '127.0.0.1', '--port', '8987', '--persist-to', join(state, 'data')], {
+const worker = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--config', config, '--ip', '127.0.0.1', '--port', String(workerPort), '--persist-to', join(state, 'data')], {
   stdio: 'inherit', detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
 });
 let stopping = false;
@@ -95,17 +96,17 @@ try {
   let ready = false;
   for (let attempt = 0; attempt < 120; attempt++) {
     try {
-      const response = await fetch(`http://127.0.0.1:8987/internal/owner-seat?tenantId=${node.tenantId}&scopeId=${node.scopeId}`, { headers: { 'x-substrat-platform': secret }, signal: AbortSignal.timeout(1000) });
+      const response = await fetch(`${workerOrigin}/internal/owner-seat?tenantId=${node.tenantId}&scopeId=${node.scopeId}`, { headers: { 'x-substrat-platform': secret }, signal: AbortSignal.timeout(1000) });
       if (response.ok) { ready = true; break; }
     } catch { /* starting */ }
     await delay(500);
   }
   if (!ready) throw new Error('Acceptance worker did not start');
   for (const [path, body] of [
-    ['configure', { entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: 'http://127.0.0.1:8989', clientId: 'substrat-dev' }) }] }],
+    ['configure', { entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: `http://127.0.0.1:${issuerPort}`, clientId: 'substrat-dev' }) }] }],
     ['provision', { owner: '01JZ00000000000000000DEV03', slug: 'local-drive', name: 'Acceptance Drive' }],
   ]) {
-    const response = await fetch(`http://127.0.0.1:8987/internal/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': secret }, body: JSON.stringify({ ...node, ...body }), signal: AbortSignal.timeout(30_000) });
+    const response = await fetch(`${workerOrigin}/internal/${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': secret }, body: JSON.stringify({ ...node, ...body }), signal: AbortSignal.timeout(30_000) });
     if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
   }
   console.log('Acceptance worker provisioned');
@@ -115,7 +116,7 @@ try {
   const scopes = [node.scopeId];
   let draining = false;
   const platform = async (path, scopeId, body) => {
-    const response = await fetch(`http://127.0.0.1:8987/internal/${path}`, {
+    const response = await fetch(`${workerOrigin}/internal/${path}`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-substrat-platform': secret },
       body: JSON.stringify({ tenantId: node.tenantId, scopeId, ...body }),
     });
@@ -126,12 +127,12 @@ try {
     draining = true;
     try {
       for (const scopeId of [...scopes]) {
-        const response = await fetch(`http://127.0.0.1:8987/internal/platform-requests?tenantId=${node.tenantId}&scopeId=${scopeId}`, { headers: { 'x-substrat-platform': secret } });
+        const response = await fetch(`${workerOrigin}/internal/platform-requests?tenantId=${node.tenantId}&scopeId=${scopeId}`, { headers: { 'x-substrat-platform': secret } });
         if (!response.ok) throw new Error(`Intent read failed: ${response.status}`);
         for (const request of await response.json()) {
           if (request.kind !== 'provision-sibling') continue;
           const sibling = `01${randomBytes(12).toString('hex').toUpperCase()}`;
-          await platform('configure', sibling, { entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: 'http://127.0.0.1:8989', clientId: 'substrat-dev' }) }] });
+          await platform('configure', sibling, { entries: [{ key: 'substrat:auth', value: JSON.stringify({ mode: 'oidc', issuer: `http://127.0.0.1:${issuerPort}`, clientId: 'substrat-dev' }) }] });
           await platform('provision', sibling, request.payload);
           scopes.push(sibling);
           await platform('platform-requests/settle', scopeId, { id: request.id, status: 'done', result: { scopeId: sibling } });

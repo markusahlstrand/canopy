@@ -1,0 +1,53 @@
+# Canopy v2
+
+Replace the placeholder default export in your section's index.tsx. Import its
+style.css there and scope selectors under the section class, e.g. .documents.
+Only new sections need a new lazy registry row in main.tsx. Use SectionProps
+from ../data. The shell supplies today's local day and visible spaces. The
+filter narrows display only. Respect each response's access flags.
+
+useRoute() returns section, path (encoded segments after the section), query
+(URLSearchParams) and href. Call navigate('/v2/documents/folder?q=tax') from
+../route. Pass true as the second argument to replace history. Visited pages
+retain their route and local state. Use useLeaveWarning(dirty) for drafts.
+Use useActive() to pause custom effects when hidden.
+
+## Data
+
+    const rows = useReads(visible, reads.listFolder({ folderId }))
+    // Or useRead(space, query) for one space.
+    // Each result has space, loading, data and error.
+
+Import hooks, reads, Queue and Change from ../data. Use the generated query's
+required inputs. Reads stop on hide. Render ReadError per result, even if other
+spaces succeeded. For a custom model, space.watch(query, land) returns cleanup.
+
+    type Rename = Change & { input: Parameters<DriveClient['updateTask']>[0] }
+    const queue = space.queue('example.rename', () =>
+      new Queue<Rename>(space, async (api, change) => {
+        await api.updateTask(change.input)
+      }))
+    void queue.send({ id, title, key: crypto.randomUUID(), input })
+
+Use a unique queue name and serializable payloads. Queue instances live with
+the space. Keep the executor independent of render state. Overlay queue.optimistic
+on server rows, disable conflicting actions with queue.pending.has(id), and
+render WriteStatus with queue and an edit callback returning a correction
+control. Copy rejected text into the editor before queue.discard(id). Submit
+corrections with a new key. Retry preserves the original key. Successful
+writes refresh active reads. See tasks/model.ts for immediate reconciliation.
+There is no offline copy. Reload loses drafts and queued changes.
+
+## Rules and tests
+
+Use Elements, free Web Awesome and --wa-* tokens. No Tailwind, shadcn or
+@canopy/ui. Leave v1 intact and share its pure logic. Use the generated
+client wherever covered, never duplicate its fetch calls. Shared components
+in ../v2/ui.tsx include Empty, Loading, ReadError, SpaceLabel, WriteStatus,
+Confirm and SidePanel. Mount dialogs only while open.
+
+Build @canopy/scope-drive and @canopy/drive-vertical, then run
+`CANOPY_E2E_PORT=19450 pnpm exec playwright test e2e/v2.spec.ts` from the root.
+Choose a free base per worktree (default 8987). Reserve base, base+2 and base+3.
+Each run creates a fresh temporary store. Test keyboard, desktop, phone, two
+spaces, refusal and failed writes in Chromium. Use invented data for captures.

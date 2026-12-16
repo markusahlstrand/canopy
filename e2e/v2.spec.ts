@@ -7,7 +7,11 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
     { name: 'Studio', slug: 'studio', icon: 'folder' },
   ];
   await page.clock.setFixedTime(new Date(2026, 5, 16, 9));
-  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/me', (r) =>
+    r.fulfill({
+      json: { principal: r.request().headers()['x-site'] === 'studio' ? viewer : 'ada', user: { name: 'Ada Green' } },
+    }),
+  );
   await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
   await page.route('**/api/flow-deliveries*', (r) =>
     r.fulfill({ json: { deliveries: [{ space: 'studio', fileName: 'Garden plans.pdf', flowName: 'Design review' }] } }),
