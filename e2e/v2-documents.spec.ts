@@ -1,3 +1,4 @@
+import { signIn } from './support';
 import { test, expect } from '@playwright/test';
 
 test('Recent documents across spaces, keyboard and refusal', async ({ page }, info) => {
@@ -32,25 +33,27 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
           .reads.map(({ operation, id, pages }: { operation: string; id: string; pages: number }) =>
             home && denied
               ? { id, problem: { status: 403 } }
-              : operation === 'drive/file-details'
-                ? { id, result: { labels: [], description: '', revision: 0 } }
-                : operation === 'drive/file-tasks'
-                  ? { id, result: { tasks: [] } }
-                  : operation === 'drive/file-graph'
-                    ? { id, result: { claims: [] } }
-                    : operation === 'drive/list-comments' || operation === 'drive/file-versions'
-                      ? { id, result: [] }
-                      : operation === 'drive/list-folder'
-                        ? { id, result: files(home).slice(0, pages), more: pages === 1 }
-                        : operation === 'drive/list-folders'
-                          ? { id, result: [] }
-                          : {
-                              id,
-                              result:
-                                operation === 'drive/get-file'
-                                  ? { file: files(home)[0], version: null }
-                                  : { id: 'root', name: 'Root' },
-                            },
+              : operation === 'drive/search'
+                ? { id, result: { hits: [files(home)[0]] } }
+                : operation === 'drive/file-details'
+                  ? { id, result: { labels: [], description: '', revision: 0 } }
+                  : operation === 'drive/file-tasks'
+                    ? { id, result: { tasks: [] } }
+                    : operation === 'drive/file-graph'
+                      ? { id, result: { claims: [] } }
+                      : operation === 'drive/list-comments' || operation === 'drive/file-versions'
+                        ? { id, result: [] }
+                        : operation === 'drive/list-folder'
+                          ? { id, result: files(home).slice(0, pages), more: pages === 1 }
+                          : operation === 'drive/list-folders'
+                            ? { id, result: [] }
+                            : {
+                                id,
+                                result:
+                                  operation === 'drive/get-file'
+                                    ? { file: files(home)[0], version: null }
+                                    : { id: 'root', name: 'Root' },
+                              },
           ),
       },
     });
@@ -68,6 +71,13 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
         scale: 'css',
       });
   }
+  await page.getByLabel('Search documents').fill('notes');
+  await page.getByLabel('Search documents').press('Enter');
+  await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();
+  await expect(page.locator('.documents .panel a')).toHaveCount(2);
+  await expect(page.locator('.documents .panel')).toContainText('Studio');
+  await expect(page.locator('.documents .panel')).toContainText('Home');
+  await page.getByRole('link', { name: 'Recent', exact: true }).click();
   await page.getByRole('link', { name: /June workshop/ }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/space=studio&file=0/);
@@ -76,6 +86,19 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
   await page.getByText('More files').click();
   await expect(page.getByText('Print schedule.csv')).toBeVisible();
   await expect(page.getByText('June workshop')).toBeVisible();
+  const sorted = page.waitForRequest(
+    (r) =>
+      r.url().endsWith('/api/reads') &&
+      r
+        .postDataJSON()
+        .reads.some(
+          (read: { operation: string; input?: { sort: string; order: string } }) =>
+            read.operation === 'drive/list-folder' && read.input?.sort === 'updated_at' && read.input.order === 'desc',
+        ),
+  );
+  await page.locator('.documents wa-select').click();
+  await page.getByText('Newest first', { exact: true }).click();
+  await sorted;
   await page.goBack();
   denied = true;
   await page.goBack();
@@ -84,7 +107,6 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
   await expect(page.getByText('Kitchen roof')).toHaveCount(0);
 });
 
-import { signIn } from './support';
 test('Browse nested folders on the acceptance worker', async ({ page }, info) => {
   await signIn(page);
   const name = 'Sketches ' + info.project.name;
@@ -148,6 +170,14 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await page
     .locator('.documents input[type=file]')
     .setInputFiles({ name, buffer: Buffer.from('Paper boats'), mimeType: 'text/plain' });
+  await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();
+  const dataTransfer = await page.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['Fold twice'], 'Instructions.txt', { type: 'text/plain' }));
+    return transfer;
+  });
+  await page.getByText(/Or drop files here/).dispatchEvent('drop', { dataTransfer });
+  await expect(page.getByRole('link', { name: /Instructions.txt/ })).toBeVisible();
   await page.getByRole('link', { name: new RegExp(name) }).click();
   await click('Rename');
   await page.getByLabel('Rename name').fill(changed);
@@ -161,4 +191,133 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await expect(page.getByText(changed)).toHaveCount(0);
   await page.getByRole('link', { name: folder, exact: true }).click();
   await expect(page.getByRole('link', { name: new RegExp(changed) })).toBeVisible();
+});
+
+test('Review folder grants, remove direct access and retry only a failed a3doc send', async ({ page }) => {
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'studio', name: 'Studio' }] }));
+  const person = { principal: 'alex', name: 'Alex Lane', email: null };
+  let shared = false,
+    state = 'waiting';
+  let canUpload = false;
+  const writes: string[] = [];
+  await page.route('**/api/folders/docs/shares*', (r) => {
+    writes.push(r.request().method());
+    shared = r.request().method() === 'POST';
+    return r.fulfill({ json: {} });
+  });
+  await page.route('**/api/files/ink/retry-send', (r) => {
+    writes.push('retry');
+    state = 'sending';
+    return r.fulfill({ json: {} });
+  });
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id, operation, input }: { id: string; operation: string; input?: { folderId: string } }) => {
+            const parent = input?.folderId === 'team';
+            const data: Record<string, unknown> = {
+              'drive/get-folder': {
+                id: input?.folderId,
+                name: parent ? 'Team' : 'Invoices',
+                path: parent ? 'Team' : 'Team/Invoices',
+                parent_id: parent ? 'root' : 'team',
+                canManage: true,
+                canWrite: true,
+              },
+              'drive/list-folder-shares': {
+                shares: parent
+                  ? [{ principal: 'merle', name: 'Merle', permission: 'drive:write' }]
+                  : shared
+                    ? [{ ...person, permission: 'drive:write' }]
+                    : [],
+              },
+              'drive/list-people': { people: [person] },
+              'drive/get-source': {
+                source: { provider: 'canopy.a3doc', connectionId: 'first', canUpload },
+                ...(state === 'waiting' ? { signIn: {}, waiting: 1 } : {}),
+              },
+              'drive/get-file': {
+                file: { id: 'ink', name: 'Ink.pdf', folder_id: 'docs' },
+                canWrite: true,
+                version: null,
+              },
+              'drive/file-details': { send: { state, error: 'Timeout', attempts: 1 }, canWrite: true, labels: [] },
+              'drive/file-graph': { claims: [] },
+              'drive/file-tasks': { tasks: [] },
+            };
+            return { id, result: data[operation] ?? [] };
+          }),
+      },
+    }),
+  );
+  await page.goto('/v2/documents?space=studio&folder=docs');
+  await expect(page.getByText('Upload files')).toHaveCount(0);
+  await page.getByText('Who has access?').click();
+  await expect(page.getByText('Inherited from Team')).toBeVisible();
+  await expect(page.getByText(/Merle/)).toBeVisible();
+  await page.getByLabel('Share folder with').selectOption('alex');
+  await expect(page.getByText(/Studio \/ Team\/Invoices and its contents/)).toBeVisible();
+  expect(writes).toEqual([]);
+  await page.getByText('Save access').click();
+  await page.getByText('Remove', { exact: true }).click();
+  await page.getByText('Confirm removal').click();
+  await expect(page.getByText('No direct grants')).toBeVisible();
+  canUpload = true;
+  await page.route('**/api/folders/docs/metadata', (r) =>
+    r.fulfill({ json: { canWrite: true, path: 'Team/Invoices' } }),
+  );
+  await page.route('**/api/source', (r) =>
+    r.fulfill({ json: { source: { provider: 'canopy.a3doc', connectionId: 'replacement', canUpload: true } } }),
+  );
+  await page.route('**/api/folders/docs/content*', (r) => {
+    writes.push('unexpected upload');
+    return r.abort();
+  });
+  await page.reload();
+  await page
+    .locator('.documents input[type=file]')
+    .setInputFiles({ name: 'Ink.pdf', buffer: Buffer.from('No transfer'), mimeType: 'application/pdf' });
+  await expect(page.getByText(/Destination changed/)).toBeVisible();
+  await expect(page.getByText('Retry failed uploads')).toHaveCount(0);
+  await page.goto('/v2/documents?space=studio&file=ink');
+  await expect(page.getByText(/Waiting for sign-in/)).toBeVisible();
+  await expect(page.getByText('Retry')).toHaveCount(0);
+  state = 'failed';
+  await page.reload();
+  await page.getByText('Retry', { exact: true }).click();
+  await expect(page.getByText(/Sending to source/)).toBeVisible();
+  expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'retry']);
+});
+
+test('Keep and restore a version, then move to an explicit destination', async ({ page }, info) => {
+  await signIn(page);
+  const folder = 'Archive ' + info.project.name,
+    name = 'Versions-' + info.project.name + '.txt';
+  expect((await page.request.post('/api/folders/root/folders', { data: { name: folder } })).ok()).toBeTruthy();
+  for (const data of ['First draft', 'Second draft']) {
+    const response = await page.request.post('/api/folders/root/content?name=' + name, {
+      data,
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(response.ok()).toBeTruthy();
+  }
+  await page.goto('/v2/documents');
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await expect(page.getByText('Second draft')).toBeVisible();
+  await page.getByText('Versions', { exact: true }).click();
+  await page.getByText('Keep', { exact: true }).last().click();
+  await expect(page.getByText('Stop keeping')).toBeVisible();
+  page.once('dialog', (d) => d.accept());
+  await page.getByText('Restore', { exact: true }).click();
+  await expect(page.getByText('First draft')).toBeVisible();
+  await page.getByText('Move', { exact: true }).click();
+  await page.getByText(folder, { exact: true }).click();
+  await expect(page.getByText('Move ' + name + ' to Acceptance Drive / ' + folder)).toBeVisible();
+  await page.getByText('Move here', { exact: true }).click();
+  await page.getByRole('link', { name: folder, exact: true }).click();
+  await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();
 });

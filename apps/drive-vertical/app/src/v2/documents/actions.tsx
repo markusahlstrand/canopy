@@ -1,12 +1,12 @@
-import { useState, useRef } from 'react';
-import { ROOT_FOLDER_ID as root, uploadFile } from '../../api';
+import { useState } from 'react';
+import { ROOT_FOLDER_ID as root } from '../../api';
 import { reads, useRead, type Space } from '../data';
 import { ReadError } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { Pages } from './pages';
 import { useWrite } from './write';
 import { navigate } from '../route';
-import { url } from './index';
+import { base, url } from './links';
 
 type Item =
   { id: string; name: string; parent_id: string; path: string } | { id: string; name: string; folder_id: string };
@@ -142,7 +142,13 @@ export function Actions({ space, item }: Props) {
                   mode,
                   (c) => c.trashFile({ fileId: id }),
                   () => {
-                    if (file && new URLSearchParams(location.search).get('file') === id)
+                    const params = new URLSearchParams(location.search);
+                    if (
+                      file &&
+                      location.pathname === base &&
+                      params.get('space') === space.site.slug &&
+                      params.get('file') === id
+                    )
                       navigate(url(space, 'folder', item.folder_id));
                   },
                 )
@@ -176,104 +182,6 @@ export function Actions({ space, item }: Props) {
             Close
           </wa-button>
         </>
-      )}
-    </div>
-  );
-}
-
-type Transfer = { file: File; state: string; error?: string };
-export function Upload({ space, id, path, connected }: { space: Space; id: string; path: string; connected: boolean }) {
-  const picker = useRef<HTMLInputElement>(null);
-  const [rows, set] = useState<Transfer[]>([]);
-  const [busy, working] = useState(false);
-  const lock = useRef(false),
-    stop = useRef(false);
-  useLeaveWarning(busy);
-  async function send(files: File[]) {
-    if (lock.current || !files.length) return;
-    lock.current = true;
-    working(true);
-    stop.current = false;
-    const batch = files.map((file): Transfer => ({ file, state: 'Waiting' }));
-    const update = () => set(batch.map((row) => ({ ...row })));
-    try {
-      for (const row of batch) {
-        if (stop.current) {
-          row.state = 'Cancelled';
-          continue;
-        }
-        row.state = 'Uploading';
-        update();
-        try {
-          await uploadFile(id, row.file, space.site.slug, undefined, connected);
-          row.state = connected ? 'Uploaded · check file for send status' : 'Uploaded';
-          space.saved();
-        } catch (e) {
-          row.state = 'Failed';
-          row.error = e instanceof Error ? e.message : 'Upload failed';
-        }
-        update();
-      }
-    } finally {
-      update();
-      lock.current = false;
-      working(false);
-      space.refresh();
-    }
-  }
-  return (
-    <div
-      className="panel editor"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
-        e.preventDefault();
-        void send(Array.from(e.dataTransfer.files));
-      }}
-    >
-      <strong>
-        Upload to {space.site.name} / {path}
-      </strong>
-      <input
-        hidden
-        ref={picker}
-        type="file"
-        multiple
-        onChange={(e) => {
-          void send(Array.from(e.target.files ?? []));
-          e.target.value = '';
-        }}
-      />
-      <div className="tools">
-        <wa-button disabled={busy} onClick={() => picker.current?.click()}>
-          Upload files
-        </wa-button>
-        <small>Or drop files here · {connected ? 'New names only' : 'Matching names add versions'}</small>
-      </div>
-      {busy && (
-        <wa-button
-          onClick={() => {
-            stop.current = true;
-          }}
-        >
-          Cancel waiting files
-        </wa-button>
-      )}
-      <div aria-live="polite">
-        {rows.map((r, i) => (
-          <div className="row" key={i}>
-            <span className="grow">
-              {r.file.name} · {r.state}
-            </span>
-            {r.error && (
-              <span role="alert">
-                {r.error} {connected && 'Check the stored file before trying again.'}
-              </span>
-            )}
-          </div>
-        ))}
-      </div>
-      {!busy && !connected && rows.some((r) => r.error) && (
-        <wa-button onClick={() => send(rows.filter((r) => r.error).map((r) => r.file))}>Retry failed uploads</wa-button>
       )}
     </div>
   );
