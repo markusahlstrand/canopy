@@ -981,7 +981,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         do {
           pending = false;
           void syncMirror(principal).catch(() => {});
-          await Promise.all([refreshRef.current(false, true), refreshSource()]);
+          void refreshSource();
+          await refreshRef.current(false, true);
           // Use the current view for the trailing read; navigation still owns its tickets.
           // A burst (a source sync lands an item a second) re-reads every few seconds, not nonstop.
           if (active && pending) await new Promise(resolve => setTimeout(resolve, LIVE_REFRESH_GAP_MS));

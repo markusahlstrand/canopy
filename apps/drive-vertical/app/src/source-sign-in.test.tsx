@@ -154,6 +154,31 @@ it('updates sign-in and folder checks on manual and live refreshes', async () =>
   expect(screen.getByRole('button', check)).toBeTruthy();
 });
 
+it('keeps refreshing the listing while a live source status read is still pending', async () => {
+  let stallSource = false;
+  let listings = 0;
+  let finishStatus!: (answer: Response) => void;
+  const stalled = new Promise<Response>(resolve => { finishStatus = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/source') return stallSource ? stalled : Response.json({ source: null });
+    if (url.startsWith('/api/folders/root/files')) listings++;
+    return Response.json([]);
+  }));
+  render(<DriveScreen onError={() => {}} auth={{ user: {}, principal: 'owner' }} onSignIn={() => {}} onSignOut={() => {}} />);
+  await waitFor(() => expect(listings).toBeGreaterThan(0));
+  const before = listings;
+  const [notify] = vi.mocked(watchDriveChanges).mock.calls[0]!;
+  stallSource = true;
+  try {
+    await act(async () => { notify(); });
+    await waitFor(() => expect(listings).toBe(before + 1));
+    await act(async () => { notify(); });
+    await waitFor(() => expect(listings).toBe(before + 2));
+  } finally {
+    await act(async () => { finishStatus(Response.json({ source: null })); });
+  }
+});
+
 it('shows a file held by the sign-in as waiting, with nothing to press, and a failed one with Retry', () => {
   const details = { fileId: 'f', description: '', labels: [], revision: 0, canWrite: true, send: { state: 'waiting' as const, error: 'a3doc requires this user to confirm sign-in with MFA.', failedAt: signIn.since, attempts: 0 } };
   const { rerender } = render(<FileAutomation details={details} onChanged={() => {}} />);
