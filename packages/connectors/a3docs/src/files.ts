@@ -865,6 +865,12 @@ async function syncFiles(
     if (content === 'follows') {
       const target = fileSourceUpsertAnswer.safeParse(answer);
       if (target.success && target.data.entity) {
+        // A call that failed after landing forgot what it landed, so the vertical's word on that comes
+        // first. Content it says a person wrote is never named, so it is never written over.
+        const current = (target.data as { current?: { attachmentId?: string | null; landed?: boolean } | null }).current;
+        const replaces = current?.landed ? current.attachmentId ?? null : entry.attachmentId;
+        // Bytes read before that answer may be older than a version another call landed meanwhile.
+        if (replaces !== entry.attachmentId) bytes = null;
         bytes ??= await download(doc.Id);
         // Gone between the listing and the download: the next pass answers about it.
         if (bytes) {
@@ -876,7 +882,7 @@ async function syncFiles(
             visibility: 'internal',
             body: connectorUploadBody(bytes),
           });
-          await invoke({ change: 'content', connectionId, itemId: id, kind: 'file', path, name, attachment: record, replaces: entry.attachmentId });
+          await invoke({ change: 'content', connectionId, itemId: id, kind: 'file', path, name, attachment: record, replaces });
           entry.attachmentId = record.id;
           entry.sha256 = record.sha256;
         }

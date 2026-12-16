@@ -204,3 +204,50 @@ it('tells the drive how each send went, and a retry of a failed request adopts w
   expect(w.a3.calls.filter(c => c.method === 'Upload')).toHaveLength(1);
   expect(w.journal.get('a3doc:failed:file')).toEqual({ error: null, eventId: retry.id });
 });
+
+it('replaces the version a failed call landed and forgot, but never names one a person wrote', async () => {
+  for (const [landed, replaces] of [[true, 'left-behind'], [false, null]] as const) {
+    const w = world();
+    const { land } = w.ctx;
+    (w.ctx as { land: typeof land }).land = async <O>(input: unknown) => ({ ...(await land<object>(input)), current: { attachmentId: 'left-behind', landed } }) as O;
+    w.a3.add([21], 'Invoice', 'two');
+    await w.bind();
+    await w.def.sweep!(w.ctx);
+    expect(w.changes.find(c => c.change === 'content')).toMatchObject({ replaces });
+  }
+});
+
+it('compares a document from the repeated hour before landing it, and reads it again when another version landed meanwhile', async () => {
+  for (const meanwhile of [false, true]) {
+    const w = world();
+    let now = new Date('2026-10-26T09:00:00.000Z');
+    const def = a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => now });
+    const text = (value: string) => new TextEncoder().encode(value);
+    const doc = w.a3.add([21], 'Payslip', 'v1', { modified: '25/10/2026 02:30:00' });
+    await w.bind();
+    await def.sweep!(w.ctx);
+    const first = w.changes.find(c => c.change === 'content')!;
+    const held = first.change === 'content' ? first.attachment.id : '';
+
+    // Same wall clock, same size, other bytes: only the full pass, which compares them, can tell.
+    w.a3.edit(doc, { bytes: text('v2') }, { touch: false });
+    const { land } = w.ctx, { upload } = w.ctx.attachments, uploaded: string[] = [];
+    (w.ctx as { land: typeof land }).land = async <O>(input: unknown) => {
+      const answer = await land<object>(input);
+      if ((input as FileSourceChange).change !== 'upsert') return answer as O;
+      // Another call has landed a newer version since this one compared the bytes.
+      if (meanwhile) w.a3.edit(doc, { bytes: text('v3') }, { touch: false });
+      return { ...answer, current: { attachmentId: meanwhile ? 'other-call' : held, landed: true } } as O;
+    };
+    (w.ctx.attachments as { upload: typeof upload }).upload = async (input) => {
+      uploaded.push(await new Response((input.body instanceof Uint8Array ? input.body : input.body.stream) as ReadableStream).text());
+      return upload(input);
+    };
+    now = new Date('2026-10-27T10:00:00.000Z');
+    const downloads = () => w.a3.calls.filter(c => c.method === 'Download').length, before = downloads();
+    await def.sweep!(w.ctx);
+    expect(uploaded).toEqual([meanwhile ? 'v3' : 'v2']);
+    expect(w.changes.at(-1)).toMatchObject({ change: 'content', replaces: meanwhile ? 'other-call' : held });
+    expect(downloads() - before).toBe(meanwhile ? 2 : 1);
+  }
+});

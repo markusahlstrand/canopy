@@ -143,7 +143,13 @@ async function world() {
     (await host.admin.queryScope(staff, t, s, { sql: 'SELECT type, payload FROM _substrat_outbox' })).rows, [...state]]);
   await connect({}); // first connected while a3doc asked for no code
   a3.calls.length = 0;
-  return { a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
+  /** The newest text of the file at this name, as the space shows it, and how many versions it has. */
+  const shown = async (name: string) => {
+    const { rows } = await host.admin.queryScope(staff, t, s, { sql: `SELECT v.blob_ref, (SELECT COUNT(*) FROM drive_file_versions WHERE file_id = f.id) FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.name = '${name}'` });
+    const opened = await bytes.open(String(rows[0]![0]) as Parameters<typeof bytes.open>[0]);
+    return { text: await new Response(opened!.body as BodyInit).text(), versions: Number(rows[0]![1]) };
+  };
+  return { shown, a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
 }
 
 it('holds uploads while signed out, and sends each once by itself after the sign-in', async () => {
@@ -427,4 +433,24 @@ it('takes the pasted address once, from the person who started, for that login, 
 
   const kept = await w.kept();
   for (const value of ['challenge-', 'mfaCompletionId', PASSWORD, btoa(PASSWORD), 'tok-secret']) expect(kept, value).not.toContain(value);
+});
+
+it('recovers when a failed sync forgot what it landed and the document changed again', async () => {
+  const w = await world();
+  const doc = w.a3.add([20], 'Invoice', 'one');
+  await w.sweep();
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'one', versions: 1 });
+
+  // Newest first, so this version lands and then the older document's lost answer fails the call.
+  w.a3.add([20], 'Other', 'other');
+  w.a3.edit(doc, { bytes: new TextEncoder().encode('two') });
+  let downloads = 0;
+  w.a3.lostAnswers.push((method) => method === 'Download' && ++downloads === 2);
+  await expect(w.sweep()).rejects.toThrow();
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'two', versions: 2 });
+
+  w.a3.edit(doc, { bytes: new TextEncoder().encode('three') });
+  await w.sweep();
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'three', versions: 3 });
+  expect(await w.shown('Other.pdf')).toEqual({ text: 'other', versions: 1 });
 });
