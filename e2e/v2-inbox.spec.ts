@@ -138,6 +138,14 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
   await expect(dialog).toContainText('Goes to a3doc. Can’t be undone there.');
   await expect(dialog).toContainText('Lamp receipt.pdf');
   await expect(dialog).toContainText('Paper order.pdf');
+  deliveries.push({ ...deliveries[0]!, fileId: 'file-2', fileName: 'New arrival.pdf' });
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('New arrival.pdf', { exact: true })).toBeAttached();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).not.toContainText('New arrival.pdf');
+  deliveries.pop();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByText('New arrival.pdf', { exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   expect(sent).toEqual([]);
   await all.click();

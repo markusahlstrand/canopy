@@ -84,7 +84,7 @@ function destinations(list: FlowList) {
         if (
           source === undefined ||
           external !== site.a3doc ||
-          (external && (!source.connectionId || !source.account || !source.folder))
+          (external && (!source.connectionId || !source.account || typeof source.folder !== 'string'))
         ) {
           throw Error(unknown);
         }
@@ -92,7 +92,7 @@ function destinations(list: FlowList) {
         let target = site.name + ' (' + site.slug + ')';
         if (external) {
           row.a3doc = true;
-          target += ' · a3doc ' + source.account + ' › ' + source.folder;
+          target += ' · a3doc ' + source.account + ' › ' + (source.folder || 'Account root');
         }
         if (node.subfolder?.trim() || node.alsoInPaths?.some((p) => p.trim())) {
           dynamic = true;

@@ -129,10 +129,9 @@ function List({ visible, limit }: Props) {
         capped: false,
       }));
       loading = false;
-      if (!stopped) {
-        setPage(next);
-        setAsk(undefined);
-      }
+      // Leave the reviewed snapshot in place. decide() checks every batch
+      // against fresh proposals and never includes arrivals during review.
+      if (!stopped) setPage(next);
     }
     void load();
     const interval = setInterval(load, 60000);
