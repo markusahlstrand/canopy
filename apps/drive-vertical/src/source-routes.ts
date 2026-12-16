@@ -25,7 +25,7 @@ export interface SourceSyncReport { at: string; complete: boolean; total: number
 export interface SourceSignIn { reason: 'mfa' | 'refused' | 'expired'; since: string }
 
 /** Where one folder of a connected space stands against its source; see `drive/request-folder-refresh`. */
-export interface FolderRefresh { folderId: string; path: string; state: 'unchecked' | 'checking' | 'checked' | 'failed'; checkedAt: string | null; error: string | null; changes: number }
+export interface FolderRefresh { folderId: string; path: string; state: 'unchecked' | 'checking' | 'checked' | 'failed'; checkedAt: string | null; error: string | null; changes: number; notice?: string }
 /**
  * What asking for a folder check answers: the folder's state and, while it is checking, how soon to
  * ask again and for how long to keep asking before the page stops waiting.

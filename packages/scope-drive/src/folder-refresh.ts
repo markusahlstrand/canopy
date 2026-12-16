@@ -22,6 +22,7 @@
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
+import { putWrite, readWrite } from './source-send.js';
 import type { driveOperations, FolderRefresh } from '../spec/model.js';
 
 /** How long a check stays fresh when the worker names no throttle of its own. */
@@ -41,6 +42,10 @@ type RefreshOp = 'drive/request-folder-refresh' | 'drive/settle-folder-refresh' 
 
 const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as const;
 const ms = (iso: string | null) => (iso ? Date.parse(iso) : Number.NaN);
+const noticePrefix = 'drive:folder-notice:';
+const noticeKey = (folderId: string) => `${noticePrefix}${folderId}`;
+export const clearFolderNotices = (ctx: OperationContext) =>
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key LIKE ?', [`${noticePrefix}%`]);
 const hasSource = (ctx: OperationContext) =>
   ctx.sql.query<{ provider: string }>('SELECT provider FROM drive_source WHERE id = 1')[0]?.provider ?? null;
 
@@ -65,16 +70,21 @@ function underWay(row: Row | undefined, now: number): boolean {
 export function refreshOf(ctx: OperationContext, folderId: string, path: string, now = ms(ctx.now())): FolderRefresh {
   const row = rowOf(ctx, folderId);
   const state = underWay(row, now) ? 'checking' : row?.checked_at ? (row.error ? 'failed' : 'checked') : 'unchecked';
-  return { folderId, path, state, checkedAt: row?.checked_at ?? null, error: row?.error ?? null, changes: row?.changes ?? 0 };
+  const notice = state === 'checked' ? readWrite(ctx, noticeKey(folderId)) : undefined;
+  return { folderId, path, state, checkedAt: row?.checked_at ?? null, error: row?.error ?? null, changes: row?.changes ?? 0,
+    ...(typeof notice === 'string' ? { notice } : {}) };
 }
 
 /** Record a check's end on the folder, and tell whoever is looking at it. */
-function finish(ctx: OperationContext, folderId: string, error: string | null, changes: number) {
+function finish(ctx: OperationContext, folderId: string, error: string | null, changes: number, notice?: string | null) {
   ctx.sql.exec(
     `INSERT INTO drive_source_refresh (folder_id, pending, checked_at, error, changes) VALUES (?, 0, ?, ?, ?)
      ON CONFLICT(folder_id) DO UPDATE SET pending = 0, checked_at = excluded.checked_at, error = excluded.error, changes = excluded.changes`,
     [folderId, ctx.now(), error, changes],
   );
+  const key = noticeKey(folderId);
+  if (!error && notice) putWrite(ctx, key, notice);
+  else ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
   ctx.emit({ type: 'drive.folder-checked', schemaVersion: 1, entity: folderRef(folderId), piiClass: 'none', payload: { folderId } });
 }
 
@@ -138,7 +148,7 @@ export const folderRefreshHandlers = {
       if (asked(rowOf(ctx, input.folderId))) ctx.sql.exec('UPDATE drive_source_refresh SET taken_at = NULL WHERE folder_id = ?', [input.folderId]);
       return { folderId: input.folderId, refresh: refreshOf(ctx, input.folderId, folder.path) };
     }
-    finish(ctx, input.folderId, input.error ?? null, input.changes);
+    finish(ctx, input.folderId, input.error ?? null, input.changes, input.notice);
     return { folderId: input.folderId, refresh: refreshOf(ctx, input.folderId, folder.path) };
   },
 } satisfies {

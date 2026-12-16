@@ -7,7 +7,7 @@ import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
-import { folderRefreshHandlers } from './folder-refresh.js';
+import { clearFolderNotices, folderRefreshHandlers } from './folder-refresh.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -535,6 +535,7 @@ const operations = {
     }
     const sameCustomer = input.provider !== 'canopy.a3doc' || uploadCustomerOf(ctx) === uploadCustomerMark;
     if (prior?.provider === 'canopy.a3doc' && (!sameBinding || !sameCustomer)) stopSourceSends(ctx, sameBinding && !sameCustomer);
+    if (!sameBinding) clearFolderNotices(ctx);
     if (input.provider === 'canopy.a3doc' && uploadCustomerMark !== undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });
     else ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [UPLOAD_CUSTOMER_KEY]);
     // Another connection's identities would let its documents overwrite, or be mistaken for, the
@@ -559,6 +560,7 @@ const operations = {
   'drive/clear-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     if (sourceOf(ctx)?.provider === 'canopy.a3doc') stopSourceSends(ctx);
+    clearFolderNotices(ctx);
     ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
     ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY]);
     return { ok: true as const };

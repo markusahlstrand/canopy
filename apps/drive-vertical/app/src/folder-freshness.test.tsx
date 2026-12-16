@@ -31,6 +31,8 @@ it('words the folder\'s state, and how long ago it was checked', () => {
   expect(checkedAgo(new Date(2026, 10, 19, 9, 0).toISOString(), localNoon)).toMatch(/^on .* at /);
   expect(freshnessText(state('checking'), 'a3doc', NOW)).toBe('Checking a3doc for changes…');
   expect(freshnessText(state('checked', { checkedAt: '2026-11-21T09:59:50.000Z' }), 'a3doc', NOW)).toBe('Checked just now.');
+  expect(freshnessText(state('checked', { checkedAt: '2026-11-21T09:59:50.000Z', notice: '1 item was refused.' }), 'a3doc', NOW))
+    .toBe('Checked just now. 1 item was refused.');
   expect(freshnessText(state('failed', { checkedAt: '2026-11-21T09:59:50.000Z', error: 'a3doc wants MFA' }), 'a3doc', NOW))
     .toBe("Couldn't check a3doc (just now): a3doc wants MFA. Showing what's already here.");
   expect(freshnessText(state('unchecked'), 'a3doc', NOW)).toBe('Not checked against a3doc yet.');

@@ -30,7 +30,7 @@ export function freshnessText(refresh: FolderRefresh | null, label: string, now 
   if (!refresh) return null;
   switch (refresh.state) {
     case 'checking': return `Checking ${label} for changes…`;
-    case 'checked': return `Checked ${checkedAgo(refresh.checkedAt!, now)}.`;
+    case 'checked': return `Checked ${checkedAgo(refresh.checkedAt!, now)}.${refresh.notice ? ` ${refresh.notice}` : ''}`;
     case 'failed': return `Couldn't check ${label}${refresh.checkedAt ? ` (${checkedAgo(refresh.checkedAt, now)})` : ''}: ${refresh.error ?? 'no reason given'}. Showing what's already here.`;
     case 'unchecked': return `Not checked against ${label} yet.`;
   }
@@ -132,9 +132,9 @@ export function FolderFreshness({ refresh, asking, stalled = false, label, disab
     ? `No answer from ${label} yet. Check now to ask again.`
     : freshnessText(refresh, label, now) ?? (checking ? `Checking ${label} for changes…` : null);
   if (!text) return null;
-  const failed = refresh?.state === 'failed';
+  const warning = refresh?.state === 'failed' || (refresh?.state === 'checked' && !!refresh.notice);
   return <div role="status" aria-live="polite" className="-mt-2 mb-3 flex items-center gap-2 text-xs text-muted-foreground" data-testid="folder-freshness">
-    <span className={cn('min-w-0 truncate', failed && 'text-amber-700 dark:text-amber-400')} title={text}>{text}</span>
+    <span className={cn('min-w-0 truncate', warning && 'text-amber-700 dark:text-amber-400')} title={text}>{text}</span>
     <button type="button" className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 hover:bg-muted hover:text-foreground disabled:opacity-50"
       disabled={disabled || checking || asking} onClick={onCheck} aria-label={`Check this folder in ${label} now`} title={`Check this folder in ${label} now`}>
       <Icon name="refresh" size={13} className={cn(checking && 'animate-spin')} />

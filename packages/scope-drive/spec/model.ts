@@ -468,7 +468,7 @@ export const sourceSignInMark = sourceSignIn.extend({ connectionId: z.string(), 
  */
 export const folderRefresh = z.object({
   folderId: z.string(), path: z.string(), state: z.enum(['unchecked', 'checking', 'checked', 'failed']),
-  checkedAt: z.string().nullable(), error: z.string().nullable(), changes: z.number().int(),
+  checkedAt: z.string().nullable(), error: z.string().nullable(), changes: z.number().int(), notice: z.string().optional(),
 });
 export type FolderRefresh = z.infer<typeof folderRefresh>;
 
@@ -590,7 +590,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/source-folder-checked': {
     summary: 'Record that the source checked a folder', permission: 'drive:land-source',
-    input: z.object({ folderId: z.string(), changes: z.number().int().min(0), error: z.string().max(500).nullable().optional(), requeue: z.boolean().optional() }),
+    input: z.object({ folderId: z.string(), changes: z.number().int().min(0), error: z.string().max(500).nullable().optional(),
+      notice: z.string().max(500).nullable().optional(), requeue: z.boolean().optional() }),
     output: z.object({ folderId: z.string(), refresh: folderRefresh.nullable() }),
     emits: { entity: 'folder', entityIdFrom: 'folderId', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['folderId'] },
   },

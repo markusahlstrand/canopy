@@ -131,8 +131,8 @@ interface RefusedFile {
   error: string;
   /** What was tried: the same again can only be refused again, so it waits for the next full pass. */
   tried: string;
-  /** When a pass last met it. */
-  at: string;
+  /** The ordinary pass that last saw it. An on-demand folder check leaves this alone. */
+  seenIn?: string;
 }
 
 export interface A3docBinding {
@@ -838,7 +838,7 @@ async function syncFiles(
             const folderId = entry ? fileSourceUpsertAnswer.parse(await upsertFolder(`c${containerId}`, entry, entry)).entity?.entityId : show.rootFolderId;
             if (entry) changes--;
             if (!folderId) continue;
-            await scope.invoke(show.operation, { folderId, changes: 0, error: notice ?? null });
+            await scope.invoke(show.operation, { folderId, changes: 0, notice: notice ?? null });
           } catch (error) {
             if (!aboutTheItem(error)) throw error;
             continue; // told at the next sync instead
@@ -892,7 +892,8 @@ async function syncFiles(
       if (!(options.showRefused || options.folders) || !aboutTheItem(error)) throw error;
       if (!refused.items[id]) pass.refused = (pass.refused ?? 0) + 1;
       if ((pass.refused ?? 0) > MAX_REFUSED) throw error;
-      refused.items[id] = { documentId: doc.Id, containerId, name: attempt.name, error: refusalText(error), tried: attempt.tried, at: now.toISOString() };
+      const seenIn = observed ?? refused.items[id]?.seenIn;
+      refused.items[id] = { documentId: doc.Id, containerId, name: attempt.name, error: refusalText(error), tried: attempt.tried, ...(seenIn ? { seenIn } : {}) };
       // Held from before: it is still there, so this pass must not ask whether a3doc deleted it.
       const prior = index.get(id);
       if (prior) await put(id, { ...prior, ...attempt.landed, ...(seen(prior) ? { seenIn: seen(prior) } : {}) });
@@ -925,7 +926,7 @@ async function syncFiles(
     attempted.name = name;
     attempted.tried = JSON.stringify([doc.DateModified, doc.Size, path, requested?.attachmentId]);
     if (before?.tried === attempted.tried && !(observed && pass.full)) {
-      before.at = now.toISOString();
+      if (observed) before.seenIn = observed;
       return false;
     }
     const tooLarge = doc.Size == null || doc.Size * 1024 > FILE_SOURCE_MAX_FILE_BYTES;
@@ -1142,7 +1143,7 @@ async function syncFiles(
   }
 
   // A full pass reads everything, so what it did not meet a3doc no longer has.
-  if (pass.full) dropRefused((item) => item.at < pass.startedAt);
+  if (pass.full) dropRefused((item) => item.seenIn !== pass.id);
   await settleRefused();
 
   const done: Partial<A3docBinding> = {

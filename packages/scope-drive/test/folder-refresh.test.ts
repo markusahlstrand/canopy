@@ -37,7 +37,8 @@ async function world() {
   };
   const ask = (folderId: string, extra: { force?: boolean; throttleMs?: number } = {}, as = member) => as.invoke<Ask>('drive/request-folder-refresh', { folderId, ...extra });
   const take = (limit = 3) => connector.invoke<{ folders: { folderId: string; path: string }[] }>('drive/source-folder-requests', { limit });
-  const checked = (folderId: string, changes: number, error?: string, requeue?: boolean) => connector.invoke<{ refresh: FolderRefresh | null }>('drive/source-folder-checked', { folderId, changes, ...(error ? { error } : {}), ...(requeue ? { requeue } : {}) });
+  const checked = (folderId: string, changes: number, error?: string, requeue?: boolean, notice?: string) =>
+    connector.invoke<{ refresh: FolderRefresh | null }>('drive/source-folder-checked', { folderId, changes, error, requeue, notice });
   const settle = (folderId: string, outcome: 'checked' | 'failed', error?: string) =>
     member.invoke<{ refresh: FolderRefresh }>('drive/settle-folder-refresh', { folderId, outcome, ...(error ? { error } : {}) });
   const emitted = async () => Number((await host.admin.queryScope(staff, t, s, { sql: `SELECT COUNT(*) FROM _substrat_outbox WHERE type = 'drive.folder-checked'` })).rows[0]![0]);
@@ -129,6 +130,21 @@ it('records a failed check quietly and does not ask a failing source again on ev
   expect((await w.ask(id, { force: true })).decision).toBe('start');
   await w.take();
   expect((await w.checked(id, 1)).refresh).toMatchObject({ state: 'checked', error: null });
+});
+
+it('keeps a completed check warning apart from a check failure', async () => {
+  const w = await world();
+  await w.connect();
+  const id = await w.folder('Facturas');
+  await w.ask(id); await w.take();
+  expect((await w.checked(id, 2, undefined, undefined, '1 item was refused.')).refresh)
+    .toMatchObject({ state: 'checked', changes: 2, error: null, notice: '1 item was refused.' });
+  expect(await w.ask(id)).toMatchObject({ decision: 'fresh', refresh: { state: 'checked', notice: '1 item was refused.' } });
+
+  await w.ask(id, { force: true }); await w.take();
+  const failed = (await w.checked(id, 0, 'source down')).refresh;
+  expect(failed).toMatchObject({ state: 'failed', error: 'source down' });
+  expect(failed).not.toHaveProperty('notice');
 });
 
 it('settles a poll for a source that reads no single folder, but never over a connector that took it', async () => {
