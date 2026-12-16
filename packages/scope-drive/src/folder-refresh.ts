@@ -20,7 +20,7 @@
  * so people looking at it get a live frame and re-read it.
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
-import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import { putWrite, readWrite } from './source-send.js';
 import type { driveOperations, FolderRefresh } from '../spec/model.js';
@@ -44,8 +44,12 @@ const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as co
 const ms = (iso: string | null) => (iso ? Date.parse(iso) : Number.NaN);
 const noticePrefix = 'drive:folder-notice:';
 const noticeKey = (folderId: string) => `${noticePrefix}${folderId}`;
-export const clearFolderNotices = (ctx: OperationContext) =>
+/** The connector checks this revision before trusting its last delivered warnings. */
+export const FOLDER_NOTICE_REVISION_KEY = 'a3doc:notice-revision';
+export const clearFolderNotices = (ctx: OperationContext) => {
   ctx.sql.exec('DELETE FROM drive_source_writes WHERE key LIKE ?', [`${noticePrefix}%`]);
+  putWrite(ctx, FOLDER_NOTICE_REVISION_KEY, ulid());
+};
 const hasSource = (ctx: OperationContext) =>
   ctx.sql.query<{ provider: string }>('SELECT provider FROM drive_source WHERE id = 1')[0]?.provider ?? null;
 
@@ -79,7 +83,7 @@ export function refreshOf(ctx: OperationContext, folderId: string, path: string,
 function publish(ctx: OperationContext, folderId: string, notice?: string | null) {
   const key = noticeKey(folderId);
   if (notice) putWrite(ctx, key, notice);
-  else ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
+  else if (notice === null) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
   ctx.emit({ type: 'drive.folder-checked', schemaVersion: 1, entity: folderRef(folderId), piiClass: 'none', payload: { folderId } });
 }
 
@@ -90,7 +94,8 @@ function finish(ctx: OperationContext, folderId: string, error: string | null, c
      ON CONFLICT(folder_id) DO UPDATE SET pending = 0, checked_at = excluded.checked_at, error = excluded.error, changes = excluded.changes`,
     [folderId, ctx.now(), error, changes],
   );
-  publish(ctx, folderId, error ? null : notice);
+  // A failed check gives no new information about refused files. Preserve the last warning.
+  publish(ctx, folderId, error ? undefined : notice ?? null);
 }
 
 export const folderRefreshHandlers = {

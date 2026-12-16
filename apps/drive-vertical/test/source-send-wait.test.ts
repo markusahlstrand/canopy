@@ -13,7 +13,7 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, connectorCallRequest, domainEvent, instant, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_ADDRESS_PROVIDER, A3DOC_MFA_REDIRECTS, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
-import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
+import { DRIVE_PERM, driveManifest, driveModule, FOLDER_NOTICE_REVISION_KEY, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { ADDRESS, API, COMPANY, CUSTOMER, FakeA3doc, PASSWORD, USER } from '../../../packages/connectors/a3docs/test/fake-a3doc';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from '../src/folder-checks';
@@ -61,7 +61,8 @@ async function world(legacyBinding = false) {
     put: async (key, value) => { if (value === null) held.delete(key); else held.set(key, structuredClone(value)); },
     list: async (prefix = '') => [...held].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
   });
-  const config = { addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now), showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID } };
+  const config = { addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now),
+    showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID, revisionKey: FOLDER_NOTICE_REVISION_KEY } };
   const def = withFolderChecks(a3docConnectorDefinition(config), a3docFolderChecks(config)); // as `connectors.ts` wires it
   let loseFolderCheck = false;
   const loseNextFolderCheck = () => { loseFolderCheck = true; };
@@ -920,7 +921,7 @@ it('retries showing and clearing a refusal when a folder check answer is lost', 
   expect(await w.freshness(folderId)).toMatchObject({ state: 'checked', error: null, notice: null });
 });
 
-it('keeps a failed folder check when the next ordinary page republishes its refusal warning', async () => {
+it('keeps a failed folder check and its warning when the next ordinary page lands other files', async () => {
   const w = await world();
   const doc = w.a3.add([21], 'Contract', 'one');
   w.a3.add([20], 'Sibling', 'one');
@@ -935,13 +936,46 @@ it('keeps a failed folder check when the next ordinary page republishes its refu
   w.a3.lostAnswers.push((method) => method === 'GetDocumentsExtended');
   expect(await w.sweep()).toMatchObject({ more: true });
   const failed = await w.freshness(folderId);
-  expect(failed).toMatchObject({ state: 'failed', error: expect.stringContaining('answer was lost'), notice: null });
+  expect(failed).toMatchObject({ state: 'failed', error: expect.stringContaining('answer was lost'), notice: expect.stringContaining('Contract.pdf') });
   expect(await w.freshness(sibling)).toMatchObject({ state: 'checked' });
 
   for (let i = 0; i < 25; i++) w.a3.add([20], `New ${i}`, 'another file');
   w.clock.now += 30_000;
   expect(await w.sweep()).toMatchObject({ more: true, landed: 25 });
-  expect(await w.freshness(folderId)).toEqual({ ...failed, notice: expect.stringContaining('Contract.pdf') });
+  expect(await w.freshness(folderId)).toEqual(failed);
+});
+
+it('keeps the last refusal warning when the only requested folder check fails', async () => {
+  const w = await world();
+  await w.upload('Invoice.pdf', 'mine');
+  w.a3.add([20], 'Invoice', 'theirs');
+  await w.sweep();
+  const { notice } = (await w.freshness(ROOT_FOLDER_ID))!;
+  expect(notice).toContain('Invoice.pdf');
+
+  await w.human.invoke('drive/request-folder-refresh', { folderId: ROOT_FOLDER_ID, force: true });
+  w.a3.lostAnswers.push((method) => method === 'GetDocumentsExtended');
+  await expect(w.sweep()).rejects.toThrow('answer was lost');
+  const failed = await w.freshness(ROOT_FOLDER_ID);
+  expect(failed).toMatchObject({ state: 'failed', error: expect.stringContaining('answer was lost'), notice });
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toEqual(failed);
+});
+
+it.each(['alias', 'reconnect', 'different folder'])('updates the refusal warning on the next sweep after rebinding (%s)', async (mode) => {
+  const w = await world();
+  await w.upload('Invoice.pdf', 'mine');
+  w.a3.add([20], 'Invoice', 'theirs', { sizeKb: 1024 * 1024 });
+  await w.sweep();
+  const { notice } = (await w.freshness(ROOT_FOLDER_ID))!;
+  expect(notice).toContain('Invoice.pdf');
+
+  if (mode === 'reconnect') await w.human.invoke('drive/clear-source');
+  const folder = mode === 'alias' ? 'Todos/Facturas' : mode === 'reconnect' ? 'Facturas' : 'Fiscal';
+  expect((await w.connect({ folder })).status).toBe(200);
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: null });
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: mode === 'different folder' ? null : notice });
 });
 
 it.each([false, true])('clears a refusal for a document seen only by a folder check during a paused full pass (edited: %s)', async (edited) => {
@@ -1016,6 +1050,29 @@ it('keeps a held refusal when newer namesakes fill the root lookup', async () =>
   expect(await w.sweep()).toMatchObject({ more: false });
   expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Invoice.pdf') });
   expect(await w.shown('Invoice.pdf')).toEqual({ text: 'by hand', versions: 2 });
+  expect(w.a3.calls.slice(calls)).not.toContainEqual(expect.objectContaining({
+    method: 'Download', body: expect.objectContaining({ documentId: invoice.Id }),
+  }));
+});
+
+it('keeps a refusal when the title search in its own folder is capped', async () => {
+  const w = await world();
+  const pending = await w.upload('Invoice.pdf', 'mine');
+  const invoice = w.a3.add([20], 'Invoice', 'theirs', { sizeKb: 1024 * 1024 });
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Invoice.pdf') });
+
+  for (let i = 0; i < 100; i++) w.a3.add([20], 'Invoice', 'another type', { type: '.TXT' });
+  const firstPage = Array.from({ length: 25 }, (_, i) => w.a3.add([20], `New ${i}`, 'another file'));
+  w.clock.now += DAY;
+  for (let i = 0; i < 5; i++) expect(await w.sweep()).toMatchObject({ more: true });
+  // The PDF shifts into a page already read, and only the newer TXT files fit the title result.
+  w.a3.remove(firstPage[0]!);
+  const calls = w.a3.calls.length;
+  expect(await w.sweep()).toMatchObject({ more: false });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Invoice.pdf') });
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'mine', versions: 1 });
+  expect(await w.send(pending)).toMatchObject({ state: 'sending' });
   expect(w.a3.calls.slice(calls)).not.toContainEqual(expect.objectContaining({
     method: 'Download', body: expect.objectContaining({ documentId: invoice.Id }),
   }));

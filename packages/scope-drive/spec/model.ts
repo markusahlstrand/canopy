@@ -514,7 +514,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */

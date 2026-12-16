@@ -7,7 +7,7 @@ import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
-import { clearFolderNotices, folderRefreshHandlers } from './folder-refresh.js';
+import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderRefreshHandlers } from './folder-refresh.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -454,6 +454,7 @@ const operations = {
   },
   'drive/source-write-journal': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
+    if (input.key === FOLDER_NOTICE_REVISION_KEY) return { value: readWrite(ctx, input.key) };
     // A send that failed: kept on the file's pending row, where the file shows it and a retry finds it.
     if (input.key.startsWith('a3doc:failed:')) {
       if (input.value === undefined) {

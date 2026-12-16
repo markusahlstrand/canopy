@@ -2,11 +2,11 @@ import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
 import { qontoConnectorDefinition, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
 import { s3ConnectorDefinition, s3FolderChecks, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
-import { ROOT_FOLDER_ID } from '@canopy/scope-drive';
+import { FOLDER_NOTICE_REVISION_KEY, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from './folder-checks.js';
 
 const journalOperation = 'drive/source-write-journal';
-const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID } };
+const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID, revisionKey: FOLDER_NOTICE_REVISION_KEY } };
 
 /**
  * Bundled by the worker and read by `substrat push` from the same entry.

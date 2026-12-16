@@ -145,8 +145,11 @@ it('keeps a completed check warning apart from a check failure', async () => {
 
   await w.ask(id, { force: true }); await w.take();
   const failed = (await w.checked(id, 0, 'source down')).refresh;
-  expect(failed).toMatchObject({ state: 'failed', error: 'source down' });
-  expect(failed).not.toHaveProperty('notice');
+  expect(failed).toMatchObject({ state: 'failed', error: 'source down', notice: '1 item was refused.' });
+  await w.ask(id, { force: true }); await w.take();
+  const recovered = (await w.checked(id, 0)).refresh;
+  expect(recovered).toMatchObject({ state: 'checked', error: null });
+  expect(recovered).not.toHaveProperty('notice');
 });
 
 it('settles a poll for a source that reads no single folder, but never over a connector that took it', async () => {

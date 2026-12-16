@@ -123,6 +123,7 @@ interface RefusedFiles {
   items: Record<string, RefusedFile>;
   /** Null when a folder check may have changed the warning and a sweep must confirm it. */
   told: Record<string, string | null>;
+  noticeRevision?: string;
 }
 interface RefusedFile {
   documentId: string;
@@ -625,9 +626,9 @@ export interface A3docFolderCheck {
  * and the id of the space's top folder. With it a refused file is shown on its folder and the sync
  * carries on; without it nobody would see the refusal, so it fails the sync.
  */
-export interface A3docShowRefused { operation: string; rootFolderId: string }
+export interface A3docShowRefused { operation: string; rootFolderId: string; revisionKey?: string }
 
-type SyncFilesOptions = A3docOptions & {
+type SyncFilesOptions = A3docCallOptions & {
   maxPages?: number; maxVerify?: number; pageSize?: number;
   /** Check these folders (paths in the space) instead of continuing the pass. */
   folders?: string[]; maxDownloads?: number; folderPages?: number; folderVerify?: number;
@@ -829,6 +830,14 @@ async function syncFiles(
   const settleRefused = async (checked: ReadonlySet<number> = new Set()) => {
     const show = options.showRefused;
     if (show) {
+      if (show.revisionKey && options.journalOperation && (Object.keys(refused.items).length || Object.keys(refused.told).length)) {
+        const { value } = await scope.invoke<{ value: string | null }>(options.journalOperation, { key: show.revisionKey });
+        const revision = value ?? undefined;
+        if (revision !== refused.noticeRevision) {
+          refused.told = {};
+          refused.noticeRevision = revision;
+        }
+      }
       for (const containerId of new Set([...Object.keys(refused.told).map(Number), ...Object.values(refused.items).map((item) => shownOn(item.containerId))])) {
         const notice = noticeOf(containerId);
         if (checked.has(containerId) || refused.told[containerId] === notice) continue;
@@ -882,23 +891,22 @@ async function syncFiles(
     const containerId = refusal?.containerId ?? held?.parentId;
     if (!documentId || containerId === undefined) return;
     const title = refusal?.title ?? held?.title;
-    const lookup = async (containerId: number) => title === undefined ? undefined : (await client.findByTitle({ containerId, children: false, title }))
-      .find((candidate) => candidate.Id === documentId);
+    const lookup = async (containerId: number) => {
+      if (title === undefined) return { doc: undefined, complete: !refusal };
+      const { documents, complete } = await client.searchByTitle({ containerId, children: false, title });
+      return { doc: documents.find((candidate) => candidate.Id === documentId), complete };
+    };
     // A held refusal may have moved outside the binding. Root metadata can identify the move
     // without downloading the document. The root search is capped, so ask the original folder
     // whenever the root result gives no placement metadata.
-    let anywhere: A3Document | undefined;
-    let doc: A3Document | undefined;
-    if (held && refusal && containerId !== A3DOC_ROOT_CONTAINER) {
-      anywhere = await lookup(A3DOC_ROOT_CONTAINER);
-      doc = anywhere?.ContainersId ? anywhere : await lookup(containerId);
-    } else {
-      doc = await lookup(containerId);
-    }
+    const anywhere = held && refusal && containerId !== A3DOC_ROOT_CONTAINER
+      ? (await lookup(A3DOC_ROOT_CONTAINER)).doc : undefined;
+    const { doc, complete } = anywhere?.ContainersId ? { doc: anywhere, complete: true } : await lookup(containerId);
     if (doc && (!doc.ContainersId || doc.ContainersId.includes(containerId))) {
       if (refusal && observed) refusal.seenIn = observed;
       return;
     }
+    if (!doc && !complete) return;
 
     // A refusal is about the old placement. Global access to bytes does not confirm it.
     delete refused.items[id];
@@ -1106,7 +1114,7 @@ async function syncFiles(
       if (check.complete && notice) check.notice = notice;
       // The caller sends the answer after this returns. Keep the folder eligible to show or clear
       // its warning in the next sweep, including when that answer never reaches the drive.
-      if ((check.complete || check.error) && (notice || refused.told[containerId] !== undefined)) {
+      if (check.complete && (notice || refused.told[containerId] !== undefined)) {
         refused.told[containerId] = null;
       }
     }
