@@ -593,4 +593,8 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   CREATE UNIQUE INDEX drive_task_links_live ON drive_task_links (task_id, kind, ref) WHERE unlinked_at IS NULL;
   CREATE INDEX drive_task_links_ref ON drive_task_links (kind, ref, unlinked_at);` },
 
+  // The whole-space inbox walks receipt order. Folder-only readers start
+  // with granted folder ids and must never walk other messages to fill a page.
+  { version: '0030', sql: `CREATE INDEX drive_mail_received ON drive_mail_messages (received_at, message_id);
+  CREATE INDEX drive_mail_folder ON drive_mail_messages (folder_id);` },
 ];
