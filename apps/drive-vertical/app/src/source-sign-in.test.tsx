@@ -86,6 +86,20 @@ it('starts on the form when someone came to sign in, once', async () => {
   expect(screen.queryByLabelText('Company code')).toBeNull();
 });
 
+it('lets someone correct the password when restarting a3doc sign-in is refused', async () => {
+  const puts = platform([wantsCode(1), () => Response.json({ detail: 'a3doc refused the login.' }, { status: 422 }), wantsCode(2)]);
+  render(<SourceSettings startSignIn disabled={false} onChanged={() => {}} />);
+  fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'old password' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Start again' }));
+  await screen.findByText(/a3doc refused the login/);
+  expect(screen.queryByLabelText(/last page/)).toBeNull();
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'corrected password' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  expect((await screen.findByRole('link', { name: /Open a3doc/ })).getAttribute('href')).toBe('https://mfa.example/2');
+  expect(puts[2]).toMatchObject({ password: 'corrected password' });
+});
+
 it('puts the needed sign-in before any other sync note', () => {
   const status = { source, signIn: { reason: 'expired' as const, since: signIn.since }, report: null, binding: { status: 'active', lastSyncedAt: null, lastError: { at: signIn.since, message: 'anything' } } };
   expect(sourceSyncNote(status)).toMatchObject({ failed: true, text: expect.stringContaining('The a3doc sign-in has ended.') });
