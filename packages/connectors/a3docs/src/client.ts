@@ -219,6 +219,8 @@ export interface A3docSignInStart {
   challengeUrl: string | null;
 }
 
+type TitleSearch = { containerId: number; children: boolean; title: string };
+
 export interface A3docClient {
   /** Sign in now (a probe's check). Every other method signs in on its own when it needs to. */
   signIn(): Promise<void>;
@@ -229,8 +231,10 @@ export interface A3docClient {
   userInfo(): Promise<UserInfo>;
   containersTree(): Promise<A3Container[]>;
   listDocuments(opts: { containerId: number; children: boolean; pageIndex: number; pageSize: number }): Promise<DocumentPage>;
-  /** Documents whose title is exactly `title`, in `containerId` (and below it when `children`). */
-  findByTitle(opts: { containerId: number; children: boolean; title: string }): Promise<A3Document[]>;
+  /** Exact title matches from the first search page. */
+  findByTitle(opts: TitleSearch): Promise<A3Document[]>;
+  /** Exact matches and whether the first page was sufficient to rule out more matches. */
+  searchByTitle(opts: TitleSearch): Promise<{ documents: A3Document[]; complete: boolean }>;
   /** The document's bytes, or `null` when a3doc answers that it has no such document. */
   download(documentId: string): Promise<Uint8Array | null>;
   /** Adds a NEW document (a3doc never replaces one) and returns its id. */
@@ -383,6 +387,23 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
     Sort: "desc",
   });
 
+  async function searchByTitle({ containerId, children, title }: TitleSearch) {
+    const filter = [{ AttributeId: TITLE_ATTRIBUTE_ID, FilterValue: title, MatchWholeWord: true }];
+    const limit = 100;
+    const b = await ok<Envelope & { documents?: A3Document[]; countAllDocuments?: number }>(
+      "GetDocumentsExtended",
+      listParams(containerId, children, 0, limit, filter),
+    );
+    validateDocuments(b.documents);
+    // a3doc can match loosely. Check completeness against the raw page before filtering.
+    const total = b.countAllDocuments;
+    if (total !== undefined && (!Number.isInteger(total) || total < 0)) {
+      throw new Error("a3doc GetDocumentsExtended: invalid document count");
+    }
+    const complete = total === undefined ? b.documents.length < limit : total <= b.documents.length;
+    return { documents: b.documents.filter((d) => (d.Title ?? "").trim() === title.trim()), complete };
+  }
+
   return {
     async signIn() {
       await signIn();
@@ -421,16 +442,8 @@ export function createA3docClient(config: A3docClientConfig): A3docClient {
       return { total: b.countAllDocuments, documents: b.documents };
     },
 
-    async findByTitle({ containerId, children, title }) {
-      const filter = [{ AttributeId: TITLE_ATTRIBUTE_ID, FilterValue: title, MatchWholeWord: true }];
-      const b = await ok<Envelope & { documents?: A3Document[] }>(
-        "GetDocumentsExtended",
-        listParams(containerId, children, 0, 100, filter),
-      );
-      // The filter is the web app's search, so it may match loosely; the title is checked here.
-      validateDocuments(b.documents);
-      return b.documents.filter((d) => (d.Title ?? "").trim() === title.trim());
-    },
+    searchByTitle,
+    async findByTitle(opts) { return (await searchByTitle(opts)).documents; },
 
     async download(documentId) {
       const b = await call<Envelope & { content?: string }>("Download", { documentId });

@@ -172,6 +172,8 @@ export function stopSourceSends(ctx: OperationContext, customerChanged = false) 
     if (eventId) supersede(ctx, eventId);
     putWrite(ctx, failedKey(row.file_id), { requestId: null } satisfies Outcome);
   }
+  // A provisional claim has no confirmed content. Once its send stops, late content cannot finish it.
+  ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND status = 'claimed' AND entity_id IN (SELECT file_id FROM drive_source_pending)");
   ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?',
     [customerChanged
       ? 'The a3doc upload customer changed before this send was confirmed. Retry sends it with the current customer.'

@@ -20,6 +20,11 @@ type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean;
  * A file's upsert also answers its `current` content. A connector call that fails keeps what it
  * landed here and loses everything it meant to remember, so what the connector holds can be older
  * than the file: `current` is how it learns which version its next `content` really replaces.
+ *
+ * A new a3doc item takes a file being sent to the source by its NAME, which proves nothing: a3doc can
+ * hold another document called the same. So it only has a claim (`claimed`) until its content has
+ * landed in the file. Until then the next item of that name takes the file over, and an item that
+ * goes by another name, or is deleted, leaves the file where it is.
  */
 export async function landSourceChange(ctx: OperationContext, change: FileSourceChange): Promise<Landed> {
   assertAllowed(await ctx.check(DRIVE_PERM.landSource));
@@ -27,12 +32,14 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   if (held && held.kind !== change.kind) throw substratError('conflict', 'source item changed kind');
   const remember = (id: string, status = 'ready') => ctx.sql.exec(
     `INSERT INTO drive_source_items (connection_id, item_id, kind, entity_id, status) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(connection_id, item_id) DO UPDATE SET status = excluded.status`,
+     ON CONFLICT(connection_id, item_id) DO UPDATE SET status = excluded.status, entity_id = excluded.entity_id`,
     [change.connectionId, change.itemId, change.kind, id, status],
   );
   const now = ctx.now();
   if (change.change === 'delete') {
     if (!held || held.status === 'removed') return { ok: true };
+    // A claim made nothing here, so it takes nothing away.
+    if (held.status === 'claimed') { ctx.sql.exec('DELETE FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId]); return { ok: true }; }
     if (change.kind === 'file') {
       const file = ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0];
       if (file?.state === 'live') {
@@ -57,6 +64,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     if (!attachment || attachment.entity_id !== file.id) throw substratError('validation_failed', 'source attachment belongs to another file');
     const current = file.current_version_id ? ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0] : undefined;
     if (current?.blob_ref === change.attachment.id) {
+      remember(file.id);
       ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [file.id]);
       return { ok: true };
     }
@@ -64,6 +72,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     // bytes must also be harmless when the attachment upload produced a new id.
     const currentBytes = current?.blob_ref ? ctx.sql.query<{ sha256: string }>('SELECT sha256 FROM _substrat_attachments WHERE id = ?', [current.blob_ref])[0] : undefined;
     if (currentBytes?.sha256 === attachment.sha256) {
+      remember(file.id);
       ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [file.id]);
       return { ok: true };
     }
@@ -122,8 +131,29 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   }
   let prior = held ? ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0] : undefined;
   const occupied = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
-  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) prior = occupied;
-  if (occupied && occupied.id !== prior?.id) throw substratError('conflict', 'source file name is occupied');
+  const usesProvisionalClaims = () => ctx.sql.query(
+    "SELECT id FROM drive_source WHERE id = 1 AND connection_id = ? AND provider = 'canopy.a3doc'", [change.connectionId],
+  ).length > 0;
+  let claimed = held?.status === 'claimed' && usesProvisionalClaims();
+  let displacedClaim: Item | undefined;
+  if (claimed && prior && (prior.folder_id !== parent.id || prior.name !== change.name)) { prior = undefined; claimed = false; }
+  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) {
+    if (!usesProvisionalClaims()) {
+      prior = occupied;
+    } else {
+      const holder = ctx.sql.query<Item>("SELECT * FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id])[0];
+      if (!holder || holder.status === 'claimed') {
+        displacedClaim = holder;
+        prior = occupied;
+        claimed = true;
+      }
+    }
+  }
+  // An oversized item cannot send the bytes needed to confirm that it owns the pending file.
+  if ((occupied && occupied.id !== prior?.id) || (claimed && change.content === 'too-large')) {
+    throw substratError('conflict', 'source file name is occupied');
+  }
+  if (displacedClaim) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [displacedClaim.entity_id]);
   const id = prior?.id ?? ulid();
   // When the source last changed the file, not when it reached this space; without one, now.
   const sourceTime = Date.parse(change.lastModifiedAt ?? '');
@@ -148,7 +178,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     // Said as a write, so a mirror that reads changes incrementally drops the copy too.
     ctx.emit({ type: 'drive.file-written', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, current_version_id: null } });
   }
-  remember(id, change.content === 'too-large' ? 'too-large' : change.content === null ? 'at-source' : 'ready');
+  remember(id, change.content === 'too-large' ? 'too-large' : change.content === null ? 'at-source' : claimed ? 'claimed' : 'ready');
   const shown = ctx.sql.query<{ blob_ref: string | null; created_by: string }>(
     'SELECT v.blob_ref, v.created_by FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ?', [id],
   )[0];

@@ -18,6 +18,8 @@ export interface FolderCheckResult {
    */
   complete: boolean;
   error?: string;
+  /** What to show on the folder after a check that went well: files in it the drive refused. */
+  notice?: string;
 }
 
 /** The drive operations the capability is wired through; see `@canopy/scope-drive` `folder-refresh.ts`. */
@@ -44,13 +46,13 @@ export function withFolderChecks(definition: ConnectorDefinition, check: FolderC
       const asked = await ctx.invoke<{ folders: { folderId: string; path: string }[] }>(FOLDER_REQUESTS_OPERATION, { limit: FOLDERS_PER_CALL })
         .then((r) => r.folders, () => []);
       if (!asked.length) return sweep(ctx);
-      const tell = (folderId: string, changes: number, error: string | null, requeue = false) =>
-        ctx.invoke(FOLDER_CHECKED_OPERATION, { folderId, changes, error, ...(requeue ? { requeue } : {}) }).catch(() => undefined);
+      const tell = (folderId: string, result: { changes: number; error: string | null; requeue?: boolean; notice?: string }) =>
+        ctx.invoke(FOLDER_CHECKED_OPERATION, { folderId, ...result }).catch(() => undefined);
       let checks: Awaited<ReturnType<FolderChecks>>;
       try {
         checks = await check(ctx, asked.map((f) => f.path));
       } catch (error) {
-        for (const f of asked) await tell(f.folderId, 0, reason(error));
+        for (const f of asked) await tell(f.folderId, { changes: 0, error: reason(error) });
         throw error;
       }
       let landed = 0;
@@ -60,7 +62,12 @@ export function withFolderChecks(definition: ConnectorDefinition, check: FolderC
         // A check a budget stopped (or one the connector did not answer) is not an answer: back in
         // the queue, for the `more` call to finish.
         const requeue = !found || (!found.error && !found.complete);
-        await tell(f.folderId, found?.changes ?? 0, found?.error ? reason(found.error) : null, requeue);
+        await tell(f.folderId, {
+          changes: found?.changes ?? 0,
+          error: found?.error ? reason(found.error) : null,
+          ...(requeue ? { requeue } : {}),
+          ...(found?.complete && !found.error && found.notice ? { notice: found.notice } : {}),
+        });
       }
       // Every folder failed the same way: the call failed, and the platform should record it so.
       const errors = checks.filter((r) => r.error);

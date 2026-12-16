@@ -20,8 +20,9 @@
  * so people looking at it get a live frame and re-read it.
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
-import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
+import { putWrite, readWrite } from './source-send.js';
 import type { driveOperations, FolderRefresh } from '../spec/model.js';
 
 /** How long a check stays fresh when the worker names no throttle of its own. */
@@ -41,6 +42,14 @@ type RefreshOp = 'drive/request-folder-refresh' | 'drive/settle-folder-refresh' 
 
 const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as const;
 const ms = (iso: string | null) => (iso ? Date.parse(iso) : Number.NaN);
+const noticePrefix = 'drive:folder-notice:';
+const noticeKey = (folderId: string) => `${noticePrefix}${folderId}`;
+/** The connector checks this revision before trusting its last delivered warnings. */
+export const FOLDER_NOTICE_REVISION_KEY = 'a3doc:notice-revision';
+export const clearFolderNotices = (ctx: OperationContext) => {
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key LIKE ?', [`${noticePrefix}%`]);
+  putWrite(ctx, FOLDER_NOTICE_REVISION_KEY, ulid());
+};
 const hasSource = (ctx: OperationContext) =>
   ctx.sql.query<{ provider: string }>('SELECT provider FROM drive_source WHERE id = 1')[0]?.provider ?? null;
 
@@ -65,17 +74,28 @@ function underWay(row: Row | undefined, now: number): boolean {
 export function refreshOf(ctx: OperationContext, folderId: string, path: string, now = ms(ctx.now())): FolderRefresh {
   const row = rowOf(ctx, folderId);
   const state = underWay(row, now) ? 'checking' : row?.checked_at ? (row.error ? 'failed' : 'checked') : 'unchecked';
-  return { folderId, path, state, checkedAt: row?.checked_at ?? null, error: row?.error ?? null, changes: row?.changes ?? 0 };
+  const notice = state === 'checking' ? undefined : readWrite(ctx, noticeKey(folderId));
+  return { folderId, path, state, checkedAt: row?.checked_at ?? null, error: row?.error ?? null, changes: row?.changes ?? 0,
+    ...(typeof notice === 'string' ? { notice } : {}) };
 }
 
-/** Record a check's end on the folder, and tell whoever is looking at it. */
-function finish(ctx: OperationContext, folderId: string, error: string | null, changes: number) {
+/** Publish a warning change or the result of an actual check to whoever is looking at the folder. */
+function publish(ctx: OperationContext, folderId: string, notice?: string | null) {
+  const key = noticeKey(folderId);
+  if (notice) putWrite(ctx, key, notice);
+  else if (notice === null) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
+  ctx.emit({ type: 'drive.folder-checked', schemaVersion: 1, entity: folderRef(folderId), piiClass: 'none', payload: { folderId } });
+}
+
+/** Record a check's end on the folder. */
+function finish(ctx: OperationContext, folderId: string, error: string | null, changes: number, notice?: string | null) {
   ctx.sql.exec(
     `INSERT INTO drive_source_refresh (folder_id, pending, checked_at, error, changes) VALUES (?, 0, ?, ?, ?)
      ON CONFLICT(folder_id) DO UPDATE SET pending = 0, checked_at = excluded.checked_at, error = excluded.error, changes = excluded.changes`,
     [folderId, ctx.now(), error, changes],
   );
-  ctx.emit({ type: 'drive.folder-checked', schemaVersion: 1, entity: folderRef(folderId), piiClass: 'none', payload: { folderId } });
+  // A failed check gives no new information about refused files. Preserve the last warning.
+  publish(ctx, folderId, error ? undefined : notice ?? null);
 }
 
 export const folderRefreshHandlers = {
@@ -132,13 +152,14 @@ export const folderRefreshHandlers = {
     const folder = ctx.sql.query<{ path: string }>('SELECT path FROM drive_folders WHERE id = ?', [input.folderId])[0];
     // The folder went while it was checked (the source removed it): nothing left to describe.
     if (!folder) return { folderId: input.folderId, refresh: null };
-    // Stopped by a budget with more to read: back in the queue for the next call to take, still
-    // `checking` to whoever looks. What it landed already shows; the rest is skipped as unchanged.
-    if (input.requeue && !input.error) {
+    if (input.noticeOnly) {
+      publish(ctx, input.folderId, input.notice);
+    } else if (input.requeue && !input.error) {
+      // Stopped by a budget with more to read: back in the queue for the next call to take.
       if (asked(rowOf(ctx, input.folderId))) ctx.sql.exec('UPDATE drive_source_refresh SET taken_at = NULL WHERE folder_id = ?', [input.folderId]);
-      return { folderId: input.folderId, refresh: refreshOf(ctx, input.folderId, folder.path) };
+    } else {
+      finish(ctx, input.folderId, input.error ?? null, input.changes, input.notice);
     }
-    finish(ctx, input.folderId, input.error ?? null, input.changes);
     return { folderId: input.folderId, refresh: refreshOf(ctx, input.folderId, folder.path) };
   },
 } satisfies {

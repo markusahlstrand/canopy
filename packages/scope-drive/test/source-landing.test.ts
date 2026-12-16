@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { platformActorId, principalId, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
+import { FILE_SOURCE_MAX_FILE_BYTES, platformActorId, principalId, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
@@ -128,6 +128,67 @@ it('adopts the upload echo without duplicating the local file or its version', a
   await w.land({ ...w.upsert('uploaded-doc', 'Upload.txt'), change: 'content', attachment: copy, replaces: null });
   const after = await w.stub.invoke<{file: {current_version_id: string}}>('drive/get-file', {fileId: file.id});
   expect(after.file.current_version_id).toBe(first.file.current_version_id);
+});
+
+it('lets an item that took a file being sent by its name alone lose it again, until its content lands there', async () => {
+  const w = await world();
+  await w.connect();
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Scan.pdf' });
+  const put = (text: string) => w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Scan.pdf', contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode(text) });
+  await w.human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: (await put('mine')).id } });
+  await w.human.invoke('drive/send-source-file', { fileId: file.id });
+  const entityOf = async (itemId: string, name: string) => (await w.land(w.upsert(itemId, name))).entity.entityId;
+  const state = async () => (await w.human.invoke<{ file: { state: string; name: string } }>('drive/get-file', { fileId: file.id })).file;
+  const stranger = { ...w.upsert('stranger', 'Scan.pdf') };
+
+  expect(await entityOf('stranger', 'Scan.pdf')).toBe(file.id);
+  await expect(w.land({ ...stranger, change: 'content', attachment: await put('theirs'), replaces: null })).rejects.toThrow('stale source content');
+  for (const itemId of ['stranger', 'oversized']) {
+    await expect(w.land({ ...w.upsert(itemId, 'Scan.pdf'), content: 'too-large' })).rejects.toThrow('source file name is occupied');
+  }
+  await w.human.invoke('drive/send-source-file', { fileId: file.id }); // asking again is still harmless
+  // Deleted at the source, it takes nothing with it.
+  const { connectionId, itemId, kind, path, name } = stranger;
+  await w.land({ change: 'delete', connectionId, itemId, kind, path, name, reason: 'deleted' });
+  expect(await state()).toMatchObject({ state: 'live', name: 'Scan.pdf' });
+  // Renamed at the source, it is a file of its own.
+  await entityOf('stranger', 'Scan.pdf');
+  expect(await entityOf('stranger', 'Theirs.pdf')).not.toBe(file.id);
+  expect(await state()).toMatchObject({ state: 'live', name: 'Scan.pdf' });
+
+  // The next of that name takes the file over, and the one whose content lands keeps it.
+  expect(await entityOf('another', 'Scan.pdf')).toBe(file.id);
+  expect(await entityOf('echo', 'Scan.pdf')).toBe(file.id);
+  await w.land({ ...w.upsert('echo', 'Scan.pdf'), change: 'content', attachment: await put('mine'), replaces: null });
+  await expect(entityOf('another', 'Scan.pdf')).rejects.toThrow('source file name is occupied');
+  await entityOf('echo', 'Renamed.pdf');
+  expect(await state()).toMatchObject({ state: 'live', name: 'Renamed.pdf' });
+});
+
+it('drops an existing provisional claim when the upload customer changes', async () => {
+  const w = await world();
+  const connect = (uploadCustomerMark: string) => w.human.invoke('drive/record-source', {
+    provider: 'canopy.a3doc', connectionId: 'connection', account: 'ACME', folder: 'Facturas', canUpload: true, uploadCustomerMark,
+  });
+  await connect('a'.repeat(64));
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Scan.pdf' });
+  const attachment = await w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Scan.pdf', contentType: 'application/pdf', visibility: 'internal', body: new TextEncoder().encode('mine') });
+  await w.human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
+  await w.human.invoke('drive/send-source-file', { fileId: file.id });
+  const claim = w.upsert('unrelated', 'Scan.pdf');
+  expect((await w.land(claim)).entity.entityId).toBe(file.id);
+
+  await connect('b'.repeat(64));
+  await expect(w.land({ ...claim, change: 'content', attachment, replaces: null })).rejects.toThrow('source content has no live item');
+  await w.land({ ...claim, change: 'delete', reason: 'deleted' });
+  expect(await w.human.invoke('drive/get-file', { fileId: file.id })).toMatchObject({ file: { state: 'live', name: 'Scan.pdf' } });
+  await expect(w.land(w.upsert('new-stranger', 'Scan.pdf'))).rejects.toThrow('source file name is occupied');
+
+  await w.human.invoke('drive/retry-source-send', { fileId: file.id });
+  const echo = w.upsert('echo', 'Scan.pdf');
+  expect((await w.land(echo)).entity.entityId).toBe(file.id);
+  await w.land({ ...echo, change: 'content', attachment, replaces: null });
+  expect(await w.human.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ send: null });
 });
 
 it('moves a renamed folder\'s descendants and leaves look-alike siblings alone', async () => {
@@ -256,6 +317,23 @@ it('sends a file to the bucket, follows its newest version, and adopts the echo 
   await w.land({ ...w.upsert('Scan.txt', 'Scan.txt'), change: 'content', attachment: two, replaces: two.id });
   const after = await w.stub.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: file.id });
   expect(after.file.current_version_id).toBe(before.file.current_version_id);
+});
+
+it('lands an oversized S3 object that replaced a sent file before its first sync', async () => {
+  const w = await world();
+  await w.connect(true, 'connection', 'canopy.s3');
+  const file = await w.stub.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Pending.txt' });
+  const attachment = await w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Pending.txt', contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode('mine') });
+  const original = await w.stub.invoke<{ current_version_id: string }>('drive/record-version',
+    { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
+  await w.stub.invoke('drive/send-s3-file', { fileId: file.id });
+
+  const oversized = { ...w.upsert('Pending.txt', 'Pending.txt'), size: FILE_SOURCE_MAX_FILE_BYTES + 1, content: 'too-large' as const };
+  expect((await w.land(oversized)).entity.entityId).toBe(file.id);
+  expect((await w.land(oversized)).entity.entityId).toBe(file.id);
+  expect(await w.stub.invoke('drive/get-file', { fileId: file.id })).toMatchObject({ file: { current_version_id: original.current_version_id } });
+  await w.land({ ...oversized, change: 'delete', reason: 'deleted' });
+  await expect(w.stub.invoke('drive/get-file', { fileId: file.id })).rejects.toThrow('file not found');
 });
 
 it('bounds an S3 change request by the folder it was made in', async () => {

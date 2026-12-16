@@ -468,7 +468,7 @@ export const sourceSignInMark = sourceSignIn.extend({ connectionId: z.string(), 
  */
 export const folderRefresh = z.object({
   folderId: z.string(), path: z.string(), state: z.enum(['unchecked', 'checking', 'checked', 'failed']),
-  checkedAt: z.string().nullable(), error: z.string().nullable(), changes: z.number().int(),
+  checkedAt: z.string().nullable(), error: z.string().nullable(), changes: z.number().int(), notice: z.string().optional(),
 });
 export type FolderRefresh = z.infer<typeof folderRefresh>;
 
@@ -514,7 +514,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -587,10 +587,12 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /**
    * The connector checked a folder it took (or failed to). `requeue`: a budget stopped the check
    * part way, so the request goes back to wait for the next call instead of reading as checked.
+   * `noticeOnly` updates the warning from an ordinary sweep without answering a check.
    */
   'drive/source-folder-checked': {
     summary: 'Record that the source checked a folder', permission: 'drive:land-source',
-    input: z.object({ folderId: z.string(), changes: z.number().int().min(0), error: z.string().max(500).nullable().optional(), requeue: z.boolean().optional() }),
+    input: z.object({ folderId: z.string(), changes: z.number().int().min(0), error: z.string().max(500).nullable().optional(),
+      notice: z.string().max(500).nullable().optional(), noticeOnly: z.boolean().optional(), requeue: z.boolean().optional() }),
     output: z.object({ folderId: z.string(), refresh: folderRefresh.nullable() }),
     emits: { entity: 'folder', entityIdFrom: 'folderId', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['folderId'] },
   },

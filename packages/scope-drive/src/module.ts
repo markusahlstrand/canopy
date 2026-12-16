@@ -7,7 +7,7 @@ import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
-import { folderRefreshHandlers } from './folder-refresh.js';
+import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderRefreshHandlers } from './folder-refresh.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -359,7 +359,7 @@ const operations = {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     sourceFor(ctx, 'canopy.a3doc');
-    if (ctx.sql.query('SELECT item_id FROM drive_source_items WHERE kind = ? AND entity_id = ?', ['file', file.id]).length) {
+    if (ctx.sql.query("SELECT item_id FROM drive_source_items WHERE kind = ? AND entity_id = ? AND status != 'claimed'", ['file', file.id]).length) {
       throw substratError('conflict', 'a3doc cannot replace a connected file');
     }
     const { payload: write, attachmentId } = sourceWrite(ctx, file, 'rename', 'a3doc');
@@ -454,6 +454,7 @@ const operations = {
   },
   'drive/source-write-journal': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
+    if (input.key === FOLDER_NOTICE_REVISION_KEY) return { value: readWrite(ctx, input.key) };
     // A send that failed: kept on the file's pending row, where the file shows it and a retry finds it.
     if (input.key.startsWith('a3doc:failed:')) {
       if (input.value === undefined) {
@@ -535,6 +536,7 @@ const operations = {
     }
     const sameCustomer = input.provider !== 'canopy.a3doc' || uploadCustomerOf(ctx) === uploadCustomerMark;
     if (prior?.provider === 'canopy.a3doc' && (!sameBinding || !sameCustomer)) stopSourceSends(ctx, sameBinding && !sameCustomer);
+    if (!sameBinding) clearFolderNotices(ctx);
     if (input.provider === 'canopy.a3doc' && uploadCustomerMark !== undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });
     else ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [UPLOAD_CUSTOMER_KEY]);
     // Another connection's identities would let its documents overwrite, or be mistaken for, the
@@ -559,6 +561,7 @@ const operations = {
   'drive/clear-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     if (sourceOf(ctx)?.provider === 'canopy.a3doc') stopSourceSends(ctx);
+    clearFolderNotices(ctx);
     ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
     ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY]);
     return { ok: true as const };
