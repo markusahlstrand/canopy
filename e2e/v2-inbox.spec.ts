@@ -119,6 +119,7 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
   await all.click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('Accounts › June');
+  await expect(dialog).toContainText('Goes to a3doc. Can’t be undone there.');
   await expect(dialog).toContainText('Lamp receipt.pdf');
   await expect(dialog).toContainText('Paper order.pdf');
   await page.keyboard.press('Escape');

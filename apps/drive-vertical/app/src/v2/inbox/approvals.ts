@@ -11,7 +11,14 @@ import { DECIDE_BATCH_LIMIT } from '../../../../src/flow-contract';
 import { createClient } from '../api.generated';
 
 export type Decision = 'approve' | 'dismiss';
-export type Proposal = { id: string; graph: FlowGraph; delivery: DeliveryView; actions: string[]; blocked?: string };
+export type Proposal = {
+  id: string;
+  graph: FlowGraph;
+  delivery: DeliveryView;
+  actions: string[];
+  a3doc?: boolean;
+  blocked?: string;
+};
 export type Page = { rows: Proposal[]; errors: string[]; capped: boolean };
 const limit = 200;
 export const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -53,7 +60,8 @@ function destinations(list: FlowList) {
         if (node.type !== 'copy') continue;
         const site = list.spaces.find((s) => s.slug === node.space);
         if (!site) throw Error(unknown);
-        const target = site.name + ' (' + site.slug + ')' + (site.a3doc ? ' · a3doc, cannot be deleted' : '');
+        const target = site.name + ' (' + site.slug + ')';
+        if (site.a3doc) row.a3doc = true;
         if (node.subfolder?.trim() || node.alsoInPaths?.some((p) => p.trim())) {
           dynamic = true;
           if (!delivery.filedIn?.some((p) => p.startsWith(site.name + ' › '))) throw Error(unknown);

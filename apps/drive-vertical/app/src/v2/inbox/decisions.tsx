@@ -1,3 +1,4 @@
+import { formatDay, formatDays, localDateOf, today } from '../../schedule-dates';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { predicateById } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
@@ -60,10 +61,10 @@ function Suggestion({ space, claim }: { space: Space; claim: Claim }) {
       </div>
       {access.data?.canWrite ? (
         <div className="tools">
-          <wa-button size="small" disabled={saving} onClick={() => submit('accept')}>
+          <wa-button variant="brand" size="small" disabled={saving} onClick={() => submit('accept')}>
             Accept
           </wa-button>
-          <wa-button size="small" disabled={saving} onClick={() => submit('reject')}>
+          <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit('reject')}>
             Reject
           </wa-button>
         </div>
@@ -76,11 +77,12 @@ function Suggestion({ space, claim }: { space: Space; claim: Claim }) {
 
 function Details({ row, space }: { row: Proposal; space: Space }) {
   const d = row.delivery;
+  const day = localDateOf(new Date(d.createdAt));
   return (
     <div className="grow">
       <SpaceLabel space={space} />{' '}
       <small>
-        · {d.flowName} · {new Date(d.createdAt).toLocaleDateString()}
+        · {d.flowName} · {day.slice(0, 4) === today().slice(0, 4) ? formatDay(day) : formatDays(day, day)}
       </small>
       <div>
         <a target="_blank" rel="noopener" href={evidence(d.space, d.fileId)}>
@@ -92,6 +94,7 @@ function Details({ row, space }: { row: Proposal; space: Space }) {
           {action}
         </div>
       ))}
+      {row.a3doc && <small>Goes to a3doc. Can’t be undone there.</small>}
       {row.blocked && (
         <p>
           {row.blocked} <a href={evidence(d.space, d.fileId)}>Open in v1</a>
@@ -159,7 +162,7 @@ function List({ visible, limit }: Props) {
       {page?.errors.map((error, i) => (
         <p key={i} role="alert">
           {error}{' '}
-          <wa-button size="small" onClick={() => setRefresh((x) => x + 1)}>
+          <wa-button appearance="outlined" size="small" onClick={() => setRefresh((x) => x + 1)}>
             Refresh
           </wa-button>
         </p>
@@ -183,11 +186,16 @@ function List({ visible, limit }: Props) {
           >
             Approve {scope} ({batch.length})
           </wa-button>
-          <wa-button size="small" disabled={busy} onClick={() => setAsk({ rows: batch, decision: 'dismiss' })}>
+          <wa-button
+            appearance="outlined"
+            size="small"
+            disabled={busy}
+            onClick={() => setAsk({ rows: batch, decision: 'dismiss' })}
+          >
             Dismiss {scope} ({batch.length})
           </wa-button>
           {!!chosen.length && (
-            <wa-button size="small" onClick={() => setSelected([])}>
+            <wa-button appearance="outlined" size="small" onClick={() => setSelected([])}>
               Clear selection
             </wa-button>
           )}
@@ -223,12 +231,18 @@ function List({ visible, limit }: Props) {
             <div className="tools">
               <wa-button
                 size="small"
+                variant="brand"
                 disabled={busy || !!row.blocked}
                 onClick={() => setAsk({ rows: [row], decision: 'approve' })}
               >
                 Approve
               </wa-button>
-              <wa-button size="small" disabled={busy} onClick={() => void decide([row], 'dismiss')}>
+              <wa-button
+                appearance="outlined"
+                size="small"
+                disabled={busy}
+                onClick={() => void decide([row], 'dismiss')}
+              >
                 Dismiss
               </wa-button>
             </div>

@@ -73,7 +73,8 @@ it('checks fixed destinations once per folder and does not hide another flow on 
   expect(page.capped).toBe(true);
   expect(page.errors).toEqual(['unavailable · Access refused']);
   expect(folder).toHaveBeenCalledTimes(2);
-  expect(page.rows[0]?.actions.join(' ')).toMatch(/a3doc.*June.*Tax/);
+  expect(page.rows[0]?.a3doc).toBe(true);
+  expect(page.rows[0]?.actions.join(' ')).toMatch(/June.*Tax/);
 });
 
 it('stops when the destination changed or access was lost', async () => {
