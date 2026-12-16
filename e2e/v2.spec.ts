@@ -188,6 +188,29 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
 });
 
+test('v2 quick add starts undated repeats today and respects valid show dates', async ({ page }, info) => {
+  await signIn(page);
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
+  await page.goto('/v2/tasks');
+  const input = page.getByRole('textbox', { name: 'New task' });
+  const add = async (text: string) => {
+    await input.fill(info.project.name + ' ' + text);
+    const saved = page.waitForResponse((r) => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
+    await input.press('Enter');
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    return response.json();
+  };
+  expect(await add('Water plants every week')).toMatchObject({
+    due: '2026-06-16', recurrence: { frequency: 'weekly' },
+  });
+  expect(await add('Stretch daily show from tomorrow')).toMatchObject({ due: '2026-06-16', showFrom: null });
+  expect(await add('Call Sam every monday show from tomorrow')).toMatchObject({
+    due: '2026-06-22', showFrom: '2026-06-17',
+  });
+  expect(await add('Buy compost')).toMatchObject({ due: null });
+});
+
 test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await signIn(page);
   const styles = () => page.evaluate(() => Array.from(document.styleSheets, (s) => s.href).filter(Boolean));

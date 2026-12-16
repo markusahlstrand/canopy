@@ -18,7 +18,9 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   const { tokens, ...draft } = parseQuickAdd(text, { today: day, kinds: new Set(['date', 'show', 'repeat']) });
   const add = () => {
     if (!space || !draft.title.trim()) return;
-    space.add(draft);
+    const { showFrom, ...task } = draft;
+    const due = task.due ?? (task.recurrence ? day : undefined);
+    space.add({ ...task, due, ...(showFrom && (!due || showFrom <= due) ? { showFrom } : {}) });
     setText('');
   };
   if (!spaces.length) return null;
