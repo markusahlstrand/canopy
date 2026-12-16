@@ -13,6 +13,29 @@
 .documents .places svg:first-child {
   color: var(--wa-color-brand-on-quiet);
 }
+.documents .top-folders {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--wa-space-m);
+  padding: 0 var(--wa-space-m) var(--wa-space-s) calc(var(--wa-space-m) + 20px + var(--wa-space-s));
+}
+.documents .top-folders a {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-xs);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 2rem;
+  color: var(--wa-color-brand-on-quiet);
+  text-decoration: none;
+  font-size: var(--wa-font-size-s);
+}
+.documents .top-folders a:hover {
+  text-decoration: underline;
+}
+.documents .top-folders + a {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
 .documents .sheet {
   color: var(--wa-color-success-on-quiet);
   margin-inline: 5px;
