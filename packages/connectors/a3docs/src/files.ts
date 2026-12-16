@@ -118,7 +118,11 @@ const refusedKey = (b: Pick<A3docBinding, 'scopeId' | 'containerId'>) => `${KEY}
 interface Requested { name?: string; attachmentId?: string }
 
 /** Files the drive refused, until they land or a3doc no longer has them, and what each folder was told of it. */
-interface RefusedFiles { items: Record<string, RefusedFile>; told: Record<string, string> }
+interface RefusedFiles {
+  items: Record<string, RefusedFile>;
+  /** Null when a folder check may have changed the warning and a sweep must confirm it. */
+  told: Record<string, string | null>;
+}
 interface RefusedFile {
   documentId: string;
   containerId: number;
@@ -1068,9 +1072,12 @@ async function syncFiles(
       if (containerId === undefined) continue;
       checked.add(containerId);
       const notice = noticeOf(containerId);
-      if (check.complete && notice) { check.notice = notice; refused.told[containerId] = notice; }
-      // Its answer replaces what the folder said, so a refusal it does not name is told again later.
-      else if (check.complete || check.error) delete refused.told[containerId];
+      if (check.complete && notice) check.notice = notice;
+      // The caller sends the answer after this returns. Keep the folder eligible to show or clear
+      // its warning in the next sweep, including when that answer never reaches the drive.
+      if ((check.complete || check.error) && (notice || refused.told[containerId] !== undefined)) {
+        refused.told[containerId] = null;
+      }
     }
     await settleRefused(checked);
     return { scopeId: binding.scopeId, changes, full: false, pages, complete: true, folders: checks };

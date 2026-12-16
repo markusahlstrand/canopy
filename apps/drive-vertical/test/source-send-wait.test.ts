@@ -63,13 +63,21 @@ async function world() {
   });
   const config = { addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(clock.now), showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID } };
   const def = withFolderChecks(a3docConnectorDefinition(config), a3docFolderChecks(config)); // as `connectors.ts` wires it
+  let loseFolderCheck = false;
+  const loseNextFolderCheck = () => { loseFolderCheck = true; };
   const ctx: ScopedConnectionContext = {
     connection: { id: conn, tenantId: t, provider: A3DOC_VERTICAL_PROVIDER, vertical: 'drive', externalAccountRef: COMPANY, expiresAt: null },
     secret: {}, fetch: a3.fetch,
     state: stateOf(state),
     scope: { tenantId: t, scopeId: s, operation: 'drive/land-source-change', options: {} },
     land: async <O>(input: unknown) => asConnection.invoke<O>('drive/land-source-change', input),
-    invoke: async <O>(operation: string, input?: unknown) => asConnection.invoke<O>(operation, input),
+    invoke: async <O>(operation: string, input?: unknown) => {
+      if (operation === FOLDER_CHECKED_OPERATION && loseFolderCheck) {
+        loseFolderCheck = false;
+        throw new Error('the folder check answer did not reach the drive');
+      }
+      return asConnection.invoke<O>(operation, input);
+    },
     attachments: {
       upload: async (input) => bytes.upload({ ...input, body: input.body instanceof Uint8Array ? input.body : new Uint8Array(await new Response(input.body.stream as ReadableStream).arrayBuffer()) }),
       open: async (id) => {
@@ -181,7 +189,7 @@ async function world() {
     await human.invoke('drive/record-version', { fileId: entityId, location: { source: 'blob', blobRef: a.id } });
     await human.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: conn, account: source.account, folder: source.folder, canUpload: true });
   };
-  return { history, folder, freshness, personWrites, forgetNextSweep, shown, a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
+  return { history, folder, freshness, personWrites, forgetNextSweep, loseNextFolderCheck, shown, a3, clock, platform, sweep, deliver, dispatch, requests, connect, connectAsOther, begin, signIn, upload, send, waiting, count, human, asConnection, kept };
 }
 
 it('holds uploads while signed out, and sends each once by itself after the sign-in', async () => {
@@ -608,6 +616,31 @@ it('a folder check lands the rest of the folder when one file is refused', async
   await w.sweep();
   expect(await w.shown('Before.pdf')).toEqual({ text: 'before', versions: 1 });
   expect(await w.freshness(folder)).toMatchObject({ state: 'failed', error: expect.stringContaining('Contract.pdf') });
+});
+
+it('retries showing and clearing a refusal when a folder check answer is lost', async () => {
+  const w = await world();
+  const doc = w.a3.add([21], 'Contract', 'one');
+  await w.sweep();
+  await w.personWrites('Contract.pdf', 'by hand');
+  const folderId = await w.folder('Recibidas');
+  const checkWithLostAnswer = async () => {
+    await w.human.invoke('drive/request-folder-refresh', { folderId, force: true });
+    w.loseNextFolderCheck();
+    expect(await w.sweep()).toMatchObject({ more: true });
+  };
+
+  w.a3.edit(doc, { bytes: bytesOf('two') });
+  await checkWithLostAnswer();
+  expect((await w.freshness(folderId))?.error).toBeNull();
+  await w.sweep();
+  expect(await w.freshness(folderId)).toMatchObject({ state: 'failed', error: expect.stringContaining('Contract.pdf') });
+
+  w.a3.remove(doc);
+  await checkWithLostAnswer();
+  expect(await w.freshness(folderId)).toMatchObject({ state: 'failed', error: expect.stringContaining('Contract.pdf') });
+  await w.sweep();
+  expect(await w.freshness(folderId)).toMatchObject({ state: 'checked', error: null });
 });
 
 it('still fails the sweep when more files are refused than can be about the files', async () => {
