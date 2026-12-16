@@ -3,7 +3,7 @@ import { ROOT_FOLDER_ID } from '../../api';
 import { FileSpreadsheet, Folder, Cloud, ChevronRight } from 'lucide-react';
 import { kindForName } from '../../items';
 import { FileIcon } from '../../file-icon';
-import { formatDay, formatDays, localDateOf, today } from '../../schedule-dates';
+import { shortDate, localDateOf } from '../../schedule-dates';
 import { reads, useReads, type SectionProps } from '../data';
 import { Empty, ReadError } from '../ui';
 import { Link, url } from './index';
@@ -15,8 +15,7 @@ export const providers: Record<string, string> = {
   'canopy.github': 'GitHub',
 };
 export function displayDate(instant: string) {
-  const date = localDateOf(new Date(instant));
-  return date.slice(0, 4) === today().slice(0, 4) ? formatDay(date) : formatDays(date, date);
+  return shortDate(localDateOf(new Date(instant)));
 }
 export function DocumentIcon({ name }: { name: string }) {
   if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return <FileSpreadsheet className="sheet" size={22} aria-hidden />;
