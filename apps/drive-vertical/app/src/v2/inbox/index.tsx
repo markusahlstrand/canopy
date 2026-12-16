@@ -1,3 +1,4 @@
+import { Attention } from './attention';
 import type { SectionProps } from '../data';
 import { Decisions } from './decisions';
 export default function Inbox({ visible }: SectionProps) {
@@ -8,6 +9,7 @@ export default function Inbox({ visible }: SectionProps) {
         <a href="/">Browse files in v1</a>
       </p>
       <Decisions visible={visible} />
+      <Attention visible={visible} />
     </>
   );
 }
