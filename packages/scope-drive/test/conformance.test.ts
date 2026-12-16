@@ -225,6 +225,13 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
    * covers what it leaves out.
    */
   uncovered: {
+    // mail-landing.test.ts exercises the folder discovery and per-part gate.
+    'drive/list-mail':
+      "declares 'resolved' (readable folder trees and independently checked message parts)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/list-recent':
+      "declares 'resolved' (readable folder trees only)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
     'drive/folder-by-path':
       "declares 'resolved' (addressed by path, not id — the handler resolves the row and checks it)"
       + ' — the entity id is not in the input, so the harness cannot reach the entity',

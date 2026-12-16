@@ -132,9 +132,11 @@ shapes.
 | `drive/list-folder` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-folder-shares` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-folders` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
+| `drive/list-mail` | `drive:read` | one `folder`, resolved in the handler: readable folder trees and independently checked message parts | `@canopy/scope-drive` |
 | `drive/list-people` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-plugins` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-projects` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/list-recent` | `drive:read` | one `folder`, resolved in the handler: readable folder trees only | `@canopy/scope-drive` |
 | `drive/list-shared-folders` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-stores` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-subtree-files` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
