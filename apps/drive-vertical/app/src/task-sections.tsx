@@ -10,10 +10,10 @@
  * date, so a task due tomorrow is Upcoming until local midnight, wherever the space was made.
  */
 import { useState, type ReactNode } from 'react';
-import { DEFAULT_TASK_SETTINGS, MAX_SHOW_DAYS_BEFORE, shownFrom, taskSection, TASK_SECTIONS, type TaskSection } from '@canopy/scope-drive/spec/model';
+import { DEFAULT_TASK_SETTINGS, MAX_SHOW_DAYS_BEFORE, taskSection, TASK_SECTIONS, type TaskSection } from '@canopy/scope-drive/spec/model';
 import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn } from '@canopy/ui';
 import type { Task, TaskSettings } from './api';
-import { addDays, formatDay } from './schedule-dates';
+export { showsOn, showsFromLabel, matches } from './task-labels';
 
 import { SECTION_NAMES } from './section-names';
 export { SECTION_NAMES };
@@ -31,25 +31,6 @@ export function sectionsOf(tasks: readonly Task[], now: string, settings: TaskSe
 /** Whether a task waits in Later on `now`: not finished, and not due to be seen yet. */
 export const waiting = (task: Task, now: string, settings: TaskSettings): boolean =>
   (task.status === 'needs-action' || task.status === 'in-process') && taskSection(task, now, settings) === 'later';
-
-/** When a day comes, as a waiting task says it: "Shows tomorrow", "Shows on 12 Jan". */
-export function showsOn(day: string, now: string): string {
-  return day <= now ? 'Shows now' : day === addDays(now, 1) ? 'Shows tomorrow' : `Shows on ${formatDay(day)}`;
-}
-
-/** When a task in Later comes into view, as its row says it. */
-export function showsFromLabel(task: Task, now: string, settings: TaskSettings): string | null {
-  const from = shownFrom(task, settings.showDaysBefore);
-  return from ? showsOn(from, now) : null;
-}
-
-/** Words that find a task: its title and notes, without case or accents ("arenden" finds "Ärenden"). */
-const folded = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
-export function matches(task: Task, query: string): boolean {
-  const words = folded(query).split(/\s+/).filter(Boolean);
-  const text = folded(`${task.title}\n${task.notes}`);
-  return words.every(word => text.includes(word));
-}
 
 /**
  * One space's open tasks in sections. `rows` draws a run of tasks as the list draws them;

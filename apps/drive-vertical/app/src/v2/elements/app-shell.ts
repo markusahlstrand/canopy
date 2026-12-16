@@ -8,7 +8,7 @@ class AppShell extends LitElement {
   private model = new ShellModel();
   constructor() {
     super();
-    this.labels = { menu: 'Menu' };
+    this.labels = { menu: 'More' };
     this.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && this.model.expanded) {
         this.model.collapse();
@@ -51,44 +51,74 @@ class AppShell extends LitElement {
       header {
         padding: var(--wa-space-s) var(--wa-space-m);
       }
-      wa-button {
-        display: inline-block;
+      main {
+        padding-bottom: calc(5rem + env(safe-area-inset-bottom));
       }
       nav {
-        display: none;
-        padding: var(--wa-space-s);
+        position: fixed;
+        inset: auto 0 0;
+        z-index: 10;
+        padding: var(--wa-space-xs) var(--wa-space-xs) calc(var(--wa-space-xs) + env(safe-area-inset-bottom));
+        border-top: 1px solid var(--wa-color-surface-border);
+        display: flex;
+        align-items: stretch;
       }
-      nav.open {
+      wa-button {
+        display: flex;
+        flex: 1;
+      }
+      wa-button::part(base) {
+        width: 100%;
+        height: 100%;
+        padding: 0;
+      }
+      wa-button::part(label) {
+        display: grid;
+        justify-items: center;
+        gap: var(--wa-space-2xs);
+        font-size: var(--wa-font-size-xs);
+      }
+      .extra {
+        display: none;
+      }
+      nav.open .extra {
         display: block;
+        position: absolute;
+        bottom: 100%;
+        right: var(--wa-space-s);
+        padding: var(--wa-space-s);
+        background: var(--wa-color-surface-default);
+        border: 1px solid var(--wa-color-surface-border);
+        border-radius: var(--wa-border-radius-m);
+        box-shadow: var(--wa-shadow-m);
       }
     }
   `;
+  private collapse() {
+    this.model.collapse();
+    this.requestUpdate();
+  }
   override render() {
     return html`<header>
         <slot name="brand"></slot>
+        <slot name="account"></slot>
+      </header>
+      <nav class=${this.model.expanded ? 'open' : ''}>
+        <slot name="navigation" @click=${this.collapse}></slot>
         <wa-button
-          size="small"
-          aria-controls="nav"
+          appearance="plain"
+          aria-controls="extra"
           aria-expanded=${this.model.expanded}
           @click=${() => {
             this.model.toggle();
             this.requestUpdate();
           }}
-          >${this.labels.menu}</wa-button
         >
-        <slot name="account"></slot>
-      </header>
-      <nav
-        id="nav"
-        class=${this.model.expanded ? 'open' : ''}
-        @click=${() => {
-          this.model.collapse();
-          this.requestUpdate();
-        }}
-      >
-        <slot name="navigation"></slot>
+          <slot name="more-icon"></slot>${this.labels.menu}
+        </wa-button>
+        <div class="extra" id="extra" @click=${this.collapse}><slot name="extra"></slot></div>
       </nav>
-      <main><slot></slot></main>`;
+      <main @click=${this.collapse}><slot></slot></main>`;
   }
 }
 customElements.define('canopy-app-shell', AppShell);

@@ -1,6 +1,17 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState, useSyncExternalStore, useMemo, useRef } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft, Clock, CircleCheck } from 'lucide-react';
+import {
+  Sun,
+  Inbox,
+  CalendarDays,
+  ListChecks,
+  Files,
+  Brain,
+  ArrowLeft,
+  Ellipsis,
+  Clock,
+  CircleCheck,
+} from 'lucide-react';
 import type {} from '@substrat-run/elements/jsx';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/user-menu';
@@ -11,8 +22,11 @@ import { formatTime, formatLongDay, today, touches } from '../schedule-dates';
 import { listSites, whoami, flowDeliveries, LOGIN_URL, LOGOUT_URL, type DeliveryView } from '../api';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
+import { initialsOf } from '@substrat-run/elements/session';
+import { SpaceGroups, useGroups } from './space-groups';
+import { useLeaveWarning } from './unsaved';
 import { Space } from './data';
-import { Tasks, QuickAdd } from './tasks';
+import { Tasks, QuickAdd, useTaskEditor } from './tasks';
 
 const pages = [
   ['', 'My Day', Sun],
@@ -88,7 +102,12 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       spaces.forEach((s) => s.close());
     };
   }, [spaces]);
-  const visible = spaces.filter((s) => filter === 'All' || filter === (s.site.icon === 'home' ? 'Personal' : 'Work'));
+  const editor = useTaskEditor();
+  const unsaved = spaces.some((s) => s.pending.size > 0);
+  useLeaveWarning(unsaved);
+  const groups = useGroups();
+  const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
+  const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
   const myDay = page === '';
   const loading = visible.some((s) => s.loading);
   const heading = pages.find(([path]) => path === page)?.[1];
@@ -99,12 +118,9 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
         Canopy
       </div>
       <div slot="account" className="tools">
-        <wa-switch checked={dark} onChange={() => setDark(!dark)}>
-          Dark
-        </wa-switch>
         <sub-user-menu
           session-url=""
-          session={accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })}
+          session={session}
           hideSwitchUser
           ref={(el) => {
             if (!el) return;
@@ -115,34 +131,56 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                 .catch(() => {})
                 .finally(() => location.assign(LOGOUT_URL));
             };
+            const select = (event: Event) => {
+              if ((event as CustomEvent).detail.item.value === 'dark') setDark((current) => !current);
+            };
+            el.addEventListener('wa-select', select);
             el.addEventListener('sub-sign-out', logout);
-            return () => el.removeEventListener('sub-sign-out', logout);
+            return () => {
+              el.removeEventListener('wa-select', select);
+              el.removeEventListener('sub-sign-out', logout);
+            };
           }}
-        />
+        >
+          <wa-avatar slot="trigger" label={'Account: ' + session.display} initials={initialsOf(session.display)} />
+          <div slot="header" className="editor">
+            <strong>{session.display}</strong>
+            {session.email && <small>{session.email}</small>}
+            <small>No offline copy yet</small>
+          </div>
+          <wa-dropdown-item type="checkbox" checked={dark} value="dark">
+            Dark mode
+          </wa-dropdown-item>
+        </sub-user-menu>
       </div>
-      <div slot="navigation" className="links">
-        {pages.map(([path, label, Icon]) => (
-          <a
-            key={path}
-            href={path ? '/v2/' + path : '/v2'}
-            aria-current={page === path ? 'page' : undefined}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-              e.preventDefault();
-              history.pushState(null, '', e.currentTarget.href);
-              navigate(path);
-              window.scrollTo(0, 0);
-            }}
-          >
-            <Icon size={18} />
-            {label}
-          </a>
-        ))}
-        <a href="/">
-          <ArrowLeft size={18} />
-          Back to v1
-        </a>
-      </div>
+      <Ellipsis slot="more-icon" size={18} />
+      {(['navigation', 'extra'] as const).map((slot) => (
+        <div key={slot} slot={slot} className="links">
+          {(slot === 'navigation' ? pages.slice(0, 4) : pages.slice(4)).map(([path, label, Icon]) => (
+            <a
+              key={path}
+              href={path ? '/v2/' + path : '/v2'}
+              aria-current={page === path ? 'page' : undefined}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                history.pushState(null, '', e.currentTarget.href);
+                navigate(path);
+                window.scrollTo(0, 0);
+              }}
+            >
+              <Icon size={18} />
+              {label}
+            </a>
+          ))}
+          {slot === 'extra' && (
+            <a href="/">
+              <ArrowLeft size={18} />
+              Back to v1
+            </a>
+          )}
+        </div>
+      ))}
       <div className="page">
         <div className="tools">
           <div>
@@ -164,6 +202,12 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
             ))}
           </div>
         </div>
+        <SpaceGroups spaces={spaces} groupsForViewer={groups} />
+        {unsaved && (
+          <p className="muted" role="status">
+            Leaving now will lose unsaved changes.
+          </p>
+        )}
         {visible.map((s) => (
           <div key={s.site.slug}>
             {[...s.errors].map(([key, msg]) => (
@@ -178,13 +222,19 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               [...s.pending.values()].map((c) =>
                 c.error ? (
                   <wa-callout key={c.id} variant="danger" role="alert">
-                    {s.site.name} · {c.title} · {c.error}{' '}
-                    <wa-button size="small" disabled={!s.writable} onClick={() => s.send(c)}>
-                      Retry
-                    </wa-button>{' '}
-                    <wa-button size="small" onClick={() => s.discard(c.id)}>
-                      Discard
-                    </wa-button>
+                    <div className="tools">
+                      <span>
+                        {s.site.name} · {c.title} · {c.error}
+                      </span>
+                      <div className="tools">
+                        <wa-button size="small" disabled={!s.writable} onClick={() => s.send(c)}>
+                          Retry
+                        </wa-button>{' '}
+                        <wa-button size="small" onClick={() => s.discard(c.id)}>
+                          Discard
+                        </wa-button>
+                      </div>
+                    </div>
                   </wa-callout>
                 ) : (
                   <div className="row" role="status" key={c.id}>
@@ -200,16 +250,12 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
         </div>
         {myDay && <Agenda visible={visible} day={day} approvals={approvals} failed={failed} loading={loading} />}
         {myDay || page === 'tasks' ? (
-          <Tasks visible={visible} day={day} myDay={myDay} loading={loading} />
+          <Tasks editor={editor} visible={visible} day={day} myDay={myDay} loading={loading} />
         ) : (
           <p className="row">
             This section isn’t available in v2 yet. <a href="/">Open Canopy v1</a>
           </p>
         )}
-        <footer>
-          Personal includes spaces with the home icon. All others are Work. Filters only narrow your view.
-          <p>V2 has no offline copy. Reloading loses unsaved changes, including failed saves.</p>
-        </footer>
       </div>
     </canopy-app-shell>
   );

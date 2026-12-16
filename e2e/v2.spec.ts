@@ -12,6 +12,17 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await page.route('**/api/flow-deliveries*', (r) =>
     r.fulfill({ json: { deliveries: [{ space: 'studio', fileName: 'Garden plans.pdf', flowName: 'Design review' }] } }),
   );
+  const shot = async (name: string) => {
+    if (!process.env.V2_SHOTS) return;
+    await page.mouse.move(0, 0);
+    await page.screenshot({
+      path: process.env.V2_SHOTS + '/' + info.project.name + '-' + name + '.png',
+      fullPage: info.project.name === 'desktop',
+      animations: 'disabled',
+      scale: 'css',
+    });
+  };
+  let viewer = 'p2';
   let refused = false;
   let saved = false;
   let destination = '';
@@ -36,7 +47,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       due: date ? '2026-06-' + date : null,
       status: 'needs-action',
       parentId: null,
-      notes: '',
+      notes: title === 'Book train tickets' ? 'Choose seats together for the morning train.' : '',
       revision: 1,
     }));
     const start = home ? '10' : '14';
@@ -60,7 +71,23 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
               result:
                 operation === 'drive/calendar'
                   ? { events }
-                  : { tasks, steps: [], settings: { showDaysBefore: 7 }, canWrite: true },
+                  : {
+                      tasks,
+                      me: home ? 'p1' : viewer,
+                      steps: home
+                        ? ['Check departure times', 'Reserve two seats'].map((title, i) => ({
+                            id: 'step' + i,
+                            title,
+                            parentId: '1',
+                            status: i ? 'needs-action' : 'completed',
+                            position: i,
+                            assignee: null,
+                            due: null,
+                          }))
+                        : [],
+                      settings: { showDaysBefore: 7 },
+                      canWrite: true,
+                    },
             },
       );
     return r.fulfill({ json: { answers } });
@@ -82,33 +109,78 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       if (!path) await expect(page.getByText('Morning swim', { exact: false })).toBeVisible();
       await expect(page.locator('html')).toHaveClass(mode === 'dark' ? /wa-dark/ : /^canopy$/);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
-      if (process.env.V2_SHOTS) {
-        const shot = (name: string) =>
-          page.screenshot({
-            path: process.env.V2_SHOTS + '/' + info.project.name + '-' + mode + '-' + name + '.png',
-            fullPage: true,
-          });
-        await shot(path ? 'tasks' : 'day');
-        if (!path && info.project.name === 'mobile') {
-          await page.getByText('Menu', { exact: true }).click();
-          await expect(page.getByRole('link', { name: 'Memory' })).toBeVisible();
-          await shot('shell');
-        }
+      await shot(mode + (path ? '-tasks' : '-day'));
+      if (!path && info.project.name === 'mobile') {
+        await page.getByRole('button', { name: 'More' }).click();
+        await expect(page.getByRole('link', { name: 'Memory' })).toBeVisible();
+        await shot(mode + '-shell');
+      }
+      if (path) {
+        const later = page.getByRole('button', { name: 'Later 1' });
+        await expect(later).toHaveAttribute('aria-expanded', 'false');
+        await expect(page.getByText('Update portfolio', { exact: true })).toHaveCount(0);
+        await later.press('Enter');
+        await expect(page.getByText(/Shows on/)).toBeVisible();
+        await later.click();
+        const search = page.getByRole('searchbox', { name: 'Find tasks' });
+        await search.fill('portfolio');
+        await expect(page.getByText(/Shows on/)).toBeVisible();
+        await search.fill('');
+        const train = page.getByRole('button', { name: /Book train tickets/ });
+        await train.press('Enter');
+        await expect(page.getByText('Reserve two seats', { exact: true })).toBeVisible();
+        if (info.project.name === 'mobile') await train.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+        await shot(mode + '-steps');
+        const title = page.getByRole('textbox', { name: 'Title' });
+        await title.fill('Unsent title');
+        await search.fill('portfolio');
+        await expect(title).toHaveCount(0);
+        await search.fill('');
+        await expect(title).toHaveValue('Unsent title');
+        await title.fill('Book train tickets');
+        await train.click();
       }
     }
   }
+  await page.locator('sub-user-menu').getByRole('button').first().click();
+  await page.getByText('Dark mode', { exact: true }).click();
+  await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
+  await page.getByText(/Sort spaces · 1 not sorted/).click();
+  const studio = page.getByRole('combobox', { name: 'Studio' });
+  await studio.click();
+  await page.getByRole('option', { name: 'Work', exact: true }).click();
+  await page.reload();
+  await page.getByText('Work', { exact: true }).first().click();
+  await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);
+  viewer = 'p3';
+  await page.reload();
+  await expect(page.getByText(/Sort spaces · 1 not sorted/)).toBeVisible();
+  await page.getByText('Work', { exact: true }).first().click();
+  await expect(page.getByText('No spaces in this view.')).toBeVisible();
   await page.getByText('Personal', { exact: true }).click();
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toHaveCount(0);
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill('Write letter tomorrow');
   await input.press('Enter');
   await expect(page.getByRole('alert')).toContainText('Write letter');
+  await shot('dark-failed');
+  const dialog = page.waitForEvent('dialog');
+  const leave = page.evaluate(() => {
+    location.href = '/';
+  });
+  const prompt = await dialog;
+  expect(prompt.type()).toBe('beforeunload');
+  await prompt.dismiss();
+  await leave;
   await page.getByText('Retry', { exact: true }).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect.poll(() => keys.length).toBe(2);
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toBe(keys[0]);
   expect(destination).toBe('home');
+  await expect(page.getByText('Leaving now will lose unsaved changes.')).toHaveCount(0);
+  expect(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
   refused = true;
   await page.reload();
   await expect(page.getByText(/Access refused/).first()).toBeVisible();
@@ -124,14 +196,13 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await page.getByRole('menuitem', { name: 'Try Canopy v2' }).click();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
   expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/v1-.*css/));
-  if (info.project.name === 'mobile') await page.getByText('Menu', { exact: true }).click();
   await page.getByRole('link', { name: 'Tasks', exact: true }).click();
   const title = 'Pack suitcase ' + info.project.name;
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill(title + ' tomorrow');
   await input.press('Enter');
   const row = page.locator('.entry').filter({ hasText: title });
-  await row.getByText('Edit', { exact: true }).click();
+  await row.getByRole('button', { name: new RegExp(title) }).click();
   const step = row.getByRole('textbox', { name: 'New step' });
   await step.fill('Find passport');
   await step.press('Enter');
@@ -143,7 +214,7 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await page.reload();
   await expect(row).toContainText(title + ' again');
-  await row.getByText('Edit', { exact: true }).click();
+  await row.getByRole('button', { name: new RegExp(title) }).click();
   await row.getByRole('checkbox', { name: 'Complete Find passport' }).press('Space');
   await expect(row.getByRole('checkbox', { name: 'Complete Find passport' })).toBeChecked();
   await expect(page.getByText(/Saving to/)).toHaveCount(0);

@@ -40,6 +40,9 @@ export class Space {
   events: Calendar['events'] = [];
   errors = new Map<string, string>();
   pending = new Map<string, Change>();
+  get viewer() {
+    return this.snapshot?.me;
+  }
   get writable() {
     return !!this.snapshot?.canWrite;
   }

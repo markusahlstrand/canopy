@@ -1,7 +1,9 @@
 import { listedOnItsOwn, taskSection, TASK_SECTIONS } from '@canopy/scope-drive/spec/model';
 import { SECTION_NAMES } from '../section-names';
-import { ListTodo } from 'lucide-react';
-import { useState } from 'react';
+import { ChevronRight, ChevronDown } from 'lucide-react';
+import { matches, showsFromLabel } from '../task-labels';
+import { useLeaveWarning } from './unsaved';
+import { useState, useEffect } from 'react';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { parseQuickAdd } from '../quick-add';
 import { formatDay } from '../schedule-dates';
@@ -11,6 +13,7 @@ const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
+  useLeaveWarning(!!text.trim());
   const space = spaces.find((s) => s.site.slug === target) ?? (!target ? spaces[0] : undefined);
   const { tokens, ...draft } = parseQuickAdd(text, { today: day, kinds: new Set(['date', 'show', 'repeat']) });
   const add = () => {
@@ -66,50 +69,88 @@ function Check({ space, task }: { space: Space; task: Task }) {
     </wa-checkbox>
   );
 }
-function TaskRow({ space, task, steps }: { space: Space; task: Task; steps: Task[] }) {
-  const [open, setOpen] = useState(false);
+type Edit = { space: Space; original: Task; title: string; notes: string; due: string; step: string };
+function dirty(edit: Edit) {
+  const { original, title, notes, due, step } = edit;
+  return title !== original.title || notes !== original.notes || due !== (original.due ?? '') || !!step.trim();
+}
 
+// Filtering or navigating within v2 can unmount a row. Its draft belongs
+// to the page and retains the revision that was actually opened.
+export function useTaskEditor() {
+  const [edit, setEdit] = useState<Edit>();
+  const active = edit?.space.settings ? edit : undefined;
+  useEffect(() => {
+    if (edit && !active) setEdit(undefined);
+  }, [edit, active]);
+  useLeaveWarning(!!active && dirty(active));
+  const close = () => {
+    if (!active || !dirty(active) || window.confirm('Discard unsaved task changes?')) {
+      setEdit(undefined);
+      return true;
+    }
+    return false;
+  };
+  return { active, setEdit, close };
+}
+type TaskEditor = ReturnType<typeof useTaskEditor>;
+function TaskRow({
+  space,
+  task,
+  steps,
+  show,
+  editor,
+}: {
+  space: Space;
+  task: Task;
+  steps: Task[];
+  show?: string | null;
+  editor: TaskEditor;
+}) {
+  const { active, setEdit, close } = editor;
+  const open = active?.space === space && active.original.id === task.id;
   return (
     <div className="entry">
       <div className="row">
         <Check task={task} space={space} />
-        <div className="grow">
-          {task.title}
-          <br />
-          <small>
-            {space.site.name}
-            {task.due && ' · ' + formatDay(task.due)}
-            {steps.length
-              ? ' · ' + steps.filter((t) => t.status === 'completed').length + '/' + steps.length + ' steps'
-              : ''}
-          </small>
-        </div>
-        <wa-button
-          disabled={space.pending.has(task.id)}
-          size="small"
-          appearance="plain"
+        <button
+          type="button"
+          className="open-task grow"
           aria-expanded={open}
-          onClick={() => setOpen(!open)}
+          disabled={space.pending.has(task.id)}
+          onClick={() => {
+            if (close() && !open)
+              setEdit({ space, original: task, title: task.title, notes: task.notes, due: task.due ?? '', step: '' });
+          }}
         >
-          {open ? 'Close' : space.writable ? 'Edit' : 'View'}
-        </wa-button>
+          <span className="grow">
+            {task.title}
+            <br />
+            <small>
+              {space.site.name}
+              {task.due && ' · ' + formatDay(task.due)}
+              {show && ' · ' + show}
+              {steps.length
+                ? ' · ' + steps.filter((t) => t.status === 'completed').length + '/' + steps.length + ' steps'
+                : ''}
+            </small>
+          </span>
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </button>
       </div>
-      {open && <Editor task={task} steps={inStepOrder(steps)} space={space} close={() => setOpen(false)} />}
+      {open && <Editor edit={active} steps={inStepOrder(steps)} editor={editor} />}
     </div>
   );
 }
 
-function Editor({ space, task, steps, close }: { space: Space; task: Task; steps: Task[]; close: () => void }) {
-  const [original] = useState(task);
-  const [title, setTitle] = useState(task.title);
-  const [due, setDue] = useState(task.due ?? '');
-  const [notes, setNotes] = useState(task.notes);
-  const [step, setStep] = useState('');
+function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: TaskEditor }) {
+  const { original: task, title, due, notes, step, space } = edit;
+  const { setEdit, close } = editor;
   const disabled = !space.writable || space.pending.has(task.id);
   const add = () => {
     if (step.trim()) {
       space.add({ parentId: task.id, title: step.trim() });
-      setStep('');
+      setEdit({ ...edit, step: '' });
     }
   };
   return (
@@ -119,15 +160,32 @@ function Editor({ space, task, steps, close }: { space: Space; task: Task; steps
         if (e.key === 'Escape') close();
       }}
     >
-      <wa-input label="Title" disabled={disabled} value={title} onInput={(e) => setTitle(value(e))} />
-      <wa-input label="Due" type="date" disabled={disabled} value={due} onInput={(e) => setDue(value(e))} />
-      <wa-textarea label="Notes" rows={2} disabled={disabled} value={notes} onInput={(e) => setNotes(value(e))} />
+      <wa-input
+        label="Title"
+        disabled={disabled}
+        value={title}
+        onInput={(e) => setEdit({ ...edit, title: value(e) })}
+      />
+      <wa-input
+        label="Due"
+        type="date"
+        disabled={disabled}
+        value={due}
+        onInput={(e) => setEdit({ ...edit, due: value(e) })}
+      />
+      <wa-textarea
+        label="Notes"
+        rows={2}
+        disabled={disabled}
+        value={notes}
+        onInput={(e) => setEdit({ ...edit, notes: value(e) })}
+      />
       <wa-button
         variant="brand"
-        disabled={disabled || !title.trim()}
+        disabled={disabled || !title.trim() || !!step.trim()}
         onClick={() => {
-          space.edit(original, { title: title.trim(), due: due || null, notes });
-          close();
+          space.edit(task, { title: title.trim(), due: due || null, notes });
+          setEdit(undefined);
         }}
       >
         Save changes
@@ -148,7 +206,7 @@ function Editor({ space, task, steps, close }: { space: Space; task: Task; steps
               placeholder="New step"
               value={step}
               disabled={disabled}
-              onInput={(e) => setStep(value(e))}
+              onInput={(e) => setEdit({ ...edit, step: value(e) })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') add();
               }}
@@ -164,16 +222,23 @@ function Editor({ space, task, steps, close }: { space: Space; task: Task; steps
 }
 
 export function Tasks({
+  editor,
   visible,
   day,
   myDay,
   loading,
 }: {
+  editor: TaskEditor;
   visible: Space[];
   day: string;
   myDay: boolean;
   loading: boolean;
 }) {
+  const [later, setLater] = useState(false);
+  const [query, setQuery] = useState('');
+  const search = myDay ? '' : query.trim();
+  const [foldedSearch, setFoldedSearch] = useState('');
+  const expanded = search ? foldedSearch !== search : later;
   const ready = visible.filter((s) => s.settings);
   const tasks = ready
     .flatMap((s) => {
@@ -186,27 +251,71 @@ export function Tasks({
           steps.set(step.parentId, siblings);
         }
       return rows
-        .filter((t) => listedOnItsOwn(t) && t.status !== 'completed' && t.status !== 'cancelled')
+        .filter(
+          (t) =>
+            listedOnItsOwn(t) &&
+            (!search || matches(t, search)) &&
+            t.status !== 'completed' &&
+            t.status !== 'cancelled',
+        )
         .map((t) => ({ t, s, steps: steps.get(t.id) ?? [], section: taskSection(t, day, s.settings) }));
     })
     .sort((a, b) => (a.t.due ?? '').localeCompare(b.t.due ?? ''));
 
   return (
     <>
+      {!myDay && (
+        <wa-input
+          className="search wa-visually-hidden-label"
+          type="search"
+          size="small"
+          label="Find tasks"
+          placeholder="Find tasks, including Later"
+          value={query}
+          onInput={(e) => {
+            setQuery(value(e));
+            setFoldedSearch('');
+          }}
+        />
+      )}
       {TASK_SECTIONS.map((section) => {
         if (myDay && section !== 'today' && section !== 'overdue') return null;
         const rows = tasks.filter((r) => r.section === section);
         return rows.length ? (
           <section key={section}>
             <h2 className={section}>
-              <ListTodo size={18} />
-              {SECTION_NAMES[section]} <small>{rows.length}</small>
+              {section === 'later' ? (
+                <button
+                  className="fold"
+                  type="button"
+                  aria-expanded={expanded}
+                  onClick={() => {
+                    if (search) setFoldedSearch(expanded ? search : '');
+                    else setLater(!expanded);
+                  }}
+                >
+                  {expanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}Later <small>{rows.length}</small>
+                </button>
+              ) : (
+                <>
+                  {SECTION_NAMES[section]} <small>{rows.length}</small>
+                </>
+              )}
             </h2>
-            <div className="panel">
-              {rows.map(({ s, t, steps }) => (
-                <TaskRow steps={steps} key={s.site.slug + ':' + t.id} space={s} task={t} />
-              ))}
-            </div>
+            {(section !== 'later' || expanded) && (
+              <div className="panel">
+                {rows.map(({ s, t, steps }) => (
+                  <TaskRow
+                    editor={editor}
+                    show={section === 'later' ? showsFromLabel(t, day, s.settings!) : null}
+                    steps={steps}
+                    key={s.site.slug + ':' + t.id}
+                    space={s}
+                    task={t}
+                  />
+                ))}
+              </div>
+            )}
           </section>
         ) : null;
       })}
@@ -214,7 +323,9 @@ export function Tasks({
         <p role="status">Loading tasks…</p>
       ) : (
         !tasks.some((r) => !myDay || ['today', 'overdue'].includes(r.section)) && (
-          <p className="row muted">{visible.length ? 'No tasks to show.' : 'No spaces in this view.'}</p>
+          <p className="row muted">
+            {search ? 'No matching tasks.' : visible.length ? 'No tasks to show.' : 'No spaces in this view.'}
+          </p>
         )
       )}
     </>
