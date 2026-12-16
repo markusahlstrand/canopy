@@ -392,12 +392,20 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   // rest; this hides what would only be refused.
   const [source, setSource] = useState<ConnectedSource | null>(null);
   const [sourceTick, setSourceTick] = useState(0);
+  const sourceReads = useRef(latestOnly());
+  const refreshSource = useCallback(async () => {
+    const ticket = sourceReads.current.take();
+    const site = currentSite();
+    try {
+      const next = await getSource();
+      if (sourceReads.current.current(ticket) && currentSite() === site) setSource(next ?? null);
+    } catch { /* An unavailable source status leaves the last answer in place. */ }
+  }, []);
   useEffect(() => {
-    let current = true;
     setSource(null);
-    getSource().then(next => { if (current) setSource(next ?? null); }).catch(() => {});
-    return () => { current = false; };
-  }, [liveSpace, sourceTick]);
+    void refreshSource();
+    return () => sourceReads.current.invalidate();
+  }, [liveSpace, sourceTick, refreshSource]);
   const mirrored = source !== null, canUpload = !source || source.canUpload;
   const emptyLabel = emptyContentLabel(source?.provider);
   const itemOf = (file: DriveFile, mime?: string | null) => fileItem(file, mime, emptyLabel);
@@ -973,7 +981,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         do {
           pending = false;
           void syncMirror(principal).catch(() => {});
-          await refreshRef.current(false, true);
+          await Promise.all([refreshRef.current(false, true), refreshSource()]);
           // Use the current view for the trailing read; navigation still owns its tickets.
           // A burst (a source sync lands an item a second) re-reads every few seconds, not nonstop.
           if (active && pending) await new Promise(resolve => setTimeout(resolve, LIVE_REFRESH_GAP_MS));
@@ -987,7 +995,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
       active = false;
       stop();
     };
-  }, [auth.principal]);
+  }, [auth.principal, refreshSource]);
 
   useEffect(() => {
     // A failure is an answer here: no menu item. It is not worth the shell's banner —
@@ -1534,7 +1542,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         onOpenMenu={() => setMobileNavOpen(true)}
         onOpenCmd={() => setCmdOpen(true)}
         onUpload={canUpload ? () => startWrite(() => uploadRef.current?.click()) : undefined}
-        onRefresh={() => void refresh(true)}
+        onRefresh={() => { void refreshSource(); void refresh(true); }}
         syncing={busy}
         offline={offline}
         writeBlocked={linkPending || linkListingUnavailable}

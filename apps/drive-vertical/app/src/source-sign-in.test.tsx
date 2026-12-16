@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SourceSettings, sourceSyncNote } from './source-settings';
 import { DriveScreen } from './drive';
 import { FileAutomation } from './file-automation';
-vi.mock('./live-updates', () => ({ watchDriveChanges: () => () => {} }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+import { watchDriveChanges } from './live-updates';
+vi.mock('./live-updates', () => ({ watchDriveChanges: vi.fn(() => () => {}) }));
+afterEach(() => { cleanup(); vi.mocked(watchDriveChanges).mockClear(); vi.unstubAllGlobals(); });
 
 const source = { provider: 'canopy.a3doc', connectionId: 'c1', account: 'ACME', user: 'ana', folder: 'Facturas', canUpload: true, boundAt: '2026-10-31T09:00:00.000Z' };
 const signIn = { reason: 'mfa', since: '2026-12-16T10:00:00.000Z' };
@@ -101,6 +102,42 @@ it.each([[true, 'Sign in again'], [false, null]])('says so in the space itself (
   else expect(alert.textContent).toContain('Ask someone who manages this space');
   // No folder check either: it could only fail the same way.
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/refresh'))).toBe(false);
+});
+
+it('updates sign-in and folder checks on manual and live refreshes', async () => {
+  let needsSignIn = false;
+  let delayed: Promise<Response> | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/source') {
+      if (delayed) {
+        const answer = delayed;
+        delayed = undefined;
+        return answer;
+      }
+      return Response.json({ source, signIn: needsSignIn ? signIn : null });
+    }
+    if (url.endsWith('/refresh')) return Response.json({ refresh: { state: 'unchecked' } });
+    return Response.json(url.endsWith('/access') ? { canManage: true } : []);
+  }));
+  render(<DriveScreen onError={() => {}} auth={{ user: {}, principal: 'owner' }} onSignIn={() => {}} onSignOut={() => {}} />);
+  const check = { name: /Check this folder in a3doc/ };
+  await screen.findByRole('button', check);
+
+  needsSignIn = true;
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText(/a3doc now asks for a code/);
+  expect(screen.queryByRole('button', check)).toBeNull();
+
+  let finishOldRead!: (answer: Response) => void;
+  delayed = new Promise(resolve => { finishOldRead = resolve; });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  needsSignIn = false;
+  const [notify] = vi.mocked(watchDriveChanges).mock.calls[0]!;
+  await act(async () => { notify(); });
+  await screen.findByRole('button', check);
+  await act(async () => { finishOldRead(Response.json({ source, signIn })); });
+  expect(screen.queryByText(/a3doc now asks for a code/)).toBeNull();
+  expect(screen.getByRole('button', check)).toBeTruthy();
 });
 
 it('shows a file held by the sign-in as waiting, with nothing to press, and a failed one with Retry', () => {
