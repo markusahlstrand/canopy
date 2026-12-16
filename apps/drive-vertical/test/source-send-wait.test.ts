@@ -222,6 +222,46 @@ it('an upload a3doc never answered is looked for before it is sent again', async
   }
 });
 
+it('files an upload once when it reaches a3doc only after its request is tried again', async () => {
+  const w = await world();
+  const id = await w.upload('Slow.pdf');
+  w.a3.lostAnswers.push((method) => method === 'Upload');
+  await w.deliver();
+  const [onItsWay] = w.a3.docs.splice(0);
+  w.clock.now += 5_000;
+  await w.deliver(); // the same request again, and a3doc does not have the document yet
+  expect(w.a3.docs).toEqual([]);
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('whether it arrived') });
+
+  w.a3.docs.push(onItsWay!);
+  w.clock.now += 60_000;
+  await w.deliver(2);
+  expect(await w.send(id)).toMatchObject({ state: 'sending', error: null });
+  await w.sweep();
+  expect(await w.send(id)).toBeNull(); // adopted: the document that arrived is this file
+  w.clock.now += 10 * 60_000;
+  await w.deliver(2);
+  expect(await w.requests()).toHaveLength(1);
+  expect(w.a3.titlesIn(20)).toEqual(['Slow.pdf']);
+  expect(w.count('Upload')).toBe(1);
+});
+
+it('sends an upload that never arrived again after the wait, however fast the platform repeats the request', async () => {
+  const w = await world();
+  await w.upload('Gone.pdf');
+  w.a3.lostAnswers.push((method) => method === 'Upload');
+  await w.deliver();
+  w.a3.docs.length = 0;
+  const lost = w.clock.now;
+  // Two seconds apart is the fastest the hosted platform goes; the request must not run out of tries.
+  for (let i = 2; i < TRIES && w.count('Upload') === 1; i++) { w.clock.now += 2_000; await w.deliver(); }
+  expect(w.clock.now - lost).toBe(150_000);
+  await w.deliver(2);
+  expect(await w.requests()).toHaveLength(1);
+  expect(w.a3.titlesIn(20)).toEqual(['Gone.pdf']);
+  expect(w.count('Upload')).toBe(2);
+});
+
 it('finds an unanswered upload the gestoría has refiled while the space was signed out', async () => {
   const w = await world();
   await w.upload('Moved.pdf');

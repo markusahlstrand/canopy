@@ -75,7 +75,10 @@ export const a3docWriteRequest = fileSourceWriteRequest.extend({
 export const OVERLAP_MS = 2 * 60 * 60 * 1000;
 /** How often a pass is a full one, whatever the cursor says. */
 export const FULL_PASS_EVERY_MS = 24 * 60 * 60 * 1000;
-/** How long an upload nobody answered may still turn up in a3doc: more than a dispatch may run. */
+/**
+ * How long an upload nobody answered may still turn up in a3doc: more than a dispatch may run. Until
+ * then no request sends the file again, the same one included, so a platform's retries must outlast it.
+ */
 const UPLOAD_SETTLE_MS = 150_000;
 /** Documents per page of `GetDocumentsExtended`. */
 export const PAGE_SIZE = 100;
@@ -424,7 +427,7 @@ async function dispatchFiles(
       if (row?.attempted) {
         documentId = await adoptOwnUpload(client, row.attempted, binding.containerId);
         // The earlier request may still be on its way into a3doc, and then uploading now files it twice.
-        if (!documentId && payload.retryOf && nowOf(options).getTime() - Date.parse(row.attempted.at) < UPLOAD_SETTLE_MS) {
+        if (!documentId && nowOf(options).getTime() - Date.parse(row.attempted.at) < UPLOAD_SETTLE_MS) {
           throw new Error('a3doc did not answer the last upload of this file. Canopy checks in a few minutes whether it arrived before sending it again.');
         }
       }
