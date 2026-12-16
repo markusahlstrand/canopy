@@ -116,7 +116,7 @@ export function Preview(props: Props) {
         <audio controls preload="metadata" src={src} />
       ) : mime.startsWith('video/') ? (
         <video controls preload="metadata" src={src} />
-      ) : editableTextMime(mime, file.name) ? (
+      ) : editableTextMime(mime, file.name) || /\.csv$/i.test(file.name) ? (
         <TextBody {...props} />
       ) : (
         <p>No built-in preview. Try installed viewers in v1.</p>

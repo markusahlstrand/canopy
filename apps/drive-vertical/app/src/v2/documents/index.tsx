@@ -1,3 +1,4 @@
+import { FileDrafts } from './drafts';
 import { DocumentIcon, Spaces, displayDate } from './display';
 import { useState, type ReactNode } from 'react';
 import { Folder } from 'lucide-react';
@@ -151,6 +152,13 @@ function Open({ space, id }: { space: Space; id: string }) {
   );
 }
 export default function Documents(props: SectionProps) {
+  return (
+    <FileDrafts>
+      <DocumentRoute {...props} />
+    </FileDrafts>
+  );
+}
+function DocumentRoute(props: SectionProps) {
   const { query } = useRoute();
   const space = props.visible.find((s) => s.site.slug === query.get('space')),
     file = query.get('file'),
