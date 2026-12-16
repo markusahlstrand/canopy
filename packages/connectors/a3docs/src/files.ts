@@ -128,6 +128,7 @@ interface RefusedFile {
   documentId: string;
   containerId: number;
   name: string;
+  title?: string;
   error: string;
   /** What was tried: the same again can only be refused again, so it waits for the next full pass. */
   tried: string;
@@ -864,14 +865,6 @@ async function syncFiles(
       if (!placements.includes(e.parentId)) await landDelete(id, e, 'moved-out');
     }
   };
-  /** A held file the listing did not present: deleted only on an answer about that one document. */
-  const verifyHeld = async (id: string) => {
-    const e = index.get(id);
-    if (!e || e.kind !== 'file' || !e.documentId) return;
-    const here = await client.findByTitle({ containerId: e.parentId, children: false, title: e.title ?? '' });
-    if (here.some((d) => d.Id === e.documentId)) return;
-    await landDelete(id, e, (await download(e.documentId)) ? 'moved-out' : 'deleted');
-  };
   /**
    * What a document read here is marked as seen in. The pass marks its own id, which is what keeps a
    * held file out of that pass's own removal check. A folder check marks nothing new: if it marked
@@ -880,6 +873,29 @@ async function syncFiles(
    */
   const observed = options.folders ? undefined : pass.id;
   const seen = (prior: ItemEntry | undefined) => observed ?? prior?.seenIn;
+  /** A placement the listing missed may have moved ahead of the page cursor during the pass. */
+  const verifyPlacement = async (id: string) => {
+    const entry = index.get(id);
+    const held = entry?.kind === 'file' && entry.documentId ? entry : undefined;
+    const refusal = refused.items[id];
+    const documentId = refusal?.documentId ?? held?.documentId;
+    const containerId = refusal?.containerId ?? held?.parentId;
+    if (!documentId || containerId === undefined) return;
+    const title = refusal?.title ?? held?.title;
+    const doc = title === undefined ? undefined : (await client.findByTitle({ containerId, children: false, title }))
+      .find((candidate) => candidate.Id === documentId);
+    if (doc && (!doc.ContainersId || doc.ContainersId.includes(containerId))) {
+      if (refusal && observed) refusal.seenIn = observed;
+      return;
+    }
+
+    // A title lookup can miss a rename. Keep the warning if the document still exists and
+    // a3doc has given no placement information. A later listing can resolve the new placement.
+    const exists = doc ? true : (await download(documentId)) !== null;
+    if (!exists || doc) delete refused.items[id];
+    else if (refusal && observed) refusal.seenIn = observed;
+    if (held) await landDelete(id, held, exists ? 'moved-out' : 'deleted');
+  };
   /** How far {@link landDoc} got with a file the drive then refused. */
   interface Attempt { name: string; tried: string; landed?: Pick<ItemEntry, 'parentId' | 'path' | 'name' | 'source'> }
   /** Land one document in one folder. A refusal of that file alone is kept, and the sync carries on. */
@@ -893,7 +909,7 @@ async function syncFiles(
       if (!refused.items[id]) pass.refused = (pass.refused ?? 0) + 1;
       if ((pass.refused ?? 0) > MAX_REFUSED) throw error;
       const seenIn = observed ?? refused.items[id]?.seenIn;
-      refused.items[id] = { documentId: doc.Id, containerId, name: attempt.name, error: refusalText(error), tried: attempt.tried, ...(seenIn ? { seenIn } : {}) };
+      refused.items[id] = { documentId: doc.Id, containerId, name: attempt.name, title: doc.Title ?? '', error: refusalText(error), tried: attempt.tried, ...(seenIn ? { seenIn } : {}) };
       // Held from before: it is still there, so this pass must not ask whether a3doc deleted it.
       const prior = index.get(id);
       if (prior) await put(id, { ...prior, ...attempt.landed, ...(seen(prior) ? { seenIn: seen(prior) } : {}) });
@@ -1060,7 +1076,7 @@ async function syncFiles(
           // Asking about a document can download it, so the call's download budget holds here too.
           for (const id of gone.slice(0, budget)) {
             if (downloads >= maxDownloads) { complete = false; break; }
-            await verifyHeld(id);
+            await verifyPlacement(id);
           }
         }
         checks.push({ path, changes: changes - before, complete });
@@ -1126,13 +1142,20 @@ async function syncFiles(
     return outcome(pages, false);
   }
 
-  // ── held items a full pass never presented: each checked on its own ──
+  // ── placements a full pass never presented: each checked on its own ──
   const verifyBudget = options.maxVerify ?? SYNC_VERIFY_PER_CALL;
   const queue = pass.verify ?? [];
+  if (pass.full) {
+    const queued = new Set(queue);
+    // Include refusals without a landed item, even if a folder check found them while verification was paused.
+    for (const [id, refusal] of Object.entries(refused.items)) {
+      if (refusal.seenIn !== pass.id && !queued.has(id)) queue.push(id);
+    }
+  }
   let checked = 0;
   while (queue.length && checked < verifyBudget) {
     checked++;
-    await verifyHeld(queue.shift()!);
+    await verifyPlacement(queue.shift()!);
   }
   pass.changes += changes;
   if (queue.length) {
@@ -1142,8 +1165,6 @@ async function syncFiles(
     return outcome(pages, false);
   }
 
-  // A full pass reads everything, so what it did not meet a3doc no longer has.
-  if (pass.full) dropRefused((item) => item.seenIn !== pass.id);
   await settleRefused();
 
   const done: Partial<A3docBinding> = {

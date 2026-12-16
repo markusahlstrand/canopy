@@ -912,6 +912,34 @@ it.each([false, true])('clears a refusal for a document seen only by a folder ch
   expect(await w.send(fileId)).toMatchObject({ state: 'sending' });
 });
 
+it.each([false, true])('keeps a refusal when a folder check sees an edit that moves it ahead of the paused full pass (held: %s)', async (held) => {
+  const w = await world();
+  const doc = w.a3.add([20], 'Pending', 'theirs');
+  if (held) {
+    await w.sweep();
+    await w.personWrites('Pending.pdf', 'by hand');
+    w.a3.edit(doc, { bytes: bytesOf('theirs changed') });
+  } else {
+    await w.upload('Pending.pdf', 'mine');
+  }
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Pending.pdf') });
+
+  for (let i = 0; i < 25; i++) w.a3.add([21], `New ${i}`, 'another file');
+  w.clock.now += DAY;
+  expect(await w.sweep()).toMatchObject({ more: true });
+  w.a3.edit(doc, { bytes: bytesOf('the latest edit') });
+  await w.human.invoke('drive/request-folder-refresh', { folderId: ROOT_FOLDER_ID, force: true });
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Pending.pdf') });
+
+  const downloads = w.count('Download');
+  expect(await w.sweep()).toMatchObject({ more: false });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ state: 'checked', notice: expect.stringContaining('Pending.pdf') });
+  await w.sweep();
+  expect(w.count('Download')).toBe(downloads);
+});
+
 it('still fails the sweep when more files are refused than can be about the files', async () => {
   const w = await world();
   for (let i = 0; i < 60; i++) await w.upload(`F${i}.pdf`, 'mine');
