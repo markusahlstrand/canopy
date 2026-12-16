@@ -1,4 +1,4 @@
-.documents {
+section.documents {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--wa-space-m);
