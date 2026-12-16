@@ -1,1 +1,21 @@
-/* Scope memory styles to .memory. */
+.memory {
+  overflow-wrap: anywhere;
+}
+.memory > * {
+  margin-top: var(--wa-space-m);
+}
+.memory nav {
+  justify-content: flex-start;
+  gap: var(--wa-space-xs);
+}
+.memory .evidence {
+  display: grid;
+  min-width: 0;
+  gap: var(--wa-space-xs);
+}
+.memory .fact-list > :last-child:not(:only-child) {
+  display: none;
+}
+.memory .panel a {
+  font-weight: 550;
+}
