@@ -202,13 +202,85 @@ test('v2 quick add starts undated repeats today and respects valid show dates', 
     return response.json();
   };
   expect(await add('Water plants every week')).toMatchObject({
-    due: '2026-06-16', recurrence: { frequency: 'weekly' },
+    due: '2026-06-16',
+    recurrence: { frequency: 'weekly' },
+  });
+  expect(await add('Vattna blommor varje vecka')).toMatchObject({
+    due: '2026-06-16',
+    recurrence: { frequency: 'weekly' },
   });
   expect(await add('Stretch daily show from tomorrow')).toMatchObject({ due: '2026-06-16', showFrom: null });
   expect(await add('Call Sam every monday show from tomorrow')).toMatchObject({
-    due: '2026-06-22', showFrom: '2026-06-17',
+    due: '2026-06-22',
+    showFrom: '2026-06-17',
   });
   expect(await add('Buy compost')).toMatchObject({ due: null });
+
+  await page.route('**/api/tasks', (r) => r.fulfill({ status: 422, json: { detail: 'Use a different title.' } }), {
+    times: 1,
+  });
+  const text = info.project.name + ' Byt vatten varje vecka';
+  await input.fill(text);
+  await input.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Use a different title.');
+  await expect(page.getByText('Retry', { exact: true })).toHaveCount(0);
+  const correction = page.getByRole('textbox', { name: 'Correct task' });
+  await expect(correction).toHaveValue(text);
+  await correction.fill(text.replace('vatten', 'vattnet'));
+  const corrected = page.waitForResponse((r) => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
+  await page.getByText('Save correction', { exact: true }).click();
+  expect(await (await corrected).json()).toMatchObject({
+    title: info.project.name + ' Byt vattnet',
+    due: '2026-06-16',
+    recurrence: { frequency: 'weekly' },
+  });
+});
+
+test('v2 keeps edits through invalid dates and a refused save', async ({ page }, info) => {
+  await signIn(page);
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
+  await page.goto('/v2/tasks');
+  const name = info.project.name + ' Check seedlings';
+  const input = page.getByRole('textbox', { name: 'New task' });
+  await input.fill(name + ' every monday show from today');
+  await input.press('Enter');
+  await page.getByRole('button', { name: new RegExp(name) }).click();
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+  const due = page.getByRole('textbox', { name: 'Due', exact: true });
+  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+  const newTitle = name + ' outside';
+  const newNotes = 'Bring the watering can.\nRemember the balcony.';
+  const requests: string[] = [];
+  await page.route('**/api/tasks/*', (r) => {
+    requests.push(r.request().headers()['idempotency-key']!);
+    if (requests.length === 1)
+      return r.fulfill({ status: 400, json: { title: 'Validation failed', detail: 'Choose another title.' } });
+    return r.continue();
+  });
+  await title.fill(newTitle);
+  await notes.fill(newNotes);
+  await due.fill('');
+  await expect(page.getByRole('alert')).toHaveText('A repeating task needs a due date.');
+  await expect(save).toBeDisabled();
+  await due.fill('2026-06-15');
+  await expect(page.getByRole('alert')).toHaveText('Show it from a day on or before it’s due.');
+  await expect(save).toBeDisabled();
+  expect(requests).toHaveLength(0);
+  await due.fill('2026-06-23');
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('Choose another title.');
+  await expect(page.getByText('Retry', { exact: true })).toHaveCount(0);
+  await page.getByText('Edit', { exact: true }).click();
+  await expect(title).toHaveValue(newTitle);
+  await expect(notes).toHaveValue(newNotes);
+  await expect(due).toHaveValue('2026-06-23');
+  await expect(save).toBeDisabled();
+  await title.fill(newTitle + ' again');
+  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/api/tasks/'));
+  await save.click();
+  expect(await (await saved).json()).toMatchObject({ title: newTitle + ' again', notes: newNotes, due: '2026-06-23' });
+  expect(requests[1]).not.toBe(requests[0]);
 });
 
 test('v2 saves tasks and steps on the worker', async ({ page }, info) => {

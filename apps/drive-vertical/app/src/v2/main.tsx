@@ -26,7 +26,7 @@ import { initialsOf } from '@substrat-run/elements/session';
 import { SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 import { Space } from './data';
-import { Tasks, QuickAdd, useTaskEditor } from './tasks';
+import { Tasks, QuickAdd, useTaskEditor, SaveAction, RecoveredEditor } from './tasks';
 
 const pages = [
   ['', 'My Day', Sun],
@@ -227,9 +227,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                         {s.site.name} · {c.title} · {c.error}
                       </span>
                       <div className="tools">
-                        <wa-button size="small" disabled={!s.writable} onClick={() => s.send(c)}>
-                          Retry
-                        </wa-button>{' '}
+                        <SaveAction space={s} change={c} editor={editor} day={day} />
                         <wa-button size="small" onClick={() => s.discard(c.id)}>
                           Discard
                         </wa-button>
@@ -245,6 +243,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               )}
           </div>
         ))}
+        {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
         <div hidden={page !== 'tasks'}>
           <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
         </div>

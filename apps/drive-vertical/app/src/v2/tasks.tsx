@@ -5,22 +5,25 @@ import { matches, showsFromLabel } from '../task-labels';
 import { useLeaveWarning } from './unsaved';
 import { useState, useEffect } from 'react';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
+import { quickTaskDates, taskDateError } from '../task-dates';
 import { parseQuickAdd } from '../quick-add';
 import { formatDay } from '../schedule-dates';
-import type { Space, Task } from './data';
+import type { Change, Space, Task } from './data';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
+function quickTask(text: string, day: string) {
+  const { tokens, showFrom, ...task } = parseQuickAdd(text, { today: day, kinds: new Set(['date', 'show', 'repeat']) });
+  return { tokens, draft: { ...task, ...quickTaskDates(day, task.due, !!task.recurrence, showFrom) } };
+}
 export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
   useLeaveWarning(!!text.trim());
   const space = spaces.find((s) => s.site.slug === target) ?? (!target ? spaces[0] : undefined);
-  const { tokens, ...draft } = parseQuickAdd(text, { today: day, kinds: new Set(['date', 'show', 'repeat']) });
+  const { tokens, draft } = quickTask(text, day);
   const add = () => {
     if (!space || !draft.title.trim()) return;
-    const { showFrom, ...task } = draft;
-    const due = task.due ?? (task.recurrence ? day : undefined);
-    space.add({ ...task, due, ...(showFrom && (!due || showFrom <= due) ? { showFrom } : {}) });
+    space.add(draft, text);
     setText('');
   };
   if (!spaces.length) return null;
@@ -71,7 +74,7 @@ function Check({ space, task }: { space: Space; task: Task }) {
     </wa-checkbox>
   );
 }
-type Edit = { space: Space; original: Task; title: string; notes: string; due: string; step: string };
+type Edit = { refusal?: Change; space: Space; original: Task; title: string; notes: string; due: string; step: string };
 function dirty(edit: Edit) {
   const { original, title, notes, due, step } = edit;
   return title !== original.title || notes !== original.notes || due !== (original.due ?? '') || !!step.trim();
@@ -93,9 +96,100 @@ export function useTaskEditor() {
     }
     return false;
   };
-  return { active, setEdit, close };
+  function recover(space: Space, change: Change) {
+    const { original, update } = change;
+    if (!original || !update || !close()) return;
+    setEdit({
+      space,
+      original,
+      title: update.title ?? original.title,
+      notes: update.notes ?? original.notes,
+      due: (update.due === undefined ? original.due : update.due) ?? '',
+      step: '',
+      refusal: change,
+    });
+    space.discard(change.id);
+  }
+  return { active, setEdit, close, recover };
 }
 type TaskEditor = ReturnType<typeof useTaskEditor>;
+function validation(change: Change) {
+  return change.refusal === 400 || change.refusal === 422;
+}
+
+// A refused update may no longer be in the current section or search.
+// Keep its editor reachable independently of the visible task rows.
+export function RecoveredEditor({ editor }: { editor: TaskEditor }) {
+  const edit = editor.active;
+  if (!edit?.refusal) return null;
+  return (
+    <section className="panel">
+      <div className="row">
+        <strong className="grow">
+          {edit.space.site.name} · {edit.original.title}
+        </strong>
+        <wa-button size="small" onClick={editor.close}>
+          Close
+        </wa-button>
+      </div>
+      <p className="row" role="alert">
+        {edit.refusal.error}
+      </p>
+      <Editor edit={edit} editor={editor} steps={[]} />
+    </section>
+  );
+}
+
+export function SaveAction({
+  space,
+  change,
+  editor,
+  day,
+}: {
+  space: Space;
+  change: Change;
+  editor: TaskEditor;
+  day: string;
+}) {
+  const [text, setText] = useState(change.input ?? '');
+  if (!change.refusal)
+    return (
+      <wa-button size="small" disabled={!space.writable} onClick={() => space.send(change)}>
+        Retry
+      </wa-button>
+    );
+  if (!validation(change)) return null;
+  if (change.update?.title !== undefined)
+    return (
+      <wa-button size="small" disabled={!space.writable} onClick={() => editor.recover(space, change)}>
+        Edit
+      </wa-button>
+    );
+  if (!change.create) return null;
+  const parentId = change.create.parentId;
+  const draft = parentId ? { parentId, title: text.trim() } : quickTask(text, day).draft;
+  return (
+    <>
+      <wa-input
+        size="small"
+        label={parentId ? 'Correct step' : 'Correct task'}
+        value={text}
+        onInput={(e) => setText(value(e))}
+      />
+      <wa-button
+        size="small"
+        disabled={!space.writable || !draft.title.trim() || text === change.input}
+        onClick={() => {
+          space.discard(change.id);
+          space.add(draft, text);
+        }}
+      >
+        Save correction
+      </wa-button>
+    </>
+  );
+}
+
 function TaskRow({
   space,
   task,
@@ -110,7 +204,9 @@ function TaskRow({
   editor: TaskEditor;
 }) {
   const { active, setEdit, close } = editor;
-  const open = active?.space === space && active.original.id === task.id;
+  const open = active?.space === space && active.original.id === task.id && !active.refusal;
+  const pending = space.pending.get(task.id);
+  const recoverable = pending && validation(pending) && pending.update?.title !== undefined;
   return (
     <div className="entry">
       <div className="row">
@@ -119,8 +215,12 @@ function TaskRow({
           type="button"
           className="open-task grow"
           aria-expanded={open}
-          disabled={space.pending.has(task.id)}
+          disabled={!!pending && !recoverable}
           onClick={() => {
+            if (recoverable) {
+              editor.recover(space, pending);
+              return;
+            }
             if (close() && !open)
               setEdit({ space, original: task, title: task.title, notes: task.notes, due: task.due ?? '', step: '' });
           }}
@@ -149,9 +249,13 @@ function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: Ta
   const { original: task, title, due, notes, step, space } = edit;
   const { setEdit, close } = editor;
   const disabled = !space.writable || space.pending.has(task.id);
+  const rejected = edit.refusal?.update;
+  const unchanged =
+    rejected && rejected.title?.trim() === title.trim() && rejected.notes === notes && rejected.due === (due || null);
+  const dateError = taskDateError(due, !!task.recurrence, task.showFrom);
   const add = () => {
     if (step.trim()) {
-      space.add({ parentId: task.id, title: step.trim() });
+      space.add({ parentId: task.id, title: step.trim() }, step);
       setEdit({ ...edit, step: '' });
     }
   };
@@ -175,6 +279,11 @@ function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: Ta
         value={due}
         onInput={(e) => setEdit({ ...edit, due: value(e) })}
       />
+      {dateError && (
+        <p role="alert" className="overdue">
+          {dateError}
+        </p>
+      )}
       <wa-textarea
         label="Notes"
         rows={2}
@@ -184,15 +293,16 @@ function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: Ta
       />
       <wa-button
         variant="brand"
-        disabled={disabled || !title.trim() || !!step.trim()}
+        disabled={disabled || !!unchanged || !!dateError || !title.trim() || !!step.trim()}
         onClick={() => {
-          space.edit(task, { title: title.trim(), due: due || null, notes });
+          if (dateError || unchanged) return;
+          space.edit(task, { title, due: due || null, notes });
           setEdit(undefined);
         }}
       >
         Save changes
       </wa-button>
-      {!task.parentId && (
+      {!task.parentId && !edit.refusal && (
         <>
           <strong>Steps</strong>
           {steps.map((t) => (

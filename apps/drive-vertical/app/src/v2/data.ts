@@ -1,5 +1,5 @@
 import { connect, type ReadOf } from '@substrat-run/app-client';
-import { createClient, reads, type DriveClient } from './api.generated';
+import { ApiError, createClient, reads, type DriveClient } from './api.generated';
 import { addDays } from '../schedule-dates';
 import type { Site } from '../api';
 
@@ -12,6 +12,7 @@ export type Task = Pick<
   | 'notes'
   | 'status'
   | 'due'
+  | 'recurrence'
   | 'parentId'
   | 'position'
   | 'assignee'
@@ -21,11 +22,14 @@ export type Task = Pick<
 >;
 export type Draft = Parameters<DriveClient['createTask']>[0];
 type Patch = Partial<Pick<Task, 'title' | 'notes' | 'due' | 'status'>>;
-type Change = {
+export type Change = {
   key: string;
   id: string;
   title: string;
   create?: Draft;
+  input?: string;
+  original?: Task;
+  refusal?: number;
   update?: Patch & { taskId: string; revision: number };
   error?: string;
 };
@@ -76,6 +80,9 @@ export class Space {
           assignee,
           showFrom,
           showBefore,
+          recurrence: change.create.recurrence
+            ? { ...change.create.recurrence, interval: change.create.recurrence.interval ?? 1 }
+            : null,
           position: null,
           status: 'needs-action',
           revision: 0,
@@ -87,7 +94,8 @@ export class Space {
     return [...rows.values()];
   }
   constructor(readonly site: Site) {
-    this.connection = connect(this.client());
+    // A browser socket cannot send the x-site header used by HTTP reads.
+    this.connection = connect(this.client(), { signals: '/api/reads?site=' + encodeURIComponent(site.slug) });
   }
   private client(key?: string) {
     const headers: Record<string, string> = { 'x-site': this.site.slug };
@@ -173,9 +181,9 @@ export class Space {
     this.stop.forEach((fn) => fn());
     this.connection.close();
   }
-  add(create: Draft) {
+  add(create: Draft, input = create.title) {
     const key = crypto.randomUUID();
-    void this.send({ key, id: key, title: create.title, create });
+    void this.send({ key, id: key, title: create.title, create, input });
   }
   edit(task: Task, patch: Patch) {
     if (this.pending.has(task.id)) return;
@@ -183,6 +191,7 @@ export class Space {
       key: crypto.randomUUID(),
       id: task.id,
       title: patch.title ?? task.title,
+      original: task,
       update: { taskId: task.id, revision: task.revision, ...patch },
     });
   }
@@ -192,7 +201,7 @@ export class Space {
   }
   send = async (change: Change) => {
     const { id, create, update } = change;
-    if (!this.writable || (this.pending.has(id) && !this.pending.get(id)?.error)) return;
+    if (change.refusal || !this.writable || (this.pending.has(id) && !this.pending.get(id)?.error)) return;
     this.pending.set(id, { ...change, error: undefined });
     this.emit();
     try {
@@ -200,7 +209,7 @@ export class Space {
       const api = this.client(change.key);
       const answer = create
         ? { ...(await api.createTask(create)), next: null, withdrawnTaskId: null }
-        : await api.updateTask(update!);
+        : await api.updateTask({ ...update!, ...(update?.title ? { title: update.title.trim() } : {}) });
       this.saves++;
       const list = this.snapshot;
       if (list) {
@@ -214,10 +223,16 @@ export class Space {
       }
       this.pending.delete(id);
     } catch (error) {
-      const conflict = (error as { status: number }).status === 409;
+      const status = error instanceof ApiError ? error.status : 0;
+      const refusal = status >= 400 && status < 500 && ![408, 425, 429].includes(status) ? status : undefined;
       this.pending.set(id, {
         ...change,
-        error: conflict ? 'Changed elsewhere. Discard and reopen to edit.' : 'Save failed',
+        refusal,
+        error: !refusal
+          ? 'Save failed'
+          : status === 409
+            ? 'Changed elsewhere. Discard and reopen to edit.'
+            : (error instanceof Error && error.message) || 'The server refused this change.',
       });
     } finally {
       this.emit();

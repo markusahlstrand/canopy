@@ -72,3 +72,32 @@ it('serializes refreshes, discards pre-save answers and forgets refused data', a
     s.close();
   }
 });
+
+it('scopes the optional signal socket by URL because it cannot send x-site', async () => {
+  const urls: string[] = [];
+  vi.stubGlobal('location', { href: 'https://example.test/v2' });
+  vi.stubGlobal(
+    'WebSocket',
+    class {
+      constructor(url: string) {
+        urls.push(url);
+      }
+      close() {}
+    },
+  );
+  vi.stubGlobal('fetch', async () =>
+    Response.json({
+      answers: [
+        { id: '0', result: { tasks: [], steps: [] } },
+        { id: '1', result: { events: [] } },
+      ],
+    }),
+  );
+  const space = new Space({ name: 'Studio', slug: 'a&b', current: false });
+  try {
+    space.start('2026-06-16');
+    await vi.waitFor(() => expect(urls).toEqual(['wss://example.test/api/reads?site=a%26b']));
+  } finally {
+    space.close();
+  }
+});
