@@ -36,14 +36,26 @@ export function tasks(space: Space) {
 }
 export class TaskSpace extends Queue<Change> {
   private snapshot?: List;
+  private saved = new Map<string, { version: number; task: List['tasks'][number] }>();
   readonly bought = new Map<string, Task>();
   error?: string;
   start() {
     return this.space.watch(reads.listTasks({}), (result) => {
       // A new watch has no local data on its first failed refresh.
       if (result.data || result.denied) this.snapshot = result.data;
-      if (result.denied) this.bought.clear();
+      if (result.denied) {
+        this.bought.clear();
+        this.saved.clear();
+      }
       this.error = result.error;
+    });
+  }
+  // Each view refreshes independently. Only replace rows already in that read,
+  // and let the first post-save read for that view supersede the answer.
+  confirmed(rows: List['tasks'], asOf = 0) {
+    return rows.map((row) => {
+      const saved = this.saved.get(row.id);
+      return saved && saved.version > asOf ? saved.task : row;
     });
   }
   get lists() {
@@ -110,6 +122,8 @@ export class TaskSpace extends Queue<Change> {
         ? { ...(await api.createTask(create)), next: null, withdrawnTaskId: null }
         : await api.updateTask({ ...update!, ...(update?.title ? { title: update.title.trim() } : {}) });
 
+      // Queue advances the space version when this executor returns.
+      if (update) this.saved.set(answer.id, { version: space.saveVersion + 1, task: answer });
       const list = this.snapshot;
       if (list) {
         const { next, withdrawnTaskId } = answer;

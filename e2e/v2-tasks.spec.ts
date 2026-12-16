@@ -595,3 +595,41 @@ for (const lookup of ['people', 'projects']) {
     expect(writes[1]).toMatchObject({ title: 'Repaint', assignee: 'sam', projectId: 'p' });
   });
 }
+
+test('two board moves use the saved revision before the list refresh arrives', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/tasks/board');
+  const title = info.project.name + ' Pack samples';
+  const input = field(page, 'Task title');
+  await input.fill(title);
+  await input.press('Enter');
+  const card = page.locator('sub-kanban li').filter({ hasText: title });
+  await expect(card).toBeVisible();
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/reads', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  async function moveRight() {
+    await card.press('Space');
+    await card.press('ArrowRight');
+    const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/api/tasks/'));
+    await card.press('Enter');
+    const response = await saved;
+    await expect(page.getByText(/Saving to/)).toHaveCount(0);
+    return response;
+  }
+  try {
+    const first = await (await moveRight()).json();
+    expect(first.status).toBe('in-process');
+    const second = await moveRight();
+    expect(second.request().postDataJSON()).toMatchObject({ revision: first.revision, status: 'completed' });
+    expect(await second.json()).toMatchObject({ status: 'completed' });
+  } finally {
+    release();
+  }
+});

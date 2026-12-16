@@ -173,7 +173,7 @@ function useAddition(...parts: (string | undefined)[]) {
 
 function Collection(props: Context & { list?: TaskList; project?: Project; board?: boolean }) {
   const { s, list, project, board, day } = props;
-  const { data, error, loading } = useRead(
+  const { data, error, loading, asOf } = useRead(
     s.space,
     reads.listTasks({ show: 'all', listId: list?.id, projectId: project?.id }),
   );
@@ -182,7 +182,8 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
   const buying = list?.kind === 'shopping' || view === 'Buy';
   const listId = list?.id ?? (buying ? project?.listId : undefined);
   const [showDone, setDone] = useState(false);
-  const items = (data?.tasks ?? []).filter(listedOnItsOwn);
+  const items = s.confirmed(data?.tasks ?? [], asOf).filter(listedOnItsOwn);
+  const steps = s.confirmed(data?.steps ?? [], asOf);
   const add = () => {
     if (!s.writable || !text.trim()) return;
     s.add({ title: text.trim(), due: due || null, milestone, listId: list?.id, projectId: project?.id });
@@ -250,10 +251,10 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
                 )
               )}
               {board ? (
-                <Board {...props} items={items} steps={data.steps} />
+                <Board {...props} items={items} steps={steps} />
               ) : (
                 <>
-                  <Rows {...props} rows={showDone ? filtered : open} steps={data.steps} />
+                  <Rows {...props} rows={showDone ? filtered : open} steps={steps} />
                   {!open.length && !showDone && <Empty>Nothing left to do.</Empty>}
                   {filtered.length > open.length && (
                     <wa-button appearance="plain" onClick={() => setDone(!showDone)}>
@@ -360,7 +361,7 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
 }
 function Shopping(props: Context & { after?: string }) {
   const { s, after } = props;
-  const { data, error, loading } = useRead(s.space, reads.shopping({ after }));
+  const { data, error, loading, asOf } = useRead(s.space, reads.shopping({ after }));
   const [more, setMore] = useState(false);
   return (
     <>
@@ -380,7 +381,7 @@ function Shopping(props: Context & { after?: string }) {
                       {l.name}
                     </wa-button>
                   </h2>
-                  <Rows {...props} rows={rows} stores={data.stores} />
+                  <Rows {...props} rows={s.confirmed(rows, asOf)} stores={data.stores} />
                 </section>
               ) : null;
             })}
@@ -555,7 +556,7 @@ function Stores(props: Context & { id: string | null }) {
 }
 function AtStore(props: Context & { id: string }) {
   const { s, id } = props;
-  const { data, error, loading } = useRead(s.space, reads.storeView({ storeId: id }));
+  const { data, error, loading, asOf } = useRead(s.space, reads.storeView({ storeId: id }));
   return (
     <>
       <ReadError name="At the store" space={s.space} error={error} />
@@ -571,7 +572,7 @@ function AtStore(props: Context & { id: string }) {
               <h2>
                 {g.emoji} {g.name}
               </h2>
-              <Rows {...props} rows={g.items} stores={[data.store]} />
+              <Rows {...props} rows={s.confirmed(g.items, asOf)} stores={[data.store]} />
             </section>
           ))}
           {!data.groups.length && <Empty>Nothing to buy here.</Empty>}
@@ -593,7 +594,7 @@ function AtStore(props: Context & { id: string }) {
           {!!data.unsorted.length && (
             <>
               <h2>Unsorted</h2>
-              {data.unsorted.map((t) => (
+              {s.confirmed(data.unsorted, asOf).map((t) => (
                 <div className="tools" key={t.id}>
                   {t.title}
                   <Select
