@@ -2,8 +2,8 @@ import { SpaceStyleFields } from './space-style-fields';
 import type { SpaceSettings } from '../../src/space-settings';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Input, Icon, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@canopy/ui';
-import { connectSource, requestSpace, spaceRequests, type QontoLogin, type SourceLogin, type SpaceRequest } from './api';
-import { emptyLogin, emptyQontoLogin, emptyS3Login, loginFormName, loginFormPayload, loginFormReady, QontoLoginFields, S3LoginFields, SourceLoginFields, type LoginForm, type S3LoginForm } from './source-settings';
+import { connectSource, isSourceMfa, requestSpace, spaceRequests, type QontoLogin, type SourceLogin, type SpaceRequest } from './api';
+import { A3docMfaStep, emptyLogin, emptyQontoLogin, emptyS3Login, loginFormName, loginFormPayload, loginFormReady, QontoLoginFields, S3LoginFields, SourceLoginFields, type LoginForm, type S3LoginForm } from './source-settings';
 /**
  * The platform owns provisioning; the dialog follows its durable result instead of claiming success on enqueue.
  * A space can start on an a3doc folder: the login waits in memory until the space exists, since a
@@ -32,9 +32,17 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
   /** The request already finished here: overlapping polls can each report it done before the effect stops. */
   const finished = useRef<string | null>(null);
   useEffect(() => { active.current = true; return () => { active.current = false; }; }, []);
-  const connect = async (space: string, value: LoginForm) => {
+  /** a3doc waits for a code before it connects the created space; the login is sent again with the address. */
+  const [mfa, setMfa] = useState<{ slug: string; url: string; address: string } | null>(null);
+  const connect = async (space: string, value: LoginForm, address?: string) => {
     setConnecting(true);
-    try { await connectSource(loginFormPayload(value), space); if (active.current) onCreated(space); }
+    try {
+      const result = await connectSource({ ...loginFormPayload(value), ...(address ? { mfaAddress: address } : {}) }, space);
+      if (!active.current) return;
+      setConnectFailed(null);
+      if (isSourceMfa(result)) setMfa({ slug: space, url: result.mfa.url, address: '' });
+      else onCreated(space);
+    }
     catch (error) { if (active.current) setConnectFailed({ slug: space, message: error instanceof Error ? error.message || `Could not reach ${loginFormName(value)}.` : String(error) }); }
     finally { if (active.current) setConnecting(false); }
   };
@@ -103,8 +111,12 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
     catch (error) { if (active.current) setError(error instanceof Error ? error.message || 'Could not complete the request.' : String(error)); }
     finally { if (active.current) setBusy(false); }
   };
-  const retryConnect = () => { if (connectFailed && !connecting && heldReady) void connect(connectFailed.slug, held); };
-  const loginLocked = busy || request?.status === 'pending' || connecting;
+  const retryConnect = () => {
+    if (connecting || !heldReady) return;
+    if (mfa) { if (mfa.address.trim()) void connect(mfa.slug, held, mfa.address.trim()); }
+    else if (connectFailed) void connect(connectFailed.slug, held);
+  };
+  const loginLocked = busy || request?.status === 'pending' || connecting || mfa !== null;
   const locked = loginLocked || connectFailed !== null;
   const choice = (value: 'canopy' | 'a3doc' | 'qonto' | 's3', icon: 'cloud' | 'link', title: string, detail: string) =>
     <label className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 has-[:disabled]:cursor-default has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring ${storage === value ? 'border-primary bg-primary/5' : ''}`}>
@@ -121,7 +133,7 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
         <DialogTitle>Create a space</DialogTitle>
         <DialogDescription>A shared place for a family, team, or project. You’ll be its owner.</DialogDescription>
       </DialogHeader>
-      <form id="create-space" onSubmit={event => { event.preventDefault(); if (connectFailed) retryConnect(); else void create(); }} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
+      <form id="create-space" onSubmit={event => { event.preventDefault(); if (connectFailed || mfa) retryConnect(); else void create(); }} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 py-4">
         <section className="space-y-2">
           <label htmlFor="space-name" className="text-xs font-medium text-muted-foreground">Space name</label>
           <Input id="space-name" autoFocus maxLength={100} placeholder="Space name (e.g. Family)" value={name}
@@ -142,7 +154,8 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
             <S3LoginFields value={s3Login} disabled={loginLocked} onChange={setS3Login}/>
           </div> : null}
           {storage === 'a3doc' ? <div role="group" aria-label="a3doc login" className="space-y-2 rounded-lg border px-3 py-2.5">
-            <SourceLoginFields value={login} disabled={loginLocked} onChange={setLogin}/>
+            {mfa ? <A3docMfaStep url={mfa.url} value={mfa.address} disabled={connecting} onChange={address => setMfa({ ...mfa, address })}/>
+              : <SourceLoginFields value={login} disabled={loginLocked} onChange={setLogin}/>}
           </div> : null}
         </section>
         <section className="space-y-1 rounded-lg border border-dashed p-3">
@@ -155,13 +168,17 @@ export function CreateSpaceDialog({ open, onOpenChange, onCreated }: { open: boo
         {error ? <p role="alert" className="text-sm text-destructive">{error} Your creation request can still complete; check its status before starting another.</p> : null}
         {statusMissing ? <p role="status" className="text-sm text-muted-foreground">The latest status did not include this request. It may still complete; Canopy will keep checking.</p> : null}
         {checkFailed ? <Button type="button" variant="outline" onClick={() => setCheckRetry(value => value + 1)}>Retry status check</Button> : null}
-        {request ? <p role={request.status === 'failed' ? 'alert' : 'status'} className="rounded-lg bg-muted px-3 py-2 text-sm">{request.status === 'pending' ? (pendingLogin.current?.requestId === request.id ? `Creating your space… ${sourceName} connects once it is ready, so keep this page open.` : 'Creating your space… You can close this dialog and return to check its progress.') : request.status === 'failed' ? `Could not create the space: ${request.error ?? 'The platform refused the request.'}` : connecting ? `Space created. Connecting ${sourceName}…` : 'Space created.'}</p> : null}
-        {connectFailed && !connecting ? <div role="alert" className="space-y-2 text-sm"><p className="text-destructive">The space was created, but {sourceName} did not connect: {connectFailed.message}</p><p className="text-muted-foreground">It is an ordinary space for now. Correct the login and try again, or open the space and connect {sourceName} later from its space settings.</p><Button type="button" variant="outline" onClick={() => onCreated(connectFailed.slug)}>Open the space</Button></div> : null}
+        {request ? <p role={request.status === 'failed' ? 'alert' : 'status'} className="rounded-lg bg-muted px-3 py-2 text-sm">{request.status === 'pending' ? (pendingLogin.current?.requestId === request.id ? `Creating your space… ${sourceName} connects once it is ready, so keep this page open.` : 'Creating your space… You can close this dialog and return to check its progress.') : request.status === 'failed' ? `Could not create the space: ${request.error ?? 'The platform refused the request.'}` : connecting ? `Space created. Connecting ${sourceName}…` : mfa ? 'Space created. a3doc asks for a code before it connects.' : 'Space created.'}</p> : null}
+        {mfa && !connecting ? <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => { setMfa(null); void connect(mfa.slug, held); }}>Start again</Button>
+          {connectFailed ? null : <Button type="button" variant="outline" size="sm" onClick={() => onCreated(mfa.slug)}>Open the space without a3doc</Button>}
+        </div> : null}
+        {connectFailed && !connecting ? <div role="alert" className="space-y-2 text-sm"><p className="text-destructive">The space was created, but {sourceName} did not connect: {connectFailed.message}</p><p className="text-muted-foreground">It is an ordinary space for now. {mfa ? 'Check the address, or start again for a new code' : 'Correct the login and try again'}, or open the space and connect {sourceName} later from its space settings.</p><Button type="button" variant="outline" onClick={() => onCreated(connectFailed.slug)}>Open the space</Button></div> : null}
         {stalled ? <div className="space-y-2 text-sm"><p>This request is still waiting. It may finish later, even if you start a different space.{pendingLogin.current?.requestId === request.id ? ` ${sourceName} only connects while this dialog is open; otherwise connect it later from the space’s settings.` : ''}</p><Button type="button" variant="outline" onClick={() => { setIgnoredRequestId(request.id); setRequest(null); setName(''); slug.current = ''; setError(null); setStatusMissing(false); }}>Start a different space</Button></div> : null}
       </div>
       <DialogFooter className="border-t px-5 py-3">
         <Button type="button" variant="ghost" disabled={busy || holdingLogin} onClick={() => onOpenChange(false)}>Close</Button>
-        <Button type="submit" form="create-space" disabled={connectFailed ? connecting || !heldReady : busy || checking || checkFailed || !name.trim() || locked || (storage !== 'canopy' && !heldReady)}>{connectFailed ? (connecting ? 'Connecting…' : 'Try again') : busy ? 'Requesting…' : request?.status === 'failed' ? 'Retry creation' : 'Create space'}</Button>
+        <Button type="submit" form="create-space" disabled={mfa ? connecting || !mfa.address.trim() : connectFailed ? connecting || !heldReady : busy || checking || checkFailed || !name.trim() || locked || (storage !== 'canopy' && !heldReady)}>{mfa ? (connecting ? 'Signing in…' : 'Finish signing in') : connectFailed ? (connecting ? 'Connecting…' : 'Try again') : busy ? 'Requesting…' : request?.status === 'failed' ? 'Retry creation' : 'Create space'}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

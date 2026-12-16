@@ -14,7 +14,7 @@ const journalOperation = 'drive/source-write-journal';
  * folder check there runs its ordinary incremental pass, which reads what changed since the last.
  */
 export const connectors = defineConnectors({
-  [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition({ journalOperation }), a3docFolderChecks()),
+  [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition({ journalOperation }), a3docFolderChecks({ journalOperation })),
   [QONTO_VERTICAL_PROVIDER]: qontoConnectorDefinition(),
   [S3_VERTICAL_PROVIDER]: withFolderChecks(s3ConnectorDefinition({ journalOperation }), s3FolderChecks({ journalOperation })),
 });
