@@ -190,3 +190,75 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   await expect(editor).toHaveValue('');
   await expect(page.locator('.documents .row').filter({ hasText: 'Check the title' })).toBeVisible();
 });
+
+test('Reader comments retain the pending post and retry identity across navigation', async ({ page }) => {
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+  const keys: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let posted = false;
+  await page.route('**/api/files/paper/comments', async (r) => {
+    keys.push(r.request().headers()['idempotency-key'] ?? '');
+    if (keys.length === 1) {
+      await held;
+      return r.fulfill({ status: 503, json: { detail: 'Try again' } });
+    }
+    posted = true;
+    return r.fulfill({ json: {} });
+  });
+  await page.route('**/api/files/paper/comments/mine', (r) => {
+    posted = false;
+    return r.fulfill({ json: {} });
+  });
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id, operation }: { id: string; operation: string }) => {
+            const results: Record<string, unknown> = {
+              'drive/get-folder': { id: 'root', canWrite: false, name: 'Home', path: '' },
+              'drive/get-source': { source: null },
+              'drive/get-file': {
+                file: { id: 'paper', folder_id: 'root', name: 'Paper.txt' },
+                canWrite: false,
+                version: null,
+              },
+              'drive/file-details': { labels: [], description: '', canWrite: false },
+              'drive/file-graph': { claims: [] },
+              'drive/file-tasks': { tasks: [] },
+              'drive/list-comments': [
+                { id: 'other', created_at: '2026-03-16', body: 'Hello', canDelete: false },
+                ...(posted ? [{ id: 'mine', created_at: '2026-03-17', body: 'Hello back', canDelete: true }] : []),
+              ],
+            };
+            return { id, result: results[operation] ?? [] };
+          }),
+      },
+    }),
+  );
+  await page.goto('/v2/documents?space=home&file=paper');
+  await page.getByText('Comments', { exact: true }).click();
+  await page.getByLabel('New comment').fill('Hello back');
+  await page.getByText('Post comment').click();
+  await expect.poll(() => keys.length).toBe(1);
+  await page.locator('.documents nav').getByText('Home').click();
+  await page.goBack();
+  await page.getByText('Comments', { exact: true }).click();
+  await expect(page.getByLabel('New comment')).toBeDisabled();
+  release();
+  await expect(page.getByRole('alert')).toContainText('Try again');
+  await page.getByText('Post comment').click();
+  await expect(page.getByLabel('New comment')).toHaveValue('');
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  const remove = page.getByText('Delete', { exact: true });
+  await expect(remove).toHaveCount(1);
+  page.once('dialog', (d) => d.accept());
+  await remove.click();
+  await expect(remove).toHaveCount(0);
+});

@@ -1,5 +1,5 @@
 import { timestamp } from './display';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
@@ -169,10 +169,32 @@ function Metadata({ space, file, details, canWrite }: Props & { details: Details
     </div>
   );
 }
-function Comments({ space, file, canWrite }: Props) {
+function Comments({ space, file }: Props) {
   const { run, busy, status } = useWrite(space);
-  const [body = '', set] = useFileDraft(space, file.id, 'comment');
+  const [draft, set] = useFileDraft(space, file.id, 'comment');
   const fileId = file.id;
+  const body = draft?.body ?? '';
+  const posting = useRef(false);
+  const pending = busy || !!draft?.pending;
+  async function post() {
+    if (!draft || !body.trim() || pending || posting.current) return;
+    posting.current = true;
+    set({ ...draft, pending: true, error: undefined });
+    try {
+      await space.client(draft.key).addComment({ fileId, body: body.trim() });
+      space.saved();
+      set(undefined);
+    } catch (error) {
+      set({
+        ...draft,
+        pending: false,
+        error: (error instanceof Error && error.message) || 'Comment failed. Try again.',
+      });
+    } finally {
+      posting.current = false;
+      space.refresh();
+    }
+  }
   return (
     <details className="panel">
       <summary>Comments</summary>
@@ -185,9 +207,9 @@ function Comments({ space, file, canWrite }: Props) {
               </small>
               {comment.body}
             </div>
-            {canWrite && comment.canDelete && (
+            {comment.canDelete && (
               <wa-button
-                disabled={busy}
+                disabled={pending}
                 onClick={() =>
                   window.confirm('Delete this comment?') &&
                   run(comment.id, (c) => c.deleteComment({ fileId, commentId: comment.id }))
@@ -200,23 +222,23 @@ function Comments({ space, file, canWrite }: Props) {
         )}
       </Pages>
       {status}
-      {canWrite && (
-        <div className="editor">
-          <textarea aria-label="New comment" disabled={busy} value={body} onChange={(e) => set(e.target.value)} />
-          <wa-button
-            disabled={busy || !body.trim()}
-            onClick={() =>
-              run(
-                body,
-                (c) => c.addComment({ fileId, body: body.trim() }),
-                () => set(undefined),
-              )
-            }
-          >
-            Post comment
-          </wa-button>
-        </div>
+      {draft?.error && (
+        <p role="alert">
+          {space.site.name} · {draft.error}
+        </p>
       )}
+      {draft?.pending && <p role="status">Posting comment…</p>}
+      <div className="editor">
+        <textarea
+          aria-label="New comment"
+          disabled={pending}
+          value={body}
+          onChange={(e) => set(e.target.value ? { body: e.target.value, key: crypto.randomUUID() } : undefined)}
+        />
+        <wa-button disabled={pending || !body.trim()} onClick={post}>
+          Post comment
+        </wa-button>
+      </div>
     </details>
   );
 }
