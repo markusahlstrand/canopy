@@ -51,8 +51,10 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   }, [dark]);
   useEffect(() => {
     for (const space of spaces) {
-      if (space.site.current && login.principal) space.viewer = login.principal;
-      else
+      if (space.site.current && login.principal) {
+        space.viewer = login.principal;
+        space.emit();
+      } else
         void whoami(space.site.slug).then(
           (me) => {
             space.viewer = me.principal ?? undefined;
@@ -162,7 +164,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                 key={f}
                 variant={filter === f ? 'brand' : 'neutral'}
                 appearance={filter === f ? 'filled' : 'outlined'}
-                aria-pressed={filter === f}
+                aria-pressed={filter === f ? 'true' : 'false'}
                 onClick={() => setFilter(f)}
               >
                 {f}

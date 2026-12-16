@@ -18,7 +18,7 @@ Use useActive() to pause custom effects when hidden.
     // Or useRead(space, query) for one space.
     // Each result has space, loading, data and error.
 
-Import hooks, reads, Queue and Change from ../data. Use the generated query's
+Import hooks, reads, Queue and Change from ../data. Pass a page count as the third hook argument for paged reads and check hasMore and total. Use the generated query's
 required inputs. Reads stop on hide. Render ReadError per result, even if other
 spaces succeeded. For a custom model, space.watch(query, land) returns cleanup.
 
@@ -48,6 +48,6 @@ Confirm and SidePanel. Mount dialogs only while open.
 
 Build @canopy/scope-drive and @canopy/drive-vertical, then run
 `CANOPY_E2E_PORT=19450 pnpm exec playwright test e2e/v2.spec.ts` from the root.
-Choose a free base per worktree (default 8987). Reserve base, base+2 and base+3.
+Choose a free base per worktree (default 8987). Reserve base through base+3.
 Each run creates a fresh temporary store. Test keyboard, desktop, phone, two
 spaces, refusal and failed writes in Chromium. Use invented data for captures.

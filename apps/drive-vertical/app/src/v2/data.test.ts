@@ -110,3 +110,28 @@ it('scopes the optional signal socket by URL because it cannot send x-site', asy
     space.close();
   }
 });
+
+it('ignores a late response after leaving a section and stops refreshing that read', async () => {
+  let answer!: (response: Response) => void;
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const space = new Space({ name: 'Studio', slug: 'studio', current: true });
+  const land = vi.fn();
+  try {
+    const stop = space.watch(reads.listTasks({}), land);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    stop();
+    space.refresh();
+    answer(Response.json({ answers: [{ id: '0', result: { tasks: [] } }] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(land).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  } finally {
+    space.close();
+  }
+});

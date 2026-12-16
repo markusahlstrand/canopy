@@ -72,7 +72,9 @@ await writeFile(config, JSON.stringify({
   durable_objects: { bindings: ['SCOPE', 'AUTH', 'SWEEPER'].map((name, i) => ({ name, class_name: ['ScopeDO', 'IdentityDO', 'SweeperDO'][i] })) },
   migrations: [{ tag: 'v1', new_sqlite_classes: ['ScopeDO', 'IdentityDO', 'SweeperDO'] }],
 }));
-const worker = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--config', config, '--ip', '127.0.0.1', '--port', String(workerPort), '--persist-to', join(state, 'data')], {
+// Wrangler probes for a free inspector port, which races simultaneous starts.
+const inspector = process.env.CANOPY_E2E_PORT ? ['--inspector-port', String(workerPort + 1)] : [];
+const worker = spawn(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'dev', '--config', config, '--ip', '127.0.0.1', '--port', String(workerPort), ...inspector, '--persist-to', join(state, 'data')], {
   stdio: 'inherit', detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
 });
 let stopping = false;

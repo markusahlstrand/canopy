@@ -357,3 +357,33 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
+
+test('v2 nested history restores the route, filter and draft without background agenda reads', async ({ page }) => {
+  await signIn(page);
+  const operations: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/reads'))
+      for (const read of request.postDataJSON().reads) operations.push(read.operation);
+    if (request.url().includes('/api/flow-deliveries')) operations.push('approvals');
+  });
+  const path = '/v2/tasks/open/list?date=2026-06-15&title=A%20B';
+  await page.goto(path);
+  const input = page.getByRole('textbox', { name: 'New task' });
+  await expect(input).toBeVisible();
+  await page.reload();
+  await expect(input).toBeVisible();
+  expect(new Set(operations)).toEqual(new Set(['drive/list-tasks']));
+  await input.fill('Remember this draft');
+  await page.getByText('Work', { exact: true }).first().click();
+  await page.getByRole('link', { name: 'Inbox' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(path);
+  await expect(page.locator('wa-button[aria-pressed=true]')).toHaveText('Work');
+  await page.goForward();
+  await expect(page).toHaveURL('/v2/inbox');
+  await page.getByRole('link', { name: 'Tasks' }).click();
+  await expect(page).toHaveURL(path);
+  await page.getByText('All', { exact: true }).first().click();
+  await expect(input).toHaveValue('Remember this draft');
+});

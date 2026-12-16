@@ -9,7 +9,7 @@ export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
 export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
-export type Result<T> = { space: Space; data?: T; loading: boolean; error?: string };
+export type Result<T> = { space: Space; data?: T; hasMore?: boolean; total?: number; loading: boolean; error?: string };
 
 export class Space {
   private connection;
@@ -52,8 +52,10 @@ export class Space {
 
   // Only one read in flight per source. A save invalidates even a response
   // already on its way, including its token.
-  watch<T>(query: ReadOf<T>, land: (value: Result<T>) => void) {
+  watch<T>(query: ReadOf<T>, land: (value: Result<T>) => void, pages = 1) {
     let data: T | undefined;
+    let hasMore = false,
+      total: number | undefined;
     const live = this.connection.live(query);
     let busy = false,
       again = false,
@@ -70,16 +72,20 @@ export class Space {
         again = false;
         const before = this.saves;
         try {
-          const result = await live.read({ have: before === tokenForSave ? token : undefined });
+          const result = await live.read({ pages, have: before === tokenForSave ? token : undefined });
           if (stopped) return;
           if (before !== this.saves) {
             again = true;
             continue;
           }
-          if (!result.same) data = result.data as T;
+          if (!result.same) {
+            data = result.data as T;
+            hasMore = result.hasMore;
+            total = result.total;
+          }
           tokenForSave = before;
           token = result.token;
-          land({ space: this, data, loading: false });
+          land({ space: this, data, hasMore, total, loading: false });
         } catch (error) {
           if (stopped) return;
           const { status } = error as { status: number };
@@ -118,23 +124,27 @@ export class Space {
 
 // Queries are generated serializable descriptors. Keep the subscription when a
 // component constructs an equivalent descriptor or visible array on render.
-export function useReads<T>(spaces: Space[], query: ReadOf<T>) {
+export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
   const active = useActive();
-  const key = JSON.stringify([spaces.map((s) => s.site.slug), query]);
+  const key = JSON.stringify([spaces.map((s) => s.site.slug), query, pages]);
   const results = useMemo<Result<T>[]>(() => spaces.map((space) => ({ space, loading: true })), [key]);
   useEffect(() => {
     if (!active) return;
     const stop = results.map((r, i) =>
-      r.space.watch(query, (result) => {
-        results[i] = result;
-      }),
+      r.space.watch(
+        query,
+        (result) => {
+          results[i] = result;
+        },
+        pages,
+      ),
     );
     return () => stop.forEach((f) => f());
   }, [results, active]);
   return results.slice();
 }
-export function useRead<T>(space: Space, query: ReadOf<T>) {
-  return useReads([space], query)[0]!;
+export function useRead<T>(space: Space, query: ReadOf<T>, pages = 1) {
+  return useReads([space], query, pages)[0]!;
 }
 
 export class Queue<C extends Change> {
