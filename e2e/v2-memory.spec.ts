@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { signIn } from './support';
-test.use({ locale: 'en-GB' });
+test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 test('Memory keeps evidence and matching names in their own spaces', async ({ page }, info) => {
   const sites = [
@@ -9,11 +9,20 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
   ];
   await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
   let denied = false;
+  let inserted = false;
+  let checkedInserted = false;
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
   await page.route('**/api/reads', (r) => {
     const home = r.request().headers()['x-site'] === 'home';
     const entity = { id: 'one', name: 'Robin Vale', type: 'Person', status: 'accepted' };
+    if (
+      r
+        .request()
+        .postDataJSON()
+        .reads.some((read: { input?: { entityId?: string } }) => read.input?.entityId === 'inserted')
+    )
+      checkedInserted = true;
     const alias = { ...entity, id: 'other', name: 'R. Pine' };
     const org = { id: 'two', name: 'Linden Press', type: 'Organization', status: 'accepted' };
     const place = { id: 'three', name: 'Willow Park', type: 'Place', status: 'accepted' };
@@ -56,7 +65,9 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
                         org,
                         place,
                         ...(home
-                          ? [alias]
+                          ? inserted
+                            ? [{ ...entity, id: 'inserted', name: 'Another name' }, alias]
+                            : [alias]
                           : Array.from({ length: 25 }, (_, i) => ({
                               ...entity,
                               id: 'person' + i,
@@ -127,6 +138,11 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
   await page.getByRole('button', { name: 'Check 1 more' }).click();
   await expect(page.getByRole('link', { name: 'R. Pine' })).toHaveAttribute('href', /space=home&id=other/);
   await expect(page.getByText('Home · Same email')).toBeVisible();
+  inserted = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByRole('button', { name: 'Check 1 more' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'R. Pine' })).toBeVisible();
+  expect(checkedInserted).toBe(false);
   await page.getByRole('button', { name: 'Facts', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toBeVisible();
   await page.getByText('Rejected · Garden club.pdf (1)').click();
@@ -185,6 +201,7 @@ test('Review compares readable sources, retries safely and merges only within th
     replaces: [],
   };
   const keys: string[] = [];
+  const mergeKeys: string[] = [];
   let writable = false,
     capped = false;
   let accepted = false,
@@ -201,6 +218,7 @@ test('Review compares readable sources, retries safely and merges only within th
       .postDataJSON()
       .reads.map(({ operation, id }: { operation: string; id: string }) => {
         const claims = home ? open() : [phone];
+        if (attempts === 2 && home && operation === 'drive/graph-suggestions') return { id, problem: { status: 503 } };
         if (capped && home && operation === 'drive/graph-suggestions')
           return { id, result: { claims: Array.from({ length: 100 }, (_, i) => ({ ...phone, id: String(i) })) } };
         if (operation === 'drive/graph-entities')
@@ -239,12 +257,22 @@ test('Review compares readable sources, retries safely and merges only within th
       expect(body).toEqual({ claimIds: ['phone'], decision: 'reject' });
       rejected = true;
     }
-    return r.fulfill({ json: { changed: 1, claims: open() } });
+    return r.fulfill({
+      json: {
+        changed: 1,
+        claims: [
+          ...open(),
+          body.decision === 'accept' ? { ...proposal, status: 'accepted' } : { ...phone, status: 'rejected' },
+        ],
+      },
+    });
   });
   await page.route('**/api/graph/entities/a/merge', (r) => {
     expect(r.request().headers()['x-site']).toBe('home');
     expect(r.request().postDataJSON()).toEqual({ mergeIds: ['b'] });
     if (++attempts === 1) return r.fulfill({ status: 409, json: { error: 'Conflicting identifiers' } });
+    mergeKeys.push(r.request().headers()['idempotency-key']!);
+    if (attempts === 2) return r.fulfill({ status: 503, json: { error: 'Merge busy' } });
     merged = true;
     return r.fulfill({ json: { entity, merged: 1, moved: 1, superseded: 0 } });
   });
@@ -255,6 +283,11 @@ test('Review compares readable sources, retries safely and merges only within th
   await expect(page.getByRole('link', { name: 'Receipt.pdf' })).toBeVisible();
   await expect(page.getByText('Unverified raw value')).toHaveCount(0);
   await expect(button('Accept')).toHaveCount(2);
+  await expect(button('Accept').first()).toBeDisabled();
+  await expect(button('Reject').first()).toBeEnabled();
+  proposal.replaces = ['4 Pine Road'];
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(button('Accept').first()).toBeEnabled();
   await button('Accept').first().press('ArrowDown');
   await expect(button('Accept').last()).toBeFocused();
   await page.keyboard.press('ArrowUp');
@@ -283,6 +316,11 @@ test('Review compares readable sources, retries safely and merges only within th
   await button('Discard').click();
   await button('Review merge').click();
   await button('Merge permanently').click();
+  await expect(page.getByText(/Home · Review count/)).toBeVisible();
+  await button('Retry').click();
+  await expect.poll(() => mergeKeys.length).toBe(2);
+  expect(mergeKeys[0]).toBeTruthy();
+  expect(mergeKeys[1]).toBe(mergeKeys[0]);
   await expect(page.getByText('Merge a duplicate in Home')).toHaveCount(0);
   expect(merged).toBe(true);
   capped = true;

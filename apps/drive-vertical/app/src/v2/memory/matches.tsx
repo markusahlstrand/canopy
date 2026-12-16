@@ -38,6 +38,7 @@ function Candidate({ space, entity, keys }: Item & { keys: Map<string, string> }
     </div>
   ) : null;
 }
+const candidateId = (i: Item) => JSON.stringify([i.space.site.slug, i.entity.id]);
 export function IdentifierMatches({
   entity,
   claims,
@@ -47,7 +48,9 @@ export function IdentifierMatches({
   claims: GraphClaim[];
   candidates: Item[];
 }) {
-  const [limit, setLimit] = useState(0);
+  const [selected, setSelected] = useState(new Set<string>());
+  const checked = candidates.filter((i) => selected.has(candidateId(i)));
+  const next = candidates.filter((i) => !selected.has(candidateId(i))).slice(0, 20);
   const keys = identifiers(entity, claims);
   if (!keys.size || !candidates.length) return null;
   return (
@@ -56,17 +59,17 @@ export function IdentifierMatches({
       <p className="muted">
         Check accepted identifiers for possible matches. This does not link records or change access.
       </p>
-      {limit > 0 && (
+      {checked.length > 0 && (
         <div className="panel fact-list">
-          {candidates.slice(0, limit).map((i) => (
-            <Candidate key={JSON.stringify([i.space.site.slug, i.entity.id])} {...i} keys={keys} />
+          {checked.map((i) => (
+            <Candidate key={candidateId(i)} {...i} keys={keys} />
           ))}
           <Empty>No matching identifiers found.</Empty>
         </div>
       )}
-      {limit < candidates.length && (
-        <wa-button size="small" onClick={() => setLimit(limit + 20)}>
-          Check {Math.min(20, candidates.length - limit)} more
+      {next.length > 0 && (
+        <wa-button size="small" onClick={() => setSelected(new Set([...selected, ...next.map(candidateId)]))}>
+          Check {next.length} more
         </wa-button>
       )}
     </section>

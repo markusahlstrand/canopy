@@ -1,5 +1,5 @@
 import { predicateById, type GraphClaim, type GraphEntity } from '@canopy/scope-drive/spec/model';
-import { dateAt, formatDay, formatDays, localDateOf, today } from '../../schedule-dates';
+import { dateAt, localDateOf, shortDate } from '../../schedule-dates';
 import { fileLink } from '../../file-links';
 import type { Space } from '../data';
 import { navigate } from '../route';
@@ -20,7 +20,7 @@ export function EntityLink({ space, entity }: { space: Space; entity: GraphEntit
     </a>
   );
 }
-function label(node: GraphClaim['subject']) {
+export function label(node: GraphClaim['subject']) {
   return node.kind === 'entity' ? node.entity.name : node.kind === 'document' ? node.name : node.display;
 }
 export function matches(text: string, query: string) {
@@ -41,8 +41,7 @@ export function searchable(c: GraphClaim) {
 function dateLabel(value: string) {
   const instant = /^\d{4}-\d{2}-\d{2}$/.test(value) ? dateAt(value) : new Date(value);
   if (!Number.isFinite(instant.getTime())) return value;
-  const day = localDateOf(instant);
-  return day.slice(0, 4) === today().slice(0, 4) ? formatDay(day) : formatDays(day, day);
+  return shortDate(localDateOf(instant));
 }
 const fields: Record<string, string> = {
   address: 'Address',

@@ -8,6 +8,7 @@ export function useMemoryReview(spaces: Space[]) {
   return useReads(spaces, reads.graphSuggestions({ limit })).map((result) => ({
     ...result,
     count: result.data?.claims.length,
+    boundedScan: true,
     atLimit: result.data?.claims.length === limit,
     href: '/v2/memory/review',
   }));
@@ -15,7 +16,7 @@ export function useMemoryReview(spaces: Space[]) {
 type Decision = Parameters<DriveClient['decideGraphClaims']>[0];
 type Merge = Parameters<DriveClient['mergeGraphEntities']>[0];
 type Claim = Awaited<ReturnType<DriveClient['fileGraph']>>['claims'][number];
-const replacementSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
+export const replacementSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
 const entityId = (node: Claim['subject']) => (node.kind === 'entity' ? node.entity.id : null);
 export function reviewedClaims(claims: Pick<Claim, 'id' | 'versionId' | 'replaces' | 'subject' | 'object'>[]) {
   return claims.map(({ id, versionId, replaces, subject, object }) => ({
@@ -50,7 +51,8 @@ async function decide(read: DriveClient, write: DriveClient, { input, reviewed }
       throw new ApiError(409, 'The current facts changed. Review the replacement again.', null);
   }
   const result = await write.decideGraphClaims(input);
-  if (result.changed !== input.claimIds.length) throw new ApiError(409, 'Some suggestions were no longer open.', null);
+  if (!input.claimIds.every((id) => result.claims.some((c) => c.id === id && c.status === target)))
+    throw new ApiError(409, 'Some suggestions were no longer open.', null);
 }
 
 async function merge(read: DriveClient, write: DriveClient, input: Merge) {
@@ -74,7 +76,7 @@ export function changes(space: Space) {
           else await merge(space.client(), api, change.input);
         } catch (e) {
           // Queue uses generic messages for conflicts and transient errors.
-          if (e instanceof ApiError) change.reason = e.message;
+          change.reason = e instanceof ApiError ? e.message : undefined;
           throw e;
         }
       }),
