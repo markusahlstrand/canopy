@@ -6,6 +6,7 @@ test('calendar saves, moves and deletes an all-day event on the worker', async (
   await page.goto('/v2/calendar/day/2026-06-16');
   const name = info.project.name + ' Picnic';
   const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(button('New event')).toBeEnabled();
   await button('New event').press('Enter');
   await expect(page.getByRole('dialog')).toContainText('Acceptance Drive');
   await page.getByRole('textbox', { name: 'Title' }).fill(name);
@@ -68,7 +69,7 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
                   result:
                     operation === 'drive/calendar'
                       ? {
-                          events: [event],
+                          events: r.request().headers()['x-site']?.startsWith('family-') ? [] : [event],
                           tasks: home ? [{ title: 'Collect library books', due: '2026-06-16', id: 't' }] : [],
                           canWrite: true,
                         }
@@ -79,12 +80,20 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
     });
   });
   const keys: string[] = [];
-  await page.route('**/api/events/*', (r) => {
+  let fail!: () => void;
+  const response = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  await page.route('**/api/events/*', async (r) => {
     expect(r.request().headers()['x-site']).toBe('studio');
     expect(r.request().postDataJSON().revision).toBe(1);
     keys.push(r.request().headers()['idempotency-key']!);
     changed = keys.length > 1;
-    return r.fulfill({ status: changed ? 200 : 503, json: {} });
+    if (!changed) await response;
+    return r.fulfill({
+      status: changed ? 200 : 503,
+      json: changed ? { ...r.request().postDataJSON(), id: 'a', revision: 3 } : {},
+    });
   });
   const shot = async (name: string) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -113,8 +122,34 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   for (const mode of ['Week', 'Month']) {
     await page.getByRole('button', { name: mode, exact: true }).click();
     await expect(swim).toBeVisible();
+    if (mode === 'Week') {
+      if (info.project.name === 'mobile') await expect(page.locator('.compact section')).toHaveCount(1);
+      else {
+        const offsets = (selector: string) =>
+          page.locator(selector).evaluateAll((els) => els.map((e) => e.getBoundingClientRect().left));
+        expect(await offsets('.week .cell')).toEqual(await offsets('.week .column'));
+      }
+    }
     await shot(mode.toLowerCase());
   }
+  sites.push(
+    ...Array.from({ length: 8 }, (_, i) => ({
+      slug: 'family-' + i,
+      name: 'Friends and family summer trip planning group ' + i,
+    })),
+  );
+  await page.goto('/v2/calendar/week/2026-06-16');
+  const toggles = page.locator('.calendars wa-checkbox');
+  await expect(toggles).toHaveCount(10);
+  expect(
+    new Set(
+      await toggles.evaluateAll((els) => els.map((e) => getComputedStyle(e.querySelector('span')!).borderLeftColor)),
+    ).size,
+  ).toBe(10);
+  expect(await page.locator('.calendars').evaluate((el) => el.clientHeight)).toBeLessThan(80);
+  await page.getByRole('checkbox', { name: /planning group 7/ }).press('Space');
+  await shot('spaces');
+  sites.splice(2);
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.goto('/v2');
   await page.getByRole('button', { name: /Design review/ }).press('Enter');
@@ -125,6 +160,8 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   revision = 2;
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
+  await page.getByRole('button', { name: 'Work', exact: true }).click();
+  await page.getByRole('button', { name: 'All', exact: true }).click();
   const reread = page.waitForResponse(
     (r) =>
       r.url().endsWith('/api/reads') &&
@@ -138,8 +175,18 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   await reread;
   await expect(title).toHaveValue('Design meeting');
   await page.getByRole('button', { name: 'Save event' }).click();
+  await expect(page.getByText(/Saving to/)).toBeVisible();
+  await page.getByRole('link', { name: 'My Day' }).click();
+  await page.getByRole('button', { name: /Design review/ }).click();
+  await expect(page.getByText(/Saving to/)).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  fail();
   await expect(page.getByRole('alert')).toContainText('Save failed');
   await shot('failed');
+  await page.getByRole('link', { name: 'My Day' }).click();
+  await page.getByRole('button', { name: /Design review/ }).click();
+  await expect(page.getByRole('alert')).toContainText('Save failed');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByText('Retry', { exact: true }).click();
   await expect(page.getByRole('button', { name: /Design meeting/ })).toBeEnabled();
   expect(keys[0]).toBeTruthy();
@@ -149,4 +196,61 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   await expect(page.getByText(/Access refused/)).toBeVisible();
   await expect(swim).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Design meeting/ })).toBeVisible();
+});
+
+test.describe('repeated hour', () => {
+  test.use({ timezoneId: 'Europe/Madrid' });
+  test('keeps instants and acknowledged revisions through a failed refresh', async ({ page }) => {
+    const event = {
+      id: 'fall',
+      revision: 1,
+      title: 'Early train',
+      location: '',
+      notes: '',
+      allDay: false,
+      start: '2026-10-25T01:30:00Z',
+      end: '2026-10-25T02:30:00Z',
+      timeZone: 'Europe/London',
+    };
+    await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+    await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+    const edits: (typeof event)[] = [];
+    await page.route('**/api/reads', (r) =>
+      edits.length
+        ? r.fulfill({ status: 503, json: {} })
+        : r.fulfill({
+            json: {
+              answers: r
+                .request()
+                .postDataJSON()
+                .reads.map(({ id }: { id: string }) => ({
+                  id,
+                  result: { canWrite: true, events: [event], tasks: [] },
+                })),
+            },
+          }),
+    );
+    await page.route('**/api/events/*', (r) => {
+      if (r.request().method() === 'DELETE') return r.fulfill({ json: {} });
+      const patch = r.request().postDataJSON();
+      edits.push(patch);
+      return r.fulfill({ json: { ...event, ...patch, revision: patch.revision + 1 } });
+    });
+    await page.goto('/v2/calendar/day/2026-10-25');
+    const row = page.getByRole('button', { name: /Early train/ });
+    for (const n of [1, 2]) {
+      await row.click();
+      await page.getByRole('textbox', { name: 'Title' }).fill('Early train ' + n);
+      await page.getByRole('button', { name: 'Save event' }).click();
+      await expect(row).toBeEnabled();
+      await expect(row).toContainText('Early train ' + n);
+      await expect(page.getByText(/Could not refresh/)).toBeVisible();
+      expect(edits[n - 1]).toMatchObject({ revision: n, start: event.start, end: event.end, timeZone: event.timeZone });
+    }
+    await row.click();
+    await page.getByRole('button', { name: 'Delete event' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(page.getByText(/Saving to/)).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+  });
 });

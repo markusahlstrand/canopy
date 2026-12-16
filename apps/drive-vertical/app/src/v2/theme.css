@@ -1,5 +1,15 @@
 @layer wa-theme-overrides {
   .canopy {
+    --wa-calendar-0: var(--wa-color-green-40);
+    --wa-calendar-1: var(--wa-color-blue-40);
+    --wa-calendar-2: var(--wa-color-purple-40);
+    --wa-calendar-3: var(--wa-color-orange-40);
+    --wa-calendar-4: var(--wa-color-cyan-40);
+    --wa-calendar-5: var(--wa-color-pink-40);
+    --wa-calendar-6: var(--wa-color-indigo-40);
+    --wa-calendar-7: var(--wa-color-red-40);
+    --wa-calendar-8: var(--wa-color-gray-40);
+    --wa-calendar-9: var(--wa-color-yellow-40);
     --wa-color-brand-on-normal: var(--wa-color-brand-on-quiet);
     --wa-color-brand-fill-loud: #3f7a55;
     --wa-color-brand-fill-normal: #cde7d3;
@@ -14,6 +24,16 @@
     --wa-font-family-body: system-ui, sans-serif;
   }
   .canopy.wa-dark {
+    --wa-calendar-0: var(--wa-color-green-70);
+    --wa-calendar-1: var(--wa-color-blue-70);
+    --wa-calendar-2: var(--wa-color-purple-70);
+    --wa-calendar-3: var(--wa-color-orange-70);
+    --wa-calendar-4: var(--wa-color-cyan-70);
+    --wa-calendar-5: var(--wa-color-pink-70);
+    --wa-calendar-6: var(--wa-color-indigo-70);
+    --wa-calendar-7: var(--wa-color-red-70);
+    --wa-calendar-8: var(--wa-color-gray-70);
+    --wa-calendar-9: var(--wa-color-yellow-70);
     --wa-color-brand-fill-loud: #91d6aa;
     --wa-color-brand-fill-normal: #325742;
     --wa-color-brand-fill-quiet: #233f2e;
@@ -196,4 +216,12 @@ dialog.side-panel {
   dialog.side-panel {
     width: 100%;
   }
+}
+
+.canopy wa-button:is(:not([variant]), [variant='neutral']) {
+  --wa-color-fill-loud: var(--wa-color-surface-lowered);
+  --wa-color-on-loud: var(--wa-color-text-normal);
+}
+.canopy wa-button:is(:not([variant]), [variant='neutral']):is(:not([appearance]), [appearance='filled'])::part(base) {
+  border-color: var(--wa-color-surface-border);
 }

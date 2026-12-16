@@ -387,3 +387,24 @@ test('v2 nested history restores the route, filter and draft without background 
   await page.getByText('All', { exact: true }).first().click();
   await expect(input).toHaveValue('Remember this draft');
 });
+
+test('task draft survives navigation and a transient first read', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/tasks');
+  const input = page.getByRole('textbox', { name: 'New task' });
+  const name = info.project.name + ' Transplant';
+  await input.fill(name);
+  await input.press('Enter');
+  await page.getByRole('button', { name: new RegExp(name) }).click();
+  const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+  await notes.fill('Keep this draft');
+  await page.getByRole('link', { name: 'Inbox' }).click();
+  await page.route('**/api/reads', (r) => r.fulfill({ status: 503, json: {} }));
+  await page.goBack();
+  await expect(page.getByText(/Tasks · Could not refresh/)).toBeVisible();
+  await expect(notes).toHaveValue('Keep this draft');
+  await page.unroute('**/api/reads');
+  await page.getByText('Refresh', { exact: true }).first().click();
+  await expect(page.getByText(/Tasks · Could not refresh/)).toHaveCount(0);
+  await expect(notes).toHaveValue('Keep this draft');
+});

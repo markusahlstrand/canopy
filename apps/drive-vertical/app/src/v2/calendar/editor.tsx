@@ -1,27 +1,50 @@
 import { useState } from 'react';
-import { formOf, inputOf, type EventForm } from '../../calendar-model';
+import { formOf, type EventForm } from '../../calendar-model';
 import { viewerTimeZone, addDays } from '../../schedule-dates';
 import type { CalendarEvent } from '../../api';
 import type { Space } from '../data';
 import { SidePanel, Confirm } from '../ui';
-import { useLeaveWarning } from '../unsaved';
-import { events, type EventChange } from './model';
+import { eventInput, events, type EventChange } from './model';
 
-export type Draft = { space: Space; date: string; at?: string; original?: CalendarEvent; failed?: EventChange };
+export type Draft = {
+  space: Space;
+  date: string;
+  at?: string;
+  original?: CalendarEvent;
+  failed?: EventChange;
+  form?: EventForm;
+};
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
-export function Editor({ draft, targets, onClose }: { draft: Draft; targets: Space[]; onClose: () => void }) {
+export function Editor({
+  draft,
+  targets,
+  onClose,
+  remember,
+}: {
+  remember: (draft: Draft | undefined) => void;
+  draft: Draft;
+  targets: Space[];
+  onClose: () => void;
+}) {
   const { date, failed } = draft;
   const [original] = useState(draft.original);
-  const [space, setSpace] = useState(draft.space);
+  const space = draft.space;
   const [initial] = useState(() => formOf(original, date, draft.at));
-  const [form, setForm] = useState(failed?.form ?? initial);
+  const form = draft.form ?? failed?.form ?? initial;
+  const setForm = (next: EventForm, target = space) =>
+    remember(
+      original && !failed && JSON.stringify(next) === JSON.stringify(initial)
+        ? undefined
+        : { ...draft, original, form: next, space: target },
+    );
   const [confirm, setConfirm] = useState<'delete' | 'discard'>();
   const dirty = JSON.stringify(form) !== JSON.stringify(initial);
-  useLeaveWarning(dirty);
-  const input = inputOf(form);
+
+  const input = eventInput(form, initial, original);
   const disabled = !targets.includes(space);
   const submit = (remove = false) => {
-    if (disabled || (!remove && typeof input === 'string')) return;
+    if ((original && events(space).pending.has(original.id)) || disabled || (!remove && typeof input === 'string'))
+      return;
     const key = crypto.randomUUID();
     void events(space).send({
       id: original?.id ?? key,
@@ -64,7 +87,7 @@ export function Editor({ draft, targets, onClose }: { draft: Draft; targets: Spa
           value={space.site.slug}
           onChange={(e) => {
             const target = targets.find((s) => s.site.slug === value(e));
-            if (target) setSpace(target);
+            if (target) setForm(form, target);
           }}
         >
           {targets.map((s) => (
