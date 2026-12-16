@@ -220,6 +220,12 @@ test('Review compares readable sources, retries safely and merges only within th
       });
     return r.fulfill({ json: { answers } });
   });
+  await page.route('**/api/files/invoice', (r) =>
+    r.fulfill({ json: { file: { current_version_id: 'v4' }, canWrite: writable } }),
+  );
+  for (const record of [entity, alias]) {
+    await page.route('**/api/graph/entities/' + record.id + '?*', (r) => r.fulfill({ json: { entity: record } }));
+  }
   await page.route('**/api/files/invoice/graph', (r) => r.fulfill({ json: { claims: open(), canWrite: writable } }));
   await page.route('**/api/files/invoice/graph/decisions', (r) => {
     expect(r.request().headers()['x-site']).toBe('home');

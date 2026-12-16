@@ -14,30 +14,54 @@ export function useMemoryReview(spaces: Space[]) {
 }
 type Decision = Parameters<DriveClient['decideGraphClaims']>[0];
 type Merge = Parameters<DriveClient['mergeGraphEntities']>[0];
-type Mutation = Change & { input: Decision | Merge; reason?: string };
+type Claim = Awaited<ReturnType<DriveClient['fileGraph']>>['claims'][number];
+const replacementSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
+export function reviewedClaims(claims: Pick<Claim, 'id' | 'versionId' | 'replaces'>[]) {
+  return claims.map(({ id, versionId, replaces }) => ({ id, versionId, replacements: replacementSet(replaces) }));
+}
+type Review = { input: Decision; reviewed: ReturnType<typeof reviewedClaims> };
+type Mutation = Change & { reason?: string } & (Review | { input: Merge });
+
+async function decide(read: DriveClient, write: DriveClient, { input, reviewed }: Review) {
+  const fileId = input.fileId;
+  const [graph, head] = await Promise.all([read.fileGraph({ fileId }), read.getFile({ fileId })]);
+  if (!graph.canWrite || !head.canWrite) throw new ApiError(403, 'This document is now read only.', null);
+  const selected = input.claimIds.map((id) => graph.claims.find((c) => c.id === id));
+  const target = input.decision === 'accept' ? 'accepted' : 'rejected';
+  // A lost response can leave the entire decision already applied.
+  if (selected.every((c) => c?.status === target)) return;
+  for (const claim of selected) {
+    if (!claim || claim.status !== 'suggested')
+      throw new ApiError(409, 'These suggestions have changed. Review the current evidence.', null);
+    const snapshot = reviewed.find((r) => r.id === claim.id);
+    if (claim.versionId !== head.file.current_version_id || claim.versionId !== snapshot?.versionId)
+      throw new ApiError(409, 'The document version changed. Review the latest document.', null);
+    if (snapshot.replacements !== replacementSet(claim.replaces))
+      throw new ApiError(409, 'The current facts changed. Review the replacement again.', null);
+  }
+  const result = await write.decideGraphClaims(input);
+  if (result.changed !== input.claimIds.length) throw new ApiError(409, 'Some suggestions were no longer open.', null);
+}
+
+async function merge(read: DriveClient, write: DriveClient, input: Merge) {
+  // Both IDs can become aliases. Never follow one into an unconfirmed merge.
+  const ids = [input.entityId, ...input.mergeIds];
+  const canonical = await Promise.all(
+    ids.map(async (entityId) => (await read.graphEntity({ entityId, depth: 1 })).entity.id),
+  );
+  if (canonical.every((id) => id === input.entityId)) return;
+  if (canonical.some((id, i) => id !== ids[i]))
+    throw new ApiError(409, 'The entities changed. Choose and confirm the pair again.', null);
+  await write.mergeGraphEntities(input);
+}
 export function changes(space: Space) {
   return space.queue(
     'memory',
     () =>
       new Queue<Mutation>(space, async (api, change) => {
-        const { input } = change;
         try {
-          if ('decision' in input) {
-            const file = await space.client().fileGraph({ fileId: input.fileId });
-            if (!file.canWrite) throw new ApiError(403, 'This document is now read only.', null);
-            const selected = file.claims.filter((c) => input.claimIds.includes(c.id));
-            if (selected.length !== input.claimIds.length || selected.some((c) => c.status !== 'suggested')) {
-              if (
-                selected.length === input.claimIds.length &&
-                selected.every((c) => c.status === (input.decision === 'accept' ? 'accepted' : 'rejected'))
-              )
-                return;
-              throw new ApiError(409, 'These suggestions have changed. Review the current evidence.', null);
-            }
-            const result = await api.decideGraphClaims(input);
-            if (result.changed !== input.claimIds.length)
-              throw new ApiError(409, 'Some suggestions were no longer open.', null);
-          } else await api.mergeGraphEntities(input);
+          if ('reviewed' in change) await decide(space.client(), api, change);
+          else await merge(space.client(), api, change.input);
         } catch (e) {
           // Queue uses generic messages for conflicts and transient errors.
           if (e instanceof ApiError) change.reason = e.message;

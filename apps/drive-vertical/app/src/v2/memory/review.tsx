@@ -3,7 +3,7 @@ import { predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import { reads, useRead, type Space } from '../data';
 import { Empty, Loading, ReadError } from '../ui';
 import { Evidence, matches, searchable } from './evidence';
-import { changes, type useMemoryReview } from './model';
+import { changes, reviewedClaims, type useMemoryReview } from './model';
 
 function sameNode(a: GraphClaim['subject'], b: GraphClaim['subject']) {
   if (a.kind === 'entity') return b.kind === 'entity' && a.entity.id === b.entity.id;
@@ -49,6 +49,7 @@ function FileReview({ space, claims, query }: Group & { query: string }) {
       id: fileId,
       title: decision === 'accept' ? 'Accept suggestion' : 'Reject suggestion',
       key: crypto.randomUUID(),
+      reviewed: reviewedClaims(selection),
       input: { decision, fileId, claimIds: selection.map((c) => c.id) },
     });
   };
