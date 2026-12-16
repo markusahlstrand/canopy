@@ -17,3 +17,10 @@
 .inbox-decisions [role='alert'] {
   color: var(--wa-color-danger-on-quiet);
 }
+.inbox-addresses:not(:has(.row)) {
+  display: none;
+}
+.inbox-addresses,
+.inbox-attention {
+  overflow-wrap: anywhere;
+}
