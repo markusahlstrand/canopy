@@ -2,9 +2,9 @@ import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { connectionId as connectionIdSchema, type ScopeId, type TenantId } from '@substrat-run/contracts';
-import type { ScopeStub } from '@substrat-run/kernel';
+import type { FetchLike, ScopeStub } from '@substrat-run/kernel';
 import { bindConnection, ConnectionRequestError, listBindings, syncConnections, unbindConnection, upsertConnection, type ConnectionRelayAccess } from '@substrat-run/vertical-host';
-import { a3docSecret, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { A3docSignInRefusedError, a3docSecret, A3DOC_VERTICAL_PROVIDER, mfaCompletionOf, newSessionKey, signInToA3doc, type A3docLogin } from '@canopy/connector-a3docs';
 import { qontoSecret, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
 import { MAX_BACKUP_FOLDERS, s3Secret, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
 import { TAKEN_RETRY_MS, UNTAKEN_RETRY_MS } from '@canopy/scope-drive';
@@ -20,6 +20,9 @@ export type SourceBackup = string[] | null;
 
 /** What the connector's last full read found; see `A3docSyncReport`. */
 export interface SourceSyncReport { at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }
+
+/** The source wants a person to sign in again, and since when; see `drive/get-source`. */
+export interface SourceSignIn { reason: 'mfa' | 'refused' | 'expired'; since: string }
 
 /** Where one folder of a connected space stands against its source; see `drive/request-folder-refresh`. */
 export interface FolderRefresh { folderId: string; path: string; state: 'unchecked' | 'checking' | 'checked' | 'failed'; checkedAt: string | null; error: string | null; changes: number }
@@ -46,7 +49,14 @@ export type SourceRelay = ConnectionRelayAccess & { tenantId: TenantId; scopeId:
 /** The a3doc login and the folder under its root this space mirrors (`''` is the root). */
 // Bound and reported as `Facturas`, whatever slashes or spaces the user typed around it.
 const folderPath = z.string().max(500).transform(folder => folder.split('/').map(s => s.trim()).filter(Boolean).join('/'));
-const connectInput = a3docSecret.extend({ folder: folderPath });
+const connectInput = a3docSecret.omit({ sessionToken: true, sessionKey: true }).extend({
+  folder: folderPath,
+  /**
+   * The address a3doc's MFA page ended on, once the person has entered the code a3doc emailed them,
+   * and the attempt the first request answered. Only the completion id in the address is used.
+   */
+  mfaAddress: z.string().max(4000).optional(), attempt: z.string().max(64).optional(),
+});
 const backupInput = z.array(folderPath).max(MAX_BACKUP_FOLDERS);
 /** An S3 bucket (a NAS, MinIO, R2, AWS): its key, the prefix the space mirrors, and what is backed up. */
 const s3ConnectInput = s3Secret.extend({ folder: folderPath.default(''), backup: backupInput.default([]) });
@@ -78,8 +88,43 @@ function parseConnect(body: unknown) {
   }
   const input = connectInput.safeParse(body);
   if (!input.success) throw new HTTPException(400, { message: 'Enter the a3doc company code, user and password.' });
-  const { folder, ...secret } = input.data;
-  return { provider: A3DOC_VERTICAL_PROVIDER, label: `a3doc ${secret.companyCode}`, account: secret.companyCode, user: secret.user, secret, folder, backup: undefined };
+  const { folder, mfaAddress, attempt, ...login } = input.data;
+  return { provider: A3DOC_VERTICAL_PROVIDER, label: `a3doc ${login.companyCode}`, account: login.companyCode, user: login.user, secret: login, folder, backup: undefined, a3doc: { login, mfaAddress, attempt } };
+}
+
+/**
+ * Sign in to a3doc as its login form does, before anything is stored: the credential to keep, or the
+ * page where a3doc wants this person to enter a code, with the attempt that belongs to it. An attempt
+ * is this person's, for this login, for 15 minutes and for one answer (`drive/source-sign-in`). The
+ * address they paste is read here and goes no further: not to a3doc, a log, an error or storage.
+ */
+async function signInFirst(scope: ScopeStub, { login, mfaAddress, attempt }: { login: A3docLogin; mfaAddress?: string; attempt?: string }, fetch: FetchLike | undefined): Promise<{ secret: Record<string, string> } | { challengeUrl: string; attempt: string }> {
+  const attemptFor = async (id?: string) => scope.invoke<{ attempt: string; valid: boolean }>('drive/source-sign-in', { login: await loginMark(login), ...(id === undefined ? {} : { attempt: id }) });
+  try {
+    if (mfaAddress === undefined) {
+      const begun = await signInToA3doc(login, undefined, fetch ? { fetch } : {});
+      return 'challengeUrl' in begun ? { ...begun, attempt: (await attemptFor()).attempt } : begun;
+    }
+    // Read first, so a wrong paste can be corrected without a new code.
+    const completion = mfaCompletionOf(mfaAddress);
+    if (!(await attemptFor(attempt ?? '')).valid) throw new HTTPException(422, { message: 'This sign-in is over: it was finished, replaced, or open for more than 15 minutes. Start again.' });
+    const done = await signInToA3doc(login, completion, fetch ? { fetch } : {});
+    if ('challengeUrl' in done) throw new Error('a3doc asked for another code');
+    return done;
+  } catch (error) {
+    if (error instanceof HTTPException) throw error;
+    if (error instanceof A3docSignInRefusedError) throw new HTTPException(422, { message: error.message });
+    // With a code entered there is no other way on. Without one, a3doc being out of reach from here
+    // says nothing about the login: the platform checks it as it stores it.
+    if (mfaAddress !== undefined) throw new HTTPException(502, { message: 'Could not reach a3doc to finish signing in. Start again in a moment.' });
+    return { secret: { ...login, sessionKey: newSessionKey() } };
+  }
+}
+
+/** Which login an attempt is for, without keeping the login: the password is left out, since a hash of it could be guessed. */
+async function loginMark({ companyCode, user }: A3docLogin): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(['a3doc', companyCode, user])));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /**
@@ -98,23 +143,36 @@ export function mountSource<E extends Env>(
     folderRefreshMs?: (c: Context<E>) => number | undefined;
     /** Whether the provider's connector answers folder requests itself (`hasFolderChecks`). */
     checksFolders?: (provider: string) => boolean;
+    /** How the sign-in reaches a3doc; the kernel's fetch unless a test says otherwise. */
+    a3docFetch?: FetchLike;
   } = {},
 ) {
   app.get('/api/source/status', async (c) => {
     const { scope, relay } = await resolve(c);
-    const { source, report } = await scope.invoke<{ source: DriveSource | null; report?: SourceSyncReport }>('drive/get-source');
-    if (!source) return c.json({ source: null, binding: null, report: null });
+    const { source, report, signIn, waiting } = await scope.invoke<{ source: DriveSource | null; report?: SourceSyncReport; signIn?: SourceSignIn; waiting?: number }>('drive/get-source');
+    if (!source) return c.json({ source: null, binding: null, report: null, signIn: null });
     const { bindings } = await relayed(() => listBindings(relay()));
     const binding = bindings.find((b) => b.connectionId === source.connectionId) ?? null;
     const backup: SourceBackup = source.provider === S3_VERTICAL_PROVIDER ? backupOf(binding?.options) : null;
-    return c.json({ source, binding: binding && { status: binding.status, lastSyncedAt: binding.lastSyncedAt, lastError: binding.lastError }, report: report ?? null, backup });
+    return c.json({ source, binding: binding && { status: binding.status, lastSyncedAt: binding.lastSyncedAt, lastError: binding.lastError }, report: report ?? null, signIn: signIn ?? null, waiting: waiting ?? 0, backup });
   });
 
   app.put('/api/source', async (c) => {
     const { scope, relay } = await resolve(c);
-    const { provider, label, account, user, secret, folder, backup } = parseConnect(await c.req.json().catch(() => null));
-    const { principal, source: prior } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access');
+    const asked = parseConnect(await c.req.json().catch(() => null));
+    const { provider, label, account, user, folder, backup } = asked;
+    const { principal, source: prior, uploadCustomerMark } = await scope.invoke<{ principal: string; source: DriveSource | null; uploadCustomerMark?: string | null }>('drive/source-access');
     const access = relay();
+    let secret: Record<string, string> = asked.secret;
+    if (asked.a3doc) {
+      const signedIn = await signInFirst(scope, asked.a3doc, options.a3docFetch);
+      // Nothing is stored yet: the person enters a3doc's code, and the page sends the login again.
+      if ('challengeUrl' in signedIn) return c.json({ mfa: { url: signedIn.challengeUrl, attempt: signedIn.attempt } }, 202);
+      secret = signedIn.secret;
+      if (prior?.provider === A3DOC_VERTICAL_PROVIDER && prior.account === account && uploadCustomerMark === undefined) {
+        await captureLegacyUploadCustomer(scope, access, prior, principal);
+      }
+    }
     const { connectionId } = await relayed(() => upsertConnection({
       ...access, provider, owner: 'scope', label,
       externalAccountRef: account, secret, createdBy: principal,
@@ -143,6 +201,8 @@ export function mountSource<E extends Env>(
       provider, connectionId, account, ...(user ? { user } : {}),
       folder: typeof bound.options.folder === 'string' ? bound.options.folder : folder,
       canUpload: bound.options.canUpload === true,
+      ...(provider === A3DOC_VERTICAL_PROVIDER && (typeof bound.options.uploadCustomerMark === 'string' || bound.options.uploadCustomerMark === null)
+        ? { uploadCustomerMark: bound.options.uploadCustomerMark } : {}),
     });
     // The first sync starts now rather than at the platform's next pass, without holding up the
     // answer: the poll reads and lands a whole batch. Best effort; the scheduled pass is the backstop.
@@ -248,6 +308,21 @@ export function mountSource<E extends Env>(
     }
     return c.body(null, 204);
   });
+}
+
+/** Keep the old credential in place until Drive knows the customer its queued files were sent to. */
+async function captureLegacyUploadCustomer(scope: ScopeStub, access: SourceRelay, prior: DriveSource, principal: string) {
+  const { bindings } = await relayed(() => listBindings(access));
+  const options = bindings.find(binding => binding.connectionId === prior.connectionId)?.options;
+  if (!options) return;
+  const existing = options.uploadCustomerMark;
+  const mark = typeof existing === 'string' || existing === null ? existing : (await relayed(() => bindConnection({
+    ...access, connectionId: connectionIdSchema.parse(prior.connectionId),
+    options: { ...options, captureUploadCustomer: true }, boundBy: principal,
+  }))).options.uploadCustomerMark;
+  if (typeof mark !== 'string' && mark !== null) throw new HTTPException(409, { message: 'Canopy could not read the previous a3doc upload destination. Start again.' });
+  const { boundAt: _, ...source } = prior;
+  await scope.invoke('drive/record-source', { ...source, uploadCustomerMark: mark, captureUploadCustomer: true });
 }
 
 /**

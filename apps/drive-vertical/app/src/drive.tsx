@@ -51,7 +51,7 @@ import { linkedFileId } from './file-links';
 import { CopyFolderLink } from './copy-folder-link';
 import { Sidebar, useSites, type NavId } from './sidebar';
 import { CreateSpaceDialog } from './create-space-dialog';
-import { sourceLabel, sourceSyncNote } from './source-settings';
+import { sourceLabel, SourceSignInBanner, sourceSyncNote } from './source-settings';
 import { FolderFreshness, useFolderFreshness } from './folder-freshness';
 import { followSpace, openSpace, openSpaceFolder, spaceLabel } from './space-navigation';
 import { SpacesDialog } from './spaces-dialog';
@@ -87,7 +87,7 @@ import {
   createFile,
   getSource,
   getSourceStatus,
-  type DriveSource,
+  type ConnectedSource,
   folderByPath,
   getFolder,
   getFile,
@@ -348,6 +348,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const [cmdOpen, setCmdOpen] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [spaceSettingsOpen, setSpaceSettingsOpen] = useState(false);
+  /** Settings were opened to sign in to the source, so they start there. */
+  const [settingsSignIn, setSettingsSignIn] = useState(false);
   const [flowsOpen, setFlowsOpen] = useState(false);
   const [suggestionsOpen, setSuggestionsOpen] = useState(false);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
@@ -388,14 +390,22 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   // A space mirroring an a3doc folder follows a3doc's tree (#358): no new folders, renames, moves
   // or deletes, and uploads only when its a3doc user may make them. The operations refuse the
   // rest; this hides what would only be refused.
-  const [source, setSource] = useState<DriveSource | null>(null);
+  const [source, setSource] = useState<ConnectedSource | null>(null);
   const [sourceTick, setSourceTick] = useState(0);
+  const sourceReads = useRef(latestOnly());
+  const refreshSource = useCallback(async () => {
+    const ticket = sourceReads.current.take();
+    const site = currentSite();
+    try {
+      const next = await getSource();
+      if (sourceReads.current.current(ticket) && currentSite() === site) setSource(next ?? null);
+    } catch { /* An unavailable source status leaves the last answer in place. */ }
+  }, []);
   useEffect(() => {
-    let current = true;
     setSource(null);
-    getSource().then(next => { if (current) setSource(next ?? null); }).catch(() => {});
-    return () => { current = false; };
-  }, [liveSpace, sourceTick]);
+    void refreshSource();
+    return () => sourceReads.current.invalidate();
+  }, [liveSpace, sourceTick, refreshSource]);
   const mirrored = source !== null, canUpload = !source || source.canUpload;
   const emptyLabel = emptyContentLabel(source?.provider);
   const itemOf = (file: DriveFile, mime?: string | null) => fileItem(file, mime, emptyLabel);
@@ -624,7 +634,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const showingAll = allFiles && view === 'drive' && !offline && !lens;
   // A mirrored folder is checked against its source when it is opened (and on demand): the
   // listing shows what is indexed at once, and a check that lands changes re-reads it quietly.
-  const freshness = useFolderFreshness(folderId, mirrored && view === 'drive' && !allFiles && !offline && !lens, () => void refreshRef.current(false, true));
+  const freshness = useFolderFreshness(folderId, mirrored && !source?.signIn && view === 'drive' && !allFiles && !offline && !lens, () => void refreshRef.current(false, true));
   const driveRows: DriveFile[] = lens ? lensLeaf : showingAll ? subtreeFiles : files;
   const previewFiles = offline ? [] : view === 'drive' ? sorted(driveRows, sort, names) : view === 'search' ? sorted(visibleHits, sort, names) : [];
   const previewIndex = previewFiles.findIndex(file => file.id === previewing);
@@ -971,6 +981,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         do {
           pending = false;
           void syncMirror(principal).catch(() => {});
+          void refreshSource();
           await refreshRef.current(false, true);
           // Use the current view for the trailing read; navigation still owns its tickets.
           // A burst (a source sync lands an item a second) re-reads every few seconds, not nonstop.
@@ -985,7 +996,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
       active = false;
       stop();
     };
-  }, [auth.principal]);
+  }, [auth.principal, refreshSource]);
 
   useEffect(() => {
     // A failure is an answer here: no menu item. It is not worth the shell's banner —
@@ -1532,7 +1543,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         onOpenMenu={() => setMobileNavOpen(true)}
         onOpenCmd={() => setCmdOpen(true)}
         onUpload={canUpload ? () => startWrite(() => uploadRef.current?.click()) : undefined}
-        onRefresh={() => void refresh(true)}
+        onRefresh={() => { void refreshSource(); void refresh(true); }}
         syncing={busy}
         offline={offline}
         writeBlocked={linkPending || linkListingUnavailable}
@@ -1780,7 +1791,8 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
             </div>
       {folderActions && cacheSpace && auth.principal && currentPin?.status === 'partial' ? <p role="status" className="-mt-2 mb-3 text-xs text-muted-foreground">Some files are saved offline. Retry to complete this folder.</p> : null}
       {folderActions && cacheSpace && auth.principal && currentPin?.status === 'error' ? <p role="status" className="-mt-2 mb-3 text-xs text-muted-foreground">Offline download incomplete. Retry to save this folder.</p> : null}
-      {mirrored && view === 'drive' && !allFiles && !offline && !lens ? <FolderFreshness refresh={freshness.refresh} asking={freshness.asking} stalled={freshness.stalled} label={sourceLabel(source?.provider)} onCheck={freshness.check} /> : null}
+      {source?.signIn && view === 'drive' && !offline ? <SourceSignInBanner signIn={source.signIn} provider={source.provider} waiting={source.waiting} onSignIn={canManagePeople ? () => { setSettingsSignIn(true); setSpaceSettingsOpen(true); } : undefined}/> : null}
+      {mirrored && !source?.signIn && view === 'drive' && !allFiles && !offline && !lens ? <FolderFreshness refresh={freshness.refresh} asking={freshness.asking} stalled={freshness.stalled} label={sourceLabel(source?.provider)} onCheck={freshness.check} /> : null}
       {labelNotice ? <p role="status" className="-mt-2 mb-3 flex items-center gap-2 text-xs text-muted-foreground">
         <Icon name="sparkles" className="size-3.5" />{labelNotice.text}
         <button type="button" className="ml-auto underline" onClick={() => setProcessingOpen(true)}>See progress</button>
@@ -1964,7 +1976,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
         else if (!setPreviewing(fileId)) return;
         setSuggestionsOpen(false);
       }} />
-      <SpaceSettingsDialog open={spaceSettingsOpen} onOpenChange={setSpaceSettingsOpen} onSaved={() => { siteList.retry(); setSourceTick(tick => tick + 1); }} />
+      <SpaceSettingsDialog open={spaceSettingsOpen} signIn={settingsSignIn} onOpenChange={open => { setSpaceSettingsOpen(open); if (!open) setSettingsSignIn(false); }} onSaved={() => { siteList.retry(); setSourceTick(tick => tick + 1); }} />
       <CreateSpaceDialog open={createSpaceOpen} onOpenChange={setCreateSpaceOpen} onCreated={openSpace} />
       <SpacesDialog open={spacesOpen} onOpenChange={setSpacesOpen} sites={siteList.sites} failed={siteList.failed} onRetry={siteList.retry} offline={offline} canManage={canManagePeople} onSettings={() => setSpaceSettingsOpen(true)} onCreate={() => setCreateSpaceOpen(true)} onMembers={() => setPeopleOpen(true)} />
       <AppPasswordsDialog open={appPasswordsOpen && !offline} onOpenChange={setAppPasswordsOpen} />

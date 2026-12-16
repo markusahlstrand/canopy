@@ -178,6 +178,7 @@ shapes.
 | `drive/source-access` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/source-folder-checked` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/source-folder-requests` | `drive:land-source` | the scope | `@canopy/scope-drive` |
+| `drive/source-sign-in` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/source-write-journal` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/space-requests` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/store-view` | `drive:read` | the scope | `@canopy/scope-drive` |

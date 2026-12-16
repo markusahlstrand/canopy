@@ -288,6 +288,28 @@ it('resends to the bucket after a send that failed for good, without a new versi
 
 const report = { connectionId: 'connection', folder: 'Facturas', at: '2026-11-06T22:00:00.000Z', complete: true, total: 4, read: 4, skipped: 4, skippedContainers: [99], files: 0 };
 
+it('adopts a fresh S3 send while a stopped a3doc request stays fenced off', async () => {
+  const w = await world();
+  await w.connect();
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Pending.txt' });
+  const attachment = await w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Pending.txt', contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode('mine') });
+  await w.human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
+  await w.human.invoke('drive/send-source-file', { fileId: file.id });
+  const key = `a3doc:failed:${file.id}`;
+  const original = await w.stub.invoke<{ value: { requestId: string } }>('drive/source-write-journal', { key });
+  await w.connect(true, 'bucket', 'canopy.s3');
+  await w.human.invoke('drive/send-s3-file', { fileId: file.id });
+
+  expect(await w.stub.invoke('drive/source-write-journal', { key })).toMatchObject({ value: { requestId: null, destination: null } });
+  await w.stub.invoke('drive/source-write-journal', { key, value: { eventId: 'old-event', requestId: original.value.requestId, error: 'late a3doc wait', waiting: true } });
+  expect(await w.human.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ send: { state: 'sending' } });
+  await expect(w.land(w.upsert('old-a3doc', 'Pending.txt'))).rejects.toThrow('source file name is occupied');
+  const bucketEcho = { ...w.upsert('pending-key', 'Pending.txt'), connectionId: 'bucket' };
+  expect((await w.land(bucketEcho)).entity.entityId).toBe(file.id);
+  await w.land({ ...bucketEcho, change: 'content', attachment, replaces: null });
+  expect(await w.human.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ send: null });
+});
+
 it('keeps a connector sync report any member can read, until the source changes', async () => {
   const w = await world();
   await w.connect();
@@ -303,6 +325,28 @@ it('keeps a connector sync report any member can read, until the source changes'
   await w.stub.invoke('drive/source-write-journal', { key: 'a3doc:sync-report', value: report });
   await w.human.invoke('drive/clear-source');
   expect(await w.member.invoke('drive/get-source')).toEqual({ source: null });
+});
+
+it('says when the source needs a person to sign in, until someone connects it again', async () => {
+  const w = await world();
+  await w.connect();
+  const mark = { connectionId: 'connection', mark: 'abc', reason: 'mfa', since: '2026-12-16T10:00:00.000Z', tries: 1, needed: true };
+  const tell = (value: unknown) => w.stub.invoke('drive/source-write-journal', { key: 'a3doc:sign-in', value });
+  await tell(mark);
+  // Any member is told why nothing syncs, and nothing of the sign-in itself.
+  expect(await w.member.invoke('drive/get-source')).toMatchObject({ signIn: { reason: 'mfa', since: mark.since } });
+  expect((await w.member.invoke<{ signIn: object }>('drive/get-source')).signIn).toEqual({ reason: 'mfa', since: mark.since });
+  for (const other of [{ ...mark, needed: false }, { ...mark, connectionId: 'another-connection' }, { needed: true }, null]) {
+    await tell(other);
+    expect(await w.member.invoke('drive/get-source')).not.toHaveProperty('signIn');
+  }
+  await tell(mark);
+  await w.connect();
+  expect(await w.member.invoke('drive/get-source')).not.toHaveProperty('signIn');
+  await tell(mark);
+  await w.human.invoke('drive/clear-source');
+  expect(await w.member.invoke('drive/get-source')).toEqual({ source: null });
+  await expect(w.member.invoke('drive/source-write-journal', { key: 'a3doc:sign-in', value: mark })).rejects.toThrow();
 });
 
 it('still answers with the source when the stored report does not parse', async () => {
