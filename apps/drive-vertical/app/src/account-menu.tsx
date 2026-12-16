@@ -15,6 +15,7 @@ import type {} from '@substrat-run/elements/jsx';
 import type { SubUserMenu } from '@substrat-run/elements/user-menu';
 import type { Session } from '@substrat-run/elements/session';
 import { Button, Icon } from '@canopy/ui';
+import { accountSession } from './account-session';
 import type { Me } from './api';
 
 type SubUserMenuProps = DetailedHTMLProps<HTMLAttributes<SubUserMenu>, SubUserMenu> & {
@@ -34,17 +35,7 @@ declare module 'react' {
   }
 }
 
-/** The element's session for this login, or null for nobody. Never a made-up persona. */
-export function accountSession(auth: Me): Session | null {
-  if (!auth.user) return null;
-  const { name, email } = auth.user;
-  return {
-    // A principal is per space and may be absent; the avatar's colour only needs something stable.
-    principal: auth.principal ?? email ?? name ?? 'account',
-    display: name ?? email ?? 'Account',
-    ...(email ? { email } : {}),
-  };
-}
+export { accountSession };
 
 interface AccountMenuProps {
   auth: Me;
@@ -62,6 +53,7 @@ interface AccountMenuProps {
 export function AccountMenu({ auth, compact = false, offline, onSignIn, onSignOut, onOpenPeople, onOpenViewers, onOpenAppPasswords }: AccountMenuProps) {
   const menu = useRef<SubUserMenu>(null);
   const items = [
+    { value: 'preview', label: 'Try Canopy v2', run: () => location.assign('/v2') },
     onOpenPeople && { value: 'people', label: 'People…', run: onOpenPeople },
     onOpenViewers && { value: 'plugins', label: 'Plugins…', run: onOpenViewers },
     onOpenAppPasswords && { value: 'webdav', label: 'Connect with WebDAV…', run: onOpenAppPasswords },

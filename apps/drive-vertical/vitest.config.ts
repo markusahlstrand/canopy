@@ -18,7 +18,7 @@ export default defineConfig({
       {
         test: {
           name: 'worker',
-          include: ['src/**/*.test.ts', 'test/**/*.test.ts'],
+          include: ['src/**/*.test.ts', 'test/**/*.test.ts', 'app/src/v2/**/*.test.ts'],
           environment: 'node',
         },
       },
@@ -27,6 +27,7 @@ export default defineConfig({
         test: {
           name: 'app',
           include: ['app/src/**/*.test.{ts,tsx}'],
+          exclude: ['app/src/v2/**/*.test.ts'],
           environment: 'jsdom',
           // jsdom lacks ResizeObserver, which cmdk needs to render at all.
           setupFiles: ['app/src/test-setup.ts'],

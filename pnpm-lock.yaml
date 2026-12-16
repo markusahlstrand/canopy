@@ -148,6 +148,9 @@ importers:
 
   apps/drive-vertical:
     dependencies:
+      '@awesome.me/webawesome':
+        specifier: 3.15.0
+        version: 3.15.0(@floating-ui/utils@0.2.12)(@types/node@26.6.6)(@types/react@19.3.0)
       '@canopy/connector-a3docs':
         specifier: workspace:*
         version: link:../../packages/connectors/a3docs
@@ -178,6 +181,9 @@ importers:
       '@substrat-run/adapter-cloudflare':
         specifier: ^0.265.0
         version: 0.265.0(zod@4.6.7)
+      '@substrat-run/app-client':
+        specifier: 0.2.1
+        version: 0.2.1(lit@3.3.3)(react@19.3.1)
       '@substrat-run/attachment-extractors':
         specifier: 0.2.126
         version: 0.2.126(zod@4.6.7)
@@ -208,6 +214,9 @@ importers:
       idb:
         specifier: ^8.0.4
         version: 8.0.4
+      lit:
+        specifier: 3.3.3
+        version: 3.3.3
       lucide-react:
         specifier: ^1.65.0
         version: 1.65.0(@types/react@19.3.0)(react@19.3.1)
@@ -2521,6 +2530,20 @@ packages:
 
   '@substrat-run/adapter-sqlite@0.265.0':
     resolution: {integrity: sha512-biBrVszmDRrHNUDpn4wiGxjesSUc4GfM+EskcXs1gi0j101HKTdkm1vE2y/pRNlq0bJAJ1QhLNyz4s9ysP1LRQ==}
+
+  '@substrat-run/app-client@0.2.1':
+    resolution: {integrity: sha512-DcdxsORDaWMrw/TvEZlQ3oXOrdOKhUxAKS8wdb2sg4lblN1PtuqeJESRQnMV+GaROX3JBIY5+1JkeH35PPcjWg==}
+    peerDependencies:
+      '@tanstack/query-core': ^5.90.0
+      lit: ^3.3.0
+      react: '>=18'
+    peerDependenciesMeta:
+      '@tanstack/query-core':
+        optional: true
+      lit:
+        optional: true
+      react:
+        optional: true
 
   '@substrat-run/attachment-extractors@0.2.126':
     resolution: {integrity: sha512-a69xGCKar3GNFIY1GE8pjzLsEWHM1i7ynBlGxwuq/riXxweb7d2G2Chg1oYxR6mFPXkC6vC6W5uopw/XsU4QmA==}
@@ -6664,6 +6687,11 @@ snapshots:
       better-sqlite3: 13.2.0
     transitivePeerDependencies:
       - zod
+
+  '@substrat-run/app-client@0.2.1(lit@3.3.3)(react@19.3.1)':
+    optionalDependencies:
+      lit: 3.3.3
+      react: 19.3.1
 
   '@substrat-run/attachment-extractors@0.2.126(zod@4.6.7)':
     dependencies:

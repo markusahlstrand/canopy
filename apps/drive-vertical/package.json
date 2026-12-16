@@ -16,6 +16,7 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@awesome.me/webawesome": "3.15.0",
     "@canopy/connector-a3docs": "workspace:*",
     "@canopy/connector-qonto": "workspace:*",
     "@canopy/connector-s3": "workspace:*",
@@ -26,6 +27,7 @@
     "@canopy/scope-drive": "workspace:*",
     "@canopy/ui": "workspace:*",
     "@substrat-run/adapter-cloudflare": "^0.265.0",
+    "@substrat-run/app-client": "0.2.1",
     "@substrat-run/attachment-extractors": "0.2.126",
     "@substrat-run/contracts": "^0.259.0",
     "@substrat-run/elements": "^0.11.22",
@@ -36,6 +38,7 @@
     "elkjs": "^0.12.1",
     "hono": "^4.13.14",
     "idb": "^8.0.4",
+    "lit": "3.3.3",
     "lucide-react": "^1.65.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -120,6 +123,13 @@
       "thirdparty.qonto.com",
       "*.qonto.com",
       "*.amazonaws.com"
-    ]
+    ],
+    "client": {
+      "model": "@canopy/scope-drive/spec/model",
+      "entities": "driveEntities",
+      "operations": "driveOperations",
+      "out": "app/src/v2/api.generated.ts",
+      "name": "Drive"
+    }
   }
 }

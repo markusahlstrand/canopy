@@ -15,9 +15,8 @@ import { Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogH
 import type { Task, TaskSettings } from './api';
 import { addDays, formatDay } from './schedule-dates';
 
-export const SECTION_NAMES: Record<TaskSection, string> = {
-  overdue: 'Overdue', today: 'Today', upcoming: 'Upcoming', later: 'Later', 'no-date': 'No date',
-};
+import { SECTION_NAMES } from './section-names';
+export { SECTION_NAMES };
 
 /** A space's settings as read, or the defaults while none have been. */
 export const settingsOr = (settings: TaskSettings | null | undefined): TaskSettings => settings ?? DEFAULT_TASK_SETTINGS;

@@ -1,0 +1,154 @@
+import { test, expect } from '@playwright/test';
+import { signIn, openAccountMenu } from './support';
+
+test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) => {
+  const sites = [
+    { name: 'Home', slug: 'home', icon: 'home' },
+    { name: 'Studio', slug: 'studio', icon: 'folder' },
+  ];
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 9));
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/flow-deliveries*', (r) =>
+    r.fulfill({ json: { deliveries: [{ space: 'studio', fileName: 'Garden plans.pdf', flowName: 'Design review' }] } }),
+  );
+  let refused = false;
+  let saved = false;
+  let destination = '';
+  const keys: string[] = [];
+  await page.route('**/api/reads', (r) => {
+    const home = r.request().headers()['x-site'] === 'home';
+    const tasks = (
+      home
+        ? [
+            ['Collect library books', '15'],
+            ['Book train tickets', '16'],
+            ['Repot basil', null],
+          ]
+        : [
+            ['Send print proofs', '16'],
+            ['Prepare workshop', '19'],
+            ['Update portfolio', '30'],
+          ]
+    ).map(([title, date], i) => ({
+      id: String(i),
+      title,
+      due: date ? '2026-06-' + date : null,
+      status: 'needs-action',
+      parentId: null,
+      notes: '',
+      revision: 1,
+    }));
+    const start = home ? '10' : '14';
+    const events = [
+      {
+        title: home ? 'Morning swim' : 'Studio planning',
+        location: home ? 'West pool' : 'Room 3',
+        start: '2026-06-16T' + start + ':00:00',
+        end: '2026-06-16T' + start + ':30:00',
+        allDay: false,
+      },
+    ];
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(({ operation, id }: { operation: string; id: string }) =>
+        home && refused
+          ? { id, problem: { status: 403 } }
+          : {
+              id,
+              result:
+                operation === 'drive/calendar'
+                  ? { events }
+                  : { tasks, steps: [], settings: { showDaysBefore: 7 }, canWrite: true },
+            },
+      );
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/tasks', (r) => {
+    keys.push(r.request().headers()['idempotency-key'] ?? '');
+    destination = r.request().headers()['x-site'] ?? '';
+    if (saved)
+      return r.fulfill({ json: { ...r.request().postDataJSON(), id: 'new', status: 'needs-action', parentId: null } });
+    saved = true;
+    return r.fulfill({ status: 503, json: { error: 'Unavailable' } });
+  });
+  for (const mode of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    for (const path of ['', '/tasks']) {
+      await page.goto('/v2' + path);
+      await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toBeVisible();
+      await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
+      if (!path) await expect(page.getByText('Morning swim', { exact: false })).toBeVisible();
+      await expect(page.locator('html')).toHaveClass(mode === 'dark' ? /wa-dark/ : /^canopy$/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+      if (process.env.V2_SHOTS) {
+        const shot = (name: string) =>
+          page.screenshot({
+            path: process.env.V2_SHOTS + '/' + info.project.name + '-' + mode + '-' + name + '.png',
+            fullPage: true,
+          });
+        await shot(path ? 'tasks' : 'day');
+        if (!path && info.project.name === 'mobile') {
+          await page.getByText('Menu', { exact: true }).click();
+          await expect(page.getByRole('link', { name: 'Memory' })).toBeVisible();
+          await shot('shell');
+        }
+      }
+    }
+  }
+  await page.getByText('Personal', { exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toHaveCount(0);
+  const input = page.getByRole('textbox', { name: 'New task' });
+  await input.fill('Write letter tomorrow');
+  await input.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Write letter');
+  await page.getByText('Retry', { exact: true }).click();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect.poll(() => keys.length).toBe(2);
+  expect(keys[0]).toBeTruthy();
+  expect(keys[1]).toBe(keys[0]);
+  expect(destination).toBe('home');
+  refused = true;
+  await page.reload();
+  await expect(page.getByText(/Access refused/).first()).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
+});
+
+test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
+  await signIn(page);
+  const styles = () => page.evaluate(() => Array.from(document.styleSheets, (s) => s.href).filter(Boolean));
+  expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/main-.*css/));
+  await openAccountMenu(page);
+  await page.getByRole('menuitem', { name: 'Try Canopy v2' }).click();
+  await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
+  expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/v1-.*css/));
+  if (info.project.name === 'mobile') await page.getByText('Menu', { exact: true }).click();
+  await page.getByRole('link', { name: 'Tasks', exact: true }).click();
+  const title = 'Pack suitcase ' + info.project.name;
+  const input = page.getByRole('textbox', { name: 'New task' });
+  await input.fill(title + ' tomorrow');
+  await input.press('Enter');
+  const row = page.locator('.entry').filter({ hasText: title });
+  await row.getByText('Edit', { exact: true }).click();
+  const step = row.getByRole('textbox', { name: 'New step' });
+  await step.fill('Find passport');
+  await step.press('Enter');
+  await expect(row.getByText('Find passport', { exact: true })).toBeVisible();
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  await row.getByRole('textbox', { name: 'Title' }).fill(title + ' again');
+  await row.getByText('Save changes').click();
+  await expect(row).toContainText(title + ' again');
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  await page.reload();
+  await expect(row).toContainText(title + ' again');
+  await row.getByText('Edit', { exact: true }).click();
+  await row.getByRole('checkbox', { name: 'Complete Find passport' }).press('Space');
+  await expect(row.getByRole('checkbox', { name: 'Complete Find passport' })).toBeChecked();
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  await row.getByRole('checkbox', { name: 'Complete ' + title + ' again' }).press('Space');
+  await expect(row).toHaveCount(0);
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

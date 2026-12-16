@@ -1,0 +1,74 @@
+// @vitest-environment node
+import { afterEach, expect, it, vi } from 'vitest';
+import { Space } from './data';
+import { ShellModel } from './elements/shell-model';
+
+afterEach(() => vi.unstubAllGlobals());
+
+it('closes the mobile menu explicitly and toggles its expanded state', () => {
+  const shell = new ShellModel();
+  expect(shell.expanded).toBe(false);
+  shell.toggle();
+  expect(shell.expanded).toBe(true);
+  shell.collapse();
+  expect(shell.expanded).toBe(false);
+});
+
+it('serializes refreshes, discards pre-save answers and forgets refused data', async () => {
+  const batches: ((title: string | null) => void)[] = [];
+  const have: (string | undefined)[] = [];
+  const row = (title: string) => ({ id: '1', title, status: 'needs-action', revision: 1, parentId: null });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/tasks/1')) return Response.json({ ...row('Saved'), next: null, withdrawnTaskId: null });
+      const { reads } = JSON.parse(String(init.body)) as { reads: { id: string; operation: string; have?: string }[] };
+      have.push(reads.find((r) => r.operation === 'drive/list-tasks')?.have);
+      return new Promise<Response>((resolve) =>
+        batches.push((title) =>
+          resolve(
+            Response.json({
+              answers: reads.map(({ operation, id }) =>
+                title === null
+                  ? { id, problem: { status: 403 } }
+                  : {
+                      id,
+                      token: title,
+                      result:
+                        operation === 'drive/calendar'
+                          ? { events: [{ title }] }
+                          : { tasks: [row(title)], steps: [], canWrite: true },
+                    },
+              ),
+            }),
+          ),
+        ),
+      );
+    }),
+  );
+  const s = new Space({ name: 'Home', slug: 'home', current: true });
+  try {
+    s.start('2026-06-16');
+    await vi.waitFor(() => expect(batches).toHaveLength(1));
+    batches[0]!('Before');
+    await vi.waitFor(() => expect(s.writable).toBe(true));
+    s.refresh();
+    s.refresh();
+    await vi.waitFor(() => expect(batches).toHaveLength(2));
+    s.edit(s.rows[0]!, { title: 'Saved' });
+    expect(s.rows[0]?.title).toBe('Saved');
+    await vi.waitFor(() => expect(s.pending.size).toBe(0));
+    expect(batches).toHaveLength(2);
+    batches[1]!('Stale');
+    await vi.waitFor(() => expect(batches).toHaveLength(3));
+    expect(s.rows.map((t) => t.title)).toEqual(['Saved']);
+    expect(have).toEqual([undefined, 'Before', undefined]);
+    batches[2]!(null);
+    await vi.waitFor(() => expect(s.errors.size).toBe(2));
+    expect(s.rows).toEqual([]);
+    expect(s.events).toEqual([]);
+    expect(s.writable).toBe(false);
+  } finally {
+    s.close();
+  }
+});
