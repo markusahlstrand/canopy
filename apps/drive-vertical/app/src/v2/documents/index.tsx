@@ -8,6 +8,7 @@ import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, ReadError } from '../ui';
 import { Pages } from './pages';
+import { Actions, Upload } from './actions';
 import './style.css';
 
 export const base = '/v2/documents';
@@ -137,6 +138,7 @@ export function Crumbs({ space, id }: { space: Space; id: string }) {
   );
 }
 function Browse({ space, id }: { space: Space; id: string }) {
+  const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
   const { data, error, loading } = snapshot;
   const [sort, set] = useState('name-asc');
@@ -160,6 +162,15 @@ function Browse({ space, id }: { space: Space; id: string }) {
         </wa-select>
       </div>
       <ReadError space={space} name="Folder" error={error} />
+      <ReadError name="Source" space={space} error={source.error} />
+      {data.canWrite && !error && !source.error && source.data && (
+        <>
+          {source.data.source === null && <Actions item={data} space={space} />}
+          {(source.data.source === null || source.data.source?.canUpload) && (
+            <Upload space={space} id={id} path={data.path} connected={!!source.data.source} />
+          )}
+        </>
+      )}
       <div className="panel" key={sort}>
         <Pages
           label="folders"

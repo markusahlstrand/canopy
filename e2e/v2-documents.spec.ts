@@ -132,3 +132,33 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   await expect(editor).toHaveValue('');
   await expect(page.locator('.documents .row').filter({ hasText: 'Check the title' })).toBeVisible();
 });
+
+test('Create, upload, rename, trash and restore in a writable space', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/documents');
+  await page.locator('.places').getByText('Acceptance Drive').click();
+  const folder = 'Paper ' + info.project.name;
+  const name = 'Original-' + info.project.name + '.txt';
+  const changed = 'Renamed-' + info.project.name + '.txt';
+  const click = async (label: string) => page.getByText(label, { exact: true }).first().click();
+  await click('New folder');
+  await page.getByLabel('New folder name').fill(folder);
+  await click('Create folder');
+  await page.getByRole('link', { name: folder, exact: true }).click();
+  await page
+    .locator('.documents input[type=file]')
+    .setInputFiles({ name, buffer: Buffer.from('Paper boats'), mimeType: 'text/plain' });
+  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await click('Rename');
+  await page.getByLabel('Rename name').fill(changed);
+  await click('Save name');
+  await expect(page.getByRole('heading', { name: new RegExp(changed) })).toBeVisible();
+  await click('Trash');
+  await click('Move to trash');
+  await page.locator('.documents nav').getByText('Acceptance Drive').click();
+  await click('View trash');
+  await page.locator('.row').filter({ hasText: changed }).getByText('Restore').click();
+  await expect(page.getByText(changed)).toHaveCount(0);
+  await page.getByRole('link', { name: folder, exact: true }).click();
+  await expect(page.getByRole('link', { name: new RegExp(changed) })).toBeVisible();
+});

@@ -1,3 +1,4 @@
+import { Actions } from './actions';
 import { useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
@@ -334,6 +335,8 @@ export function FileView(props: Props) {
         </small>
         <a href={fileLink(fileId, space.site.slug)}>Plugins and text editing in v1</a>
       </div>
+      <ReadError name="Source" space={space} error={source.error} />
+      {canWrite && !source.error && source.data?.source === null && <Actions item={file} space={space} />}
       {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
       <ReadError space={space} name="Details" error={details.error} />
       <details className="panel">
