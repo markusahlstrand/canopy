@@ -26,7 +26,7 @@ export type Patch = Partial<Omit<Task, 'id' | 'parentId' | 'position' | 'revisio
   Pick<Draft, 'storeType'>;
 export type Change = Base & {
   create?: Draft;
-  input?: string;
+  quickInput?: string;
   original?: Task;
   update?: Patch & { taskId: string; revision: number };
 };
@@ -125,9 +125,9 @@ export class TaskSpace extends Queue<Change> {
       }
     });
   }
-  add(create: Draft, input = create.title) {
+  add(create: Draft, quickInput?: string) {
     const key = crypto.randomUUID();
-    void this.send({ key, id: key, title: create.title, create, input });
+    void this.send({ key, id: key, title: create.title, create, quickInput });
   }
   edit(task: Task, patch: Patch) {
     if (this.pending.has(task.id)) return;

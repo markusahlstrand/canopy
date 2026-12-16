@@ -16,8 +16,6 @@
  *
  * On a phone a tap opens the proposal in a bottom sheet, with the same decisions.
  */
-import { APPROVAL_CHUNK, APPROVALS_LIMIT, keyOf, decisionOf } from './flow-decisions';
-export { APPROVAL_CHUNK, APPROVALS_LIMIT } from './flow-decisions';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import '@substrat-run/elements/entity-table';
@@ -33,6 +31,10 @@ import { FileIcon } from './file-icon';
 import { useNarrow } from './file-list';
 import { kindOf } from './items';
 
+/** How many decisions go in one request: under the route's limit, so a progress line moves often. */
+export const APPROVAL_CHUNK = Math.min(20, DECIDE_BATCH_LIMIT);
+/** How many proposals one look reads: the route's most. */
+export const APPROVALS_LIMIT = 200;
 /** How many flows the confirmation names before it says "and N more". */
 const CONFIRM_FLOWS = 5;
 
@@ -44,7 +46,9 @@ type Sort = 'name' | 'source' | 'flow' | 'arrived';
 export type ApprovalRow = DeliveryView & { id: string };
 type Column_ = 'name' | 'source' | 'flow' | 'destination' | 'arrived' | 'decide';
 
+const keyOf = (d: DeliveryView) => `${d.space}:${d.flowId}:${d.fileId}:${d.versionId}`;
 const rowOf = (d: DeliveryView): ApprovalRow => ({ ...d, id: keyOf(d) });
+const decisionOf = (d: DeliveryView, decision: Decision) => ({ space: d.space, flowId: d.flowId, fileId: d.fileId, versionId: d.versionId, decision });
 const VERB: Record<Decision, { verb: string; doing: string; done: string; failed: string }> = {
   approve: { verb: 'Approve', doing: 'Approving', done: 'Approved', failed: 'couldn’t be approved' },
   dismiss: { verb: 'Dismiss', doing: 'Dismissing', done: 'Dismissed', failed: 'couldn’t be dismissed' },

@@ -1,7 +1,7 @@
 import { Board } from './board';
 import { folderIdLink } from '../../folder-links';
 import { fileLink } from '../../file-links';
-import { useState } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import { storeCovers, itemKey, suggestStoreType, listedOnItsOwn, type StoreType } from '@canopy/scope-drive/spec/model';
 import type { Task, Project, Store, TaskList } from '../../api';
 import {
@@ -146,27 +146,47 @@ function Rows({
     </div>
   );
 }
+// Keep additions across route and tab changes without keeping their reads alive.
+type Addition = { text?: string; due?: string; milestone?: boolean; type?: string; store?: string };
+const Drafts = createContext<{ drafts: Map<string, Addition>; write: (key: string, patch?: Addition) => void } | null>(
+  null,
+);
+export function Additions({ children }: { children: ReactNode }) {
+  const [drafts, setDrafts] = useState(new Map<string, Addition>());
+  useLeaveWarning(drafts.size > 0);
+  function write(key: string, patch?: Addition) {
+    setDrafts((previous) => {
+      const next = new Map(previous);
+      const value = { ...previous.get(key), ...patch };
+      if (patch && Object.values(value).some(Boolean)) next.set(key, value);
+      else next.delete(key);
+      return next;
+    });
+  }
+  return <Drafts.Provider value={{ drafts, write }}>{children}</Drafts.Provider>;
+}
+function useAddition(...parts: (string | undefined)[]) {
+  const { drafts, write } = useContext(Drafts)!;
+  const key = JSON.stringify(parts);
+  return [drafts.get(key) ?? {}, (patch?: Addition) => write(key, patch)] as const;
+}
+
 function Collection(props: Context & { list?: TaskList; project?: Project; board?: boolean }) {
   const { s, list, project, board, day } = props;
   const { data, error, loading } = useRead(
     s.space,
     reads.listTasks({ show: 'all', listId: list?.id, projectId: project?.id }),
   );
-  const [text, setText] = useState('');
-  const [due, setDue] = useState('');
-  const [milestone, setMilestone] = useState(false);
+  const [{ text = '', due = '', milestone = false }, change] = useAddition(s.site.slug, 'task', list?.id, project?.id);
   const [view, setView] = useState('Tasks');
   const buying = list?.kind === 'shopping' || view === 'Buy';
   const listId = list?.id ?? (buying ? project?.listId : undefined);
   const [showDone, setDone] = useState(false);
-  useLeaveWarning(!!text.trim());
   const items = (data?.tasks ?? []).filter(listedOnItsOwn);
   const add = () => {
     if (!s.writable || !text.trim()) return;
     s.add({ title: text.trim(), due: due || null, milestone, listId: list?.id, projectId: project?.id });
-    setText('');
-    setDue('');
-    setMilestone(false);
+    change();
   };
   const filtered = project
     ? items.filter((t) => s.lists.some((l) => l.kind === 'shopping' && t.listId === l.id) === buying)
@@ -212,14 +232,14 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
                       className="grow"
                       label="Task title"
                       value={text}
-                      onInput={(e) => setText(value(e))}
+                      onInput={(e) => change({ text: value(e) })}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') add();
                       }}
                     />
-                    <wa-input label="Due" type="date" value={due} onInput={(e) => setDue(value(e))} />
+                    <wa-input label="Due" type="date" value={due} onInput={(e) => change({ due: value(e) })} />
                     {project && (
-                      <wa-checkbox checked={milestone} onChange={() => setMilestone(!milestone)}>
+                      <wa-checkbox checked={milestone} onChange={() => change({ milestone: !milestone })}>
                         Milestone
                       </wa-checkbox>
                     )}
@@ -253,10 +273,8 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
   const { data, error } = useRead(s.space, reads.listSuggestions({ listId }));
   const stores = useRead(s.space, reads.listStores({}));
   const projects = useRead(s.space, reads.listProjects({}));
-  const [text, set] = useState('');
-  const [type, pick] = useState<string>();
-  const [store, pin] = useState('');
-  useLeaveWarning(!!text.trim());
+  const [{ text = '', type, store = '' }, change] = useAddition(s.site.slug, 'shopping', listId, project?.id);
+  const set = (text: string) => change({ text });
   const said = parseQuickAdd(text, {
     today: day,
     stores: stores.data?.stores,
@@ -277,11 +295,7 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
       storeId: name ? null : store || said.storeId || null,
       projectId: project?.id ?? (name ? undefined : said.projectId),
     });
-    if (!name) {
-      set('');
-      pick(undefined);
-      pin('');
-    }
+    if (!name) change();
   };
   return s.writable ? (
     <>
@@ -296,10 +310,10 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
             if (e.key === 'Enter') add();
           }}
         />
-        <Select label="Store type" selected={guess} onPick={pick}>
+        <Select label="Store type" selected={guess} onPick={(type) => change({ type })}>
           {typeOptions()}
         </Select>
-        <Select label="Only at" selected={store || said.storeId} onPick={pin}>
+        <Select label="Only at" selected={store || said.storeId} onPick={(store) => change({ store })}>
           {stores.data?.stores.map((t) => (
             <wa-option key={t.id} value={t.id}>
               {t.name}

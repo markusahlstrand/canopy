@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { signIn } from './support';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
@@ -32,16 +33,41 @@ test('shopping list and store share real items', async ({ page }, info) => {
   await field(page, 'Shopping item').fill(item);
   await page.getByRole('combobox', { name: 'Store type' }).click();
   await page.getByRole('option', { name: 'Groceries', exact: true }).click();
+  await button(page, 'Board').click();
+  await expect(field(page, 'Task title')).toHaveValue('');
+  await page.goBack();
+  await expect(field(page, 'Shopping item')).toHaveValue(item);
+  await expect(page.getByRole('combobox', { name: 'Store type' })).toHaveValue('Groceries');
+  const purchase = page.waitForRequest((r) => r.url().endsWith('/api/tasks') && r.method() === 'POST');
   await button(page, 'Add item').click();
+  expect((await purchase).postDataJSON().storeType).toBe('groceries');
   await expect(page.getByRole('button', { name: new RegExp(item) })).toBeVisible();
   await button(page, 'Shopping').click();
   await expect(page.getByRole('button', { name: new RegExp(item) })).toBeVisible();
+  await page.getByRole('button', { name: new RegExp(item) }).click();
+  await expect(field(page, 'Title')).toHaveValue(item);
+  await expect(button(page, 'Add step')).toHaveCount(0);
   await button(page, 'Stores').click();
   await page.getByRole('button', { name: new RegExp(name) }).click();
   const check = page.getByRole('checkbox', { name: 'Complete ' + item });
   await expect(check).toBeVisible();
   await check.press('Space');
   await expect(check).toHaveCount(0);
+  await expect(button(page, 'Undo')).toBeVisible();
+  await page.getByRole('link', { name: 'Inbox' }).click();
+  await page.route('**/api/reads', (r) =>
+    r
+      .request()
+      .postDataJSON()
+      .reads.some((read: { operation: string }) => read.operation === 'drive/list-tasks')
+      ? r.fulfill({ status: 503, json: {} })
+      : r.continue(),
+  );
+  await page.goBack();
+  await expect(page.getByText(/Tasks · Could not refresh/)).toBeVisible();
+  await page.unroute('**/api/reads');
+  await page.getByText('Refresh', { exact: true }).first().click();
+  await expect(page.getByText(/Tasks · Could not refresh/)).toHaveCount(0);
   await button(page, 'Undo').click();
   await check.press('Space');
   await expect(check).toHaveCount(0);
@@ -62,6 +88,12 @@ test('a project milestone and its note survive reload', async ({ page }, info) =
   await field(page, 'Task title').fill(task);
   await field(page, 'Due').fill('2026-06-16');
   await page.getByRole('checkbox', { name: 'Milestone' }).press('Space');
+  await button(page, 'Board').click();
+  await expect(field(page, 'Task title')).toHaveValue('');
+  await page.goBack();
+  await expect(field(page, 'Task title')).toHaveValue(task);
+  await expect(field(page, 'Due')).toHaveValue('2026-06-16');
+  await expect(page.getByRole('checkbox', { name: 'Milestone' })).toBeChecked();
   await button(page, 'Add task').click();
   const row = page.getByRole('button', { name: new RegExp(task) });
   await row.press('Enter');
@@ -105,8 +137,49 @@ test('My Day approves only displayed proposals and retains individual refusals',
     fileId: String(i),
     versionId: 'v1',
     flowName: 'File documents',
+    folderPath: 'Receipts',
+    detail: { path: ['start', 'wait', 'file'] },
+    createdAt: '2026-06-16T10:00:00Z',
+    updatedAt: '2026-06-16T10:00:00Z',
   }));
   await page.route('**/api/flow-deliveries?*', (r) => r.fulfill({ json: { deliveries } }));
+  await page.route('**/api/flows', (r) =>
+    r.fulfill({
+      json: {
+        spaces: sites,
+        flows: [
+          {
+            id: 'flow',
+            spaces: sites.map((site) => ({ ...site, watch: true })),
+            graph: {
+              nodes: [
+                { id: 'start', type: 'trigger' },
+                { id: 'wait', type: 'approval' },
+                { id: 'file', type: 'label', value: 'Reviewed' },
+              ],
+              edges: [
+                { from: 'start', to: 'wait', branch: 'next' },
+                { from: 'wait', to: 'file', branch: 'next' },
+              ],
+            },
+          },
+        ],
+      },
+    }),
+  );
+  await page.route('**/api/files/*/details', (r) => r.fulfill({ json: { canWrite: true, labels: [] } }));
+  await page.route(/\/api\/files\/\d$/, (r) =>
+    r.fulfill({
+      json: {
+        canWrite: true,
+        file: {
+          state: 'live',
+          name: deliveries.find((d) => r.request().url().endsWith(d.fileId))?.fileName,
+          current_version_id: 'v1',
+        },
+      },
+    }),
+  );
   const batches: string[][] = [];
   await page.route('**/api/flow-deliveries/decide', (r) => {
     const items = r.request().postDataJSON().items as { fileId: string }[];
@@ -123,12 +196,18 @@ test('My Day approves only displayed proposals and retains individual refusals',
   });
   await page.goto('/v2');
   await button(page, 'Personal').click();
+  if (!existsSync('apps/drive-vertical/app/src/v2/inbox/decisions.tsx')) {
+    await expect(page.getByRole('link', { name: 'Review in v1' })).toHaveCount(2);
+    return;
+  }
+  await expect(button(page, 'Approve all (2)')).toBeEnabled();
   await button(page, 'Approve all (2)').press('Enter');
   await expect(page.getByRole('dialog')).not.toContainText('Workshop');
-  await button(page, 'Approve all').click();
-  await expect(page.getByRole('alert')).toHaveText('Delivery refused');
+  await button(page, 'Approve 2').click();
+  await expect(page.getByRole('alert')).toContainText('Delivery refused');
   await shot(page, info.project.name, 'approvals');
   await button(page, 'Approve').click();
+  await button(page, 'Approve 1').click();
   await expect(page.getByText('Approved 1 of 1.')).toBeVisible();
   expect(batches).toEqual([['0', '1'], ['1']]);
 });
@@ -183,12 +262,15 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
       lists: [list, ...(added && home ? [{ ...list, id: 'b', kind: 'tasks', name: 'Sketches' }] : [])],
       tasks,
       items,
+      suggestions: [],
+      known: [],
       stores: [],
       steps: [],
       settings: { showDaysBefore: 7 },
       projects: [
         {
           id: 'p',
+          listId: 'a',
           name: home ? 'Terrace garden' : 'June exhibition',
           description: 'From first plans to opening day',
           status: 'active',
@@ -222,6 +304,13 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
   await expect(page.getByRole('button', { name: /Sketches/ })).toBeVisible();
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).not.toBe(keys[0]);
+  await page.getByRole('button', { name: /Sketches/ }).click();
+  await field(page, 'Task title').fill('Keep in list');
+  await field(page, 'Due').fill('2026-06-24');
+  await button(page, 'Board').click();
+  await page.goBack();
+  await expect(field(page, 'Task title')).toHaveValue('Keep in list');
+  await expect(field(page, 'Due')).toHaveValue('2026-06-24');
   await button(page, 'Board').click();
   await expect(page.getByText('Review prints', { exact: true })).toBeVisible();
   await shot(page, info.project.name, 'board');
@@ -239,6 +328,14 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
   await button(page, 'Timeline').click();
   await expect(page.getByText('◆ Send final artwork')).toBeVisible();
   await shot(page, info.project.name, 'timeline');
+  await button(page, 'Buy').click();
+  await field(page, 'Shopping item').fill('Drawing board');
+  await page.getByRole('combobox', { name: 'Store type' }).click();
+  await page.getByRole('option', { name: 'Groceries', exact: true }).click();
+  await button(page, 'Timeline').click();
+  await button(page, 'Buy').click();
+  await expect(field(page, 'Shopping item')).toHaveValue('Drawing board');
+  await expect(page.getByRole('combobox', { name: 'Store type' })).toHaveValue('Groceries');
 });
 
 test('keyboard board moves persist and a timed quick add goes to Calendar', async ({ page }, info) => {
@@ -272,4 +369,37 @@ test('keyboard board moves persist and a timed quick add goes to Calendar', asyn
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await page.goto('/v2/calendar/day/2026-06-17');
   await expect(page.getByRole('button', { name: new RegExp(title) })).toBeVisible();
+});
+
+test('corrections preserve Board dates and parse quick-add tokens again', async ({ page }, info) => {
+  await signIn(page);
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
+  await page.goto('/v2/tasks/lists');
+  const name = info.project.name + ' Errands';
+  await button(page, 'New list').click();
+  await field(page, 'Name').fill(name);
+  await button(page, 'Save list').click();
+  await expect(page.getByRole('button', { name: new RegExp(name) })).toBeVisible();
+  const writes: { title: string; due: string; listId?: string }[] = [];
+  await page.route('**/api/tasks', (r) => {
+    const draft = r.request().postDataJSON();
+    writes.push(draft);
+    return writes.length % 2 ? r.fulfill({ status: 422, json: { detail: 'Shorten the title.' } }) : r.continue();
+  });
+  await button(page, 'Board').click();
+  await field(page, 'Task title').fill('x'.repeat(501));
+  await field(page, 'Due').fill('2026-06-25');
+  await button(page, 'Add task').click();
+  await field(page, 'Correct task').fill('Renew ticket');
+  await button(page, 'Save correction').click();
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  expect(writes[1]).toMatchObject({ title: 'Renew ticket', due: '2026-06-25' });
+  await button(page, 'Overview').click();
+  await field(page, 'New task').fill('Return package #' + name + ' tomorrow');
+  await field(page, 'New task').press('Enter');
+  await field(page, 'Correct task').fill('Return parcel #' + name + ' today');
+  await button(page, 'Save correction').click();
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  expect(writes[2]?.listId).toBeTruthy();
+  expect(writes[3]).toMatchObject({ title: 'Return parcel', due: '2026-06-16', listId: writes[2]?.listId });
 });

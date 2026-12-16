@@ -1,5 +1,5 @@
 import { useRoute } from '../route';
-import { Workspace, Tabs } from './workspace';
+import { Additions, Workspace, Tabs } from './workspace';
 import { Options, Work } from './work';
 import { ActionStatus, run } from './actions';
 import type { Patch } from './model';
@@ -19,15 +19,7 @@ import { ReadError, WriteStatus, Empty, Loading } from '../ui';
 import './style.css';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
-function quickTask(text: string, day: string) {
-  const { tokens, showFrom, ...task } = parseQuickAdd(text, { today: day, kinds: new Set(['date', 'show', 'repeat']) });
-  return { tokens, draft: { ...task, ...quickTaskDates(day, task.due, !!task.recurrence, showFrom) } };
-}
-export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
-  const [target, setTarget] = useState('');
-  const [text, setText] = useState('');
-  useLeaveWarning(!!text.trim());
-  const space = spaces.find((s) => s.site.slug === target) ?? (!target ? spaces[0] : undefined);
+function useQuickTask(space: Space | undefined, text: string, day: string) {
   const [people] = useReads(space && text.includes('+') ? [space.space] : [], reads.listPeople({ limit: 200 }));
   const [projects] = useReads(space && text.includes('/') ? [space.space] : [], reads.listProjects({}));
   const busy = people?.loading || projects?.loading;
@@ -40,6 +32,14 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
     kinds: new Set(['date', 'show', 'repeat', 'person', 'list', 'project', 'time']),
   });
   const draft = { ...task, ...quickTaskDates(day, task.due, !!task.recurrence, showFrom) };
+  return { tokens, time, draft, busy };
+}
+export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
+  const [target, setTarget] = useState('');
+  const [text, setText] = useState('');
+  useLeaveWarning(!!text.trim());
+  const space = spaces.find((s) => s.site.slug === target) ?? (!target ? spaces[0] : undefined);
+  const { tokens, time, draft, busy } = useQuickTask(space, text, day);
   const [eventAdded, setEvent] = useState('');
 
   const add = () => {
@@ -95,7 +95,7 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
       <wa-button variant="brand" disabled={!draft.title.trim() || !space || busy} onClick={add}>
         {time ? 'Add to calendar' : 'Add'}
       </wa-button>
-      {time && (task.assignee || task.listId || task.projectId) && (
+      {time && (draft.assignee || draft.listId || draft.projectId) && (
         <small>Calendar events do not use task assignees, lists or projects.</small>
       )}
       {eventAdded && !text && <small>Calendar request · {eventAdded}</small>}
@@ -211,7 +211,10 @@ export function SaveAction({
   editor: TaskEditor;
   day: string;
 }) {
-  const [text, setText] = useState(change.input ?? '');
+  const structured = change.quickInput === undefined;
+  const initial = change.quickInput ?? change.create?.title ?? '';
+  const [text, setText] = useState(initial);
+  const quick = useQuickTask(structured ? undefined : space, text, day);
   if (!validation(change)) return null;
   if (change.update?.title !== undefined)
     return (
@@ -221,10 +224,7 @@ export function SaveAction({
     );
   if (!change.create) return null;
   const parentId = change.create.parentId;
-  const draft =
-    parentId || change.create.listId || change.create.projectId || change.create.assignee
-      ? { ...change.create, title: text.trim() }
-      : quickTask(text, day).draft;
+  const draft = structured ? { ...change.create, title: text.trim() } : quick.draft;
   return (
     <>
       <wa-input
@@ -233,12 +233,15 @@ export function SaveAction({
         value={text}
         onInput={(e) => setText(value(e))}
       />
+      {!structured && quick.time && <small>Remove the time to save as a task.</small>}
       <wa-button
         size="small"
-        disabled={!space.writable || !draft.title.trim() || text === change.input}
+        disabled={
+          !space.writable || !draft.title.trim() || text === initial || quick.busy || (!structured && !!quick.time)
+        }
         onClick={() => {
           space.discard(change.id);
-          space.add(draft, text);
+          space.add(draft, structured ? undefined : text);
         }}
       >
         Save correction
@@ -321,7 +324,7 @@ export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; edi
   const dateError = taskDateError(due, !!current.recurrence, current.showFrom);
   const add = () => {
     if (step.trim()) {
-      space.add({ parentId: task.id, title: step.trim() }, step);
+      space.add({ parentId: task.id, title: step.trim() });
       setEdit({ ...edit, step: '' });
     }
   };
@@ -379,7 +382,7 @@ export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; edi
       >
         Save changes
       </wa-button>
-      {!task.parentId && !edit.refusal && (
+      {!task.parentId && !space.lists.some((l) => l.id === task.listId && l.kind === 'shopping') && !edit.refusal && (
         <>
           <strong>Steps</strong>
           {steps.map((t, i) => (
@@ -595,7 +598,9 @@ export default function TaskSection({
       ))}
       {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
       {!agenda && <Tabs />}
-      {subview && <Workspace visible={visible.filter((s) => s.settings)} editor={editor} day={day} />}
+      <Additions>
+        {subview && <Workspace visible={visible.filter((s) => s.settings)} editor={editor} day={day} />}
+      </Additions>
       <div hidden={subview}>
         {agenda ? (
           agenda(visible.filter((s) => s.settings))
