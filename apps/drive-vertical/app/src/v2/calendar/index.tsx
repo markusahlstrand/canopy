@@ -115,7 +115,10 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   const [forms, setForms] = useState(new Map<string, Draft>());
   const formKey = local?.key ?? JSON.stringify([slug, id]);
   const selected = id ? linked : local?.draft;
-  const editing = selected && (forms.get(formKey) ?? selected);
+  // Retain the form even when a refresh no longer contains its event.
+  // The readable-space guard below still applies to recovery.
+  const editing = forms.get(formKey) ?? selected;
+  const missing = !!editing?.original && !sources.get(editing.space)?.has(editing.original.id);
   const remember = (value?: Draft, key = formKey) =>
     setForms((old) => {
       const next = new Map(old);
@@ -135,7 +138,8 @@ export default function Calendar({ visible, day: today }: SectionProps) {
     key = draft.original ? JSON.stringify([draft.space.site.slug, draft.original.id]) : crypto.randomUUID(),
   ) {
     if (draft.failed) remember(draft, key);
-    setSelection({ route: id ? base : href, key, draft });
+    // Only forms owns the edited fields, including when resuming a saved draft.
+    setSelection({ route: id ? base : href, key, draft: { ...draft, form: undefined } });
     if (id) navigate(base, true);
   }
   const create = (date: string, at?: string) => {
@@ -264,20 +268,29 @@ export default function Calendar({ visible, day: today }: SectionProps) {
       ))}
       {[...forms].map(
         ([key, draft]) =>
-          !draft.original &&
           key !== formKey &&
-          targets.includes(draft.space) && (
+          rows.some((r) => r.space === draft.space && r.data) &&
+          (!draft.original ||
+            (!sources.get(draft.space)?.has(draft.original.id) &&
+              !events(draft.space).pending.has(draft.original.id))) && (
             <wa-button key={key} size="small" appearance="outlined" onClick={() => open(draft, key)}>
               Resume draft · {draft.space.site.name} · {draft.form?.title || draft.failed?.title || draft.date}
             </wa-button>
           ),
       )}
       {loading && <Loading />}
-      {id && !loading && !pending && !linked && <Empty>Event unavailable in this view.</Empty>}
+      {id && !loading && !pending && !editing && <Empty>Event unavailable in this view.</Empty>}
       {editing &&
         !(editing.original && events(editing.space).pending.has(editing.original.id)) &&
         rows.some((r) => r.space === editing.space && r.data) && (
-          <Editor key={formKey} remember={remember} draft={editing} targets={targets} onClose={close} />
+          <Editor
+            key={formKey}
+            missing={missing}
+            remember={remember}
+            draft={editing}
+            targets={targets}
+            onClose={close}
+          />
         )}
       {spaces.length > 0 &&
         (mode === 'year' ? (

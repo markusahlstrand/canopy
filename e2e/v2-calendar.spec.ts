@@ -380,3 +380,42 @@ test.describe('independent endpoints in the repeated hour', () => {
     });
   }
 });
+
+test('a linked edit remains copyable after another tab deletes the event', async ({ page }, info) => {
+  await signIn(page);
+  const title = info.project.name + ' Garden walk';
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.goto('/v2/calendar');
+  await button('New event').click();
+  await page.getByRole('textbox', { name: 'Title' }).fill(title);
+  await page.getByRole('checkbox', { name: 'All day' }).press('Space');
+  await button('Save event').click();
+  await expect(page.getByRole('button', { name: new RegExp(title) })).toBeEnabled();
+  await page.getByRole('link', { name: 'My Day' }).click();
+  await page.getByRole('button', { name: new RegExp(title) }).click();
+  await expect(page).toHaveURL(/event=/);
+  const notes = page.getByRole('textbox', { name: 'Notes' });
+  const text = 'Meet on the south path.\nBring a map.';
+  await notes.fill(text);
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await other.getByRole('button', { name: 'Delete event' }).click();
+  await other.getByRole('button', { name: 'Delete', exact: true }).click();
+  await expect(other.getByText(/Saving to/)).toHaveCount(0);
+  await expect(other.getByRole('button', { name: new RegExp(title) })).toHaveCount(0);
+  await other.close();
+  await page.bringToFront();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('alert')).toContainText('copy your changes');
+  await expect(notes).toHaveValue(text);
+  await expect(notes).toHaveJSProperty('readOnly', true);
+  await notes.selectText();
+  await expect(button('Save event')).toHaveCount(0);
+  await expect(button('Delete event')).toHaveCount(0);
+  const warns = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await warns()).toBe(true);
+  await button('Discard draft').click();
+  await button('Discard').click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(warns).toBe(false);
+});
