@@ -283,6 +283,41 @@ test('v2 keeps edits through invalid dates and a refused save', async ({ page },
   expect(requests[1]).not.toBe(requests[0]);
 });
 
+test('v2 retries an expired session edit with the same notes and key after reads recover', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/tasks');
+  const name = info.project.name + ' Repot plants';
+  const input = page.getByRole('textbox', { name: 'New task' });
+  await input.fill(name);
+  await input.press('Enter');
+  const row = page.getByRole('button', { name: new RegExp(name) });
+  await row.click();
+  const notes = 'Use the blue pot.\nKeep indoors.';
+  await page.getByRole('textbox', { name: 'Notes', exact: true }).fill(notes);
+
+  let expired = false;
+  const keys: string[] = [];
+  await page.route('**/api/reads', (r) => (expired ? r.fulfill({ status: 401, json: {} }) : r.continue()));
+  await page.route('**/api/tasks/*', (r) => {
+    keys.push(r.request().headers()['idempotency-key']!);
+    expired = keys.length === 1;
+    return expired ? r.fulfill({ status: 401, json: {} }) : r.continue();
+  });
+  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await expect(page.getByText(/Tasks · Sign in again in another tab/)).toBeVisible();
+  await expect(row).toHaveCount(0);
+
+  expired = false;
+  await page.getByText('Refresh', { exact: true }).first().click();
+  await expect(page.getByRole('alert')).toContainText('Sign in again, then retry.');
+  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/api/tasks/'));
+  await page.getByText('Retry', { exact: true }).click();
+  expect(await (await saved).json()).toMatchObject({ notes });
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await signIn(page);
   const styles = () => page.evaluate(() => Array.from(document.styleSheets, (s) => s.href).filter(Boolean));

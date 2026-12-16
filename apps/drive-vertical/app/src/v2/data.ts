@@ -146,12 +146,16 @@ export class Space {
           this.errors.delete(name);
         } catch (error) {
           if (stopped) return;
-          const denied = [401, 403, 404, 410].includes((error as { status: number }).status);
+          const { status } = error as { status: number };
+          const denied = [401, 403, 404, 410].includes(status);
           if (denied) {
             token = undefined;
             land();
           }
-          this.errors.set(name, denied ? 'Access refused' : 'Could not refresh');
+          this.errors.set(
+            name,
+            status === 401 ? 'Sign in again in another tab, then refresh.' : denied ? 'Access refused' : 'Could not refresh',
+          );
         }
         this.emit();
       } while (again && !stopped);
@@ -224,12 +228,13 @@ export class Space {
       this.pending.delete(id);
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
-      const refusal = status >= 400 && status < 500 && ![408, 425, 429].includes(status) ? status : undefined;
+      const refusal = status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status) ? status : undefined;
+      const retryMessage = status === 401 ? 'Sign in again, then retry.' : 'Save failed';
       this.pending.set(id, {
         ...change,
         refusal,
         error: !refusal
-          ? 'Save failed'
+          ? retryMessage
           : status === 409
             ? 'Changed elsewhere. Discard and reopen to edit.'
             : (error instanceof Error && error.message) || 'The server refused this change.',
