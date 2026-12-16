@@ -171,8 +171,8 @@ export class TextEncodingError extends Error {
   constructor() { super('This version is not UTF-8 text. Download it to view its contents.'); this.name = 'TextEncodingError'; }
 }
 
-export async function fileBodyAsText(fileId: string, versionId?: string): Promise<{ text: string; truncated: boolean }> {
-  const res = await checkedApiFetch(versionId ? versionContentUrl(fileId, versionId) : contentUrl(fileId), { credentials: 'same-origin' });
+export async function fileBodyAsText(fileId: string, versionId?: string, selectedSite = site): Promise<{ text: string; truncated: boolean }> {
+  const res = await checkedApiFetch(versionId ? versionContentUrl(fileId, versionId, selectedSite) : contentUrl(fileId, selectedSite), { credentials: 'same-origin' }, selectedSite);
   // HTTP/2 carries no status text; an empty message would hide the failure from the preview.
   if (!res.ok) throw new ApiError(res.status, res.statusText || `Could not read this file (HTTP ${res.status}).`);
 
@@ -852,8 +852,8 @@ export const createFile = (folderId: string, name: string, template: string, mim
  * also means the `x-site` header cannot ride along. The query parameter is the same
  * selection said in the one place a link can carry it.
  */
-export function contentUrl(fileId: string): string {
-  const q = site ? `?site=${encodeURIComponent(site)}` : '';
+export function contentUrl(fileId: string, selectedSite = site): string {
+  const q = selectedSite ? `?site=${encodeURIComponent(selectedSite)}` : '';
   return `${API}/files/${encodeURIComponent(fileId)}/content${q}`;
 }
 
@@ -1042,7 +1042,7 @@ export interface SpaceMail {
   messages: number;
   lastReceivedAt: string | null;
 }
-export const getSpaceMail = () => call<SpaceMail>('/mail');
+export const getSpaceMail = (selectedSite = site) => call<SpaceMail>('/mail', undefined, selectedSite);
 export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?: string[] } | { action: 'revoke' }) =>
   call<SpaceMail>('/mail', { method: 'POST', body: JSON.stringify(body) });
 export type SourceSyncOutcome = import('../../src/source-routes').SourceSyncOutcome;

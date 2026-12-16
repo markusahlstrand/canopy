@@ -9,7 +9,15 @@ export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
 export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
-export type Result<T> = { space: Space; data?: T; hasMore?: boolean; total?: number; loading: boolean; error?: string };
+export type Result<T> = {
+  space: Space;
+  data?: T;
+  denied?: boolean;
+  hasMore?: boolean;
+  total?: number;
+  loading: boolean;
+  error?: string;
+};
 
 export class Space {
   private connection;
@@ -97,6 +105,7 @@ export class Space {
           land({
             space: this,
             data,
+            denied,
             loading: false,
             error:
               status === 401
