@@ -997,6 +997,30 @@ it.each([false, true])('keeps a refusal when a folder check sees an edit that mo
   expect(w.count('Download')).toBe(downloads);
 });
 
+it('keeps a held refusal when newer namesakes fill the root lookup', async () => {
+  const w = await world();
+  const invoice = w.a3.add([20], 'Invoice', 'original');
+  await w.sweep();
+  await w.personWrites('Invoice.pdf', 'by hand');
+  w.a3.edit(invoice, { bytes: bytesOf('theirs changed') });
+  await w.sweep();
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Invoice.pdf') });
+
+  const firstPage = Array.from({ length: 25 }, (_, i) => w.a3.add([21], `New ${i}`, 'another file'));
+  for (let i = 0; i < 100; i++) w.a3.add([11], 'Invoice', 'outside the binding');
+  w.clock.now += DAY;
+  expect(await w.sweep()).toMatchObject({ more: true, landed: 26 });
+  // Invoice is now before the cursor, and newer invoices outside Facturas fill the root lookup.
+  w.a3.remove(firstPage[0]!);
+  const calls = w.a3.calls.length;
+  expect(await w.sweep()).toMatchObject({ more: false });
+  expect(await w.freshness(ROOT_FOLDER_ID)).toMatchObject({ notice: expect.stringContaining('Invoice.pdf') });
+  expect(await w.shown('Invoice.pdf')).toEqual({ text: 'by hand', versions: 2 });
+  expect(w.a3.calls.slice(calls)).not.toContainEqual(expect.objectContaining({
+    method: 'Download', body: expect.objectContaining({ documentId: invoice.Id }),
+  }));
+});
+
 it('still fails the sweep when more files are refused than can be about the files', async () => {
   const w = await world();
   for (let i = 0; i < 60; i++) await w.upload(`F${i}.pdf`, 'mine');

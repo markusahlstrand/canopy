@@ -885,12 +885,13 @@ async function syncFiles(
     const lookup = async (containerId: number) => title === undefined ? undefined : (await client.findByTitle({ containerId, children: false, title }))
       .find((candidate) => candidate.Id === documentId);
     // A held refusal may have moved outside the binding. Root metadata can identify the move
-    // without downloading the document. Without placement metadata, ask the original folder.
+    // without downloading the document. The root search is capped, so ask the original folder
+    // whenever the root result gives no placement metadata.
     let anywhere: A3Document | undefined;
     let doc: A3Document | undefined;
-    if (held && refusal) {
+    if (held && refusal && containerId !== A3DOC_ROOT_CONTAINER) {
       anywhere = await lookup(A3DOC_ROOT_CONTAINER);
-      doc = anywhere && !anywhere.ContainersId ? await lookup(containerId) : anywhere;
+      doc = anywhere?.ContainersId ? anywhere : await lookup(containerId);
     } else {
       doc = await lookup(containerId);
     }
