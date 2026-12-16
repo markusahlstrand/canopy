@@ -12,7 +12,22 @@
   }
   .calendars {
     justify-content: start;
-    gap: var(--wa-space-l);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: var(--wa-space-m);
+    padding-block: var(--wa-space-xs);
+    wa-checkbox {
+      flex: none;
+    }
+    wa-checkbox span {
+      display: block;
+      max-width: min(14rem, 55vw);
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      border-inline-start: 4px solid var(--space-color);
+      padding-inline-start: var(--wa-space-xs);
+    }
     margin-bottom: var(--wa-space-l);
   }
   button {
@@ -87,6 +102,9 @@
     color: var(--wa-color-text-normal);
     border: var(--line);
   }
+  .event {
+    border-inline-start: 4px solid var(--space-color);
+  }
   .event > * {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -99,14 +117,26 @@
   .columns {
     display: grid;
     grid-template-columns: 3rem repeat(7, minmax(0, 1fr));
+  }
+  .calendar-grid:is(.day, .week) {
+    max-height: 65dvh;
+    overflow-y: auto;
     scrollbar-gutter: stable;
-    overflow: auto;
+    overflow-anchor: none;
+  }
+  .columns:first-child {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    background: var(--wa-color-surface-default);
+    max-height: 22dvh;
+    overflow-y: auto;
+    scrollbar-width: none;
   }
   .day .columns {
     grid-template-columns: 3rem minmax(0, 1fr);
   }
   .hours {
-    max-height: 58dvh;
     border-top: var(--line);
   }
   .hours > div {
@@ -141,7 +171,6 @@
       flex: none;
       max-width: 100%;
     }
-    box-shadow: inset 2px 0 var(--wa-color-brand-fill-loud);
   }
   .day .column .event {
     flex-direction: row;
@@ -165,11 +194,18 @@
     font-weight: 650;
   }
   .marked {
-    background: var(--wa-color-brand-fill-quiet);
-    color: var(--wa-color-brand-on-quiet);
+    position: relative;
     font-weight: bold;
-    text-decoration: underline;
-    text-underline-offset: 3px;
+  }
+  .marked::after {
+    content: '';
+    position: absolute;
+    bottom: 1px;
+    left: calc(50% - 2.5px);
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
   }
   .event-dates {
     display: grid;

@@ -17,16 +17,27 @@ import { placeInDay, firstHour, HOUR_PX } from '../../calendar-model';
 import { useRoute, navigate } from '../route';
 import { reads, useReads, useActive, type SectionProps, type Space } from '../data';
 import { ReadError, WriteStatus, Empty, Loading } from '../ui';
-import { calendarDate, shift, events, overlay, modes, daysIn, type Mode } from './model';
+import { calendarDate, shift, events, confirmed, overlay, modes, daysIn, type Mode } from './model';
+import { useLeaveWarning } from '../unsaved';
 import { Editor, type Draft } from './editor';
 import './style.css';
 
 const go = (mode: Mode, date: string) => navigate('/v2/calendar/' + mode + '/' + date);
 const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0') + ':00');
 const labels = weekdayNames();
+const accents = new Map<string, number>();
+function accent(slug: string) {
+  if (!accents.has(slug)) {
+    let n = [...slug].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 10, 0);
+    const used = new Set(accents.values());
+    while (used.size < 10 && used.has(n)) n = (n + 1) % 10;
+    accents.set(slug, n);
+  }
+  return { '--space-color': 'var(--wa-calendar-' + accents.get(slug) + ')' };
+}
 function Quarter({ spaces, start, today }: { spaces: Space[]; start: string; today: string }) {
   const rows = useReads(spaces, reads.calendar({ from: start, to: addMonths(start, 3) }));
-  const items = rows.flatMap((r) => (r.data ? overlay(r.space, r.data.events) : []));
+  const items = rows.flatMap((r) => (r.data ? overlay(r) : []));
   const dues = new Set(rows.flatMap((r) => r.data?.tasks.map((t) => t.due) ?? []));
   return (
     <>
@@ -78,8 +89,9 @@ export default function Calendar({ visible, day: today }: SectionProps) {
     reads.calendar({ from: days[0]!, to: addDays(days.at(-1)!, 1) }),
   );
   const targets = rows.filter((r) => r.data?.canWrite).map((r) => r.space);
+  const sources = new Map(rows.map((r) => [r.space, new Map(confirmed(r).map((e) => [e.id, e]))]));
   const items = rows
-    .flatMap(({ space, data }) => (data ? overlay(space, data.events).map((e) => ({ ...e, space })) : []))
+    .flatMap((r) => overlay(r).map((e) => ({ ...e, space: r.space })))
     .sort((a, b) => a.start.localeCompare(b.start));
   const tasks = rows.flatMap(({ space, data }) => (data?.tasks ?? []).map((t) => ({ ...t, space })));
   const [draft, setDraft] = useState<Draft>();
@@ -91,10 +103,26 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   const slug = query.get('space'),
     id = query.get('event');
   const match = rows.find((r) => r.space.site.slug === slug);
-  const original = match?.data?.events.find((e) => e.id === id);
+  const pending = !!(id && match && events(match.space).pending.has(id));
+  const original = match && !pending ? confirmed(match).find((e) => e.id === id) : undefined;
+  useEffect(() => {
+    if (pending && active) navigate('/v2/calendar/' + mode + '/' + day, true);
+  }, [pending, active, mode, day]);
   const linked = match && original ? { space: match.space, original, date: day } : undefined;
-  const editing = draft ?? linked;
+  const selected = draft ?? linked;
+  const [forms, setForms] = useState(new Map<string, Draft>());
+  const formKey = selected?.original ? JSON.stringify([selected.space.site.slug, selected.original.id]) : 'new';
+  const editing = selected && (forms.get(formKey) ?? selected);
+  const remember = (value?: Draft) =>
+    setForms((old) => {
+      const next = new Map(old);
+      if (value) next.set(formKey, value);
+      else next.delete(formKey);
+      return next;
+    });
+  useLeaveWarning(forms.size > 0 || !!draft?.failed);
   const close = () => {
+    remember();
     setDraft(undefined);
     if (id) navigate('/v2/calendar/' + mode + '/' + day, true);
   };
@@ -103,12 +131,12 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   };
   function eventButton(e: (typeof items)[number], style?: React.CSSProperties) {
     const { space } = e;
-    const source = rows.find((r) => r.space === space)?.data?.events.find((row) => row.id === e.id);
+    const source = sources.get(space)?.get(e.id);
     return (
       <button
         key={space.site.slug + ':' + e.id}
         className="event"
-        style={style}
+        style={{ ...accent(space.site.slug), ...style }}
         title={e.title + ' · ' + space.site.name + (e.location ? ' · ' + e.location : '')}
         disabled={!source || events(space).pending.has(e.id)}
         onClick={() => setDraft({ date: day, space, original: source })}
@@ -188,10 +216,12 @@ export default function Calendar({ visible, day: today }: SectionProps) {
         {visible.map(({ site: s }) => (
           <wa-checkbox
             key={s.slug}
+            title={s.name}
+            style={accent(s.slug)}
             checked={!hidden.includes(s.slug)}
             onChange={() => setHidden((h) => (h.includes(s.slug) ? h.filter((x) => x !== s.slug) : [...h, s.slug]))}
           >
-            {s.name}
+            <span>{s.name}</span>
           </wa-checkbox>
         ))}
       </div>
@@ -221,15 +251,12 @@ export default function Calendar({ visible, day: today }: SectionProps) {
         </div>
       ))}
       {loading && <Loading />}
-      {id && !loading && !linked && <Empty>Event unavailable in this view.</Empty>}
-      {editing && rows.some((r) => r.space === editing.space && r.data) && (
-        <Editor
-          key={editing.space.site.slug + ':' + editing.original?.id}
-          draft={editing}
-          targets={targets}
-          onClose={close}
-        />
-      )}
+      {id && !loading && !pending && !linked && <Empty>Event unavailable in this view.</Empty>}
+      {editing &&
+        !(editing.original && events(editing.space).pending.has(editing.original.id)) &&
+        rows.some((r) => r.space === editing.space && r.data) && (
+          <Editor key={formKey} remember={remember} draft={editing} targets={targets} onClose={close} />
+        )}
       {spaces.length > 0 &&
         (mode === 'year' ? (
           <div className="year-grid">
@@ -239,7 +266,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
           </div>
         ) : (
           <>
-            <div className={'panel calendar-grid ' + mode}>
+            <div className={'panel calendar-grid ' + mode} ref={timeGrid ? scroller : undefined}>
               {mode === 'month' ? (
                 <>
                   {labels.map((label) => (
@@ -275,7 +302,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                       </div>
                     ))}
                   </div>
-                  <div className="columns hours" ref={scroller}>
+                  <div className="columns hours">
                     <div>
                       {hours.map((hour) => (
                         <small key={hour}>{hour}</small>
@@ -310,7 +337,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                 .filter((date) => timeGrid || monthOf(date) === monthOf(day))
                 .map((date) => {
                   const list = entries(date);
-                  if (!list.length && !timeGrid) return null;
+                  if (!list.length && mode !== 'day') return null;
                   return (
                     <section key={date}>
                       <button aria-current={today === date ? 'date' : undefined} onClick={() => go('day', date)}>
@@ -320,6 +347,9 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                     </section>
                   );
                 })}
+              {!loading && mode === 'week' && !days.some((d) => entries(d).length) && (
+                <Empty>No entries this week.</Empty>
+              )}
               {!loading && !timeGrid && !days.some((d) => monthOf(d) === monthOf(day) && entries(d).length > 0) && (
                 <Empty>No entries this month.</Empty>
               )}
