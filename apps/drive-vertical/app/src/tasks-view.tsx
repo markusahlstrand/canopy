@@ -38,6 +38,7 @@ import {
   type TaskList as ListInfo, type TaskListKind, type TaskPerson, type TaskSettings,
 } from './api';
 import { DEFAULT_SHOW_DAYS_BEFORE, leadDays, leadOf, MAX_SHOW_DAYS_BEFORE, SHOW_ALWAYS, STORE_TYPE_NAMES, STORE_TYPES } from '@canopy/scope-drive/spec/model';
+import { quickTaskDates, taskDateError } from './task-dates';
 import { matches, settingsOr, showsFromLabel, showsOn, ShowAheadDialog, TaskSections, waiting } from './task-sections';
 import { ShoppingAdd } from './shopping-list';
 import { addDays, dueLabel, formatDay, REPEATS, repeatLabel, timedSpan, today, viewerTimeZone } from './schedule-dates';
@@ -843,13 +844,11 @@ function NewTaskForm({ lists, chooseSpace, inProject = false, onAdd, onAddEvent 
       setAdded(`Added “${read.title}” to the calendar, ${eventWhen}.`);
     } else onAdd(list, {
       title: read.title,
-      // A repeat counts from a date: without one, it starts today.
-      ...(repeats ? { due: when || now, recurrence: read.recurrence ?? { frequency: repeats, interval: 1 } } : { due: when || null }),
+      ...quickTaskDates(now, when, !!repeats, read.showFrom),
+      ...(repeats ? { recurrence: read.recurrence ?? { frequency: repeats, interval: 1 } } : {}),
       ...(whom ? { assignee: whom } : {}),
       ...(read.listId ? { listId: read.listId } : {}),
       ...(read.projectId ? { projectId: read.projectId } : {}),
-      // A day to show from after the day it is due says nothing a due date does not.
-      ...(read.showFrom && (repeats || when ? read.showFrom <= (when || now) : true) ? { showFrom: read.showFrom } : {}),
       ...(read.showBefore ? { showBefore: read.showBefore } : {}),
     });
     setTitle(''); setCaret(0); setIgnored(new Set()); setDue(''); setFrequency(''); setAssignee(''); setPickedProject(null);
@@ -1031,12 +1030,12 @@ export function TaskDialog({
       setError(`Show it 0 to ${MAX_SHOW_DAYS_BEFORE} days before it’s due.`); return;
     }
     if (show === 'date' && !showFrom) { setError('Pick the day it shows from.'); return; }
-    if (show === 'date' && due && showFrom > due) { setError('Show it from a day on or before it’s due.'); return; }
     const nextFrom = show === 'date' ? showFrom : null;
+    const dateError = taskDateError(due, !!frequency && !movedOn, nextFrom);
+    if (dateError) { setError(dateError); return; }
     const nextBefore = show === '' || show === 'date' ? null : show === 'custom' ? leadOf(lead) : show;
     const interval = Number(every);
     if (frequency && !movedOn) {
-      if (!due) { setError('A repeating task needs a due date.'); return; }
       if (!Number.isInteger(interval) || interval < 1 || interval > MAX_INTERVAL) { setError(`Repeat every 1 to ${MAX_INTERVAL} ${REPEATS[frequency].units}.`); return; }
     }
     // Sent only when changed here, so saving anything else never writes the repeat back.

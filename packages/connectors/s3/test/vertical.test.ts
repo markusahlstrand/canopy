@@ -403,3 +403,15 @@ it('matches a backup folder against a key with spaces around its segments, and k
   expect(w.s3.calls.some(c => c.method === 'GET' && c.key === ' Papers /tax.pdf')).toBe(true);
   expect(w.changes.find(c => c.change === 'content')).toMatchObject({ itemId: ' Papers /tax.pdf' });
 });
+
+it('replaces the version a failed call landed and forgot, but never names one a person wrote', async () => {
+  for (const [landed, replaces] of [[true, 'left-behind'], [false, null]] as const) {
+    const w = world();
+    const land = w.ctx.land;
+    (w.ctx as { land: typeof land }).land = async <O>(input: unknown) => ({ ...(await land<object>(input)), current: { attachmentId: 'left-behind', landed } }) as O;
+    w.s3.put('a.txt', 'two');
+    await w.bind();
+    await w.sweepAll();
+    expect(w.changes.find(c => c.change === 'content')).toMatchObject({ itemId: 'a.txt', replaces });
+  }
+});

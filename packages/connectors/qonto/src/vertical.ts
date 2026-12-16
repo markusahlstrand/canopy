@@ -7,7 +7,7 @@ import { bindQontoContext, syncQontoContext, type QontoSyncOptions } from './syn
 export const QONTO_VERTICAL_PROVIDER = 'canopy.qonto';
 
 /** Hosted definition: read-only, so it has no events and no dispatch. */
-export function qontoConnectorDefinition(config: Pick<QontoSyncOptions, 'apiBase' | 'now'> = {}): ConnectorDefinition {
+export function qontoConnectorDefinition(config: Pick<QontoSyncOptions, 'apiBase' | 'now' | 'folderCheckedOperation'> = {}): ConnectorDefinition {
   const apiBase = config.apiBase ? { apiBase: config.apiBase } : {};
   return {
     label: 'Qonto',

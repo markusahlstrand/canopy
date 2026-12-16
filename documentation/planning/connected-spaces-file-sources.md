@@ -160,6 +160,14 @@ because it's the product's name. So does the write event, `a3doc.files-requested
      mismatch the change is **stale** and is rejected: no version is written, and the landing
      removes the newly landed attachment so nothing points at orphaned bytes. The newer content
      the file already has is never replaced by an older one.
+     **Recovering a failed call.** A call that fails keeps what it landed and loses its state writes,
+     so a connector can hold an older `attachmentId` than the file. Two things keep that from
+     reading as stale for ever: `replaces` also matches by content (an attachment of this file with
+     the current version's bytes), and a file's `upsert` answers `current: { attachmentId, landed }`.
+     When `landed` (this connection wrote it), the connector names that version in `replaces`. It
+     must then know its bytes are no older than that version: by reading them after the answer (S3,
+     and a3doc when it adopts this), or by never outliving the platform's lease on the binding
+     (Qonto). When it is not `landed`, a person wrote it, and the change stays refused.
    - `delete` (`deleted` or `moved-out`): looks the `itemId` up among **live** rows only. If the
      row is already trashed, or there is none, the delete is a **no-op**, so a redelivered delete
      never renames or trashes anything twice. On a live row: **free the name, then trash.** A
