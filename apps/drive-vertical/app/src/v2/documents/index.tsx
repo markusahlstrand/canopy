@@ -1,9 +1,10 @@
+import { FileDrafts } from './drafts';
 import { DocumentIcon, Spaces, displayDate } from './display';
 import { useState, type ReactNode } from 'react';
 import { Folder } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource } from '../../names';
-import { fileLink } from '../../file-links';
+import { FileView } from './file';
 import { reads, useRead, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
@@ -144,13 +145,20 @@ function Open({ space, id }: { space: Space; id: string }) {
           <h2>
             <Names file={data.file} />
           </h2>
-          <a href={fileLink(id, space.site.slug)}>Preview and manage in v1</a>
+          <FileView space={space} {...data} />
         </>
       )}
     </>
   );
 }
 export default function Documents(props: SectionProps) {
+  return (
+    <FileDrafts>
+      <DocumentRoute {...props} />
+    </FileDrafts>
+  );
+}
+function DocumentRoute(props: SectionProps) {
   const { query } = useRoute();
   const space = props.visible.find((s) => s.site.slug === query.get('space')),
     file = query.get('file'),

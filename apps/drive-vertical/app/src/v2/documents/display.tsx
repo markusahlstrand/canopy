@@ -3,7 +3,7 @@ import { ROOT_FOLDER_ID } from '../../api';
 import { FileSpreadsheet, Folder, Cloud, ChevronRight } from 'lucide-react';
 import { kindForName } from '../../items';
 import { FileIcon } from '../../file-icon';
-import { shortDate, localDateOf } from '../../schedule-dates';
+import { shortDate, formatTime, localDateOf } from '../../schedule-dates';
 import { reads, useReads, type SectionProps } from '../data';
 import { Empty, ReadError } from '../ui';
 import { Link, url } from './index';
@@ -17,6 +17,7 @@ export const providers: Record<string, string> = {
 export function displayDate(instant: string) {
   return shortDate(localDateOf(new Date(instant)));
 }
+export const timestamp = (instant: string) => displayDate(instant) + ' · ' + formatTime(instant);
 export function DocumentIcon({ name }: { name: string }) {
   if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return <FileSpreadsheet className="sheet" size={22} aria-hidden />;
   return (
