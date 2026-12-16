@@ -24,5 +24,5 @@ export function mountApi(
   // One error vocabulary: a permission denial is 403, a missing thing 404, a broken
   // invariant 409 — the same classification the platform surface uses.
   app.onError((err, c: Context) => problemResponse(c, err));
-  return mountOperations(app, driveOperations, resolveStub, options);
+  return mountOperations(app, driveOperations, resolveStub, { ...options, reads: true });
 }

@@ -58,6 +58,7 @@ jobs:
       # one, which is too late to be useful — by then the branch is already being
       # pushed at the platform.
       - run: pnpm -r --if-present lint:model
+      - run: pnpm --filter @canopy/drive-vertical exec substrat client --check
       # The Playwright browser acceptance suite (`pnpm test:e2e`) is run locally,
       # not here; hosted runs were slow and flaky. Keep the specs compiling though.
       - run: pnpm typecheck:e2e

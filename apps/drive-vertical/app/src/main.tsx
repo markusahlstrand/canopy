@@ -1,11 +1,2 @@
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import App from './App';
-import '@substrat-run/elements/themes/base.css';
-import './styles.css';
-
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+if (/^\/v2(\/|$)/.test(location.pathname)) void import('./v2/main');
+else void import('./v1');
