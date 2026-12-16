@@ -1,9 +1,19 @@
 import { test, expect } from '@playwright/test';
 
-test('Recent documents across spaces, keyboard and refusal', async ({ page }, info) => {
+test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   const sites = [
     { slug: 'home', name: 'Home' },
     { slug: 'studio', name: 'Studio' },
+    ...[
+      'Family records',
+      'Northern Coast Landscape Architecture and Design',
+      'Workshop archive',
+      'Invoices',
+      'Travel',
+      'Household',
+      'Projects',
+      'Reference',
+    ].map((name, i) => ({ name, slug: 'group' + i })),
   ];
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
@@ -19,47 +29,50 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
       updated_at: '2026-06-' + (16 - 2 * i - Number(home)) + 'T12:00:00Z',
       ...(!i ? (home ? { pinned_name: 'Kitchen roof' } : { suggested_name: 'June workshop' }) : {}),
     }));
-  await page.route('**/api/folders/root/all-files*', (r) =>
-    r.fulfill({ json: { entries: files(r.request().headers()['x-site'] === 'home'), next: null } }),
-  );
+  const scans: string[] = [];
+  page.on('request', (r) => {
+    if (r.url().includes('/all-files')) scans.push(r.url());
+  });
+  await page.clock.setFixedTime(new Date(2026, 6, 16));
   await page.route('**/api/reads', (r) => {
-    const home = r.request().headers()['x-site'] === 'home';
+    const slug = r.request().headers()['x-site']!;
+    const provider: Record<string, string> = {
+      studio: 'canopy.a3doc',
+      group2: 'canopy.s3',
+      group3: 'canopy.qonto',
+      group6: 'canopy.github',
+    };
+    const home = slug === 'home';
     return r.fulfill({
       json: {
         answers: r
           .request()
           .postDataJSON()
-          .reads.map(({ operation, id, pages }: { operation: string; id: string; pages: number }) =>
-            home && denied
-              ? { id, problem: { status: 403 } }
-              : operation === 'drive/file-details'
-                ? { id, result: { labels: [], description: '', revision: 0 } }
-                : operation === 'drive/file-tasks'
-                  ? { id, result: { tasks: [] } }
-                  : operation === 'drive/file-graph'
-                    ? { id, result: { claims: [] } }
-                    : operation === 'drive/list-comments' || operation === 'drive/file-versions'
-                      ? { id, result: [] }
-                      : operation === 'drive/list-folder'
-                        ? { id, result: files(home).slice(0, pages), more: pages === 1 }
-                        : operation === 'drive/list-folders'
-                          ? { id, result: [] }
-                          : {
-                              id,
-                              result:
-                                operation === 'drive/get-file'
-                                  ? { file: files(home)[0], version: null }
-                                  : { id: 'root', name: 'Root' },
-                            },
-          ),
+          .reads.map(({ operation, id, pages }: { operation: string; id: string; pages: number }) => {
+            if (operation === 'drive/list-shared-folders') return { id, result: { folders: [] } };
+            if (home && denied) return { id, problem: { status: 403 } };
+            if (operation === 'drive/list-folder')
+              return { id, result: files(home).slice(0, pages), more: pages === 1 };
+            const data: Record<string, unknown> = {
+              'drive/get-source': { source: provider[slug] ? { provider: provider[slug], canUpload: false } : null },
+              'drive/file-details': { labels: [], description: '', revision: 0 },
+              'drive/file-tasks': { tasks: [] },
+              'drive/file-graph': { claims: [] },
+              'drive/get-file': { file: files(home)[0], version: null },
+              'drive/get-folder': { id: 'root', name: 'Root' },
+            };
+            return { id, result: data[operation] ?? [] };
+          }),
       },
     });
   });
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
     await page.goto('/v2/documents');
-    await expect(page.getByText('June workshop')).toBeVisible();
-    await expect(page.getByText('Kitchen roof')).toBeVisible();
+    await expect(page.locator('.places a')).toHaveCount(10);
+    await expect(page.getByText('Mirrors a3doc').first()).toBeVisible();
+    await expect(page.getByText('Recent files')).toHaveCount(0);
+    expect(scans).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (process.env.V2_SHOTS)
       await page.screenshot({
@@ -68,6 +81,9 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
         scale: 'css',
       });
   }
+  await page.locator('.places').getByText('Studio', { exact: false }).click();
+  await expect(page.getByText('June workshop')).toBeVisible();
+  await expect(page.getByRole('link', { name: /June workshop/ })).toContainText(/Jun 16|16 Jun/);
   await page.getByRole('link', { name: /June workshop/ }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/space=studio&file=0/);
@@ -78,10 +94,10 @@ test('Recent documents across spaces, keyboard and refusal', async ({ page }, in
   await expect(page.getByText('June workshop')).toBeVisible();
   await page.goBack();
   denied = true;
-  await page.goBack();
-  await expect(page.getByText(/Access refused/)).toBeVisible();
-  await expect(page.getByText('June workshop')).toBeVisible();
-  await expect(page.getByText('Kitchen roof')).toHaveCount(0);
+  await page.goto('/v2/documents');
+  await expect(page.getByText(/Access refused/).first()).toBeVisible();
+  await expect(page.locator('.places').getByText('Studio')).toBeVisible();
+  expect(scans).toEqual([]);
 });
 
 import { signIn } from './support';
@@ -111,6 +127,7 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   });
   expect(upload.ok()).toBeTruthy();
   await page.goto('/v2/documents');
+  await page.locator('.places').getByText('Acceptance Drive').click();
   await page.getByRole('link', { name: new RegExp(name) }).click();
   await expect(page.getByText('Pencil and ink')).toBeVisible();
   await page.getByText('Versions', { exact: true }).click();

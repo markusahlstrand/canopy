@@ -1,9 +1,10 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Folder, FileText } from 'lucide-react';
+import { DocumentIcon, Spaces, displayDate } from './display';
+import { useState, type ReactNode } from 'react';
+import { Folder } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource } from '../../names';
 import { FileView } from './file';
-import { reads, useActive, useRead, type SectionProps, type Space, type Result } from '../data';
+import { reads, useRead, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, ReadError } from '../ui';
@@ -48,82 +49,15 @@ export function Row({ space, file }: { space: Space; file: File }) {
   return (
     <Link href={url(space, 'file', file.id)}>
       <span className="row">
-        <FileText size={19} />
+        <DocumentIcon name={file.name} />
         <Names file={file} />
         <small>
           {space.site.name}
           <br />
-          {new Date(file.updated_at).toLocaleDateString()}
+          {displayDate(file.updated_at)}
         </small>
       </span>
     </Link>
-  );
-}
-const newest = (a: File, b: File) => b.updated_at.localeCompare(a.updated_at);
-function Recent({ visible }: SectionProps) {
-  const active = useActive();
-  const [results, set] = useState(new Map<Space, Result<File[]>>());
-  const key = JSON.stringify(visible.map((s) => s.site.slug));
-  useEffect(() => {
-    if (!active) return;
-    let live = true;
-    set(new Map());
-    const stop = visible.map((space) => {
-      let generation = 0;
-      return space.watch(reads.getFolder({ folderId: root }), ({ error }) => {
-        const ticket = ++generation;
-        async function recent() {
-          const client = space.client();
-          let files: File[] = [],
-            after: string | undefined;
-          do {
-            const page = await client.listSubtreeFiles({ folderId: root, ...(after ? { after } : {}) });
-            files = files.concat(page.entries).sort(newest).slice(0, 20);
-            after = page.next ?? undefined;
-          } while (after && live && ticket === generation);
-          return files;
-        }
-        const land = (result: Result<File[]>) => {
-          if (live && ticket === generation) set((old) => new Map(old).set(space, result));
-        };
-        if (error) return land({ space, error, loading: false });
-        void recent().then(
-          (data) => land({ space, data, loading: false }),
-          (e) => land({ space, error: e.message, loading: false }),
-        );
-      });
-    });
-    return () => {
-      live = false;
-      stop.forEach((off) => off());
-    };
-  }, [key, active]);
-  const files = visible
-    .flatMap((space) => results.get(space)?.data?.map((file) => ({ space, file })) ?? [])
-    .sort((a, b) => newest(a.file, b.file))
-    .slice(0, 20);
-  return (
-    <>
-      <h2>Spaces</h2>
-      <nav className="places">
-        {visible.map((s) => (
-          <Link key={s.site.slug} href={url(s)}>
-            <Folder size={18} />
-            {s.site.name}
-          </Link>
-        ))}
-      </nav>
-      <h2>Recent files</h2>
-      <div className="panel">
-        {visible.map((space) => (
-          <ReadError key={space.site.slug} space={space} name="Recent files" error={results.get(space)?.error} />
-        ))}
-        {files.map(({ space, file }) => (
-          <Row key={url(space, 'file', file.id)} space={space} file={file} />
-        ))}
-        {visible.some((s) => !results.has(s)) ? <Loading /> : !files.length && <Empty>No recent files</Empty>}
-      </div>
-    </>
   );
 }
 export function Crumbs({ space, id }: { space: Space; id: string }) {
@@ -224,7 +158,7 @@ export default function Documents(props: SectionProps) {
   return (
     <section className="documents">
       {!query.has('space') ? (
-        <Recent {...props} />
+        <Spaces {...props} />
       ) : (
         <>
           <nav>
