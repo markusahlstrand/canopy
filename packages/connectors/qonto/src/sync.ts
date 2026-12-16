@@ -43,7 +43,11 @@ const REQUEST_TIMEOUT_MS = 60_000;
  * finds in the drive is never newer than what it is about to land.
  */
 export const CALL_MS = 10 * 60 * 1000;
-/** More refused items than this is not about the items: the sweep fails as a whole. */
+/**
+ * More items newly refused in one pass than this is not about the items: the sweep fails as a whole.
+ * Those refused before are not counted: however many there are, they must not stop the pass that
+ * tries them again.
+ */
 export const MAX_REFUSED = 50;
 
 export interface QontoSyncOptions {
@@ -65,7 +69,7 @@ const folderKey = (path: string) => `qonto:folder:${path}`;
 
 interface StreamCursor { pass: string; from?: string; page: number }
 interface Progress {
-  pass?: { startedAt: string; done: string[]; recheck: boolean };
+  pass?: { startedAt: string; done: string[]; recheck: boolean; refused?: number };
   streams: Record<string, StreamCursor>;
   lastRecheck?: string;
   /** Items the drive refused or Qonto no longer serves, by item id, until they land or are gone. */
@@ -201,8 +205,9 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
       delete refused[id];
     } catch (error) {
       if (!options.folderCheckedOperation || !aboutTheItem(error)) throw error;
+      if (!refused[id]) pass.refused = (pass.refused ?? 0) + 1;
       refused[id] = { ...reading, path: (await getItem(id))?.path ?? path, error: reasonOf(error), at: now.toISOString() };
-      if (Object.keys(refused).length > MAX_REFUSED) throw error;
+      if ((pass.refused ?? 0) > MAX_REFUSED) throw error;
     }
   };
 

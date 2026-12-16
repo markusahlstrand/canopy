@@ -273,6 +273,32 @@ describe('an item the drive refuses', () => {
     expect(told).toHaveLength(count);
   });
 
+  it('does not count refusals from earlier passes, or the same ones met again, towards the limit', async () => {
+    const w = world('2026-11-09T12:00:00.000Z', { folderCheckedOperation: 'drive/source-folder-checked' });
+    let bad = true;
+    const told = refuse(w, () => bad);
+    const statement = (n: number) => w.q.statements.push({ id: `019fbabc-1c2d-7e3f-8a4b-${n.toString(16).padStart(12, '0')}`, bank_account_id: 'bank-1', period: '10-2026', file: { file_name: 'st.pdf', file_content_type: 'application/pdf', file_size: 9, file_url: `${FILES}/st-${n}` } });
+    const finish = async () => { for (let i = 0; i < 10; i++) if (!(await w.sweep())?.more) return; throw new Error('sweep never completed'); };
+    w.q.accounts[0]!.name = 'Bad';
+    for (let n = 1; n <= 50; n++) statement(n);
+    await finish();
+    expect(w.files()).toHaveLength(0);
+    // One more, in a stream read before the statements: 51 are held now, one of them new.
+    w.q.tx({ clean_counterparty_name: 'Bad' });
+    await finish();
+    // The daily pass meets all 51 again, and still reads what is new.
+    w.clock.now = new Date('2026-11-10T12:30:00.000Z');
+    w.q.tx({ updated_at: '2026-11-10T10:00:00.000Z' });
+    await finish();
+    expect(w.files()).toHaveLength(1);
+    // Once the drive takes them, every one lands and no folder shows a refusal.
+    bad = false;
+    w.clock.now = new Date('2026-11-11T13:00:00.000Z');
+    await finish();
+    expect(new Set(w.files()).size).toBe(52);
+    expect(told.at(-1)!.error).toBeNull();
+  });
+
   it('fails the sweep when nothing could show it, when it is about the space, or when it is most items', async () => {
     const silent = world();
     refuse(silent, () => true);
