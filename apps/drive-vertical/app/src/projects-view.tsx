@@ -7,6 +7,12 @@
  * drawn from this device's copy (`refreshShopping` saves the projects), so they open offline too;
  * making or changing a project needs the server.
  */
+import { linksIn } from './task-options';
+export { linksIn } from './task-options';
+import { sortProjects } from './task-options';
+export { sortProjects } from './task-options';
+import { STATUS_NAMES } from './task-options';
+export { STATUS_NAMES } from './task-options';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, Progress,
@@ -30,7 +36,6 @@ import { SavedCopyNote } from './saved-copy-note';
 import { formatDay, today } from './schedule-dates';
 import { timelineOf } from './project-timeline';
 
-export const STATUS_NAMES: Record<ProjectStatus, string> = { planned: 'Planned', active: 'In progress', paused: 'Paused', done: 'Done' };
 const STATUS_STYLE: Record<ProjectStatus, string> = {
   planned: 'bg-muted text-muted-foreground',
   active: 'bg-primary/15 text-primary',
@@ -39,11 +44,6 @@ const STATUS_STYLE: Record<ProjectStatus, string> = {
 };
 const EMOJIS = ['🏡', '🔨', '🪚', '🌿', '🎨', '🛋️', '🧰', '🚿', '💡', '🧺'];
 const COLORS = ['#3f7d4e', '#2f6f9f', '#b5651d', '#9c3d54', '#6b5b95', '#5f6b6d'];
-
-/** Active first, then planned, paused and done; by name within each. */
-const ORDER: Record<ProjectStatus, number> = { active: 0, planned: 1, paused: 2, done: 3 };
-export const sortProjects = (projects: readonly Project[]): Project[] =>
-  [...projects].sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
 
 const errorText = (error: unknown, doing: string): string =>
   unreachable(error) ? `Couldn’t reach the server, so the project wasn’t ${doing}. Try again when you’re back online.`
@@ -224,10 +224,6 @@ function ProjectPage({ project, canWrite, offline, onBack, onEdit, onOpenFolder 
     <TabsContent value="timeline" className="min-h-0 flex-1 overflow-y-auto"><ProjectTimeline project={project} /></TabsContent>
   </Tabs>;
 }
-
-const LINK = /https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/g;
-/** The web addresses written in a project's notes, each once. */
-export const linksIn = (notes: string): string[] => [...new Set(notes.match(LINK) ?? [])];
 
 /** Notes, links, and the project's folder of photos, quotes and PDFs. */
 function Research({ project, canWrite, offline, onOpenFolder }: {

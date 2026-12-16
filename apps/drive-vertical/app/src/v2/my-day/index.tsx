@@ -1,6 +1,8 @@
+import { Approvals } from './approvals';
+import { APPROVALS_LIMIT } from '../../flow-decisions';
 import { navigate } from '../route';
 import { useEffect, useState } from 'react';
-import { Clock, CircleCheck } from 'lucide-react';
+import { Clock } from 'lucide-react';
 import { addDays, formatTime, touches } from '../../schedule-dates';
 import { flowDeliveries, type DeliveryView } from '../../api';
 import { useReads, reads, useActive, type SectionProps } from '../data';
@@ -16,6 +18,7 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
   const active = useActive();
   const agenda = useReads(visible, reads.calendar({ from: addDays(day, -1), to: addDays(day, 2) }));
   const loading = agenda.some((r) => r.loading);
+  const [version, setVersion] = useState(0);
   const [approvals, setApprovals] = useState<DeliveryView[]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -24,7 +27,7 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
     function refresh() {
       if (document.hidden) return;
       const request = ++ticket;
-      flowDeliveries({ state: 'proposed' }).then(
+      flowDeliveries({ state: 'proposed', limit: APPROVALS_LIMIT }).then(
         (rows) => {
           if (ticket === request) {
             setApprovals(rows);
@@ -47,7 +50,7 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
       clearInterval(timer);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [active]);
+  }, [active, version]);
   const waiting = approvals?.filter((d) => ready.some((s) => s.site.slug === d.space));
   const events = agenda
     .flatMap(({ space: s, data }) => (data?.events ?? []).filter((e) => touches(e, day)).map((e) => ({ e, s })))
@@ -80,25 +83,12 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
         ))}
         {!events.length && <Empty>{loading ? 'Loading…' : 'No events to show today.'}</Empty>}
       </div>
-      {!!waiting?.length && (
-        <>
-          <h2>
-            <CircleCheck size={18} />
-            Waiting for you
-          </h2>
-          <div className="panel">
-            {waiting.map((d) => (
-              <div className="row" key={[d.space, d.flowId, d.fileId, d.versionId].join(':')}>
-                <div className="grow">
-                  {d.fileName} · {d.flowName}
-                </div>
-                <small>{ready.find((s) => s.site.slug === d.space)?.site.name}</small>
-                <a href="/">Review in v1</a>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
+      <Approvals
+        rows={waiting ?? []}
+        ready={ready}
+        limited={approvals?.length === APPROVALS_LIMIT}
+        refresh={() => setVersion((v) => v + 1)}
+      />
       {failed && <p>Could not load approvals.</p>}
     </>
   );

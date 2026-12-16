@@ -25,6 +25,8 @@
  * are, or the things it needs bought, as a shopping list. A task can say which project it is for,
  * and a thing to buy what kind of shop sells it, or the one store it is to be bought at.
  */
+import { BOARD_COLUMNS, boardColumn, type BoardStatus, recentlyDone, RECENT_DAYS, whereToBuy, storeTypeName, assignable, assigneeName } from './task-options';
+export { BOARD_COLUMNS, boardColumn, type BoardStatus, recentlyDone, RECENT_DAYS, whereToBuy, storeTypeName, assignable, assigneeName } from './task-options';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DetailedHTMLProps, type HTMLAttributes, type KeyboardEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import '@substrat-run/elements/kanban';
@@ -85,17 +87,6 @@ export function DueBadge({ due, done = false }: { due: string; done?: boolean })
   </span>;
 }
 
-/** The people a task can go to: the space's, and the caller even before the roster has them. */
-export function assignable(people: readonly TaskPerson[], me: string | null): TaskPerson[] {
-  return !me || people.some(person => person.principal === me) ? [...people] : [{ principal: me, name: null, email: null }, ...people];
-}
-
-/** What to call whoever a task is assigned to; someone who has left the list is still someone. */
-export function assigneeName(assignee: string, people: readonly TaskPerson[], me: string | null): string {
-  const person = people.find(p => p.principal === assignee);
-  return person?.name ?? person?.email ?? (assignee === me ? 'You' : person ? 'Unnamed person' : 'Someone no longer listed');
-}
-
 /** Pick who a task goes to among a space's people, or nobody. */
 function AssigneeSelect({ value, onChange, people, me, disabled, className }: {
   value: string; onChange: (principal: string) => void; people: readonly TaskPerson[]; me: string | null; disabled?: boolean; className?: string;
@@ -147,16 +138,6 @@ interface SpaceList {
 /** A project's page showing this view: its to-dos, or what it needs bought on its own list. */
 export interface ProjectMode { id: string; listId: string | null; mode: 'tasks' | 'buy' }
 
-/** What a kind of shop is called on screen. */
-export const storeTypeName = (type: string | null): string | null =>
-  (type && (STORE_TYPES as readonly string[]).includes(type) ? STORE_TYPE_NAMES[type as StoreType].en : null);
-
-/** Where an item is to be bought, in words: "Only at IKEA", "DIY & hardware", or nothing. */
-export function whereToBuy(task: Pick<Task, 'storeType' | 'storeId'>, stores: readonly Store[]): string | null {
-  if (task.storeId) return `Only at ${stores.find(s => s.id === task.storeId)?.name ?? 'one store'}`;
-  return storeTypeName(task.storeType);
-}
-
 const LIST_KEY = 'canopy.tasks.list';
 function storedList(): string | null {
   try { return localStorage.getItem(LIST_KEY) || null; } catch { return null; }
@@ -169,28 +150,6 @@ type Layout = 'list' | 'board';
 const LAYOUT_KEY = 'canopy.tasks.layout';
 function storedLayout(): Layout {
   try { return localStorage.getItem(LAYOUT_KEY) === 'board' ? 'board' : 'list'; } catch { return 'list'; }
-}
-
-/** The board's columns, in order; the status a card dropped on one is given. */
-export const BOARD_COLUMNS = [
-  { status: 'needs-action', name: 'To do' },
-  { status: 'in-process', name: 'In progress' },
-  { status: 'completed', name: 'Done' },
-] as const satisfies readonly { status: TaskStatus; name: string }[];
-export type BoardStatus = (typeof BOARD_COLUMNS)[number]['status'];
-
-/** The column a task is in: a cancelled task is finished too. */
-export const boardColumn = (task: Task): BoardStatus => (task.status === 'cancelled' ? 'completed' : task.status);
-
-/** How long a finished task stays in Done before it is only shown on asking. */
-export const RECENT_DAYS = 7;
-/**
- * Finished within the last week. One ticked off here and not yet saved has no time from the
- * server: it is finished just now. A cancelled task never has one, so it counts from its last change.
- */
-export function recentlyDone(task: Task, now: number): boolean {
-  const at = task.completedAt ?? (task.status === 'completed' ? null : task.updatedAt);
-  return at === null || now - Date.parse(at) <= RECENT_DAYS * 86_400_000;
 }
 
 /** The space on screen, from this device's copy: one of its lists, a project's rows, or every to-do list. Null while none is saved. */
