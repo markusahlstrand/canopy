@@ -10,6 +10,8 @@
  * beside the field, to change before adding; `$bygg` or `$IKEA` in the name says it instead, and
  * `/Altan` puts it in a project.
  */
+import { rhythmLabel } from './task-options';
+export { rhythmLabel } from './task-options';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Icon, Input, cn } from '@canopy/ui';
 import { itemKey, STORE_TYPE_NAMES, STORE_TYPES, suggestStoreType } from '@canopy/scope-drive/spec/model';
@@ -21,16 +23,6 @@ import { today } from './schedule-dates';
 export interface NewItem { title: string; storeType: StoreType | null; storeId?: string; projectId?: string }
 
 const SHOPPING_KINDS: ReadonlySet<QuickKind> = new Set(['store', 'project']);
-
-/** "about monthly", in words someone would say about buying something. */
-export function rhythmLabel(days: number): string {
-  if (days < 1.5) return 'daily';
-  if (days <= 10) return `every ${Math.round(days)} days`;
-  if (days <= 24) return `every ${Math.round(days / 7)} weeks`;
-  if (days <= 45) return 'about monthly';
-  if (days <= 300) return `every ${Math.round(days / 30)} months`;
-  return 'about yearly';
-}
 
 export function ShoppingAdd({ listId, open, canWrite, version, projects = [], stores = [], onAdd, onError }: {
   listId: string;

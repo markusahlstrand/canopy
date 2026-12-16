@@ -7,6 +7,8 @@
  * (`gatherStore`). Ticking one off ticks the item itself, on its own list: there is no copy of it
  * here to keep in step.
  */
+import { storesInOrder } from './task-options';
+export { storesInOrder } from './task-options';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Icon, Input, cn,
@@ -35,13 +37,6 @@ export function recentStores(): string[] {
 function rememberStore(id: string): void {
   try { localStorage.setItem(recentKey(), JSON.stringify([id, ...recentStores().filter(other => other !== id)].slice(0, 20))); }
   catch { /* Remembered for this visit only. */ }
-}
-
-/** The stores, the ones picked lately first (newest first), then the rest by name. */
-export function storesInOrder(stores: readonly Store[], recent: readonly string[]): Store[] {
-  const rank = new Map(recent.map((id, i) => [id, i]));
-  return [...stores].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
-    || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
 }
 
 const finished = (task: Task) => task.status === 'completed' || task.status === 'cancelled';

@@ -1,3 +1,8 @@
+import { useRoute } from '../route';
+import { Additions, Workspace, Tabs } from './workspace';
+import { Options, Work } from './work';
+import { ActionStatus, run } from './actions';
+import type { Patch } from './model';
 import { listedOnItsOwn, taskSection, TASK_SECTIONS } from '@canopy/scope-drive/spec/model';
 import { SECTION_NAMES } from '../../section-names';
 import { ChevronRight, ChevronDown } from 'lucide-react';
@@ -6,27 +11,65 @@ import { useLeaveWarning } from '../unsaved';
 import { useState, useEffect } from 'react';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { quickTaskDates, taskDateError } from '../../task-dates';
-import { parseQuickAdd } from '../../quick-add';
-import { formatDay } from '../../schedule-dates';
+import { hasQuickReference, parseQuickAdd } from '../../quick-add';
+import { formatDay, timedSpan, viewerTimeZone } from '../../schedule-dates';
 import { tasks, type Change, type TaskSpace as Space, type Task } from './model';
-import { useActive, type SectionProps } from '../data';
+import { useReads, reads, useActive, type SectionProps } from '../data';
 import { ReadError, WriteStatus, Empty, Loading } from '../ui';
 import './style.css';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
-function quickTask(text: string, day: string) {
-  const { tokens, showFrom, ...task } = parseQuickAdd(text, { today: day, kinds: new Set(['date', 'show', 'repeat']) });
-  return { tokens, draft: { ...task, ...quickTaskDates(day, task.due, !!task.recurrence, showFrom) } };
+function useQuickTask(space: Space | undefined, text: string, day: string) {
+  const [people] = useReads(
+    space && hasQuickReference(text, '+') ? [space.space] : [],
+    reads.listPeople({ limit: 200 }),
+  );
+  const [projects] = useReads(space && hasQuickReference(text, '/') ? [space.space] : [], reads.listProjects({}));
+  const blocked = !!(people?.loading || projects?.loading || people?.error || projects?.error);
+  const errors = (
+    <>
+      {people && <ReadError name="People" space={people.space} error={people.error} />}
+      {projects && <ReadError name="Projects" space={projects.space} error={projects.error} />}
+    </>
+  );
+  const { tokens, time, showFrom, ...task } = parseQuickAdd(text, {
+    today: day,
+    lists: space?.lists,
+    me: space?.me,
+    people: people?.data?.people?.map((p) => ({ ...p, name: p.name ?? p.email ?? p.principal })),
+    projects: projects?.data?.projects,
+    kinds: new Set(['date', 'show', 'repeat', 'person', 'list', 'project', 'time']),
+  });
+  const draft = { ...task, ...quickTaskDates(day, task.due, !!task.recurrence, showFrom) };
+  return { tokens, time, draft, blocked, errors };
 }
 export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
   useLeaveWarning(!!text.trim());
   const space = spaces.find((s) => s.site.slug === target) ?? (!target ? spaces[0] : undefined);
-  const { tokens, draft } = quickTask(text, day);
+  const { tokens, time, draft, blocked, errors } = useQuickTask(space, text, day);
+  const [eventAdded, setEvent] = useState('');
+
   const add = () => {
-    if (!space || !draft.title.trim()) return;
-    space.add(draft, text);
+    if (!space || !draft.title.trim() || blocked) return;
+    if (time) {
+      const date = draft.due ?? day;
+      run(space, draft.title, {
+        method: 'createEvent',
+        input: {
+          title: draft.title,
+          allDay: false,
+          ...timedSpan(date, time.at, time.until),
+          timeZone: viewerTimeZone(),
+        },
+      });
+      setEvent(draft.title + ' · ' + formatDay(date) + ' ' + time.at + ' · ' + space.site.name);
+    } else {
+      space.add(draft, text);
+      setEvent('');
+    }
+
     setText('');
   };
   if (!spaces.length) return null;
@@ -58,9 +101,14 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
           </wa-option>
         ))}
       </wa-select>
-      <wa-button variant="brand" disabled={!draft.title.trim() || !space} onClick={add}>
-        Add
+      <wa-button variant="brand" disabled={!draft.title.trim() || !space || blocked} onClick={add}>
+        {time ? 'Add to calendar' : 'Add'}
       </wa-button>
+      {errors}
+      {time && (draft.assignee || draft.listId || draft.projectId) && (
+        <small>Calendar events do not use task assignees, lists or projects.</small>
+      )}
+      {eventAdded && !text && <small>Calendar request · {eventAdded}</small>}
       {!!tokens.length && <small>{tokens.map((t) => t.text).join(' · ')}</small>}
     </div>
   );
@@ -77,10 +125,27 @@ function Check({ space, task }: { space: Space; task: Task }) {
     </wa-checkbox>
   );
 }
-type Edit = { refusal?: Change; space: Space; original: Task; title: string; notes: string; due: string; step: string };
+type Edit = {
+  note?: string;
+  extra?: Patch;
+  refusal?: Change;
+  space: Space;
+  original: Task;
+  title: string;
+  notes: string;
+  due: string;
+  step: string;
+};
 function dirty(edit: Edit) {
   const { original, title, notes, due, step } = edit;
-  return title !== original.title || notes !== original.notes || due !== (original.due ?? '') || !!step.trim();
+  return (
+    title !== original.title ||
+    notes !== original.notes ||
+    due !== (original.due ?? '') ||
+    !!step.trim() ||
+    !!edit.note?.trim() ||
+    !!edit.extra
+  );
 }
 
 // Filtering or navigating within v2 can unmount a row. Its draft belongs
@@ -102,8 +167,10 @@ export function useTaskEditor() {
   function recover(space: Space, change: Change) {
     const { original, update } = change;
     if (!original || !update || !close()) return;
+    const { taskId, revision, title, notes, due, ...extra } = update;
     setEdit({
       space,
+      extra,
       original,
       title: update.title ?? original.title,
       notes: update.notes ?? original.notes,
@@ -115,7 +182,7 @@ export function useTaskEditor() {
   }
   return { active, setEdit, close, recover };
 }
-type TaskEditor = ReturnType<typeof useTaskEditor>;
+export type TaskEditor = ReturnType<typeof useTaskEditor>;
 function validation(change: Change) {
   return change.refusal === 400 || change.refusal === 422;
 }
@@ -154,7 +221,10 @@ export function SaveAction({
   editor: TaskEditor;
   day: string;
 }) {
-  const [text, setText] = useState(change.input ?? '');
+  const structured = change.quickInput === undefined;
+  const initial = change.quickInput ?? change.create?.title ?? '';
+  const [text, setText] = useState(initial);
+  const quick = useQuickTask(structured ? undefined : space, text, day);
   if (!validation(change)) return null;
   if (change.update?.title !== undefined)
     return (
@@ -164,7 +234,7 @@ export function SaveAction({
     );
   if (!change.create) return null;
   const parentId = change.create.parentId;
-  const draft = parentId ? { parentId, title: text.trim() } : quickTask(text, day).draft;
+  const draft = structured ? { ...change.create, title: text.trim() } : quick.draft;
   return (
     <>
       <wa-input
@@ -173,12 +243,17 @@ export function SaveAction({
         value={text}
         onInput={(e) => setText(value(e))}
       />
+      {quick.errors}
+      {!structured && quick.time && <small>Remove the time to save as a task.</small>}
       <wa-button
         size="small"
-        disabled={!space.writable || !draft.title.trim() || text === change.input}
+        disabled={
+          !space.writable || !draft.title.trim() || text === initial || quick.blocked || (!structured && !!quick.time)
+        }
         onClick={() => {
+          if (quick.blocked) return;
           space.discard(change.id);
-          space.add(draft, text);
+          space.add(draft, structured ? undefined : text);
         }}
       >
         Save correction
@@ -187,7 +262,7 @@ export function SaveAction({
   );
 }
 
-function TaskRow({
+export function TaskRow({
   space,
   task,
   steps,
@@ -242,17 +317,28 @@ function TaskRow({
   );
 }
 
-function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: TaskEditor }) {
+export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: TaskEditor }) {
   const { original: task, title, due, notes, step, space } = edit;
   const { setEdit, close } = editor;
   const disabled = !space.writable || space.pending.has(task.id);
+  // Reordering submits every step ID, including any optimistic siblings.
+  const addingStep = [...space.pending.values()].some((change) => change.create?.parentId === task.id);
   const rejected = edit.refusal?.update;
+  const [more, setMore] = useState(false);
+  const [work, setWork] = useState(false);
+  const current = { ...task, ...edit.extra, due: due || null };
   const unchanged =
-    rejected && rejected.title?.trim() === title.trim() && rejected.notes === notes && rejected.due === (due || null);
-  const dateError = taskDateError(due, !!task.recurrence, task.showFrom);
+    rejected &&
+    Object.entries(edit.extra ?? {}).every(
+      ([k, v]) => JSON.stringify(rejected[k as keyof Patch]) === JSON.stringify(v),
+    ) &&
+    rejected.title?.trim() === title.trim() &&
+    rejected.notes === notes &&
+    rejected.due === (due || null);
+  const dateError = taskDateError(due, !!current.recurrence, current.showFrom);
   const add = () => {
     if (step.trim()) {
-      space.add({ parentId: task.id, title: step.trim() }, step);
+      space.add({ parentId: task.id, title: step.trim() });
       setEdit({ ...edit, step: '' });
     }
   };
@@ -276,6 +362,17 @@ function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: Ta
         value={due}
         onInput={(e) => setEdit({ ...edit, due: value(e) })}
       />
+      <wa-button size="small" appearance="plain" aria-expanded={more ? 'true' : 'false'} onClick={() => setMore(!more)}>
+        Task details
+      </wa-button>
+      {more && (
+        <Options
+          s={space}
+          task={current}
+          disabled={disabled}
+          onChange={(patch) => setEdit({ ...edit, extra: { ...edit.extra, ...patch } })}
+        />
+      )}
       {dateError && (
         <p role="alert" className="overdue">
           {dateError}
@@ -290,22 +387,47 @@ function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: Ta
       />
       <wa-button
         variant="brand"
-        disabled={disabled || !!unchanged || !!dateError || !title.trim() || !!step.trim()}
+        disabled={disabled || !!unchanged || !!dateError || !title.trim() || !!step.trim() || !!edit.note?.trim()}
         onClick={() => {
           if (dateError || unchanged) return;
-          space.edit(task, { title, due: due || null, notes });
+          space.edit(task, { ...edit.extra, title, due: due || null, notes });
           setEdit(undefined);
         }}
       >
         Save changes
       </wa-button>
-      {!task.parentId && !edit.refusal && (
+      {!task.parentId && !space.lists.some((l) => l.id === task.listId && l.kind === 'shopping') && !edit.refusal && (
         <>
           <strong>Steps</strong>
-          {steps.map((t) => (
+          {steps.map((t, i) => (
             <div key={t.id} className="tools">
               <Check space={space} task={t} />
               <span className="grow">{t.title}</span>
+              {i > 0 && (
+                <wa-button
+                  size="small"
+                  disabled={disabled || addingStep}
+                  onClick={() => {
+                    const order = steps.map((t) => t.id);
+                    order.splice(i, 1);
+                    order.splice(i - 1, 0, t.id);
+                    run(space, task.title, { method: 'reorderSteps', input: { taskId: task.id, order } });
+                  }}
+                >
+                  Move up
+                </wa-button>
+              )}
+              <wa-button
+                size="small"
+                disabled={disabled || space.pending.has(t.id)}
+                appearance="plain"
+                onClick={() => {
+                  if (window.confirm('Remove step ' + t.title + '?'))
+                    run(space, t.title, { method: 'deleteTask', input: { taskId: t.id } });
+                }}
+              >
+                Remove
+              </wa-button>
             </div>
           ))}
           <div className="tools">
@@ -324,6 +446,22 @@ function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: Ta
               Add step
             </wa-button>
           </div>
+        </>
+      )}
+      {!edit.refusal && (
+        <>
+          <wa-button size="small" appearance="plain" onClick={() => setWork(!work)}>
+            Task log and documents{edit.note?.trim() && !work ? ' (draft)' : ''}
+          </wa-button>
+          {work && (
+            <Work
+              body={edit.note ?? ''}
+              setBody={(note) => setEdit({ ...edit, note })}
+              s={space}
+              task={task}
+              close={() => setEdit(undefined)}
+            />
+          )}
         </>
       )}
     </div>
@@ -448,6 +586,8 @@ export default function TaskSection({
 }: { agenda?: (ready: Space[]) => React.ReactNode } & SectionProps) {
   const active = useActive();
   const visible = spaces.map(tasks);
+  const { path } = useRoute();
+  const subview = !agenda && ['lists', 'projects', 'stores', 'shopping', 'log', 'board'].includes(path[0] ?? '');
   const key = JSON.stringify(spaces.map((s) => s.site.slug));
   useEffect(() => {
     if (!active) return;
@@ -459,6 +599,7 @@ export default function TaskSection({
     <div className="task-section">
       {visible.map((s) => (
         <div key={s.site.slug}>
+          {s.settings && <ActionStatus s={s} />}
           <ReadError name="Tasks" space={s.space} error={s.error} />
           {s.settings && (
             <WriteStatus
@@ -470,12 +611,26 @@ export default function TaskSection({
         </div>
       ))}
       {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
-      {agenda ? (
-        agenda(visible.filter((s) => s.settings))
-      ) : (
-        <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
-      )}
-      <Tasks editor={editor} visible={visible} day={day} myDay={!!agenda} loading={visible.some((s) => s.loading)} />
+      {!agenda && <Tabs />}
+      <Additions>
+        {subview && <Workspace visible={visible.filter((s) => s.settings)} editor={editor} day={day} />}
+      </Additions>
+      <div hidden={subview}>
+        {agenda ? (
+          agenda(visible.filter((s) => s.settings))
+        ) : (
+          <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
+        )}
+        {!subview && (
+          <Tasks
+            editor={editor}
+            visible={visible}
+            day={day}
+            myDay={!!agenda}
+            loading={visible.some((s) => s.loading)}
+          />
+        )}
+      </div>
     </div>
   );
 }

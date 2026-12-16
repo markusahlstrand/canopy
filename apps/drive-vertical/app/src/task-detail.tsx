@@ -12,6 +12,8 @@
  * which names a linked document as it is called now. Notes and links are written straight to the
  * server: there is nothing to show of one that was not saved.
  */
+import { activityText, whoOf } from './task-options';
+export { activityText, whoOf } from './task-options';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, Input, cn } from '@canopy/ui';
 import { allStepsDone, foldActivity, inStepOrder, stepProgress, type TaskActivity as Entry } from '@canopy/scope-drive/spec/model';
@@ -315,55 +317,6 @@ export function DocumentPicker({ title, onPick, onClose }: { title: string; onPi
       </ul>
     </DialogContent>
   </Dialog>;
-}
-
-/** Who did something, as the space calls them. */
-const whoOf = (principal: string, people: readonly TaskPerson[], me: string | null) => (principal === me ? 'You' : assigneeName(principal, people, me));
-
-const STATUS_WORDS: Record<string, string> = { 'needs-action': 'To do', 'in-process': 'In progress', completed: 'Done', cancelled: 'Cancelled' };
-
-const day = (date: string | null) => (date ? dueLabel(date, today()).text : null);
-const showWords = (value: string | null) => {
-  if (value === null) return 'the space’s default';
-  if (value === 'always') return 'always';
-  const lead = /^P(\d+)([DW])$/.exec(value);
-  if (lead) return `${lead[1]} ${lead[2] === 'W' ? 'week' : 'day'}${lead[1] === '1' ? '' : 's'} before it’s due`;
-  return `from ${formatDay(value)}`;
-};
-const repeatWords = (value: string | null) => {
-  if (!value) return null;
-  const [frequency, interval] = value.split('/');
-  return interval === '1' ? frequency! : `every ${interval} ${frequency}`;
-};
-
-/** What one entry of the log says happened. */
-export function activityText(entry: Entry, people: readonly TaskPerson[], me: string | null, lists: readonly TaskList[]): string {
-  const name = (principal: string | null) => (principal ? whoOf(principal, people, me) : null);
-  const list = (id: string | null) => (id ? lists.find(l => l.id === id)?.name ?? 'another list' : 'Tasks');
-  const quoted = (title: string | null) => `“${title ?? ''}”`;
-  switch (entry.kind) {
-    case 'changed': switch (entry.field) {
-      case 'title': return `renamed it from ${quoted(entry.from)} to ${quoted(entry.to)}`;
-      case 'status': return entry.to === 'completed' ? 'marked it as done'
-        : entry.from === 'completed' || entry.from === 'cancelled' ? `opened it again (${STATUS_WORDS[entry.to ?? ''] ?? entry.to})`
-        : `moved it to ${STATUS_WORDS[entry.to ?? ''] ?? entry.to}`;
-      case 'due': return entry.to ? `set it due ${day(entry.to)}${entry.from ? ` (was ${day(entry.from)})` : ''}` : 'took the due date away';
-      case 'assignee': return entry.to ? `assigned it to ${name(entry.to) === 'You' ? 'you' : name(entry.to)}` : `took it from ${name(entry.from) ?? 'whoever had it'}`;
-      case 'show': return `made it show ${showWords(entry.to)}`;
-      case 'list': return `moved it to ${list(entry.to)}`;
-      case 'repeat': return entry.to ? `made it repeat ${repeatWords(entry.to)}` : 'stopped it repeating';
-      default: return 'changed it';
-    }
-    case 'note': return 'wrote';
-    case 'note-removed': return 'took back a note';
-    case 'step-added': return `added the step ${quoted(entry.title)}`;
-    case 'step-done': return `ticked off ${quoted(entry.title)}`;
-    case 'step-reopened': return `opened ${quoted(entry.title)} again`;
-    case 'step-removed': return `removed the step ${quoted(entry.title)}`;
-    case 'steps-reordered': return 'put the steps in a new order';
-    case 'link-added': return entry.readable ? `linked ${quoted(entry.title)}` : 'linked a document';
-    case 'link-removed': return entry.readable ? `unlinked ${quoted(entry.title)}` : 'unlinked a document';
-  }
 }
 
 const whenFormat = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });

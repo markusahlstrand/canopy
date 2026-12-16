@@ -9,6 +9,12 @@ import TaskSection from '../tasks';
 import type { TaskSpace } from '../tasks/model';
 import './style.css';
 
+// #460 is stacked separately. Keep the existing read-only view in builds without Inbox.
+const Decisions = import.meta.glob<{ Decisions: React.ComponentType<Pick<SectionProps, 'visible'>> }>(
+  '../inbox/decisions.tsx',
+  { eager: true },
+)['../inbox/decisions.tsx']?.Decisions;
+
 export default function MyDay(props: SectionProps) {
   return <TaskSection {...props} agenda={(ready) => <Agenda {...props} ready={ready} />} />;
 }
@@ -19,7 +25,7 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
   const [approvals, setApprovals] = useState<DeliveryView[]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!active) return;
+    if (!active || Decisions) return;
     let ticket = 0;
     function refresh() {
       if (document.hidden) return;
@@ -80,6 +86,7 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
         ))}
         {!events.length && <Empty>{loading ? 'Loading…' : 'No events to show today.'}</Empty>}
       </div>
+      {Decisions && <Decisions visible={ready.map((s) => s.space)} />}
       {!!waiting?.length && (
         <>
           <h2>

@@ -1,0 +1,380 @@
+import { useState, type ReactNode } from 'react';
+import {
+  MAX_SHOW_DAYS_BEFORE,
+  projectDatesProblem,
+  STORE_TYPES,
+  STORE_TYPE_NAMES,
+  type StoreType,
+} from '@canopy/scope-drive/spec/model';
+import type { DriveClient } from '../api.generated';
+import { Queue, type Change, type Space } from '../data';
+import { Confirm, SidePanel, WriteStatus } from '../ui';
+import { useLeaveWarning } from '../unsaved';
+import { STATUS_NAMES } from '../../task-options';
+import type { TaskSpace } from './model';
+import type { Project, Store, TaskList } from '../../api';
+
+type Operation =
+  | 'createEvent'
+  | 'createTaskList'
+  | 'updateTaskList'
+  | 'deleteTaskList'
+  | 'createProject'
+  | 'updateProject'
+  | 'deleteProject'
+  | 'createStore'
+  | 'updateStore'
+  | 'deleteStore'
+  | 'addTaskNote'
+  | 'deleteTaskNote'
+  | 'linkTask'
+  | 'unlinkTask'
+  | 'deleteTask'
+  | 'reorderSteps'
+  | 'snoozeSuggestion'
+  | 'updateTaskSettings';
+type Action = { [K in Operation]: { method: K; input: Parameters<DriveClient[K]>[0] } }[Operation];
+type Pending = Change & Action & { form?: Form };
+export function actions(space: Space) {
+  return space.queue(
+    'tasks.actions',
+    () =>
+      new Queue<Pending>(space, async (api, c) => {
+        // The discriminated union checks each method/input pair before queuing.
+        const call = api[c.method] as (input: Action['input']) => Promise<unknown>;
+        await call(c.input);
+      }),
+  );
+}
+export function run(s: TaskSpace, title: string, action: Action, form?: Form) {
+  if (!s.writable) return;
+  const key = crypto.randomUUID();
+  void actions(s.space).send({ ...action, key, id: key, title, form });
+}
+export const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
+export function Select({
+  label,
+  selected,
+  onPick,
+  children,
+  none = 'None',
+  disabled,
+}: {
+  label: string;
+  selected?: string | null;
+  onPick: (v: string) => void;
+  children: ReactNode;
+  none?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <wa-select
+      label={label}
+      disabled={disabled}
+      value={selected || '__none'}
+      onChange={(e) => onPick(value(e) === '__none' ? '' : value(e))}
+    >
+      {none && <wa-option value="__none">{none}</wa-option>}
+      {children}
+    </wa-select>
+  );
+}
+export const typeOptions = () =>
+  STORE_TYPES.map((type) => (
+    <wa-option key={type} value={type}>
+      {STORE_TYPE_NAMES[type].en}
+    </wa-option>
+  ));
+
+type Source =
+  | { kind: 'list'; row?: TaskList; shopping?: boolean }
+  | { kind: 'project'; row?: Project }
+  | { kind: 'store'; row?: Store };
+type Form = {
+  source: Source;
+  name: string;
+  shopping: boolean;
+  types: StoreType[];
+  description: string;
+  status: Project['status'];
+  start: string;
+  target: string;
+  emoji: string;
+  notes: string;
+  color: string;
+};
+function initial(source: Source): Form {
+  const p = source.kind === 'project' ? source.row : undefined;
+  return {
+    source,
+    name: source.row?.name ?? '',
+    shopping: source.kind === 'list' && (source.shopping || source.row?.kind === 'shopping'),
+    types: source.kind === 'store' ? (source.row?.types ?? []) : [],
+    description: p?.description ?? '',
+    status: p?.status ?? 'planned',
+    start: p?.startDate ?? '',
+    target: p?.targetDate ?? '',
+    emoji: p?.emoji ?? '',
+    notes: p?.notes ?? '',
+    color: p?.color ?? '',
+  };
+}
+function operation(f: Form, remove: boolean): Action {
+  const { source, types, shopping, status, description, notes } = f;
+  const name = f.name.trim();
+  const row = source.row;
+  if (source.kind === 'list') {
+    const kind = shopping ? 'shopping' : 'tasks';
+    if (!row) return { method: 'createTaskList', input: { name, kind } };
+    return remove
+      ? { method: 'deleteTaskList', input: { listId: row.id } }
+      : { method: 'updateTaskList', input: { listId: row.id, revision: row.revision, name, kind } };
+  }
+  if (source.kind === 'store') {
+    if (!row) return { method: 'createStore', input: { name, types } };
+    return remove
+      ? { method: 'deleteStore', input: { storeId: row.id } }
+      : { method: 'updateStore', input: { storeId: row.id, revision: row.revision, name, types } };
+  }
+  const project = {
+    name,
+    status,
+    description,
+    startDate: f.start || null,
+    targetDate: f.target || null,
+    emoji: f.emoji || null,
+    color: f.color || null,
+  };
+  if (!row) return { method: 'createProject', input: project };
+  return remove
+    ? { method: 'deleteProject', input: { projectId: row.id } }
+    : { method: 'updateProject', input: { projectId: row.id, revision: row.revision, ...project, notes } };
+}
+export function Manage({ s, source }: { s: TaskSpace; source: Source }) {
+  const [form, setForm] = useState<Form>();
+  if (!s.writable) return null;
+  return (
+    <>
+      <wa-button size="small" appearance="outlined" onClick={() => setForm(initial(source))}>
+        {source.row ? 'Edit' : 'New'} {source.kind}
+      </wa-button>
+      {form && <RecordForm s={s} initialForm={form} close={() => setForm(undefined)} />}
+    </>
+  );
+}
+export function ActionStatus({ s }: { s: TaskSpace }) {
+  const [editing, setEditing] = useState<Pending>();
+  const queue = actions(s.space);
+  return (
+    <>
+      <WriteStatus
+        queue={queue}
+        disabled={!s.writable}
+        edit={(c) =>
+          c.form || c.method === 'createEvent' || c.method === 'addTaskNote' ? (
+            <wa-button disabled={!s.writable} onClick={() => setEditing(c)}>
+              Edit
+            </wa-button>
+          ) : null
+        }
+      />
+      {editing?.form && (
+        <RecordForm s={s} initialForm={editing.form} close={() => setEditing(undefined)} rejected={editing} />
+      )}
+      {editing?.method === 'createEvent' && <CorrectEvent s={s} item={editing} close={() => setEditing(undefined)} />}
+      {editing?.method === 'addTaskNote' && <CorrectNote s={s} item={editing} close={() => setEditing(undefined)} />}
+    </>
+  );
+}
+function CorrectNote({
+  s,
+  item,
+  close,
+}: {
+  s: TaskSpace;
+  item: Pending & { method: 'addTaskNote' };
+  close: () => void;
+}) {
+  const [body, setBody] = useState(item.input.body);
+  return (
+    <SidePanel title="Correct note" onClose={close}>
+      <p>{item.error}</p>
+      <wa-textarea label="Note" value={body} onInput={(e) => setBody(value(e))} />
+      <wa-button
+        disabled={!s.writable || !body.trim() || body === item.input.body}
+        onClick={() => {
+          actions(s.space).discard(item.id);
+          run(s, body, { method: 'addTaskNote', input: { ...item.input, body } });
+          close();
+        }}
+      >
+        Save correction
+      </wa-button>
+    </SidePanel>
+  );
+}
+function RecordForm({
+  s,
+  initialForm,
+  close,
+  rejected,
+}: {
+  s: TaskSpace;
+  initialForm: Form;
+  close: () => void;
+  rejected?: Pending;
+}) {
+  const [f, set] = useState(initialForm);
+  const [confirm, ask] = useState<'delete' | 'discard'>();
+  const dirty = JSON.stringify(f) !== JSON.stringify(initialForm);
+  useLeaveWarning(dirty);
+  const { kind, row } = f.source;
+  const save = (remove = false) => {
+    if (!s.writable) return;
+    if (rejected) actions(s.space).discard(rejected.id);
+    run(s, f.name, operation(f, remove), remove ? undefined : f);
+    close();
+  };
+  const dates = projectDatesProblem(f.start || null, f.target || null);
+  return (
+    <SidePanel title={(row ? 'Edit ' : 'New ') + kind} onClose={() => (dirty ? ask('discard') : close())}>
+      <strong>{s.site.name}</strong>
+      {rejected && <p role="alert">{rejected.error}</p>}
+      <wa-input label="Name" value={f.name} onInput={(e) => set({ ...f, name: value(e) })} />
+      {kind === 'list' && (
+        <wa-checkbox checked={f.shopping} onChange={() => set({ ...f, shopping: !f.shopping })}>
+          Shopping list
+        </wa-checkbox>
+      )}
+      {kind === 'project' && (
+        <>
+          <wa-input label="Emoji" value={f.emoji} onInput={(e) => set({ ...f, emoji: value(e) })} />
+          <wa-input label="Project colour (#RRGGBB)" value={f.color} onInput={(e) => set({ ...f, color: value(e) })} />
+          <wa-textarea
+            label="Description"
+            value={f.description}
+            onInput={(e) => set({ ...f, description: value(e) })}
+          />
+          <Select
+            label="Project status"
+            none=""
+            selected={f.status}
+            onPick={(status) => set({ ...f, status: status as Project['status'] })}
+          >
+            {Object.entries(STATUS_NAMES).map(([v, n]) => (
+              <wa-option key={v} value={v}>
+                {n}
+              </wa-option>
+            ))}
+          </Select>
+          <wa-input label="Start date" type="date" value={f.start} onInput={(e) => set({ ...f, start: value(e) })} />
+          <wa-input label="Target date" type="date" value={f.target} onInput={(e) => set({ ...f, target: value(e) })} />
+          {dates && <p role="alert">{dates}</p>}
+          {row && (
+            <wa-textarea label="Research notes" value={f.notes} onInput={(e) => set({ ...f, notes: value(e) })} />
+          )}
+        </>
+      )}
+      {kind === 'store' && (
+        <>
+          <strong>What does this store sell?</strong>
+          {STORE_TYPES.map((t) => (
+            <wa-checkbox
+              key={t}
+              checked={f.types.includes(t)}
+              onChange={() =>
+                set({ ...f, types: f.types.includes(t) ? f.types.filter((x) => x !== t) : [...f.types, t] })
+              }
+            >
+              {STORE_TYPE_NAMES[t].en}
+            </wa-checkbox>
+          ))}
+        </>
+      )}
+      <div className="tools">
+        <wa-button
+          variant="brand"
+          disabled={!dirty || !s.writable || !!dates || !f.name.trim() || (kind === 'store' && !f.types.length)}
+          onClick={() => save()}
+        >
+          Save {kind}
+        </wa-button>
+        {row && (
+          <wa-button variant="danger" appearance="plain" onClick={() => ask('delete')}>
+            Delete {kind}
+          </wa-button>
+        )}
+      </div>
+      {confirm && (
+        <Confirm
+          title={confirm === 'delete' ? 'Delete ' + kind + '?' : 'Discard changes?'}
+          confirm={confirm === 'delete' ? 'Delete' : 'Discard'}
+          onClose={() => ask(undefined)}
+          onConfirm={() => (confirm === 'delete' ? save(true) : close())}
+        >
+          {s.site.name} · {f.name}
+        </Confirm>
+      )}
+    </SidePanel>
+  );
+}
+
+export function Defaults({ s }: { s: TaskSpace }) {
+  const initial = String(s.settings!.showDaysBefore);
+  const [days, setDays] = useState(initial);
+  const invalid = !days || !Number.isInteger(Number(days)) || Number(days) < 0 || Number(days) > MAX_SHOW_DAYS_BEFORE;
+  return (
+    <details>
+      <summary>When tasks appear</summary>
+      <p>Default for everyone in {s.site.name}. Tasks with their own show date keep it.</p>
+      <div className="tools">
+        <wa-input
+          label="Days before due"
+          type="number"
+          min="0"
+          value={days}
+          disabled={!s.writable}
+          onInput={(e) => setDays(value(e))}
+        />
+        <wa-button
+          disabled={days === initial || invalid || !s.writable}
+          onClick={() =>
+            run(s, 'Show before', { method: 'updateTaskSettings', input: { showDaysBefore: Number(days) } })
+          }
+        >
+          Save default
+        </wa-button>
+      </div>
+      {invalid && <p role="alert">Use a whole number between 0 and {MAX_SHOW_DAYS_BEFORE}.</p>}
+    </details>
+  );
+}
+
+function CorrectEvent({
+  s,
+  item,
+  close,
+}: {
+  s: TaskSpace;
+  item: Pending & { method: 'createEvent' };
+  close: () => void;
+}) {
+  const [title, setTitle] = useState(item.input.title);
+  return (
+    <SidePanel title="Correct calendar event" onClose={close}>
+      <strong>{s.site.name}</strong>
+      <p>{item.error}</p>
+      <wa-input label="Event title" value={title} onInput={(e) => setTitle(value(e))} />
+      <wa-button
+        disabled={!s.writable || !title.trim() || title.trim() === item.input.title}
+        onClick={() => {
+          actions(s.space).discard(item.id);
+          run(s, title, { method: 'createEvent', input: { ...item.input, title: title.trim() } });
+          close();
+        }}
+      >
+        Save correction
+      </wa-button>
+    </SidePanel>
+  );
+}

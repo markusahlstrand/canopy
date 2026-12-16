@@ -386,7 +386,7 @@ test('v2 nested history restores the route, filter and draft without background 
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(path);
-  await expect(page.locator('wa-button[aria-pressed=true]')).toHaveText('Work');
+  await expect(page.locator('.page > .tools wa-button[aria-pressed=true]')).toHaveText('Work');
   await page.goForward();
   await expect(page).toHaveURL('/v2/inbox');
   await page.getByRole('link', { name: 'Tasks' }).click();
