@@ -5,13 +5,26 @@ import { changes, reviewedClaims } from './model';
 afterEach(() => vi.unstubAllGlobals());
 
 function fixture() {
+  const node = (id: string) => ({
+    kind: 'entity' as const,
+    entity: { id, name: id, status: 'accepted' as const, type: 'Organization' as const },
+  });
   const state = {
+    subject: node('a'),
+    object: node('b'),
     version: 'v1',
     replaces: ['A', 'B'],
     canonical: { keep: 'keep', source: 'source' },
     posts: [] as string[],
   };
-  const claim = { id: 'claim', versionId: 'v1', status: 'suggested', replaces: state.replaces };
+  const claim = {
+    subject: state.subject,
+    object: state.object,
+    id: 'claim',
+    versionId: 'v1',
+    status: 'suggested',
+    replaces: state.replaces,
+  };
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
     const path = new URL(url, 'https://example.test').pathname;
     if (init.method === 'POST') {
@@ -89,3 +102,16 @@ it('clears a completed merge without replaying it', async () => {
   expect(await retry()).toBeUndefined();
   expect(state.posts).toHaveLength(1);
 });
+
+it.each(['subject', 'object'] as const)(
+  'blocks a decision retry when a merge rewrites the %s in place',
+  async (side) => {
+    const { state, send, close } = fixture();
+    onTestFinished(close);
+    state.replaces.length = 0;
+    const retry = await send('decision');
+    state[side].entity.id = 'c';
+    expect(await retry()).toMatchObject({ refusal: 409, reason: expect.stringMatching(/statement changed/) });
+    expect(state.posts).toHaveLength(1);
+  },
+);

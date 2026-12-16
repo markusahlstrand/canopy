@@ -16,8 +16,15 @@ type Decision = Parameters<DriveClient['decideGraphClaims']>[0];
 type Merge = Parameters<DriveClient['mergeGraphEntities']>[0];
 type Claim = Awaited<ReturnType<DriveClient['fileGraph']>>['claims'][number];
 const replacementSet = (values: string[]) => JSON.stringify([...new Set(values)].sort());
-export function reviewedClaims(claims: Pick<Claim, 'id' | 'versionId' | 'replaces'>[]) {
-  return claims.map(({ id, versionId, replaces }) => ({ id, versionId, replacements: replacementSet(replaces) }));
+const entityId = (node: Claim['subject']) => (node.kind === 'entity' ? node.entity.id : null);
+export function reviewedClaims(claims: Pick<Claim, 'id' | 'versionId' | 'replaces' | 'subject' | 'object'>[]) {
+  return claims.map(({ id, versionId, replaces, subject, object }) => ({
+    id,
+    versionId,
+    replacements: replacementSet(replaces),
+    subjectId: entityId(subject),
+    objectId: entityId(object),
+  }));
 }
 type Review = { input: Decision; reviewed: ReturnType<typeof reviewedClaims> };
 type Mutation = Change & { reason?: string } & (Review | { input: Merge });
@@ -36,6 +43,9 @@ async function decide(read: DriveClient, write: DriveClient, { input, reviewed }
     const snapshot = reviewed.find((r) => r.id === claim.id);
     if (claim.versionId !== head.file.current_version_id || claim.versionId !== snapshot?.versionId)
       throw new ApiError(409, 'The document version changed. Review the latest document.', null);
+    // A merge rewrites these references in place without issuing a new claim ID.
+    if (snapshot.subjectId !== entityId(claim.subject) || snapshot.objectId !== entityId(claim.object))
+      throw new ApiError(409, 'The statement changed after a merge. Review the entities again.', null);
     if (snapshot.replacements !== replacementSet(claim.replaces))
       throw new ApiError(409, 'The current facts changed. Review the replacement again.', null);
   }
