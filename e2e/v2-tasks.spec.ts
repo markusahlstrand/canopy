@@ -403,3 +403,118 @@ test('corrections preserve Board dates and parse quick-add tokens again', async 
   expect(writes[2]?.listId).toBeTruthy();
   expect(writes[3]).toMatchObject({ title: 'Return parcel', due: '2026-06-16', listId: writes[2]?.listId });
 });
+
+test('step removal and reordering wait for the real step ID', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/tasks');
+  const name = info.project.name + ' Pack for the hike';
+  const input = field(page, 'New task');
+  await input.fill(name);
+  await input.press('Enter');
+  await page.getByRole('button', { name: new RegExp(name) }).click();
+  const step = field(page, 'New step');
+  const ids: string[] = [];
+  async function add(title: string) {
+    const response = page.waitForResponse((r) => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
+    await step.fill(title);
+    await step.press('Enter');
+    ids.push((await (await response).json()).id);
+    await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  }
+  await add('Map');
+  await add('Compass');
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route('**/api/tasks', async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const third = add('Torch');
+  const remove = page
+    .locator('.tools')
+    .filter({ has: page.getByText('Torch', { exact: true }) })
+    .getByRole('button', { name: 'Remove', exact: true });
+  const move = button(page, 'Move up');
+  try {
+    await expect(remove).toBeDisabled();
+    await expect(move).toHaveCount(2);
+    await expect(move.first()).toBeDisabled();
+    await expect(move.last()).toBeDisabled();
+  } finally {
+    release();
+    await third;
+  }
+  await expect(remove).toBeEnabled();
+  await expect(move.last()).toBeEnabled();
+  const reordered = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/steps'));
+  await move.last().click();
+  expect((await reordered).postDataJSON().order).toEqual([ids[0], ids[2], ids[1]]);
+  await expect(page.getByText(/Saving to/)).toHaveCount(0);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+for (const lookup of ['stores', 'projects']) {
+  test('shopping waits for ' + lookup + ' and recovers after a lookup failure', async ({ page }) => {
+    await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+    await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let failed = true;
+    const result = {
+      canWrite: true,
+      settings: {},
+      lists: [{ kind: 'shopping', name: 'Supplies', id: 'list' }],
+      tasks: [],
+      steps: [],
+      suggestions: [],
+      known: [],
+      stores: [{ id: 'd', name: 'Depot' }],
+      projects: [{ id: 't', name: 'Terrace' }],
+    };
+    await page.route('**/api/reads', async (route) => {
+      const reads = route.request().postDataJSON().reads as { operation: string; id: string }[];
+      const op = 'drive/list-' + lookup;
+      if (reads.some((r) => r.operation === op)) await gate;
+      await route.fulfill({
+        json: {
+          answers: reads.map(({ operation, id }) =>
+            operation === op && failed ? { id, problem: { status: 503 } } : { id, result },
+          ),
+        },
+      });
+    });
+    const writes: unknown[] = [];
+    await page.route('**/api/tasks', (r) => {
+      const draft = r.request().postDataJSON();
+      writes.push(draft);
+      return r.fulfill({ json: { ...draft, id: 'item', revision: 1, status: 'needs-action' } });
+    });
+    await page.goto('/v2/tasks/lists?space=home&id=list');
+    const input = field(page, 'Shopping item');
+    const add = button(page, 'Add item');
+    await input.fill('1/2 litre paint');
+    await expect(add).toBeEnabled();
+    const text = 'Paint $Depot /Terrace';
+    await input.fill(text);
+    await expect(add).toBeDisabled();
+    await input.press('Enter');
+    await expect(input).toHaveValue(text);
+    release();
+    await expect(page.getByText(new RegExp(lookup + ' · Could not refresh', 'i'))).toBeVisible();
+    await expect(add).toBeDisabled();
+    await input.press('Enter');
+    await expect(input).toHaveValue(text);
+    expect(writes).toEqual([]);
+    failed = false;
+    await button(page, 'Refresh').click();
+    await expect(add).toBeEnabled();
+    if (lookup === 'stores') await input.press('Enter');
+    else await add.click();
+    await expect.poll(() => writes.length).toBe(1);
+    expect(writes[0]).toMatchObject({ title: 'Paint', listId: 'list', projectId: 't', storeId: 'd' });
+  });
+}

@@ -309,6 +309,8 @@ export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; edi
   const { original: task, title, due, notes, step, space } = edit;
   const { setEdit, close } = editor;
   const disabled = !space.writable || space.pending.has(task.id);
+  // Reordering submits every step ID, including any optimistic siblings.
+  const addingStep = [...space.pending.values()].some((change) => change.create?.parentId === task.id);
   const rejected = edit.refusal?.update;
   const [more, setMore] = useState(false);
   const [work, setWork] = useState(false);
@@ -392,7 +394,7 @@ export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; edi
               {i > 0 && (
                 <wa-button
                   size="small"
-                  disabled={disabled}
+                  disabled={disabled || addingStep}
                   onClick={() => {
                     const order = steps.map((t) => t.id);
                     order.splice(i, 1);
@@ -405,7 +407,7 @@ export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; edi
               )}
               <wa-button
                 size="small"
-                disabled={disabled}
+                disabled={disabled || space.pending.has(t.id)}
                 appearance="plain"
                 onClick={() => {
                   if (window.confirm('Remove step ' + t.title + '?'))

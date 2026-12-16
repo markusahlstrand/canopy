@@ -16,7 +16,7 @@ import {
 } from '../../task-options';
 import { timelineOf } from '../../project-timeline';
 import { formatDay } from '../../schedule-dates';
-import { parseQuickAdd } from '../../quick-add';
+import { hasQuickReference, parseQuickAdd } from '../../quick-add';
 import { useRead, useReads, reads } from '../data';
 import { useRoute, navigate } from '../route';
 import { useLeaveWarning } from '../unsaved';
@@ -275,6 +275,10 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
   const projects = useRead(s.space, reads.listProjects({}));
   const [{ text = '', type, store = '' }, change] = useAddition(s.site.slug, 'shopping', listId, project?.id);
   const set = (text: string) => change({ text });
+  const needsStores = hasQuickReference(text, '$');
+  const needsProjects = hasQuickReference(text, '/');
+  const waiting = (needsStores && stores.loading) || (needsProjects && projects.loading);
+  const blocked = waiting || (needsStores && !!stores.error) || (needsProjects && !!projects.error);
   const said = parseQuickAdd(text, {
     today: day,
     stores: stores.data?.stores,
@@ -286,7 +290,7 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
   const suggestions = data?.suggestions.filter((t) => !onList.has(t.key)) ?? [];
   const add = (name?: string) => {
     const title = name ?? said.title.trim();
-    if (!title || !s.writable) return;
+    if (!title || !s.writable || (name === undefined && blocked)) return;
     const known = data?.known.find((t) => t.key === itemKey(title));
     s.add({
       title: known?.title ?? title,
@@ -300,6 +304,9 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
   return s.writable ? (
     <>
       <ReadError name="Suggestions" space={s.space} error={error} />
+      {needsStores && <ReadError name="Stores" space={s.space} error={stores.error} />}
+      {needsProjects && <ReadError name="Projects" space={s.space} error={projects.error} />}
+      {waiting && <Loading>Looking up shopping references…</Loading>}
       <div className="tools task-add">
         <wa-input
           className="grow"
@@ -320,7 +327,7 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
             </wa-option>
           ))}
         </Select>
-        <wa-button variant="brand" disabled={!said.title.trim()} onClick={() => add()}>
+        <wa-button variant="brand" disabled={blocked || !said.title.trim()} onClick={() => add()}>
           Add item
         </wa-button>
       </div>
