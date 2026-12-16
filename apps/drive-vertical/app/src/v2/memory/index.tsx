@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { nameKey, type GraphEntity } from '@canopy/scope-drive/spec/model';
 import { reads, useReads, type Result, type SectionProps, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
@@ -113,12 +113,14 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
   );
 }
 const title = (tab: string) => tab.charAt(0).toUpperCase() + tab.slice(1);
-type Origin = { tab: string; scroll: number; link: HTMLAnchorElement };
+const entityLinks = (list: HTMLDivElement) => Array.from(list.querySelectorAll<HTMLAnchorElement>('a[data-entity]'));
+type Origin = { tab: string; scroll: number; link: HTMLAnchorElement; list: HTMLDivElement; index: number };
 export default function Memory({ visible }: SectionProps) {
   const { path, query } = useRoute();
   const tab = path[0] ?? 'people';
   const [search, setSearch] = useState('');
   const [origin, remember] = useState<Origin>();
+  const activeButton = useRef<HTMLButtonElement>(null);
   const detail = tab === 'entity';
   const list = detail ? origin?.tab : tab;
   useLayoutEffect(() => {
@@ -129,10 +131,14 @@ export default function Memory({ visible }: SectionProps) {
     }
     // navigate() scrolls to the top after dispatching the route change.
     const frame = requestAnimationFrame(() => {
-      if (origin.link.getClientRects().length) {
-        origin.link.focus({ preventScroll: true });
-        window.scrollTo(0, origin.scroll);
+      let target: HTMLElement | null = origin.link;
+      if (!origin.link.getClientRects().length) {
+        // A live refresh may have removed the suggestion while its detail was open.
+        const links = entityLinks(origin.list).filter((link) => link.getClientRects().length);
+        target = links[origin.index] ?? links.at(-1) ?? activeButton.current;
       }
+      target?.focus({ preventScroll: true });
+      window.scrollTo(0, origin.scroll);
       remember(undefined);
     });
     return () => cancelAnimationFrame(frame);
@@ -162,6 +168,7 @@ export default function Memory({ visible }: SectionProps) {
           <button
             type="button"
             key={t}
+            ref={activeTab === t ? activeButton : undefined}
             aria-pressed={activeTab === t ? 'true' : 'false'}
             onClick={() => {
               if (t !== list) setSearch('');
@@ -244,7 +251,13 @@ export default function Memory({ visible }: SectionProps) {
         onClickCapture={(e) => {
           const link = (e.target as HTMLElement).closest<HTMLAnchorElement>('a[data-entity]');
           if (link && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey)
-            remember({ tab, scroll: window.scrollY, link });
+            remember({
+              tab,
+              scroll: window.scrollY,
+              link,
+              list: e.currentTarget,
+              index: entityLinks(e.currentTarget).indexOf(link),
+            });
         }}
       >
         {list === 'review' ? (
