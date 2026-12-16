@@ -53,6 +53,11 @@ export function Evidence({ space, claim: c }: { space: Space; claim: GraphClaim 
       <small>
         Applied {c.validTime ?? 'date unknown'} · Recorded {c.ingestTime}
       </small>
+      {c.decidedAt && (
+        <small>
+          {c.status === 'rejected' ? 'Rejected' : 'Accepted'} {c.decidedAt}
+        </small>
+      )}
       {c.status === 'suggested' && c.confidence !== null && <small>{Math.round(c.confidence * 100)}% confidence</small>}
     </div>
   );
