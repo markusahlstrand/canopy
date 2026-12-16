@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../api';
 import { spaceLink } from '../../space-navigation';
 import { reads, useActive, useReads, type Space } from '../data';
 import { ReadError, SpaceLabel } from '../ui';
-import { reason } from './approvals';
+import { outcome, reason, subscribe } from './approvals';
 
 function OpenSpace({ space }: { space: Space }) {
   return (
@@ -14,32 +14,46 @@ function OpenSpace({ space }: { space: Space }) {
 }
 
 // These v1 endpoints have no read subscription. Recheck permissions on return.
-function useLookup<T>(load: () => Promise<T>, key: string) {
+function useLookup<T>(load: () => Promise<T>, key: string, poll = false) {
   const active = useActive();
   const [result, set] = useState<{ data?: T; error?: string }>({});
   const [attempt, retry] = useState(0);
   useEffect(() => {
     if (!active) return;
     let generation = 0;
+    let loading = false;
     function refresh() {
+      loading = true;
       const current = ++generation;
-      set({});
+      if (!poll) set({});
       load().then(
         (data) => {
-          if (current === generation) set({ data });
+          if (current === generation) {
+            loading = false;
+            set({ data });
+          }
         },
         (e) => {
-          if (current === generation) set({ error: reason(e) });
+          if (current === generation) {
+            loading = false;
+            set({ error: reason(e) });
+          }
         },
       );
     }
     refresh();
+    const timer = poll
+      ? window.setInterval(() => {
+          if (!document.hidden && !loading) refresh();
+        }, 60000)
+      : undefined;
     window.addEventListener('focus', refresh);
     return () => {
       generation++;
+      window.clearInterval(timer);
       window.removeEventListener('focus', refresh);
     };
-  }, [active, key, attempt]);
+  }, [active, key, attempt, poll]);
   return { ...result, retry: () => retry((n) => n + 1) };
 }
 
@@ -70,7 +84,14 @@ function Address({ space }: { space: Space }) {
     <div className="row">
       <div className="grow">
         <SpaceLabel space={space} />
-        {address ? (
+        {data.connected && address ? (
+          <>
+            <strong>{address.address}</strong>
+            <div>
+              This space now mirrors a connected source, so mail sent here can't be filed until it is disconnected.
+            </div>
+          </>
+        ) : address ? (
           <>
             <div>
               Forward mail to <strong>{address.address}</strong> to save each message and its attachments in Mail/.
@@ -94,9 +115,11 @@ function Address({ space }: { space: Space }) {
 
 export function Attention({ visible }: { visible: Space[] }) {
   const sources = useReads(visible, reads.getSource());
+  const { revision } = useSyncExternalStore(subscribe, outcome);
   const failures = useLookup(
     () => flowDeliveries({ state: 'failed', limit: 200 }),
-    JSON.stringify(visible.map((s) => s.site.slug)),
+    JSON.stringify([revision, visible.map((s) => s.site.slug)]),
+    true,
   );
   return (
     <>

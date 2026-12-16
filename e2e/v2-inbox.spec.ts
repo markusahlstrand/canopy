@@ -82,7 +82,17 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
     updatedAt: '2026-06-16T10:00:00Z',
     detail: { path: ['t', 'wait', 'send'] },
   }));
-  await page.route('**/api/flow-deliveries?*', (r) => r.fulfill({ json: { deliveries } }));
+  let failed: typeof deliveries = [];
+  await page.route('**/api/flow-deliveries?*', (r) =>
+    r.fulfill({
+      json: {
+        deliveries:
+          new URL(r.request().url()).searchParams.get('state') === 'failed'
+            ? failed.map((d) => ({ ...d, state: 'failed', detail: { error: 'Copy refused' } }))
+            : deliveries,
+      },
+    }),
+  );
   await page.route('**/api/files/file-*/details', (r) => r.fulfill({ json: { canWrite: true, labels: [] } }));
   await page.route(/\/api\/files\/file-\d$/, (r) =>
     r.fulfill({
@@ -100,6 +110,7 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
   await page.route('**/api/flow-deliveries/decide', async (r) => {
     const { items } = r.request().postDataJSON();
     sent.push(...items.map((i: { fileId: string }) => i.fileId));
+    failed = deliveries.filter((d) => d.space === 'home');
     deliveries = deliveries.filter((d) => d.space !== 'home');
     await r.fulfill({
       json: {
@@ -158,7 +169,10 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
     });
   await expect(page.getByText(/Already decided/)).toBeVisible();
   expect(sent).toEqual(['file-0', 'file-1']);
-  await expect(page.getByRole('link', { name: 'Lamp receipt.pdf' })).toHaveCount(0);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.inbox-decisions').getByRole('link', { name: 'Lamp receipt.pdf' })).toHaveCount(0);
+  await expect(page.locator('.inbox-attention')).toContainText('Delivery failed. Copy refused');
+  await expect(page.locator('.inbox-attention').getByRole('link', { name: 'Lamp receipt.pdf' })).toBeVisible();
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
   await expect(page.getByText(/Review denied/)).toBeVisible();
   refused = true;
@@ -216,6 +230,9 @@ test('a local flow decided in Inbox clears in My Day', async ({ page }) => {
 });
 
 test('Inbox isolates source problems, failed flows and manager addresses', async ({ page }) => {
+  await page.clock.install();
+  let connected = false;
+  let failed = false;
   const sites = [
     { slug: 'home', name: 'Home' },
     { slug: 'studio', name: 'Maple Studio' },
@@ -245,7 +262,7 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
     r.fulfill({
       json: {
         deliveries:
-          new URL(r.request().url()).searchParams.get('state') === 'failed'
+          new URL(r.request().url()).searchParams.get('state') === 'failed' && failed
             ? [
                 {
                   state: 'failed',
@@ -264,12 +281,15 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   );
   await page.route('**/api/mail', (r) =>
     r.request().headers()['x-site'] === 'studio'
-      ? r.fulfill({ json: { address: { address: 'letters@example.com', allowlist: ['@maple.example'] } } })
+      ? r.fulfill({ json: { connected, address: { address: 'letters@example.com', allowlist: ['@maple.example'] } } })
       : r.fulfill({ status: 403, json: { error: 'No settings access' } }),
   );
   await page.goto('/v2/inbox');
   await expect(page.getByText(/Birch Books needs a new sign-in.*2 sends waiting/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Open Home in v1' })).toHaveAttribute('href', /\?site=home$/);
+  await expect(page.locator('.inbox-addresses')).toContainText('Forward mail to');
+  failed = true;
+  await page.clock.fastForward(61000);
   await expect(page.getByText(/Delivery failed.*Folder removed/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Letter.pdf' })).toHaveAttribute('href', '/?site=studio&file=letter');
   const addresses = page.locator('.inbox-addresses');
@@ -277,5 +297,11 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   await expect(addresses).toContainText('@maple.example');
   await expect(addresses).not.toContainText('Home');
   await expect(addresses.getByRole('link')).toHaveAttribute('href', /\?site=studio$/);
+  connected = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(addresses).toContainText("can't be filed until it is disconnected");
+  await expect(addresses).toContainText('letters@example.com');
+  await expect(addresses).not.toContainText('Forward mail to');
+  await expect(addresses).not.toContainText('@maple.example');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
