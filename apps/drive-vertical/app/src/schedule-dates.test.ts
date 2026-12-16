@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addDays, addMonths, dueLabel, eventDays, instantOf, localDateOf, localTimeOf, monthGrid, timedSpan, touches, weekOf } from './schedule-dates';
+import { addDays, addMonths, dueLabel, eventDays, instantOf, localDateOf, localTimeOf, monthGrid, shortDate, timedSpan, touches, weekOf } from './schedule-dates';
 
 describe('schedule dates', () => {
   it('lays a month out in six Monday-first weeks', () => {
@@ -63,4 +63,9 @@ describe('a week and a timed span', () => {
       expect(Date.parse(end)).toBeGreaterThan(Date.parse(start));
     }
   });
+});
+
+it('adds the year on list dates only outside this year', () => {
+  expect(shortDate('2026-06-16', '2026-12-16')).not.toContain('2026');
+  expect(shortDate('2025-06-16', '2026-12-16')).toContain('2025');
 });
