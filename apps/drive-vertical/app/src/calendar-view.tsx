@@ -24,10 +24,12 @@ import {
 } from './schedule-store';
 import { SavedCopyNote } from './saved-copy-note';
 import {
-  addDays, addMonths, dateAt, eventDays, formatDays, formatLongDay, formatMonth, formatTime, instantOf, localDateOf, localTimeOf,
+  addDays, addMonths, dateAt, eventDays, formatDays, formatLongDay, formatMonth, formatTime,
   monthGrid, monthOf, today, touches, viewerTimeZone, weekdayNames, weekOf,
 } from './schedule-dates';
 import { TaskDialog } from './tasks-view';
+import { formOf, inputOf, type EventForm } from './calendar-model';
+export { formOf, inputOf } from './calendar-model';
 import { TimeGrid } from './calendar-time-grid';
 
 /** How many entries a day cell lists before it says how many more there are. */
@@ -228,39 +230,6 @@ function DayDialog({ day, events, tasks, canWrite, onClose, onOpen }: {
       </DialogFooter>
     </DialogContent>
   </Dialog>;
-}
-
-/** The form's fields: dates and wall times in the viewer's zone, whatever kind the event is. */
-interface EventForm { title: string; allDay: boolean; startDate: string; startTime: string; endDate: string; endTime: string; location: string; notes: string }
-
-export function formOf(event: CalendarEvent | undefined, day: string, at = '09:00'): EventForm {
-  if (!event) {
-    // An hour on from `at` by the clock, into the next day from 23:00. By the clock, not by time
-    // passed: the form keeps wall times, and on the night the clocks go back an hour after 01:00
-    // would read as 01:00 again.
-    const [h, m] = at.split(':').map(Number) as [number, number];
-    const end = dateAt(day);
-    end.setHours(h + 1, m, 0, 0);
-    return { title: '', allDay: false, startDate: day, startTime: at, endDate: localDateOf(end), endTime: localTimeOf(end), location: '', notes: '' };
-  }
-  if (event.allDay) return { title: event.title, allDay: true, startDate: event.start, startTime: '09:00', endDate: event.end, endTime: '10:00', location: event.location, notes: event.notes };
-  const start = new Date(event.start), end = new Date(event.end);
-  return { title: event.title, allDay: false, startDate: localDateOf(start), startTime: localTimeOf(start), endDate: localDateOf(end), endTime: localTimeOf(end), location: event.location, notes: event.notes };
-}
-
-/** The form as the scope stores it, or why it cannot be one. */
-export function inputOf(form: EventForm): EventInput | string {
-  const title = form.title.trim();
-  if (!title) return 'Give the event a title.';
-  if (form.allDay) {
-    if (!form.startDate || !form.endDate) return 'Choose the first and last day.';
-    if (form.endDate < form.startDate) return 'The last day cannot be before the first.';
-    return { title, allDay: true, start: form.startDate, end: form.endDate, location: form.location.trim(), notes: form.notes, timeZone: null };
-  }
-  if (!form.startDate || !form.startTime || !form.endDate || !form.endTime) return 'Choose when it starts and ends.';
-  const start = instantOf(form.startDate, form.startTime), end = instantOf(form.endDate, form.endTime);
-  if (Date.parse(end) <= Date.parse(start)) return 'The event has to end after it starts.';
-  return { title, allDay: false, start, end, location: form.location.trim(), notes: form.notes, timeZone: viewerTimeZone() };
 }
 
 function EventDialog({ event, day, at, canWrite, onClose, onSave, onDelete }: {

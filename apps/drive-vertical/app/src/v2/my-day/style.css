@@ -4,3 +4,15 @@
   color: var(--wa-color-brand-on-quiet);
   font-weight: 600;
 }
+.my-day .agenda-event {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  border: 0;
+  cursor: pointer;
+}
+.my-day .agenda-event:hover {
+  background: var(--wa-color-brand-fill-quiet);
+}

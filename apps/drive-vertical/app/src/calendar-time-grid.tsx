@@ -11,73 +11,9 @@ import { Icon, cn } from '@canopy/ui';
 import type { CalendarEvent, Task } from './api';
 import { isPlaceholder } from './pending-writes';
 import { SavingMark } from './save-status';
-import { addDays, dateAt, formatLongDay, formatTime, localDateOf, touches, weekdayNames } from './schedule-dates';
-
-/** The height of an hour, in pixels: room for a half-hour event's title. */
-export const HOUR_PX = 48;
-const DAY_MINUTES = 24 * 60;
-/** The least a block is drawn as, so a five-minute call is still something to click. */
-const MIN_BLOCK_MINUTES = 20;
-
-type Span = Pick<CalendarEvent, 'allDay' | 'start' | 'end'>;
-export interface Placed<T> {
-  event: T;
-  /** Minutes from the day's midnight, as drawn: an event from the day before starts at 0. */
-  top: number;
-  bottom: number;
-  /** Which of `columns` side-by-side lanes it takes, among the events it overlaps. */
-  column: number;
-  columns: number;
-}
-
-/**
- * Where the timed events on `day` are drawn: from and to which minute, and in which lane. Events
- * that overlap share the width; one that overlaps none has all of it.
- */
-export function placeInDay<T extends Span>(events: readonly T[], day: string): Placed<T>[] {
-  const from = dateAt(day).getTime(), to = dateAt(addDays(day, 1)).getTime();
-  // Where the clock on the wall says, as the hour labels, the click targets and the line for now
-  // are drawn: on the day the clocks change, 09:00 is still at nine, not eight hours down. What
-  // runs past either midnight is cut there.
-  const minute = (at: number) => {
-    if (at <= from) return 0;
-    if (at >= to) return DAY_MINUTES;
-    const local = new Date(at);
-    return local.getHours() * 60 + local.getMinutes() + local.getSeconds() / 60;
-  };
-  const placed = events
-    .filter(event => !event.allDay && Date.parse(event.start) < to && Date.parse(event.end) > from)
-    .map(event => {
-      const start = minute(Date.parse(event.start));
-      const bottom = Math.min(DAY_MINUTES, Math.max(minute(Date.parse(event.end)), start + MIN_BLOCK_MINUTES));
-      // Short up against midnight, it grows upwards instead, so it is still something to click.
-      return { event, top: Math.max(0, Math.min(start, bottom - MIN_BLOCK_MINUTES)), bottom, column: 0, columns: 1 };
-    })
-    // Earliest first, and of two that start together the longer one leftmost.
-    .sort((a, b) => a.top - b.top || b.bottom - a.bottom);
-
-  // A cluster is a run of events joined by overlaps; its events share its number of lanes.
-  let cluster: Placed<T>[] = [];
-  let lanes: number[] = [];
-  let clusterEnd = -1;
-  const close = () => { for (const p of cluster) p.columns = lanes.length; cluster = []; lanes = []; };
-  for (const p of placed) {
-    if (p.top >= clusterEnd) { close(); clusterEnd = -1; }
-    const free = lanes.findIndex(end => end <= p.top);
-    p.column = free === -1 ? lanes.length : free;
-    lanes[p.column] = p.bottom;
-    cluster.push(p);
-    clusterEnd = Math.max(clusterEnd, p.bottom);
-  }
-  close();
-  return placed;
-}
-
-/** Where the scroll starts: a little before now on a range with today in it, else at 7 in the morning. */
-export function firstHour(days: readonly string[], now: Date): number {
-  const today = days.find(day => dateAt(day).toDateString() === now.toDateString());
-  return today ? Math.max(0, now.getHours() - 1) : 7;
-}
+import { firstHour, HOUR_PX, placeInDay } from './calendar-model';
+export { firstHour, HOUR_PX, placeInDay, type Placed } from './calendar-model';
+import { dateAt, formatLongDay, formatTime, localDateOf, touches, weekdayNames } from './schedule-dates';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 

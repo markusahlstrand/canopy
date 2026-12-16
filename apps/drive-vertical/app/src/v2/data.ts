@@ -13,6 +13,7 @@ export type Result<T> = {
   space: Space;
   data?: T;
   denied?: boolean;
+  asOf?: number;
   hasMore?: boolean;
   total?: number;
   loading: boolean;
@@ -32,6 +33,9 @@ export class Space {
   queue<Q extends { pending: ReadonlyMap<string, Change> }>(name: string, make: () => Q): Q {
     if (!this.queues.has(name)) this.queues.set(name, make());
     return this.queues.get(name) as Q;
+  }
+  get saveVersion() {
+    return this.saves;
   }
   saved() {
     this.saves++;
@@ -93,7 +97,7 @@ export class Space {
           }
           tokenForSave = before;
           token = result.token;
-          land({ space: this, data, hasMore, total, loading: false });
+          land({ space: this, data, asOf: before, hasMore, total, loading: false });
         } catch (error) {
           if (stopped) return;
           const { status } = error as { status: number };
@@ -106,6 +110,7 @@ export class Space {
             space: this,
             data,
             denied,
+            asOf: tokenForSave,
             loading: false,
             error:
               status === 401
