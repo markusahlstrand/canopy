@@ -4,7 +4,7 @@ import { ConnectorRefusal } from '@substrat-run/kernel';
 import { a3docWriteRequest, bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck } from './files.js';
 import { A3docRenewalPendingError, A3docSignInNeededError } from './session.js';
 import { probeA3docLive, probeA3docSecret } from './probe.js';
-import type { A3docOptions } from './connection.js';
+import { a3docUploadCustomerMark, type A3docOptions } from './connection.js';
 
 /** Where a send's failure is reported, per file: the drive keeps it on the file's pending send. */
 export const FAILED_KEY = 'a3doc:failed:';
@@ -63,12 +63,14 @@ export function a3docConnectorDefinition(
       try {
         ({ requestId } = a3docWriteRequest.parse(event.payload));
         if (key) {
-          type Destination = { connectionId: string; account: string; folder: string };
+          type Destination = { connectionId: string; account: string; folder: string; uploadCustomerMark?: string | null };
           const { value } = await ctx.invoke<{ value: { requestId?: string | null; destination?: Destination | null } | null }>(config.journalOperation, { key });
           if (value?.requestId !== requestId || value?.destination === null) return;
           // The platform binds the connector before Drive records the new destination.
           const expected = value?.destination;
-          if (expected && (expected.connectionId !== ctx.connection.id || expected.account !== ctx.connection.externalAccountRef || expected.folder !== ctx.scope.options.folder)) {
+          if (expected && (expected.connectionId !== ctx.connection.id || expected.account !== ctx.connection.externalAccountRef || expected.folder !== ctx.scope.options.folder
+            || ((expected.uploadCustomerMark !== undefined || ctx.scope.options.uploadCustomerMark !== undefined)
+              && expected.uploadCustomerMark !== await a3docUploadCustomerMark(ctx)))) {
             throw new Error('Canopy is changing the a3doc destination. This send is tried again by the platform.');
           }
         }

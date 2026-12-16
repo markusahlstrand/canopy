@@ -54,7 +54,7 @@ import {
   type A3docClient,
   type A3Document,
 } from './client.js';
-import { A3DOC_PROVIDER, a3docSecret, clientFor, nowOf, openA3docConnection, type A3docOptions } from './connection.js';
+import { A3DOC_PROVIDER, a3docSecret, a3docUploadCustomerMark, clientFor, nowOf, openA3docConnection, type A3docOptions } from './connection.js';
 import { A3docRenewalPendingError, withA3docSession, type A3docCallOptions } from './session.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
@@ -1075,8 +1075,9 @@ async function bindWith(client: A3docClient, ctx: ScopedConnectionContext): Prom
   if (!container) throw substratError('conflict', `no a3doc folder at '${folder}'`);
   const me = await client.userInfo();
   const sample = await client.listDocuments({ containerId: container.id, children: true, pageIndex: 0, pageSize: 1 });
+  const customerId = sample.documents[0]?.CustomerId;
   return { folder: segments.join('/'), containerId: container.id, canUpload: canUploadAs(me.role),
-    ...(sample.documents[0]?.CustomerId ? { customerId: sample.documents[0].CustomerId } : {}) };
+    uploadCustomerMark: await a3docUploadCustomerMark(ctx, customerId ?? null), ...(customerId ? { customerId } : {}) };
 }
 
 /** Adapt a capability scoped by the platform to the shared state and sync engine. */

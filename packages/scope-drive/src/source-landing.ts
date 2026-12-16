@@ -3,6 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
+import { canAdoptPendingSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
@@ -121,7 +122,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   }
   let prior = held ? ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0] : undefined;
   const occupied = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
-  if (!prior && occupied?.state === 'live' && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [occupied.id]).length) prior = occupied;
+  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id)) prior = occupied;
   if (occupied && occupied.id !== prior?.id) throw substratError('conflict', 'source file name is occupied');
   const id = prior?.id ?? ulid();
   // When the source last changed the file, not when it reached this space; without one, now.

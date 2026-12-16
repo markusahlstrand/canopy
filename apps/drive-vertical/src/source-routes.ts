@@ -198,6 +198,8 @@ export function mountSource<E extends Env>(
       provider, connectionId, account, ...(user ? { user } : {}),
       folder: typeof bound.options.folder === 'string' ? bound.options.folder : folder,
       canUpload: bound.options.canUpload === true,
+      ...(provider === A3DOC_VERTICAL_PROVIDER && (typeof bound.options.uploadCustomerMark === 'string' || bound.options.uploadCustomerMark === null)
+        ? { uploadCustomerMark: bound.options.uploadCustomerMark } : {}),
     });
     // The first sync starts now rather than at the platform's next pass, without holding up the
     // answer: the poll reads and lands a whole batch. Best effort; the scheduled pass is the backstop.

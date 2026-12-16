@@ -138,7 +138,9 @@ async function world() {
   const changeAccount = async () => {
     const newConnection = connectionId.parse(ulid()), account = 'another-test-account';
     Object.assign(ctx.connection, { id: newConnection, externalAccountRef: account });
-    await human.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: newConnection, account, folder: 'Facturas', canUpload: true });
+    state.clear();
+    await human.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: newConnection, account, folder: 'Facturas', canUpload: true,
+      uploadCustomerMark: ctx.scope.options.uploadCustomerMark });
   };
 
   const upload = async (name: string, text = name) => {
@@ -297,6 +299,36 @@ it('finds an unanswered upload the gestoría has refiled while the space was sig
   expect(w.count('Upload')).toBe(1);
 });
 
+it('reconciles an unanswered upload after two separate sign-in waits', async () => {
+  const w = await world();
+  const id = await w.upload('Unanswered.pdf');
+  const [original] = await w.requests();
+  w.a3.lostAnswers.push((method) => method === 'Upload');
+  await w.deliver();
+  expect(w.a3.titlesIn(20)).toEqual(['Unanswered.pdf']);
+
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.deliver();
+  await w.signIn();
+  const firstRetry = (await w.requests()).at(-1)!;
+  expect(firstRetry.payload).toMatchObject({ retryOf: original!.id });
+
+  w.a3.token = null;
+  w.a3.refresh = { errorCode: 4 };
+  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  await w.deliver();
+  expect(await w.send(id)).toMatchObject({ state: 'waiting' });
+
+  await w.signIn();
+  const secondRetry = (await w.requests()).at(-1)!;
+  expect(secondRetry.id).not.toBe(firstRetry.id);
+  expect(secondRetry.payload).toMatchObject({ retryOf: original!.id });
+  await w.deliver();
+  await w.sweep();
+  expect(w.count('Upload')).toBe(1);
+  expect(await w.send(id)).toBeNull();
+});
+
 it('sends a file whose request ended only after the sign-in was recorded', async () => {
   const w = await world();
   const id = await w.upload('Late.pdf');
@@ -419,6 +451,51 @@ it('does not send waiting files to another folder by itself', async () => {
   expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
 });
 
+it.each([['explicit', 'B00000001'], ['sampled', undefined]] as const)('requires Retry when the effective %s upload customer changes', async (_, customerId) => {
+  const w = await world();
+  const id = await w.upload('Customer.pdf');
+  const [original] = await w.requests();
+  const sampled = w.a3.add([21], 'Sample', 'existing');
+  sampled.CustomerId = 'B00000002';
+  w.a3.mfa = 2; w.a3.token = null;
+  await expect(w.sweep()).rejects.toThrow('MFA');
+  await w.deliver();
+  expect(await w.send(id)).toMatchObject({ state: 'waiting' });
+
+  w.platform.afterBind = async () => {
+    // The connector is using the new customer, but Drive still records the original one.
+    await w.sweep();
+    expect(await w.requests()).toHaveLength(1);
+    await expect(w.dispatch(original!)).rejects.toThrow('changing the a3doc destination');
+  };
+  const reconnect = (body: Record<string, unknown>) => w.connect({ ...body, customerId });
+  const response = await reconnect(await w.begin(reconnect));
+  expect(response.status).toBe(200);
+  expect(await response.json()).not.toHaveProperty('uploadCustomerMark');
+  await w.deliver(2);
+  expect(w.count('Upload')).toBe(0);
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('upload customer changed') });
+
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  await w.deliver();
+  expect(w.a3.docs.find(doc => doc.Title === 'Customer')?.CustomerId).toBe(customerId ?? sampled.CustomerId);
+  expect(w.count('Upload')).toBe(1);
+});
+
+it('releases waiting sends when the sampled customer matches the previous explicit customer', async () => {
+  const w = await world();
+  await w.upload('Same customer.pdf');
+  w.a3.add([21], 'Sample', 'existing');
+  w.a3.mfa = 2; w.a3.token = null;
+  await expect(w.sweep()).rejects.toThrow('MFA');
+  await w.deliver();
+  const reconnect = (body: Record<string, unknown>) => w.connect({ ...body, customerId: undefined });
+  expect((await reconnect(await w.begin(reconnect))).status).toBe(200);
+  await w.deliver();
+  expect(w.a3.docs.find(doc => doc.Title === 'Same customer')?.CustomerId).toBe(CUSTOMER);
+  expect(w.count('Upload')).toBe(1);
+});
+
 it('settles a replay after a rebind even when the sign-in wait could not be recorded', async () => {
   const w = await world();
   const id = await w.upload('Elsewhere.pdf');
@@ -456,6 +533,28 @@ it('keeps an undelivered send available for explicit retry after an account chan
   await w.human.invoke('drive/retry-source-send', { fileId: id });
   await w.deliver();
   expect(w.a3.titlesIn(20)).toEqual(['Pending.pdf']);
+});
+
+it('keeps a stopped send independent of an identical document synced from another account', async () => {
+  const w = await world();
+  const old = w.a3.add([21], 'Already synced', 'old account');
+  await w.sweep();
+  const id = await w.upload('Pending.pdf', 'identical bytes');
+  w.a3.remove(old); // The fake is shared; this document belongs to the account we are leaving.
+  await w.changeAccount();
+  const stranger = w.a3.add([20], 'Pending', 'identical bytes');
+  await w.sweep().catch(error => { expect(error.message).toContain('source file name is occupied'); });
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
+  w.a3.remove(stranger);
+  w.clock.now += 2 * 24 * 60 * 60_000;
+  await w.sweep();
+  expect(await w.shown('Pending.pdf')).toEqual({ text: 'identical bytes', versions: 1 });
+  expect(await w.send(id)).toMatchObject({ state: 'failed' });
+
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  await w.deliver();
+  await w.sweep();
+  expect(await w.send(id)).toBeNull();
 });
 
 it('does not adopt an unanswered upload from the old folder when a person retries to the rebound folder', async () => {
