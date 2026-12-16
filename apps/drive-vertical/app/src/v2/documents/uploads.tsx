@@ -3,7 +3,12 @@ import { uploadFile } from '../../api';
 import { useLeaveWarning } from '../unsaved';
 import type { Space } from '../data';
 type Transfer = { file: File; state: string; error?: string };
-type Target = { space: Space; id: string; path: string; connection?: string };
+type Target = {
+  space: Space;
+  id: string;
+  path: string;
+  connection: Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
+};
 const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void } | null>(null);
 export function Uploads({ visible, children }: { visible: Space[]; children: ReactNode }) {
   const [target, destination] = useState<Target>();
@@ -25,7 +30,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     if (lock.current || !files.length) return;
     destination(to);
     const { id, space } = to;
-    const connected = to.connection !== undefined;
+    const connected = !!to.connection;
     lock.current = true;
     working(true);
     stop.current = false;
@@ -48,7 +53,9 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
           const [folder, info] = await Promise.all([client.getFolder({ folderId: id }), client.getSource()]);
           if (
             !folder.canWrite ||
-            info.source?.connectionId !== to.connection ||
+            info.source?.connectionId !== to.connection?.connectionId ||
+            info.source?.folder !== to.connection?.folder ||
+            info.source?.boundAt !== to.connection?.boundAt ||
             (info.source && !info.source.canUpload) ||
             folder.path !== to.path
           )

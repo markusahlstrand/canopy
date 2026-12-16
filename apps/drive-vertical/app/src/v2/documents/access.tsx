@@ -7,7 +7,10 @@ import { useWrite } from './write';
 type Props = { space: Space; id: string };
 const label = (p: { name: string | null; email: string | null; principal: string }) =>
   [p.name, p.email].filter(Boolean).join(' · ') || p.principal;
-const level = (p: PersonShare) => (p.level === 'manage' ? 'Edit and share' : 'Edit');
+const edits = (shares: Share[], principal: string) =>
+  shares.some((s) => s.principal === principal && s.permission === 'drive:write');
+const level = (p: PersonShare, shares: Share[]) =>
+  p.level !== 'manage' ? 'Edit' : edits(shares, p.principal) ? 'Edit and share' : 'Share only';
 export function Access(props: Props & { inherited?: boolean }) {
   const [open, set] = useState(false);
   return (
@@ -91,7 +94,7 @@ function Audience({ shares }: { shares: Share[] }) {
     <>
       {sharesByPerson(shares).map((p) => (
         <p key={p.principal}>
-          {label(p)} · {level(p)}
+          {label(p)} · {level(p, shares)}
         </p>
       ))}
     </>
@@ -119,8 +122,16 @@ function Manage({ space, id, path, shares, people }: WithPeople & { path: string
         if (remove) {
           await client.unshareFolder({ ...input, permission: 'drive:manage' });
           await space.client(crypto.randomUUID()).unshareFolder({ ...input, permission: 'drive:write' });
-        } else if (member?.level === 'manage' && !manage) {
-          await client.unshareFolder({ ...input, permission: 'drive:manage' });
+        } else if (member?.level === 'manage') {
+          // A manage-only grant confers no write rights. Secure edit access
+          // before attempting a downgrade so refusal cannot remove access.
+          const needsWrite = !edits(shares, principal);
+          if (needsWrite) await client.shareFolder({ ...input, permission: 'drive:write' });
+          if (!manage)
+            await (needsWrite ? space.client(crypto.randomUUID()) : client).unshareFolder({
+              ...input,
+              permission: 'drive:manage',
+            });
         } else {
           await client.shareFolder({ ...input, permission: 'drive:write' });
           if (manage)
@@ -145,7 +156,7 @@ function Manage({ space, id, path, shares, people }: WithPeople & { path: string
       {current.map((p) => (
         <div className="tools" key={p.principal}>
           <span>
-            {label(p)} · {level(p)}
+            {label(p)} · {level(p, shares)}
           </span>
           {space.viewer && p.principal !== space.viewer && (
             <wa-button
@@ -210,7 +221,10 @@ function Manage({ space, id, path, shares, people }: WithPeople & { path: string
           </p>
           <div>
             <wa-button
-              disabled={busy || (!remove && !!member && (member.level === 'manage') === manage)}
+              disabled={
+                busy ||
+                (!remove && !!member && edits(shares, member.principal) && (member.level === 'manage') === manage)
+              }
               onClick={save}
             >
               {remove ? 'Confirm removal' : 'Save access'}

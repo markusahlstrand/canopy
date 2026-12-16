@@ -101,11 +101,11 @@ function Browse({ space, id }: { space: Space; id: string }) {
       <SourceNote space={space} info={source.data} writable={data.canWrite} />
       <Access space={space} id={id} />
       <ReadError name="Source" space={space} error={source.error} />
-      {data.canWrite && !error && !source.error && source.data && (
+      {!error && !source.error && source.data && (
         <>
-          {source.data.source === null && <Actions item={data} space={space} />}
-          {(source.data.source === null || source.data.source?.canUpload) && (
-            <Upload space={space} id={id} path={data.path} connection={source.data.source?.connectionId} />
+          {source.data.source === null && (data.canWrite || id === root) && <Actions item={data} space={space} />}
+          {data.canWrite && (source.data.source === null || source.data.source?.canUpload) && (
+            <Upload space={space} id={id} path={data.path} connection={source.data.source} />
           )}
         </>
       )}

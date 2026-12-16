@@ -254,13 +254,24 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'studio', name: 'Studio' }] }));
   const person = { principal: 'alex', name: 'Alex Lane', email: null };
+  let manageOnly = false,
+    refuseWrite = false;
   let shared = false,
     state = 'waiting';
   let canUpload = false;
   const writes: string[] = [];
   await page.route('**/api/folders/docs/shares*', (r) => {
     writes.push(r.request().method());
-    shared = r.request().method() === 'POST';
+    if (manageOnly) {
+      if (r.request().method() === 'POST') {
+        expect(r.request().postDataJSON().permission).toBe('drive:write');
+        if (refuseWrite) return r.fulfill({ status: 403, json: { detail: 'Write grant refused' } });
+        shared = true;
+      } else {
+        expect(new URL(r.request().url()).searchParams.get('permission')).toBe('drive:manage');
+        manageOnly = false;
+      }
+    } else shared = r.request().method() === 'POST';
     return r.fulfill({ json: {} });
   });
   await page.route('**/api/files/ink/retry-send', (r) => {
@@ -288,14 +299,16 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
               'drive/list-folder-shares': {
                 shares: parent
                   ? [{ principal: 'merle', name: 'Merle', permission: 'drive:write' }]
-                  : shared
-                    ? [{ ...person, permission: 'drive:write' }]
-                    : [],
+                  : manageOnly
+                    ? [{ ...person, permission: 'drive:manage' }]
+                    : shared
+                      ? [{ ...person, permission: 'drive:write' }]
+                      : [],
               },
               'drive/list-people': { people: [person] },
               'drive/people-access': { canManage: true },
               'drive/get-source': {
-                source: { provider: 'canopy.a3doc', connectionId: 'first', canUpload },
+                source: { provider: 'canopy.a3doc', connectionId: 'first', folder: 'original', canUpload },
                 ...(state === 'waiting' ? { signIn: {}, waiting: 1 } : {}),
               },
               'drive/get-file': {
@@ -325,12 +338,26 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
   await page.getByText('Remove', { exact: true }).click();
   await page.getByText('Confirm removal').click();
   await expect(page.getByText('No direct grants')).toBeVisible();
+  manageOnly = true;
+  refuseWrite = true;
+  await page.reload();
+  await page.getByText('Who has access?').click();
+  await expect(page.getByText('Alex Lane · Share only')).toBeVisible();
+  await page.getByLabel('Share folder with').selectOption('alex');
+  await page.getByText('Save access').click();
+  await expect(page.getByText(/Write grant refused/)).toBeVisible();
+  expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'POST']);
+  refuseWrite = false;
+  await page.getByText('Save access').click();
+  await expect(page.getByText('Alex Lane · Edit', { exact: true })).toBeVisible();
   canUpload = true;
   await page.route('**/api/folders/docs/metadata', (r) =>
     r.fulfill({ json: { canWrite: true, path: 'Team/Invoices' } }),
   );
   await page.route('**/api/source', (r) =>
-    r.fulfill({ json: { source: { provider: 'canopy.a3doc', connectionId: 'replacement', canUpload: true } } }),
+    r.fulfill({
+      json: { source: { provider: 'canopy.a3doc', connectionId: 'first', folder: 'replacement', canUpload: true } },
+    }),
   );
   await page.route('**/api/folders/docs/content*', (r) => {
     writes.push('unexpected upload');
@@ -349,7 +376,7 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
   await page.reload();
   await page.getByText('Retry', { exact: true }).click();
   await expect(page.getByText(/Sending to source/)).toBeVisible();
-  expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'retry']);
+  expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'POST', 'POST', 'DELETE', 'retry']);
 });
 
 test('Keep and restore a version, then move to an explicit destination', async ({ page }, info) => {
@@ -380,4 +407,38 @@ test('Keep and restore a version, then move to an explicit destination', async (
   await page.getByText('Move here', { exact: true }).click();
   await page.getByRole('link', { name: folder, exact: true }).click();
   await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();
+});
+
+test('A subfolder writer can open trash without root write access', async ({ page }) => {
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home' }] }));
+  let restored = false;
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id, operation }: { id: string; operation: string }) => {
+            const results: Record<string, unknown> = {
+              'drive/get-folder': { id: 'root', canWrite: false, name: 'Home', path: '' },
+              'drive/get-source': { source: null },
+              'drive/list-trash': restored ? [] : [{ id: 'paper', folder_id: 'shared', name: 'Paper.txt' }],
+            };
+            return { id, result: results[operation] ?? [] };
+          }),
+      },
+    }),
+  );
+  await page.route('**/api/files/paper/restore', (r) => {
+    restored = true;
+    return r.fulfill({ json: {} });
+  });
+  await page.goto('/v2/documents?space=home&folder=root');
+  await page.getByText('View trash').click();
+  await expect(page.getByText('New folder')).toHaveCount(0);
+  await expect(page.getByText('Upload files')).toHaveCount(0);
+  await page.getByText('Restore', { exact: true }).click();
+  await expect(page.getByText('No trashed files')).toBeVisible();
+  expect(restored).toBe(true);
 });

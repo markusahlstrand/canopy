@@ -9,7 +9,8 @@ import { navigate } from '../route';
 import { base, url } from './links';
 
 type Item =
-  { id: string; name: string; parent_id: string; path: string } | { id: string; name: string; folder_id: string };
+  | { id: string; name: string; parent_id: string; path: string; canWrite: boolean }
+  | { id: string; name: string; folder_id: string };
 type Props = { space: Space; item: Item };
 function Destination({ space, item, busy, move }: Props & { busy: boolean; move: (id: string) => void }) {
   const [id, open] = useState(root);
@@ -77,7 +78,7 @@ export function Actions({ space, item }: Props) {
   return (
     <div className="panel editor">
       <div className="tools">
-        {!file && (
+        {!file && item.canWrite && (
           <wa-button
             disabled={busy}
             onClick={() => {
