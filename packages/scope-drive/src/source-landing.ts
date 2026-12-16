@@ -134,7 +134,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   let claimed = held?.status === 'claimed';
   let displacedClaim: Item | undefined;
   if (claimed && prior && (prior.folder_id !== parent.id || prior.name !== change.name)) { prior = undefined; claimed = false; }
-  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id)) {
+  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) {
     const holder = ctx.sql.query<Item>("SELECT * FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [occupied.id])[0];
     if (!holder || holder.status === 'claimed') {
       displacedClaim = holder;

@@ -349,6 +349,28 @@ it('resends to the bucket after a send that failed for good, without a new versi
 
 const report = { connectionId: 'connection', folder: 'Facturas', at: '2026-11-06T22:00:00.000Z', complete: true, total: 4, read: 4, skipped: 4, skippedContainers: [99], files: 0 };
 
+it('adopts a fresh S3 send while a stopped a3doc request stays fenced off', async () => {
+  const w = await world();
+  await w.connect();
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Pending.txt' });
+  const attachment = await w.bytes.upload({ entity: { entityType: 'file', entityId: file.id }, filename: 'Pending.txt', contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode('mine') });
+  await w.human.invoke('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
+  await w.human.invoke('drive/send-source-file', { fileId: file.id });
+  const key = `a3doc:failed:${file.id}`;
+  const original = await w.stub.invoke<{ value: { requestId: string } }>('drive/source-write-journal', { key });
+  await w.connect(true, 'bucket', 'canopy.s3');
+  await w.human.invoke('drive/send-s3-file', { fileId: file.id });
+
+  expect(await w.stub.invoke('drive/source-write-journal', { key })).toMatchObject({ value: { requestId: null, destination: null } });
+  await w.stub.invoke('drive/source-write-journal', { key, value: { eventId: 'old-event', requestId: original.value.requestId, error: 'late a3doc wait', waiting: true } });
+  expect(await w.human.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ send: { state: 'sending' } });
+  await expect(w.land(w.upsert('old-a3doc', 'Pending.txt'))).rejects.toThrow('source file name is occupied');
+  const bucketEcho = { ...w.upsert('pending-key', 'Pending.txt'), connectionId: 'bucket' };
+  expect((await w.land(bucketEcho)).entity.entityId).toBe(file.id);
+  await w.land({ ...bucketEcho, change: 'content', attachment, replaces: null });
+  expect(await w.human.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ send: null });
+});
+
 it('keeps a connector sync report any member can read, until the source changes', async () => {
   const w = await world();
   await w.connect();

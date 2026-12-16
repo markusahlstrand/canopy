@@ -2,7 +2,7 @@ import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
-import { alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { allowS3Echo, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -419,12 +419,14 @@ const operations = {
   'drive/send-s3-file': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
-    sourceFor(ctx, 'canopy.s3');
+    const source = sourceFor(ctx, 'canopy.s3');
     const { payload, attachmentId } = sourceWrite(ctx, file, input.conflict, 'the bucket');
     // Every call sends: a bucket write is idempotent per event, and a send that failed for good
     // (a 'fail' that found the name taken) must be retryable without a new version. The pending
     // row follows the newest bytes, since a bucket can take a newer version.
-    ctx.sql.exec('INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id) DO UPDATE SET attachment_id = excluded.attachment_id', [file.id, attachmentId]);
+    ctx.sql.exec(`INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id)
+      DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, attachmentId]);
+    allowS3Echo(ctx, file.id, source.connectionId);
     ctx.emit({ type: 's3.files-requested', schemaVersion: 1, entity: fileRef(file.id), piiClass: 'none', payload });
     return { id: file.id, ...payload };
   },
@@ -505,7 +507,7 @@ const operations = {
   },
   'drive/source-access': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
-    return { principal: ctx.principal, source: sourceOf(ctx) };
+    return { principal: ctx.principal, source: sourceOf(ctx), uploadCustomerMark: uploadCustomerOf(ctx) };
   },
   'drive/source-sign-in': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
@@ -521,7 +523,16 @@ const operations = {
     const prior = sourceOf(ctx);
     const sameBinding = prior?.connectionId === input.connectionId && prior.provider === input.provider
       && prior.account === input.account && sameFolder(prior.folder, input.folder);
-    const { uploadCustomerMark, ...source } = input;
+    const { uploadCustomerMark, captureUploadCustomer, ...source } = input;
+    if (captureUploadCustomer) {
+      const current = uploadCustomerOf(ctx);
+      if (!prior || !sameBinding || prior.provider !== 'canopy.a3doc' || uploadCustomerMark === undefined
+        || (current !== undefined && current !== uploadCustomerMark)) {
+        throw substratError('conflict', 'the a3doc destination changed during sign-in. Start again.');
+      }
+      if (current === undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });
+      return prior;
+    }
     const sameCustomer = input.provider !== 'canopy.a3doc' || uploadCustomerOf(ctx) === uploadCustomerMark;
     if (prior?.provider === 'canopy.a3doc' && (!sameBinding || !sameCustomer)) stopSourceSends(ctx, sameBinding && !sameCustomer);
     if (input.provider === 'canopy.a3doc' && uploadCustomerMark !== undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });

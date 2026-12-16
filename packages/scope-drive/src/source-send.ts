@@ -31,7 +31,7 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string };
 const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
 
 /** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
@@ -42,9 +42,18 @@ export function beginSourceSend(ctx: OperationContext, fileId: string, retryOf?:
 }
 
 /** A stopped send can be retried, but a same-name document cannot take it over. */
-export const canAdoptPendingSend = (ctx: OperationContext, fileId: string) =>
-  outcomeOf(ctx, fileId).requestId !== null
+export function canAdoptPendingSend(ctx: OperationContext, fileId: string, connectionId: string) {
+  const { requestId, s3ConnectionId } = outcomeOf(ctx, fileId);
+  const activeBucket = requestId === null && s3ConnectionId === connectionId
+    && ctx.sql.query("SELECT id FROM drive_source WHERE id = 1 AND provider = 'canopy.s3' AND connection_id = ?", [connectionId]).length > 0;
+  return (requestId !== null || activeBucket)
     && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [fileId]).length > 0;
+}
+
+/** A new bucket send can land while older a3doc deliveries remain fenced off. */
+export function allowS3Echo(ctx: OperationContext, fileId: string, connectionId: string) {
+  if (outcomeOf(ctx, fileId).requestId === null) putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId } satisfies Outcome);
+}
 
 /**
  * How sends failed for want of a sign-in before the connector could say so. They wait too: these
