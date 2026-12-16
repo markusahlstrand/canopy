@@ -1,11 +1,13 @@
 import { test, expect } from '@playwright/test';
 import { signIn } from './support';
+test.use({ locale: 'en-GB' });
 
 test('Memory keeps evidence and matching names in their own spaces', async ({ page }, info) => {
   const sites = [
     { name: 'Home', slug: 'home', icon: 'home' },
     { name: 'Studio', slug: 'studio', icon: 'folder' },
   ];
+  await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
   let denied = false;
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
@@ -37,7 +39,7 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
       subject: { kind: 'entity', entity: alias },
       object: { ...claim.object, value: 'editor@example.org', display: 'editor@example.org' },
     };
-    const dismissed = { ...claim, id: 'r', status: 'rejected', decidedAt: '2026-03-19' };
+    const dismissed = { ...claim, id: 'r', status: 'rejected', decidedAt: '2025-03-19T15:00:00Z' };
     const answers = r
       .request()
       .postDataJSON()
@@ -49,7 +51,18 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
               result:
                 operation === 'drive/graph-entities'
                   ? {
-                      entities: [entity, org, place, ...(home ? [alias] : [])].map((entity) => ({
+                      entities: [
+                        entity,
+                        org,
+                        place,
+                        ...(home
+                          ? [alias]
+                          : Array.from({ length: 25 }, (_, i) => ({
+                              ...entity,
+                              id: 'person' + i,
+                              name: 'Alex Vale ' + i,
+                            }))),
+                      ].map((entity) => ({
                         entity,
                         documents: 1,
                       })),
@@ -65,7 +78,9 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
                             operation === 'drive/file-graph'
                               ? [claim, dismissed]
                               : operation === 'drive/graph-suggestions'
-                                ? []
+                                ? home
+                                  ? [{ ...claim, status: 'suggested' }]
+                                  : []
                                 : [claim],
                           connections: home ? [] : [{ entity: org, depth: 2 }],
                           canWrite: home,
@@ -79,12 +94,27 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     await page.goto('/v2/memory');
     const robin = page.getByRole('link', { name: 'Robin Vale' });
     await expect(robin).toHaveCount(2);
+    const search = page.getByRole('searchbox', { name: 'Search Memory' });
+    await search.fill('Vale');
+    await robin.last().focus();
+    const position = await page.evaluate(() => scrollY);
+    expect(position).toBeGreaterThan(0);
+    await robin.last().press('Enter');
+    await expect(page.getByRole('heading', { name: 'Robin Vale', level: 1 })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'People', pressed: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Review 1' })).toBeVisible();
+    await expect(page.getByText('Email: editor@example.org')).toBeVisible();
+    await expect(page.locator('.evidence').getByRole('link', { name: 'Robin Vale' })).toHaveCount(0);
+    await page.getByRole('button', { name: /Back to People/ }).click();
+    await expect(search).toHaveValue('Vale');
+    await expect.poll(() => page.evaluate(() => scrollY)).toBe(position);
+    await expect(robin.last()).toBeFocused();
     await robin.last().press('Enter');
     await expect(page.getByText('editor@example.org', { exact: true })).toBeVisible();
     await expect(page.getByText('robin@example.org', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Print order.pdf' })).toHaveAttribute('href', /site=studio&file=doc/);
     await expect(page.getByText('Similar names in other spaces')).toBeVisible();
-    await expect(page.getByText(/Applied 2026-03-12 · Recorded 2026-03-16/)).toBeVisible();
+    await expect(page.getByText(/Applied 12 Mar · Recorded 16 Mar/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (process.env.V2_SHOTS)
       await page.screenshot({
@@ -100,7 +130,7 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
   await page.getByRole('button', { name: 'Facts', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toBeVisible();
   await page.getByText('Rejected · Garden club.pdf (1)').click();
-  await expect(page.getByText('Rejected 2026-03-19').first()).toBeVisible();
+  await expect(page.getByText('Rejected 19 Mar 2025').first()).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search Memory' }).fill('editor');
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: 'Print order.pdf' }).first()).toBeVisible();
