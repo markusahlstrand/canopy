@@ -33,7 +33,7 @@ const TRIES = 100;
 
 interface Send { state: string; error: string | null; attempts: number }
 
-async function world() {
+async function world(legacyBinding = false) {
   const dir = mkdtempSync(join(tmpdir(), 'source-send-')); dirs.push(dir);
   const clock = { now: Date.parse('2026-12-16T10:00:00.000Z') };
   const host = new SqliteScopeHost({ dir, clock: () => instant.parse(new Date(clock.now).toISOString()) }); host.registerModule(driveModule);
@@ -109,14 +109,19 @@ async function world() {
     const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as { secret?: Record<string, string>; options?: Record<string, unknown> };
     if (path.endsWith('/upsert')) { (ctx as { secret: unknown }).secret = body.secret; return Response.json({ connectionId: conn, created: false, granted: [] }); }
     if (path.endsWith('/bind')) {
-      if (platform.busy) return Response.json({ error: 'another call is writing this scope; bind again shortly' }, { status: 409 });
+      if (platform.busy && !body.options?.captureUploadCustomer) return Response.json({ error: 'another call is writing this scope; bind again shortly' }, { status: 409 });
       // As the platform does it: a bind is told nothing of the state kept so far, only what it writes is kept.
       const written = new Map<string, unknown>();
       ctx.scope.options = await def.bind!({ ...ctx, state: stateOf(written), land: () => Promise.reject(new Error('a bind lands nothing')) }, body.options!);
+      if (legacyBinding) delete ctx.scope.options.uploadCustomerMark;
       for (const [key, value] of written) state.set(key, value);
       await platform.afterBind?.();
       return Response.json({ connectionId: conn, scopeId: s, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString(), status: 'active' });
     }
+    if (path.endsWith('/bindings')) return Response.json({ bindings: [{
+      connectionId: conn, provider: A3DOC_VERTICAL_PROVIDER, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString(),
+      status: 'active', lastSyncedAt: null, lastError: null,
+    }] });
     if (path.endsWith('/sync')) return Response.json({ bindings: [] });
     return new Response(null, { status: 404 });
   }) as typeof fetch;
@@ -158,6 +163,7 @@ async function world() {
     (await host.admin.queryScope(staff, t, s, { sql: 'SELECT key, value FROM drive_source_writes' })).rows,
     (await host.admin.queryScope(staff, t, s, { sql: 'SELECT type, payload FROM _substrat_outbox' })).rows, [...state]]);
   await connect({}); // first connected while a3doc asked for no code
+  legacyBinding = false;
   a3.calls.length = 0;
   /** The newest text of the file at this name, as the space shows it, and how many versions it has. */
   const shown = async (name: string) => {
@@ -413,8 +419,9 @@ it('signs in on a bind that is given no connector state, as the platform gives n
   expect(w.a3.titlesIn(20)).toEqual(['After.pdf']);
 });
 
-it('a sign-in whose bind the platform turns away still counts, and the next sync sends what waits', async () => {
-  const w = await world();
+it('releases a legacy send after a busy bind when the original upload customer matches', async () => {
+  const w = await world(true);
+  expect(await w.kept()).not.toContain('a3doc:upload-customer');
   const id = await w.upload('Busy.pdf');
   w.a3.mfa = 2; w.a3.token = null;
   await w.deliver();
@@ -426,6 +433,43 @@ it('a sign-in whose bind the platform turns away still counts, and the next sync
   expect(await w.send(id)).toMatchObject({ state: 'sending' });
   await w.deliver(2);
   expect(w.a3.titlesIn(20)).toEqual(['Busy.pdf']);
+});
+
+it.each([false, true])('secures a legacy wait when the customer changes (busy bind: %s)', async (busy) => {
+  const w = await world(true);
+  expect(await w.kept()).not.toContain('a3doc:upload-customer');
+  const id = await w.upload('Legacy customer.pdf');
+  const [original] = await w.requests();
+  w.a3.mfa = 2; w.a3.token = null;
+  await expect(w.sweep()).rejects.toThrow('MFA');
+  await w.deliver();
+  const reconnect = (body: Record<string, unknown>) => w.connect({ ...body, customerId: 'B00000001' });
+  const first = await w.begin(reconnect);
+  w.platform.busy = busy;
+  expect((await reconnect(first)).status).toBe(busy ? 409 : 200);
+  await w.sweep();
+  expect(await w.requests()).toHaveLength(1);
+  if (busy) {
+    await expect(w.dispatch(original!)).rejects.toThrow('changing the a3doc destination');
+    w.platform.busy = false;
+    expect((await reconnect(await w.begin(reconnect))).status).toBe(200);
+  }
+  await w.deliver();
+  expect(w.a3.docs).toEqual([]);
+  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('upload customer changed') });
+  await w.human.invoke('drive/retry-source-send', { fileId: id });
+  await w.deliver();
+  expect(w.a3.docs).toMatchObject([{ Title: 'Legacy customer', CustomerId: 'B00000001' }]);
+});
+
+it('releases a legacy wait on the first successful bind when the effective customer is unchanged', async () => {
+  const w = await world(true);
+  await w.upload('Legacy customer.pdf');
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.deliver();
+  await w.signIn();
+  await w.deliver();
+  expect(w.a3.docs).toMatchObject([{ Title: 'Legacy customer', CustomerId: CUSTOMER }]);
 });
 
 it('sends what an earlier release gave up on once the login works again, with nobody signing in', async () => {

@@ -122,7 +122,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   }
   let prior = held ? ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0] : undefined;
   const occupied = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
-  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id)) prior = occupied;
+  if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) prior = occupied;
   if (occupied && occupied.id !== prior?.id) throw substratError('conflict', 'source file name is occupied');
   const id = prior?.id ?? ulid();
   // When the source last changed the file, not when it reached this space; without one, now.

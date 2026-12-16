@@ -1065,6 +1065,14 @@ function contextBinding(ctx: ScopedConnectionContext, options: A3docOptions): A3
 
 /** Resolve a platform-owned binding, returning only provider options to the platform. */
 export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3docCallOptions): Promise<Record<string, unknown>> {
+  const { captureUploadCustomer, ...current } = ctx.scope.options;
+  if (captureUploadCustomer === true) {
+    // The existing resolved binding and credential suffice, even when a3doc now requires MFA.
+    if (typeof current.containerId !== 'number' || !Number.isInteger(current.containerId) || typeof current.folder !== 'string') {
+      throw new Error('Canopy could not read the previous a3doc upload destination.');
+    }
+    return { ...current, uploadCustomerMark: await a3docUploadCustomerMark(ctx) };
+  }
   return withA3docSession(ctx, options, (client) => bindWith(client, ctx), true);
 }
 

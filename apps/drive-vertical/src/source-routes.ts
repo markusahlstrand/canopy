@@ -161,7 +161,7 @@ export function mountSource<E extends Env>(
     const { scope, relay } = await resolve(c);
     const asked = parseConnect(await c.req.json().catch(() => null));
     const { provider, label, account, user, folder, backup } = asked;
-    const { principal, source: prior } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access');
+    const { principal, source: prior, uploadCustomerMark } = await scope.invoke<{ principal: string; source: DriveSource | null; uploadCustomerMark?: string | null }>('drive/source-access');
     const access = relay();
     let secret: Record<string, string> = asked.secret;
     if (asked.a3doc) {
@@ -169,6 +169,9 @@ export function mountSource<E extends Env>(
       // Nothing is stored yet: the person enters a3doc's code, and the page sends the login again.
       if ('challengeUrl' in signedIn) return c.json({ mfa: { url: signedIn.challengeUrl, attempt: signedIn.attempt } }, 202);
       secret = signedIn.secret;
+      if (prior?.provider === A3DOC_VERTICAL_PROVIDER && prior.account === account && uploadCustomerMark === undefined) {
+        await captureLegacyUploadCustomer(scope, access, prior, principal);
+      }
     }
     const { connectionId } = await relayed(() => upsertConnection({
       ...access, provider, owner: 'scope', label,
@@ -305,6 +308,21 @@ export function mountSource<E extends Env>(
     }
     return c.body(null, 204);
   });
+}
+
+/** Keep the old credential in place until Drive knows the customer its queued files were sent to. */
+async function captureLegacyUploadCustomer(scope: ScopeStub, access: SourceRelay, prior: DriveSource, principal: string) {
+  const { bindings } = await relayed(() => listBindings(access));
+  const options = bindings.find(binding => binding.connectionId === prior.connectionId)?.options;
+  if (!options) return;
+  const existing = options.uploadCustomerMark;
+  const mark = typeof existing === 'string' || existing === null ? existing : (await relayed(() => bindConnection({
+    ...access, connectionId: connectionIdSchema.parse(prior.connectionId),
+    options: { ...options, captureUploadCustomer: true }, boundBy: principal,
+  }))).options.uploadCustomerMark;
+  if (typeof mark !== 'string' && mark !== null) throw new HTTPException(409, { message: 'Canopy could not read the previous a3doc upload destination. Start again.' });
+  const { boundAt: _, ...source } = prior;
+  await scope.invoke('drive/record-source', { ...source, uploadCustomerMark: mark, captureUploadCustomer: true });
 }
 
 /**

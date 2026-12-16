@@ -538,7 +538,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/source-access': {
     summary: 'Authorize a change to the space\'s file source', permission: 'drive:manage',
-    output: z.object({ principal: z.string(), source: driveSource.nullable() }),
+    output: z.object({ principal: z.string(), source: driveSource.nullable(), uploadCustomerMark }),
   },
   /**
    * One person's sign-in to a3doc, across the code a3doc emails them. Without `attempt` it opens one
@@ -554,7 +554,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** Record a binding the relay made. A different connection makes the old identities ordinary files. */
   'drive/record-source': {
     summary: 'Record the file source this space is bound to', permission: 'drive:manage',
-    input: driveSource.omit({ boundAt: true }).extend({ uploadCustomerMark }), output: driveSource,
+    input: driveSource.omit({ boundAt: true }).extend({ uploadCustomerMark, captureUploadCustomer: z.boolean().optional() }), output: driveSource,
   },
   /** Forget the binding; the landed files stay, and keep their identities for a rebind to the same account. */
   'drive/clear-source': {
