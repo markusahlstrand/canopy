@@ -211,7 +211,10 @@ export default function Memory({ visible }: SectionProps) {
                 </wa-button>
               </wa-callout>
             ) : (
-              <WriteStatus queue={queue} disabled={!!failed} />
+              <WriteStatus
+                queue={queue}
+                disabled={!!failed && Array.from(queue.pending.values()).some((c) => 'reviewed' in c)}
+              />
             )}
             {Array.from(queue.pending.values()).map(
               (c) =>

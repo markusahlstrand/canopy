@@ -4,7 +4,7 @@ import { changes, reviewedClaims } from './model';
 
 afterEach(() => vi.unstubAllGlobals());
 
-function fixture() {
+function fixture(ids = ['claim']) {
   const node = (id: string) => ({
     kind: 'entity' as const,
     entity: { id, name: id, status: 'accepted' as const, type: 'Organization' as const },
@@ -16,6 +16,8 @@ function fixture() {
     replaces: ['A', 'B'],
     canonical: { keep: 'keep', source: 'source' },
     posts: [] as string[],
+    offline: false,
+    result: ids.map((id) => ({ id, status: 'accepted' })),
   };
   const claim = {
     subject: state.subject,
@@ -30,12 +32,13 @@ function fixture() {
     if (init.method === 'POST') {
       state.posts.push(path);
       if (state.posts.length === 1) return Response.json({ error: 'Try later' }, { status: 503 });
-      return Response.json({ changed: 1 });
+      if (state.offline) throw new TypeError('Failed to fetch');
+      return Response.json({ changed: 1, claims: state.result });
     }
     if (path === '/api/files/doc')
       return Response.json({ file: { current_version_id: state.version }, canWrite: true });
     if (path === '/api/files/doc/graph')
-      return Response.json({ claims: [{ ...claim, replaces: state.replaces }], canWrite: true });
+      return Response.json({ claims: ids.map((id) => ({ ...claim, id, replaces: state.replaces })), canWrite: true });
     if (path.startsWith('/api/graph/entities/')) {
       const id = path.endsWith('/keep') ? state.canonical.keep : state.canonical.source;
       return Response.json({ entity: { id } });
@@ -50,8 +53,8 @@ function fixture() {
     else
       await queue.send({
         ...base,
-        reviewed: reviewedClaims([claim]),
-        input: { fileId: 'doc', claimIds: ['claim'], decision: 'accept' },
+        reviewed: reviewedClaims(ids.map((id) => ({ ...claim, id }))),
+        input: { fileId: 'doc', claimIds: ids, decision: 'accept' },
       });
     const change = queue.pending.get('queued')!;
     expect(change.reason).toBe('Try later');
@@ -115,3 +118,26 @@ it.each(['subject', 'object'] as const)(
     expect(state.posts).toHaveLength(1);
   },
 );
+
+it.each(['accepted', 'rejected'])(
+  'checks the final status when a concurrent reviewer %s one selection',
+  async (status) => {
+    const { state, send, close } = fixture(['one', 'two']);
+    onTestFinished(close);
+    state.replaces.length = 0;
+    const retry = await send('decision');
+    state.result[0]!.status = status;
+    const pending = await retry();
+    if (status === 'accepted') expect(pending).toBeUndefined();
+    else expect(pending?.refusal).toBe(409);
+  },
+);
+it('clears an earlier refusal when retry gets no response', async () => {
+  const { state, send, close } = fixture();
+  onTestFinished(close);
+  const retry = await send('decision');
+  state.offline = true;
+  const pending = await retry();
+  expect(pending).toBeDefined();
+  expect(pending?.reason).toBeUndefined();
+});
