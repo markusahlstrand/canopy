@@ -299,3 +299,60 @@ test('Memory reads the disposable worker graph', async ({ page }) => {
   await page.getByRole('button', { name: 'Review', exact: true }).click();
   await expect(page.getByText(/No matching suggestions in Acceptance Drive/)).toBeVisible();
 });
+
+test('Review restores scroll and focuses the next suggestion when the original disappears', async ({ page }) => {
+  const people = Array.from({ length: 15 }, (_, i) => ({
+    id: String(i),
+    type: 'Person',
+    name: 'Member ' + i,
+    status: 'accepted',
+  }));
+  let decided = false;
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) => {
+    const claims = people
+      .filter((p) => !decided || p.id !== '7')
+      .map((entity) => ({
+        id: entity.id,
+        fileId: 'doc',
+        fileName: 'Directory.pdf',
+        versionId: 'v1',
+        subject: { kind: 'entity', entity },
+        predicate: 'email',
+        object: { kind: 'value', valueKind: 'email', display: entity.id + '@example.org' },
+        status: 'suggested',
+        validTime: null,
+        ingestTime: '2026-03-16',
+        confidence: 0.9,
+        replaces: [],
+      }));
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+        id,
+        result:
+          operation === 'drive/graph-entities'
+            ? { entities: [], canMerge: false }
+            : operation === 'drive/graph-entity'
+              ? { entity: people[7], connections: [], claims: [] }
+              : { claims, canWrite: true },
+      }));
+    return r.fulfill({ json: { answers } });
+  });
+  await page.goto('/v2/memory/review');
+  const original = page.getByRole('link', { name: 'Member 7' });
+  await original.focus();
+  const position = await page.evaluate(() => scrollY);
+  expect(position).toBeGreaterThan(0);
+  await original.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Member 7' })).toBeVisible();
+  decided = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect(page.getByRole('button', { name: 'Review 14' })).toBeVisible();
+  await expect(page.locator('article')).toHaveCount(14);
+  await page.getByRole('button', { name: /Back to Review/ }).click();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(position);
+  await expect(page.getByRole('link', { name: 'Member 8' })).toBeFocused();
+});
