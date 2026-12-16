@@ -903,9 +903,14 @@ async function syncFiles(
       ? (await lookup(A3DOC_ROOT_CONTAINER)).doc : undefined;
     const { doc, complete } = anywhere?.ContainersId ? { doc: anywhere, complete: true } : await lookup(containerId);
     const present = doc && (!doc.ContainersId || doc.ContainersId.includes(containerId));
-    if (present || (!doc && !complete)) {
+    const inconclusive = !doc && !complete;
+    if (present || inconclusive) {
       // An inconclusive lookup keeps the warning, but only the next full pass should retry it.
       if (refusal && observed) refusal.seenIn = observed;
+      // For an ordinary landed file, an ID check can confirm deletion even when its placement is uncertain.
+      if (inconclusive && held && !refusal && (await download(documentId)) === null) {
+        await landDelete(id, held, 'deleted');
+      }
       return;
     }
 

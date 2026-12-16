@@ -276,7 +276,7 @@ describe('sync', () => {
     expect(w.landed.at(-1)).toMatchObject({ change: 'delete', itemId: `${first.Id}@21`, reason: 'deleted' });
   });
 
-  it('removes a landed file when a complete title search returns exactly 100 namesakes', async () => {
+  it.each([100, 101])('removes a deleted landed file with %s title matches left in the folder', async (matches) => {
     const w = await world();
     const doc = w.a3.add([21], 'Invoice', 'original');
     await w.bind('Facturas');
@@ -285,11 +285,29 @@ describe('sync', () => {
     expect(w.mirror().has(id)).toBe(true);
 
     w.a3.remove(doc);
-    for (let i = 0; i < 100; i++) w.a3.add([21], 'Invoice', 'another type', { type: '.TXT' });
+    for (let i = 0; i < matches; i++) w.a3.add([21], 'Invoice', 'another type', { type: '.TXT' });
     expect(await w.sync({ now: w.tomorrow() })).toMatchObject({ complete: true });
 
     expect(w.landed.at(-1)).toMatchObject({ change: 'delete', itemId: id, reason: 'deleted' });
     expect(w.mirror().has(id)).toBe(false);
+  });
+
+  it('keeps a downloadable landed file when a capped title search cannot confirm a move', async () => {
+    const w = await world();
+    const doc = w.a3.add([21], 'Invoice', 'original');
+    await w.bind('Facturas');
+    await w.sync();
+    const id = `${doc.Id}@21`;
+    const original = w.mirror().get(id);
+    expect(original).toBe('Recibidas/Invoice.pdf');
+
+    w.a3.edit(doc, { ContainersId: [11] });
+    for (let i = 0; i < 101; i++) w.a3.add([21], 'Invoice', 'another type', { type: '.TXT' });
+    const before = w.a3.calls.length;
+    expect(await w.sync({ now: w.tomorrow() })).toMatchObject({ complete: true });
+
+    expect(w.a3.calls.slice(before).some(({ method, body }) => method === 'Download' && body.documentId === doc.Id)).toBe(true);
+    expect(w.mirror().get(id)).toBe(original);
   });
 
   it('checks suffix collisions and keeps the chosen name on later syncs', async () => {
