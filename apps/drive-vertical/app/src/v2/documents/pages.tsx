@@ -14,16 +14,27 @@ export function Pages<T>({
   children: (row: T) => ReactNode;
   label: string;
 }) {
-  const [depth, setDepth] = useState(1);
+  const [{ depth, previous }, setPage] = useState<{ depth: number; previous?: T[] }>({ depth: 1 });
   const { data, loading, error, hasMore } = useRead(space, query, depth);
+  const rows = loading ? previous : data;
+  const paging = loading && previous !== undefined;
   return (
     <>
       <ReadError space={space} name={label} error={error} />
-      {data?.map(children)}
-      {loading ? (
+      {rows?.map(children)}
+      {loading && !paging ? (
         <Loading />
-      ) : hasMore && !error ? (
-        <wa-button onClick={() => setDepth(depth + 1)}>More {label}</wa-button>
+      ) : paging || (hasMore && !error) ? (
+        // Web Awesome blocks activation while loading. Native disabled would drop focus.
+        <wa-button
+          loading={paging}
+          aria-disabled={paging ? 'true' : undefined}
+          onClick={() => {
+            if (!loading) setPage({ depth: depth + 1, previous: data });
+          }}
+        >
+          More {label}
+        </wa-button>
       ) : !error && !data?.length ? (
         <small className="row">No {label}</small>
       ) : null}
