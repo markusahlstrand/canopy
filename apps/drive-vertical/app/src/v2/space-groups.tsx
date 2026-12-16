@@ -4,8 +4,7 @@ import type { Space } from './data';
 const groups = ['Not sorted', 'Personal', 'Work'] as const;
 type Group = (typeof groups)[number];
 
-// The task read identifies the viewer inside this space, even when /me has
-// no principal on the default site. Preferences never enter request headers.
+// Each space has its own viewer identity. Preferences never enter request headers.
 function keyFor(space: Space) {
   return JSON.stringify(['canopy.v2.group', space.site.slug, space.viewer]);
 }

@@ -51,17 +51,14 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   }, [dark]);
   useEffect(() => {
     for (const space of spaces) {
-      if (space.site.current && login.principal) {
-        space.viewer = login.principal;
-        space.emit();
-      } else
-        void whoami(space.site.slug).then(
-          (me) => {
-            space.viewer = me.principal ?? undefined;
-            space.emit();
-          },
-          () => {},
-        );
+      // "current" follows the v1 site selection, while login uses the hostname default.
+      void whoami(space.site.slug).then(
+        (me) => {
+          space.viewer = me.principal ?? undefined;
+          space.emit();
+        },
+        () => {},
+      );
     }
     const refresh = () => setDay(today());
     const timer = setInterval(refresh, 60000);
@@ -76,7 +73,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       document.removeEventListener('visibilitychange', refresh);
       spaces.forEach((s) => s.close());
     };
-  }, [spaces, login]);
+  }, [spaces]);
   const unsaved = spaces.some((s) => s.unsaved);
   useLeaveWarning(unsaved);
   const groups = useGroups();
