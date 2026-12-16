@@ -18,9 +18,13 @@
  *   Qonto's cap of 10,000 results per query never truncates a long history. Qonto does not document
  *   whether attaching a receipt bumps `updated_at`, so once a day the last {@link RECHECK_MS} are
  *   read again.
+ * - **A failed call is recovered from.** It keeps what it landed and loses what it meant to remember,
+ *   so the state here can be older than the drive. The drive says which content a file shows now,
+ *   and the next content replaces that, if it was this connection's own. A person's is never replaced.
+ * - **One refused item does not stop the rest.** It is shown on its folder and tried again daily.
  * - **The presigned file URLs** last 30 minutes and are read in the call that listed them.
  */
-import { FILE_SOURCE_MAX_FILE_BYTES, fileSourceChange, fileSourceUpsertAnswer, type FileSourceChange } from '@substrat-run/contracts';
+import { errorCodeOf, FILE_SOURCE_MAX_FILE_BYTES, fileSourceChange, fileSourceUpsertAnswer, isScopeGateRefusal, type FileSourceChange } from '@substrat-run/contracts';
 import { connectorUploadBody, deadlineFetch, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { createQontoClient, QontoError, qontoSecret, type QontoAttachment, type QontoBankAccount, type QontoClient, type QontoTransaction } from './client.js';
 
@@ -33,8 +37,30 @@ export const OVERLAP_MS = 24 * 60 * 60 * 1000;
 export const RECHECK_MS = 45 * 24 * 60 * 60 * 1000;
 const RECHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 60_000;
+/**
+ * How long one call goes on landing. The platform holds a binding's lease for 15 minutes; stopping
+ * well inside it means no other call has read Qonto since this one started, so a version this one
+ * finds in the drive is never newer than what it is about to land.
+ */
+export const CALL_MS = 10 * 60 * 1000;
+/**
+ * More items newly refused in one pass than this is not about the items: the sweep fails as a whole.
+ * Those refused before are not counted: however many there are, they must not stop the pass that
+ * tries them again.
+ */
+export const MAX_REFUSED = 50;
 
-export interface QontoSyncOptions { apiBase?: string; now?: () => Date; budget?: number }
+export interface QontoSyncOptions {
+  apiBase?: string;
+  now?: () => Date;
+  budget?: number;
+  /**
+   * The vertical's operation that records how a folder's check went (`{ folderId, changes, error }`).
+   * With it, a refused item is shown on its folder and the sweep carries on; without it nobody would
+   * see the refusal, so it fails the sweep.
+   */
+  folderCheckedOperation?: string;
+}
 export interface QontoSyncResult { changes: number; complete: boolean }
 
 const PROGRESS_KEY = 'qonto:progress';
@@ -43,14 +69,34 @@ const folderKey = (path: string) => `qonto:folder:${path}`;
 
 interface StreamCursor { pass: string; from?: string; page: number }
 interface Progress {
-  pass?: { startedAt: string; done: string[]; recheck: boolean };
+  pass?: { startedAt: string; done: string[]; recheck: boolean; refused?: number };
   streams: Record<string, StreamCursor>;
   lastRecheck?: string;
+  /** Items the drive refused or Qonto no longer serves, by item id, until they land or are gone. */
+  refused?: Record<string, Refused>;
+  /** Folders now showing a refusal, so it can be cleared. */
+  told?: string[];
 }
+interface Refused { stream: string; from: string | null; path: string; error: string; at: string }
 interface ItemEntry { path: string; fingerprint: string; attachmentId: string | null; tooLarge?: boolean; attachments?: string[] }
 
 /** Stops the call cleanly, keeping everything landed so far. */
 class StopForNow extends Error {}
+
+/** A failure about one item, not the call: the drive refused it, or Qonto has no such file any more. */
+const aboutTheItem = (error: unknown) => error instanceof QontoError
+  ? error.status === 404 || error.status === 410
+  : !isScopeGateRefusal(error) && ['conflict', 'validation_failed'].includes(errorCodeOf(error) ?? '');
+const reasonOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 200);
+const dirOf = (path: string) => path.slice(0, path.lastIndexOf('/'));
+const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+
+/** The content the drive says the file shows; `undefined` from a drive that does not say. */
+function currentOf(answer: unknown): { attachmentId: string | null; landed: boolean } | undefined {
+  const current = (answer as { current?: { attachmentId?: unknown; landed?: unknown } | null } | null)?.current;
+  if (!current || typeof current.landed !== 'boolean') return undefined;
+  return { attachmentId: typeof current.attachmentId === 'string' ? current.attachmentId : null, landed: current.landed };
+}
 
 // ── naming ───────────────────────────────────────────────────────────────────
 
@@ -92,7 +138,8 @@ function clientOf(ctx: ScopedConnectionContext, options: Pick<QontoSyncOptions, 
 interface Stream { key: string; read(cursor: StreamCursor): Promise<boolean> }
 
 export async function syncQontoContext(ctx: ScopedConnectionContext, options: QontoSyncOptions = {}): Promise<QontoSyncResult> {
-  const now = options.now?.() ?? new Date();
+  const clock = () => options.now?.() ?? new Date();
+  const now = clock();
   let spent = 0;
   const limit = options.budget ?? OUTBOUND_BUDGET;
   const bounded = deadlineFetch(ctx.fetch, REQUEST_TIMEOUT_MS);
@@ -106,6 +153,11 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
 
   const invoke = (change: FileSourceChange) => ctx.invoke(ctx.scope.operation!, fileSourceChange.parse(change));
   const connectionId = ctx.connection.id;
+  const progress = ((await ctx.state.get(PROGRESS_KEY)) as Progress | undefined) ?? { streams: {} };
+  const save = () => ctx.state.put(PROGRESS_KEY, progress);
+  const refused = (progress.refused ??= {});
+  /** The stream being read and where its page started: where a refused item is found again. */
+  let reading: { stream: string; from: string | null } = { stream: '', from: null };
   const getItem = async (id: string) => (await ctx.state.get(itemKey(id))) as ItemEntry | undefined;
 
   const ensureFolders = async (dir: string) => {
@@ -124,27 +176,64 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
     const prior = await getItem(item.id);
     if (prior && prior.fingerprint === item.fingerprint && (prior.attachmentId || prior.tooLarge)) return;
     const path = prior?.path ?? `${item.dir}/${item.name}`;
-    const name = path.slice(path.lastIndexOf('/') + 1);
-    await ensureFolders(path.slice(0, path.lastIndexOf('/')));
+    const name = baseName(path);
+    await ensureFolders(dirOf(path));
     const tooLarge = item.size !== null && item.size > FILE_SOURCE_MAX_FILE_BYTES;
     // Bytes first: a call stopped by its budget must not leave an empty file showing in the drive.
     const bytes = tooLarge ? null : await item.bytes();
+    if (clock().getTime() - now.getTime() > CALL_MS) throw new StopForNow();
     const answer = await invoke({ change: 'upsert', connectionId, itemId: item.id, kind: 'file', path, name, previousPath: null, size: item.size, contentType: item.contentType, lastModifiedAt: item.modified, webUrl: null, content: tooLarge ? 'too-large' : 'follows' });
     changes++;
     const entry: ItemEntry = { path, fingerprint: item.fingerprint, attachmentId: prior?.attachmentId ?? null, tooLarge, ...extra };
     const target = fileSourceUpsertAnswer.safeParse(answer);
     if (bytes && target.success && target.data.entity) {
       const record = await ctx.attachments.upload({ entity: target.data.entity, filename: name, contentType: item.contentType, visibility: 'internal', body: connectorUploadBody(bytes) });
-      await invoke({ change: 'content', connectionId, itemId: item.id, kind: 'file', path, name, attachment: record, replaces: entry.attachmentId });
+      // This connection's own version is the one replaced, whichever call landed it; what a person
+      // wrote is not named, so the drive refuses to write over it.
+      const current = currentOf(answer);
+      const replaces = current?.landed ? current.attachmentId : entry.attachmentId;
+      await invoke({ change: 'content', connectionId, itemId: item.id, kind: 'file', path, name, attachment: record, replaces });
       entry.attachmentId = record.id;
     }
     await ctx.state.put(itemKey(item.id), entry);
   };
 
+  /** Land one item; when the failure is about that item alone, record it and carry on with the rest. */
+  const eachItem = async (id: string, path: string, land: () => Promise<void>) => {
+    try {
+      await land();
+      delete refused[id];
+    } catch (error) {
+      if (!options.folderCheckedOperation || !aboutTheItem(error)) throw error;
+      if (!refused[id]) pass.refused = (pass.refused ?? 0) + 1;
+      refused[id] = { ...reading, path: (await getItem(id))?.path ?? path, error: reasonOf(error), at: now.toISOString() };
+      if ((pass.refused ?? 0) > MAX_REFUSED) throw error;
+    }
+  };
+
+  /** Show each refused item on its folder, and clear the folders whose items have all landed. */
+  const tellFolders = async () => {
+    if (!options.folderCheckedOperation) return;
+    const byFolder = new Map<string, Refused[]>((progress.told ?? []).map((dir) => [dir, []]));
+    for (const item of Object.values(refused)) byFolder.set(dirOf(item.path), [...(byFolder.get(dirOf(item.path)) ?? []), item]);
+    for (const [dir, items] of byFolder) {
+      // An item can be refused before anything landed in its folder.
+      await ensureFolders(dir);
+      // Landing a folder again changes nothing and answers which one it is.
+      const answer = await invoke({ change: 'upsert', connectionId, itemId: `folder:${dir}`, kind: 'folder', path: dir, name: baseName(dir), previousPath: null, size: null, contentType: null, lastModifiedAt: null, webUrl: null, content: null });
+      const folder = fileSourceUpsertAnswer.parse(answer).entity;
+      if (!folder) throw new Error(`the drive names no folder for ${dir}`);
+      const error = items.length ? `${items.length === 1 ? '1 item was' : `${items.length} items were`} not updated. ${items.map((i) => `${baseName(i.path)}: ${i.error}`).join('; ')}`.slice(0, 500) : null;
+      await ctx.invoke(options.folderCheckedOperation, { folderId: folder.entityId, changes: 0, error });
+    }
+    progress.told = [...byFolder].filter(([, items]) => items.length).map(([dir]) => dir);
+  };
+
   const landDocument = (id: string, dir: string, stem: string, attachmentId: string | null | undefined, modified: string | null) => {
     // A client invoice's file is generated after the invoice; the overlap finds it next pass.
     if (!attachmentId) return Promise.resolve();
-    return getItem(id).then(async (prior) => {
+    return eachItem(id, `${dir}/${stem}`, async () => {
+      const prior = await getItem(id);
       if (prior?.fingerprint === attachmentId && prior.attachmentId) return;
       const file = await client.attachment(attachmentId);
       await landFile(fileItem(id, dir, stem, file, attachmentId, modified));
@@ -166,17 +255,18 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
     const json = new TextEncoder().encode(`${JSON.stringify(record, null, 2)}\n`);
     const prior = await getItem(id);
     // Bumped by the receipt list too, in case attaching one leaves `updated_at` alone.
-    await landFile({ id, dir, name: `${stem}.json`, fingerprint: `${tx.updated_at}|${attachments.join(',')}`, contentType: 'application/json', size: json.byteLength, modified: tx.settled_at ?? tx.emitted_at, bytes: async () => json }, { attachments });
+    await eachItem(id, `${dir}/${stem}.json`, () => landFile({ id, dir, name: `${stem}.json`, fingerprint: `${tx.updated_at}|${attachments.join(',')}`, contentType: 'application/json', size: json.byteLength, modified: tx.settled_at ?? tx.emitted_at, bytes: async () => json }, { attachments }));
     // A receipt taken off the transaction goes first, so its name is free for the next one.
     for (const gone of (prior?.attachments ?? []).filter((a) => !attachments.includes(a))) {
       const held = await getItem(`att:${gone}`);
       if (!held) continue;
-      await invoke({ change: 'delete', connectionId, itemId: `att:${gone}`, kind: 'file', path: held.path, name: held.path.slice(held.path.lastIndexOf('/') + 1), reason: 'deleted' });
+      await invoke({ change: 'delete', connectionId, itemId: `att:${gone}`, kind: 'file', path: held.path, name: baseName(held.path), reason: 'deleted' });
       await ctx.state.put(itemKey(`att:${gone}`), null);
       changes++;
     }
     for (const [index, file] of files.entries()) {
-      await landFile(fileItem(`att:${file.id}`, dir, index === 0 ? stem : `${stem} (${shortId(file.id)})`, file, file.id, tx.settled_at ?? tx.emitted_at));
+      const item = fileItem(`att:${file.id}`, dir, index === 0 ? stem : `${stem} (${shortId(file.id)})`, file, file.id, tx.settled_at ?? tx.emitted_at);
+      await eachItem(item.id, `${dir}/${item.name}`, () => landFile(item));
     }
   };
 
@@ -224,14 +314,13 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
       for (const r of rows) {
         const [month = '00', year = '0000'] = r.period.split('-');
         const account = accounts.find((a) => a.id === r.bank_account_id);
-        await landFile({ id: `statement:${r.id}`, dir: `Statements/${year}`, name: `${year}-${month} ${clean(account?.name, 'Account')} (${shortId(r.id)}).${extensionOf(r.file.file_name, r.file.file_content_type)}`, fingerprint: r.id, contentType: r.file.file_content_type || 'application/pdf', size: r.file.file_size ?? null, modified: null, bytes: () => client.download(r.file.file_url) });
+        const id = `statement:${r.id}`, dir = `Statements/${year}`, name = `${year}-${month} ${clean(account?.name, 'Account')} (${shortId(r.id)}).${extensionOf(r.file.file_name, r.file.file_content_type)}`;
+        await eachItem(id, `${dir}/${name}`, () => landFile({ id, dir, name, fingerprint: r.id, contentType: r.file.file_content_type || 'application/pdf', size: r.file.file_size ?? null, modified: null, bytes: () => client.download(r.file.file_url) }));
       }
       return paged(c, rows);
     } },
   ];
 
-  const progress = ((await ctx.state.get(PROGRESS_KEY)) as Progress | undefined) ?? { streams: {} };
-  const save = () => ctx.state.put(PROGRESS_KEY, progress);
   const recheckDue = !progress.lastRecheck || now.getTime() - Date.parse(progress.lastRecheck) >= RECHECK_EVERY_MS;
   const pass = (progress.pass ??= { startedAt: now.toISOString(), done: [], recheck: recheckDue });
 
@@ -247,9 +336,16 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
         cursor = { pass: pass.startedAt, page: 1, ...(held?.from ? { from: held.from } : {}) };
         const floor = new Date(now.getTime() - RECHECK_MS).toISOString();
         if (isTx && pass.recheck && cursor.from && cursor.from > floor) cursor.from = floor;
+        // Back to where each refused item was read, so it is tried again.
+        if (pass.recheck) for (const item of Object.values(refused)) {
+          if (item.stream !== stream.key || !cursor.from) continue;
+          if (item.from === null) delete cursor.from;
+          else if (item.from < cursor.from) cursor.from = item.from;
+        }
       }
       progress.streams[stream.key] = cursor;
       for (let finished = false; !finished;) {
+        reading = { stream: stream.key, from: cursor.from ?? null };
         finished = await stream.read(cursor);
         await save();
       }
@@ -260,12 +356,18 @@ export async function syncQontoContext(ctx: ScopedConnectionContext, options: Qo
     }
   } catch (error) {
     if (error instanceof StopForNow || (error instanceof QontoError && error.status === 429)) {
+      await tellFolders();
       await save();
       return { changes, complete: false };
     }
     throw error;
   }
-  if (pass.recheck) progress.lastRecheck = pass.startedAt;
+  if (pass.recheck) {
+    progress.lastRecheck = pass.startedAt;
+    // This pass read everything refused before it again: what it did not meet, Qonto no longer has.
+    for (const [id, item] of Object.entries(refused)) if (item.at < pass.startedAt) delete refused[id];
+  }
+  await tellFolders();
   delete progress.pass;
   await save();
   return { changes, complete: true };

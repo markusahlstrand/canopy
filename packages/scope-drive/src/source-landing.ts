@@ -9,8 +9,18 @@ type Folder = { id: string; parent_id: string; path: string };
 type File = { id: string; folder_id: string; name: string; state: string; current_version_id: string | null };
 const ref = (entityType: string, entityId: string) => ({ entityType, entityId });
 
-/** Land source identities into ordinary drive rows; repeats preserve ids and version history. */
-export async function landSourceChange(ctx: OperationContext, change: FileSourceChange): Promise<{ entity?: { entityType: string; entityId: string }; ok?: boolean }> {
+/** The content a file shows now, and whether this connection landed it (or a person, or a send, wrote it). */
+type Current = { attachmentId: string | null; landed: boolean };
+type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean; current?: Current | null };
+
+/**
+ * Land source identities into ordinary drive rows; repeats preserve ids and version history.
+ *
+ * A file's upsert also answers its `current` content. A connector call that fails keeps what it
+ * landed here and loses everything it meant to remember, so what the connector holds can be older
+ * than the file: `current` is how it learns which version its next `content` really replaces.
+ */
+export async function landSourceChange(ctx: OperationContext, change: FileSourceChange): Promise<Landed> {
   assertAllowed(await ctx.check(DRIVE_PERM.landSource));
   const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId])[0];
   if (held && held.kind !== change.kind) throw substratError('conflict', 'source item changed kind');
@@ -56,7 +66,13 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
       ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [file.id]);
       return { ok: true };
     }
-    if ((current?.blob_ref ?? null) !== change.replaces) throw substratError('conflict', 'stale source content: current version changed');
+    // `replaces` names the content the connector last knew. The same bytes under another attachment
+    // id are that content: a retry that landed nothing (above) left the connector holding the id of
+    // its own upload, not the one this file kept.
+    const replacesCurrent = (current?.blob_ref ?? null) === change.replaces || (!!currentBytes && !!change.replaces && ctx.sql.query<{ sha256: string }>(
+      "SELECT sha256 FROM _substrat_attachments WHERE id = ? AND entity_type = 'file' AND entity_id = ?", [change.replaces, file.id],
+    )[0]?.sha256 === currentBytes.sha256);
+    if (!replacesCurrent) throw substratError('conflict', 'stale source content: current version changed');
     const id = ulid();
     ctx.sql.exec(`INSERT INTO drive_file_versions (id, file_id, source, blob_ref, mime, size, created_at, created_by)
       VALUES (?, ?, 'blob', ?, ?, ?, ?, ?)`, [id, file.id, change.attachment.id, attachment.content_type, attachment.size, now, ctx.principal]);
@@ -132,5 +148,8 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     ctx.emit({ type: 'drive.file-written', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, current_version_id: null } });
   }
   remember(id, change.content === 'too-large' ? 'too-large' : change.content === null ? 'at-source' : 'ready');
-  return { entity: ref('file', id) };
+  const shown = ctx.sql.query<{ blob_ref: string | null; created_by: string }>(
+    'SELECT v.blob_ref, v.created_by FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ?', [id],
+  )[0];
+  return { entity: ref('file', id), current: shown ? { attachmentId: shown.blob_ref, landed: shown.created_by === ctx.principal } : null };
 }

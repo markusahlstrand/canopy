@@ -61,6 +61,31 @@ it('keeps item and version identity on redelivery and appends changed content', 
   expect((await get()).file.id).toBe(first.entity.entityId);
 });
 
+it('says what a file shows now, and takes `replaces` by content: an id a retry left behind still names it', async () => {
+  const w = await world();
+  const input = w.upsert('doc', 'Invoice.txt');
+  const { entity } = await w.land(input);
+  const put = (text: string, by = w.bytes) => by.upload({ entity, filename: input.name, contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode(text) });
+  const content = (attachment: Awaited<ReturnType<typeof put>>, replaces: string | null) => w.land({ ...input, change: 'content' as const, attachment, replaces });
+  const current = async () => (await w.land<{ current: unknown }>(input)).current;
+  expect(await current()).toBeNull();
+  const first = await put('first'), again = await put('first');
+  await content(first, null);
+  // The connector's call failed, and its retry landed the same bytes as another attachment.
+  await content(again, null);
+  expect(await current()).toEqual({ attachmentId: first.id, landed: true });
+  const second = await put('second');
+  await content(second, again.id);
+  expect(await current()).toEqual({ attachmentId: second.id, landed: true });
+  // An older content is still stale, whichever of its ids names it, and so is one never landed.
+  for (const stale of [first.id, again.id, null, (await put('third')).id]) await expect(content(await put('late'), stale)).rejects.toThrow('stale source content');
+  // A person's version is not this connection's, and nothing the source knew replaces it.
+  const mine = await put('mine');
+  await w.human.invoke('drive/record-version', { fileId: entity.entityId, location: { source: 'blob', blobRef: mine.id } });
+  expect(await current()).toEqual({ attachmentId: mine.id, landed: false });
+  await expect(content(await put('fourth'), second.id)).rejects.toThrow('stale source content');
+});
+
 it('deletes only the named item, frees its name, and restores its identity', async () => {
   const w = await world();
   const folder = await w.land(w.upsert('folder', 'Invoices', 'folder'));

@@ -510,7 +510,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A connector lands one item at a time; people are never granted this key. */
   'drive/land-source-change': {
     summary: 'Land a file-source change by its stable source identity',
-    permission: 'drive:land-source', input: sourceChangeInput, output: z.object({ entity: z.object({ entityType: z.string(), entityId: z.string() }).optional(), ok: z.boolean().optional() }),
+    permission: 'drive:land-source', input: sourceChangeInput, output: z.object({ entity: z.object({ entityType: z.string(), entityId: z.string() }).optional(), ok: z.boolean().optional(),
+      /** A file's content now, answered to its upsert: what the next `content` replaces. `landed`: this connection wrote it. */
+      current: z.object({ attachmentId: z.string().nullable(), landed: z.boolean() }).nullable().optional() }),
   },
   /** The file source this space is connected to, or null; what members need to know what they may do here. */
   'drive/get-source': {
