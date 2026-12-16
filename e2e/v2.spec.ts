@@ -7,8 +7,15 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
     { name: 'Studio', slug: 'studio', icon: 'folder' },
   ];
   await page.clock.setFixedTime(new Date(2026, 5, 16, 9));
-  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
-  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/me', (r) =>
+    r.fulfill({
+      json: { principal: r.request().headers()['x-site'] === 'studio' ? viewer : 'ada', user: { name: 'Ada Green' } },
+    }),
+  );
+  await page.route('**/api/sites', (r) => {
+    const current = r.request().headers()['x-site'] ?? 'home';
+    return r.fulfill({ json: sites.map((site) => ({ ...site, current: site.slug === current })) });
+  });
   await page.route('**/api/flow-deliveries*', (r) =>
     r.fulfill({ json: { deliveries: [{ space: 'studio', fileName: 'Garden plans.pdf', flowName: 'Design review' }] } }),
   );
@@ -145,11 +152,15 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByText('Dark mode', { exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
+  await page.goto('/v2/tasks?site=studio');
   await page.getByText(/Sort spaces · 1 not sorted/).click();
   const studio = page.getByRole('combobox', { name: 'Studio' });
   await studio.click();
   await page.getByRole('option', { name: 'Work', exact: true }).click();
-  await page.reload();
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem(JSON.stringify(['canopy.v2.group', 'studio', 'p2']))))
+    .toBe('Work');
+  await page.goto('/v2/tasks?site=home');
   await page.getByText('Work', { exact: true }).first().click();
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);
@@ -352,4 +363,55 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await expect(row).toHaveCount(0);
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('v2 nested history restores the route, filter and draft without background agenda reads', async ({ page }) => {
+  await signIn(page);
+  const operations: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/reads'))
+      for (const read of request.postDataJSON().reads) operations.push(read.operation);
+    if (request.url().includes('/api/flow-deliveries')) operations.push('approvals');
+  });
+  const path = '/v2/tasks/open/list?date=2026-06-15&title=A%20B';
+  await page.goto(path);
+  const input = page.getByRole('textbox', { name: 'New task' });
+  await expect(input).toBeVisible();
+  await page.reload();
+  await expect(input).toBeVisible();
+  expect(new Set(operations)).toEqual(new Set(['drive/list-tasks']));
+  await input.fill('Remember this draft');
+  await page.getByText('Work', { exact: true }).first().click();
+  await page.getByRole('link', { name: 'Inbox' }).press('Enter');
+  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(path);
+  await expect(page.locator('wa-button[aria-pressed=true]')).toHaveText('Work');
+  await page.goForward();
+  await expect(page).toHaveURL('/v2/inbox');
+  await page.getByRole('link', { name: 'Tasks' }).click();
+  await expect(page).toHaveURL(path);
+  await page.getByText('All', { exact: true }).first().click();
+  await expect(input).toHaveValue('Remember this draft');
+});
+
+test('task draft survives navigation and a transient first read', async ({ page }, info) => {
+  await signIn(page);
+  await page.goto('/v2/tasks');
+  const input = page.getByRole('textbox', { name: 'New task' });
+  const name = info.project.name + ' Transplant';
+  await input.fill(name);
+  await input.press('Enter');
+  await page.getByRole('button', { name: new RegExp(name) }).click();
+  const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+  await notes.fill('Keep this draft');
+  await page.getByRole('link', { name: 'Inbox' }).click();
+  await page.route('**/api/reads', (r) => r.fulfill({ status: 503, json: {} }));
+  await page.goBack();
+  await expect(page.getByText(/Tasks · Could not refresh/)).toBeVisible();
+  await expect(notes).toHaveValue('Keep this draft');
+  await page.unroute('**/api/reads');
+  await page.getByText('Refresh', { exact: true }).first().click();
+  await expect(page.getByText(/Tasks · Could not refresh/)).toHaveCount(0);
+  await expect(notes).toHaveValue('Keep this draft');
 });

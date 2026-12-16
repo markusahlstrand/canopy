@@ -119,13 +119,6 @@ small,
   display: grid;
   gap: var(--wa-space-s);
 }
-time {
-  min-width: 4rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--wa-color-brand-on-quiet);
-  font-weight: 600;
-}
-.add,
 wa-callout {
   margin-top: var(--wa-space-l);
 }
@@ -133,25 +126,13 @@ wa-input,
 wa-select {
   min-width: 0;
 }
-.add wa-select {
-  width: 11rem;
-}
 @media (max-width: 48rem) {
   .links {
     grid-template-columns: 1fr 1fr;
   }
-  .add wa-input {
-    flex-basis: 100%;
-  }
-  .add wa-select {
-    flex: 1;
-  }
   .row {
     padding: var(--wa-space-s);
   }
-}
-.entry + .entry {
-  border-top: 1px solid var(--wa-color-surface-border);
 }
 wa-avatar {
   --size: 2.25rem;
@@ -184,49 +165,43 @@ wa-avatar {
     grid-template-columns: 1fr;
   }
 }
-.search {
-  margin-top: var(--wa-space-s);
+dialog {
+  color: var(--wa-color-text-normal);
+  background: var(--wa-color-surface-default);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  padding: var(--wa-space-l);
 }
-.open-task,
-.fold {
-  display: flex;
-  align-items: center;
-  gap: var(--wa-space-xs);
-  color: inherit;
-  font: inherit;
-  background: transparent;
-  padding: 0;
-  border: 0;
-  text-align: left;
-  cursor: pointer;
+dialog[open] {
+  display: grid;
+  align-content: start;
+  gap: var(--wa-space-m);
 }
-.entry > .row {
-  padding-block: 0;
-  padding-right: 0;
+dialog::backdrop {
+  background: var(--wa-color-overlay-modal);
 }
-.open-task {
-  padding: var(--wa-space-m);
-  padding-left: 0;
-}
-.open-task svg {
-  color: var(--wa-color-text-quiet);
-}
-.entry > .row:has(.open-task:hover),
-.fold:hover {
-  color: var(--wa-color-brand-on-quiet);
-  background: var(--wa-color-brand-fill-quiet);
-  border-radius: var(--wa-border-radius-m);
-}
-.open-task:focus-visible,
-.fold:focus-visible {
-  outline: 2px solid var(--wa-color-focus);
-  outline-offset: 2px;
+dialog.side-panel {
+  box-sizing: border-box;
+  margin: 0 0 0 auto;
+  height: 100dvh;
+  max-height: none;
+  max-width: 100%;
+  width: 32rem;
+  border-radius: 0;
 }
 @media (max-width: 48rem) {
   html {
     scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
   }
-  .open-task {
-    padding: var(--wa-space-s) var(--wa-space-s) var(--wa-space-s) 0;
+  dialog.side-panel {
+    width: 100%;
   }
+}
+
+.canopy wa-button:is(:not([variant]), [variant='neutral']) {
+  --wa-color-fill-loud: var(--wa-color-surface-lowered);
+  --wa-color-on-loud: var(--wa-color-text-normal);
+}
+.canopy wa-button:is(:not([variant]), [variant='neutral']):is(:not([appearance]), [appearance='filled'])::part(base) {
+  border-color: var(--wa-color-surface-border);
 }

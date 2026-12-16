@@ -1,36 +1,21 @@
+import { createContext, useContext, useEffect, useMemo } from 'react';
 import { connect, type ReadOf } from '@substrat-run/app-client';
-import { ApiError, createClient, reads, type DriveClient } from './api.generated';
-import { addDays } from '../schedule-dates';
+import { ApiError, createClient, type DriveClient } from './api.generated';
 import type { Site } from '../api';
+export { reads } from './api.generated';
 
-type List = Awaited<ReturnType<DriveClient['listTasks']>>;
-type Calendar = Awaited<ReturnType<DriveClient['calendar']>>;
-export type Task = Pick<
-  List['tasks'][number],
-  | 'id'
-  | 'title'
-  | 'notes'
-  | 'status'
-  | 'due'
-  | 'recurrence'
-  | 'parentId'
-  | 'position'
-  | 'assignee'
-  | 'showFrom'
-  | 'showBefore'
-  | 'revision'
->;
-export type Draft = Parameters<DriveClient['createTask']>[0];
-type Patch = Partial<Pick<Task, 'title' | 'notes' | 'due' | 'status'>>;
-export type Change = {
-  key: string;
-  id: string;
-  title: string;
-  create?: Draft;
-  input?: string;
-  original?: Task;
-  refusal?: number;
-  update?: Patch & { taskId: string; revision: number };
+export type SectionProps = { visible: Space[]; day: string };
+export const Active = createContext(true);
+export const useActive = () => useContext(Active);
+
+export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
+export type Result<T> = {
+  space: Space;
+  data?: T;
+  denied?: boolean;
+  hasMore?: boolean;
+  total?: number;
+  loading: boolean;
   error?: string;
 };
 
@@ -39,65 +24,23 @@ export class Space {
   private saves = 0;
   private version = 0;
   private listeners = new Set<() => void>();
-  private stop: (() => void)[] = [];
-  private snapshot?: List;
-  events: Calendar['events'] = [];
-  errors = new Map<string, string>();
-  pending = new Map<string, Change>();
-  get viewer() {
-    return this.snapshot?.me;
+  private queues = new Map<string, { pending: ReadonlyMap<string, Change> }>();
+  viewer?: string;
+  get unsaved() {
+    return [...this.queues.values()].some((q) => q.pending.size);
   }
-  get writable() {
-    return !!this.snapshot?.canWrite;
+  queue<Q extends { pending: ReadonlyMap<string, Change> }>(name: string, make: () => Q): Q {
+    if (!this.queues.has(name)) this.queues.set(name, make());
+    return this.queues.get(name) as Q;
   }
-  get settings() {
-    return this.snapshot?.settings;
-  }
-  get loading() {
-    return !this.snapshot && !this.errors.has('Tasks');
-  }
-  get rows() {
-    const list = this.snapshot;
-    if (!list) return [];
-    const rows = new Map<string, Task>([...list.tasks, ...list.steps].map((t) => [t.id, t]));
-    for (const [id, change] of this.pending) {
-      if (change.create && !change.error) {
-        const {
-          title,
-          notes = '',
-          due = null,
-          parentId = null,
-          assignee = null,
-          showFrom = null,
-          showBefore = null,
-        } = change.create;
-        rows.set(id, {
-          id,
-          title,
-          notes,
-          due,
-          parentId,
-          assignee,
-          showFrom,
-          showBefore,
-          recurrence: change.create.recurrence
-            ? { ...change.create.recurrence, interval: change.create.recurrence.interval ?? 1 }
-            : null,
-          position: null,
-          status: 'needs-action',
-          revision: 0,
-        });
-      }
-      const row = rows.get(id);
-      if (row && !change.error) rows.set(id, { ...row, ...change.update });
-    }
-    return [...rows.values()];
+  saved() {
+    this.saves++;
   }
   constructor(readonly site: Site) {
     // A browser socket cannot send the x-site header used by HTTP reads.
     this.connection = connect(this.client(), { signals: '/api/reads?site=' + encodeURIComponent(site.slug) });
   }
-  private client(key?: string) {
+  client(key?: string) {
     const headers: Record<string, string> = { 'x-site': this.site.slug };
     if (key) headers['Idempotency-Key'] = key;
     return createClient({ headers: () => headers });
@@ -109,7 +52,7 @@ export class Space {
     };
   };
   revision = () => this.version;
-  private emit() {
+  emit() {
     this.version++;
     this.listeners.forEach((fn) => fn());
   }
@@ -117,7 +60,10 @@ export class Space {
 
   // Only one read in flight per source. A save invalidates even a response
   // already on its way, including its token.
-  private watch<T>(name: string, query: ReadOf<T>, land: (value?: T) => void) {
+  watch<T>(query: ReadOf<T>, land: (value: Result<T>) => void, pages = 1) {
+    let data: T | undefined;
+    let hasMore = false,
+      total: number | undefined;
     const live = this.connection.live(query);
     let busy = false,
       again = false,
@@ -134,97 +80,106 @@ export class Space {
         again = false;
         const before = this.saves;
         try {
-          const result = await live.read({ have: before === tokenForSave ? token : undefined });
+          const result = await live.read({ pages, have: before === tokenForSave ? token : undefined });
           if (stopped) return;
           if (before !== this.saves) {
             again = true;
             continue;
           }
-          if (!result.same) land(result.data as T);
+          if (!result.same) {
+            data = result.data as T;
+            hasMore = result.hasMore;
+            total = result.total;
+          }
           tokenForSave = before;
           token = result.token;
-          this.errors.delete(name);
+          land({ space: this, data, hasMore, total, loading: false });
         } catch (error) {
           if (stopped) return;
           const { status } = error as { status: number };
           const denied = [401, 403, 404, 410].includes(status);
           if (denied) {
             token = undefined;
-            land();
+            data = undefined;
           }
-          this.errors.set(
-            name,
-            status === 401 ? 'Sign in again in another tab, then refresh.' : denied ? 'Access refused' : 'Could not refresh',
-          );
+          land({
+            space: this,
+            data,
+            denied,
+            loading: false,
+            error:
+              status === 401
+                ? 'Sign in again in another tab, then refresh.'
+                : denied
+                  ? 'Access refused'
+                  : 'Could not refresh',
+          });
         }
         this.emit();
       } while (again && !stopped);
       busy = false;
     };
     const off = live.onStale(ask);
-    this.stop.push(() => {
+    void ask();
+    return () => {
       stopped = true;
       off();
-    });
-    void ask();
-  }
-  start(day: string) {
-    this.watch('Tasks', reads.listTasks({}), (value) => {
-      this.snapshot = value;
-    });
-    this.calendar(day);
-  }
-  calendar(day: string) {
-    if (this.stop.length > 1) this.stop.pop()?.();
-    this.events = [];
-    this.watch('Agenda', reads.calendar({ from: addDays(day, -1), to: addDays(day, 2) }), (value) => {
-      this.events = value?.events ?? [];
-    });
+    };
   }
   close() {
-    this.stop.forEach((fn) => fn());
     this.connection.close();
   }
-  add(create: Draft, input = create.title) {
-    const key = crypto.randomUUID();
-    void this.send({ key, id: key, title: create.title, create, input });
+}
+
+// Queries are generated serializable descriptors. Keep the subscription when a
+// component constructs an equivalent descriptor or visible array on render.
+export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
+  const active = useActive();
+  const key = JSON.stringify([spaces.map((s) => s.site.slug), query, pages]);
+  const results = useMemo<Result<T>[]>(() => spaces.map((space) => ({ space, loading: true })), [key]);
+  useEffect(() => {
+    if (!active) return;
+    const stop = results.map((r, i) =>
+      r.space.watch(
+        query,
+        (result) => {
+          results[i] = result;
+        },
+        pages,
+      ),
+    );
+    return () => stop.forEach((f) => f());
+  }, [results, active]);
+  return results.slice();
+}
+export function useRead<T>(space: Space, query: ReadOf<T>, pages = 1) {
+  return useReads([space], query, pages)[0]!;
+}
+
+export class Queue<C extends Change> {
+  readonly pending = new Map<string, C>();
+  constructor(
+    readonly space: Space,
+    private execute: (api: DriveClient, change: C) => Promise<void>,
+  ) {}
+  get site() {
+    return this.space.site;
   }
-  edit(task: Task, patch: Patch) {
-    if (this.pending.has(task.id)) return;
-    void this.send({
-      key: crypto.randomUUID(),
-      id: task.id,
-      title: patch.title ?? task.title,
-      original: task,
-      update: { taskId: task.id, revision: task.revision, ...patch },
-    });
+  get optimistic() {
+    return [...this.pending.values()].filter((change) => !change.error);
   }
   discard(id: string) {
     this.pending.delete(id);
-    this.emit();
+    this.space.emit();
   }
-  send = async (change: Change) => {
-    const { id, create, update } = change;
-    if (change.refusal || !this.writable || (this.pending.has(id) && !this.pending.get(id)?.error)) return;
+  send = async (change: C) => {
+    const { id } = change;
+    if (change.refusal || (this.pending.has(id) && !this.pending.get(id)?.error)) return;
     this.pending.set(id, { ...change, error: undefined });
-    this.emit();
+    this.space.emit();
     try {
-      // Reusing the key on retry also covers a response lost after commit.
-      const api = this.client(change.key);
-      const answer = create
-        ? { ...(await api.createTask(create)), next: null, withdrawnTaskId: null }
-        : await api.updateTask({ ...update!, ...(update?.title ? { title: update.title.trim() } : {}) });
-      this.saves++;
-      const list = this.snapshot;
-      if (list) {
-        const { next, withdrawnTaskId } = answer;
-        // Reconcile against server rows only, even when the overlay hid one.
-        const keep = (t: Task) => t.id !== answer.id && t.id !== withdrawnTaskId && t.id !== next?.id;
-        list.tasks = list.tasks.filter(keep);
-        list.steps = list.steps.filter(keep);
-        (answer.parentId ? list.steps : list.tasks).push(answer);
-        if (next) list.tasks.push(next);
-      }
+      await this.execute(this.space.client(change.key), change);
+      this.space.saved();
       this.pending.delete(id);
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
@@ -240,8 +195,8 @@ export class Space {
             : (error instanceof Error && error.message) || 'The server refused this change.',
       });
     } finally {
-      this.emit();
-      this.refresh();
+      this.space.emit();
+      this.space.refresh();
     }
   };
 }

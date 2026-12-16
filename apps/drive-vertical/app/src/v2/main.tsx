@@ -1,52 +1,42 @@
 import { createRoot } from 'react-dom/client';
-import { useEffect, useState, useSyncExternalStore, useMemo, useRef } from 'react';
-import {
-  Sun,
-  Inbox,
-  CalendarDays,
-  ListChecks,
-  Files,
-  Brain,
-  ArrowLeft,
-  Ellipsis,
-  Clock,
-  CircleCheck,
-} from 'lucide-react';
+import { useEffect, useState, useSyncExternalStore, useMemo, useRef, lazy, Suspense } from 'react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft, Ellipsis } from 'lucide-react';
 import type {} from '@substrat-run/elements/jsx';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/user-menu';
 import '@substrat-run/elements/themes/base.css';
 import './elements/app-shell';
 import './theme.css';
-import { formatTime, formatLongDay, today, touches } from '../schedule-dates';
-import { listSites, whoami, flowDeliveries, LOGIN_URL, LOGOUT_URL, type DeliveryView } from '../api';
+import { formatLongDay, today } from '../schedule-dates';
+import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
+import { Active, Space } from './data';
+import { navigate, useLocation, RouteContext } from './route';
+import { Loading, Unavailable } from './ui';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { initialsOf } from '@substrat-run/elements/session';
 import { SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
-import { Space } from './data';
-import { Tasks, QuickAdd, useTaskEditor, SaveAction, RecoveredEditor } from './tasks';
-
 const pages = [
-  ['', 'My Day', Sun],
-  ['inbox', 'Inbox', Inbox],
-  ['calendar', 'Calendar', CalendarDays],
-  ['tasks', 'Tasks', ListChecks],
-  ['documents', 'Documents', Files],
-  ['memory', 'Memory', Brain],
+  ['my-day', 'My Day', Sun, lazy(() => import('./my-day'))],
+  ['inbox', 'Inbox', Inbox, lazy(() => import('./inbox'))],
+  ['calendar', 'Calendar', CalendarDays, lazy(() => import('./calendar'))],
+  ['tasks', 'Tasks', ListChecks, lazy(() => import('./tasks'))],
+  ['documents', 'Documents', Files, lazy(() => import('./documents'))],
+  ['memory', 'Memory', Brain, lazy(() => import('./memory'))],
 ] as const;
-const route = () => location.pathname.replace(/^\/v2\/?/, '').replace(/\/$/, '');
 const filters = ['All', 'Personal', 'Work'];
 type Login = Awaited<ReturnType<typeof whoami>>;
 
 function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const signingOut = useRef(false);
-  const [page, navigate] = useState(route);
+  const route = useLocation();
+  const page = route.section;
+  // Retain a mounted draft and the last subroute for every visited section.
+  const [visited, setVisited] = useState(() => new Map([[page, route]]));
+  if (visited.get(page)?.href !== route.href) setVisited(new Map(visited).set(page, route));
   const [day, setDay] = useState(today);
   const [filter, setFilter] = useState('All');
-  const [approvals, setApprovals] = useState<DeliveryView[]>();
-  const [failed, setFailed] = useState(false);
   const [dark, setDark] = useState(matchMedia('(prefers-color-scheme: dark)').matches);
   const watch = useMemo(
     () => (notify: () => void) => {
@@ -60,36 +50,18 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     document.documentElement.classList.toggle('wa-dark', dark);
   }, [dark]);
   useEffect(() => {
-    let ticket = 0;
-    let current = today();
-    spaces.forEach((s) => s.start(current));
-    function refresh() {
-      if (document.hidden) return;
-      if (current !== today()) {
-        current = today();
-        spaces.forEach((s) => s.calendar(current));
-        setDay(current);
-      }
-      const request = ++ticket;
-      flowDeliveries({ state: 'proposed' }).then(
-        (rows) => {
-          if (ticket === request) {
-            setApprovals(rows);
-            setFailed(false);
-          }
+    for (const space of spaces) {
+      // "current" follows the v1 site selection, while login uses the hostname default.
+      void whoami(space.site.slug).then(
+        (me) => {
+          space.viewer = me.principal ?? undefined;
+          space.emit();
         },
-        () => {
-          if (ticket === request) {
-            setApprovals(undefined);
-            setFailed(true);
-          }
-        },
+        () => {},
       );
     }
-    refresh();
+    const refresh = () => setDay(today());
     const timer = setInterval(refresh, 60000);
-    const back = () => navigate(route());
-    addEventListener('popstate', back);
     document.addEventListener('visibilitychange', refresh);
     const off = onMirrorLogout(() => {
       if (!signingOut.current) location.replace('/');
@@ -97,19 +69,16 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     return () => {
       off();
       clearInterval(timer);
-      removeEventListener('popstate', back);
+
       document.removeEventListener('visibilitychange', refresh);
       spaces.forEach((s) => s.close());
     };
   }, [spaces]);
-  const editor = useTaskEditor();
-  const unsaved = spaces.some((s) => s.pending.size > 0);
+  const unsaved = spaces.some((s) => s.unsaved);
   useLeaveWarning(unsaved);
   const groups = useGroups();
   const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
-  const myDay = page === '';
-  const loading = visible.some((s) => s.loading);
   const heading = pages.find(([path]) => path === page)?.[1];
   return (
     <canopy-app-shell>
@@ -159,14 +128,12 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           {(slot === 'navigation' ? pages.slice(0, 4) : pages.slice(4)).map(([path, label, Icon]) => (
             <a
               key={path}
-              href={path ? '/v2/' + path : '/v2'}
+              href={visited.get(path)?.href ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
               aria-current={page === path ? 'page' : undefined}
               onClick={(e) => {
                 if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                history.pushState(null, '', e.currentTarget.href);
-                navigate(path);
-                window.scrollTo(0, 0);
+                navigate(e.currentTarget.href);
               }}
             >
               <Icon size={18} />
@@ -194,7 +161,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                 key={f}
                 variant={filter === f ? 'brand' : 'neutral'}
                 appearance={filter === f ? 'filled' : 'outlined'}
-                aria-pressed={filter === f}
+                aria-pressed={filter === f ? 'true' : 'false'}
                 onClick={() => setFilter(f)}
               >
                 {f}
@@ -208,115 +175,24 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
             Leaving now will lose unsaved changes.
           </p>
         )}
-        {visible.map((s) => (
-          <div key={s.site.slug}>
-            {[...s.errors].map(([key, msg]) => (
-              <wa-callout key={key} variant="warning">
-                {s.site.name} · {key} · {msg}{' '}
-                <wa-button size="small" onClick={s.refresh}>
-                  Refresh
-                </wa-button>
-              </wa-callout>
-            ))}
-            {s.settings &&
-              [...s.pending.values()].map((c) =>
-                c.error ? (
-                  <wa-callout key={c.id} variant="danger" role="alert">
-                    <div className="tools">
-                      <span>
-                        {s.site.name} · {c.title} · {c.error}
-                      </span>
-                      <div className="tools">
-                        <SaveAction space={s} change={c} editor={editor} day={day} />
-                        <wa-button size="small" onClick={() => s.discard(c.id)}>
-                          Discard
-                        </wa-button>
-                      </div>
-                    </div>
-                  </wa-callout>
-                ) : (
-                  <div className="row" role="status" key={c.id}>
-                    <wa-spinner />
-                    {c.title} · Saving to {s.site.name}
-                  </div>
-                ),
-              )}
-          </div>
-        ))}
-        {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
-        <div hidden={page !== 'tasks'}>
-          <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
-        </div>
-        {myDay && <Agenda visible={visible} day={day} approvals={approvals} failed={failed} loading={loading} />}
-        {myDay || page === 'tasks' ? (
-          <Tasks editor={editor} visible={visible} day={day} myDay={myDay} loading={loading} />
-        ) : (
-          <p className="row">
-            This section isn’t available in v2 yet. <a href="/">Open Canopy v1</a>
-          </p>
-        )}
+        {!heading && <Unavailable />}
+        {pages.map(([name, , , Section]) => {
+          const saved = visited.get(name);
+          if (!saved) return null;
+          return (
+            <div key={name} className={name} hidden={page !== name}>
+              <Active.Provider value={page === name}>
+                <RouteContext.Provider value={saved}>
+                  <Suspense fallback={<Loading />}>
+                    <Section visible={visible} day={day} />
+                  </Suspense>
+                </RouteContext.Provider>
+              </Active.Provider>
+            </div>
+          );
+        })}
       </div>
     </canopy-app-shell>
-  );
-}
-function Agenda({
-  visible,
-  day,
-  approvals,
-  failed,
-  loading,
-}: {
-  visible: Space[];
-  day: string;
-  approvals?: DeliveryView[];
-  failed: boolean;
-  loading: boolean;
-}) {
-  const ready = visible.filter((s) => s.settings);
-  const waiting = approvals?.filter((d) => ready.some((s) => s.site.slug === d.space));
-  const events = visible
-    .flatMap((s) => s.events.filter((e) => touches(e, day)).map((e) => ({ e, s })))
-    .sort((a, b) => Number(b.e.allDay) - Number(a.e.allDay) || Date.parse(a.e.start) - Date.parse(b.e.start));
-  return (
-    <>
-      <h2>
-        <Clock size={18} />
-        Agenda
-      </h2>
-      <div className="panel">
-        {events.map(({ s, e }) => (
-          <div key={s.site.slug + ':' + e.id} className="row">
-            <time>{e.allDay ? 'All day' : formatTime(e.start)}</time>
-            <div className="grow">
-              {e.title}
-              {e.location && <small> · {e.location}</small>}
-            </div>
-            <small>{s.site.name}</small>
-          </div>
-        ))}
-        {!events.length && <p className="row muted">{loading ? 'Loading…' : 'No events to show today.'}</p>}
-      </div>
-      {!!waiting?.length && (
-        <>
-          <h2>
-            <CircleCheck size={18} />
-            Waiting for you
-          </h2>
-          <div className="panel">
-            {waiting.map((d) => (
-              <div className="row" key={[d.space, d.flowId, d.fileId, d.versionId].join(':')}>
-                <div className="grow">
-                  {d.fileName} · {d.flowName}
-                </div>
-                <small>{ready.find((s) => s.site.slug === d.space)?.site.name}</small>
-                <a href="/">Review in v1</a>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-      {failed && <p>Could not load approvals.</p>}
-    </>
   );
 }
 document.documentElement.classList.add('canopy');

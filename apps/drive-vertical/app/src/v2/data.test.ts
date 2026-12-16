@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
-import { Space } from './data';
+import { tasks } from './tasks/model';
+import { Space, reads } from './data';
 import { ShellModel } from './elements/shell-model';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -46,14 +47,19 @@ it('serializes refreshes, discards pre-save answers and forgets refused data', a
       );
     }),
   );
-  const s = new Space({ name: 'Home', slug: 'home', current: true });
+  const space = new Space({ name: 'Home', slug: 'home', current: true });
   try {
-    s.start('2026-06-16');
+    const s = tasks(space);
+    const stop = s.start();
+    let empty = false;
+    const stopAgenda = space.watch(reads.calendar({ from: '2026-06-16', to: '2026-06-17' }), (r) => {
+      empty = !r.data && !!r.error;
+    });
     await vi.waitFor(() => expect(batches).toHaveLength(1));
     batches[0]!('Before');
     await vi.waitFor(() => expect(s.writable).toBe(true));
-    s.refresh();
-    s.refresh();
+    space.refresh();
+    space.refresh();
     await vi.waitFor(() => expect(batches).toHaveLength(2));
     s.edit(s.rows[0]!, { title: 'Saved' });
     expect(s.rows[0]?.title).toBe('Saved');
@@ -64,12 +70,14 @@ it('serializes refreshes, discards pre-save answers and forgets refused data', a
     expect(s.rows.map((t) => t.title)).toEqual(['Saved']);
     expect(have).toEqual([undefined, 'Before', undefined]);
     batches[2]!(null);
-    await vi.waitFor(() => expect(s.errors.size).toBe(2));
+    await vi.waitFor(() => expect(s.error).toBe('Access refused'));
     expect(s.rows).toEqual([]);
-    expect(s.events).toEqual([]);
+    expect(empty).toBe(true);
+    stop();
+    stopAgenda();
     expect(s.writable).toBe(false);
   } finally {
-    s.close();
+    space.close();
   }
 });
 
@@ -95,8 +103,34 @@ it('scopes the optional signal socket by URL because it cannot send x-site', asy
   );
   const space = new Space({ name: 'Studio', slug: 'a&b', current: false });
   try {
-    space.start('2026-06-16');
+    const stop = tasks(space).start();
     await vi.waitFor(() => expect(urls).toEqual(['wss://example.test/api/reads?site=a%26b']));
+    stop();
+  } finally {
+    space.close();
+  }
+});
+
+it('ignores a late response after leaving a section and stops refreshing that read', async () => {
+  let answer!: (response: Response) => void;
+  const fetch = vi.fn(
+    () =>
+      new Promise<Response>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const space = new Space({ name: 'Studio', slug: 'studio', current: true });
+  const land = vi.fn();
+  try {
+    const stop = space.watch(reads.listTasks({}), land);
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    stop();
+    space.refresh();
+    answer(Response.json({ answers: [{ id: '0', result: { tasks: [] } }] }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(land).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
   } finally {
     space.close();
   }

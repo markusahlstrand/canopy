@@ -1,0 +1,28 @@
+import { createContext, useContext, useSyncExternalStore } from 'react';
+
+const changed = 'canopy-route';
+const url = () => location.pathname + location.search;
+const subscribe = (notify: () => void) => {
+  addEventListener('popstate', notify);
+  addEventListener(changed, notify);
+  return () => {
+    removeEventListener('popstate', notify);
+    removeEventListener(changed, notify);
+  };
+};
+export function navigate(href: string, replace = false) {
+  const target = new URL(href, location.href);
+  if (target.origin !== location.origin || !/^\/v2(\/|$)/.test(target.pathname)) throw new Error('Expected a v2 route');
+  if (replace) history.replaceState(null, '', target);
+  else history.pushState(null, '', target);
+  dispatchEvent(new Event(changed));
+  window.scrollTo(0, 0);
+}
+export function useLocation() {
+  const href = useSyncExternalStore(subscribe, url);
+  const { pathname, search } = new URL(href, location.origin);
+  const [section, ...path] = pathname.replace(/\/$/, '').split('/').slice(2);
+  return { href, section: section || 'my-day', path, query: new URLSearchParams(search) };
+}
+export const RouteContext = createContext<ReturnType<typeof useLocation> | null>(null);
+export const useRoute = () => useContext(RouteContext)!;
