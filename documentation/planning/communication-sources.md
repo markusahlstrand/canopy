@@ -1,0 +1,313 @@
+# Communication sources: GitHub and Slack in Canopy
+
+*Written 2026-12-17. Design note for the first delivery (three PRs: this note and the data model,
+then GitHub, then Slack). WhatsApp is deferred and not designed here.*
+
+## 1. What this is
+
+Canopy keeps a copy of the conversations a person has in GitHub and Slack, so they can be read,
+searched and later used as sources for Memory (the claims graph) and for My Day follow-ups.
+
+Five rules hold everywhere below:
+
+1. **A source belongs to a person.** Whoever connects their GitHub or Slack account owns that
+   connection. Nobody else's messages arrive through it, and nobody else administers it.
+2. **A message keeps its source's audience.** Someone who could not read a message in GitHub or
+   Slack cannot read it in Canopy. Private in the source stays private.
+3. **Inferred relations never grant anything.** A shared contact, a merged graph entity, the same
+   email address or a mention does not widen who reads a message. Only a grant the kernel holds
+   does, and in this delivery the only reader is the person who connected the source.
+4. **It is not a drive space.** No folders, no files, no space members, no sharing. A space is
+   involved only when someone explicitly links, say, a repo's discussions to a project space, and
+   that is not part of this delivery.
+5. **The source is the truth.** An edit in the source replaces the text in Canopy, a delete in the
+   source erases it here, and disconnecting stops everything.
+
+## 2. Where the messages live: a person's inbox scope
+
+A Substrat scope is the unit of isolation: one Durable Object, its own SQLite, its own grants.
+Canopy has one scope per space and nothing per person. The messages need a place that is the
+person's own, so that rule 1 and rule 2 hold at the scope's own door and not by a filter
+in a query.
+
+**Each person who connects a source gets one inbox scope in the tenant.** It is provisioned the
+way a space is (the same platform intent, `drive/request-space`), and the person is its owner and
+only member. It is recorded in the tenant's `IdentityDO` as kind `inbox` and is:
+
+- never listed as a space (not in the space switcher, not in `/api/sites` for other people, not
+  in v2's space filter);
+- not shareable: invites, member roles, folder grants, mail addresses and file sources are refused
+  on it;
+- not a drive: the drive module's tables exist there (every scope runs every module while Canopy
+  declares no scope types), but nothing writes folders or files into it.
+
+**Why not a declared scope type (K-64)?** That is the right end state: an `inbox` type with only
+the messages module. Canopy cannot adopt scope types yet. Once an app declares types, a scope beside
+the home scope is refused (`sibling_of_home`), and every Canopy space is such a sibling today. That
+is a re-platform of spaces in its own right, not part of this work. The inbox scope is written so
+the move is a re-provision with no change to the module: no drive table is read or written by the
+messages code.
+
+**Why not the tenant `IdentityDO` (where flows live)?** A connector lands by invoking an operation
+in a bound scope as the connection's principal (`ScopedConnectionContext.invoke`); it cannot land
+in the directory. And K-070 keeps data that grows with time out of directory objects.
+
+## 3. The data model
+
+One message store for every communication source, in `@canopy/scope-drive` beside mail. Mail-in
+showed the shape that works: a row per delivery keyed on the source's own id so redelivery is a
+no-op, and the bytes or text kept where erasure and permissions already reach. This generalises it
+with what conversations need: source, channel, thread, sender, audience and provenance.
+
+Migration `0031` adds four tables. Each is a kernel entity with a declared parent edge, so a grant
+on a source reaches everything under it and nothing else:
+
+```
+message_source   the connection, as this scope knows it        (no parent)
+  └ message_channel   a repo, a Slack channel, a DM, a group DM  (parent: message_source)
+      └ message_thread   an issue, a PR, a discussion, a Slack thread  (parent: message_channel)
+          └ message   one comment, review, description, post or reply  (parent: message_thread)
+```
+
+```sql
+CREATE TABLE drive_message_sources (
+  id TEXT PRIMARY KEY,                 -- ulid
+  connection_id TEXT NOT NULL UNIQUE,  -- the platform's connection id
+  provider TEXT NOT NULL,              -- 'canopy.github' | 'canopy.slack'
+  account_ref TEXT NOT NULL,           -- github user id / slack team id + user id
+  account_label TEXT NOT NULL,         -- '@octo' / 'Acme workspace'
+  receiver_ref TEXT NOT NULL,          -- who the person is in the source (the receiver identity)
+  receiver_name TEXT NOT NULL,
+  owner TEXT NOT NULL,                 -- the principal who connected it
+  state TEXT NOT NULL,                 -- 'active' | 'disconnected'
+  backfill_from TEXT,                  -- how far back the first pass reads
+  connected_at TEXT NOT NULL, disconnected_at TEXT
+);
+CREATE TABLE drive_message_channels (
+  id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
+  external_id TEXT NOT NULL,           -- 'owner/repo' node id, Slack channel id
+  kind TEXT NOT NULL,                  -- 'repo' | 'channel' | 'group' | 'dm'
+  name TEXT NOT NULL, url TEXT,
+  visibility TEXT NOT NULL,            -- 'public' | 'private' | 'direct'  (§4)
+  audience TEXT NOT NULL,              -- the source's own words: 'public-repo', 'private-repo',
+                                       -- 'internal-repo', 'public-channel', 'private-channel',
+                                       -- 'shared-channel', 'mpim', 'im'
+  state TEXT NOT NULL,                 -- 'active' | 'revoked' (the source took access away)
+  updated_at TEXT NOT NULL,
+  UNIQUE (source_id, external_id)
+);
+CREATE TABLE drive_message_threads (
+  id TEXT PRIMARY KEY, channel_id TEXT NOT NULL REFERENCES drive_message_channels(id),
+  external_id TEXT NOT NULL,           -- 'issue:42', 'pr:7', 'discussion:3', Slack thread_ts
+  kind TEXT NOT NULL,                  -- 'issue' | 'pull_request' | 'discussion' | 'thread'
+  title TEXT, url TEXT, state TEXT,    -- 'open' | 'closed' | 'merged' | null
+  last_message_at TEXT NOT NULL, deleted_at TEXT,
+  UNIQUE (channel_id, external_id)
+);
+CREATE TABLE drive_messages (
+  id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES drive_message_threads(id),
+  source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
+  external_id TEXT NOT NULL,           -- github comment/review node id, Slack channel+ts
+  kind TEXT NOT NULL,                  -- 'description' | 'comment' | 'review' | 'review_comment'
+                                       -- | 'message' | 'reply'
+  sender_ref TEXT, sender_name TEXT,   -- the source's own id and display name
+  from_receiver INTEGER NOT NULL,      -- 1 when the person wrote it themselves
+  body TEXT, body_format TEXT NOT NULL,  -- 'markdown' | 'slack' | 'text'
+  url TEXT,
+  sent_at TEXT NOT NULL,
+  source_updated_at TEXT,              -- the source's own edit time: orders edits (§7)
+  edited_at TEXT, deleted_at TEXT,
+  landed_at TEXT NOT NULL, landed_by TEXT NOT NULL,   -- provenance: when, and which connection principal
+  UNIQUE (source_id, external_id)
+);
+CREATE INDEX drive_messages_thread ON drive_messages (thread_id, sent_at);
+CREATE INDEX drive_messages_recent ON drive_messages (sent_at, id);
+```
+
+`body`, `sender_name` and `title` are declared `erasable`, so a subject erasure reaches them.
+Every landing event is classified `piiClass: 'personal'`. Search uses the kernel's searchables
+(`message.body`, `message_thread.title`), so a search answers only what the caller may read.
+
+**Provenance** is the row itself: which source (and so which connection and owner), which channel
+and its audience, the source's id and URL, when it was sent, last edited and landed, and by which
+principal. Memory will cite a message the way it cites a file version today. That needs
+`graph_claims.file_id` made nullable plus a `message_id`, a later migration that is not part of
+this delivery.
+
+**Mail stays as it is.** Mail forwarded to a space is a space's mail, whose audience is the space,
+and it lands as files where `drive:read` already gates it. The Inbox lists it beside messages
+(`drive/list-mail`), with the same grouping by receiving account. Folding mail rows into
+`drive_messages` would put a second gate on the same bytes for no reader's benefit, so it waits
+until something needs it.
+
+## 4. The audience model
+
+Two checks guard every read, and either one alone is enough to refuse:
+
+1. **The scope.** Messages land only in the owner's inbox scope, and nobody else is a member of it.
+2. **The key.** New permission key `drive:read-messages`, checked on the message's
+   `message_source` entity and reaching down the parent edges. Only the `owner` role holds it.
+   `viewer`, `editor` and `member` never do, and no entity-grant shape offers it. So even a member
+   added to an inbox scope by mistake reads nothing.
+
+Landing is guarded by `drive:land-messages`, which only the connection's principal holds, through
+the binding's on-request landing (the same mechanism as `drive:land-source`). The landing operation
+refuses a scope that is not an inbox scope, and refuses a connection whose owner is not the scope's
+owner, so a GitHub token can never be bound to a shared space.
+
+Each channel records the source's own audience words (`audience`) and a coarse `visibility`. In
+this delivery they are display and policy inputs only: the Inbox shows a lock on private channels
+and DMs, and they let the next step be designed against real data. **Nothing reads them to grant
+access.**
+
+**What is deliberately not built: sharing a message with another Canopy person.** The only safe
+form is one where the source itself confirms, at read time, that the other person is in the
+audience. That means their own verified account in that source and a membership check against the
+provider (repo permission, channel membership). It is never derived from Canopy's graph or
+contacts. It will be designed with the project-space link.
+
+## 5. GitHub
+
+**Connection.** Provider `canopy.github`, a vertical-defined connector in `packages/connectors/github`
+beside the existing repo-files code. The credential is one field, `token`, sent only to
+`api.github.com` (D-81 `sentTo`). It is a token that acts as the person:
+
+- **Now:** a fine-grained personal access token with read-only access to Issues, Pull requests,
+  Discussions and Metadata on the repos the person picks. It sees exactly what the person sees,
+  which is what rule 2 needs.
+- **When Substrat has a consent round for vertical connectors (§9):** a GitHub App user access
+  token (`ghu_…`), which is the intersection of the app's installation and the person's own access.
+  The connector code is the same, because both are bearer tokens acting as the user.
+
+A GitHub App *installation* token is not used: it reads everything the installation covers, not
+what the person can read (an org owner's install covers repos a teammate cannot see), and minting
+it means the connector holds the app's private key.
+
+The token is typed into the platform's own credential form (`requestConnectCredential`), so Canopy
+never sees it. While credential injection is off on every environment, the connector reads it from
+`ctx.secret`. It moves to `injectAs` the day injection is switched on.
+
+**What lands:** for each repo the token can read and the person picks, its issues, pull requests
+and discussions, each with its body (`description`), comments, reviews and review comments. A repo's
+visibility becomes the channel's audience (`public-repo`, `private-repo`, `internal-repo`).
+
+**Backfill and incremental reads**, per repo, resumable, within the platform's 100 outbound uses per
+call (the connector budgets 90):
+
+- `GET /repos/{r}/issues?state=all&since=…&sort=updated` (issues and PRs) and
+  `GET /repos/{r}/issues/comments?since=…`, `GET /repos/{r}/pulls/comments?since=…`;
+- reviews per PR updated since the cursor, `GET /repos/{r}/pulls/{n}/reviews`;
+- discussions and their comments through GraphQL (`repository.discussions`, ordered by
+  `UPDATED_AT`).
+
+The cursor is the last `updated_at` seen per stream, kept in connector state. The backfill window is
+chosen at connect time (default 90 days). The REST rate limit is 5,000 an hour per token and the
+connector stops at a `403`/`429` with `x-ratelimit-remaining: 0` and carries on at the next pass.
+
+**Webhooks.** These are the push half. Vertical connectors have no webhook ingress yet (§9). Until
+they do, the poll floor stands: the platform's sweep, plus an on-request pass when the person opens
+the Inbox (`syncConnections`, at most once a minute).
+
+## 6. Slack
+
+**App.** An internal Slack app the person creates in their own workspace from a manifest Canopy
+shows (scopes below). Installing it in the app's settings yields the tokens, so no OAuth redirect
+is needed.
+
+- **Bot token** (`xoxb-…`, required): `channels:read`, `channels:history`, `groups:read`,
+  `groups:history`, `users:read`, `team:read`. The bot reads only channels it has been invited to:
+  `conversations.list` filtered to `is_member`.
+- **User token** (`xoxp-…`, optional, the person's own consent for DMs): `im:read`, `im:history`,
+  `mpim:read`, `mpim:history`, `users:read`. It is used only for DMs and group DMs the person is in,
+  never for channels, so a channel the bot is not in stays out even when the person could read it.
+
+Both are sent only to `slack.com`. The receiver identity is the user token's own user, or, without
+one, the person names their Slack user at connect.
+
+**Rate limits (checked 2026-12-17).** Since 2025-05-29, `conversations.history` and
+`conversations.replies` are cut to 1 request a minute and 15 messages for commercially distributed
+apps that are not in the Marketplace. Internal customer-built apps are not affected and keep Tier 3
+(about 50 a minute, up to 1,000 messages a page; Slack recommends 200 or fewer). So Canopy uses an
+**internal app per workspace**, never one distributed Canopy app. A shared, distributed app would
+make backfill take hours per channel.
+
+**Backfill:** per channel, `conversations.history` with `oldest` at the cursor, 200 a page,
+then `conversations.replies` for each parent whose `reply_count` or `latest_reply` moved. A call
+stops at 90 outbound uses or at a `429` (honouring `Retry-After`), and the next pass carries on.
+Edits and deletes arrive as `message_changed` / `message_deleted` in the history the next pass reads.
+Slack's history does not list a reply edited later. So each pass re-reads the replies of threads
+active in the last 7 days.
+
+## 7. Edits and deletes
+
+- **Edit:** a change whose `source_updated_at` is newer replaces `body` and sets `edited_at`. An
+  older or equal one is ignored, so redelivery and reordering are harmless. Only the latest text is
+  kept: an edit in the source is often a correction the author wants gone.
+- **Delete:** the row stays as a tombstone (`deleted_at`, `body` and `sender_name` set to NULL), so a
+  thread keeps its shape and a Memory claim citing it can be retracted. A deleted issue, PR or
+  discussion tombstones the thread and its messages.
+- **Seen how:** GitHub's REST lists do not report deletions. A deleted comment shows up as a `404` when
+  its thread is re-read, and each pass re-reads the threads touched since the cursor. A deleted issue
+  shows up when the issue itself answers `410`. Slack reports deletes and edits as message subtypes
+  (`message_deleted`, `message_changed`) in the history stream.
+- **Access lost:** a repo or channel the token can no longer read (`404`/`403`, `not_in_channel`,
+  `channel_not_found`) gets its channel marked `revoked`, and its messages are erased like deletes.
+  The source revoked the person's access, so Canopy does too.
+
+## 8. Retention, consent and the Inbox
+
+**Consent** is per source and explicit. Connecting names what will be copied (repos, or channels,
+and whether DMs are included) and how far back. Slack DMs need a separate user token the person
+grants themselves (§6). Nothing is read from a channel the bot was not invited to.
+
+**Retention:** messages stay while the source is connected. Disconnecting asks the person whether to
+keep what was copied (frozen, read-only, marked disconnected) or erase it. Erase is the default.
+A subject erasure reaches `body`, `sender_name` and `title` as declared.
+
+**Logs and tests** never carry message text or tokens. Landing events carry ids only, and test
+fixtures are synthetic.
+
+**Inbox (v2).** A new *Messages* block at the top of the Inbox, read from the person's inbox
+scope:
+
+- **Accounts kept apart:** one group per source, headed by the receiving identity
+  ("GitHub · @octo", "Slack · Acme · @maya"), with its last sync and any error. Mail keeps its own
+  per-space groups ("Mail to family@…").
+- Threads newest first, unread-style emphasis on threads with messages the person did not write,
+  and a lock on private and direct channels.
+- A thread opens in the side panel: its messages in order, each with its sender, time, "edited"
+  and a link back to the source.
+- Search over messages, in the same box as the Inbox's other search.
+
+My Day follow-ups ("reply to …") and Memory extraction from messages are later steps. This delivery
+only makes sure every message carries what they will need: provenance, audience and a stable id.
+
+## 9. What Substrat is missing
+
+Checked against the substrat checkout at `d63c5bd870` and `@substrat-run/*@0.265`:
+
+| Need | State | Smallest workaround |
+|---|---|---|
+| **Webhook ingress for vertical-defined connectors**, with per-provider signature checks (GitHub `X-Hub-Signature-256` HMAC, Slack `v0` signing secret with a 5-minute timestamp window, and Slack's `url_verification` echo) | First-party only (D-64 limits, vertical-connectors.md §9 "poll first"). The control plane's `ConnectorRegistration.callback` already takes the raw body and headers for a signed provider (Stripe, #3189). | Poll: the platform sweep plus an on-request pass when the Inbox opens. A Canopy-side nudge route (`/hooks/{provider}/{token}`, a capability token Canopy mints per source, body never trusted, only triggers the on-request pass) can come next if latency matters. It cannot check a provider signature, because the vertical has no secret store of its own. |
+| **OAuth consent round for vertical connectors** (GitHub App user tokens, Slack OAuth v2) and a **token-refresh hook** that writes the new secret back | First-party only (`ConnectorRegistration.consent`). Vertical connectors take pasted credentials. The Google data source work (substrat#3561) needs the same thing. | Paste a token through the platform's credential form: a GitHub fine-grained PAT, or the tokens a Slack internal app shows on install. Neither needs a refresh. GitHub App user tokens expire after 8 hours unless expiry is switched off in the app, so they wait for the hook. |
+| **Credential injection** (D-91) | Built, `CREDENTIAL_INJECTION` off in every environment. | Held secret with `sentTo` (the D-81 tripwire). Switch to `injectAs` when it is on. |
+| **Outbound hosts** `api.github.com`, `slack.com` | Declared per version in `substrat.outbound`. | Add them. It is an egress change and is flagged in the GitHub and Slack PRs. |
+| **A per-person scope type** (K-64) | Scope types are built, but an app that declares them refuses siblings of its home scope, which is every Canopy space. | The inbox scope (§2), provisioned as a sibling and marked `inbox` in the directory. |
+
+None of these blocks the first delivery. Webhooks and the consent round decide how fast and how
+smooth it feels, not whether it works.
+
+## 10. Delivery
+
+1. **This note and the data model:** migration `0031`, the four entities, `drive:read-messages` and
+   `drive:land-messages`, the landing operation (`drive/land-message-change`, idempotent, ordered
+   by `source_updated_at`, tombstones), `drive/list-message-threads`, `drive/get-message-thread`,
+   `drive/message-sources`. Tests include a second person who must read nothing, both outside
+   the scope and as a member of it.
+2. **GitHub:** the inbox scope, the `canopy.github` connector, the connect flow and the Inbox
+   Messages block.
+3. **Slack:** the `canopy.slack` connector with the app manifest and DM consent.
+
+**Production acknowledgements these PRs will need:** migration `0031` (additive, nothing discarded);
+the permission surface (two new keys, `owner` gains `drive:read-messages`, two new connection
+landings); outbound hosts `api.github.com` and `slack.com`.
