@@ -215,7 +215,7 @@ describe('landing', () => {
 });
 
 describe('disconnecting', () => {
-  it('erases what was copied by default, and refuses to land or reconnect the same connection', async () => {
+  it('erases what was copied by default, and refuses to land until the account is connected again', async () => {
     const w = await connected();
     await w.land([ghSource, repo(), issue(), comment('c1')]);
     const view = await w.mine.invoke<View>('drive/remove-message-source', { sourceId: w.source.id });
@@ -224,7 +224,17 @@ describe('disconnecting', () => {
     expect(thread).toMatchObject({ title: null, channel: { name: null } });
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
     await expect(w.land([comment('c2')])).rejects.toMatchObject({ code: 'conflict' });
-    await expect(w.mine.invoke('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' })).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('starts over when an erased account is connected again: the same connection, nothing of what was erased', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.source.id });
+    const again = await w.mine.invoke<View>('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' });
+    expect(again).toMatchObject({ id: w.source.id, state: 'active', erased_at: null, account_label: null, channels: 0, threads: 0, messages: 0 });
+    expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toEqual([]);
+    expect(await w.land([ghSource, repo(), issue(), comment('c2')])).toMatchObject({ missing: [] });
+    expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toHaveLength(1);
   });
 
   it('keeps what was copied when asked, read-only until the person reconnects', async () => {

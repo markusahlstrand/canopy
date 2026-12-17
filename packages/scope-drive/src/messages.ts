@@ -287,8 +287,22 @@ export const messageHandlers = {
       if (held.owner !== ctx.principal) throw substratError('conflict', 'This connection is already a message source.');
       if (held.provider !== input.provider) throw substratError('conflict', 'This connection is a different kind of source.');
       if (held.state === 'active') return sourceView(ctx, held);
-      // What was erased stays erased, and a reconnect is a new connection.
-      if (held.erased_at) throw substratError('conflict', 'This source was disconnected and erased. Connect the account again.');
+      if (held.erased_at) {
+        // The platform keys a connection on its account, so connecting an erased account again comes
+        // back with the same connection. It starts over: what was erased is dropped, never revived.
+        ctx.sql.exec('DELETE FROM drive_messages WHERE source_id = ?', [held.id]);
+        ctx.sql.exec('DELETE FROM drive_message_threads WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)', [held.id]);
+        ctx.sql.exec('DELETE FROM drive_message_channels WHERE source_id = ?', [held.id]);
+        const fresh: Source = {
+          ...held, account_ref: null, account_label: null, receiver_ref: null, receiver_name: null, state: 'active',
+          backfill_from: input.backfillFrom ? iso(input.backfillFrom) : null,
+          connected_at: ctx.now(), disconnected_at: null, erased_at: null, last_landed_at: null,
+        };
+        ctx.sql.exec(`UPDATE drive_message_sources SET account_ref = NULL, account_label = NULL, receiver_ref = NULL, receiver_name = NULL,
+          state = 'active', backfill_from = ?, connected_at = ?, disconnected_at = NULL, erased_at = NULL, last_landed_at = NULL WHERE id = ?`,
+        [fresh.backfill_from, fresh.connected_at, held.id]);
+        return sourceView(ctx, fresh);
+      }
       ctx.sql.exec(`UPDATE drive_message_sources SET state = 'active', disconnected_at = NULL WHERE id = ?`, [held.id]);
       return sourceView(ctx, { ...held, state: 'active', disconnected_at: null });
     }
