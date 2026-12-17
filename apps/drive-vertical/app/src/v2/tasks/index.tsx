@@ -2,6 +2,7 @@ import { useRoute } from '../route';
 import { Additions, Workspace, Tabs } from './workspace';
 import { Options, Work } from './work';
 import { ActionStatus, run } from './actions';
+import { TaskTable } from './table';
 import type { Patch } from './model';
 import { listedOnItsOwn, taskSection, TASK_SECTIONS } from '@canopy/scope-drive/spec/model';
 import { SECTION_NAMES } from '../../section-names';
@@ -113,7 +114,7 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
     </div>
   );
 }
-function Check({ space, task }: { space: Space; task: Task }) {
+export function Check({ space, task }: { space: Space; task: Task }) {
   const done = task.status === 'completed';
   return (
     <wa-checkbox
@@ -183,7 +184,7 @@ export function useTaskEditor() {
   return { active, setEdit, close, recover };
 }
 export type TaskEditor = ReturnType<typeof useTaskEditor>;
-function validation(change: Change) {
+export function validation(change: Change) {
   return change.refusal === 400 || change.refusal === 422;
 }
 
@@ -259,61 +260,6 @@ export function SaveAction({
         Save correction
       </wa-button>
     </>
-  );
-}
-
-export function TaskRow({
-  space,
-  task,
-  steps,
-  show,
-  editor,
-}: {
-  space: Space;
-  task: Task;
-  steps: Task[];
-  show?: string | null;
-  editor: TaskEditor;
-}) {
-  const { active, setEdit, close } = editor;
-  const open = active?.space === space && active.original.id === task.id && !active.refusal;
-  const pending = space.pending.get(task.id);
-  const recoverable = pending && validation(pending) && pending.update?.title !== undefined;
-  return (
-    <div className="entry">
-      <div className="row">
-        <Check task={task} space={space} />
-        <button
-          type="button"
-          className="open-task grow"
-          aria-expanded={open}
-          disabled={!!pending && !recoverable}
-          onClick={() => {
-            if (recoverable) {
-              editor.recover(space, pending);
-              return;
-            }
-            if (close() && !open)
-              setEdit({ space, original: task, title: task.title, notes: task.notes, due: task.due ?? '', step: '' });
-          }}
-        >
-          <span className="grow">
-            {task.title}
-            <br />
-            <small>
-              {space.site.name}
-              {task.due && ' · ' + formatDay(task.due)}
-              {show && ' · ' + show}
-              {steps.length
-                ? ' · ' + steps.filter((t) => t.status === 'completed').length + '/' + steps.length + ' steps'
-                : ''}
-            </small>
-          </span>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-        </button>
-      </div>
-      {open && <Editor edit={active} steps={inStepOrder(steps)} editor={editor} />}
-    </div>
   );
 }
 
@@ -508,6 +454,11 @@ export function Tasks({
         .map((t) => ({ t, s, steps: steps.get(t.id) ?? [], section: taskSection(t, day, s.settings) }));
     })
     .sort((a, b) => (a.t.due ?? '').localeCompare(b.t.due ?? ''));
+  // Columns no task here fills stay out, the same for every section so they line up.
+  const quiet = [
+    ...(tasks.some(({ t }) => t.listId || t.projectId) ? [] : (['where'] as const)),
+    ...(tasks.some(({ t }) => t.assignee) ? [] : (['assignee'] as const)),
+  ];
 
   return (
     <>
@@ -550,18 +501,17 @@ export function Tasks({
               )}
             </h2>
             {(section !== 'later' || expanded) && (
-              <div className="panel">
-                {rows.map(({ s, t, steps }) => (
-                  <TaskRow
-                    editor={editor}
-                    show={section === 'later' ? showsFromLabel(t, day, s.settings!) : null}
-                    steps={steps}
-                    key={s.site.slug + ':' + t.id}
-                    space={s}
-                    task={t}
-                  />
-                ))}
-              </div>
+              <TaskTable
+                editor={editor}
+                hide={quiet}
+                label={SECTION_NAMES[section]}
+                rows={rows.map(({ s, t, steps }) => ({
+                  s,
+                  t,
+                  steps,
+                  show: section === 'later' ? showsFromLabel(t, day, s.settings!) : null,
+                }))}
+              />
             )}
           </section>
         ) : null;

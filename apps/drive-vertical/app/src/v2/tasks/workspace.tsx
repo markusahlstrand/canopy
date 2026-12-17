@@ -22,7 +22,8 @@ import { useRoute, navigate } from '../route';
 import { useLeaveWarning } from '../unsaved';
 import { ReadError, Loading, Empty } from '../ui';
 import { Defaults, Manage, Select, typeOptions, run, value } from './actions';
-import { TaskRow, type TaskEditor } from './index';
+import { type TaskEditor } from './index';
+import { TaskTable, type TaskColumn } from './table';
 import type { TaskSpace } from './model';
 import { Log } from './work';
 
@@ -123,27 +124,32 @@ function Rows({
   s,
   editor,
   rows,
+  label,
   steps = [],
   stores = [],
-}: Context & { rows: Task[]; steps?: Task[]; stores?: Store[] }) {
+}: Context & { rows: Task[]; label: string; steps?: Task[]; stores?: Store[] }) {
+  // One space and one list or project here: those columns say nothing, nor do empty ones.
+  const hide: TaskColumn[] = [
+    'space',
+    'where',
+    ...(rows.some((t) => t.assignee) ? [] : (['assignee'] as const)),
+    ...(rows.some((t) => t.due) ? [] : (['due'] as const)),
+  ];
   return (
-    <div className="panel">
-      {rows.map((t) => {
-        const where = whereToBuy(t, stores);
+    <TaskTable
+      editor={editor}
+      label={label}
+      hide={hide}
+      rows={rows.map((t) => {
         const change = s.pending.get(t.id);
-        const task = change?.update && !change.error ? { ...t, ...change.update } : t;
-        return (
-          <TaskRow
-            key={t.id}
-            editor={editor}
-            space={s}
-            task={task}
-            steps={steps.filter((step) => step.parentId === t.id)}
-            show={where ?? (t.milestone ? 'Milestone' : undefined)}
-          />
-        );
+        return {
+          s,
+          t: change?.update && !change.error ? { ...t, ...change.update } : t,
+          steps: steps.filter((step) => step.parentId === t.id),
+          show: whereToBuy(t, stores) ?? (t.milestone ? 'Milestone' : undefined),
+        };
       })}
-    </div>
+    />
   );
 }
 // Keep additions across route and tab changes without keeping their reads alive.
@@ -255,7 +261,7 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
                 <Board {...props} items={items} steps={steps} />
               ) : (
                 <>
-                  <Rows {...props} rows={showDone ? filtered : open} steps={steps} />
+                  <Rows {...props} label={list?.name ?? project?.name ?? 'Tasks'} rows={showDone ? filtered : open} steps={steps} />
                   {!open.length && !showDone && <Empty>Nothing left to do.</Empty>}
                   {filtered.length > open.length && (
                     <wa-button appearance="plain" onClick={() => setDone(!showDone)}>
@@ -382,7 +388,7 @@ function Shopping(props: Context & { after?: string }) {
                       {l.name}
                     </wa-button>
                   </h2>
-                  <Rows {...props} rows={s.confirmed(rows, asOf)} stores={data.stores} />
+                  <Rows {...props} label={l.name} rows={s.confirmed(rows, asOf)} stores={data.stores} />
                 </section>
               ) : null;
             })}
@@ -573,7 +579,7 @@ function AtStore(props: Context & { id: string }) {
               <h2>
                 {g.emoji} {g.name}
               </h2>
-              <Rows {...props} rows={s.confirmed(g.items, asOf)} stores={[data.store]} />
+              <Rows {...props} label={g.name} rows={s.confirmed(g.items, asOf)} stores={[data.store]} />
             </section>
           ))}
           {!data.groups.length && <Empty>Nothing to buy here.</Empty>}
