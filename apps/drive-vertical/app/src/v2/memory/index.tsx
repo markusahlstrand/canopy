@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
+import { initialsOf } from '@substrat-run/elements/session';
 import { nameKey, type GraphEntity } from '@canopy/scope-drive/spec/model';
 import { reads, useReads, type Result, type SectionProps, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
@@ -20,6 +21,9 @@ function Directory({ items }: { items: Entry[] }) {
     <div className="panel">
       {items.map(({ space, entity, documents }) => (
         <div className="row" key={JSON.stringify([space.site.slug, entity.id])}>
+          <span className={'avatar ' + entity.type.toLowerCase()} aria-hidden>
+            {initialsOf(entity.name)}
+          </span>
           <div className="grow">
             <EntityLink space={space} entity={entity} />
             <br />
