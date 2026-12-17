@@ -24,3 +24,61 @@
 .inbox-attention {
   overflow-wrap: anywhere;
 }
+.inbox-messages {
+  overflow-wrap: anywhere;
+}
+.inbox-messages [role='alert'] {
+  color: var(--wa-color-danger-on-quiet);
+}
+.inbox-messages .account + .account {
+  margin-top: var(--wa-space-m);
+}
+.inbox-messages .threads {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.inbox-messages .thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wa-space-3xs);
+  width: 100%;
+  padding: var(--wa-space-xs) var(--wa-space-s);
+  border: 0;
+  border-top: 1px solid var(--wa-color-surface-border);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.inbox-messages .thread:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.inbox-messages .thread .where {
+  font-size: var(--wa-font-size-s);
+  color: var(--wa-color-text-quiet);
+}
+.inbox-messages .connect,
+.inbox-messages .search {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wa-space-s);
+  margin-top: var(--wa-space-m);
+}
+.inbox-messages .connect .hint {
+  margin: 0;
+  font-size: var(--wa-font-size-s);
+  color: var(--wa-color-text-quiet);
+}
+.inbox-thread article {
+  padding: var(--wa-space-s) 0;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.inbox-thread article.mine header strong {
+  color: var(--wa-color-brand-on-quiet);
+}
+.inbox-thread .body {
+  white-space: pre-wrap;
+  margin: var(--wa-space-2xs) 0 0;
+}

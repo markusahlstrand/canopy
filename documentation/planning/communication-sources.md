@@ -34,14 +34,24 @@ in a query.
 
 **Each person who connects a source gets one inbox scope in the tenant.** It is provisioned the
 way a space is (the same platform intent, `drive/request-space`), and the person is its owner and
-only member. It is recorded in the tenant's `IdentityDO` as kind `inbox` and is:
+only member. It is recorded in the tenant's `IdentityDO` (`canopy_inboxes`: one slug per login,
+claimed before the space is asked for, so two tabs make one) and is:
 
-- never listed as a space (not in the space switcher, not in `/api/sites` for other people, not
-  in v2's space filter);
-- not shareable: invites, member roles, folder grants, mail addresses and file sources are refused
-  on it;
+- never listed as a space: `IdentityDO.listSites()` leaves inboxes out, so the switcher,
+  `/api/sites`, v2's space filter, cross-space tasks and the assistant never see one. The app
+  reaches it by its slug (`x-site`), which the registry still resolves;
+- unshareable (decision A): every people route (invites, invite links, roles, removals) goes
+  through `requirePeopleAdmin`, which refuses an inbox with 403 (`IdentityDO.isInbox`). And sharing
+  would be worth nothing anyway: every message read checks that the reader is the source's owner
+  (§4), so even an owner role in someone else's inbox reads none of it. Refusing a mail address or
+  a file source on an inbox is a follow-up; neither reaches the messages;
 - not a drive: the drive module's tables exist there (every scope runs every module while Canopy
   declares no scope types), but nothing writes folders or files into it.
+
+**Who gets one, for now:** an inbox is made through the same reservation as `POST /api/sites`, so
+in this first delivery only someone who may create a space can set one up (the Inbox says so to
+anyone else). Opening it to every member needs a creation path that is not gated on managing the
+space the request came from.
 
 **Why not a declared scope type (K-64)?** That is the right end state: an `inbox` type with only
 the messages module. Canopy cannot adopt scope types yet. Once an app declares types, a scope beside
@@ -218,9 +228,19 @@ A GitHub App *installation* token is not used: it reads everything the installat
 what the person can read (an org owner's install covers repos a teammate cannot see), and minting
 it means the connector holds the app's private key.
 
-The token is typed into the platform's own credential form (`requestConnectCredential`), so Canopy
-never sees it. While credential injection is off on every environment, the connector reads it from
-`ctx.secret`. It moves to `injectAs` the day injection is switched on.
+**Connecting** goes through the same platform connection relay as Canopy's other sources
+(`upsertConnection` → `bindConnection`), so the token is stored by the platform and never in a
+scope row. Before it is stored, the worker asks GitHub `GET /user` who the token is (the a3doc
+sign-in already talks to its provider from the worker the same way): that account id is the
+connection's `externalAccountRef`. The platform keys a connection on (scope, provider, account), so
+a person's second GitHub account is a second connection rather than a new token on the first, and
+one person's inbox can never rotate another's. The route then records the source, binds it, and
+starts the first sync. The kernel's `requestConnectCredential` (the person types the token into the
+platform's own form) is the better end state; it moves there together with Canopy's other sources.
+
+While credential injection is off on every environment, the connector reads the token from
+`ctx.secret`, and its `sentTo` keeps it to `api.github.com`. It moves to `injectAs` the day
+injection is switched on.
 
 **What lands:** for each repo the token can read and the person picks, its issues, pull requests
 and discussions, each with its body (`description`), comments, reviews and review comments. A repo's
@@ -235,8 +255,13 @@ call (the connector budgets 90):
 - discussions and their comments through GraphQL (`repository.discussions`, ordered by
   `UPDATED_AT`).
 
-The cursor is the last `updated_at` seen per stream, kept in connector state. The backfill window is
-chosen at connect time (default 90 days). The REST rate limit is 5,000 an hour per token and the
+The cursor is the last `updated_at` seen per stream, kept in connector state. Each page is read from
+that time, not from a page offset, so an item edited mid-walk (which moves to the end of the list)
+cannot move an unread one onto a page already read. Reviews are read page by page before a pull
+request leaves the queue; a discussion's comments and replies past its first answer are read cursor
+by cursor, a bounded number of further reads each. A repo is its node id: one no longer in the
+listing is found again by that id before it is read, so a renamed repo is never read under a name
+another repo has since taken. The backfill window is chosen at connect time (default 90 days). The REST rate limit is 5,000 an hour per token and the
 connector stops at a `403`/`429` with `x-ratelimit-remaining: 0` and carries on at the next pass.
 
 **Webhooks.** These are the push half. Vertical connectors have no webhook ingress yet (§9). Until
@@ -285,9 +310,12 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
 - **Delete:** the row stays as a tombstone (`deleted_at`, `body` and `sender_name` set to NULL), so a
   thread keeps its shape and a Memory claim citing it can be retracted. A deleted issue, PR or
   discussion tombstones the thread and its messages.
-- **Seen how:** GitHub's REST lists do not report deletions. A deleted comment shows up as a `404` when
-  its thread is re-read, and each pass re-reads the threads touched since the cursor. A deleted issue
-  shows up when the issue itself answers `410`. Slack's history does not carry edit or delete
+- **Seen how:** GitHub's REST lists do not report deletions. Each issue touched since the cursor has
+  its comments read again, one issue at a time from a queue kept in connector state, and a comment
+  no longer there is erased. Only a list GitHub answered in one request counts: comments read over
+  two pages can shift under a delete in between, so a thread longer than a page is updated but
+  nothing in it is erased. A discussion is reconciled only when all its comments and replies were
+  read. A deleted issue shows up when the issue itself answers `410`. Slack's history does not carry edit or delete
   events (`message_changed` and `message_deleted` come only as Events API events, which need
   ingress, §9). It shows each message as it is now, so the 7-day re-read (§6) sees an edit as newer
   text and a delete as a message no longer there. **Window:** a Slack edit or delete is seen at the
@@ -298,7 +326,10 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
   landing of it is ignored.
 - **Access lost:** a repo or channel the token can no longer read (`404`/`403`, `not_in_channel`,
   `channel_not_found`) gets its channel marked `revoked`, and its messages are erased like deletes.
-  The source revoked the person's access, so Canopy does too.
+  The source revoked the person's access, so Canopy does too. Only the repo or channel itself counts:
+  a stream refused inside a repo the token still reads (pull requests, for a token without that
+  permission) is left alone until the next daily relist, and nothing is erased. A rate limit, a
+  `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off.
 
 ## 8. Retention, consent and the Inbox
 
@@ -308,6 +339,9 @@ grants themselves (§6). Nothing is read from a channel the bot was not invited 
 
 **Retention:** messages stay while the source is connected. Disconnecting asks the person whether to
 keep what was copied (frozen, read-only, marked disconnected) or erase it. Erase is the default.
+Connecting an erased account again gets the same platform connection back (it is keyed on the
+account), and starts over: the erased rows are dropped, never revived, and the connector reads
+from the new window, because every connect binds a new `backfillFrom`.
 Erasing blanks message text, thread titles, channel names and the source's account and person
 names, keeping only the ids. A subject erasure does not reach these rows yet (§3).
 

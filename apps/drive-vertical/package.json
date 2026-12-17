@@ -18,6 +18,7 @@
   "dependencies": {
     "@awesome.me/webawesome": "3.15.0",
     "@canopy/connector-a3docs": "workspace:*",
+    "@canopy/connector-github-messages": "workspace:*",
     "@canopy/connector-qonto": "workspace:*",
     "@canopy/connector-s3": "workspace:*",
     "@canopy/core": "workspace:*",
@@ -122,6 +123,7 @@
       "*.wolterskluwer.es",
       "thirdparty.qonto.com",
       "*.qonto.com",
+      "api.github.com",
       "*.amazonaws.com"
     ],
     "client": {

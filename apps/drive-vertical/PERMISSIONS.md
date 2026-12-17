@@ -66,6 +66,7 @@ A key and binding an earlier version granted every instance stay until they are 
 | Provider | Declared by | Lands through | Holds | Options |
 | --- | --- | --- | --- | --- |
 | `canopy.a3doc` *(on request)* | `@canopy/scope-drive` | `drive/land-source-change` | `drive:land-source` | — |
+| `canopy.github` *(on request)* | `@canopy/scope-drive` | `drive/land-message-changes` | `drive:land-messages` | — |
 | `canopy.qonto` *(on request)* | `@canopy/scope-drive` | `drive/land-source-change` | `drive:land-source` | — |
 | `canopy.s3` *(on request)* | `@canopy/scope-drive` | `drive/land-source-change` | `drive:land-source` | — |
 | `mail-in` | `@canopy/scope-drive` | `drive/receive-mail` | `drive:receive-mail` | — |
