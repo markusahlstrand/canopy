@@ -196,7 +196,9 @@ beside the existing repo-files code. The credential is one field, `token`, sent 
 
 - **Now:** a fine-grained personal access token with read-only access to Issues, Pull requests,
   Discussions and Metadata on the repos the person picks. It sees exactly what the person sees,
-  which is what rule 2 needs.
+  which is what rule 2 needs. An organisation can block fine-grained tokens or require an owner to
+  approve each one; until it is approved the token reads none of that organisation's private repos.
+  The connect form says so.
 - **When Substrat has a consent round for vertical connectors (§9):** a GitHub App user access
   token (`ghu_…`), which is the intersection of the app's installation and the person's own access.
   The connector code is the same, because both are bearer tokens acting as the user.
@@ -310,8 +312,8 @@ Checked against the substrat checkout at `d63c5bd870` and `@substrat-run/*@0.265
 
 | Need | State | Smallest workaround |
 |---|---|---|
-| **Webhook ingress for vertical-defined connectors**, with per-provider signature checks (GitHub `X-Hub-Signature-256` HMAC, Slack `v0` signing secret with a 5-minute timestamp window, and Slack's `url_verification` echo) | First-party only (D-64 limits, vertical-connectors.md §9 "poll first"). The control plane's `ConnectorRegistration.callback` already takes the raw body and headers for a signed provider (Stripe, #3189). | Poll: the platform sweep plus an on-request pass when the Inbox opens. A Canopy-side nudge route (`/hooks/{provider}/{token}`, a capability token Canopy mints per source, body never trusted, only triggers the on-request pass) can come next if latency matters. It cannot check a provider signature, because the vertical has no secret store of its own. |
-| **OAuth consent round for vertical connectors** (GitHub App user tokens, Slack OAuth v2) and a **token-refresh hook** that writes the new secret back | First-party only (`ConnectorRegistration.consent`). Vertical connectors take pasted credentials. The Google data source work (substrat#3561) needs the same thing. | Paste a token through the platform's credential form: a GitHub fine-grained PAT, or the tokens a Slack internal app shows on install. Neither needs a refresh. GitHub App user tokens expire after 8 hours unless expiry is switched off in the app, so they wait for the hook. |
+| **Webhook ingress for vertical-defined connectors** ([substrat#4806](https://github.com/substrat-run/substrat/issues/4806)), with per-provider signature checks (GitHub `X-Hub-Signature-256` HMAC, Slack `v0` signing secret with a 5-minute timestamp window, and Slack's `url_verification` echo) | First-party only (D-64 limits, vertical-connectors.md §9 "poll first"). The control plane's `ConnectorRegistration.callback` already takes the raw body and headers for a signed provider (Stripe, #3189). | Poll: the platform's per-connection sweep (an alarm on the connection, never a loop over tenants, K-069) plus an on-request pass when the Inbox opens. A Canopy-side nudge route (`/hooks/{provider}/{token}`, a capability token Canopy mints per source, body never trusted, only triggers the on-request pass) can come next if latency matters. It cannot check a provider signature, because the vertical has no secret store of its own. |
+| **OAuth consent round for vertical connectors** (GitHub App user tokens, Slack OAuth v2) and a **token-refresh hook** that writes the new secret back ([substrat#4806](https://github.com/substrat-run/substrat/issues/4806)) | First-party only (`ConnectorRegistration.consent`). Vertical connectors take pasted credentials. The Google data source work (substrat#3561) needs the same thing. | Paste a token through the platform's credential form: a GitHub fine-grained PAT, or the tokens a Slack internal app shows on install. Neither needs a refresh. GitHub App user tokens expire after 8 hours unless expiry is switched off in the app, so they wait for the hook. |
 | **Credential injection** (D-91) | Built, `CREDENTIAL_INJECTION` off in every environment. | Held secret with `sentTo` (the D-81 tripwire). Switch to `injectAs` when it is on. |
 | **Outbound hosts** `api.github.com`, `slack.com` | Declared per version in `substrat.outbound`. | Add them. It is an egress change and is flagged in the GitHub and Slack PRs. |
 | **A per-person scope type** (K-64) | Scope types are built, but an app that declares them refuses siblings of its home scope, which is every Canopy space. | The inbox scope (§2), provisioned as a sibling and marked `inbox` in the directory. |
@@ -319,16 +321,74 @@ Checked against the substrat checkout at `d63c5bd870` and `@substrat-run/*@0.265
 None of these blocks the first delivery. Webhooks and the consent round decide how fast and how
 smooth it feels, not whether it works.
 
-## 10. Delivery
+## 10. Lifting the connectors into Substrat
+
+Where a connector runs is a registration fact (D-73), so the GitHub and Slack connectors are built
+to move into Substrat's `connectors/` unchanged. Each is its own package
+(`packages/connectors/github-messages`, `packages/connectors/slack-messages`) that depends only on
+the Substrat connector contract (`@substrat-run/contracts`, `kernel`, `vertical-host`) and has no
+`@canopy` import. `@canopy/scope-drive` appears only as a dev dependency, for the end-to-end tests
+that land into the real store; those tests stay in Canopy when the code moves.
+
+**What moves (the connector packages):**
+
+- **The API client**: the few reads each source needs, counted against the call's budget, with the
+  provider's own rate-limit and refusal codes.
+- **Probe**: who a credential is (GitHub `/user`, Slack `auth.test`), which keys the connection.
+- **Sync and normalisation**: reading the source and turning it into **source-neutral message
+  events** (`source`, `channel`, `channel-revoked`, `thread`, `thread-deleted`, `message`,
+  `message-deleted`, `thread-snapshot`). An event names the source's own audience for a channel
+  (`private-repo`, `private-channel`, `im`…) as a fact about the source, and never a Canopy permission.
+- **Webhook signature verification**: GitHub `X-Hub-Signature-256` and Slack `v0` signatures with
+  the 5-minute window. They are pure functions, ready for the day ingress exists.
+- **OAuth install**: GitHub App user tokens (authorize URL, code exchange, refresh) and Slack
+  OAuth v2 (`oauth.v2.access`). These are also pure functions over the contract's `fetch`, waiting
+  for the consent round.
+
+**What stays in Canopy (`scope-drive`, `drive-vertical`):** the message store and its landing
+(idempotency, edit ordering, tombstones, snapshots, erasure); the audience model, meaning that only
+the source's owner reads and a source's audience never grants anything (§4); the inbox scope; the
+connect routes, while credentials are still pasted; the Inbox; and later Memory and My Day.
+
+**What Substrat needs to host them** (the rows of §9, as platform primitives):
+
+1. **Inbound webhook routing**: a provider endpoint that verifies the signature with the
+   connector's function and the app's signing secret held by the platform, finds the connection by
+   the provider's own key (GitHub installation or user, Slack `team_id`), and wakes that
+   connection's alarm or dispatches the event to it. It is never a fan-out over tenants.
+2. **OAuth app install**: the consent round, holding the app's client secret, and writing back
+   refreshed tokens.
+3. **Host bindings and injection** (D-81, D-91): tokens injected at the platform's exit to the
+   declared hosts, so the connector code holds none.
+
+All three are [substrat#4806](https://github.com/substrat-run/substrat/issues/4806), except
+injection, which is built and switched off.
+
+**Should the message event be a Substrat-level schema?** Eventually yes, and not yet. Any vertical
+with conversations (a CRM, support, a project tool) would consume the same events, and one schema in
+`@substrat-run/contracts` (like `connectionProbe`) would let a connector serve them all. For now
+there is one consumer. So each connector package declares the event types it emits (identical in
+both), Canopy's store validates them with its own schema (`scope-drive/spec/messages.ts`), and a
+compile-time test in `drive-vertical` keeps the three in step. When a second vertical wants
+messages, the type moves to contracts as a versioned schema, and the store imports it.
+
+## 11. Delivery
 
 1. **This note and the data model:** migration `0031`, the four entities, `drive:read-messages` and
-   `drive:land-messages`, the landing operation (`drive/land-message-change`, idempotent, ordered
+   `drive:land-messages`, the landing operation (`drive/land-message-changes`, idempotent, ordered
    by `source_updated_at`, tombstones), `drive/list-message-threads`, `drive/get-message-thread`,
    `drive/message-sources`. Tests include a second person who must read nothing, both outside
    the scope and as a member of it.
 2. **GitHub:** the inbox scope, the `canopy.github` connector, the connect flow and the Inbox
    Messages block.
 3. **Slack:** the `canopy.slack` connector with the app manifest and DM consent.
+
+**Decided by the user on 2026-12-17:** (A) a per-person inbox scope, unlisted and unshareable;
+(B) a fine-grained personal access token for GitHub now, with the connector ready for a GitHub App
+user token later (organisations may block fine-grained tokens or require an owner's approval, and
+the connect form says so); (C) poll first, driven by each connection's alarm, until
+[substrat#4806](https://github.com/substrat-run/substrat/issues/4806) brings webhook ingress and the
+OAuth round; (D) disconnecting erases that source's messages by default, behind a clear confirmation.
 
 **Production acknowledgements these PRs will need:** migration `0031` (additive, nothing discarded);
 the permission surface (two new keys, `owner` gains `drive:read-messages`, two new connection
