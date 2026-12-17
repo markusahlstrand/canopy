@@ -3,7 +3,7 @@
  * the worker hands the scope. The vocabulary they are checked against is `ontology.ts`.
  */
 import { z } from '@substrat-run/contracts';
-import { ENTITY_TYPES, VALUE_KINDS } from './ontology.js';
+import { ENTITY_TYPES, VALUE_KINDS, normalizeValue } from './ontology.js';
 
 export const claimStatus = z.enum(['suggested', 'accepted', 'rejected', 'superseded']);
 export type ClaimStatus = z.infer<typeof claimStatus>;
@@ -36,6 +36,31 @@ export const graphClaim = z.object({
   reviewToken: z.string().optional(),
 });
 export type GraphClaim = z.infer<typeof graphClaim>;
+
+export const factGroup = z.object({ documents: z.number().int(), claims: z.array(graphClaim) });
+export type FactGroup = z.infer<typeof factGroup>;
+
+export function nodeKey(node: GraphNode) {
+  if (node.kind === 'entity') return ['entity', node.entity.id];
+  if (node.kind === 'document') return ['document', node.fileId];
+  const value = normalizeValue(node.valueKind, node.value)?.value ?? node.value;
+  return [node.valueKind, node.valueKind === 'text' ? value.normalize('NFC').toLowerCase() : value];
+}
+
+// One space per call. Group after source authorization, and retain every version of each document.
+export function groupFacts(claims: GraphClaim[]): FactGroup[] {
+  const groups = new Map<string, GraphClaim[]>();
+  for (const c of claims) {
+    const key = JSON.stringify([nodeKey(c.subject), c.predicate, nodeKey(c.object), c.status]);
+    const rows = groups.get(key) ?? [];
+    rows.push(c);
+    groups.set(key, rows);
+  }
+  return Array.from(groups.values(), rows => ({
+    documents: new Set(rows.map(c => c.fileId)).size,
+    claims: rows.sort((a, b) => b.ingestTime.localeCompare(a.ingestTime) || a.id.localeCompare(b.id)),
+  }));
+}
 
 /**
  * One model reading of one version, as the worker parsed it — loosely typed on purpose: the

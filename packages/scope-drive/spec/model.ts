@@ -34,7 +34,7 @@ export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './graph.js';
 export * from './names.js';
-import { graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
+import { factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
   calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, taskSettings, updatedTask,
@@ -1193,7 +1193,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/graph-entity': {
     summary: 'Read one graph entity with its claims and connections',
     permission: 'drive:read',
-    input: z.object({ entityId: z.string(), depth: z.number().int().min(1).max(4).optional() }),
+    input: z.object({ entityId: z.string(), depth: z.number().int().min(1).max(4).optional(), profile: z.boolean().optional() }),
     output: z.object({ entity: graphEntity, claims: z.array(graphClaim), connections: z.array(graphConnection) }),
     http: { method: 'GET', path: '/graph/entities/{entityId}' },
   },
@@ -1201,8 +1201,14 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/graph-entities': {
     summary: 'List graph entities',
     permission: 'drive:read',
-    input: z.object({ limit: z.number().int().min(1).max(500).optional() }),
-    output: z.object({ entities: z.array(graphEntitySummary), canMerge: z.boolean() }),
+    input: z.object({
+      limit: z.number().int().min(1).max(500).optional(),
+      facts: z.enum(['entity', 'document']).optional(), afterFacts: z.string().optional(),
+    }),
+    output: z.object({
+      entities: z.array(graphEntitySummary), canMerge: z.boolean(),
+      groups: z.array(factGroup).optional(), nextFacts: z.string().optional(), scanLimited: z.boolean().optional(),
+    }),
     http: { method: 'GET', path: '/graph/entities' },
   },
   /**

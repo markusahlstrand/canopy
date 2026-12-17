@@ -1,69 +1,280 @@
-import { useState } from 'react';
-import { ROOT_FOLDER_ID } from '../../api';
+import { createContext, useContext, useState } from 'react';
+import {
+  groupFacts,
+  nodeKey,
+  predicateById,
+  type FactGroup,
+  type GraphClaim,
+  type GraphEntity,
+} from '@canopy/scope-drive/spec/model';
+import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
 import { Loading, ReadError, Empty } from '../ui';
-import { Evidence, matches, searchable } from './evidence';
+import { dateLabel, displayName, EntityLink, fieldLabel, label, matches, searchable } from './evidence';
 
-type Props = { space: Space; query: string };
-function FileFacts({ space, query, id }: { id: string } & Props) {
-  const { data, error, loading } = useRead(space, reads.fileGraph({ fileId: id }));
-  const matching = data?.claims.filter((c) => matches(searchable(c), query)) ?? [];
-  const rejected = matching.filter((c) => c.status === 'rejected');
-  const facts = matching.filter((c) => c.status === 'accepted');
+type Groups = { space: Space; groups: FactGroup[] };
+function byKey<T>(items: T[], key: (item: T) => string) {
+  const result = new Map<string, T[]>();
+  for (const item of items) {
+    const id = key(item);
+    const list = result.get(id) ?? [];
+    list.push(item);
+    result.set(id, list);
+  }
+  return result;
+}
+const latest = (g: FactGroup) => g.claims[0]!;
+const status = { accepted: 'Verified', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
+function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
+  return <a href={fileLink(claim.fileId, space.site.slug)}>{claim.fileName ?? 'Open document'}</a>;
+}
+
+function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
+  return (
+    <div className="proof">
+      <Source space={space} claim={c} />
+      {c.quote && !predicateById(c.predicate)?.sensitive && <p>“{c.quote}”</p>}
+      <small>
+        Applied {c.validTime ? dateLabel(c.validTime) : 'date unknown'} · Recorded {dateLabel(c.ingestTime)}
+        {c.decidedAt &&
+          ' · ' + (c.status === 'accepted' ? 'Accepted' : status[c.status]) + ' ' + dateLabel(c.decidedAt)}
+      </small>
+      <small>
+        {space.site.name} · Version {c.versionId}
+      </small>
+    </div>
+  );
+}
+
+const ProfileId = createContext<string | undefined>(undefined);
+
+function Value({ space, group }: { space: Space; group: FactGroup }) {
+  const [open, setOpen] = useState(false);
+  const c = latest(group);
+  const self = useContext(ProfileId);
+  const active = c.status === 'suggested' || c.status === 'accepted';
+  return (
+    <details className="fact-value" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <strong>{c.object.kind === 'entity' ? displayName(c.object.entity) : label(c.object)}</strong>
+        <small title="Documents and latest date recorded">
+          {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {dateLabel(c.ingestTime)}
+        </small>
+      </summary>
+      {open && (
+        <>
+          {active && c.object.kind === 'entity' && c.object.entity.id !== self && (
+            <EntityLink space={space} entity={c.object.entity} />
+          )}
+          {group.claims.map((item) => (
+            <Proof key={item.id} claim={item} space={space} />
+          ))}
+        </>
+      )}
+    </details>
+  );
+}
+
+function Attributes({ space, groups }: Groups) {
+  const fields = byKey(groups, (g) => latest(g).predicate);
+  return (
+    <div className="panel attributes">
+      {Array.from(fields, ([id, values]) => {
+        const conflict =
+          values.length > 1 &&
+          predicateById(id)?.cardinality === 'single' &&
+          latest(values[0]!).status !== 'superseded' &&
+          latest(values[0]!).status !== 'rejected';
+        return (
+          <div key={id} className="attribute">
+            <div className="attribute-name">
+              {fieldLabel(id)}
+              {conflict && <small>Conflicting values</small>}
+            </div>
+            <div className={conflict ? 'comparison' : ''}>
+              {values.map((g) => (
+                <Value key={latest(g).id} space={space} group={g} />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function Subject({ space, groups }: Groups) {
+  const first = latest(groups[0]!);
+  return (
+    <section className="fact-subject">
+      <h3>
+        {first.subject.kind === 'entity' ? (
+          first.status === 'accepted' || first.status === 'suggested' ? (
+            <EntityLink entity={first.subject.entity} space={space} />
+          ) : (
+            displayName(first.subject.entity)
+          )
+        ) : (
+          <Source claim={first} space={space} />
+        )}
+      </h3>
+      <Attributes space={space} groups={groups} />
+    </section>
+  );
+}
+
+function Subjects({ space, groups }: Groups) {
+  const subjects = byKey(groups, (g) => JSON.stringify(nodeKey(latest(g).subject)));
   return (
     <>
-      <ReadError name="Document facts" error={error} space={space} />
-      {loading && <Loading />}
-      {facts.map((c) => (
-        <div className="row" key={c.id}>
-          <Evidence space={space} claim={c} />
-        </div>
+      {Array.from(subjects, ([key, rows]) => (
+        <Subject key={key} space={space} groups={rows} />
       ))}
-      {!!rejected.length && (
-        <details className="editor">
-          <summary>
-            Rejected · {rejected[0]!.fileName ?? 'Document'} ({rejected.length})
-          </summary>
-          {rejected.map((c) => (
-            <Evidence key={c.id} space={space} claim={c} />
-          ))}
-        </details>
-      )}
     </>
   );
 }
-export function Facts({ space, query, after }: Props & { after?: string }) {
-  const {
-    data: raw,
-    error,
-    loading,
-  } = useRead(space, reads.listSubtreeFiles({ folderId: ROOT_FOLDER_ID, limit: 20, after }));
-  // The generated batch type unwraps entries even for cursor-based operations.
-  // Subtree pages are ordered by file id and resume after the last id.
-  const data: { entries: { id: string }[]; next?: string | null } | undefined = Array.isArray(raw)
-    ? { entries: raw, next: raw.length === 20 ? raw.at(-1)?.id : null }
-    : raw;
+
+function History({ space, groups }: Groups) {
+  const old = groups.filter((g) => ['rejected', 'superseded'].includes(latest(g).status));
+  if (!old.length) return null;
+  return (
+    <details className="fact-history">
+      <summary>History ({old.length})</summary>
+      {(['superseded', 'rejected'] as const).map((s) => {
+        const rows = old.filter((g) => latest(g).status === s);
+        return rows.length ? (
+          <section key={s}>
+            <h3>{status[s]}</h3>
+            <Subjects space={space} groups={rows} />
+          </section>
+        ) : null;
+      })}
+    </details>
+  );
+}
+
+export function Profile({ space, entity, claims }: { space: Space; entity: GraphEntity; claims: GraphClaim[] }) {
+  const groups = groupFacts(claims);
+  const own = (g: FactGroup) => {
+    const s = latest(g).subject;
+    return s.kind === 'entity' && s.entity.id === entity.id;
+  };
+  const live = groups.filter((g) => ['accepted', 'suggested'].includes(latest(g).status));
+  const sources = Array.from(
+    byKey(
+      claims
+        .filter((c) => c.status === 'accepted' || c.status === 'suggested')
+        .sort((a, b) => b.ingestTime.localeCompare(a.ingestTime)),
+      (c) => c.fileId,
+    ).values(),
+  );
+  const [all, setAll] = useState(false);
+  return (
+    <ProfileId value={entity.id}>
+      {(['accepted', 'suggested'] as const).map((s) => {
+        const rows = live.filter((g) => latest(g).status === s);
+        const fields = rows.filter(own);
+        const references = rows.filter((g) => !own(g));
+        if (!rows.length && s === 'suggested') return null;
+        return (
+          <section key={s}>
+            <h2>{s === 'accepted' ? 'Verified facts' : 'Suggestions'}</h2>
+            {!!fields.length && <Attributes space={space} groups={fields} />}
+            {!rows.length && <Empty>No verified facts yet.</Empty>}
+            {!!references.length && (
+              <details className="fact-history">
+                <summary>Mentions and relationships ({references.length})</summary>
+                <Subjects space={space} groups={references} />
+              </details>
+            )}
+          </section>
+        );
+      })}
+      <History space={space} groups={groups} />
+      <section>
+        <h2>
+          Sources <small>{sources.length}</small>
+        </h2>
+        <div className="panel">
+          {(all ? sources : sources.slice(0, 3)).map(
+            ([c]) =>
+              c && (
+                <div key={c.fileId} className="row">
+                  <Source space={space} claim={c} />
+                  <small>{dateLabel(c.ingestTime)}</small>
+                </div>
+              ),
+          )}
+        </div>
+        {sources.length > 3 && (
+          <wa-button size="small" appearance="plain" onClick={() => setAll(!all)}>
+            {all ? 'Show fewer' : 'Show all ' + sources.length + ' documents'}
+          </wa-button>
+        )}
+        {displayName(entity) !== entity.name && (
+          <details>
+            <summary>Original name</summary>
+            <span>{entity.name}</span>
+          </details>
+        )}
+      </section>
+    </ProfileId>
+  );
+}
+
+type PageProps = {
+  space: Space;
+  query: string;
+  facts: 'entity' | 'document';
+  afterFacts?: string;
+  carried?: FactGroup[];
+};
+function Page({ space, query, facts, afterFacts, carried = [] }: PageProps) {
+  const { data, error, loading } = useRead(space, reads.graphEntities({ facts, limit: 20, afterFacts }));
   const [more, setMore] = useState('');
+  const fresh = error ? [] : (data?.groups ?? []);
+  const combined = carried.length ? groupFacts([...carried, ...fresh].flatMap((g) => g.claims)) : fresh;
+  // A bounded scan may split a subject. Recombine before searching or counting sources.
+  if (!error && data?.scanLimited && data.nextFacts && more === data.nextFacts)
+    return <Page key={more} space={space} query={query} facts={facts} afterFacts={more} carried={combined} />;
+  const groups = combined.filter((g) => g.claims.some((c) => matches(searchable(c), query)));
+  const current = groups.filter((g) => latest(g).status === 'accepted');
   return (
     <>
-      <ReadError name="Files" error={error} space={space} />
+      {!!current.length && <Subjects groups={current} space={space} />}
+      <History groups={groups} space={space} />
+      <ReadError name="Facts" space={space} error={error} />
       {loading && <Loading />}
-      {data && (
-        <div className="panel fact-list">
-          {data.entries.map((f) => (
-            <FileFacts space={space} query={query} key={f.id} id={f.id} />
-          ))}
-          <Empty>
-            No matching facts in these {data.entries.length} {data.entries.length === 1 ? 'document' : 'documents'}.
-          </Empty>
-        </div>
+      {!loading && !error && !groups.length && <Empty>No matching facts in {space.site.name} on this page.</Empty>}
+      {(data?.scanLimited || (carried.length > 0 && (loading || error))) && (
+        <p className="muted">Partial results. More evidence may change the document counts.</p>
       )}
-      {data?.next &&
-        (more === data.next ? (
-          <Facts key={more} space={space} query={query} after={more} />
+      {!error &&
+        data?.nextFacts &&
+        (more === data.nextFacts ? (
+          <Page key={more} space={space} query={query} facts={facts} afterFacts={more} />
         ) : (
-          <wa-button onClick={() => setMore(data.next!)}>Search next 20 documents in {space.site.name}</wa-button>
+          <wa-button onClick={() => setMore(data.nextFacts!)}>Search more in {space.site.name}</wa-button>
         ))}
+    </>
+  );
+}
+export function Facts({ spaces, query }: { spaces: Space[]; query: string }) {
+  const [documents, setDocuments] = useState(false);
+  return (
+    <>
+      <label className="document-filter">
+        <input type="checkbox" checked={documents} onChange={(e) => setDocuments(e.target.checked)} /> Document facts
+        only
+      </label>
+      {spaces.map((space) => (
+        <section key={space.site.slug}>
+          <h2>
+            {space.site.name} <small>Verified</small>
+          </h2>
+          <Page key={String(documents)} space={space} query={query} facts={documents ? 'document' : 'entity'} />
+        </section>
+      ))}
     </>
   );
 }

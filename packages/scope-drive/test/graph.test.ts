@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { graphHandlers } from '../src/graph.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +9,7 @@ import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/c
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
-import type { GraphClaim, GraphExtraction } from '../spec/model.js';
+import { groupFacts, type FactGroup, type GraphClaim, type GraphExtraction } from '../spec/model.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -77,6 +79,85 @@ const invoice = {
 
 const guarded = (fileId: string, claims: GraphClaim[]) => ({
   fileId, decision: 'accept', claimIds: claims.map(c => c.id), expected: claims.map(c => c.reviewToken!),
+});
+
+describe('grouped facts', () => {
+  const subject = { kind: 'entity' as const, entity: { id: 'one', name: 'Jun Field', type: 'Person' as const, status: 'accepted' as const } };
+  const claim: GraphClaim = {
+    id: 'c', subject, predicate: 'telephone', object: { kind: 'value', valueKind: 'telephone', value: '+12025550129', display: '+12025550129' },
+    fileId: 'f', fileName: 'one.pdf', versionId: 'v1', status: 'accepted', validTime: null,
+    ingestTime: '2026-03-01', decidedAt: null, decidedBy: null, confidence: null, quote: null, extractedBy: 'test', replaces: [],
+  };
+  it('counts documents once, keeps every version, and orders normalized values by newest evidence', () => {
+    const rows = Array.from({ length: 510 }, (_, i) => ({ ...claim, id: String(i), fileId: String(i) }));
+    const newest = { ...claim, id: 'new', versionId: 'v2', fileId: '1', ingestTime: '2026-03-02',
+      object: { kind: 'value' as const, valueKind: 'telephone' as const, value: '00 1 (202) 555-0129', display: '00 1 (202) 555-0129' } };
+    const groups = groupFacts([...rows, newest]);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.documents).toBe(510);
+    expect(groups[0]!.claims).toHaveLength(511);
+    expect(groups[0]!.claims[0]).toBe(newest);
+  });
+  it('folds address case and whitespace without mixing subjects, statuses, fields or different values', () => {
+    const address = (value: string): GraphClaim => ({ ...claim, predicate: 'address', object: { kind: 'value', valueKind: 'text', value, display: value } });
+    const first = address('Fir Lane');
+    const groups = groupFacts([first, address('  FIR   LANE '), address('Fir Lane 2'),
+      { ...first, status: 'superseded' }, { ...first, status: 'suggested' }, { ...first, predicate: 'location' },
+      { ...first, subject: { ...subject, entity: { ...subject.entity, id: 'another' } } }]);
+    expect(groups.map(g => g.claims.length)).toEqual([2, 1, 1, 1, 1, 1]);
+  });
+  it('bounds unauthorized file checks and resumes without disclosing a hidden subject or claim ID', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, id, status, file_id, predicate, object_kind, object_value);
+        CREATE TABLE drive_files (id PRIMARY KEY, name, state);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1000)
+        INSERT INTO drive_files SELECT 'hidden-' || i, 'Private', 'live' FROM n;
+        INSERT INTO drive_files VALUES ('visible', 'Public', 'live');
+        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files;`);
+      let checks = 0;
+      const list = graphHandlers['drive/graph-entities'];
+      const ctx = {
+        sql: { query: (sql: string, args: string[]) => db.prepare(sql).all(...args) },
+        check: async (_perm: string, file?: {entityId:string}) => {
+          if (file) checks++;
+          return { allowed: !file || file.entityId === 'visible' };
+        },
+      } as unknown as Parameters<typeof list>[0];
+      const first = await list(ctx, { facts: 'document' });
+      expect(checks).toBe(1000);
+      expect(first).toMatchObject({ groups: [], scanLimited: true });
+      expect(JSON.stringify(first)).not.toContain('hidden-');
+      if (!('nextFacts' in first)) throw new Error('Missing continuation');
+      const second = await list(ctx, { facts: 'document', afterFacts: first.nextFacts });
+      expect(second).toMatchObject({ groups: [{ documents: 1, claims: [{ fileId: 'visible' }] }] });
+      expect(checks).toBe(1001);
+    } finally { db.close(); }
+  });
+
+  it('pages whole subjects, separates documents and drops trashed evidence from counts', async () => {
+    const w = await world();
+    const files = [await w.upload('a.pdf'), await w.upload('b.pdf'), await w.upload('c.pdf')];
+    for (const [i, file] of files.entries()) {
+      await w.record(file, { entities: [{ ref: 'p', type: 'Person', name: i === 2 ? 'Jules Lake' : 'Jun Field' }],
+        claims: [{ subject: 'p', predicate: 'email', object: { value: i === 2 ? 'lake@example.org' : 'jun@example.org' } }] });
+      await w.decide(file.id, (await w.claims(file.id)).map(c => c.id), 'accept');
+    }
+    const page = (afterFacts?: string, facts = 'entity') =>
+      w.human.invoke<{ groups: FactGroup[]; nextFacts?: string }>('drive/graph-entities', { facts, limit: 1, afterFacts });
+    const first = await page();
+    expect(first.nextFacts).toBeTruthy();
+    const second = await page(first.nextFacts);
+    expect(second.nextFacts).toBeUndefined();
+    expect([...first.groups, ...second.groups].map(g => g.documents).sort()).toEqual([1, 2]);
+    expect((await page(undefined, 'document')).groups[0]!.claims[0]!.subject.kind).toBe('document');
+    await w.human.invoke('drive/trash-file', { fileId: files[0]!.id });
+    const remaining = await page();
+    const groups = [...remaining.groups, ...(await page(remaining.nextFacts)).groups];
+    expect(groups.map(g => g.documents)).toEqual([1, 1]);
+    expect(groups.flatMap(g => g.claims).some(c => c.fileId === files[0]!.id)).toBe(false);
+    await expect(w.reader.invoke('drive/graph-entities', { facts: 'entity' })).rejects.toMatchObject({ code: 'permission_denied' });
+  });
 });
 
 describe('graph suggestions', () => {
@@ -210,6 +291,10 @@ describe('graph suggestions', () => {
     await w.decide(b.id, [fresh.id], 'accept');
     // History, not deleted: no longer listed with the file's live claims.
     expect((await w.claims(a.id)).find((c) => c.id === old.id)).toBeUndefined();
+    const entityId = old.subject.kind === 'entity' && old.subject.entity.id;
+    const profile = await w.human.invoke<{claims: GraphClaim[]}>('drive/graph-entity', { entityId, profile: true });
+    expect(profile.claims.find(c => c.id === old.id)?.status).toBe('superseded');
+    expect(profile.claims.find(c => c.id === fresh.id)?.status).toBe('accepted');
   });
 
   it('a new version supersedes the open suggestions of the old one and keeps decisions', async () => {

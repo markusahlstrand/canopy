@@ -81,3 +81,85 @@
   font-size: var(--wa-font-size-2xl);
   line-height: 1.2;
 }
+.memory .fact-subject h3 {
+  margin: var(--wa-space-m) 0 var(--wa-space-xs);
+  font-size: var(--wa-font-size-m);
+}
+.memory .attribute {
+  display: grid;
+  grid-template-columns: minmax(7rem, 19%) minmax(0, 1fr);
+  gap: var(--wa-space-xs) var(--wa-space-m);
+  padding: var(--wa-space-s) 6px;
+}
+.memory .attribute + .attribute,
+.memory .proof {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.memory .attribute-name {
+  font-weight: 550;
+}
+.memory .attribute-name small {
+  display: block;
+  color: var(--wa-color-warning-on-quiet);
+}
+.memory .attribute .comparison {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--wa-space-l);
+}
+.memory .comparison .fact-value summary small {
+  flex-basis: 100%;
+  margin-inline-start: var(--wa-space-m);
+}
+.memory .fact-value summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 var(--wa-space-s);
+  margin: 0;
+}
+.memory .fact-value summary::before {
+  content: '›';
+  font-weight: 600;
+}
+.memory .fact-value[open] summary::before {
+  transform: rotate(90deg);
+}
+.memory .fact-value summary strong {
+  color: var(--wa-color-text-normal);
+  font-weight: 500;
+  flex: 1 1 auto;
+}
+.memory .fact-value summary small {
+  color: var(--wa-color-brand-on-quiet);
+}
+.memory .proof {
+  padding-block: var(--wa-space-s);
+}
+.memory .proof small {
+  display: block;
+}
+.memory .fact-history,
+.memory .document-filter {
+  display: block;
+  margin-block: var(--wa-space-m);
+}
+.memory .document-filter {
+  font-size: var(--wa-font-size-s);
+}
+@media (max-width: 650px) {
+  .memory .attribute {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .memory .attribute-name {
+    font-size: var(--wa-font-size-s);
+    color: var(--wa-color-text-quiet);
+  }
+  .memory .attribute-name small {
+    display: inline;
+    margin-left: var(--wa-space-s);
+  }
+  .memory .attribute .comparison {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--wa-space-s);
+  }
+}

@@ -28,7 +28,7 @@ import { assertAllowed, ulid, type OperationContext, type OperationHandler } fro
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  allowsObjectEntity, allowsSubject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  groupFacts, allowsObjectEntity, allowsSubject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -79,6 +79,45 @@ async function entityVisible(ctx: OperationContext, readable: (fileId: string) =
   return false;
 }
 
+function factCursor(cursor?: string): [string, string, number] {
+  if (!cursor) return ['', '', 0];
+  try {
+    const values: unknown = JSON.parse(cursor);
+    if (Array.isArray(values) && values.length === 3 && typeof values[0] === 'string' && typeof values[1] === 'string'
+      && Number.isSafeInteger(values[2]) && values[2] >= 0 && values[2] <= 2147483647) return [values[0], values[1], values[2]];
+  } catch { /* invalid cursor */ }
+  throw substratError('validation_failed', 'Invalid facts cursor');
+}
+
+// A normal page ends between subjects. Bound permission work even for a single
+// enormous subject or a scan where none of the candidate files are readable.
+async function factPage(ctx: OperationContext, kind: 'entity' | 'document', cursor: string | undefined, limit: number) {
+  const [subject, id, skipped] = factCursor(cursor);
+  const budget = 1000;
+  const rows = ctx.sql.query<ClaimRow>(
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested'
+      ORDER BY subject_id, id LIMIT ? OFFSET ?`, [kind, subject, id, budget + 1, skipped * budget],
+  );
+  const readable = readability(ctx);
+  const claims: ClaimRow[] = [];
+  let count = 0;
+  for (const row of rows.slice(0, budget)) {
+    if (!(await readable(row.file_id))) continue;
+    const previous = claims.at(-1);
+    if (previous?.subject_id !== row.subject_id && ++count > limit && previous) {
+      return { groups: groupFacts(await viewClaims(ctx, claims)), nextFacts: JSON.stringify([previous.subject_id, previous.id, 0]) };
+    }
+    claims.push(row);
+  }
+  const groups = groupFacts(await viewClaims(ctx, claims));
+  if (rows.length <= budget) return { groups };
+  // Only name a readable boundary. An entirely hidden block advances by a
+  // fixed window from the previous boundary, never by exposing a hidden ID.
+  const last = claims.at(-1);
+  const nextFacts = JSON.stringify(last ? [last.subject_id, last.id, 0] : [subject, id, skipped + 1]);
+  return { groups, nextFacts, scanLimited: true };
+}
+
 const RANK: Record<GraphClaim['status'], number> = { accepted: 0, rejected: 1, suggested: 2, superseded: 3 };
 const tripleKey = (c: ClaimRow) => `${c.subject_type}|${c.subject_id}|${c.predicate}|${c.object_entity_id ?? ''}|${c.object_value ?? ''}`;
 
@@ -100,7 +139,7 @@ function reviewToken(row: ClaimRow, prior: ClaimRow[]) {
 }
 
 /** Claim rows as the UI reads them: names resolved, values displayed, what accepting would replace. */
-async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], forReview = false): Promise<GraphClaim[]> {
+async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode?: 'review' | 'profile'): Promise<GraphClaim[]> {
   const entities = new Map<string, EntityRow>();
   const files = new Map<string, string | null>();
   const entity = (id: string) => {
@@ -128,7 +167,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], forR
       ? node('entity', row.object_entity_id)
       : { kind: 'value', valueKind: row.object_kind as ValueKind, value: row.object_value!, display: display(row.object_kind, row.object_value!) };
     if (!subject || !object) continue;
-    const prior = replacements(ctx, row);
+    const prior = mode === 'profile' ? [] : replacements(ctx, row);
     const replaces = prior.map(other => other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)).filter(Boolean);
     out.push({
       id: row.id, subject, predicate: row.predicate, object,
@@ -136,7 +175,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], forR
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces,
-      ...(forReview && row.status === 'suggested' ? { reviewToken: await reviewToken(row, prior) } : {}),
+      ...(mode === 'review' && row.status === 'suggested' ? { reviewToken: await reviewToken(row, prior) } : {}),
     });
   }
   return out;
@@ -149,7 +188,7 @@ function fileClaims(ctx: OperationContext, fileId: string, forReview = false) {
       ORDER BY CASE status WHEN 'suggested' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, subject_type, subject_id, predicate, id`,
     [fileId],
   );
-  return viewClaims(ctx, rows, forReview);
+  return viewClaims(ctx, rows, forReview ? 'review' : undefined);
 }
 
 /**
@@ -386,9 +425,14 @@ export const graphHandlers = {
       [entityId, entityId, ...statuses],
     );
     const claims: ClaimRow[] = [];
-    for (const c of touching(id, ['suggested', 'accepted'])) if (await readable(c.file_id)) claims.push(c);
-    // An entity known only from documents the caller cannot read does not exist for them.
-    if (!claims.length) throw notFound();
+    // Profile values and their evidence must not be truncated at the connection walk's edge limit.
+    const rows = input.profile ? ctx.sql.query<ClaimRow>(
+      `SELECT * FROM graph_claims WHERE (subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?
+        ORDER BY predicate, ingest_time DESC, id`, [id, id],
+    ) : touching(id, ['suggested', 'accepted']);
+    for (const c of rows) if (await readable(c.file_id)) claims.push(c);
+    // History alone does not grant visibility.
+    if (!claims.some(c => c.status === 'suggested' || c.status === 'accepted')) throw notFound();
 
     // Connections over accepted claims only, documents counted as a hop — "issued by X, addressed to
     // Y" ties X to Y through the invoice. Walked here rather than in one recursive query because
@@ -434,13 +478,17 @@ export const graphHandlers = {
       .filter((c): c is NonNullable<typeof c> => !!c)
       .sort((a, b) => a.depth - b.depth || a.entity.name.localeCompare(b.entity.name));
 
-    return { entity: entityOf(row), claims: await viewClaims(ctx, claims), connections };
+    return { entity: entityOf(row), claims: await viewClaims(ctx, claims, input.profile ? 'profile' : undefined), connections };
   },
 
   'drive/graph-entities': async (ctx, input) => {
     // The gate on ASKING, like suggestions; each entity is then shown only through files the caller reads.
     assertAllowed(await ctx.check(DRIVE_PERM.read));
     const canMerge = (await ctx.check(DRIVE_PERM.write)).allowed;
+    if (input.facts) return {
+      entities: [], canMerge,
+      ...await factPage(ctx, input.facts, input.afterFacts, input.limit ?? 20),
+    };
     const readable = readability(ctx);
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(
       `SELECT e.*, x.file_id FROM graph_entities e JOIN (

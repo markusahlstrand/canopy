@@ -4,11 +4,21 @@ import { fileLink } from '../../file-links';
 import type { Space } from '../data';
 import { navigate } from '../route';
 
+export function displayName(entity: GraphEntity) {
+  const name = entity.name;
+  if (name !== name.toUpperCase() && name !== name.toLowerCase()) return name;
+  return name.replace(/\p{L}+/gu, (word) =>
+    entity.type === 'Organization' && word.length <= 3 && word === word.toUpperCase()
+      ? word
+      : word.charAt(0).toUpperCase() + word.slice(1).toLowerCase(),
+  );
+}
 export function EntityLink({ space, entity }: { space: Space; entity: GraphEntity }) {
   const href = '/v2/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: entity.id });
   return (
     <a
       data-entity=""
+      title={entity.name}
       href={href}
       onClick={(e) => {
         if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
@@ -16,7 +26,7 @@ export function EntityLink({ space, entity }: { space: Space; entity: GraphEntit
         navigate(href);
       }}
     >
-      {entity.name}
+      {displayName(entity)}
     </a>
   );
 }
@@ -38,38 +48,32 @@ export function searchable(c: GraphClaim) {
     predicateById(c.predicate)?.sensitive ? null : c.quote,
   ].join(' ');
 }
-function dateLabel(value: string) {
+export function dateLabel(value: string) {
   const instant = /^\d{4}-\d{2}-\d{2}$/.test(value) ? dateAt(value) : new Date(value);
   if (!Number.isFinite(instant.getTime())) return value;
   return shortDate(localDateOf(instant));
 }
 const fields: Record<string, string> = {
   address: 'Address',
+  dateIssued: 'Date',
+  paymentDueDate: 'Due date',
   worksFor: 'Employer',
   memberOf: 'Member of',
   parentOrganization: 'Parent organization',
   location: 'Location',
 };
-function fieldLabel(id: string) {
+export function fieldLabel(id: string) {
   const text = fields[id] ?? predicateById(id)?.label.replace(/^has /, '') ?? id;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
-export function Evidence({ space, claim: c, self }: { space: Space; claim: GraphClaim; self?: string }) {
+export function Evidence({ space, claim: c }: { space: Space; claim: GraphClaim }) {
   const predicate = predicateById(c.predicate);
-  const isSelf = (n: GraphClaim['subject']) => n.kind === 'entity' && n.entity.id === self;
   const node = (n: GraphClaim['subject']) =>
-    n.kind === 'entity' && !isSelf(n) ? <EntityLink space={space} entity={n.entity} /> : label(n);
+    n.kind === 'entity' ? <EntityLink space={space} entity={n.entity} /> : label(n);
   return (
     <div className="evidence">
       <p>
-        {isSelf(c.subject) ? (
-          fieldLabel(c.predicate) + ':'
-        ) : (
-          <>
-            {node(c.subject)} {predicate?.label ?? c.predicate}
-          </>
-        )}{' '}
-        <strong>{node(c.object)}</strong>
+        {node(c.subject)} {predicate?.label ?? c.predicate} <strong>{node(c.object)}</strong>
       </p>
       {c.quote && !predicate?.sensitive && <p className="muted">“{c.quote}”</p>}
       <small>
