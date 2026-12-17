@@ -148,8 +148,8 @@ export function Review({ results, query }: { results: ReturnType<typeof useMemor
   return (
     <div onKeyDown={moveBetweenSuggestions}>
       <p className="muted">
-        Use ↑ and ↓ on a decision to move between suggestions. Rejected claims appear in Facts. Superseded records are
-        kept but cannot be opened here.
+        Use ↑ and ↓ on a decision to move between suggestions. Open History in Facts to see rejected and superseded
+        claims.
       </p>
       {results.some((r) => r.boundedScan) && (
         <p className="muted">

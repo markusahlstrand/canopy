@@ -52,51 +52,58 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     const answers = r
       .request()
       .postDataJSON()
-      .reads.map(({ operation, id, input }: { operation: string; id: string; input?: { entityId: string } }) =>
-        home && denied
-          ? { id, problem: { status: 403 } }
-          : {
-              id,
-              result:
-                operation === 'drive/graph-entities'
-                  ? {
-                      entities: [
-                        entity,
-                        org,
-                        place,
-                        ...(home
-                          ? inserted
-                            ? [{ ...entity, id: 'inserted', name: 'Another name' }, alias]
-                            : [alias]
-                          : Array.from({ length: 25 }, (_, i) => ({
-                              ...entity,
-                              id: 'person' + i,
-                              name: 'Alex Vale ' + i,
-                            }))),
-                      ].map((entity) => ({
-                        entity,
-                        documents: 1,
-                      })),
-                      canMerge: home,
-                    }
-                  : operation === 'drive/graph-entity' && input?.entityId === 'other'
-                    ? { entity: alias, claims: [otherClaim], connections: [] }
-                    : operation === 'drive/list-subtree-files'
-                      ? { entries: [{ id: 'doc' }], next: null }
-                      : {
-                          entity,
-                          claims:
-                            operation === 'drive/file-graph'
-                              ? [claim, dismissed]
-                              : operation === 'drive/graph-suggestions'
-                                ? home
-                                  ? [{ ...claim, status: 'suggested' }]
-                                  : []
-                                : [claim],
-                          connections: home ? [] : [{ entity: org, depth: 2 }],
-                          canWrite: home,
-                        },
-            },
+      .reads.map(
+        ({ operation, id, input }: { operation: string; id: string; input?: { entityId: string; facts?: string } }) =>
+          home && denied
+            ? { id, problem: { status: 403 } }
+            : {
+                id,
+                result:
+                  operation === 'drive/graph-entities' && input?.facts
+                    ? {
+                        entities: [],
+                        canMerge: false,
+                        groups: [claim, dismissed].map((c) => ({ documents: 1, claims: [c] })),
+                      }
+                    : operation === 'drive/graph-entities'
+                      ? {
+                          entities: [
+                            entity,
+                            org,
+                            place,
+                            ...(home
+                              ? inserted
+                                ? [{ ...entity, id: 'inserted', name: 'Another name' }, alias]
+                                : [alias]
+                              : Array.from({ length: 25 }, (_, i) => ({
+                                  ...entity,
+                                  id: 'person' + i,
+                                  name: 'Alex Vale ' + i,
+                                }))),
+                          ].map((entity) => ({
+                            entity,
+                            documents: 1,
+                          })),
+                          canMerge: home,
+                        }
+                      : operation === 'drive/graph-entity' && input?.entityId === 'other'
+                        ? { entity: alias, claims: [otherClaim], connections: [] }
+                        : operation === 'drive/list-subtree-files'
+                          ? { entries: [{ id: 'doc' }], next: null }
+                          : {
+                              entity,
+                              claims:
+                                operation === 'drive/file-graph'
+                                  ? [claim, dismissed]
+                                  : operation === 'drive/graph-suggestions'
+                                    ? home
+                                      ? [{ ...claim, status: 'suggested' }]
+                                      : []
+                                    : [claim],
+                              connections: home ? [] : [{ entity: org, depth: 2 }],
+                              canWrite: home,
+                            },
+              },
       );
     return r.fulfill({ json: { answers } });
   });
@@ -120,7 +127,7 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     await expect(page.getByRole('heading', { name: 'Robin Vale', level: 1 })).toBeVisible();
     await expect(page.getByRole('button', { name: 'People', pressed: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Review 1' })).toBeVisible();
-    await expect(page.getByText('Email: editor@example.org')).toBeVisible();
+    await expect(page.getByText('editor@example.org', { exact: true })).toBeVisible();
     await expect(page.locator('.evidence').getByRole('link', { name: 'Robin Vale' })).toHaveCount(0);
     await page.getByRole('button', { name: /Back to People/ }).click();
     await expect(search).toHaveValue('Vale');
@@ -129,8 +136,12 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     await robin.last().press('Enter');
     await expect(page.getByText('editor@example.org', { exact: true })).toBeVisible();
     await expect(page.getByText('robin@example.org', { exact: true })).toHaveCount(0);
-    await expect(page.getByRole('link', { name: 'Print order.pdf' })).toHaveAttribute('href', /site=studio&file=doc/);
+    await expect(page.getByRole('link', { name: 'Print order.pdf' }).first()).toHaveAttribute(
+      'href',
+      /site=studio&file=doc/,
+    );
     await expect(page.getByText('Similar names in other spaces')).toBeVisible();
+    await page.locator('.fact-value summary').first().click();
     await expect(page.getByText(/Applied 12 Mar · Recorded 16 Mar/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (process.env.V2_SHOTS)
@@ -150,11 +161,14 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
   await expect(page.getByRole('link', { name: 'R. Pine' })).toBeVisible();
   expect(checkedInserted).toBe(false);
   await page.getByRole('button', { name: 'Facts', exact: true }).click();
+  await page.locator('.fact-value summary').filter({ hasText: 'robin@example.org' }).first().click();
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toBeVisible();
-  await page.getByText('Rejected · Garden club.pdf (1)').click();
-  await expect(page.getByText('Rejected 19 Mar 2025').first()).toBeVisible();
+  await page.getByText('History (1)').first().click();
+  await page.locator('.fact-history .fact-value summary').first().click();
+  await expect(page.getByText(/Rejected 19 Mar 2025/).first()).toBeVisible();
   await page.getByRole('searchbox', { name: 'Search Memory' }).fill('editor');
   await expect(page.getByRole('link', { name: 'Garden club.pdf' })).toHaveCount(0);
+  await page.locator('.fact-value summary').filter({ hasText: 'editor@example.org' }).first().click();
   await expect(page.getByRole('link', { name: 'Print order.pdf' }).first()).toBeVisible();
   denied = true;
   await page.getByRole('button', { name: 'Organizations' }).click();
@@ -354,7 +368,7 @@ test('Memory reads the disposable worker graph', async ({ page }) => {
   await page.goto('/v2/memory');
   await expect(page.getByText('No matching people in the visible spaces.')).toBeVisible();
   await page.getByRole('button', { name: 'Facts', exact: true }).click();
-  await expect(page.getByText(/No matching facts in these/).first()).toBeVisible();
+  await expect(page.getByText(/No matching facts in Acceptance Drive/).first()).toBeVisible();
   await page.getByRole('button', { name: 'Review', exact: true }).click();
   await expect(page.getByText(/No matching suggestions in Acceptance Drive/)).toBeVisible();
 });
@@ -414,4 +428,107 @@ test('Review restores scroll and focuses the next suggestion when the original d
   await page.getByRole('button', { name: /Back to Review/ }).click();
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(position);
   await expect(page.getByRole('link', { name: 'Member 8' })).toBeFocused();
+});
+
+test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
+  const entity = { id: 'p', name: 'LEONA BROOKS', type: 'Person', status: 'accepted' };
+  const sourceNames = [
+    'Library registration',
+    'Volunteer form',
+    'Membership renewal',
+    'Workshop application',
+    'Visitor pass',
+    'Garden roster',
+  ];
+  const fact = (predicate: string, value: string, i: number, status = 'accepted') => ({
+    id: predicate + i,
+    fileId: 'file' + i,
+    fileName: sourceNames[i] + '.pdf',
+    versionId: '01SYNTHETICVERSION0000000' + i,
+    subject: { kind: 'entity', entity },
+    predicate,
+    object: { kind: 'value', value, display: value, valueKind: predicate === 'address' ? 'text' : predicate },
+    status,
+    validTime: '2026-02-1' + i,
+    ingestTime: '2026-03-1' + i,
+    decidedAt: status === 'suggested' ? null : '2026-03-2' + i,
+    quote: 'Contact details on file for the spring programme.',
+    confidence: 0.91,
+    replaces: [],
+  });
+  const email = sourceNames.map((_, i) => fact('email', 'leona@example.org', i));
+  const address = [fact('address', '42 Clover Lane', 0), fact('address', '42 Clover Lane', 2)];
+  const alternate = fact('address', '9 Cedar Court', 3);
+  const phone = fact('telephone', '+12025550129', 4);
+  const mention = {
+    ...fact('mentions', '', 0),
+    subject: { kind: 'document', fileId: 'file0', name: 'Library registration.pdf' },
+    object: { kind: 'entity', entity },
+  };
+  const suggestion = fact('email', 'events@example.org', 1, 'suggested');
+  suggestion.id = 'pending';
+  const previous = fact('address', '7 River Lane', 1, 'superseded');
+  const claims = [...email, ...address, alternate, phone, mention, suggestion, previous];
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'library', name: 'Library', icon: 'folder' }] }));
+  await page.route('**/api/reads', (r) => {
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(
+        ({ operation, id, input }: { operation: string; id: string; input: { fileId?: string; facts?: string } }) => ({
+          id,
+          result:
+            operation === 'drive/graph-entities'
+              ? {
+                  entities: [{ entity, documents: 6 }],
+                  canMerge: false,
+                  groups: (input.facts === 'document' ? [[mention]] : [email, address, [alternate], [phone]]).map(
+                    (rows) => ({ documents: rows.length, claims: rows.slice().reverse() }),
+                  ),
+                }
+              : operation === 'drive/graph-suggestions'
+                ? { claims: [suggestion] }
+                : { entity, claims, connections: [] },
+        }),
+      );
+    return r.fulfill({ json: { answers } });
+  });
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    if (process.env.MEMORY_SHOTS)
+      await page.screenshot({
+        path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-' + name + '.png',
+        scale: 'css',
+        animations: 'disabled',
+        fullPage: name === 'profile',
+      });
+  };
+  await page.goto('/v2/memory/facts');
+  const value = page.locator('.fact-value summary').filter({ hasText: 'leona@example.org' });
+  await expect(value).toHaveCount(1);
+  await expect(value).toContainText('6 documents');
+  await expect(page.getByText('Conflicting values')).toBeVisible();
+  await expect(page.getByText('Mentions', { exact: true })).toHaveCount(0);
+  await capture('facts');
+  await value.press('Enter');
+  await expect(page.locator('.proof')).toHaveCount(6);
+  await expect(page.getByText(/Version 01SYNTHETIC/).first()).toBeVisible();
+  await value.press('Enter');
+  const filter = page.getByLabel('Document facts only');
+  await filter.check();
+  await expect(page.getByText('Mentions', { exact: true })).toBeVisible();
+  await expect(value).toHaveCount(0);
+  await filter.uncheck();
+  await page.getByRole('link', { name: 'Leona Brooks' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Leona Brooks' })).toBeVisible();
+  await expect(page.getByText('events@example.org')).toBeVisible();
+  await capture('profile');
+  await expect(page.getByText('7 River Lane')).toBeHidden();
+  await page.getByText('History (1)').click();
+  await expect(page.getByText('7 River Lane')).toBeVisible();
+  await page.getByText('Original name').click();
+  await expect(page.getByText(entity.name, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Show all 6 documents' }).click();
+  await expect(page.locator('.memory > section .row a')).toHaveCount(6);
 });

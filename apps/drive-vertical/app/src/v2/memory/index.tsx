@@ -5,8 +5,8 @@ import { reads, useReads, type Result, type SectionProps, type Space } from '../
 import type { DriveClient } from '../api.generated';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, ReadError, SpaceLabel, WriteStatus } from '../ui';
-import { EntityLink, Evidence, matches } from './evidence';
-import { Facts } from './facts';
+import { displayName, EntityLink, matches } from './evidence';
+import { Facts, Profile } from './facts';
 import { IdentifierMatches } from './matches';
 import { Merge } from './merge';
 import { Review } from './review';
@@ -49,7 +49,9 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
   return (
     <>
       <ReadError space={space} name="Entity" error={error} />
-      <h1 className="entity-name">{entity.name}</h1>
+      <h1 className="entity-name" title={entity.name}>
+        {displayName(entity)}
+      </h1>
       <small>
         {entity.type} · {space.site.name}
         {entity.status === 'suggested' ? ' · Suggested' : ''}
@@ -62,26 +64,7 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
           items={items.filter((i) => i.space === space)}
         />
       )}
-      {(['accepted', 'suggested'] as const).map((status) => {
-        const rows = claims.filter((c) => c.status === status);
-        if (!rows.length && status === 'suggested') return null;
-        return (
-          <section key={status}>
-            <h2>{status === 'accepted' ? 'Known facts' : 'Suggestions'}</h2>
-            <div className="panel">
-              {rows.length ? (
-                rows.map((c) => (
-                  <div className="row" key={c.id}>
-                    <Evidence space={space} claim={c} self={entity.id} />
-                  </div>
-                ))
-              ) : (
-                <Empty>No accepted facts yet.</Empty>
-              )}
-            </div>
-          </section>
-        );
-      })}
+      <Profile key={JSON.stringify([space.site.slug, entity.id])} space={space} entity={entity} claims={claims} />
       {!!connections.length && (
         <>
           <h2>Related in {space.site.name}</h2>
@@ -156,7 +139,7 @@ export default function Memory({ visible }: SectionProps) {
   const id = query.get('id');
   const [selected] = useReads(
     detail && space && id ? [space] : [],
-    reads.graphEntity({ entityId: id ?? '', depth: 2 }),
+    reads.graphEntity({ entityId: id ?? '', depth: 2, profile: true }),
   );
   const activeTab = detail ? Object.entries(kinds).find(([, type]) => type === selected?.data?.entity.type)?.[0] : tab;
   const backTab = origin?.tab ?? activeTab ?? 'people';
@@ -270,12 +253,7 @@ export default function Memory({ visible }: SectionProps) {
         {list === 'review' ? (
           <Review results={review} query={search} />
         ) : list === 'facts' ? (
-          visible.map((s) => (
-            <section key={s.site.slug}>
-              <h2>{s.site.name}</h2>
-              <Facts space={s} query={search} />
-            </section>
-          ))
+          <Facts spaces={visible} query={search} />
         ) : filtered.length ? (
           <Directory items={filtered} />
         ) : (
