@@ -136,6 +136,16 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
         await expect(page.getByRole('link', { name: 'My Day' })).toBeHidden();
         await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
       }
+      if (path && mode === 'light' && info.project.name === 'desktop') {
+        // Each section is a table that sorts by its headers.
+        const today = page.getByRole('table', { name: 'Today' });
+        const space = today.getByRole('button', { name: 'Space' });
+        await space.click();
+        await expect(today.getByRole('row').nth(1)).toContainText('Home');
+        await space.click();
+        await expect(today.getByRole('row').nth(1)).toContainText('Studio');
+        await expect(today.getByRole('columnheader', { name: /Space/ })).toHaveAttribute('aria-sort', 'descending');
+      }
       if (path) {
         const later = page.getByRole('button', { name: 'Later 1' });
         await expect(later).toHaveAttribute('aria-expanded', 'false');
@@ -364,7 +374,8 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill(title + ' tomorrow');
   await input.press('Enter');
-  const row = page.locator('.entry').filter({ hasText: title });
+  // The task's table: its cells and, once open, its editor.
+  const row = page.locator('sub-entity-table').filter({ hasText: title });
   await row.getByRole('button', { name: new RegExp(title) }).click();
   const step = row.getByRole('textbox', { name: 'New step' });
   await step.fill('Find passport');
@@ -382,7 +393,7 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await expect(row.getByRole('checkbox', { name: 'Complete Find passport' })).toBeChecked();
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await row.getByRole('checkbox', { name: 'Complete ' + title + ' again' }).press('Space');
-  await expect(row).toHaveCount(0);
+  await expect(page.getByRole('button', { name: new RegExp(title) })).toHaveCount(0);
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });

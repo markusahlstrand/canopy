@@ -18,18 +18,9 @@
     text-align: left;
     cursor: pointer;
   }
-  .entry > .row {
-    padding-block: 0;
-    padding-right: 0;
-  }
-  .open-task {
-    padding: var(--wa-space-m);
-    padding-left: 0;
-  }
   .open-task svg {
     color: var(--wa-color-text-quiet);
   }
-  .entry > .row:has(.open-task:hover),
   .fold:hover {
     color: var(--wa-color-brand-on-quiet);
     background: var(--wa-color-brand-fill-quiet);
@@ -39,11 +30,6 @@
   .fold:focus-visible {
     outline: 2px solid var(--wa-color-focus);
     outline-offset: 2px;
-  }
-  @media (max-width: 48rem) {
-    .open-task {
-      padding: var(--wa-space-s) var(--wa-space-s) var(--wa-space-s) 0;
-    }
   }
   .entry + .entry {
     border-top: 1px solid var(--wa-color-surface-border);
@@ -129,5 +115,47 @@
   wa-select,
   wa-input {
     max-width: 100%;
+  }
+}
+
+/* Tasks as a dense table (Elements' entity table, compact). */
+.task-section .task-table {
+  --sub-table-cell-padding-inline: 10px;
+  --sub-table-header-background: var(--wa-color-surface-lowered);
+  margin-bottom: var(--wa-space-m);
+  font-size: 0.94rem;
+  .open-task {
+    width: 100%;
+    min-height: 2.25rem;
+    justify-content: space-between;
+    padding: 4px 0;
+    line-height: 1.3;
+  }
+  .open-task .title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .open-task:hover {
+    color: var(--wa-color-brand-on-quiet);
+  }
+  .extra {
+    color: var(--wa-color-text-quiet);
+  }
+  /* The line under the title says what a narrow table has dropped. */
+  .task-meta {
+    display: none;
+    color: var(--wa-color-text-quiet);
+  }
+  &.narrow .task-meta {
+    display: block;
+  }
+  [data-sub-detail] {
+    padding-block: 4px 12px;
+  }
+}
+@media (max-width: 690px) {
+  .task-section .task-table .open-task {
+    min-height: 2.75rem;
   }
 }
