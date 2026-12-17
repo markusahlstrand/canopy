@@ -21,25 +21,31 @@ const thread = {
   ],
 };
 
-async function world(page: Page, inbox: { slug: string; ready: boolean } | null, mine = sources) {
+async function world(page: Page, inbox: { slug: string; ready: boolean } | null, mine = sources, all = threads) {
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', current: true }] }));
   await page.route('**/api/messages/inbox', (r) => r.fulfill({ json: { inbox } }));
   await page.route('**/api/messages/sync', (r) => r.fulfill({ json: { synced: [] } }));
   await page.route('**/api/reads', (r) => {
     const inInbox = r.request().headers()['x-site'] === INBOX || r.request().url().includes('site=' + INBOX);
-    const reads = r.request().postDataJSON().reads as { id: string; operation: string }[];
-    const result = (operation: string) =>
+    const reads = r.request().postDataJSON().reads as { id: string; operation: string; input?: { sourceId?: string; after?: string; limit?: number } }[];
+    // One account's threads a page at a time; the cursor is the index to start from.
+    const page = (input: { sourceId?: string; after?: string; limit?: number } = {}) => {
+      const theirs = all.filter((t) => mine.some((s) => s.id === t.source_id) && (!input.sourceId || t.source_id === input.sourceId));
+      const from = Number(input.after ?? 0), to = from + (input.limit ?? 50);
+      return { entries: theirs.slice(from, to), next: to < theirs.length ? String(to) : null };
+    };
+    const result = (operation: string, input?: { sourceId?: string; after?: string; limit?: number }) =>
       !inInbox
         ? { claims: [], canWrite: true, source: null, entries: [], next: null }
         : operation === 'drive/message-sources'
           ? { sources: mine }
           : operation === 'drive/list-message-threads'
-            ? { entries: threads.filter((t) => mine.some((s) => s.id === t.source_id)), next: null }
+            ? page(input)
             : operation === 'drive/get-message-thread'
               ? thread
               : {};
-    return r.fulfill({ json: { answers: reads.map(({ id, operation }) => ({ id, result: result(operation) })) } });
+    return r.fulfill({ json: { answers: reads.map(({ id, operation, input }) => ({ id, result: result(operation, input) })) } });
   });
 }
 
@@ -94,4 +100,20 @@ test('each account is shown apart, a private repo carries a lock, and a thread o
   await expect(panel.getByText('This message was deleted.')).toBeVisible();
   if (process.env.V2_SHOTS)
     await page.screenshot({ path: process.env.V2_SHOTS + '/messages-thread-' + info.project.name + '.png', animations: 'disabled', scale: 'css' });
+});
+
+test('an account with many conversations shows more on request, keeping what it showed', async ({ page }) => {
+  const many = Array.from({ length: 25 }, (_, i) => ({
+    ...threads[0]!, id: 't-many-' + i, title: 'Synthetic issue ' + (i + 1),
+    last_message_at: new Date(Date.UTC(2026, 11, 16, 8) - i * 60_000).toISOString(),
+  }));
+  await world(page, { slug: INBOX, ready: true }, [sources[0]!], many);
+  await page.goto('/v2/inbox');
+  const messages = block(page);
+  await expect(messages.getByText('Synthetic issue 20', { exact: true })).toBeVisible();
+  await expect(messages.getByText('Synthetic issue 21', { exact: true })).toHaveCount(0);
+  await messages.getByRole('button', { name: 'Show more' }).click();
+  await expect(messages.getByText('Synthetic issue 25', { exact: true })).toBeVisible();
+  await expect(messages.getByText('Synthetic issue 1', { exact: true })).toBeVisible();
+  await expect(messages.getByRole('button', { name: 'Show more' })).toHaveCount(0);
 });

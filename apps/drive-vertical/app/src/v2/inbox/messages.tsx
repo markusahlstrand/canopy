@@ -28,6 +28,10 @@ const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyl
  */
 const rowsOf = (data: unknown): Thread[] =>
   Array.isArray(data) ? (data as Thread[]) : ((data as { entries?: Thread[] } | undefined)?.entries ?? []);
+const nextOf = (data: unknown): string | null =>
+  Array.isArray(data) ? null : ((data as { next?: string | null } | undefined)?.next ?? null);
+/** Threads read at a time, per account. */
+const PAGE = 20;
 const count = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
 const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull request', discussion: 'Discussion' };
 
@@ -103,7 +107,6 @@ function Conversations({ slug }: { slug: string }) {
   useSyncExternalStore(space.subscribe, space.revision);
   useEffect(() => () => space.close(), [space]);
   const sources = useRead(space, reads.messageSources({}));
-  const threads = useRead(space, reads.listMessageThreads({ limit: 50 }));
   const [open, setOpen] = useState<string | null>(null);
   // Opening the Inbox is what asks the platform for what is new (no webhooks yet).
   useEffect(() => {
@@ -114,15 +117,8 @@ function Conversations({ slug }: { slug: string }) {
   return (
     <>
       <ReadError space={space} name="Accounts" error={sources.error} />
-      <ReadError space={space} name="Conversations" error={threads.error} />
       {list.map((source) => (
-        <Account
-          key={source.id}
-          space={space}
-          source={source}
-          threads={rowsOf(threads.data).filter((t) => t.source_id === source.id)}
-          onOpen={setOpen}
-        />
+        <Account key={source.id} space={space} source={source} onOpen={setOpen} />
       ))}
       <ConnectGithub space={space} first={!list.length} />
       {!!list.length && <Search space={space} onOpen={setOpen} />}
@@ -131,7 +127,7 @@ function Conversations({ slug }: { slug: string }) {
   );
 }
 
-function Account({ space, source, threads, onOpen }: { space: Space; source: Source; threads: Thread[]; onOpen: (id: string) => void }) {
+function Account({ space, source, onOpen }: { space: Space; source: Source; onOpen: (id: string) => void }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
   async function disconnect(keep: boolean) {
@@ -166,33 +162,7 @@ function Account({ space, source, threads, onOpen }: { space: Space; source: Sou
           </wa-button>
         )}
       </div>
-      {threads.length ? (
-        <ul className="threads">
-          {threads.map((t) => (
-            <li key={t.id}>
-              <button type="button" className="thread" onClick={() => onOpen(t.id)}>
-                <span className="where">
-                  {t.channel.visibility === 'private' && (
-                    <span className="lock" title="Private in GitHub" aria-label="Private">
-                      🔒{' '}
-                    </span>
-                  )}
-                  {t.channel.name ?? '(removed)'} · {KIND[t.kind] ?? t.kind}
-                  {t.state && ' · ' + t.state}
-                </span>
-                <strong>{t.title ?? '(removed)'}</strong>
-                {t.latest && (
-                  <small>
-                    {t.latest.sender_name ?? 'Someone'}: {t.latest.excerpt ?? '(deleted)'} · {when(t.latest.sent_at)}
-                  </small>
-                )}
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        source.state === 'active' && <Empty>Nothing here yet. The first read can take a few minutes.</Empty>
-      )}
+      <Threads space={space} sourceId={source.id} active={source.state === 'active'} onOpen={onOpen} />
       {asking && (
         <Confirm
           title={'Disconnect ' + provider + ' ' + (source.account_label ?? '')}
@@ -282,6 +252,57 @@ function ConnectGithub({ space, first }: { space: Space; first: boolean }) {
         </wa-button>
       </div>
     </form>
+  );
+}
+
+/**
+ * One account's threads, newest first, a page at a time. A further page is its own read, after the
+ * cursor the last one answered, so what was shown stays while more comes in below it.
+ */
+function Threads({ space, sourceId, active, after, onOpen }: { space: Space; sourceId: string; active: boolean; after?: string; onOpen: (id: string) => void }) {
+  const read = useRead(space, reads.listMessageThreads({ sourceId, limit: PAGE, ...(after ? { after } : {}) }));
+  const [more, setMore] = useState('');
+  const threads = rowsOf(read.data);
+  const next = nextOf(read.data);
+  return (
+    <>
+      <ReadError space={space} name="Conversations" error={read.error} />
+      {threads.length ? (
+        <ul className="threads">
+          {threads.map((t) => (
+            <li key={t.id}>
+              <button type="button" className="thread" onClick={() => onOpen(t.id)}>
+                <span className="where">
+                  {t.channel.visibility !== 'public' && (
+                    <span className="lock" title="Private in the source" aria-label="Private">
+                      🔒{' '}
+                    </span>
+                  )}
+                  {t.channel.name ?? '(removed)'} · {KIND[t.kind] ?? t.kind}
+                  {t.state && ' · ' + t.state}
+                </span>
+                <strong>{t.title ?? (t.kind === 'thread' ? (t.latest?.excerpt ?? '(deleted)') : '(removed)')}</strong>
+                {t.latest && (
+                  <small>
+                    {t.latest.sender_name ?? 'Someone'}: {t.latest.excerpt ?? '(deleted)'} · {when(t.latest.sent_at)}
+                  </small>
+                )}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        !after && active && read.data && <Empty>Nothing here yet. The first read can take a few minutes.</Empty>
+      )}
+      {next &&
+        (more === next ? (
+          <Threads key={more} space={space} sourceId={sourceId} active={active} after={more} onOpen={onOpen} />
+        ) : (
+          <wa-button appearance="plain" size="small" onClick={() => setMore(next)}>
+            Show more
+          </wa-button>
+        ))}
+    </>
   );
 }
 
