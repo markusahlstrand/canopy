@@ -255,8 +255,13 @@ call (the connector budgets 90):
 - discussions and their comments through GraphQL (`repository.discussions`, ordered by
   `UPDATED_AT`).
 
-The cursor is the last `updated_at` seen per stream, kept in connector state. The backfill window is
-chosen at connect time (default 90 days). The REST rate limit is 5,000 an hour per token and the
+The cursor is the last `updated_at` seen per stream, kept in connector state. Each page is read from
+that time, not from a page offset, so an item edited mid-walk (which moves to the end of the list)
+cannot move an unread one onto a page already read. Reviews are read page by page before a pull
+request leaves the queue; a discussion's comments and replies past its first answer are read cursor
+by cursor, a bounded number of further reads each. A repo is its node id: one no longer in the
+listing is found again by that id before it is read, so a renamed repo is never read under a name
+another repo has since taken. The backfill window is chosen at connect time (default 90 days). The REST rate limit is 5,000 an hour per token and the
 connector stops at a `403`/`429` with `x-ratelimit-remaining: 0` and carries on at the next pass.
 
 **Webhooks.** These are the push half. Vertical connectors have no webhook ingress yet (§9). Until
@@ -305,9 +310,12 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
 - **Delete:** the row stays as a tombstone (`deleted_at`, `body` and `sender_name` set to NULL), so a
   thread keeps its shape and a Memory claim citing it can be retracted. A deleted issue, PR or
   discussion tombstones the thread and its messages.
-- **Seen how:** GitHub's REST lists do not report deletions. A deleted comment shows up as a `404` when
-  its thread is re-read, and each pass re-reads the threads touched since the cursor. A deleted issue
-  shows up when the issue itself answers `410`. Slack's history does not carry edit or delete
+- **Seen how:** GitHub's REST lists do not report deletions. Each issue touched since the cursor has
+  its comments read again, one issue at a time from a queue kept in connector state, and a comment
+  no longer there is erased. Only a list GitHub answered in one request counts: comments read over
+  two pages can shift under a delete in between, so a thread longer than a page is updated but
+  nothing in it is erased. A discussion is reconciled only when all its comments and replies were
+  read. A deleted issue shows up when the issue itself answers `410`. Slack's history does not carry edit or delete
   events (`message_changed` and `message_deleted` come only as Events API events, which need
   ingress, §9). It shows each message as it is now, so the 7-day re-read (§6) sees an edit as newer
   text and a delete as a message no longer there. **Window:** a Slack edit or delete is seen at the
@@ -318,7 +326,10 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
   landing of it is ignored.
 - **Access lost:** a repo or channel the token can no longer read (`404`/`403`, `not_in_channel`,
   `channel_not_found`) gets its channel marked `revoked`, and its messages are erased like deletes.
-  The source revoked the person's access, so Canopy does too.
+  The source revoked the person's access, so Canopy does too. Only the repo or channel itself counts:
+  a stream refused inside a repo the token still reads (pull requests, for a token without that
+  permission) is left alone until the next daily relist, and nothing is erased. A rate limit, a
+  `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off.
 
 ## 8. Retention, consent and the Inbox
 
