@@ -280,6 +280,8 @@ wa-avatar {
 }
 .groups.panel {
   border-top: 1px solid var(--wa-color-surface-border);
+  /* Clear the sticky phone top bar when the panel scrolls into view. */
+  scroll-margin-top: 72px;
 }
 .groups wa-select {
   width: 10rem;

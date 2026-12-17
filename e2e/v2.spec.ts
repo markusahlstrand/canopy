@@ -122,8 +122,18 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
         await page.getByRole('button', { name: 'Open navigation' }).click();
         await expect(page.getByRole('link', { name: 'Memory' })).toBeVisible();
         await shot(mode + '-shell');
+        // The page under the veil is inert while the drawer is open.
+        await page.getByRole('link', { name: 'Canopy' }).focus();
+        await page.keyboard.press('Shift+Tab');
+        await expect(page.getByRole('button', { name: 'Open navigation' })).not.toBeFocused();
+        await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).not.toBeFocused();
         await page.keyboard.press('Escape');
         await expect(page.getByRole('link', { name: 'Memory' })).toBeHidden();
+        await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
+        // A keyboard selection in the drawer hands focus back to the menu button.
+        await page.keyboard.press('Enter');
+        await page.getByRole('link', { name: 'My Day' }).press('Enter');
+        await expect(page.getByRole('link', { name: 'My Day' })).toBeHidden();
         await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
       }
       if (path) {
@@ -160,6 +170,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await page.goto('/v2/tasks?site=studio');
   await v2Menu(page);
   await page.getByText(/Sort spaces · 1 not sorted/).click();
+  await expect(page.getByRole('region', { name: 'Sort spaces' })).toBeFocused();
   const studio = page.getByRole('combobox', { name: 'Studio' });
   await studio.click();
   await page.getByRole('option', { name: 'Work', exact: true }).click();
