@@ -114,7 +114,10 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toBeVisible();
       await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
       if (!path) await expect(page.getByText('Morning swim', { exact: false })).toBeVisible();
-      await expect(page.locator('html')).toHaveClass(mode === 'dark' ? /wa-dark/ : /^canopy$/);
+      // The default theme, dark only when the device asks for it.
+      await expect(page.locator('html')).toHaveClass(/\bcanopy\b.*\btheme-canopy\b/);
+      if (mode === 'dark') await expect(page.locator('html')).toHaveClass(/wa-dark/);
+      else await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
       await shot(mode + (path ? '-tasks' : '-day'));
       if (!path && info.project.name === 'mobile') {

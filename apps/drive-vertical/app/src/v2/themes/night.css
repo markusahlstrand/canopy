@@ -1,0 +1,92 @@
+/*
+ * Night, a Canopy theme for Web Awesome. Generated in the shape of ../canopy-theme.css:
+ * token values only, no selectors into components. `theme-night` on <html> applies it, and
+ * `.theme-preview.theme-night` shows it in Settings. Text and controls meet WCAG AA in every mode it has.
+ */
+@layer wa-theme-overrides {
+  :root.theme-night,
+  .theme-preview.theme-night {
+    /* Night: Always dark: deep navy with moonlit gold, for evenings and late reading. */
+    --wa-color-brand-95: oklch(96.8% 0.018 85);
+    --wa-color-brand-90: oklch(93.2% 0.032 85);
+    --wa-color-brand-80: oklch(86% 0.06 85);
+    --wa-color-brand-70: oklch(76% 0.09 85);
+    --wa-color-brand-60: oklch(64% 0.114 85);
+    --wa-color-brand-50: oklch(53% 0.12 85);
+    --wa-color-brand-40: oklch(44% 0.114 85);
+    --wa-color-brand-30: oklch(37% 0.096 85);
+    --wa-color-brand-20: oklch(30% 0.072 85);
+    --wa-color-brand-10: oklch(22% 0.048 85);
+    --wa-color-brand-05: oklch(16% 0.03 85);
+    --wa-color-brand: var(--wa-color-brand-40);
+    --wa-color-neutral-95: oklch(96.8% 0.004 265);
+    --wa-color-neutral-90: oklch(93.2% 0.008 265);
+    --wa-color-neutral-80: oklch(86% 0.015 265);
+    --wa-color-neutral-70: oklch(76% 0.022 265);
+    --wa-color-neutral-60: oklch(64% 0.028 265);
+    --wa-color-neutral-50: oklch(53% 0.03 265);
+    --wa-color-neutral-40: oklch(44% 0.028 265);
+    --wa-color-neutral-30: oklch(37% 0.024 265);
+    --wa-color-neutral-20: oklch(30% 0.018 265);
+    --wa-color-neutral-10: oklch(22% 0.012 265);
+    --wa-color-neutral-05: oklch(16% 0.007 265);
+    --wa-color-neutral: var(--wa-color-neutral-50);
+    --wa-font-family-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Arial, sans-serif;
+    --wa-font-family-heading: Georgia, 'Times New Roman', serif;
+    --wa-font-weight-heading: 400;
+    --wa-font-weight-action: 500;
+    --wa-border-radius-s: 6px;
+    --wa-border-radius-m: 10px;
+    --wa-border-radius-l: 16px;
+    --wa-panel-border-radius: 16px;
+    --wa-form-control-border-radius: 10px;
+    --canopy-radius-dialog: 22px;
+    --wa-shadow-s: 0 1px 2px #0000004d;
+    --wa-shadow-m: 0 2px 6px #00000059;
+    --wa-shadow-l: 0 24px 80px #000000a0;
+  }
+
+  /* Night has no light mode: the app keeps `wa-dark` on while it is chosen. */
+  :root.theme-night,
+  .theme-preview.theme-night {
+    --wa-color-surface-default: #0f1426;
+    --wa-color-surface-raised: #161d33;
+    --wa-color-surface-lowered: #0b0f1e;
+    --wa-color-surface-border: #252e4a;
+    --wa-color-text-normal: #e8ebf5;
+    --wa-color-text-quiet: #a3abc4;
+    --wa-color-text-link: #f2c56b;
+    --wa-color-focus: #f2c56b;
+    --wa-color-brand-fill-quiet: #1a2036;
+    --wa-color-brand-fill-normal: #262b45;
+    --wa-color-brand-fill-loud: #f2c56b;
+    --wa-color-brand-border-quiet: #2a3150;
+    --wa-color-brand-border-normal: #3d4466;
+    --wa-color-brand-border-loud: #c9a24f;
+    --wa-color-brand-on-quiet: #f2c56b;
+    --wa-color-brand-on-normal: #f7d58e;
+    --wa-color-brand-on-loud: #1a1405;
+    --wa-color-neutral-fill-quiet: #151b30;
+    --wa-color-neutral-fill-normal: #1d2540;
+    --wa-color-neutral-fill-loud: #e8ebf5;
+    --wa-color-neutral-border-quiet: #252e4a;
+    --wa-color-neutral-border-normal: #2f3a5c;
+    --wa-color-neutral-border-loud: #4a5578;
+    --wa-color-neutral-on-quiet: #a3abc4;
+    --wa-color-neutral-on-normal: #ccd2e4;
+    --wa-color-neutral-on-loud: #0b0f1e;
+    --wa-form-control-border-color: #66708f;
+    --wa-color-overlay-modal: #000000b0;
+    --wa-calendar-0: #7fd1b9;
+    --wa-calendar-1: #9fb7ff;
+    --wa-calendar-2: #d7a8f0;
+    --wa-calendar-3: #f2c27b;
+    --canopy-heading: #f1f3fa;
+    --canopy-wordmark: #f2c56b;
+    --canopy-masthead: #0f1426;
+    --canopy-veil: #000000b0;
+    --canopy-sun: #f2c56b;
+    --canopy-landscape: hue-rotate(95deg) brightness(0.36) saturate(0.7);
+  }
+
+}

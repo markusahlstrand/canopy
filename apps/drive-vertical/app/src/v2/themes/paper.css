@@ -1,0 +1,133 @@
+/*
+ * Paper, a Canopy theme for Web Awesome. Generated in the shape of ../canopy-theme.css:
+ * token values only, no selectors into components. `theme-paper` on <html> applies it, and
+ * `.theme-preview.theme-paper` shows it in Settings. Text and controls meet WCAG AA in every mode it has.
+ */
+@layer wa-theme-overrides {
+  :root.theme-paper,
+  .theme-preview.theme-paper {
+    /* Paper: Warm editorial: cream paper, ink and terracotta, set in book serifs. */
+    --wa-color-brand-95: oklch(96.8% 0.019 42);
+    --wa-color-brand-90: oklch(93.2% 0.035 42);
+    --wa-color-brand-80: oklch(86% 0.065 42);
+    --wa-color-brand-70: oklch(76% 0.098 42);
+    --wa-color-brand-60: oklch(64% 0.123 42);
+    --wa-color-brand-50: oklch(53% 0.13 42);
+    --wa-color-brand-40: oklch(44% 0.123 42);
+    --wa-color-brand-30: oklch(37% 0.104 42);
+    --wa-color-brand-20: oklch(30% 0.078 42);
+    --wa-color-brand-10: oklch(22% 0.052 42);
+    --wa-color-brand-05: oklch(16% 0.033 42);
+    --wa-color-brand: var(--wa-color-brand-40);
+    --wa-color-neutral-95: oklch(96.8% 0.002 75);
+    --wa-color-neutral-90: oklch(93.2% 0.003 75);
+    --wa-color-neutral-80: oklch(86% 0.006 75);
+    --wa-color-neutral-70: oklch(76% 0.009 75);
+    --wa-color-neutral-60: oklch(64% 0.011 75);
+    --wa-color-neutral-50: oklch(53% 0.012 75);
+    --wa-color-neutral-40: oklch(44% 0.011 75);
+    --wa-color-neutral-30: oklch(37% 0.01 75);
+    --wa-color-neutral-20: oklch(30% 0.007 75);
+    --wa-color-neutral-10: oklch(22% 0.005 75);
+    --wa-color-neutral-05: oklch(16% 0.003 75);
+    --wa-color-neutral: var(--wa-color-neutral-50);
+    --wa-font-family-body: Charter, 'Bitstream Charter', 'Iowan Old Style', 'Sitka Text', Cambria, Georgia, serif;
+    --wa-font-family-heading: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+    --wa-font-weight-heading: 600;
+    --wa-font-weight-action: 600;
+    --wa-border-radius-s: 3px;
+    --wa-border-radius-m: 5px;
+    --wa-border-radius-l: 8px;
+    --wa-panel-border-radius: 8px;
+    --wa-form-control-border-radius: 5px;
+    --canopy-radius-dialog: 10px;
+    --wa-shadow-s: 0 1px 2px #3a28140f;
+    --wa-shadow-m: 0 2px 4px #3a28140a, 0 1px 2px #3a281408;
+    --wa-shadow-l: 0 22px 70px #2a1a0a38;
+  }
+
+  :root.theme-paper:not(.wa-dark),
+  .theme-preview.theme-paper {
+    --wa-color-surface-default: #fbf8f2;
+    --wa-color-surface-raised: #fffdf8;
+    --wa-color-surface-lowered: #f3eee3;
+    --wa-color-surface-border: #e5ddcd;
+    --wa-color-text-normal: #2a2119;
+    --wa-color-text-quiet: #6b5d4c;
+    --wa-color-text-link: #9a3f1c;
+    --wa-color-focus: #b85f36;
+    --wa-color-brand-fill-quiet: #f8ede4;
+    --wa-color-brand-fill-normal: #f1dccb;
+    --wa-color-brand-fill-loud: #9e421c;
+    --wa-color-brand-border-quiet: #ecd8c8;
+    --wa-color-brand-border-normal: #ddbfa8;
+    --wa-color-brand-border-loud: #b85f36;
+    --wa-color-brand-on-quiet: #86381a;
+    --wa-color-brand-on-normal: #763013;
+    --wa-color-brand-on-loud: #ffffff;
+    --wa-color-neutral-fill-quiet: #f3eee3;
+    --wa-color-neutral-fill-normal: #ebe4d6;
+    --wa-color-neutral-fill-loud: #2a2119;
+    --wa-color-neutral-border-quiet: #e5ddcd;
+    --wa-color-neutral-border-normal: #dcd2bf;
+    --wa-color-neutral-border-loud: #bfb19a;
+    --wa-color-neutral-on-quiet: #6b5d4c;
+    --wa-color-neutral-on-normal: #4a3f33;
+    --wa-color-neutral-on-loud: #ffffff;
+    --wa-form-control-border-color: #8f806b;
+    --wa-color-overlay-modal: #2a211938;
+    --wa-calendar-0: #2f6f5e;
+    --wa-calendar-1: #3f63a0;
+    --wa-calendar-2: #8a4f8f;
+    --wa-calendar-3: #9c5418;
+    --canopy-heading: #2a1d12;
+    --canopy-wordmark: #5a2b12;
+    --canopy-masthead: #f6f0e4;
+    --canopy-veil: #2a211950;
+    --canopy-sun: #b5662a;
+    --canopy-landscape: sepia(0.55) saturate(0.85) hue-rotate(-12deg) brightness(1.03);
+  }
+
+  :root.theme-paper.wa-dark,
+  .wa-dark .theme-preview.theme-paper {
+    --wa-color-surface-default: #1c1814;
+    --wa-color-surface-raised: #24201b;
+    --wa-color-surface-lowered: #171310;
+    --wa-color-surface-border: #352d25;
+    --wa-color-text-normal: #efe6d8;
+    --wa-color-text-quiet: #b3a593;
+    --wa-color-text-link: #f0a17a;
+    --wa-color-focus: #e08a5f;
+    --wa-color-brand-fill-quiet: #2a1d16;
+    --wa-color-brand-fill-normal: #3d281c;
+    --wa-color-brand-fill-loud: #a9471f;
+    --wa-color-brand-border-quiet: #3a2a20;
+    --wa-color-brand-border-normal: #533a2b;
+    --wa-color-brand-border-loud: #c26a42;
+    --wa-color-brand-on-quiet: #f2b896;
+    --wa-color-brand-on-normal: #f6c9ad;
+    --wa-color-brand-on-loud: #ffffff;
+    --wa-color-neutral-fill-quiet: #221d18;
+    --wa-color-neutral-fill-normal: #2c261f;
+    --wa-color-neutral-fill-loud: #efe6d8;
+    --wa-color-neutral-border-quiet: #352d25;
+    --wa-color-neutral-border-normal: #433a30;
+    --wa-color-neutral-border-loud: #5e5246;
+    --wa-color-neutral-on-quiet: #b3a593;
+    --wa-color-neutral-on-normal: #d7cbbb;
+    --wa-color-neutral-on-loud: #171310;
+    --wa-form-control-border-color: #7d6f5f;
+    --wa-color-overlay-modal: #000000a0;
+    --wa-calendar-0: #7cc0a6;
+    --wa-calendar-1: #93b2e6;
+    --wa-calendar-2: #c99acb;
+    --wa-calendar-3: #e3a26c;
+    --canopy-heading: #f3e9da;
+    --canopy-wordmark: #f3d9c4;
+    --canopy-masthead: #1c1814;
+    --canopy-veil: #000000a0;
+    --canopy-sun: #e3a26c;
+    --canopy-landscape: sepia(0.6) brightness(0.38) saturate(0.7);
+  }
+
+}

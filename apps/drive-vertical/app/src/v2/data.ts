@@ -5,7 +5,7 @@ import type { Site } from '../api';
 export { reads } from './api.generated';
 
 // `name` is the signed-in person's display name, for greetings only.
-export type SectionProps = { visible: Space[]; day: string; name?: string };
+export type SectionProps = { visible: Space[]; day: string; name?: string; email?: string };
 export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
