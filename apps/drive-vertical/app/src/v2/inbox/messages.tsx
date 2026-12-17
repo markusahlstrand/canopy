@@ -253,6 +253,10 @@ function ConnectGithub({ space, first }: { space: Space; first: boolean }) {
         with read-only access to Issues, Pull requests, Discussions and Metadata, for the repositories you want here.
         Canopy reads only what that token can read.
       </p>
+      <p className="hint">
+        An organization may block fine-grained tokens or ask an owner to approve one before it reads that organization's
+        repositories. Until then, Canopy sees only your own.
+      </p>
       <wa-input
         type="password"
         label="GitHub token"

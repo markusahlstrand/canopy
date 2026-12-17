@@ -40,9 +40,11 @@ claimed before the space is asked for, so two tabs make one) and is:
 - never listed as a space: `IdentityDO.listSites()` leaves inboxes out, so the switcher,
   `/api/sites`, v2's space filter, cross-space tasks and the assistant never see one. The app
   reaches it by its slug (`x-site`), which the registry still resolves;
-- worth nothing to share: every message read checks that the reader is the source's owner (§4),
-  so even an owner role in someone else's inbox reads none of it. Refusing invites, mail addresses
-  and file sources on an inbox outright is a follow-up;
+- unshareable (decision A): every people route (invites, invite links, roles, removals) goes
+  through `requirePeopleAdmin`, which refuses an inbox with 403 (`IdentityDO.isInbox`). And sharing
+  would be worth nothing anyway: every message read checks that the reader is the source's owner
+  (§4), so even an owner role in someone else's inbox reads none of it. Refusing a mail address or
+  a file source on an inbox is a follow-up; neither reaches the messages;
 - not a drive: the drive module's tables exist there (every scope runs every module while Canopy
   declares no scope types), but nothing writes folders or files into it.
 

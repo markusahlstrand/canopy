@@ -66,6 +66,11 @@
   gap: var(--wa-space-s);
   margin-top: var(--wa-space-m);
 }
+.inbox-messages .connect .hint {
+  margin: 0;
+  font-size: var(--wa-font-size-s);
+  color: var(--wa-color-text-quiet);
+}
 .inbox-thread article {
   padding: var(--wa-space-s) 0;
   border-top: 1px solid var(--wa-color-surface-border);

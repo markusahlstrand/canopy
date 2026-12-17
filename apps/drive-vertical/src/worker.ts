@@ -187,6 +187,17 @@ export class IdentityDO extends PlatformIdentityDO {
   async inboxOf(subject: string): Promise<string | null> {
     return this.inboxes().exec<{ slug: string }>('SELECT slug FROM canopy_inboxes WHERE subject = ?', subject).toArray()[0]?.slug ?? null;
   }
+  /**
+   * Whether a scope is somebody's inbox. An inbox is unlisted and unshareable (decision A,
+   * `communication-sources.md` §2): nobody is invited into it, so every people route refuses it.
+   * One inbox per login, so the walk is over a household's handful.
+   */
+  async isInbox(scope: string): Promise<boolean> {
+    for (const { slug } of this.inboxes().exec<{ slug: string }>('SELECT slug FROM canopy_inboxes').toArray()) {
+      if (await this.resolveSiteScope(slug) === scope) return true;
+    }
+    return false;
+  }
   /** The spaces, without anyone's inbox: the switcher, the assistant and every cross-space list read this. */
   override async listSites() {
     const inboxes = new Set(this.inboxes().exec<{ slug: string }>('SELECT slug FROM canopy_inboxes').toArray().map((r) => r.slug));
@@ -597,6 +608,7 @@ type SiteRegistry = {
   claimInbox(subject: string, slug: string): Promise<string>;
   forgetInbox(subject: string, slug: string): Promise<void>;
   inboxOf(subject: string): Promise<string | null>;
+  isInbox(scope: string): Promise<boolean>;
   createAppPassword(id: string, subject: string, name: string, tokenHash: string): Promise<AppPassword | { error: 'limit' }>;
   listAppPasswords(subject: string): Promise<AppPassword[]>;
   revokeAppPassword(subject: string, id: string): Promise<boolean>;
@@ -828,6 +840,10 @@ async function requirePeopleAdmin(c: Context<{ Bindings: Env }>): Promise<Princi
   // versus signed in and not the person who administers this space.
   if (!principal) throw new HTTPException(401, { message: 'unauthorized' });
   const node = await nodeFor(c.req.raw, c.env);
+  // An inbox is its person's alone: no invite, no role, no link into it (`communication-sources.md` §2).
+  if (await identityDo(c.env, node).isInbox(node.scopeId)) {
+    throw new HTTPException(403, { message: 'An inbox is yours alone and cannot be shared.' });
+  }
   const stub = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
   const { canManage } = await stub.invoke<{ canManage: boolean }>('drive/people-access');
   if (!canManage) {
