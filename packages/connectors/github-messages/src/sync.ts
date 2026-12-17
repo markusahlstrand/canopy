@@ -59,6 +59,16 @@ interface RepoProgress {
   /** Every stream has caught up once: changes since are incremental, and re-read for deletes. */
   caughtUp: boolean;
   revoked?: boolean;
+  /**
+   * This repo answered something other than a verdict on the token (a 422, a 5xx): it rests until
+   * then, and the others carry on. The status is kept, never GitHub's message.
+   */
+  failing?: { status: number; until: string };
+  /**
+   * Known from before a reconnect: the new token may read less. The repo is read once by name before
+   * anything else, so one the token cannot reach is revoked and one it can gets its channel back.
+   */
+  recheck?: boolean;
 }
 interface Progress {
   user?: { id: number; login: string; name: string | null };
@@ -80,7 +90,30 @@ type Stage = (typeof STAGES)[number];
 /** A repo read this recently is fresh: a pass over quiet repos costs nothing. */
 export const FRESH_MS = 2 * 60 * 1000;
 
+/** How long a repo that keeps failing rests before it is tried again. */
+export const FAILING_REST_MS = 60 * 60 * 1000;
+
 class StopForNow extends Error {}
+
+const fromStart = (backfillFrom: string) => ({ since: backfillFrom, page: 1 });
+
+/**
+ * Progress for a new binding. The repos already known stay known, read again from the start, so a
+ * narrower token on reconnect revokes what it no longer reads instead of leaving it behind.
+ */
+function restart(held: Progress | undefined, backfillFrom: string): Progress {
+  const repos: Record<string, RepoProgress> = {};
+  for (const repo of Object.values(held?.repos ?? {})) {
+    repos[repo.nodeId] = {
+      fullName: repo.fullName, nodeId: repo.nodeId,
+      issues: fromStart(backfillFrom), comments: fromStart(backfillFrom), reviewComments: fromStart(backfillFrom),
+      discussions: { since: backfillFrom, after: null, newest: null, enabled: repo.discussions.enabled },
+      reviews: [], stage: 'issues', syncedAt: null, caughtUp: false,
+      ...(repo.revoked ? { revoked: true } : { recheck: true }),
+    };
+  }
+  return { repos, next: 0, backfillFrom };
+}
 
 const repoChannelId = (repo: { node_id: string }) => repo.node_id;
 const threadKey = (number: number) => `#${number}`;
@@ -89,6 +122,7 @@ const bounded = (body: string | null | undefined) => {
   const text = body ?? '';
   return text.length > BODY_MAX ? `${text.slice(0, BODY_MAX - 1)}…` : text;
 };
+const lostAccess = (e: unknown) => e instanceof GithubError && (e.status === 404 || e.status === 403) && !e.rateLimited;
 const senderOf = (user: GithubUser | null) => ({ senderRef: user ? String(user.id) : null, senderName: user ? user.login : null });
 
 export function parseBinding(options: Record<string, unknown>, now: Date): GithubBinding {
@@ -181,7 +215,7 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
   const held = (await ctx.state.get(PROGRESS_KEY)) as Progress | undefined;
   // `bind` always stores a `backfillFrom`; options without one compute it afresh each call, so only a stored one restarts.
   const pinned = typeof ctx.scope.options.backfillFrom === 'string';
-  const progress: Progress = held && (!pinned || held.backfillFrom === binding.backfillFrom) ? held : { repos: {}, next: 0, backfillFrom: binding.backfillFrom };
+  const progress: Progress = held && (!pinned || held.backfillFrom === binding.backfillFrom) ? held : restart(held, binding.backfillFrom);
   const save = () => ctx.state.put(PROGRESS_KEY, progress);
   let landed = 0;
 
@@ -225,7 +259,7 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       const listed: GithubRepo[] = [];
       if (binding.repos) {
         for (const name of binding.repos) {
-          const repo = await gh.repo(name).catch((e) => { if (e instanceof GithubError && (e.status === 404 || e.status === 403)) return null; throw e; });
+          const repo = await gh.repo(name).catch((e) => { if (lostAccess(e)) return null; throw e; });
           if (repo) listed.push(repo);
         }
       } else {
@@ -237,21 +271,26 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       }
       const reached = listed.slice(0, MAX_REPOS);
       const seen = new Set(reached.map((r) => r.node_id));
-      // A repo the token no longer reads: erase what came from it.
-      for (const held of Object.values(progress.repos)) {
-        if (!seen.has(held.nodeId) && !held.revoked) {
-          await queue([{ change: 'channel-revoked', externalId: held.nodeId }]);
-          held.revoked = true;
+      // Not being listed is not lost access: the listing is capped at the most recently pushed
+      // repos, so a repo already known keeps being read, listed or not, and is revoked only when it
+      // answers 404 or 403 (`syncRepo`). Named repos are each read by name, so one missing here is
+      // no longer named or no longer readable.
+      if (binding.repos) {
+        for (const held of Object.values(progress.repos)) {
+          if (!seen.has(held.nodeId) && !held.revoked) {
+            await queue([{ change: 'channel-revoked', externalId: held.nodeId }]);
+            held.revoked = true;
+          }
         }
       }
       for (const repo of reached) {
         const held = progress.repos[repo.node_id];
         await queue([channelChange(repo)]);
-        if (held) Object.assign(held, { fullName: repo.full_name, revoked: false });
+        if (held) { Object.assign(held, { fullName: repo.full_name, revoked: false }); delete held.recheck; }
         else {
-          const start = { since: binding.backfillFrom, page: 1 };
           progress.repos[repo.node_id] = {
-            fullName: repo.full_name, nodeId: repo.node_id, issues: { ...start }, comments: { ...start }, reviewComments: { ...start },
+            fullName: repo.full_name, nodeId: repo.node_id,
+            issues: fromStart(binding.backfillFrom), comments: fromStart(binding.backfillFrom), reviewComments: fromStart(binding.backfillFrom),
             discussions: { since: binding.backfillFrom, after: null, newest: null, enabled: repo.has_discussions !== false }, reviews: [], caughtUp: false,
             stage: 'issues', syncedAt: null,
           };
@@ -263,7 +302,8 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     }
 
     const live = Object.values(progress.repos).filter((r) => !r.revoked);
-    const fresh = (r: RepoProgress) => !!r.syncedAt && started - Date.parse(r.syncedAt) < FRESH_MS;
+    const fresh = (r: RepoProgress) => (!!r.syncedAt && started - Date.parse(r.syncedAt) < FRESH_MS)
+      || (!!r.failing && started < Date.parse(r.failing.until));
     const start = live.length ? progress.next % live.length : 0;
     for (let i = 0; i < live.length; i++) {
       const at = (start + i) % live.length;
@@ -271,11 +311,12 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       if (fresh(repo)) continue;
       // Moved on before the repo is read, so one that never finishes cannot starve the others.
       progress.next = at + 1;
+      await save();
       checkTime();
       await syncRepo(repo);
       await save();
     }
-    return { landed, complete: live.every(fresh) };
+    return { landed, complete: live.every((r) => r.revoked || fresh(r)) };
   } catch (error) {
     if (error instanceof OutOfBudget || error instanceof StopForNow || (error instanceof GithubError && error.rateLimited)) {
       await flush().catch(() => undefined);
@@ -286,26 +327,52 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
   }
 
   /** One repo, from the stage it stopped at, as far as the call allows. */
+  /**
+   * One repo, stage by stage. A repo the token cannot read any more is revoked; one that fails some
+   * other way (a 422, a 5xx) rests for {@link FAILING_REST_MS} while the others carry on. Only a
+   * verdict on the token itself (401, out of requests) stops the call.
+   */
   async function syncRepo(repo: RepoProgress): Promise<void> {
     const channel = repo.nodeId;
     try {
+      if (repo.recheck) {
+        const found = await gh.repo(repo.fullName);
+        await queue([channelChange(found)]);
+        await flush();
+        delete repo.recheck;
+        await save();
+      }
       while (true) {
         checkTime();
         const stage = repo.stage ?? 'issues';
-        if (stage === 'issues') await issuesStage(repo, channel);
-        else if (stage === 'comments' || stage === 'reviewComments') await commentsStage(repo, channel, stage);
-        else if (stage === 'reviews') await reviewsStage(repo, channel);
-        else if (repo.discussions.enabled) await discussions(repo);
+        try {
+          if (stage === 'issues') await issuesStage(repo, channel);
+          else if (stage === 'comments' || stage === 'reviewComments') await commentsStage(repo, channel, stage);
+          else if (stage === 'reviews') await reviewsStage(repo, channel);
+          else if (repo.discussions.enabled) await discussions(repo);
+        } catch (error) {
+          // 410: the repo has issues turned off (a fork, often). There is nothing in that stream.
+          if (!(error instanceof GithubError && error.status === 410)) throw error;
+          pending.length = 0;
+        }
         const next = STAGES[STAGES.indexOf(stage) + 1];
         if (next) { repo.stage = next; await save(); continue; }
         Object.assign(repo, { stage: 'issues', caughtUp: true, syncedAt: new Date(now().getTime()).toISOString() });
+        delete repo.failing;
         return;
       }
     } catch (error) {
-      if (error instanceof GithubError && (error.status === 404 || error.status === 403) && !error.rateLimited) {
+      if (lostAccess(error)) {
         // The token cannot read this repo any more.
+        pending.length = 0;
         await land([{ change: 'channel-revoked', externalId: channel }]);
         repo.revoked = true;
+        delete repo.recheck;
+        return;
+      }
+      if (error instanceof GithubError && !error.rateLimited && error.status !== 401) {
+        pending.length = 0;
+        repo.failing = { status: error.status, until: new Date(now().getTime() + FAILING_REST_MS).toISOString() };
         return;
       }
       throw error;

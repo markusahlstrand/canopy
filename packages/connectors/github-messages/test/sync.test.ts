@@ -13,8 +13,8 @@ import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { driveManifest, driveModule, DRIVE_PERM } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { githubMessagesConnectorDefinition, GITHUB_MESSAGES_PROVIDER } from '../src/vertical.js';
-import { syncGithubMessages } from '../src/sync.js';
-import { API, FakeGithub, MAYA, SAM, TOKEN, nodeId } from './fake-github.js';
+import { FAILING_REST_MS, MAX_REPOS, syncGithubMessages } from '../src/sync.js';
+import { API, FakeGithub, MAYA, NARROW_TOKEN, SAM, TOKEN, nodeId } from './fake-github.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -189,6 +189,61 @@ describe('landing a person\'s GitHub', () => {
     await w.sweep();
     const issue = (await w.threads()).find((e) => e.kind === 'issue');
     expect(issue).toMatchObject({ title: null, messages: 0, channel: { state: 'revoked' } });
+    expect((await w.mine.invoke<{ hits: unknown[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
+  });
+
+  it('keeps reading a repo that drops out of the most recently pushed list', async () => {
+    const w = await world();
+    for (let i = 0; i < MAX_REPOS; i++) w.gh.issue(w.gh.repo(`plot-${i}`), { at: '2026-12-01T09:00:00Z', title: `Plot ${i}` });
+    const drain = async () => { for (let i = 0; i < 20; i++) if (!(await w.sweep()).more) return; throw new Error('never caught up'); };
+    await drain();
+    // Five more repos are pushed to, so the five oldest fall out of the capped listing.
+    for (let i = 0; i < 5; i++) w.gh.issue(w.gh.repo(`bed-${i}`), { at: '2026-12-11T09:00:00Z', title: `Bed ${i}` });
+    w.gh.issue(w.gh.repos[0]!, { at: '2026-12-11T10:00:00Z', title: 'Plot 0 again' });
+    w.clock.now = new Date('2026-12-12T12:00:00Z'); // past the daily relist
+    await drain();
+    const listed = await w.threads();
+    expect(listed.filter((e) => e.channel.state === 'revoked')).toEqual([]);
+    expect(listed.length).toBe(MAX_REPOS + 5 + 1);
+    expect(listed.find((e) => e.title === 'Plot 0 again')?.channel.name).toBe('example-org/plot-0');
+  });
+
+  it('reads past a fork with issues turned off and a repo that keeps failing', async () => {
+    const w = await world();
+    const { repo } = garden(w.gh);
+    const fork = w.gh.repo('fork', { issuesDisabled: true });
+    const pull = w.gh.issue(fork, { at: '2026-12-02T09:00:00Z', title: 'Fork pull', pull: { merged_at: null } });
+    w.gh.comment(fork, pull, { at: '2026-12-02T10:00:00Z', body: 'Synthetic note on a fork', review: true });
+    const broken = w.gh.repo('broken', { failWith: 502 });
+    w.gh.issue(broken, { at: '2026-12-03T09:00:00Z', title: 'Behind a 502' });
+    w.gh.push(repo); // garden is read last, after both of them
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).map((e) => e.title)).toEqual(expect.arrayContaining(['Watering schedule drifts', 'Add drip irrigation', 'Seed swap ideas']));
+    expect((await w.threads()).some((e) => e.title === 'Behind a 502')).toBe(false);
+    // GitHub answers 410 for the issues of a repo that turned them off: the fork is read, not stuck.
+    expect(w.gh.requests.some((r) => r.endsWith('/repos/example-org/fork/pulls/comments'))).toBe(true);
+    // The broken repo rests, then is tried again once it answers.
+    broken.failWith = undefined;
+    w.clock.now = new Date(w.clock.now.getTime() + FAILING_REST_MS / 2);
+    expect(await w.sweep()).toEqual({ landed: 0, more: false });
+    w.clock.now = new Date(w.clock.now.getTime() + FAILING_REST_MS);
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).some((e) => e.title === 'Behind a 502')).toBe(true);
+  });
+
+  it('revokes what a narrower token no longer reads when the account is connected again', async () => {
+    const w = await world();
+    garden(w.gh);
+    await w.sweep();
+    // Connected again with a token that reads only the public repo.
+    w.gh.narrow.add('example-org/notes');
+    (w.ctx as { secret: Record<string, string> }).secret = { token: NARROW_TOKEN };
+    w.clock.now = new Date('2026-12-10T12:05:00Z');
+    w.ctx.scope.options = await w.def.bind!({} as ScopedConnectionContext, { backfillDays: 30 });
+    expect(await w.sweep()).toMatchObject({ more: false });
+    const listed = await w.threads();
+    expect(listed.find((e) => e.kind === 'issue')).toMatchObject({ title: null, messages: 0, channel: { state: 'revoked' } });
+    expect(listed.find((e) => e.kind === 'discussion')).toMatchObject({ title: 'Seed swap ideas', channel: { state: 'active' } });
     expect((await w.mine.invoke<{ hits: unknown[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
   });
 

@@ -3,12 +3,14 @@
  */
 export const API = 'https://api.github.com';
 export const TOKEN = 'github_pat_synthetic_for_tests_only';
+/** A second token of Maya's that reads only the repos in `FakeGithub.narrow`. */
+export const NARROW_TOKEN = 'github_pat_synthetic_narrow_for_tests';
 
 type User = { id: number; login: string; name: string | null };
 export const MAYA: User = { id: 1001, login: 'maya-example', name: 'Maya Example' };
 export const SAM: User = { id: 2002, login: 'sam-sample', name: 'Sam Sample' };
 
-interface Repo { id: number; node_id: string; full_name: string; private: boolean; visibility: string; has_discussions: boolean; readable: boolean; archived?: boolean }
+interface Repo { id: number; node_id: string; full_name: string; private: boolean; visibility: string; has_discussions: boolean; readable: boolean; archived?: boolean; pushed: number; issuesDisabled?: boolean; failWith?: number }
 interface Issue { number: number; node_id: string; title: string; body: string; user: User; state: string; created_at: string; updated_at: string; pull?: { merged_at: string | null } }
 interface Comment { node_id: string; number: number; body: string; user: User; created_at: string; updated_at: string; review?: boolean }
 interface Review { node_id: string; number: number; body: string; user: User; state: string; submitted_at: string }
@@ -26,9 +28,14 @@ export class FakeGithub {
   requests: string[] = [];
   /** After this many requests, every answer is a rate limit. */
   limitAfter = Infinity;
+  /** The repos {@link NARROW_TOKEN} reads. */
+  narrow = new Set<string>();
+  private pushes = 0;
+  /** Someone pushed to this repo: it moves to the top of `/user/repos?sort=pushed`. */
+  push(repo: Repo) { repo.pushed = ++this.pushes; }
 
   repo(name: string, over: Partial<Repo> = {}): Repo {
-    const repo: Repo = { id: this.repos.length + 1, node_id: node('R'), full_name: `example-org/${name}`, private: true, visibility: 'private', has_discussions: false, readable: true, ...over };
+    const repo: Repo = { id: this.repos.length + 1, node_id: node('R'), full_name: `example-org/${name}`, private: true, visibility: 'private', has_discussions: false, readable: true, pushed: ++this.pushes, ...over };
     this.repos.push(repo);
     this.issues.set(repo.full_name, []); this.comments.set(repo.full_name, []); this.reviews.set(repo.full_name, []); this.discussions.set(repo.full_name, []);
     return repo;
@@ -62,7 +69,9 @@ export class FakeGithub {
     this.requests.push(`${init.method ?? 'GET'} ${url.host}${url.pathname}`);
     if (this.requests.length > this.limitAfter) return answer(403, { message: 'API rate limit exceeded for user.' });
     if (url.host !== 'api.github.com') return answer(599, { message: 'unexpected host' });
-    if (init.headers?.authorization !== `Bearer ${TOKEN}`) return answer(401, { message: 'Bad credentials' });
+    const narrow = init.headers?.authorization === `Bearer ${NARROW_TOKEN}`;
+    if (init.headers?.authorization !== `Bearer ${TOKEN}` && !narrow) return answer(401, { message: 'Bad credentials' });
+    const reads = (r: Repo) => r.readable && (!narrow || this.narrow.has(r.full_name));
     const q = url.searchParams;
     const page = Number(q.get('page') ?? 1), perPage = Number(q.get('per_page') ?? 30);
     const paged = <T>(items: T[]) => items.slice((page - 1) * perPage, page * perPage);
@@ -71,12 +80,14 @@ export class FakeGithub {
     let m: RegExpExecArray | null;
 
     if (path === '/user') return answer(200, MAYA);
-    if (path === '/user/repos') return answer(200, paged(this.repos.filter((r) => r.readable).map(repoJson)));
-    if (path === '/graphql') return answer(200, this.graphql(JSON.parse(String(init.body))));
+    if (path === '/user/repos') return answer(200, paged([...this.repos].filter(reads).sort((a, b) => b.pushed - a.pushed).map(repoJson)));
+    if (path === '/graphql') return answer(200, this.graphql(JSON.parse(String(init.body)), reads));
     if ((m = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path))) {
       const repo = this.repos.find((r) => r.full_name === decodeURIComponent(m![1]!));
-      if (!repo || !repo.readable) return answer(404, { message: 'Not Found' });
+      if (!repo || !reads(repo)) return answer(404, { message: 'Not Found' });
       const rest = m[2] ?? '';
+      if (repo.failWith && rest !== '') return answer(repo.failWith, { message: 'Server Error' });
+      if (repo.issuesDisabled && rest.startsWith('/issues')) return answer(410, { message: 'Issues are disabled for this repo' });
       const name = repo.full_name;
       const byUpdated = <T extends { updated_at: string }>(items: T[]) => items.filter((i) => i.updated_at >= since).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
       if (rest === '') return answer(200, repoJson(repo));
@@ -93,9 +104,9 @@ export class FakeGithub {
     return answer(404, { message: 'Not Found' });
   };
 
-  private graphql(body: { variables: { owner: string; name: string; after: string | null } }) {
+  private graphql(body: { variables: { owner: string; name: string; after: string | null } }, reads: (r: Repo) => boolean) {
     const repo = this.repos.find((r) => r.full_name === `${body.variables.owner}/${body.variables.name}`);
-    if (!repo || !repo.readable) return { data: { repository: null } };
+    if (!repo || !reads(repo)) return { data: { repository: null } };
     const all = [...this.discussions.get(repo.full_name)!].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const start = body.variables.after ? Number(body.variables.after) : 0;
     const nodes = all.slice(start, start + 10);
