@@ -225,6 +225,23 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
    * covers what it leaves out.
    */
   uncovered: {
+    // messages.test.ts drives these by hand: the grant alone is not enough, the caller must also be
+    // the person who connected the source, and a second person holding the same grant reads nothing.
+    'drive/get-message-thread':
+      "declares 'resolved' (only a thread from a source the caller connected: the grant on it AND being its owner)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/remove-message-source':
+      "declares 'resolved' (only a source the caller connected: the grant on it AND being its owner)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/list-message-threads':
+      "declares 'resolved' (sources the caller connected)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/message-sources':
+      "declares 'resolved' (sources the caller connected)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/search-messages':
+      "declares 'resolved' (sources the caller connected)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
     // mail-landing.test.ts exercises the folder discovery and per-part gate.
     'drive/list-mail':
       "declares 'resolved' (readable folder trees and independently checked message parts)"

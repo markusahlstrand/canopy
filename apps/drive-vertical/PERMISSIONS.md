@@ -5,15 +5,17 @@
 
 # Permission snapshot — @canopy/drive-vertical
 
-5 keys · 1 modules · 4 roles
+7 keys · 1 modules · 4 roles
 
 ## 1. Registry — every key a registered manifest declares
 
 | Key | Description | Declared by |
 | --- | --- | --- |
+| `drive:land-messages` | Copy what a connected GitHub or Slack account sees into its owner's inbox | `@canopy/scope-drive` |
 | `drive:land-source` | Land connector files and content in this space | `@canopy/scope-drive` |
 | `drive:manage` | Share a folder and delete what is in it | `@canopy/scope-drive` |
 | `drive:read` | See a folder and the files in it | `@canopy/scope-drive` |
+| `drive:read-messages` | Read and disconnect the GitHub and Slack conversations you connected yourself | `@canopy/scope-drive` |
 | `drive:receive-mail` | File mail forwarded to this space's address | `@canopy/scope-drive` |
 | `drive:write` | Add files and folders, and supersede a file with a new version | `@canopy/scope-drive` |
 
@@ -25,16 +27,18 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | --- | --- |
 | `editor` | `drive:read`, `drive:write` |
 | `member` | `drive:read` |
-| `owner` | `drive:manage`, `drive:read`, `drive:write` |
+| `owner` | `drive:manage`, `drive:read`, `drive:read-messages`, `drive:write` |
 | `viewer` | `drive:read` |
 
 ## 3. Coverage — which roles hold each key
 
 | Key | Held by |
 | --- | --- |
+| `drive:land-messages` | — no role — |
 | `drive:land-source` | — no role — |
 | `drive:manage` | `owner` |
 | `drive:read` | `editor`, `member`, `owner`, `viewer` |
+| `drive:read-messages` | `owner` |
 | `drive:receive-mail` | — no role — |
 | `drive:write` | `editor`, `owner` |
 
@@ -77,6 +81,7 @@ shapes.
 | Operation | Key | Checked on | Declared by |
 | --- | --- | --- | --- |
 | `drive/add-comment` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/add-message-source` | `drive:read-messages` | the scope | `@canopy/scope-drive` |
 | `drive/add-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/archive-space` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-ack` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -116,6 +121,7 @@ shapes.
 | `drive/forget-person` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/get-file` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/get-folder` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
+| `drive/get-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 | `drive/get-project` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/get-source` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/get-task` | `drive:read` | the scope | `@canopy/scope-drive` |
@@ -124,6 +130,7 @@ shapes.
 | `drive/graph-entity` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/graph-suggestions` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/keep-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/land-message-changes` | `drive:land-messages` | the scope | `@canopy/scope-drive` |
 | `drive/land-source-change` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/legacy-flows` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/link-task` | `drive:write` | the scope | `@canopy/scope-drive` |
@@ -133,6 +140,7 @@ shapes.
 | `drive/list-folder-shares` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-folders` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-mail` | `drive:read` | one `folder`, resolved in the handler: readable folder trees and independently checked message parts | `@canopy/scope-drive` |
+| `drive/list-message-threads` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/list-people` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-plugins` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-projects` | `drive:read` | the scope | `@canopy/scope-drive` |
@@ -145,6 +153,7 @@ shapes.
 | `drive/list-trash` | `drive:read` | each row, by a proof walk: Returns only trashed files the caller may read | `@canopy/scope-drive` |
 | `drive/mail-access` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/merge-graph-entities` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/message-sources` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/move-file` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH folders — where the file is going and where it is leaving | `@canopy/scope-drive` |
 | `drive/move-folder` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH parents — the destination and the one being left | `@canopy/scope-drive` |
 | `drive/people-access` | `drive:read` | the scope | `@canopy/scope-drive` |
@@ -156,6 +165,7 @@ shapes.
 | `drive/record-person` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/record-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/remove-message-source` | `drive:read-messages` | one `message_source`, resolved in the handler: only a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 | `drive/remove-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/rename-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/rename-folder` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
@@ -169,6 +179,7 @@ shapes.
 | `drive/retry-source-send` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/save-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/search` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/search-messages` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/send-s3-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/send-source-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/set-file-category` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |

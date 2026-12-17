@@ -304,6 +304,72 @@ export interface CalendarEvent {
   deleted_at: string | null;
 }
 
+/** `drive_message_sources` — declared in @canopy/scope-drive/spec/model. */
+export interface MessageSource {
+  id: string;
+  connection_id: string;
+  provider: string;
+  account_ref: string | null;
+  account_label: string | null;
+  receiver_ref: string | null;
+  receiver_name: string | null;
+  owner: string;
+  state: string;
+  backfill_from: string | null;
+  connected_at: string;
+  disconnected_at: string | null;
+  erased_at: string | null;
+  last_landed_at: string | null;
+}
+
+/** `drive_message_channels` — declared in @canopy/scope-drive/spec/model. */
+export interface MessageChannel {
+  id: string;
+  source_id: string;
+  external_id: string;
+  kind: string;
+  name: string | null;
+  url: string | null;
+  visibility: string;
+  audience: string;
+  state: string;
+  updated_at: string;
+}
+
+/** `drive_message_threads` — declared in @canopy/scope-drive/spec/model. */
+export interface MessageThread {
+  id: string;
+  channel_id: string;
+  external_id: string;
+  kind: string;
+  title: string | null;
+  url: string | null;
+  state: string | null;
+  last_message_at: string;
+  deleted_at: string | null;
+}
+
+/** `drive_messages` — declared in @canopy/scope-drive/spec/model. */
+export interface Message {
+  id: string;
+  thread_id: string;
+  source_id: string;
+  external_id: string;
+  kind: string;
+  sender_ref: string | null;
+  sender_name: string | null;
+  from_receiver: number;
+  body: string | null;
+  body_format: string;
+  url: string | null;
+  sent_at: string;
+  source_updated_at: string | null;
+  edited_at: string | null;
+  deleted_at: string | null;
+  landed_at: string;
+  landed_by: string;
+}
+
 /** `drive_people` — declared in @canopy/scope-drive/spec/model. */
 export interface Person {
   principal: string;
@@ -320,6 +386,13 @@ export interface DriveClient {
    * `POST /files/{fileId}/comments` — `drive/add-comment`
    */
   addComment(input: { fileId: string; body: string }): Promise<{ id: string; file_id: string; author: string; body: string; created_at: string; deleted_at: string | null; authorLabel: string; canDelete: boolean }>;
+
+  /**
+   * Record a connection the caller made as their own message source
+   *
+   * `POST /messages/sources` — `drive/add-message-source`
+   */
+  addMessageSource(input: { connectionId: string; provider: "canopy.github" | "canopy.slack"; backfillFrom?: string | null }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; threads: number; messages: number }>;
 
   /**
    * Add a note to a task's log
@@ -513,6 +586,13 @@ export interface DriveClient {
   getFolder(input: { folderId: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; canManage: boolean; canWrite: boolean }>;
 
   /**
+   * One thread from one of the caller's sources, its messages in order
+   *
+   * `GET /messages/thread` — `drive/get-message-thread`
+   */
+  getMessageThread(input: { threadId: string }): Promise<{ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; messages_in_order: ({ id: string; thread_id: string; source_id: string; external_id: string; kind: string; sender_ref: string | null; sender_name: string | null; from_receiver: number; body: string | null; body_format: string; url: string | null; sent_at: string; source_updated_at: string | null; edited_at: string | null; deleted_at: string | null; landed_at: string })[] }>;
+
+  /**
    * Read one project
    *
    * `GET /projects/{projectId}` — `drive/get-project`
@@ -619,6 +699,13 @@ export interface DriveClient {
   listMail(input: { after?: string; limit?: number }): Promise<{ entries: ({ id: string; received_at: string; folder_id: string; folder_name: string; parts: ({ file_id: string; name: string; mime: string | null; size: number | null; raw: boolean })[] })[]; next: string | null }>;
 
   /**
+   * Threads from the caller's own sources, most recent first
+   *
+   * `GET /messages/threads` — `drive/list-message-threads`
+   */
+  listMessageThreads(input: { sourceId?: string; after?: string; limit?: number }): Promise<{ entries: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null })[]; next: string | null }>;
+
+  /**
    * The people this install has seen in this space
    *
    * `GET /people` — `drive/list-people`
@@ -698,6 +785,13 @@ export interface DriveClient {
   mergeGraphEntities(input: { entityId: string; mergeIds: string[]; strictIds?: boolean }): Promise<{ entity: { id: string; type: "Person" | "Organization" | "Place"; name: string; status: "suggested" | "accepted" }; merged: number; moved: number; superseded: number }>;
 
   /**
+   * The caller's own message sources, with what each has copied
+   *
+   * `GET /messages/sources` — `drive/message-sources`
+   */
+  messageSources(input: Record<string, never>): Promise<{ sources: ({ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; threads: number; messages: number })[] }>;
+
+  /**
    * Move a file into another folder
    *
    * `POST /files/{fileId}/move` — `drive/move-file`
@@ -731,6 +825,13 @@ export interface DriveClient {
    * `POST /files/{fileId}/versions` — `drive/record-version`
    */
   recordVersion(input: { fileId: string; expectedCurrentVersion?: string | null; location: { source: "blob"; blobRef: string } | { source: "external"; externalKey: string; etag?: string | null; mime: string; size: number } }): Promise<File>;
+
+  /**
+   * Disconnect one of the caller's message sources, erasing what it copied unless asked to keep it
+   *
+   * `POST /messages/sources/remove` — `drive/remove-message-source`
+   */
+  removeMessageSource(input: { sourceId: string; keep?: boolean }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; threads: number; messages: number }>;
 
   /**
    * Uninstall a plugin
@@ -801,6 +902,13 @@ export interface DriveClient {
    * `GET /search` — `drive/search`
    */
   search(input: { term: string; via?: "name" | "content" | "metadata"; limit?: number }): Promise<{ hits: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; via: "name" | "content" | "metadata"; snippet: string | null })[] }>;
+
+  /**
+   * Search the caller's own messages by their text and thread titles
+   *
+   * `GET /messages/search` — `drive/search-messages`
+   */
+  searchMessages(input: { term: string; limit?: number }): Promise<{ hits: ({ message_id: string; thread_id: string; source_id: string; thread_title: string | null; sender_name: string | null; sent_at: string; excerpt: string | null; url: string | null })[] }>;
 
   /**
    * Send a file to the S3 bucket
@@ -988,6 +1096,8 @@ export const reads = {
   getFile: read("drive/get-file", "getFile"),
   /** Read a folder by id, including its current server path */
   getFolder: read("drive/get-folder", "getFolder"),
+  /** One thread from one of the caller's sources, its messages in order */
+  getMessageThread: read("drive/get-message-thread", "getMessageThread"),
   /** Read one project */
   getProject: read("drive/get-project", "getProject"),
   /** The file source this space is connected to */
@@ -1012,6 +1122,8 @@ export const reads = {
   listFolders: read("drive/list-folders", "listFolders", { paged: true }),
   /** Forwarded messages in readable folders, newest first, with their readable live parts */
   listMail: read("drive/list-mail", "listMail"),
+  /** Threads from the caller's own sources, most recent first */
+  listMessageThreads: read("drive/list-message-threads", "listMessageThreads"),
   /** The people this install has seen in this space */
   listPeople: read("drive/list-people", "listPeople"),
   /** Installed plugins for this person and space */
@@ -1032,12 +1144,16 @@ export const reads = {
   listTasks: read("drive/list-tasks", "listTasks"),
   /** The files in the trash */
   listTrash: read("drive/list-trash", "listTrash", { paged: true }),
+  /** The caller's own message sources, with what each has copied */
+  messageSources: read("drive/message-sources", "messageSources"),
   /** Whether the caller may manage the people in this space */
   peopleAccess: read("drive/people-access", "peopleAccess"),
   /** Load one accessible plugin source revision */
   pluginSource: read("drive/plugin-source", "pluginSource"),
   /** Find files by name, content, description or labels */
   search: read("drive/search", "search"),
+  /** Search the caller's own messages by their text and thread titles */
+  searchMessages: read("drive/search-messages", "searchMessages"),
   /** Everything still to buy in the space */
   shopping: read("drive/shopping", "shopping"),
   /** What to buy in one store */
@@ -1146,6 +1262,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
   return {
     addComment: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/comments`, "POST", omit(input, ["fileId"]), undefined),
+    addMessageSource: (input: Args) =>
+      send("/messages/sources", "POST", input, undefined),
     addTaskNote: (input: Args) =>
       send(`/tasks/${encodeURIComponent(String(input.taskId))}/notes`, "POST", omit(input, ["taskId"]), undefined),
     calendar: (input: Args) =>
@@ -1200,6 +1318,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/files/${encodeURIComponent(String(input.fileId))}`, "GET", undefined, omit(input, ["fileId"])),
     getFolder: (input: Args) =>
       send(`/folders/${encodeURIComponent(String(input.folderId))}/metadata`, "GET", undefined, omit(input, ["folderId"])),
+    getMessageThread: (input: Args) =>
+      send("/messages/thread", "GET", undefined, input),
     getProject: (input: Args) =>
       send(`/projects/${encodeURIComponent(String(input.projectId))}`, "GET", undefined, omit(input, ["projectId"])),
     getSource: () =>
@@ -1228,6 +1348,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       page(`/folders/${encodeURIComponent(String(input.folderId))}/folders`, "GET", undefined, omit(input, ["folderId"])),
     listMail: (input: Args) =>
       send("/mail/messages", "GET", undefined, input),
+    listMessageThreads: (input: Args) =>
+      send("/messages/threads", "GET", undefined, input),
     listPeople: (input: Args) =>
       send("/people", "GET", undefined, input),
     listPlugins: (input: Args) =>
@@ -1250,6 +1372,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       page("/trash", "GET", undefined, input),
     mergeGraphEntities: (input: Args) =>
       send(`/graph/entities/${encodeURIComponent(String(input.entityId))}/merge`, "POST", omit(input, ["entityId"]), undefined),
+    messageSources: (input: Args) =>
+      send("/messages/sources", "GET", undefined, input),
     moveFile: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/move`, "POST", omit(input, ["fileId"]), undefined),
     moveFolder: (input: Args) =>
@@ -1260,6 +1384,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/plugins/${encodeURIComponent(String(input.id))}/source`, "GET", undefined, omit(input, ["id"])),
     recordVersion: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/versions`, "POST", omit(input, ["fileId"]), undefined),
+    removeMessageSource: (input: Args) =>
+      send("/messages/sources/remove", "POST", input, undefined),
     removePlugin: (input: Args) =>
       send(`/plugins/${encodeURIComponent(String(input.id))}`, "DELETE", undefined, omit(input, ["id"])),
     renameFile: (input: Args) =>
@@ -1280,6 +1406,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/plugins", "PUT", input, undefined),
     search: (input: Args) =>
       send("/search", "GET", undefined, input),
+    searchMessages: (input: Args) =>
+      send("/messages/search", "GET", undefined, input),
     sendS3File: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/send-to-s3`, "POST", omit(input, ["fileId"]), undefined),
     sendSourceFile: (input: Args) =>
