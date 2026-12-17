@@ -228,6 +228,13 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       if (held.deleted_at) return false;
       // Only a newer edit replaces the text: a redelivery, or a page read out of order, changes nothing.
       if (!updatedAt || (held.source_updated_at !== null && updatedAt <= held.source_updated_at)) return false;
+      // Newer but saying the same: the source touched something else (a GitHub issue's time moves with
+      // every comment). Remembered, so it is not compared again, and not shown as an edit.
+      const said = ctx.sql.query<{ body: string | null; sender_name: string | null; url: string | null }>('SELECT body, sender_name, url FROM drive_messages WHERE id = ?', [held.id])[0]!;
+      if (said.body === change.body && said.sender_name === (change.senderName ?? null) && said.url === (change.url ?? null)) {
+        ctx.sql.exec('UPDATE drive_messages SET source_updated_at = ? WHERE id = ?', [updatedAt, held.id]);
+        return false;
+      }
       ctx.sql.exec(`UPDATE drive_messages SET body = ?, body_format = ?, sender_name = ?, url = ?, source_updated_at = ?, edited_at = ? WHERE id = ?`,
         [change.body, change.bodyFormat, change.senderName ?? null, change.url ?? null, updatedAt, updatedAt, held.id]);
       return true;

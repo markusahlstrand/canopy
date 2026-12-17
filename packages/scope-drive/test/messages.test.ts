@@ -123,6 +123,8 @@ describe('landing', () => {
     // Older or as old as what landed: a page read out of order, or a redelivery.
     expect(await w.land([comment('c1', { body: 'stale', sourceUpdatedAt: '2026-11-30T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1, missing: [] });
     expect(await w.land([comment('c1', { body: 'same time', sourceUpdatedAt: '2026-12-01T10:00:00Z' })])).toEqual({ applied: 0, ignored: 1, missing: [] });
+    // Newer but saying the same thing: not an edit.
+    expect(await w.land([comment('c1', { sourceUpdatedAt: '2026-12-02T08:00:00Z' })])).toEqual({ applied: 0, ignored: 1, missing: [] });
     expect(await w.land([comment('c1', { body: 'Corrected synthetic text', sourceUpdatedAt: '2026-12-03T08:00:00Z' })])).toEqual({ applied: 1, ignored: 0, missing: [] });
     const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
     const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
