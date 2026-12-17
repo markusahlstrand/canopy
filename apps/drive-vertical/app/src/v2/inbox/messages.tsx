@@ -45,12 +45,22 @@ export function Messages() {
   const [inbox, setInbox] = useState<MessageInbox | null | undefined>(undefined);
   const [error, setError] = useState('');
   const [making, setMaking] = useState(false);
+  // An inbox found not made yet is asked for again, once a visit: a request the platform failed is
+  // then made again, and one still under way is left as it is.
+  const askedAgain = useRef(false);
   useEffect(() => {
     if (!active || inbox?.ready) return;
     let stopped = false;
     const look = () =>
       getMessageInbox().then(
-        (r) => !stopped && setInbox(r.inbox),
+        (r) => {
+          if (stopped) return;
+          setInbox(r.inbox);
+          if (r.inbox && !r.inbox.ready && !askedAgain.current) {
+            askedAgain.current = true;
+            createMessageInbox().catch(() => {});
+          }
+        },
         (e) => !stopped && setError(reason(e)),
       );
     look();
@@ -108,26 +118,56 @@ function Conversations({ slug }: { slug: string }) {
   useEffect(() => () => space.close(), [space]);
   const sources = useRead(space, reads.messageSources({}));
   const [open, setOpen] = useState<string | null>(null);
-  // Opening the Inbox is what asks the platform for what is new (no webhooks yet).
+  const active = useActive();
+  const [syncing, setSyncing] = useState(0);
+  const [synced, setSynced] = useState(0);
+  /** Why the last sync could not reach the platform, and each account's own failure, by source id. */
+  const [syncError, setSyncError] = useState('');
+  const [failed, setFailed] = useState<Record<string, string>>({});
+  // Opening the Inbox, and coming back to it, is what asks the platform for what is new (no webhooks
+  // yet). Nothing is asked while it is hidden.
   useEffect(() => {
-    syncMessages().then(() => space.refresh(), () => {});
-  }, [space]);
+    if (!active) return;
+    let stopped = false;
+    syncMessages().then(
+      ({ synced }) => {
+        if (stopped) return;
+        setSyncError('');
+        setFailed(Object.fromEntries(synced.filter((s) => s.outcome === 'failed').map((s) => [s.sourceId, s.error ?? 'The last read failed.'])));
+        setSynced((n) => n + 1);
+        space.refresh();
+      },
+      (e) => !stopped && setSyncError(reason(e)),
+    );
+    return () => {
+      stopped = true;
+    };
+  }, [space, active, syncing]);
+  const again = () => setSyncing((n) => n + 1);
 
   const list = (sources.data?.sources ?? []).filter((s) => s.state === 'active' || (s.messages > 0 && !s.erased_at));
   return (
     <>
       <ReadError space={space} name="Accounts" error={sources.error} />
+      {syncError && (
+        <p role="alert">
+          Could not ask for what is new: {syncError}{' '}
+          <wa-button appearance="plain" size="small" onClick={again}>
+            Try again
+          </wa-button>
+        </p>
+      )}
       {list.map((source) => (
-        <Account key={source.id} space={space} source={source} onOpen={setOpen} />
+        <Account key={source.id} space={space} source={source} failed={failed[source.id]} onRetry={again} onOpen={setOpen} />
       ))}
       <ConnectGithub space={space} first={!list.length} />
-      {!!list.length && <Search space={space} onOpen={setOpen} />}
+      {!!list.length && <Search space={space} changed={`${space.saveVersion}:${synced}`} onOpen={setOpen} />}
       {open && <ThreadPanel space={space} threadId={open} onClose={() => setOpen(null)} />}
     </>
   );
 }
 
-function Account({ space, source, onOpen }: { space: Space; source: Source; onOpen: (id: string) => void }) {
+function Account({ space, source, failed, onRetry, onOpen }: { space: Space; source: Source; failed?: string; onRetry: () => void; onOpen: (id: string) => void }) {
   const [asking, setAsking] = useState(false);
   const [error, setError] = useState('');
   async function disconnect(keep: boolean) {
@@ -155,6 +195,14 @@ function Account({ space, source, onOpen }: { space: Space; source: Source; onOp
             </small>
           </div>
           {error && <div role="alert">{error}</div>}
+          {failed && source.state === 'active' && (
+            <div role="alert">
+              The last read failed: {failed}{' '}
+              <wa-button appearance="plain" size="small" onClick={onRetry}>
+                Try again
+              </wa-button>
+            </div>
+          )}
         </div>
         {source.state === 'active' && (
           <wa-button appearance="outlined" size="small" onClick={() => setAsking(true)}>
@@ -306,21 +354,35 @@ function Threads({ space, sourceId, active, after, onOpen }: { space: Space; sou
   );
 }
 
-function Search({ space, onOpen }: { space: Space; onOpen: (id: string) => void }) {
+/**
+ * Search over the person's conversations. What it shows is asked again whenever the messages change
+ * (`changed`: a disconnect, a sync), so an account's erased messages do not linger in the hits, and
+ * an answer to a search asked before the change is dropped.
+ */
+function Search({ space, changed, onOpen }: { space: Space; changed: string; onOpen: (id: string) => void }) {
   const [term, setTerm] = useState('');
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [error, setError] = useState('');
   const asked = useRef(0);
-  async function search() {
+  const searched = useRef('');
+  async function search(text = term.trim()) {
     const current = ++asked.current;
-    if (term.trim().length < 2) return setHits(null);
+    searched.current = text;
+    setError('');
+    if (text.length < 2) return setHits(null);
     try {
-      const { hits } = await space.client().searchMessages({ term: term.trim() });
+      const { hits } = await space.client().searchMessages({ term: text });
       if (current === asked.current) setHits(hits);
     } catch (e) {
       if (current === asked.current) setError(reason(e));
     }
   }
+  useEffect(() => {
+    if (!searched.current) return;
+    setHits(null);
+    search(searched.current);
+    // Only a change to the messages asks again; typing does not.
+  }, [changed]);
   return (
     <div className="search">
       <form
