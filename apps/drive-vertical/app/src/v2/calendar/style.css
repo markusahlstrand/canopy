@@ -151,9 +151,9 @@
   .event:not(:disabled):hover {
     background: color-mix(in srgb, var(--space-color) 20%, var(--wa-color-surface-default));
   }
+  /* Full strength: faded, the time and place fall below 4.5:1 on the hover tint. */
   .event small {
     color: inherit;
-    opacity: 0.85;
   }
   .due {
     background: var(--wa-color-surface-lowered);
