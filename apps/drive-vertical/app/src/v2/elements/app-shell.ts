@@ -8,19 +8,25 @@ import { ShellModel } from './shell-model';
  *
  * Slots: `brand` and `topbar` (the compact brand in the top bar), `scope`, `navigation`,
  * `footer`, and the page as the default slot. A click on a link or on an element marked
- * `data-closes-menu` inside the drawer closes it. Escape and the veil close it too, and
- * focus returns to the menu button.
+ * `data-closes-menu` inside the drawer closes it. Escape and the veil close it too. While
+ * the drawer is open the top bar and the page are inert, so focus stays in the drawer. When
+ * it closes, focus returns to the menu button unless the selection moved it elsewhere.
  */
 class AppShell extends LitElement {
   static override properties = { labels: { attribute: false } };
   declare labels: { menu: string; close: string; sections: string };
   private model = new ShellModel();
+  private wide = matchMedia('(min-width: 941px)');
+  private onWide = () => {
+    if (this.wide.matches) this.close(false);
+  };
+  // On the document, so Escape still works when focus has left the drawer for the page body.
+  private onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && this.model.expanded) this.close(true);
+  };
   constructor() {
     super();
     this.labels = { menu: 'Open navigation', close: 'Close navigation', sections: 'Sections' };
-    this.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && this.model.expanded) this.close(true);
-    });
   }
   static override styles = css`
     :host {
@@ -167,6 +173,16 @@ class AppShell extends LitElement {
       }
     }
   `;
+  override connectedCallback() {
+    super.connectedCallback();
+    this.wide.addEventListener('change', this.onWide);
+    document.addEventListener('keydown', this.onKey);
+  }
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.wide.removeEventListener('change', this.onWide);
+    document.removeEventListener('keydown', this.onKey);
+  }
   private open() {
     this.model.toggle();
     this.requestUpdate();
@@ -176,20 +192,33 @@ class AppShell extends LitElement {
     if (!this.model.expanded) return;
     this.model.collapse();
     this.requestUpdate();
-    if (restoreFocus) this.renderRoot.querySelector<HTMLElement>('.topbar button')?.focus();
+    if (!restoreFocus) return;
+    // Wait until the menu button is no longer inert. A selection that moved focus on purpose,
+    // such as opening a panel, keeps it.
+    void this.updateComplete.then(() => {
+      if (this.focusIsLost()) this.renderRoot.querySelector<HTMLElement>('.topbar button')?.focus();
+    });
+  }
+  private focusIsLost() {
+    const active = document.activeElement;
+    if (!active || active === document.body) return true;
+    if (active === this) return !!this.shadowRoot?.activeElement?.closest('aside');
+    let child: Element | null = active;
+    while (child && child.parentElement !== this) child = child.parentElement;
+    return ['brand', 'scope', 'navigation', 'footer'].includes(child?.slot ?? '');
   }
   private onAsideClick(e: Event) {
     const closes = e
       .composedPath()
       .some((n) => n instanceof Element && (n.localName === 'a' || n.hasAttribute('data-closes-menu')));
-    if (closes) this.close(false);
+    if (closes) this.close(true);
   }
   override render() {
     const open = this.model.expanded;
     const icon = (d: string) =>
       html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d=${d} /></svg>`;
     return html`<div class=${open ? 'frame open' : 'frame'}>
-        <header class="topbar">
+        <header class="topbar" ?inert=${open}>
           <button type="button" aria-label=${this.labels.menu} aria-expanded=${open} aria-controls="sidebar" @click=${this.open}>
             ${icon('M4 7h16M4 12h16M4 17h16')}
           </button>
@@ -209,7 +238,7 @@ class AppShell extends LitElement {
           <div class="footer"><slot name="footer"></slot></div>
         </aside>
       </div>
-      <main><slot></slot></main>`;
+      <main ?inert=${open}><slot></slot></main>`;
   }
 }
 customElements.define('canopy-app-shell', AppShell);

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Space } from './data';
 
 const groups = ['Not sorted', 'Personal', 'Work'] as const;
@@ -56,8 +56,11 @@ export function SortSpaces({
 
 export function SpaceGroups({ spaces, groupsForViewer }: GroupsProps) {
   const { groupOf, choose, temporary } = groupsForViewer;
+  // The toggle lives in the sidebar, possibly far below the top of the page, so bring the panel to the viewer.
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => panel.current?.focus(), []);
   return (
-    <section className="panel editor groups" aria-label="Sort spaces">
+    <section ref={panel} tabIndex={-1} className="panel editor groups" aria-label="Sort spaces">
       <p>Home suggests Personal. Unsorted spaces appear only in All. Your choices change this view, never access.</p>
       {spaces.map((s) => (
         <div key={s.site.slug} className="tools">
