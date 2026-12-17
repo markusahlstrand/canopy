@@ -82,3 +82,19 @@
   white-space: pre-wrap;
   margin: var(--wa-space-2xs) 0 0;
 }
+.inbox-messages .connect-choice {
+  align-items: center;
+  gap: var(--wa-space-xs);
+}
+.inbox-messages .connect ol {
+  margin: 0;
+  padding-inline-start: 1.25rem;
+}
+.inbox-messages .manifest {
+  max-height: 12rem;
+  overflow: auto;
+  font-size: var(--wa-font-size-xs);
+  background: var(--wa-color-neutral-fill-quiet);
+  padding: var(--wa-space-xs);
+  border-radius: var(--wa-border-radius-s);
+}

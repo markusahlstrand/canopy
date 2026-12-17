@@ -1132,3 +1132,5 @@ export const disconnectMessageSource = (sourceId: string, keep: boolean) =>
   call<{ id: string }>(`/messages/sources/${encodeURIComponent(sourceId)}${keep ? '?keep=1' : ''}`, { method: 'DELETE' });
 export const syncMessages = () =>
   call<{ synced: { sourceId: string; outcome: string; error?: string }[] }>('/messages/sync', { method: 'POST' });
+export const connectSlack = (input: { botToken: string; userToken?: string; backfillDays: number }) =>
+  call<{ id: string }>('/messages/slack', { method: 'POST', body: JSON.stringify(input) });

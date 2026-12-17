@@ -281,8 +281,20 @@ is needed.
   `mpim:read`, `mpim:history`, `users:read`. It is used only for DMs and group DMs the person is in,
   never for channels, so a channel the bot is not in stays out even when the person could read it.
 
-Both are sent only to `slack.com`. The receiver identity is the user token's own user, or, without
-one, the person names their Slack user at connect.
+Both are sent only to `slack.com`. The workspace (`team_id`) is the connection's account, asked of
+Slack (`auth.test`) by the worker before anything is stored, as for GitHub; a user token must be
+from the same workspace and not a bot's. Pasting tokens for the same workspace again replaces them,
+so leaving out the user token stops reading direct messages (they are revoked at the next relist).
+The receiver identity is the user token's own user. Without one, the honest receiver is the app
+itself, and the Inbox says the account "reads as the Canopy app".
+
+**Shape.** A conversation is a channel (`#name` for channels, the other person's name for a DM).
+Every top-level message is a thread keyed on its `ts`, whose first message is itself (`message`)
+and whose replies are `reply`. A Slack thread has no title; the Inbox shows its latest words.
+Message ids are `channel:ts`, since a `ts` is unique only within its conversation.
+
+The manifest the person pastes is shipped with the connector (`slackAppManifest`, read scopes only)
+and shown in the Inbox's connect form.
 
 **Rate limits (checked 2026-12-17).** Since 2025-05-29, `conversations.history` and
 `conversations.replies` are cut to 1 request a minute and 15 messages for commercially distributed

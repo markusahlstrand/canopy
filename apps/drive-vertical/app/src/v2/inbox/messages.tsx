@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import {
   ApiError,
   connectGithub,
+  connectSlack,
   createMessageInbox,
   disconnectMessageSource,
   getMessageInbox,
   syncMessages,
   type MessageInbox,
 } from '../../api';
+import { slackAppManifest } from '@canopy/connector-slack-messages/manifest';
 import type { DriveClient } from '../api.generated';
 import { reads, Space, useActive, useRead } from '../data';
 import { Confirm, Empty, ReadError, SidePanel } from '../ui';
@@ -33,7 +35,7 @@ const nextOf = (data: unknown): string | null =>
 /** Threads read at a time, per account. */
 const PAGE = 20;
 const count = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
-const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull request', discussion: 'Discussion' };
+const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull request', discussion: 'Discussion', thread: 'Thread' };
 
 /**
  * The person's own conversations from GitHub (and later Slack), kept in their inbox: a space only
@@ -160,7 +162,7 @@ function Conversations({ slug }: { slug: string }) {
       {list.map((source) => (
         <Account key={source.id} space={space} source={source} failed={failed[source.id]} onRetry={again} onOpen={setOpen} />
       ))}
-      <ConnectGithub space={space} first={!list.length} />
+      <Connect space={space} first={!list.length} />
       {!!list.length && <Search space={space} changed={`${space.saveVersion}:${synced}`} onOpen={setOpen} />}
       {open && <ThreadPanel space={space} threadId={open} onClose={() => setOpen(null)} />}
     </>
@@ -228,20 +230,31 @@ function Account({ space, source, failed, onRetry, onOpen }: { space: Space; sou
   );
 }
 
-function ConnectGithub({ space, first }: { space: Space; first: boolean }) {
-  const [shown, setShown] = useState(first);
-  const [token, setToken] = useState('');
+type Provider = 'github' | 'slack';
+const MANIFEST = JSON.stringify(slackAppManifest(), null, 2);
+
+/** Connect an account: a choice of GitHub or Slack, then that provider's few fields. */
+function Connect({ space, first }: { space: Space; first: boolean }) {
+  const [which, setWhich] = useState<Provider | null>(null);
+  const [fields, setFields] = useState<Record<string, string>>({});
   const [days, setDays] = useState('90');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => setShown(first), [first]);
+  const field = (key: string) => (fields[key] ?? '').trim();
+  // Read now: the event's target is gone by the time React runs the update.
+  const set = (key: string) => (e: Event) => {
+    const typed = value(e);
+    setFields((f) => ({ ...f, [key]: typed }));
+  };
+  const close = () => { setWhich(null); setFields({}); setError(''); };
   async function submit() {
     setSaving(true);
     setError('');
     try {
-      await connectGithub({ token: token.trim(), backfillDays: Number(days) });
-      setToken('');
-      setShown(false);
+      const backfillDays = Number(days);
+      if (which === 'github') await connectGithub({ token: field('token'), backfillDays });
+      else await connectSlack({ botToken: field('botToken'), ...(field('userToken') ? { userToken: field('userToken') } : {}), backfillDays });
+      close();
       space.saved();
       space.refresh();
     } catch (e) {
@@ -250,14 +263,19 @@ function ConnectGithub({ space, first }: { space: Space; first: boolean }) {
       setSaving(false);
     }
   }
-  if (!shown)
+  if (!which)
     return (
-      <div className="row">
-        <wa-button appearance="outlined" size="small" onClick={() => setShown(true)}>
-          Connect another GitHub account
+      <div className="row connect-choice">
+        <span className="grow">{first ? 'Connect an account:' : 'Connect another account:'}</span>
+        <wa-button appearance="outlined" size="small" onClick={() => setWhich('github')}>
+          GitHub
+        </wa-button>
+        <wa-button appearance="outlined" size="small" onClick={() => setWhich('slack')}>
+          Slack
         </wa-button>
       </div>
     );
+  const ready = which === 'github' ? field('token').length >= 20 : field('botToken').startsWith('xoxb-');
   return (
     <form
       className="connect"
@@ -266,23 +284,37 @@ function ConnectGithub({ space, first }: { space: Space; first: boolean }) {
         submit();
       }}
     >
-      <p>
-        Create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a>{' '}
-        with read-only access to Issues, Pull requests, Discussions and Metadata, for the repositories you want here.
-        Canopy reads only what that token can read.
-      </p>
-      <p className="hint">
-        An organization may block fine-grained tokens or ask an owner to approve one before it reads that organization's
-        repositories. Until then, Canopy sees only your own.
-      </p>
-      <wa-input
-        type="password"
-        label="GitHub token"
-        autocomplete="off"
-        value={token}
-        disabled={saving}
-        onInput={(e) => setToken(value(e))}
-      />
+      {which === 'github' ? (
+        <>
+          <p>
+            Create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">fine-grained token</a>{' '}
+            with read-only access to Issues, Pull requests, Discussions and Metadata, for the repositories you want here.
+            Canopy reads only what that token can read.
+          </p>
+          <p className="hint">
+            An organization may block fine-grained tokens or ask an owner to approve one before it reads that organization's
+            repositories. Until then, Canopy sees only your own.
+          </p>
+          <wa-input type="password" label="GitHub token" autocomplete="off" value={fields.token ?? ''} disabled={saving} onInput={set('token')} />
+        </>
+      ) : (
+        <>
+          <ol>
+            <li>
+              At <a href="https://api.slack.com/apps" target="_blank" rel="noopener">api.slack.com/apps</a>, choose Create New App →
+              From a manifest, pick your workspace, and paste this. It only asks to read.
+              <pre className="manifest">{MANIFEST}</pre>
+            </li>
+            <li>Install it to your workspace, and invite it to the channels you want here (<code>/invite @Canopy</code>).</li>
+            <li>
+              Paste its Bot User OAuth Token. To include your own direct messages, paste your User OAuth Token too;
+              it is used for nothing else.
+            </li>
+          </ol>
+          <wa-input type="password" label="Bot token (xoxb-…)" autocomplete="off" value={fields.botToken ?? ''} disabled={saving} onInput={set('botToken')} />
+          <wa-input type="password" label="Your user token for direct messages (xoxp-…, optional)" autocomplete="off" value={fields.userToken ?? ''} disabled={saving} onInput={set('userToken')} />
+        </>
+      )}
       <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>
         <wa-option value="30">The last month</wa-option>
         <wa-option value="90">The last three months</wa-option>
@@ -290,13 +322,11 @@ function ConnectGithub({ space, first }: { space: Space; first: boolean }) {
       </wa-select>
       {error && <p role="alert">{error}</p>}
       <div className="tools">
-        {!first && (
-          <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => setShown(false)}>
-            Cancel
-          </wa-button>
-        )}
-        <wa-button variant="brand" size="small" type="submit" disabled={saving || token.trim().length < 20}>
-          Connect GitHub
+        <wa-button appearance="outlined" size="small" disabled={saving} onClick={close}>
+          Cancel
+        </wa-button>
+        <wa-button variant="brand" size="small" type="submit" disabled={saving || !ready}>
+          Connect {which === 'github' ? 'GitHub' : 'Slack'}
         </wa-button>
       </div>
     </form>
@@ -417,14 +447,14 @@ function ThreadPanel({ space, threadId, onClose }: { space: Space; threadId: str
         <div className="inbox-thread">
           <p>
             <small>
-              {t.channel.visibility === 'private' && '🔒 '}
+              {t.channel.visibility !== 'public' && '🔒 '}
               {t.channel.name ?? '(removed)'} · {KIND[t.kind] ?? t.kind}
               {t.state && ' · ' + t.state}
               {t.url && (
                 <>
                   {' · '}
                   <a href={t.url} target="_blank" rel="noopener">
-                    Open in GitHub
+                    Open in {t.channel.kind === 'repo' ? 'GitHub' : 'Slack'}
                   </a>
                 </>
               )}

@@ -80,9 +80,29 @@ test('connecting GitHub sends the token and the window, and nothing else', async
     return r.fulfill({ json: { id: 's-home' } });
   });
   await page.goto('/v2/inbox');
+  await block(page).getByRole('button', { name: 'GitHub', exact: true }).click();
   await block(page).getByLabel('GitHub token').fill(TOKEN);
   await block(page).getByRole('button', { name: 'Connect GitHub' }).click();
   await expect.poll(() => sent).toEqual({ token: TOKEN, backfillDays: 90 });
+});
+
+test('connecting Slack shows the read-only app to make, and sends both tokens and the window', async ({ page }) => {
+  await world(page, { slug: INBOX, ready: true }, []);
+  let sent: unknown;
+  await page.route('**/api/messages/slack', (r) => {
+    sent = r.request().postDataJSON();
+    return r.fulfill({ json: { id: 's-slack' } });
+  });
+  await page.goto('/v2/inbox');
+  await block(page).getByRole('button', { name: 'Slack', exact: true }).click();
+  await expect(block(page).locator('pre.manifest')).toContainText('channels:history');
+  await expect(block(page).locator('pre.manifest')).not.toContainText('chat:write');
+  await block(page).getByLabel('Bot token (xoxb-…)').fill('xoxb-synthetic-bot-for-e2e');
+  await block(page).getByLabel(/Your user token/).fill('xoxp-synthetic-user-for-e2e');
+  if (process.env.V2_SHOTS)
+    await block(page).screenshot({ path: process.env.V2_SHOTS + '/messages-slack-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
+  await block(page).getByRole('button', { name: 'Connect Slack' }).click();
+  await expect.poll(() => sent).toEqual({ botToken: 'xoxb-synthetic-bot-for-e2e', userToken: 'xoxp-synthetic-user-for-e2e', backfillDays: 90 });
 });
 
 test('each account is shown apart, a private repo carries a lock, and a thread opens beside', async ({ page }, info) => {
