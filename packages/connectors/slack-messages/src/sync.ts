@@ -17,7 +17,10 @@
  *   that is gone. A thread that wakes up after a longer quiet is not seen until Slack can tell Canopy
  *   (no event ingress for vertical connectors yet).
  * - **Access lost.** A conversation the token can no longer read is revoked, which erases what came
- *   from it.
+ *   from it. The membership listing is what says so: a read refused for some other reason
+ *   (`access_denied`) rests the conversation and asks for the listing again, and an archived
+ *   conversation, still readable in Slack, is kept and no longer read. A listing that fails for now
+ *   rests, and the conversations already known are read meanwhile.
  * - **Nothing is logged** but counts and Slack's error codes.
  */
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
@@ -75,11 +78,15 @@ interface ConversationProgress {
   private?: boolean;
   /** This conversation answered with an error that is not about the token: it rests until then. */
   failing?: { code: string; until: string };
+  /** Archived in Slack: kept, still readable there, and not read again until it is unarchived. */
+  archived?: boolean;
 }
 interface Progress {
   conversations: Record<string, ConversationProgress>;
   next: number;
   checkedAt?: string;
+  /** The last relist failed for some reason other than the token; the next is not before this. */
+  relistRestsUntil?: string;
   backfillFrom?: string;
   team?: { id: string; name: string; url: string | null };
   /** The person, when a user token says who they are; otherwise the app's bot user. */
@@ -146,7 +153,13 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
   async function learnNames(messages: SlackMessage[]) {
     for (const id of new Set(messages.map((m) => m.user).filter((u): u is string => !!u && !(u in progress.users)))) {
       if (Object.keys(progress.users).length >= MAX_USERS) break;
-      const answer = await bot.user(id).catch((e) => { if (e instanceof SlackError && e.code === 'user_not_found') return null; throw e; });
+      // A name Slack will not give now is asked again later; the person shows by id meanwhile.
+      const answer = await bot.user(id).catch((e) => {
+        if (e instanceof SlackError && e.code === 'user_not_found') return null;
+        if (e instanceof SlackError && !e.rateLimited && !e.refused) return undefined;
+        throw e;
+      });
+      if (answer === undefined) continue;
       const u = answer?.user;
       progress.users[id] = (u?.profile?.display_name || u?.real_name || u?.profile?.real_name || u?.name || id).slice(0, 200);
     }
@@ -164,7 +177,8 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
 
   try {
     // ── Who the tokens are, and which conversations they read, once a day ──
-    if (!progress.checkedAt || started - Date.parse(progress.checkedAt) > RELIST_MS) {
+    const resting = !!progress.relistRestsUntil && started < Date.parse(progress.relistRestsUntil);
+    if (!resting && (!progress.checkedAt || started - Date.parse(progress.checkedAt) > RELIST_MS)) try {
       const team = await bot.authTest();
       const me = person ? await person.authTest() : null;
       progress.team = { id: team.team_id, name: team.team, url: team.url ?? null };
@@ -182,7 +196,7 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
         let cursor: string | undefined, pages = 0;
         do {
           const page = await client.memberships(types, user, cursor);
-          found.push(...page.channels.filter((c) => !c.is_archived));
+          found.push(...page.channels);
           cursor = page.response_metadata?.next_cursor || undefined;
         } while (cursor && ++pages < MAX_LIST_PAGES);
         return { found, ids: new Set(found.map((c) => c.id)), complete: !cursor };
@@ -211,22 +225,31 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
         if (!c.revoked && !listedIds.has(c.id) && lost(c)) { await queue([{ change: 'channel-revoked', externalId: c.id }]); c.revoked = true; }
       }
       let room = MAX_CONVERSATIONS - Object.values(progress.conversations).filter((c) => !c.revoked).length;
-      const reached = listed.filter(({ c }) => progress.conversations[c.id] || room-- > 0);
+      // An archived conversation is kept when known, never taken on new.
+      const reached = listed.filter(({ c }) => progress.conversations[c.id] || (!c.is_archived && room-- > 0));
       await learnNames(reached.map(({ c }) => ({ ts: '0', ...(c.user ? { user: c.user } : {}) })));
       for (const { c, viaUser } of reached) {
         const change = conversationOf(c, progress.users);
         await queue([change]);
         const known = progress.conversations[c.id];
-        if (known) Object.assign(known, { revoked: false, viaUser, private: isPrivate(c) });
+        if (known) Object.assign(known, { revoked: false, viaUser, private: isPrivate(c), archived: !!c.is_archived });
         else progress.conversations[c.id] = { id: c.id, kind: change.kind, viaUser, private: isPrivate(c), cursor: floor, walk: null, recent: [], threads: {}, due: [], syncedAt: null };
       }
       await flush();
       progress.checkedAt = new Date(started).toISOString();
+      delete progress.relistRestsUntil;
+      await save();
+    } catch (error) {
+      // Nothing is revoked or added before every listing has answered, so a listing that fails for
+      // now leaves the known conversations as they were: they are read, and the listing rests.
+      if (!(error instanceof SlackError) || error.rateLimited || error.refused) throw error;
+      pending.length = 0;
+      progress.relistRestsUntil = new Date(started + FAILING_REST_MS).toISOString();
       await save();
     }
 
     const live = Object.values(progress.conversations).filter((c) => !c.revoked);
-    const fresh = (c: ConversationProgress) => (!!c.syncedAt && started - Date.parse(c.syncedAt) < FRESH_MS)
+    const fresh = (c: ConversationProgress) => !!c.archived || (!!c.syncedAt && started - Date.parse(c.syncedAt) < FRESH_MS)
       || (!!c.failing && started < Date.parse(c.failing.until));
     const first = live.length ? progress.next % live.length : 0;
     for (let i = 0; i < live.length; i++) {
@@ -327,9 +350,11 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
         return;
       }
       // Anything else that is about this conversation, not the token: it rests, the others carry on.
+      // A refusal that may mean lost access asks for the listing at the next call, which decides.
       if (error instanceof SlackError && !error.rateLimited && !error.refused) {
         pending.length = 0;
         c.failing = { code: error.code, until: new Date(now().getTime() + FAILING_REST_MS).toISOString() };
+        if (error.refusedHere) delete progress.checkedAt;
         return;
       }
       throw error;

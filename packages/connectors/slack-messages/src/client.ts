@@ -12,7 +12,12 @@ export class SlackError extends Error {
   /** The token itself is no good: the connection is broken until the person connects again. */
   get refused() { return ['invalid_auth', 'not_authed', 'token_revoked', 'token_expired', 'account_inactive', 'missing_scope', 'no_permission'].includes(this.code); }
   /** The token cannot read this conversation any more. */
-  get lostAccess() { return ['not_in_channel', 'channel_not_found', 'is_archived', 'access_denied'].includes(this.code); }
+  get lostAccess() { return ['not_in_channel', 'channel_not_found'].includes(this.code); }
+  /**
+   * A read refused that says nothing certain about membership (a workspace policy, an archived
+   * conversation): the membership listing decides whether it is lost, not this answer.
+   */
+  get refusedHere() { return ['access_denied', 'is_archived'].includes(this.code); }
 }
 
 /** The call ran out of what it may spend; what landed stays, and the next call carries on. */
@@ -60,10 +65,11 @@ export function createSlackClient(options: SlackClientOptions) {
     /**
      * The conversations of these types the token is a member of (`users.conversations`). With
      * `user`, those that person is in, among the ones the token can see: for the bot, a private
-     * channel shows only when the bot and that person are both in it.
+     * channel shows only when the bot and that person are both in it. Archived ones are listed too:
+     * archiving keeps a conversation readable in Slack, so it is no loss.
      */
     memberships: (types: string, user?: string, cursor?: string) =>
-      call<Page<'channels', SlackConversation>>('users.conversations', { types, user, exclude_archived: true, limit: 200, cursor }),
+      call<Page<'channels', SlackConversation>>('users.conversations', { types, user, exclude_archived: false, limit: 200, cursor }),
     /** A conversation's top-level messages after `oldest`, newest first, a page at a time. */
     history: (channel: string, oldest: string, cursor?: string) =>
       call<Page<'messages', SlackMessage>>('conversations.history', { channel, oldest, limit: 200, inclusive: false, cursor }),

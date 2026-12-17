@@ -13,7 +13,7 @@ export const SAM = { id: 'U0SAM', name: 'Sam Sample' };
 export const BOT_USER = 'U0BOT';
 
 interface Message { ts: string; user?: string; text: string; subtype?: string; thread_ts?: string; edited?: { ts: string }; replies: Message[] }
-interface Conversation { id: string; name?: string; is_channel?: boolean; is_private?: boolean; is_im?: boolean; is_mpim?: boolean; user?: string; botIn: boolean; mayaIn: boolean; messages: Message[]; failWith?: string }
+interface Conversation { id: string; name?: string; is_channel?: boolean; is_private?: boolean; is_im?: boolean; is_mpim?: boolean; user?: string; botIn: boolean; mayaIn: boolean; messages: Message[]; failWith?: string; archived?: boolean }
 
 let clock = 1_765_000_000;
 /** Slack timestamps, unique and increasing. */
@@ -24,6 +24,8 @@ export class FakeSlack {
   requests: string[] = [];
   /** After this many requests, every answer is a rate limit. */
   limitAfter = Infinity;
+  /** Methods that answer a server error for now. */
+  down = new Set<string>();
 
   channel(name: string, over: Partial<Conversation> = {}): Conversation {
     const c: Conversation = { id: `C0${name.toUpperCase().slice(0, 6)}${this.conversations.length}`, name, is_channel: true, is_private: false, botIn: true, mayaIn: true, messages: [], ...over };
@@ -55,6 +57,7 @@ export class FakeSlack {
     const asBot = token === BOT, asMaya = token === MAYA_USER;
     if (token === OTHER_TEAM_USER && method === 'auth.test') return ok({ team_id: 'T0OTHER', team: 'Another Club', user_id: 'U0ELSE', user: 'someone' });
     if (!asBot && !asMaya) return ok({ ok: false, error: 'invalid_auth' });
+    if (this.down.has(method)) return new Response('Service Unavailable', { status: 503 });
     const p = Object.fromEntries(u.searchParams);
     const reaches = (c: Conversation) => (asBot ? c.botIn && !c.is_im && !c.is_mpim : c.mayaIn);
     switch (method) {
@@ -73,10 +76,11 @@ export class FakeSlack {
           ((types.includes('im') && c.is_im) || (types.includes('mpim') && c.is_mpim)
             || (types.includes('public_channel') && c.is_channel && !c.is_private) || (types.includes('private_channel') && c.is_channel && c.is_private))
           // The token's own memberships; for a private channel asked about someone else, the token must be in it too.
-          && member(c) && (!c.is_private || (asBot ? c.botIn : c.mayaIn)) && (asBot ? !c.is_im && !c.is_mpim : true));
+          && member(c) && (!c.is_private || (asBot ? c.botIn : c.mayaIn)) && (asBot ? !c.is_im && !c.is_mpim : true)
+          && (p.exclude_archived !== 'true' || !c.archived));
         const from = p.cursor ? Number(p.cursor) : 0, limit = Number(p.limit ?? 100);
         const next = from + limit < listed.length ? String(from + limit) : '';
-        return ok({ channels: listed.slice(from, from + limit).map(({ id, name, is_channel, is_private, is_im, is_mpim, user }) => ({ id, name, is_channel, is_private, is_im, is_mpim, user })), response_metadata: { next_cursor: next } });
+        return ok({ channels: listed.slice(from, from + limit).map(({ id, name, is_channel, is_private, is_im, is_mpim, user, archived }) => ({ id, name, is_channel, is_private, is_im, is_mpim, user, is_archived: !!archived })), response_metadata: { next_cursor: next } });
       }
       case 'conversations.list': {
         const types = (p.types ?? '').split(',');

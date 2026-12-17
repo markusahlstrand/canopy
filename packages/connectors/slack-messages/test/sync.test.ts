@@ -247,6 +247,64 @@ describe('landing a person\'s Slack', () => {
     expect((await w.threads()).find((t) => t.channel.name === '#broken')?.latest?.excerpt).toContain('behind an error');
   });
 
+  it('keeps an archived channel, still readable in Slack, and stops reading it', async () => {
+    const w = await world();
+    const { garden } = club(w.slack);
+    await w.sweep();
+    garden.archived = true;
+    w.later(25 * 60); // past the daily relist
+    await w.sweep();
+    const listed = await w.threads();
+    expect(listed.filter((e) => e.channel.name === '#garden').every((e) => e.channel.state === 'active')).toBe(true);
+    expect((await w.thread('Synthetic question about tomatoes')).messages_in_order[0]).toMatchObject({ deleted_at: null });
+    // It is no longer read: a read now would answer as lost, and it stays as it was.
+    garden.failWith = 'not_in_channel';
+    w.later(10);
+    await w.sweep();
+    expect((await w.threads()).filter((e) => e.channel.name === '#garden').every((e) => e.channel.state === 'active')).toBe(true);
+    // A new archived channel is not taken on.
+    w.slack.channel('old-news', { archived: true });
+    w.later(25 * 60);
+    await w.sweep();
+    expect((await w.threads()).some((e) => e.channel.name === '#old-news')).toBe(false);
+  });
+
+  it('lets the membership listing decide whether a refused read means the channel is lost', async () => {
+    const w = await world();
+    const { garden } = club(w.slack);
+    await w.sweep();
+    w.slack.say(garden, '2026-12-10T11:00:00Z', 'Synthetic note after the policy');
+    garden.failWith = 'access_denied';
+    w.later(10);
+    await w.sweep();
+    // Refused, and still a member: kept, and asked again once it has rested.
+    w.later(5);
+    await w.sweep();
+    expect((await w.threads()).filter((e) => e.channel.name === '#garden').every((e) => e.channel.state === 'active')).toBe(true);
+    // The bot is removed: once the channel has rested, its read answers that, and it is lost.
+    garden.botIn = false;
+    w.later(FAILING_REST_MS / 60_000 + 1);
+    await w.sweep();
+    expect((await w.threads()).find((e) => e.channel.name === null || e.channel.name === '#garden')?.channel.state).toBe('revoked');
+  });
+
+  it('reads what it knows when the listing fails for now, and lists again once that rests', async () => {
+    const w = await world();
+    const { garden } = club(w.slack);
+    await w.sweep();
+    w.slack.say(garden, '2026-12-11T09:00:00Z', 'Synthetic news while Slack lists nothing');
+    w.slack.down.add('users.conversations');
+    w.later(25 * 60);
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).some((e) => e.latest?.excerpt?.includes('while Slack lists nothing'))).toBe(true);
+    w.slack.down.delete('users.conversations');
+    const fresh = w.slack.channel('fresh');
+    w.slack.say(fresh, '2026-12-11T10:00:00Z', 'Synthetic hello from a new channel');
+    w.later(FAILING_REST_MS / 60_000 + 1);
+    await w.sweep();
+    expect((await w.threads()).some((e) => e.channel.name === '#fresh')).toBe(true);
+  });
+
   it('stops at its request budget and carries on without landing anything twice', async () => {
     const w = await world({ userToken: true });
     club(w.slack);

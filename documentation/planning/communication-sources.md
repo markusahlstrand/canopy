@@ -354,7 +354,10 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
   The source revoked the person's access, so Canopy does too. Only the repo or channel itself counts:
   a stream refused inside a repo the token still reads (pull requests, for a token without that
   permission) is left alone until the next daily relist, and nothing is erased. A rate limit, a
-  `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off.
+  `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off. In Slack the
+  membership listing decides: a read refused for another reason (`access_denied`) rests the
+  conversation and lists again, an archived conversation (still readable in Slack) is kept and no
+  longer read, and a listing that fails for now rests while the known conversations are read.
 
 ## 8. Retention, consent and the Inbox
 
