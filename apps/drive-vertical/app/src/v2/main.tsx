@@ -187,6 +187,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
         {page !== 'my-day' && (
           <header className="page-head wrap">
             <h1>{heading ?? 'Page unavailable'}</h1>
+            <div id="page-actions" className="page-actions" />
           </header>
         )}
         {(sorting || unsaved || !heading) && (

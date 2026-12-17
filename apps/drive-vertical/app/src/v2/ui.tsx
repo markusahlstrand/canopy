@@ -1,6 +1,14 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { useActive, type Change, type Queue, type Space } from './data';
 
+/** The page's primary action, shown beside its title while the section is active. */
+export function PageActions({ children }: { children: ReactNode }) {
+  const active = useActive();
+  const [target, setTarget] = useState<HTMLElement | null>(null);
+  useEffect(() => setTarget(active ? document.getElementById('page-actions') : null), [active]);
+  return target ? createPortal(children, target) : null;
+}
 export function Loading({ children = 'Loading…' }: { children?: ReactNode }) {
   return <p role="status">{children}</p>;
 }

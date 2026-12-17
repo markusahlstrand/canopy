@@ -143,7 +143,9 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   await expect(toggles).toHaveCount(10);
   expect(
     new Set(
-      await toggles.evaluateAll((els) => els.map((e) => getComputedStyle(e.querySelector('span')!).borderLeftColor)),
+      await toggles.evaluateAll((els) =>
+        els.map((e) => getComputedStyle(e.querySelector('span')!, '::before').backgroundColor),
+      ),
     ).size,
   ).toBe(10);
   expect(await page.locator('.calendars').evaluate((el) => el.clientHeight)).toBeLessThan(80);
