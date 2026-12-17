@@ -1,100 +1,163 @@
-@layer wa-theme-overrides {
-  .canopy {
-    --wa-calendar-0: var(--wa-color-green-40);
-    --wa-calendar-1: var(--wa-color-blue-40);
-    --wa-calendar-2: var(--wa-color-purple-40);
-    --wa-calendar-3: var(--wa-color-orange-40);
-    --wa-calendar-4: var(--wa-color-cyan-40);
-    --wa-calendar-5: var(--wa-color-pink-40);
-    --wa-calendar-6: var(--wa-color-indigo-40);
-    --wa-calendar-7: var(--wa-color-red-40);
-    --wa-calendar-8: var(--wa-color-gray-40);
-    --wa-calendar-9: var(--wa-color-yellow-40);
-    --wa-color-brand-on-normal: var(--wa-color-brand-on-quiet);
-    --wa-color-brand-fill-loud: #3f7a55;
-    --wa-color-brand-fill-normal: #cde7d3;
-    --wa-color-brand-fill-quiet: #e4f2e8;
-    --wa-color-brand-on-quiet: #205837;
-    --wa-color-brand-on-loud: white;
-    --wa-color-focus: #3f7a55;
-    --wa-color-surface-lowered: #f6f8f6;
-    --wa-color-surface-border: #dde5df;
-    --wa-color-text-normal: #192f23;
-    --wa-color-text-quiet: #52675a;
-    --wa-font-family-body: system-ui, sans-serif;
-  }
-  .canopy.wa-dark {
-    --wa-calendar-0: var(--wa-color-green-70);
-    --wa-calendar-1: var(--wa-color-blue-70);
-    --wa-calendar-2: var(--wa-color-purple-70);
-    --wa-calendar-3: var(--wa-color-orange-70);
-    --wa-calendar-4: var(--wa-color-cyan-70);
-    --wa-calendar-5: var(--wa-color-pink-70);
-    --wa-calendar-6: var(--wa-color-indigo-70);
-    --wa-calendar-7: var(--wa-color-red-70);
-    --wa-calendar-8: var(--wa-color-gray-70);
-    --wa-calendar-9: var(--wa-color-yellow-70);
-    --wa-color-brand-fill-loud: #91d6aa;
-    --wa-color-brand-fill-normal: #325742;
-    --wa-color-brand-fill-quiet: #233f2e;
-    --wa-color-brand-on-quiet: #aaeac0;
-    --wa-color-brand-on-loud: #12281b;
-    --wa-color-focus: #91d6aa;
-    --wa-color-surface-default: #19231e;
-    --wa-color-surface-lowered: #101914;
-    --wa-color-surface-border: #34443b;
-    --wa-color-text-normal: #edf5ef;
-    --wa-color-text-quiet: #b1c3b6;
-  }
-}
+/* App styles over the Canopy theme (canopy-theme.css). Tokens first: reach for --wa-* and
+   --canopy-* values here rather than raw colours. */
 body {
   margin: 0;
-  background: var(--wa-color-surface-lowered);
+  background: var(--wa-color-surface-default);
   color: var(--wa-color-text-normal);
-  font: var(--wa-font-size-m)/1.5 var(--wa-font-family-body);
+  font: var(--wa-font-size-m) / 1.5 var(--wa-font-family-body);
+  letter-spacing: -0.012em;
 }
 a {
-  color: var(--wa-color-brand-on-quiet);
+  color: var(--wa-color-text-link);
 }
-.brand,
+:where(a, button, summary, input, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--wa-color-focus);
+  outline-offset: 2px;
+}
 .row,
 .tools,
-.links a,
 h2 {
   display: flex;
   align-items: center;
   gap: var(--wa-space-s);
 }
+
+/* Sidebar: wordmark, scope switch, sections and footer. */
 .brand {
-  font-size: var(--wa-font-size-l);
-  font-weight: 700;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font: 600 1.83rem/1.3 var(--wa-font-family-heading);
+  letter-spacing: -0.055em;
+  color: var(--canopy-wordmark);
+  text-decoration: none;
+  border-radius: var(--wa-border-radius-m);
+}
+.brand img {
+  width: 32px;
+  height: 32px;
+}
+.brand.compact {
+  font-size: 1.35rem;
+  gap: 7px;
+}
+.brand.compact img {
+  width: 25px;
+  height: 25px;
+}
+.scopebar {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  margin: 0 3px 16px;
+  background: color-mix(in srgb, var(--wa-color-brand-fill-normal) 55%, var(--wa-color-surface-lowered));
+  border-radius: 10px;
+}
+.scopebar button {
+  flex: 1;
+  min-height: calc(var(--canopy-touch) - 6px);
+  padding: 4px 0;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  font: inherit;
+  font-size: 0.86rem;
+  cursor: pointer;
+}
+.scopebar button:hover {
+  color: var(--wa-color-text-normal);
+}
+.scopebar button[aria-pressed='true'] {
+  background: var(--wa-color-surface-default);
+  color: var(--wa-color-brand-on-normal);
+  font-weight: 550;
+  box-shadow: 0 1px 3px #18312814;
 }
 .links {
   display: grid;
-  gap: var(--wa-space-2xs);
+  gap: 3px;
 }
 .links a {
-  padding: var(--wa-space-s) var(--wa-space-m);
-  text-decoration: none;
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  box-sizing: border-box;
+  min-height: var(--canopy-row-height);
+  padding: 8px 13px;
   border-radius: var(--wa-border-radius-m);
-  color: inherit;
+  color: var(--wa-color-neutral-on-normal);
+  font-size: 0.945rem;
+  text-decoration: none;
 }
-.links a:hover,
+.links a svg {
+  flex: none;
+  color: var(--wa-color-text-quiet);
+}
+.links a:hover {
+  background: var(--wa-color-neutral-fill-normal);
+}
 .links a[aria-current] {
-  background: var(--wa-color-brand-fill-quiet);
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+  font-weight: 550;
+}
+.links a[aria-current] svg {
   color: var(--wa-color-brand-on-quiet);
 }
-.links a[aria-current] {
-  font-weight: 650;
+.sidebar-footer {
+  display: grid;
+  gap: 2px;
+}
+.quiet {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--canopy-touch);
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  font: inherit;
+  font-size: 0.87rem;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.quiet:hover {
+  background: var(--wa-color-neutral-fill-normal);
+  color: var(--wa-color-text-normal);
+}
+.account {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.account sub-user-menu {
+  display: block;
+  font-size: 0.9rem;
+  font-weight: 530;
+}
+
+/* The page: white canvas, content at most 1170px wide. */
+.wrap {
+  width: var(--canopy-content-width);
+  max-width: var(--canopy-content-max);
+  margin-inline: auto;
 }
 .page {
-  max-width: 48rem;
-  margin: auto;
-  padding: clamp(var(--wa-space-m), 4vw, var(--wa-space-3xl));
+  padding-bottom: 96px;
 }
-.tools {
-  flex-wrap: wrap;
-  justify-content: space-between;
+.page-head {
+  padding-top: 46px;
+  margin-bottom: 8px;
+}
+.notices {
+  display: grid;
+  gap: var(--wa-space-s);
+  margin-block: var(--wa-space-m);
 }
 h1,
 h2,
@@ -102,12 +165,27 @@ p {
   margin: 0;
 }
 h1 {
-  font-size: var(--wa-font-size-2xl);
-  letter-spacing: -0.03em;
+  font: 400 2.5rem/1.12 var(--wa-font-family-heading);
+  letter-spacing: -0.049em;
+  color: var(--canopy-heading);
 }
 h2 {
-  font-size: var(--wa-font-size-m);
+  font-size: 1.18rem;
+  font-weight: 600;
+  letter-spacing: -0.033em;
   margin: var(--wa-space-xl) 0 var(--wa-space-s);
+}
+h2 > svg {
+  color: var(--wa-color-brand-on-quiet);
+}
+h2 > small {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--wa-color-neutral-fill-normal);
+  color: var(--wa-color-neutral-on-quiet);
+  font-size: 0.8rem;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 small,
 .muted {
@@ -121,6 +199,7 @@ small,
   background: var(--wa-color-surface-default);
   border: 1px solid var(--wa-color-surface-border);
   border-radius: var(--wa-border-radius-l);
+  box-shadow: var(--wa-shadow-m);
 }
 .row,
 .editor {
@@ -139,6 +218,10 @@ small,
   display: grid;
   gap: var(--wa-space-s);
 }
+.tools {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
 wa-callout {
   margin-top: var(--wa-space-l);
 }
@@ -146,51 +229,33 @@ wa-input,
 wa-select {
   min-width: 0;
 }
-@media (max-width: 48rem) {
-  .links {
-    grid-template-columns: 1fr 1fr;
-  }
-  .row {
-    padding: var(--wa-space-s);
-  }
-}
 wa-avatar {
   --size: 2.25rem;
   background: var(--wa-color-brand-fill-normal);
   color: var(--wa-color-brand-on-normal);
 }
-.groups {
-  text-align: right;
-}
-.groups section {
-  text-align: left;
+.groups.panel {
+  border-top: 1px solid var(--wa-color-surface-border);
+  /* Clear the sticky phone top bar when the panel scrolls into view. */
+  scroll-margin-top: 72px;
 }
 .groups wa-select {
   width: 10rem;
 }
-@media (max-width: 48rem) {
-  .links[slot='navigation'] {
-    display: flex;
-    flex: 4;
-  }
-  .links[slot='navigation'] a {
-    flex: 1;
-    flex-direction: column;
-    justify-content: center;
-    gap: var(--wa-space-2xs);
-    padding: var(--wa-space-xs) 0;
-    font-size: var(--wa-font-size-xs);
-  }
-  .links[slot='extra'] {
-    grid-template-columns: 1fr;
-  }
-}
+
+/* Dialogs: one main action, 20px radius, at most 580px wide. */
 dialog {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: min(var(--canopy-dialog-max), 94vw);
+  max-height: 88dvh;
+  padding: 25px 28px 29px;
   color: var(--wa-color-text-normal);
   background: var(--wa-color-surface-default);
   border: 1px solid var(--wa-color-surface-border);
-  border-radius: var(--wa-border-radius-l);
-  padding: var(--wa-space-l);
+  border-radius: var(--canopy-radius-dialog);
+  box-shadow: var(--wa-shadow-l);
+  overscroll-behavior: contain;
 }
 dialog[open] {
   display: grid;
@@ -199,9 +264,9 @@ dialog[open] {
 }
 dialog::backdrop {
   background: var(--wa-color-overlay-modal);
+  backdrop-filter: blur(3px);
 }
 dialog.side-panel {
-  box-sizing: border-box;
   margin: 0 0 0 auto;
   height: 100dvh;
   max-height: none;
@@ -209,19 +274,36 @@ dialog.side-panel {
   width: 32rem;
   border-radius: 0;
 }
-@media (max-width: 48rem) {
+
+/* Neutral buttons read as white controls with a hairline, like the handover's .btn. */
+.canopy wa-button:is(:not([variant]), [variant='neutral']) {
+  --wa-color-fill-loud: var(--wa-color-surface-default);
+  --wa-color-on-loud: var(--wa-color-text-normal);
+}
+.canopy wa-button:is(:not([variant]), [variant='neutral']):is(:not([appearance]), [appearance='filled'])::part(base) {
+  border-color: var(--wa-color-neutral-border-normal);
+  box-shadow: var(--wa-shadow-s);
+}
+
+@media (max-width: 940px) {
   html {
-    scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom));
+    scroll-padding-top: 4rem;
+  }
+  .page-head {
+    padding-top: 26px;
+  }
+}
+@media (max-width: 690px) {
+  h1 {
+    font-size: 2rem;
+  }
+  .row {
+    padding: var(--wa-space-s);
+  }
+  dialog {
+    padding: 20px;
   }
   dialog.side-panel {
     width: 100%;
   }
-}
-
-.canopy wa-button:is(:not([variant]), [variant='neutral']) {
-  --wa-color-fill-loud: var(--wa-color-surface-lowered);
-  --wa-color-on-loud: var(--wa-color-text-normal);
-}
-.canopy wa-button:is(:not([variant]), [variant='neutral']):is(:not([appearance]), [appearance='filled'])::part(base) {
-  border-color: var(--wa-color-surface-border);
 }

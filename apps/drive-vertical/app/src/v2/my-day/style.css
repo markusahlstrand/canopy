@@ -1,18 +1,222 @@
-.my-day time {
-  min-width: 4rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--wa-color-brand-on-quiet);
-  font-weight: 600;
+.my-day {
+  /* The forest masthead: date, greeting and a one-line summary over a painted landscape. */
+  .masthead {
+    position: relative;
+    overflow: hidden;
+    margin-bottom: 34px;
+    background: var(--canopy-masthead);
+  }
+  .masthead canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+  }
+  .masthead::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      var(--canopy-masthead) 0 23%,
+      color-mix(in srgb, var(--canopy-masthead) 92%, transparent) 39%,
+      color-mix(in srgb, var(--canopy-masthead) 37%, transparent) 56%,
+      transparent 72%
+    );
+  }
+  .masthead .wrap {
+    position: relative;
+    z-index: 1;
+    padding: clamp(35px, 5vh, 58px) 0 clamp(36px, 5.3vh, 64px);
+  }
+  .masthead h1 {
+    font-size: clamp(2.5rem, 3.8vw, 3.8rem);
+  }
+  .date {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin-bottom: 11px;
+    color: color-mix(in srgb, var(--wa-color-brand-on-quiet) 70%, var(--wa-color-text-quiet));
+    font-size: 0.91rem;
+    font-weight: 500;
+  }
+  .date svg {
+    color: #bc7c30;
+  }
+  .summary {
+    margin-top: 13px;
+    color: color-mix(in srgb, var(--wa-color-text-normal) 75%, var(--wa-color-brand-on-quiet));
+  }
+
+  /* Decisions and today's tasks beside the agenda, 1.86 to 1. */
+  .day-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.86fr) minmax(270px, 1fr);
+    gap: clamp(28px, 3.7vw, 68px);
+    align-items: start;
+  }
+  .day-main > :first-child > h2:first-child,
+  .day-main > h2:first-child,
+  .day-side h2 {
+    margin-top: 0;
+  }
+
+  /* Decisions read as cards: 15px radius, 20px padding, 13px apart. */
+  .inbox-decisions > .panel {
+    display: grid;
+    gap: 13px;
+    background: none;
+    border: 0;
+    box-shadow: none;
+  }
+  .inbox-decisions > .panel > .row {
+    padding: 20px;
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-l);
+    background: var(--wa-color-surface-default);
+    box-shadow: var(--wa-shadow-m);
+  }
+  .inbox-decisions > .panel > .row:hover {
+    border-color: var(--wa-color-brand-border-normal);
+  }
+  .inbox-decisions > .panel > .row.muted {
+    justify-content: center;
+    padding: 28px 16px;
+    border: 0;
+    box-shadow: none;
+    background: var(--wa-color-brand-fill-quiet);
+    color: var(--wa-color-neutral-on-quiet);
+  }
+
+  /* Agenda: a time column and a 3px rule in the space's colour. */
+  .agenda > .row.muted {
+    padding-inline: 0;
+  }
+  .agenda-event {
+    display: flex;
+    align-items: stretch;
+    gap: 14px;
+    width: 100%;
+    margin-bottom: 4px;
+    padding: 11px 6px 11px 0;
+    border: 0;
+    border-radius: var(--wa-border-radius-m);
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .agenda-event:hover {
+    background: var(--wa-color-neutral-fill-quiet);
+  }
+  .agenda-event time {
+    min-width: 43px;
+    font-size: 0.9rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.02em;
+  }
+  .agenda-event time small {
+    display: block;
+    margin-top: 3px;
+    font-size: 0.81rem;
+    font-weight: 400;
+  }
+  .agenda-event .what {
+    flex: 1;
+    padding-left: 13px;
+    border-left: 3px solid var(--space-color, var(--wa-color-brand-border-loud));
+    font-size: 0.96rem;
+    font-weight: 550;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  .agenda-event .what small {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.86rem;
+    font-weight: 400;
+  }
+  .more-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: var(--canopy-touch);
+    padding: 0 8px;
+    margin-left: -8px;
+    border-radius: var(--wa-border-radius-m);
+    color: var(--wa-color-text-link);
+    font-size: 0.875rem;
+    font-weight: 500;
+    text-decoration: none;
+  }
+  .more-link:hover {
+    background: var(--wa-color-brand-fill-quiet);
+  }
 }
-.my-day .agenda-event {
-  width: 100%;
-  text-align: left;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  border: 0;
-  cursor: pointer;
+
+.wa-dark .my-day .masthead canvas {
+  filter: brightness(0.4) saturate(0.75);
 }
-.my-day .agenda-event:hover {
-  background: var(--wa-color-brand-fill-quiet);
+
+@media (min-width: 941px) and (max-height: 910px) {
+  .my-day .masthead {
+    margin-bottom: 25px;
+  }
+  .my-day .masthead .wrap {
+    padding: 30px 0 34px;
+  }
+  .my-day .summary {
+    margin-top: 9px;
+  }
+}
+@media (max-width: 1110px) {
+  .my-day .day-grid {
+    grid-template-columns: minmax(0, 1.75fr) minmax(241px, 1fr);
+    gap: 25px;
+  }
+  .my-day .inbox-decisions > .panel > .row {
+    padding: 16px;
+  }
+}
+@media (max-width: 690px) {
+  .my-day .day-grid {
+    display: block;
+  }
+  .my-day .day-side {
+    margin-top: 28px;
+  }
+  .my-day .masthead {
+    margin-bottom: 22px;
+  }
+  .my-day .masthead::after {
+    background: linear-gradient(
+      var(--canopy-masthead) 0,
+      color-mix(in srgb, var(--canopy-masthead) 86%, transparent) 54%,
+      transparent
+    );
+  }
+  .my-day .masthead .wrap {
+    padding: 23px 0 56px;
+  }
+  .my-day .masthead h1 {
+    font-size: clamp(1.86rem, 7.7vw, 2.4rem);
+  }
+  .my-day .date {
+    margin-bottom: 8px;
+    font-size: 0.82rem;
+  }
+  .my-day .summary {
+    max-width: 75%;
+    margin-top: 8px;
+    font-size: 0.9rem;
+  }
+  .my-day .inbox-decisions > .panel > .row {
+    padding: 15px;
+  }
+  .my-day .agenda-event time {
+    min-width: 50px;
+  }
 }

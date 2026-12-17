@@ -1,21 +1,21 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState, useSyncExternalStore, useMemo, useRef, lazy, Suspense } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft, Ellipsis } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft } from 'lucide-react';
 import type {} from '@substrat-run/elements/jsx';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/user-menu';
 import '@substrat-run/elements/themes/base.css';
 import './elements/app-shell';
+import './canopy-theme.css';
 import './theme.css';
-import { formatLongDay, today } from '../schedule-dates';
+import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
 import { Active, Space } from './data';
 import { navigate, useLocation, RouteContext } from './route';
 import { Loading, Unavailable } from './ui';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
-import { initialsOf } from '@substrat-run/elements/session';
-import { SpaceGroups, useGroups } from './space-groups';
+import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 const pages = [
   ['my-day', 'My Day', Sun, lazy(() => import('./my-day'))],
@@ -37,6 +37,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   if (visited.get(page)?.href !== route.href) setVisited(new Map(visited).set(page, route));
   const [day, setDay] = useState(today);
   const [filter, setFilter] = useState('All');
+  const [sorting, setSorting] = useState(false);
   const [dark, setDark] = useState(matchMedia('(prefers-color-scheme: dark)').matches);
   const watch = useMemo(
     () => (notify: () => void) => {
@@ -80,111 +81,134 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
   const heading = pages.find(([path]) => path === page)?.[1];
+  const brand = (
+    <>
+      <img src="/favicon.svg" width="32" height="32" alt="" />
+      Canopy
+    </>
+  );
   return (
     <canopy-app-shell>
-      <div slot="brand" className="brand">
-        <img src="/favicon.svg" width="32" alt="" />
-        Canopy
+      <a
+        slot="brand"
+        className="brand"
+        href="/v2"
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          navigate('/v2');
+        }}
+      >
+        {brand}
+      </a>
+      <span slot="topbar" className="brand compact">
+        {brand}
+      </span>
+      <div slot="scope" className="scopebar" role="group" aria-label="Show spaces">
+        {filters.map((f) => (
+          <button
+            type="button"
+            key={f}
+            data-closes-menu
+            aria-pressed={filter === f ? 'true' : 'false'}
+            onClick={() => setFilter(f)}
+          >
+            {f}
+          </button>
+        ))}
       </div>
-      <div slot="account" className="tools">
-        <sub-user-menu
-          session-url=""
-          session={session}
-          hideSwitchUser
-          ref={(el) => {
-            if (!el) return;
-            const logout = (e: Event) => {
+      <div slot="navigation" className="links">
+        {pages.map(([path, label, Icon]) => (
+          <a
+            key={path}
+            href={visited.get(path)?.href ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
+            aria-current={page === path ? 'page' : undefined}
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
               e.preventDefault();
-              signingOut.current = true;
-              void clearMirror()
-                .catch(() => {})
-                .finally(() => location.assign(LOGOUT_URL));
-            };
-            const select = (event: Event) => {
-              if ((event as CustomEvent).detail.item.value === 'dark') setDark((current) => !current);
-            };
-            el.addEventListener('wa-select', select);
-            el.addEventListener('sub-sign-out', logout);
-            return () => {
-              el.removeEventListener('wa-select', select);
-              el.removeEventListener('sub-sign-out', logout);
-            };
-          }}
-        >
-          <wa-avatar slot="trigger" label={'Account: ' + session.display} initials={initialsOf(session.display)} />
-          <div slot="header" className="editor">
-            <strong>{session.display}</strong>
-            {session.email && <small>{session.email}</small>}
-            <small>No offline copy yet</small>
-          </div>
-          <wa-dropdown-item type="checkbox" checked={dark} value="dark">
-            Dark mode
-          </wa-dropdown-item>
-        </sub-user-menu>
+              navigate(e.currentTarget.href);
+            }}
+          >
+            <Icon size={19} aria-hidden />
+            {label}
+          </a>
+        ))}
       </div>
-      <Ellipsis slot="more-icon" size={18} />
-      {(['navigation', 'extra'] as const).map((slot) => (
-        <div key={slot} slot={slot} className="links">
-          {(slot === 'navigation' ? pages.slice(0, 4) : pages.slice(4)).map(([path, label, Icon]) => (
-            <a
-              key={path}
-              href={visited.get(path)?.href ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
-              aria-current={page === path ? 'page' : undefined}
-              onClick={(e) => {
-                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      <div slot="footer" className="sidebar-footer">
+        <SortSpaces
+          spaces={spaces}
+          groupsForViewer={groups}
+          open={sorting}
+          onToggle={() => setSorting(!sorting)}
+        />
+        <a className="quiet" href="/">
+          <ArrowLeft size={16} aria-hidden />
+          Back to v1
+        </a>
+        <div className="account">
+          <sub-user-menu
+            session-url=""
+            session={session}
+            show="name"
+            placement="top-start"
+            hideSwitchUser
+            ref={(el) => {
+              if (!el) return;
+              const logout = (e: Event) => {
                 e.preventDefault();
-                navigate(e.currentTarget.href);
-              }}
-            >
-              <Icon size={18} />
-              {label}
-            </a>
-          ))}
-          {slot === 'extra' && (
-            <a href="/">
-              <ArrowLeft size={18} />
-              Back to v1
-            </a>
-          )}
+                signingOut.current = true;
+                void clearMirror()
+                  .catch(() => {})
+                  .finally(() => location.assign(LOGOUT_URL));
+              };
+              const select = (event: Event) => {
+                if ((event as CustomEvent).detail.item.value === 'dark') setDark((current) => !current);
+              };
+              el.addEventListener('wa-select', select);
+              el.addEventListener('sub-sign-out', logout);
+              return () => {
+                el.removeEventListener('wa-select', select);
+                el.removeEventListener('sub-sign-out', logout);
+              };
+            }}
+          >
+            <div slot="header" className="editor">
+              <strong>{session.display}</strong>
+              {session.email && <small>{session.email}</small>}
+              <small>No offline copy yet</small>
+            </div>
+            <wa-dropdown-item type="checkbox" checked={dark} value="dark">
+              Dark mode
+            </wa-dropdown-item>
+          </sub-user-menu>
         </div>
-      ))}
+      </div>
       <div className="page">
-        <div className="tools">
-          <div>
-            <small>{formatLongDay(day)}</small>
+        {page !== 'my-day' && (
+          <header className="page-head wrap">
             <h1>{heading ?? 'Page unavailable'}</h1>
-          </div>
-          <div className="tools">
-            {filters.map((f) => (
-              <wa-button
-                size="small"
-                key={f}
-                variant={filter === f ? 'brand' : 'neutral'}
-                appearance={filter === f ? 'filled' : 'outlined'}
-                aria-pressed={filter === f ? 'true' : 'false'}
-                onClick={() => setFilter(f)}
-              >
-                {f}
-              </wa-button>
-            ))}
-          </div>
-        </div>
-        <SpaceGroups spaces={spaces} groupsForViewer={groups} />
-        {unsaved && (
-          <p className="muted" role="status">
-            Leaving now will lose unsaved changes.
-          </p>
+          </header>
         )}
-        {!heading && <Unavailable />}
+        {(sorting || unsaved || !heading) && (
+          <div className="wrap notices">
+            {sorting && <SpaceGroups spaces={spaces} groupsForViewer={groups} />}
+            {unsaved && (
+              <p className="muted" role="status">
+                Leaving now will lose unsaved changes.
+              </p>
+            )}
+            {!heading && <Unavailable />}
+          </div>
+        )}
         {pages.map(([name, , , Section]) => {
           const saved = visited.get(name);
           if (!saved) return null;
           return (
-            <div key={name} className={name} hidden={page !== name}>
+            <div key={name} className={name === 'my-day' ? name : name + ' wrap'} hidden={page !== name}>
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
                   <Suspense fallback={<Loading />}>
-                    <Section visible={visible} day={day} />
+                    <Section visible={visible} day={day} name={session.display} />
                   </Suspense>
                 </RouteContext.Provider>
               </Active.Provider>

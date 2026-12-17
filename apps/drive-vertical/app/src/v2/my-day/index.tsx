@@ -1,12 +1,14 @@
 import { navigate } from '../route';
-import { useEffect, useState } from 'react';
-import { Clock, CircleCheck } from 'lucide-react';
-import { addDays, formatTime, touches } from '../../schedule-dates';
+import { useEffect, useRef, useState } from 'react';
+import { CircleCheck, Sunrise, ChevronRight } from 'lucide-react';
+import { addDays, formatLongDay, formatTime, localDateOf, touches } from '../../schedule-dates';
 import { flowDeliveries, type DeliveryView } from '../../api';
-import { useReads, reads, useActive, type SectionProps } from '../data';
-import { ReadError, SpaceLabel, Empty } from '../ui';
+import { useReads, reads, useActive, type SectionProps, type Space } from '../data';
+import { ReadError, Empty } from '../ui';
+import { accent } from '../space-color';
 import TaskSection from '../tasks';
 import type { TaskSpace } from '../tasks/model';
+import { paintLandscape } from './landscape';
 import './style.css';
 
 // #460 is stacked separately. Keep the existing read-only view in builds without Inbox.
@@ -15,13 +17,124 @@ const Decisions = import.meta.glob<{ Decisions: React.ComponentType<Pick<Section
   { eager: true },
 )['../inbox/decisions.tsx']?.Decisions;
 
-export default function MyDay(props: SectionProps) {
-  return <TaskSection {...props} agenda={(ready) => <Agenda {...props} ready={ready} />} />;
+type Agenda = ReturnType<typeof useAgenda>;
+function useAgenda(visible: Space[], day: string) {
+  const rows = useReads(visible, reads.calendar({ from: addDays(day, -1), to: addDays(day, 2) }));
+  const events = rows
+    .flatMap(({ space: s, data }) => (data?.events ?? []).filter((e) => touches(e, day)).map((e) => ({ e, s })))
+    .sort((a, b) => Number(b.e.allDay) - Number(a.e.allDay) || Date.parse(a.e.start) - Date.parse(b.e.start));
+  return { rows, events, loading: rows.some((r) => r.loading), failed: rows.some((r) => r.error) };
 }
-function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) {
+
+export default function MyDay(props: SectionProps) {
+  const agenda = useAgenda(props.visible, props.day);
+  return (
+    <>
+      <Masthead day={props.day} name={props.name} agenda={agenda} />
+      <div className="wrap">
+        <TaskSection
+          {...props}
+          agenda={(ready) => ({ main: <ForYou ready={ready} />, side: <AgendaList day={props.day} agenda={agenda} /> })}
+        />
+      </div>
+    </>
+  );
+}
+
+function greeting(hour: number) {
+  return hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
+}
+function summary({ events, loading, failed }: Agenda, day: string) {
+  if (loading && !events.length) return '\u00a0';
+  if (!events.length) return failed ? 'Your calendar is unavailable right now.' : 'Nothing in your calendar today.';
+  const count = events.length === 1 ? 'One event today' : events.length + ' events today';
+  if (events.every(({ e }) => e.allDay)) return count + ', all day.';
+  // An overnight event that began yesterday is still today's, but it is not today's first start.
+  const first = events.find(({ e }) => !e.allDay && localDateOf(new Date(e.start)) === day);
+  return first ? count + '. First at ' + formatTime(first.e.start) + '.' : count + '.';
+}
+
+function Masthead({ day, name, agenda }: { day: string; name?: string; agenda: Agenda }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const el = canvas.current;
+    if (!el) return;
+    let width = 0;
+    const observer = new ResizeObserver(() => {
+      if (el.offsetWidth && el.offsetWidth !== width) {
+        width = el.offsetWidth;
+        paintLandscape(el);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const first = name?.trim().split(/\s+/)[0];
+  return (
+    <header className="masthead">
+      <canvas ref={canvas} aria-hidden="true" />
+      <div className="wrap">
+        <p className="date">
+          <Sunrise size={21} aria-hidden />
+          {formatLongDay(day)}
+        </p>
+        <h1>
+          <span className="wa-visually-hidden">My Day: </span>
+          {greeting(new Date().getHours())}
+          {first ? ', ' + first : ''}
+        </h1>
+        <p className="summary">{summary(agenda, day)}</p>
+      </div>
+    </header>
+  );
+}
+
+function AgendaList({ day, agenda }: { day: string; agenda: Agenda }) {
+  const { rows, events, loading } = agenda;
+  return (
+    <section className="agenda" aria-labelledby="agenda-title">
+      {rows.map((r) => (
+        <ReadError key={r.space.site.slug} space={r.space} name="Agenda" error={r.error} />
+      ))}
+      <h2 id="agenda-title">Today</h2>
+      {events.map(({ s, e }) => (
+        <button
+          key={s.site.slug + ':' + e.id}
+          className="agenda-event"
+          style={accent(s.site.slug) as React.CSSProperties}
+          onClick={() =>
+            navigate('/v2/calendar/day/' + day + '?' + new URLSearchParams({ space: s.site.slug, event: e.id }))
+          }
+        >
+          <time>
+            {e.allDay ? 'All day' : formatTime(e.start)}
+            {!e.allDay && <small>{formatTime(e.end)}</small>}
+          </time>
+          <span className="what">
+            {e.title}
+            <small>{[e.location, s.site.name].filter(Boolean).join(' · ')}</small>
+          </span>
+        </button>
+      ))}
+      {!events.length && <Empty>{loading ? 'Loading…' : 'No events to show today.'}</Empty>}
+      <a
+        className="more-link"
+        href={'/v2/calendar/day/' + day}
+        onClick={(e) => {
+          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+          e.preventDefault();
+          navigate(e.currentTarget.href);
+        }}
+      >
+        Open calendar
+        <ChevronRight size={16} aria-hidden />
+      </a>
+    </section>
+  );
+}
+
+function ForYou({ ready }: { ready: TaskSpace[] }) {
   const active = useActive();
-  const agenda = useReads(visible, reads.calendar({ from: addDays(day, -1), to: addDays(day, 2) }));
-  const loading = agenda.some((r) => r.loading);
   const [approvals, setApprovals] = useState<DeliveryView[]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -55,42 +168,13 @@ function Agenda({ visible, day, ready }: SectionProps & { ready: TaskSpace[] }) 
     };
   }, [active]);
   const waiting = approvals?.filter((d) => ready.some((s) => s.site.slug === d.space));
-  const events = agenda
-    .flatMap(({ space: s, data }) => (data?.events ?? []).filter((e) => touches(e, day)).map((e) => ({ e, s })))
-    .sort((a, b) => Number(b.e.allDay) - Number(a.e.allDay) || Date.parse(a.e.start) - Date.parse(b.e.start));
   return (
     <>
-      {agenda.map((r) => (
-        <ReadError key={r.space.site.slug} space={r.space} name="Agenda" error={r.error} />
-      ))}
-      <h2>
-        <Clock size={18} />
-        Agenda
-      </h2>
-      <div className="panel">
-        {events.map(({ s, e }) => (
-          <button
-            key={s.site.slug + ':' + e.id}
-            className="row agenda-event"
-            onClick={() =>
-              navigate('/v2/calendar/day/' + day + '?' + new URLSearchParams({ space: s.site.slug, event: e.id }))
-            }
-          >
-            <time>{e.allDay ? 'All day' : formatTime(e.start)}</time>
-            <span className="grow">
-              {e.title}
-              {e.location && <small> · {e.location}</small>}
-            </span>
-            <SpaceLabel space={s} />
-          </button>
-        ))}
-        {!events.length && <Empty>{loading ? 'Loading…' : 'No events to show today.'}</Empty>}
-      </div>
       {Decisions && <Decisions visible={ready.map((s) => s.space)} />}
       {!!waiting?.length && (
         <>
           <h2>
-            <CircleCheck size={18} />
+            <CircleCheck size={20} aria-hidden />
             Waiting for you
           </h2>
           <div className="panel">

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { signIn } from './support';
+import { signIn, v2Menu } from './support';
 
 test('calendar saves, moves and deletes an all-day event on the worker', async ({ page }, info) => {
   await signIn(page);
@@ -160,7 +160,9 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   revision = 2;
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
+  await v2Menu(page);
   await page.getByRole('button', { name: 'Work', exact: true }).click();
+  await v2Menu(page);
   await page.getByRole('button', { name: 'All', exact: true }).click();
   const reread = page.waitForResponse(
     (r) =>
@@ -176,6 +178,7 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   await expect(title).toHaveValue('Design meeting');
   await page.getByRole('button', { name: 'Save event' }).click();
   await expect(page.getByText(/Saving to/)).toBeVisible();
+  await v2Menu(page);
   await page.getByRole('link', { name: 'My Day' }).click();
   await page.getByRole('button', { name: /Design review/ }).click();
   await expect(page.getByText(/Saving to/)).toBeVisible();
@@ -183,6 +186,7 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   fail();
   await expect(page.getByRole('alert')).toContainText('Save failed');
   await shot('failed');
+  await v2Menu(page);
   await page.getByRole('link', { name: 'My Day' }).click();
   await page.getByRole('button', { name: /Design review/ }).click();
   await expect(page.getByRole('alert')).toContainText('Save failed');
@@ -289,7 +293,12 @@ test('My Day links select their event and new calendar drafts remain independent
       },
     });
   });
-  const calendar = page.getByRole('link', { name: 'Calendar' });
+  const calendar = {
+    click: async () => {
+      await v2Menu(page);
+      await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+    },
+  };
   const title = page.getByRole('textbox', { name: 'Title', exact: true });
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
   await page.goto('/v2');
@@ -306,11 +315,13 @@ test('My Day links select their event and new calendar drafts remain independent
   await click('Close');
   await click('Discard');
   await page.goBack();
+  await v2Menu(page);
   await click('Personal');
   await calendar.click();
   await click('New event');
   await title.fill('Picnic');
   await page.goBack();
+  await v2Menu(page);
   await click('Work');
   await calendar.click();
   await click('New event');
@@ -318,6 +329,7 @@ test('My Day links select their event and new calendar drafts remain independent
   await expect(page.getByRole('dialog')).toContainText('Studio');
   await title.fill('Workshop');
   await page.goBack();
+  await v2Menu(page);
   await click('All');
   await calendar.click();
   await expect(title).toHaveValue('Workshop');
@@ -391,6 +403,7 @@ test('a linked edit remains copyable after another tab deletes the event', async
   await page.getByRole('checkbox', { name: 'All day' }).press('Space');
   await button('Save event').click();
   await expect(page.getByRole('button', { name: new RegExp(title) })).toBeEnabled();
+  await v2Menu(page);
   await page.getByRole('link', { name: 'My Day' }).click();
   await page.getByRole('button', { name: new RegExp(title) }).click();
   await expect(page).toHaveURL(/event=/);

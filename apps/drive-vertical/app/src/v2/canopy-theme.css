@@ -1,0 +1,177 @@
+/*
+ * Canopy, as a Web Awesome theme: values for Web Awesome's own --wa-* tokens and a few
+ * --canopy-* layout tokens from the design handover (#452, design/tokens.css). Like the
+ * Substrat themes it has no selectors into components. `canopy` sits on <html> beside
+ * Web Awesome's default theme, and `wa-dark` switches the dark values.
+ *
+ * Brand #3F7A55 is the mark. Action #195F49 fills primary buttons. Ink, secondary text,
+ * the sidebar tint, the selected mint, hairlines and the focus ring are the handover's.
+ */
+@layer wa-theme-overrides {
+  .canopy {
+    /* A green brand scale around the action colour, and a faintly green neutral scale. */
+    --wa-color-brand-95: oklch(96.8% 0.012 160);
+    --wa-color-brand-90: oklch(93.2% 0.022 160);
+    --wa-color-brand-80: oklch(86% 0.042 160);
+    --wa-color-brand-70: oklch(76% 0.066 160);
+    --wa-color-brand-60: oklch(64% 0.082 162);
+    --wa-color-brand-50: oklch(53% 0.085 156);
+    --wa-color-brand-40: oklch(43.5% 0.075 166);
+    --wa-color-brand-30: oklch(37% 0.066 166);
+    --wa-color-brand-20: oklch(30% 0.05 166);
+    --wa-color-brand-10: oklch(22% 0.032 166);
+    --wa-color-brand-05: oklch(16% 0.02 166);
+    --wa-color-brand: var(--wa-color-brand-40);
+    --wa-color-brand-on: white;
+    --wa-color-neutral-95: oklch(97.4% 0.004 160);
+    --wa-color-neutral-90: oklch(93.4% 0.007 160);
+    --wa-color-neutral-80: oklch(87% 0.01 160);
+    --wa-color-neutral-70: oklch(77% 0.012 165);
+    --wa-color-neutral-60: oklch(65% 0.013 165);
+    --wa-color-neutral-50: oklch(53.5% 0.014 168);
+    --wa-color-neutral-40: oklch(46% 0.016 170);
+    --wa-color-neutral-30: oklch(38% 0.018 175);
+    --wa-color-neutral-20: oklch(30% 0.018 178);
+    --wa-color-neutral-10: oklch(26% 0.017 180);
+    --wa-color-neutral-05: oklch(18% 0.012 180);
+    --wa-color-neutral: var(--wa-color-neutral-50);
+
+    --wa-font-family-body: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, Arial, sans-serif;
+    --wa-font-family-heading: Georgia, 'Times New Roman', serif;
+    --wa-font-weight-heading: 400;
+    --wa-font-weight-action: 500;
+    --wa-line-height-normal: 1.5;
+
+    /* Radii: control 8px, card 15px, dialog 20px. */
+    --wa-border-radius-s: 5px;
+    --wa-border-radius-m: 8px;
+    --wa-border-radius-l: 15px;
+    --wa-panel-border-radius: 15px;
+    --wa-form-control-border-radius: 8px;
+    /* About 36px controls on a desktop, raised to 44px below 690px. */
+    --wa-form-control-height: 2.25rem;
+    --wa-shadow-s: 0 1px 2px #16372c0d;
+    --wa-shadow-m: 0 2px 4px #16342608, 0 1px 2px #14312006;
+    --wa-shadow-l: 0 22px 85px #0e2e2240;
+
+    /* Calendar hues: family, work, personal, second work account, then the rest. */
+    --wa-calendar-0: #297b5e;
+    --wa-calendar-1: #5377ab;
+    --wa-calendar-2: #875cad;
+    --wa-calendar-3: #b46d2d;
+    --wa-calendar-4: var(--wa-color-cyan-40);
+    --wa-calendar-5: var(--wa-color-pink-40);
+    --wa-calendar-6: var(--wa-color-indigo-40);
+    --wa-calendar-7: var(--wa-color-red-40);
+    --wa-calendar-8: var(--wa-color-gray-40);
+    --wa-calendar-9: var(--wa-color-yellow-40);
+
+    --canopy-sidebar: clamp(216px, 17vw, 265px);
+    --canopy-content-max: 1170px;
+    --canopy-content-width: min(90%, var(--canopy-content-max));
+    --canopy-dialog-max: 580px;
+    --canopy-radius-dialog: 20px;
+    --canopy-row-height: 41px;
+    --canopy-touch: 2.25rem;
+  }
+
+  .canopy:not(.wa-dark) {
+    --wa-color-surface-default: #ffffff;
+    --wa-color-surface-raised: #ffffff;
+    --wa-color-surface-lowered: #f5f8f6;
+    --wa-color-surface-border: #e4e9e6;
+    --wa-color-text-normal: #1e2c29;
+    --wa-color-text-quiet: #66736e;
+    --wa-color-text-link: #195f49;
+    --wa-color-focus: #59967b;
+    --wa-color-brand-fill-quiet: #f3f8f5;
+    --wa-color-brand-fill-normal: #deede4;
+    --wa-color-brand-fill-loud: #195f49;
+    --wa-color-brand-border-quiet: #d6e4dc;
+    --wa-color-brand-border-normal: #b9d0c3;
+    --wa-color-brand-border-loud: #59967b;
+    --wa-color-brand-on-quiet: #1e5b47;
+    --wa-color-brand-on-normal: #164e3c;
+    --wa-color-brand-on-loud: #ffffff;
+    --wa-color-neutral-fill-quiet: #f5f8f6;
+    --wa-color-neutral-fill-normal: #edf2ef;
+    --wa-color-neutral-fill-loud: #1e2c29;
+    --wa-color-neutral-border-quiet: #e4e9e6;
+    --wa-color-neutral-border-normal: #dce4df;
+    --wa-color-neutral-border-loud: #b6c3bc;
+    --wa-color-neutral-on-quiet: #66736e;
+    --wa-color-neutral-on-normal: #3e4c47;
+    --wa-color-neutral-on-loud: #ffffff;
+    /* At least 3:1 against the surface, so checkboxes and fields stay visible. */
+    --wa-form-control-border-color: #839690;
+    --wa-color-overlay-modal: #122c2638;
+    --canopy-heading: #18392e;
+    --canopy-wordmark: #163f32;
+    --canopy-masthead: #fafbf8;
+    --canopy-veil: #112c2550;
+  }
+
+  .canopy.wa-dark {
+    --wa-color-surface-default: #131b18;
+    --wa-color-surface-raised: #1a2420;
+    --wa-color-surface-lowered: #0f1613;
+    --wa-color-surface-border: #26332e;
+    --wa-color-text-normal: #e5eee9;
+    --wa-color-text-quiet: #9daea6;
+    --wa-color-text-link: #8acba8;
+    --wa-color-focus: #7cc29e;
+    --wa-color-brand-fill-quiet: #17271f;
+    --wa-color-brand-fill-normal: #1f3a2d;
+    --wa-color-brand-fill-loud: #2f7d60;
+    --wa-color-brand-border-quiet: #24392f;
+    --wa-color-brand-border-normal: #2f4c3e;
+    --wa-color-brand-border-loud: #4f8a6e;
+    --wa-color-brand-on-quiet: #9bd5b5;
+    --wa-color-brand-on-normal: #b6e5ca;
+    --wa-color-brand-on-loud: #ffffff;
+    --wa-color-neutral-fill-quiet: #19221e;
+    --wa-color-neutral-fill-normal: #222d28;
+    --wa-color-neutral-fill-loud: #e5eee9;
+    --wa-color-neutral-border-quiet: #26332e;
+    --wa-color-neutral-border-normal: #33433c;
+    --wa-color-neutral-border-loud: #4c5f56;
+    --wa-color-neutral-on-quiet: #9daea6;
+    --wa-color-neutral-on-normal: #c3d0ca;
+    --wa-color-neutral-on-loud: #0f1613;
+    --wa-form-control-border-color: #66796f;
+    --wa-color-overlay-modal: #000000a0;
+    --wa-calendar-0: #6fbf9a;
+    --wa-calendar-1: #8eaee0;
+    --wa-calendar-2: #b897d8;
+    --wa-calendar-3: #dd9b5f;
+    --wa-calendar-4: var(--wa-color-cyan-70);
+    --wa-calendar-5: var(--wa-color-pink-70);
+    --wa-calendar-6: var(--wa-color-indigo-70);
+    --wa-calendar-7: var(--wa-color-red-70);
+    --wa-calendar-8: var(--wa-color-gray-70);
+    --wa-calendar-9: var(--wa-color-yellow-70);
+    --canopy-heading: #e5eee9;
+    --canopy-wordmark: #cfe6d9;
+    --canopy-masthead: #131b18;
+    --canopy-veil: #000000a0;
+  }
+
+  @media (max-width: 1110px) {
+    .canopy {
+      --canopy-sidebar: 199px;
+      --canopy-content-width: 92%;
+    }
+  }
+  @media (max-width: 940px) {
+    .canopy {
+      --canopy-sidebar: 0px;
+    }
+  }
+  @media (max-width: 690px) {
+    .canopy {
+      --canopy-content-width: 91%;
+      --wa-form-control-height: 2.75rem;
+      --canopy-touch: 2.75rem;
+    }
+  }
+}
