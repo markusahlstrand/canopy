@@ -132,6 +132,23 @@ function threadOf(ctx: OperationContext, channel: Channel, externalId: string): 
 
 type Outcome = boolean | 'missing';
 
+/**
+ * Deletes that arrived before what they delete. A message is keyed on the source alone (its id is
+ * unique there), a thread on its channel, as the tables are.
+ */
+function deletedEarly(ctx: OperationContext, source: Source, kind: 'message' | 'thread', externalId: string, channel = ''): boolean {
+  return ctx.sql.query<{ n: number }>(
+    'SELECT COUNT(*) AS n FROM drive_message_deletions WHERE source_id = ? AND kind = ? AND channel_external_id = ? AND external_id = ?',
+    [source.id, kind, channel, externalId],
+  )[0]!.n > 0;
+}
+function rememberDeleted(ctx: OperationContext, source: Source, kind: 'message' | 'thread', externalId: string, channel = ''): boolean {
+  return ctx.sql.exec(
+    'INSERT OR IGNORE INTO drive_message_deletions (source_id, kind, channel_external_id, external_id, deleted_at) VALUES (?, ?, ?, ?, ?)',
+    [source.id, kind, channel, externalId, ctx.now()],
+  ).changes > 0;
+}
+
 /** Applies one change; answers whether it wrote anything, or that it names a thread not landed yet. */
 function applyChange(ctx: OperationContext, source: Source, change: MessageChange): Outcome {
   const now = ctx.now();
@@ -180,6 +197,8 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       if (channel.state === 'revoked') return false;
       const held = threadOf(ctx, channel, change.externalId);
       const title = change.title ?? null, url = change.url ?? null, state = change.state ?? null;
+      // Deleted in the source before it landed here: it does not land late.
+      if (!held && deletedEarly(ctx, source, 'thread', change.externalId, change.channel)) return false;
       if (!held) {
         const id = ulid();
         ctx.sql.exec(`INSERT INTO drive_message_threads (id, channel_id, external_id, kind, title, url, state, last_message_at)
@@ -198,7 +217,8 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
     case 'thread-deleted': {
       const channel = channelOf(ctx, source, change.channel);
       const held = threadOf(ctx, channel, change.externalId);
-      if (!held || held.deleted_at) return false;
+      if (!held) return rememberDeleted(ctx, source, 'thread', change.externalId, change.channel);
+      if (held.deleted_at) return false;
       ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, deleted_at = ? WHERE id = ?', [now, held.id]);
       tombstoneMessages(ctx, 'thread_id = ?', [held.id], now);
       return true;
@@ -207,9 +227,10 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const channel = channelOf(ctx, source, change.channel);
       if (channel.state === 'revoked') return false;
       const thread = threadOf(ctx, channel, change.thread);
-      if (!thread) return 'missing';
+      if (!thread) return deletedEarly(ctx, source, 'thread', change.thread, change.channel) ? false : 'missing';
       if (thread.deleted_at) return false;
       const held = ctx.sql.query<Message>('SELECT id, thread_id, source_updated_at, deleted_at FROM drive_messages WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
+      if (!held && deletedEarly(ctx, source, 'message', change.externalId)) return false;
       const sentAt = iso(change.sentAt);
       const updatedAt = change.sourceUpdatedAt ? iso(change.sourceUpdatedAt) : null;
       const fromReceiver = change.fromReceiver ?? (!!change.senderRef && change.senderRef === source.receiver_ref);
@@ -241,7 +262,8 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
     }
     case 'message-deleted': {
       const held = ctx.sql.query<Message>('SELECT id, thread_id, source_updated_at, deleted_at FROM drive_messages WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
-      if (!held || held.deleted_at) return false;
+      if (!held) return rememberDeleted(ctx, source, 'message', change.externalId);
+      if (held.deleted_at) return false;
       tombstoneMessages(ctx, 'id = ?', [held.id], now);
       return true;
     }
@@ -249,7 +271,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const channel = channelOf(ctx, source, change.channel);
       if (channel.state === 'revoked') return false;
       const thread = threadOf(ctx, channel, change.thread);
-      if (!thread) return 'missing';
+      if (!thread) return deletedEarly(ctx, source, 'thread', change.thread, change.channel) ? false : 'missing';
       if (thread.deleted_at) return false;
       return tombstoneMessages(ctx,
         'thread_id = ? AND kind IN (SELECT value FROM json_each(?)) AND external_id NOT IN (SELECT value FROM json_each(?))',
@@ -293,6 +315,7 @@ export const messageHandlers = {
         ctx.sql.exec('DELETE FROM drive_messages WHERE source_id = ?', [held.id]);
         ctx.sql.exec('DELETE FROM drive_message_threads WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)', [held.id]);
         ctx.sql.exec('DELETE FROM drive_message_channels WHERE source_id = ?', [held.id]);
+        ctx.sql.exec('DELETE FROM drive_message_deletions WHERE source_id = ?', [held.id]);
         const fresh: Source = {
           ...held, account_ref: null, account_label: null, receiver_ref: null, receiver_name: null, state: 'active',
           backfill_from: input.backfillFrom ? iso(input.backfillFrom) : null,
@@ -329,8 +352,9 @@ export const messageHandlers = {
       tombstoneMessages(ctx, 'source_id = ?', [source.id], now);
       ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)', [source.id]);
       ctx.sql.exec('UPDATE drive_message_channels SET name = NULL, url = NULL, updated_at = ? WHERE source_id = ?', [now, source.id]);
-      ctx.sql.exec('UPDATE drive_message_sources SET erased_at = ? WHERE id = ?', [now, source.id]);
-      source.erased_at = now;
+      // The account's name and the person's name there go too; the ids stay, so a reconnect can be matched.
+      ctx.sql.exec('UPDATE drive_message_sources SET erased_at = ?, account_label = NULL, receiver_name = NULL WHERE id = ?', [now, source.id]);
+      Object.assign(source, { erased_at: now, account_label: null, receiver_name: null });
     }
     return sourceView(ctx, source);
   },

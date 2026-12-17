@@ -21,7 +21,9 @@ Five rules hold everywhere below:
    involved only when someone explicitly links, say, a repo's discussions to a project space, and
    that is not part of this delivery.
 5. **The source is the truth.** An edit in the source replaces the text in Canopy, a delete in the
-   source erases it here, and disconnecting stops everything.
+   source erases it here, and disconnecting stops everything. Until the sources can tell Canopy
+   (§9), "here" means at the next pass that sees it: GitHub re-reads every thread that changed, and
+   Slack sees edits and deletes only within its 7-day re-read window (§7).
 
 ## 2. Where the messages live: a person's inbox scope
 
@@ -142,9 +144,13 @@ What the less obvious columns hold:
 - `landed_at` / `landed_by`: provenance, meaning when it landed and as which connection principal.
 - `erased_at`: when disconnecting erased what the source had copied (§8).
 
-`body`, `sender_name` and `title` are declared `erasable`, so a subject erasure reaches them.
-Every landing event is classified `piiClass: 'personal'`. Search uses the kernel's searchables
-(`message.body`, `message_thread.title`), so a search answers only what the caller may read.
+`body`, `sender_name`, `title`, `name`, `account_label` and `receiver_name` are declared
+`erasable`, which keeps them off every event. A **subject erasure does not reach these rows yet**:
+the entities declare no `erasure`, so the kernel lists them as unreached, as it does every drive
+entity today. Until a drive-wide erasure declaration lands (a follow-up for the whole module, not
+just messages), the person's own erase is disconnecting with erase (§8), which blanks all of it.
+The landing operations emit no events. Search uses the kernel's searchables (`message.body`,
+`message_thread.title`), so a search answers only what the caller may read.
 
 **Provenance** is the row itself: which source (and so which connection and owner), which channel
 and its audience, the source's id and URL, when it was sent, last edited and landed, and by which
@@ -173,9 +179,14 @@ Three checks guard every read, and each one alone is enough to refuse:
    its existence is not something they can learn.
 
 Landing is guarded by `drive:land-messages`, which only the connection's principal holds, through
-the binding's on-request landing (the same mechanism as `drive:land-source`). The landing operation
-refuses a scope that is not an inbox scope, and refuses a connection whose owner is not the scope's
-owner, so a GitHub token can never be bound to a shared space.
+the binding's on-request landing (the same mechanism as `drive:land-source`). The platform grants
+that key only in the scope the connection is bound to, so a connection lands nowhere else. The
+landing operation itself checks the key and that the connection is a source someone added in this
+scope (`drive/add-message-source`), and nothing more: the scope does not know whether it is an
+inbox. **Keeping GitHub and Slack out of shared spaces is the worker's rule** (the GitHub PR): the
+connect routes resolve only the caller's own inbox, add the source there as the caller, and bind the
+connection to that scope. `drive/add-message-source` trusts the `connectionId` it is given. Calling
+it elsewhere makes an inert source that nothing lands in, since no connection is bound there.
 
 Each channel records the source's own audience words (`audience`) and a coarse `visibility`. In
 this delivery they are display and policy inputs only: the Inbox shows a lock on private channels
@@ -258,9 +269,13 @@ make backfill take hours per channel.
 **Backfill:** per channel, `conversations.history` with `oldest` at the cursor, 200 a page,
 then `conversations.replies` for each parent whose `reply_count` or `latest_reply` moved. A call
 stops at 90 outbound uses or at a `429` (honouring `Retry-After`), and the next pass carries on.
-Edits and deletes arrive as `message_changed` / `message_deleted` in the history the next pass reads.
-Slack's history does not list a reply edited later. So each pass re-reads the replies of threads
-active in the last 7 days.
+Slack's history shows each message as it is now, and leaves a deleted one out (or, if it had
+replies, shows a `tombstone`). So each pass reads the last 7 days of history again: an edit lands as
+newer text, a top-level message landed in that window and no longer there is deleted, and a parent
+shown as a tombstone has its message deleted while its thread stays. Replies are read whole for
+threads whose latest reply moved or is in the window (at most 50 a conversation), and sent as a
+snapshot, which erases a reply that is gone. A thread quiet for longer than the window that then
+wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9).
 
 ## 7. Edits and deletes
 
@@ -272,8 +287,15 @@ active in the last 7 days.
   discussion tombstones the thread and its messages.
 - **Seen how:** GitHub's REST lists do not report deletions. A deleted comment shows up as a `404` when
   its thread is re-read, and each pass re-reads the threads touched since the cursor. A deleted issue
-  shows up when the issue itself answers `410`. Slack reports deletes and edits as message subtypes
-  (`message_deleted`, `message_changed`) in the history stream.
+  shows up when the issue itself answers `410`. Slack's history does not carry edit or delete
+  events (`message_changed` and `message_deleted` come only as Events API events, which need
+  ingress, §9). It shows each message as it is now, so the 7-day re-read (§6) sees an edit as newer
+  text and a delete as a message no longer there. **Window:** a Slack edit or delete is seen at the
+  next pass when the message, or its thread's latest reply, is from the last 7 days. An older one
+  is not seen until event ingress exists.
+- **A delete before the message:** a delete the source reports for a message or thread that has not
+  landed yet is remembered by id (`drive_message_deletions`, migration `0032`), so a late or retried
+  landing of it is ignored.
 - **Access lost:** a repo or channel the token can no longer read (`404`/`403`, `not_in_channel`,
   `channel_not_found`) gets its channel marked `revoked`, and its messages are erased like deletes.
   The source revoked the person's access, so Canopy does too.
@@ -286,7 +308,8 @@ grants themselves (§6). Nothing is read from a channel the bot was not invited 
 
 **Retention:** messages stay while the source is connected. Disconnecting asks the person whether to
 keep what was copied (frozen, read-only, marked disconnected) or erase it. Erase is the default.
-A subject erasure reaches `body`, `sender_name` and `title` as declared.
+Erasing blanks message text, thread titles, channel names and the source's account and person
+names, keeping only the ids. A subject erasure does not reach these rows yet (§3).
 
 **Logs and tests** never carry message text or tokens. Landing events carry ids only, and test
 fixtures are synthetic.
@@ -374,7 +397,7 @@ messages, the type moves to contracts as a versioned schema, and the store impor
 
 ## 11. Delivery
 
-1. **This note and the data model:** migration `0031`, the four entities, `drive:read-messages` and
+1. **This note and the data model:** migrations `0031` and `0032`, the four entities, `drive:read-messages` and
    `drive:land-messages`, the landing operation (`drive/land-message-changes`, idempotent, ordered
    by `source_updated_at`, tombstones), `drive/list-message-threads`, `drive/get-message-thread`,
    `drive/message-sources`. Tests include a second person who must read nothing, both outside
@@ -390,6 +413,6 @@ the connect form says so); (C) poll first, driven by each connection's alarm, un
 [substrat#4806](https://github.com/substrat-run/substrat/issues/4806) brings webhook ingress and the
 OAuth round; (D) disconnecting erases that source's messages by default, behind a clear confirmation.
 
-**Production acknowledgements these PRs will need:** migration `0031` (additive, nothing discarded);
+**Production acknowledgements these PRs will need:** migrations `0031` and `0032` (additive, nothing discarded);
 the permission surface (two new keys, `owner` gains `drive:read-messages`, two new connection
 landings); outbound hosts `api.github.com` and `slack.com`.

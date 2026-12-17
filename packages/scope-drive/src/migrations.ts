@@ -658,4 +658,17 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     UNIQUE (source_id, external_id)
   );
   CREATE INDEX drive_messages_thread ON drive_messages (thread_id, sent_at, id);` },
+  /**
+   * A delete the source reported before the message or thread it names had landed. Kept by id only
+   * (never text), so a late or retried landing of that message or thread is refused rather than
+   * bringing deleted words back. Additive.
+   */
+  { version: '0032', sql: `CREATE TABLE drive_message_deletions (
+    source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
+    kind TEXT NOT NULL CHECK (kind IN ('message', 'thread')),
+    channel_external_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    deleted_at TEXT NOT NULL,
+    PRIMARY KEY (source_id, kind, channel_external_id, external_id)
+  );` },
 ];

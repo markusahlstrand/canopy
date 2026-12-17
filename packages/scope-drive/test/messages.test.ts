@@ -146,6 +146,21 @@ describe('landing', () => {
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits.map((h) => h.excerpt)).toEqual(['Synthetic comment c2 about tomatoes']);
   });
 
+  it('remembers a delete that arrives before what it deletes, so a late landing does not bring it back', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo()]);
+    // A comment whose thread has not landed is skipped and reported, then deleted in the source.
+    expect(await w.land([comment('c1')])).toMatchObject({ applied: 0, missing: [{ channel: 'repo-1', thread: 'issue:7' }] });
+    expect(await w.land([{ change: 'message-deleted', externalId: 'c1' }])).toEqual({ applied: 1, ignored: 0, missing: [] });
+    // The retry the protocol allows: the thread, then the comment again. The comment stays gone.
+    expect(await w.land([issue(), comment('c1'), comment('c2')])).toEqual({ applied: 2, ignored: 1, missing: [] });
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits.map((h) => h.excerpt)).toEqual(['Synthetic comment c2 about tomatoes']);
+    // A thread deleted before it landed does not land late, nor does anything said in it.
+    expect(await w.land([{ change: 'thread-deleted', channel: 'repo-1', externalId: 'issue:8' }])).toEqual({ applied: 1, ignored: 0, missing: [] });
+    expect(await w.land([issue({ externalId: 'issue:8', title: 'Deleted before it landed' }), comment('c8', { thread: 'issue:8' })])).toEqual({ applied: 0, ignored: 2, missing: [] });
+    expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries.map((e) => e.title)).toEqual(['Watering schedule drifts in spring']);
+  });
+
   it('removes a deleted thread and everything said in it', async () => {
     const w = await connected();
     await w.land([ghSource, repo(), issue(), comment('c1')]);
@@ -219,7 +234,8 @@ describe('disconnecting', () => {
     const w = await connected();
     await w.land([ghSource, repo(), issue(), comment('c1')]);
     const view = await w.mine.invoke<View>('drive/remove-message-source', { sourceId: w.source.id });
-    expect(view).toMatchObject({ state: 'disconnected', erased_at: expect.any(String), messages: 0 });
+    expect(view).toMatchObject({ state: 'disconnected', erased_at: expect.any(String), messages: 0, account_label: null, receiver_name: null });
+    expect((await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {})).sources[0]).toMatchObject({ account_label: null, receiver_name: null });
     const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
     expect(thread).toMatchObject({ title: null, channel: { name: null } });
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
