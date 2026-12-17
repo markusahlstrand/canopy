@@ -10,14 +10,32 @@ section.documents {
 .documents .places .row {
   padding-block: var(--wa-space-s);
 }
-.documents .places svg:first-child {
-  color: var(--wa-color-brand-on-quiet);
+/* Space icons as stamp tiles, as in the handover's document rows. */
+.documents .places .row > svg:first-child {
+  box-sizing: content-box;
+  padding: 7px;
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+}
+.documents form input {
+  min-height: var(--wa-form-control-height);
+  box-sizing: border-box;
+  padding: 0 12px;
+  border: 1px solid var(--wa-form-control-border-color);
+  border-radius: 10px;
+  background: var(--wa-color-surface-default);
+  color: var(--wa-color-text-normal);
+  font: inherit;
+}
+.documents form input::placeholder {
+  color: var(--wa-color-text-quiet);
 }
 .documents .top-folders {
   display: flex;
   flex-wrap: wrap;
   gap: 0 var(--wa-space-m);
-  padding: 0 var(--wa-space-m) var(--wa-space-s) calc(var(--wa-space-m) + 20px + var(--wa-space-s));
+  padding: 0 6px var(--wa-space-s) calc(6px + 34px + var(--wa-space-s));
 }
 .documents .top-folders a {
   display: flex;

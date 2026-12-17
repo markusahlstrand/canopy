@@ -105,6 +105,12 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     await page.goto('/v2/memory');
     const robin = page.getByRole('link', { name: 'Robin Vale' });
     await expect(robin).toHaveCount(2);
+    if (process.env.V2_SHOTS)
+      await page.screenshot({
+        path: process.env.V2_SHOTS + '/' + info.project.name + '-' + mode + '-directory.png',
+        animations: 'disabled',
+        scale: 'css',
+      });
     const search = page.getByRole('searchbox', { name: 'Search Memory' });
     await search.fill('Vale');
     await robin.last().focus();

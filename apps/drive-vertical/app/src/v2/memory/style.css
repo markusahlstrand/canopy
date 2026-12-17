@@ -15,6 +15,34 @@
 .memory .panel a {
   font-weight: 550;
 }
+/* Directory rows: an initials avatar tinted by kind, and the name as the row title. */
+.memory .panel .row > .grow > a {
+  text-decoration: none;
+  color: var(--wa-color-text-normal);
+}
+.memory .panel .row > .grow > a:hover {
+  text-decoration: underline;
+}
+.memory .avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 35px;
+  height: 35px;
+  border-radius: 50%;
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.memory .avatar.organization {
+  background: color-mix(in srgb, var(--wa-calendar-1) 16%, var(--wa-color-surface-default));
+  color: color-mix(in srgb, var(--wa-calendar-1), var(--wa-color-text-normal) 35%);
+}
+.memory .avatar.place {
+  background: color-mix(in srgb, var(--wa-calendar-3) 16%, var(--wa-color-surface-default));
+  color: color-mix(in srgb, var(--wa-calendar-3), var(--wa-color-text-normal) 35%);
+}
 .memory .comparison {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
