@@ -579,11 +579,30 @@ export function Tasks({
   );
 }
 
+// Decisions and today's tasks beside the agenda. One column below 690px, decisions first.
+function MyDayColumns({
+  parts,
+  children,
+}: {
+  parts: { main: React.ReactNode; side: React.ReactNode };
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="day-grid">
+      <div className="day-main">
+        {parts.main}
+        {children}
+      </div>
+      <div className="day-side">{parts.side}</div>
+    </div>
+  );
+}
+
 export default function TaskSection({
   visible: spaces,
   day,
   agenda,
-}: { agenda?: (ready: Space[]) => React.ReactNode } & SectionProps) {
+}: { agenda?: (ready: Space[]) => { main: React.ReactNode; side: React.ReactNode } } & SectionProps) {
   const active = useActive();
   const visible = spaces.map(tasks);
   const { path } = useRoute();
@@ -615,22 +634,18 @@ export default function TaskSection({
       <Additions>
         {subview && <Workspace visible={visible.filter((s) => s.settings)} editor={editor} day={day} />}
       </Additions>
-      <div hidden={subview}>
-        {agenda ? (
-          agenda(visible.filter((s) => s.settings))
-        ) : (
+      {agenda ? (
+        <MyDayColumns parts={agenda(visible.filter((s) => s.settings))}>
+          <Tasks editor={editor} visible={visible} day={day} myDay loading={visible.some((s) => s.loading)} />
+        </MyDayColumns>
+      ) : (
+        <div hidden={subview}>
           <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
-        )}
-        {!subview && (
-          <Tasks
-            editor={editor}
-            visible={visible}
-            day={day}
-            myDay={!!agenda}
-            loading={visible.some((s) => s.loading)}
-          />
-        )}
-      </div>
+          {!subview && (
+            <Tasks editor={editor} visible={visible} day={day} myDay={false} loading={visible.some((s) => s.loading)} />
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -14,6 +14,7 @@ import {
   weekdayNames,
 } from '../../schedule-dates';
 import { placeInDay, firstHour, HOUR_PX } from '../../calendar-model';
+import { accent } from '../space-color';
 import { useRoute, navigate } from '../route';
 import { reads, useReads, useActive, type SectionProps, type Space } from '../data';
 import { ReadError, WriteStatus, Empty, Loading } from '../ui';
@@ -25,16 +26,6 @@ import './style.css';
 const go = (mode: Mode, date: string) => navigate('/v2/calendar/' + mode + '/' + date);
 const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0') + ':00');
 const labels = weekdayNames();
-const accents = new Map<string, number>();
-function accent(slug: string) {
-  if (!accents.has(slug)) {
-    let n = [...slug].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 10, 0);
-    const used = new Set(accents.values());
-    while (used.size < 10 && used.has(n)) n = (n + 1) % 10;
-    accents.set(slug, n);
-  }
-  return { '--space-color': 'var(--wa-calendar-' + accents.get(slug) + ')' };
-}
 function Quarter({ spaces, start, today }: { spaces: Space[]; start: string; today: string }) {
   const rows = useReads(spaces, reads.calendar({ from: start, to: addMonths(start, 3) }));
   const items = rows.flatMap((r) => (r.data ? overlay(r) : []));
