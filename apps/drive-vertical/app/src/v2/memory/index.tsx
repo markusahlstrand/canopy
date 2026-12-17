@@ -163,7 +163,7 @@ export default function Memory({ visible }: SectionProps) {
   const busy = results.some((r) => r.loading);
   return (
     <>
-      <nav className="tools" aria-label="Memory views">
+      <nav className="tabs" aria-label="Memory views">
         {tabs.map((t) => (
           <button
             type="button"

@@ -31,14 +31,14 @@ export function Tabs() {
   const { path } = useRoute();
   const current = modes.find((m) => m.toLowerCase() === path[0]) ?? 'Overview';
   return (
-    <nav className="task-nav" aria-label="Task views">
+    <nav className="task-nav tabs" aria-label="Task views">
       {modes.map((m) => (
         <wa-button
           size="small"
           key={m}
           aria-pressed={current === m ? 'true' : 'false'}
           variant={current === m ? 'brand' : 'neutral'}
-          appearance={current === m ? 'filled' : 'outlined'}
+          appearance={current === m ? 'filled' : 'plain'}
           onClick={() => navigate('/v2/tasks' + (m === 'Overview' ? '' : '/' + m.toLowerCase()))}
         >
           {m}

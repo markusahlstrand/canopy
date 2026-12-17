@@ -52,6 +52,12 @@
   button:hover small {
     color: inherit;
   }
+  /* The calendar stays a bordered box, unlike the hairline lists elsewhere. */
+  .calendar-grid,
+  .mini {
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: 13px;
+  }
   .calendar-grid {
     overflow: hidden;
     font-variant-numeric: tabular-nums;
