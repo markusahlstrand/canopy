@@ -12,6 +12,12 @@ export async function openAccountMenu(page: Page) {
   if (page.viewportSize()!.width < 768) await page.getByRole('button', { name: 'Open navigation' }).click();
   await page.locator('sub-user-menu').locator('visible=true').getByRole('button').first().click();
 }
+/** v2 keeps sections, filters and the account in a drawer at 940px and below. */
+export async function v2Menu(page: Page) {
+  if (page.viewportSize()!.width > 940) return;
+  const menu = page.getByRole('button', { name: 'Open navigation' });
+  if ((await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
+}
 export async function nav(page: Page, name: string) {
   if (page.viewportSize()!.width < 768) {
     await page.getByRole('button', { name: 'Open navigation' }).click();

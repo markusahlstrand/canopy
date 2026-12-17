@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { v2Menu } from './support';
 
 test('Inbox reviews only confirmed deliveries and isolates failed decisions', async ({ page }, info) => {
   const sites = [
@@ -215,6 +216,7 @@ test('a local flow decided in Inbox clears in My Day', async ({ page }) => {
   await expect.poll(waiting, { timeout: 20000 }).toBe(true);
   await page.goto('/v2');
   await expect(page.locator('.my-day').getByText(name, { exact: false })).toBeVisible();
+  await v2Menu(page);
   await page.getByRole('link', { name: 'Inbox', exact: true }).click();
   const row = page.locator('.inbox .row').filter({ has: page.getByRole('link', { name }) });
   await row.locator('wa-checkbox').click();
@@ -224,6 +226,7 @@ test('a local flow decided in Inbox clears in My Day', async ({ page }) => {
   await dialog.getByRole('button', { name: 'Approve 1' }).click();
   await expect(page.getByText('Approved 1 of 1.')).toBeVisible();
   await expect.poll(waiting).toBe(false);
+  await v2Menu(page);
   await page.getByRole('link', { name: 'My Day', exact: true }).click();
   await expect(page.locator('.my-day')).toBeVisible();
   await expect(page.locator('.my-day').getByText(name, { exact: false })).toHaveCount(0);

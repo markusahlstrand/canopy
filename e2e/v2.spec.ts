@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { signIn, openAccountMenu } from './support';
+import { signIn, openAccountMenu, v2Menu } from './support';
 
 test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) => {
   const sites = [
@@ -118,9 +118,13 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
       await shot(mode + (path ? '-tasks' : '-day'));
       if (!path && info.project.name === 'mobile') {
-        await page.getByRole('button', { name: 'More' }).click();
+        await expect(page.getByRole('link', { name: 'Memory' })).toBeHidden();
+        await page.getByRole('button', { name: 'Open navigation' }).click();
         await expect(page.getByRole('link', { name: 'Memory' })).toBeVisible();
         await shot(mode + '-shell');
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('link', { name: 'Memory' })).toBeHidden();
+        await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
       }
       if (path) {
         const later = page.getByRole('button', { name: 'Later 1' });
@@ -149,10 +153,12 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       }
     }
   }
+  await v2Menu(page);
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByText('Dark mode', { exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
   await page.goto('/v2/tasks?site=studio');
+  await v2Menu(page);
   await page.getByText(/Sort spaces · 1 not sorted/).click();
   const studio = page.getByRole('combobox', { name: 'Studio' });
   await studio.click();
@@ -161,14 +167,18 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
     .poll(() => page.evaluate(() => localStorage.getItem(JSON.stringify(['canopy.v2.group', 'studio', 'p2']))))
     .toBe('Work');
   await page.goto('/v2/tasks?site=home');
+  await v2Menu(page);
   await page.getByText('Work', { exact: true }).first().click();
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);
   viewer = 'p3';
   await page.reload();
+  await v2Menu(page);
   await expect(page.getByText(/Sort spaces · 1 not sorted/)).toBeVisible();
+  await v2Menu(page);
   await page.getByText('Work', { exact: true }).first().click();
   await expect(page.getByText('No spaces in this view.')).toBeVisible();
+  await v2Menu(page);
   await page.getByText('Personal', { exact: true }).click();
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toHaveCount(0);
   const input = page.getByRole('textbox', { name: 'New task' });
@@ -337,6 +347,7 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await page.getByRole('menuitem', { name: 'Try Canopy v2' }).click();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
   expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/v1-.*css/));
+  await v2Menu(page);
   await page.getByRole('link', { name: 'Tasks', exact: true }).click();
   const title = 'Pack suitcase ' + info.project.name;
   const input = page.getByRole('textbox', { name: 'New task' });
@@ -381,16 +392,20 @@ test('v2 nested history restores the route, filter and draft without background 
   await expect(input).toBeVisible();
   expect(new Set(operations)).toEqual(new Set(['drive/list-tasks']));
   await input.fill('Remember this draft');
+  await v2Menu(page);
   await page.getByText('Work', { exact: true }).first().click();
+  await v2Menu(page);
   await page.getByRole('link', { name: 'Inbox' }).press('Enter');
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(path);
-  await expect(page.locator('.page > .tools wa-button[aria-pressed=true]')).toHaveText('Work');
+  await expect(page.locator('.scopebar button[aria-pressed=true]')).toHaveText('Work');
   await page.goForward();
   await expect(page).toHaveURL('/v2/inbox');
+  await v2Menu(page);
   await page.getByRole('link', { name: 'Tasks' }).click();
   await expect(page).toHaveURL(path);
+  await v2Menu(page);
   await page.getByText('All', { exact: true }).first().click();
   await expect(input).toHaveValue('Remember this draft');
 });
@@ -405,6 +420,7 @@ test('task draft survives navigation and a transient first read', async ({ page 
   await page.getByRole('button', { name: new RegExp(name) }).click();
   const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
   await notes.fill('Keep this draft');
+  await v2Menu(page);
   await page.getByRole('link', { name: 'Inbox' }).click();
   await page.route('**/api/reads', (r) => r.fulfill({ status: 503, json: {} }));
   await page.goBack();

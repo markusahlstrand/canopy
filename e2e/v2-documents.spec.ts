@@ -1,4 +1,4 @@
-import { signIn } from './support';
+import { signIn, v2Menu } from './support';
 import { test, expect } from '@playwright/test';
 
 test('Document spaces, keyboard and refusal', async ({ page }, info) => {
@@ -197,6 +197,7 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   await expect(page.getByText('No files', { exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Acceptance Drive' }).click();
   await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
+  await v2Menu(page);
   await page.getByRole('link', { name: 'My Day', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
   await expect(page.locator('section.documents')).toBeHidden();
