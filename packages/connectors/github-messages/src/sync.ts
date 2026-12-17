@@ -23,6 +23,7 @@ import {
   createGithubClient, GithubError, OutOfBudget,
   type GithubClient, type GithubComment, type GithubIssue, type GithubRepo, type GithubReview, type GithubUser,
 } from './client.js';
+import type { MessageEvent } from './events.js';
 
 /** Requests one call makes; the platform records at most 100 outbound uses. */
 export const OUTBOUND_BUDGET = 90;
@@ -41,7 +42,7 @@ export interface GithubSyncResult { landed: number; complete: boolean }
 /** What a binding holds: which repos (all the token reads when absent) and how far back. */
 export interface GithubBinding { repos?: string[]; backfillFrom: string }
 
-type Change = Record<string, unknown> & { change: string };
+type Change = MessageEvent;
 type LandAnswer = { applied: number; ignored: number; missing?: { channel: string; thread: string }[] };
 
 interface Stream { since: string; page: number }
@@ -159,7 +160,7 @@ function issueChanges(channel: string, issue: GithubIssue): Change[] {
   ];
 }
 
-function commentChange(channel: string, thread: string, kind: 'comment' | 'review_comment' | 'reply', comment: GithubComment): Change {
+function commentChange(channel: string, thread: string, kind: 'comment' | 'review_comment' | 'reply', comment: GithubComment): Extract<Change, { change: 'message' }> {
   return {
     change: 'message', channel, thread, externalId: comment.node_id, kind, ...senderOf(comment.user),
     body: bounded(comment.body), bodyFormat: 'markdown', url: comment.html_url,
@@ -238,7 +239,7 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
         if (channel !== repo.nodeId || !Number.isInteger(number)) continue;
         const issue = await gh.issue(repo.fullName, number).catch((e) => { if (e instanceof GithubError && (e.status === 404 || e.status === 410)) return null; throw e; });
         if (issue) again.push(...issueChanges(channel, issue));
-        again.push(...batch.filter((c) => c.channel === channel && c.thread === thread));
+        again.push(...batch.filter((c) => 'thread' in c && c.channel === channel && c.thread === thread));
       }
       if (again.length) await land(again);
     }
