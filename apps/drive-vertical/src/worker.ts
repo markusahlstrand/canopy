@@ -1079,11 +1079,12 @@ mountMessages(app, {
     const directory = identityDo(c.env, base);
     const asked = `inbox-${ulid().toLowerCase().slice(-12)}`;
     const slug = await directory.claimInbox(sub, asked);
-    if (slug !== asked) return { slug };
+    // An inbox claimed before and still not made is asked for again under the address it holds:
+    // `drive/request-space` asks the platform again only when the earlier request failed.
     try {
       await requestSpace(c, node, principal, sub, { name: 'Inbox', slug, settings: { name: 'Inbox', icon: 'users', color: '#64748b' } });
     } catch (error) {
-      await directory.forgetInbox(sub, slug);
+      if (slug === asked) await directory.forgetInbox(sub, slug);
       throw error;
     }
     return { slug };

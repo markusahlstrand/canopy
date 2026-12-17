@@ -70,7 +70,9 @@ export function mountMessages<E extends Env>(
 
   app.post('/api/messages/inbox', async (c) => {
     const inbox = await deps.inbox(c);
-    if (inbox) return c.json({ inbox: { slug: inbox.slug, ready: inbox.scope !== null } });
+    if (inbox?.scope) return c.json({ inbox: { slug: inbox.slug, ready: true } });
+    // Not made yet, or never: asking again for the same address is safe. The platform request is made
+    // again only when the last one failed, so one still under way is not asked for twice.
     const made = await deps.createInbox(c);
     return c.json({ inbox: { slug: made.slug, ready: false } }, 202);
   });
@@ -104,8 +106,10 @@ export function mountMessages<E extends Env>(
     try {
       await relayed(() => bindConnection({ ...access, connectionId, options: { backfillFrom, ...(repos ? { repos } : {}) }, boundBy: principal }));
     } catch (error) {
-      // A source made by this request goes again; one kept from an earlier connection keeps its messages.
+      // A source made by this request goes again. One that was disconnected goes back to how it was:
+      // disconnected, with what it kept (or erased, as it was). One already active stays as it is.
       if (!before) await scope.invoke('drive/remove-message-source', { sourceId: source.id }).catch(() => {});
+      else if (before.state !== 'active') await scope.invoke('drive/remove-message-source', { sourceId: source.id, keep: !before.erased_at }).catch(() => {});
       throw error;
     }
     background(c, syncConnections({ ...access, provider: GITHUB_MESSAGES_PROVIDER }).catch(() => {}));

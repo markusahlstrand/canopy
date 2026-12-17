@@ -57,11 +57,12 @@ async function world(options: { relayRefuses?: string } = {}) {
 
   /** The platform's connection relay: one connection per (scope, account), as the platform keys them. */
   const calls: { path: string; body: Record<string, unknown> }[] = [];
+  const relay = { refuses: options.relayRefuses };
   const connections = new Map<string, string>();
   const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.push({ path, body });
-    if (options.relayRefuses === path) return Response.json({ error: 'refused for the test' }, { status: 422 });
+    if (relay.refuses === path) return Response.json({ error: 'refused for the test' }, { status: 422 });
     switch (path) {
       case '/internal/connections/upsert': {
         const key = `${String(body.scopeId)}:${String(body.externalAccountRef)}`;
@@ -83,15 +84,18 @@ async function world(options: { relayRefuses?: string } = {}) {
     scope: await host.getScope(people[who].principal, t, people[into].inbox),
     relay: () => ({ controlPlaneUrl: 'https://cp.example', platformSecret: 'platform-secret-for-tests', tenantId: t, scopeId: people[into].inbox, fetchImpl }),
   });
+  const inboxRequests: string[] = [];
   const app = new Hono();
   // The worker answers a scope's refusal as its problem (403 for `permission_denied`), not a 500.
   app.onError((err, c) => problemResponse(c, err));
   mountMessages(app, {
     inbox: async (c) => {
       const who = (c.req.header('x-as') ?? 'maya') as Who;
+      // An inbox claimed whose space the platform has not made (or failed to make).
+      if (c.req.header('x-unmade')) return { slug: 'inbox-unmade', scope: null, relay: () => { throw new Error('no relay'); } };
       return resolve(who, (c.req.header('x-into') ?? who) as Who);
     },
-    createInbox: async () => ({ slug: 'inbox-new' }),
+    createInbox: async () => { inboxRequests.push('asked'); return { slug: 'inbox-unmade' }; },
     githubFetch: github,
     now: () => Date.now(),
   });
@@ -102,7 +106,7 @@ async function world(options: { relayRefuses?: string } = {}) {
     sync: () => app.request('/api/messages/sync', { method: 'POST', headers: { 'x-as': who, 'x-into': into } }),
     sources: async () => (await (await resolve(who, into)).scope!.invoke<{ sources: MessageSource[] }>('drive/message-sources', {})).sources,
   });
-  return { app, calls, as, people };
+  return { app, calls, as, people, relay, inboxRequests };
 }
 
 describe('connecting GitHub', () => {
@@ -139,6 +143,37 @@ describe('connecting GitHub', () => {
     expect(await installation.text()).toContain('installation token');
     expect((await w.as('maya').connect({ token: 'short' })).status).toBe(400);
     expect(w.calls).toEqual([]);
+  });
+
+  it('puts a disconnected account back as it was when connecting it again fails to bind', async () => {
+    const w = await world();
+    const kept = await (await w.as('maya').connect({ token: MAYA_TOKEN })).json() as MessageSource;
+    const erased = await (await w.as('maya').connect({ token: MAYA_WORK_TOKEN })).json() as MessageSource;
+    await w.as('maya').remove(kept.id, true);
+    await w.as('maya').remove(erased.id);
+    w.relay.refuses = '/internal/connections/bind';
+    expect((await w.as('maya').connect({ token: MAYA_TOKEN })).status).toBe(422);
+    expect((await w.as('maya').connect({ token: MAYA_WORK_TOKEN })).status).toBe(422);
+    const sources = await w.as('maya').sources();
+    expect(sources.find((s) => s.id === kept.id)).toMatchObject({ state: 'disconnected', erased_at: null });
+    expect(sources.find((s) => s.id === erased.id)).toMatchObject({ state: 'disconnected', erased_at: expect.any(String) });
+    // One already active stays active when connecting it again fails.
+    w.relay.refuses = undefined;
+    await w.as('maya').connect({ token: MAYA_TOKEN });
+    w.relay.refuses = '/internal/connections/bind';
+    expect((await w.as('maya').connect({ token: MAYA_TOKEN })).status).toBe(422);
+    expect((await w.as('maya').sources()).find((s) => s.id === kept.id)).toMatchObject({ state: 'active' });
+  });
+
+  it('asks for an inbox again while it is not made, so a failed request can be recovered', async () => {
+    const w = await world();
+    const ask = () => w.app.request('/api/messages/inbox', { method: 'POST', headers: { 'x-unmade': '1' } });
+    expect(await (await ask()).json()).toEqual({ inbox: { slug: 'inbox-unmade', ready: false } });
+    await ask();
+    expect(w.inboxRequests).toEqual(['asked', 'asked']);
+    // A made inbox is not asked for again.
+    expect(await (await w.app.request('/api/messages/inbox', { method: 'POST' })).json()).toEqual({ inbox: { slug: 'inbox-maya', ready: true } });
+    expect(w.inboxRequests).toHaveLength(2);
   });
 
   it('takes the source back when the platform will not bind it', async () => {
