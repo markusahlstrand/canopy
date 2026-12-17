@@ -128,6 +128,8 @@ function Rows({
   steps = [],
   stores = [],
 }: Context & { rows: Task[]; label: string; steps?: Task[]; stores?: Store[] }) {
+  // An empty table would say "Nothing here." above Canopy's own empty message.
+  if (!rows.length) return null;
   // One space and one list or project here: those columns say nothing, nor do empty ones.
   const hide: TaskColumn[] = [
     'space',

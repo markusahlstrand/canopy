@@ -335,6 +335,9 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
   await expect(projectView.locator('wa-button[aria-pressed="true"]')).toHaveText('Timeline');
   await shot(page, info.project.name, 'timeline');
   await button(page, 'Buy').click();
+  // An empty list says so once, in Canopy's words, not also in the table's.
+  await expect(page.getByText('Nothing left to do.')).toBeVisible();
+  await expect(page.getByText('Nothing here.')).toHaveCount(0);
   await field(page, 'Shopping item').fill('Drawing board');
   await page.getByRole('combobox', { name: 'Store type' }).click();
   await page.getByRole('option', { name: 'Groceries', exact: true }).click();
