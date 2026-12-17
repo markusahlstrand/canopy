@@ -1,7 +1,7 @@
 import { navigate } from '../route';
 import { useEffect, useRef, useState } from 'react';
 import { CircleCheck, Sunrise, ChevronRight } from 'lucide-react';
-import { addDays, formatLongDay, formatTime, touches } from '../../schedule-dates';
+import { addDays, formatLongDay, formatTime, localDateOf, touches } from '../../schedule-dates';
 import { flowDeliveries, type DeliveryView } from '../../api';
 import { useReads, reads, useActive, type SectionProps, type Space } from '../data';
 import { ReadError, Empty } from '../ui';
@@ -23,7 +23,7 @@ function useAgenda(visible: Space[], day: string) {
   const events = rows
     .flatMap(({ space: s, data }) => (data?.events ?? []).filter((e) => touches(e, day)).map((e) => ({ e, s })))
     .sort((a, b) => Number(b.e.allDay) - Number(a.e.allDay) || Date.parse(a.e.start) - Date.parse(b.e.start));
-  return { rows, events, loading: rows.some((r) => r.loading) };
+  return { rows, events, loading: rows.some((r) => r.loading), failed: rows.some((r) => r.error) };
 }
 
 export default function MyDay(props: SectionProps) {
@@ -44,12 +44,14 @@ export default function MyDay(props: SectionProps) {
 function greeting(hour: number) {
   return hour < 5 ? 'Good evening' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 }
-function summary({ events, loading }: Agenda) {
+function summary({ events, loading, failed }: Agenda, day: string) {
   if (loading && !events.length) return '\u00a0';
-  if (!events.length) return 'Nothing in your calendar today.';
-  const first = events.find(({ e }) => !e.allDay);
+  if (!events.length) return failed ? 'Your calendar is unavailable right now.' : 'Nothing in your calendar today.';
   const count = events.length === 1 ? 'One event today' : events.length + ' events today';
-  return first ? count + '. First at ' + formatTime(first.e.start) + '.' : count + ', all day.';
+  if (events.every(({ e }) => e.allDay)) return count + ', all day.';
+  // An overnight event that began yesterday is still today's, but it is not today's first start.
+  const first = events.find(({ e }) => !e.allDay && localDateOf(new Date(e.start)) === day);
+  return first ? count + '. First at ' + formatTime(first.e.start) + '.' : count + '.';
 }
 
 function Masthead({ day, name, agenda }: { day: string; name?: string; agenda: Agenda }) {
@@ -81,7 +83,7 @@ function Masthead({ day, name, agenda }: { day: string; name?: string; agenda: A
           {greeting(new Date().getHours())}
           {first ? ', ' + first : ''}
         </h1>
-        <p className="summary">{summary(agenda)}</p>
+        <p className="summary">{summary(agenda, day)}</p>
       </div>
     </header>
   );
