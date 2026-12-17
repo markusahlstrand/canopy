@@ -1117,3 +1117,18 @@ export const deleteStore = (storeId: string, selectedSite = site) =>
 /** Every open thing to buy in the space, with the lists, projects and stores to sort it by store. */
 export const readShopping = (selectedSite = site, after: string | null = null) =>
   call<ShoppingRead>(`/shopping${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, selectedSite);
+
+/**
+ * A person's inbox for their GitHub (and later Slack) conversations: a space of their own that no
+ * list of spaces shows. Messages are read from it with the generated client (`x-site: <slug>`);
+ * these calls find it, make it, and connect accounts to it (`src/message-routes.ts`).
+ */
+export interface MessageInbox { slug: string; ready: boolean }
+export const getMessageInbox = () => call<{ inbox: MessageInbox | null }>('/messages/inbox');
+export const createMessageInbox = () => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' });
+export const connectGithub = (input: { token: string; backfillDays: number }) =>
+  call<{ id: string }>('/messages/github', { method: 'POST', body: JSON.stringify(input) });
+export const disconnectMessageSource = (sourceId: string, keep: boolean) =>
+  call<{ id: string }>(`/messages/sources/${encodeURIComponent(sourceId)}${keep ? '?keep=1' : ''}`, { method: 'DELETE' });
+export const syncMessages = () =>
+  call<{ synced: { sourceId: string; outcome: string; error?: string }[] }>('/messages/sync', { method: 'POST' });

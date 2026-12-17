@@ -34,14 +34,22 @@ in a query.
 
 **Each person who connects a source gets one inbox scope in the tenant.** It is provisioned the
 way a space is (the same platform intent, `drive/request-space`), and the person is its owner and
-only member. It is recorded in the tenant's `IdentityDO` as kind `inbox` and is:
+only member. It is recorded in the tenant's `IdentityDO` (`canopy_inboxes`: one slug per login,
+claimed before the space is asked for, so two tabs make one) and is:
 
-- never listed as a space (not in the space switcher, not in `/api/sites` for other people, not
-  in v2's space filter);
-- not shareable: invites, member roles, folder grants, mail addresses and file sources are refused
-  on it;
+- never listed as a space: `IdentityDO.listSites()` leaves inboxes out, so the switcher,
+  `/api/sites`, v2's space filter, cross-space tasks and the assistant never see one. The app
+  reaches it by its slug (`x-site`), which the registry still resolves;
+- worth nothing to share: every message read checks that the reader is the source's owner (§4),
+  so even an owner role in someone else's inbox reads none of it. Refusing invites, mail addresses
+  and file sources on an inbox outright is a follow-up;
 - not a drive: the drive module's tables exist there (every scope runs every module while Canopy
   declares no scope types), but nothing writes folders or files into it.
+
+**Who gets one, for now:** an inbox is made through the same reservation as `POST /api/sites`, so
+in this first delivery only someone who may create a space can set one up (the Inbox says so to
+anyone else). Opening it to every member needs a creation path that is not gated on managing the
+space the request came from.
 
 **Why not a declared scope type (K-64)?** That is the right end state: an `inbox` type with only
 the messages module. Canopy cannot adopt scope types yet. Once an app declares types, a scope beside
@@ -218,9 +226,19 @@ A GitHub App *installation* token is not used: it reads everything the installat
 what the person can read (an org owner's install covers repos a teammate cannot see), and minting
 it means the connector holds the app's private key.
 
-The token is typed into the platform's own credential form (`requestConnectCredential`), so Canopy
-never sees it. While credential injection is off on every environment, the connector reads it from
-`ctx.secret`. It moves to `injectAs` the day injection is switched on.
+**Connecting** goes through the same platform connection relay as Canopy's other sources
+(`upsertConnection` → `bindConnection`), so the token is stored by the platform and never in a
+scope row. Before it is stored, the worker asks GitHub `GET /user` who the token is (the a3doc
+sign-in already talks to its provider from the worker the same way): that account id is the
+connection's `externalAccountRef`. The platform keys a connection on (scope, provider, account), so
+a person's second GitHub account is a second connection rather than a new token on the first, and
+one person's inbox can never rotate another's. The route then records the source, binds it, and
+starts the first sync. The kernel's `requestConnectCredential` (the person types the token into the
+platform's own form) is the better end state; it moves there together with Canopy's other sources.
+
+While credential injection is off on every environment, the connector reads the token from
+`ctx.secret`, and its `sentTo` keeps it to `api.github.com`. It moves to `injectAs` the day
+injection is switched on.
 
 **What lands:** for each repo the token can read and the person picks, its issues, pull requests
 and discussions, each with its body (`description`), comments, reviews and review comments. A repo's
@@ -308,6 +326,9 @@ grants themselves (§6). Nothing is read from a channel the bot was not invited 
 
 **Retention:** messages stay while the source is connected. Disconnecting asks the person whether to
 keep what was copied (frozen, read-only, marked disconnected) or erase it. Erase is the default.
+Connecting an erased account again gets the same platform connection back (it is keyed on the
+account), and starts over: the erased rows are dropped, never revived, and the connector reads
+from the new window, because every connect binds a new `backfillFrom`.
 Erasing blanks message text, thread titles, channel names and the source's account and person
 names, keeping only the ids. A subject erasure does not reach these rows yet (§3).
 
