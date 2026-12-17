@@ -151,8 +151,17 @@ h2 {
   padding-bottom: 96px;
 }
 .page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wa-space-s) var(--wa-space-m);
   padding-top: 46px;
   margin-bottom: 8px;
+}
+.page-actions {
+  display: flex;
+  gap: var(--wa-space-s);
 }
 .notices {
   display: grid;

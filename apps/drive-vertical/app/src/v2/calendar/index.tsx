@@ -17,7 +17,7 @@ import { placeInDay, firstHour, HOUR_PX } from '../../calendar-model';
 import { accent } from '../space-color';
 import { useRoute, navigate } from '../route';
 import { reads, useReads, useActive, type SectionProps, type Space } from '../data';
-import { ReadError, WriteStatus, Empty, Loading } from '../ui';
+import { PageActions, ReadError, WriteStatus, Empty, Loading } from '../ui';
 import { calendarDate, shift, events, confirmed, overlay, modes, daysIn, type Mode } from './model';
 import { useLeaveWarning } from '../unsaved';
 import { Editor, type Draft } from './editor';
@@ -181,6 +181,14 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   const timeGrid = mode === 'day' || mode === 'week';
   return (
     <>
+      <PageActions>
+        {mode !== 'year' && (
+          <wa-button variant="brand" disabled={!targets.length} onClick={() => create(day)}>
+            <Plus slot="start" size={16} />
+            New event
+          </wa-button>
+        )}
+      </PageActions>
       <div className="tools calendar-toolbar">
         <div className="tabs" role="group" aria-label="Calendar view">
           {modes.map((m) => (
@@ -196,28 +204,22 @@ export default function Calendar({ visible, day: today }: SectionProps) {
             </wa-button>
           ))}
         </div>
-        {mode !== 'year' && (
-          <wa-button variant="brand" size="small" disabled={!targets.length} onClick={() => create(day)}>
-            <Plus slot="start" size={15} />
-            New event
-          </wa-button>
-        )}
       </div>
       <div className="tools range">
+        <h2>{heading}</h2>
         <div className="tools">
+          <wa-button size="small" appearance="plain" variant="brand" onClick={() => go(mode, today)}>
+            Today
+          </wa-button>
           <wa-button size="small" appearance="plain" onClick={() => go(mode, shift(day, mode, -1))}>
             <ChevronLeft size={17} />
             <span className="wa-visually-hidden">Previous {mode}</span>
           </wa-button>
-          <strong>{heading}</strong>
           <wa-button size="small" appearance="plain" onClick={() => go(mode, shift(day, mode, 1))}>
             <ChevronRight size={17} />
             <span className="wa-visually-hidden">Next {mode}</span>
           </wa-button>
         </div>
-        <wa-button size="small" appearance="outlined" onClick={() => go(mode, today)}>
-          Today
-        </wa-button>
       </div>
       <div className="tools calendars">
         {visible.map(({ site: s }) => (

@@ -2,30 +2,56 @@
   --hour: 48px;
   --line: 1px solid var(--wa-color-surface-border);
   .calendar-toolbar {
-    margin-top: var(--wa-space-l);
+    border-bottom: 1px solid var(--wa-color-surface-border);
+  }
+  .calendar-toolbar .tabs {
+    margin-block: 6px 12px;
   }
   .range {
-    margin-block: var(--wa-space-m);
+    margin-block: var(--wa-space-m) var(--wa-space-s);
   }
+  .range h2 {
+    margin: 0;
+  }
+  /* Calendars as legend chips: a colour swatch, struck through when hidden. */
   .calendars {
     justify-content: start;
     flex-wrap: nowrap;
     overflow-x: auto;
-    gap: var(--wa-space-m);
+    gap: var(--wa-space-xs);
     padding-block: var(--wa-space-xs);
+    margin-bottom: var(--wa-space-m);
     wa-checkbox {
       flex: none;
+      padding: 4px 9px;
+      border: 1px solid var(--wa-color-surface-border);
+      border-radius: var(--wa-border-radius-m);
+      font-size: 0.84rem;
+      --wa-form-control-toggle-size: 0.95rem;
+    }
+    wa-checkbox:not(:state(checked)) {
+      color: var(--wa-color-text-quiet);
+    }
+    wa-checkbox:not(:state(checked)) span {
+      text-decoration: line-through;
     }
     wa-checkbox span {
-      display: block;
+      display: flex;
+      align-items: center;
+      gap: 6px;
       max-width: min(14rem, 55vw);
       overflow: hidden;
       white-space: nowrap;
       text-overflow: ellipsis;
-      border-inline-start: 4px solid var(--space-color);
-      padding-inline-start: var(--wa-space-xs);
     }
-    margin-bottom: var(--wa-space-l);
+    wa-checkbox span::before {
+      content: '';
+      flex: none;
+      width: 9px;
+      height: 9px;
+      border-radius: 3px;
+      background: var(--space-color);
+    }
   }
   button {
     font: inherit;
@@ -44,13 +70,35 @@
   button:disabled {
     cursor: default;
   }
-  button[aria-current='date'],
   button:not(:disabled):hover {
+    background: var(--wa-color-neutral-fill-normal);
+  }
+  button[aria-current='date'],
+  button[aria-current='date']:hover {
     color: var(--wa-color-brand-on-loud);
     background: var(--wa-color-brand-fill-loud);
   }
-  button:hover small {
+  button[aria-current='date'] small {
     color: inherit;
+  }
+  /* Day headers and month dates: today as a filled circle or pill. */
+  .columns .cell > button:first-child,
+  .month .cell > button:first-child {
+    border-radius: 999px;
+    padding: 3px 10px;
+    font-size: 0.89rem;
+  }
+  .month .cell > button:first-child {
+    display: inline-grid;
+    place-items: center;
+    min-width: 25px;
+    height: 25px;
+    padding: 0 4px;
+    font-size: 0.88rem;
+  }
+  .month > small,
+  .columns > .cell {
+    background: color-mix(in srgb, var(--wa-color-surface-lowered) 60%, var(--wa-color-surface-default));
   }
   /* The calendar stays a bordered box, unlike the hairline lists elsewhere. */
   .calendar-grid,
@@ -94,11 +142,18 @@
     padding: var(--wa-space-xs);
     font-size: var(--wa-font-size-s);
     box-sizing: border-box;
-    border-radius: var(--wa-border-radius-s);
-    background: var(--wa-color-brand-fill-quiet);
-    color: var(--wa-color-brand-on-quiet);
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--space-color, var(--wa-color-brand-fill-loud)) 11%, var(--wa-color-surface-default));
+    color: color-mix(in srgb, var(--space-color, var(--wa-color-brand-fill-loud)), var(--wa-color-text-normal) 45%);
     margin-bottom: var(--wa-space-2xs);
     overflow-wrap: anywhere;
+  }
+  .event:not(:disabled):hover {
+    background: color-mix(in srgb, var(--space-color) 20%, var(--wa-color-surface-default));
+  }
+  /* Full strength: faded, the time and place fall below 4.5:1 on the hover tint. */
+  .event small {
+    color: inherit;
   }
   .due {
     background: var(--wa-color-surface-lowered);
@@ -106,7 +161,7 @@
     border: var(--line);
   }
   .event {
-    border-inline-start: 4px solid var(--space-color);
+    border-inline-start: 3px solid var(--space-color);
   }
   .event > * {
     overflow: hidden;
@@ -225,14 +280,29 @@
     .compact section {
       margin-bottom: var(--wa-space-m);
     }
-    .compact section > button:first-child {
+    .compact section > button:first-child,
+    .compact section > button:first-child[aria-current='date'] {
       font-weight: 650;
       margin-bottom: var(--wa-space-xs);
+      padding-inline: 0;
+      background: none;
+      color: var(--wa-color-text-normal);
     }
+    .compact section > button:first-child[aria-current='date'] {
+      color: var(--wa-color-brand-on-quiet);
+    }
+    /* Agenda rows: transparent, with the space's 3px rule. */
     .compact .event,
     .compact .due {
-      padding: var(--wa-space-s);
+      padding: 8px 6px 8px 13px;
       font-size: var(--wa-font-size-m);
+    }
+    .compact .event {
+      background: none;
+      color: var(--wa-color-text-normal);
+    }
+    .compact .event strong {
+      order: -1;
     }
     .calendar-grid {
       display: none;
