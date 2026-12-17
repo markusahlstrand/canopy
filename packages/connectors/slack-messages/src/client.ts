@@ -57,9 +57,13 @@ export function createSlackClient(options: SlackClientOptions) {
 
   return {
     authTest: () => call<SlackAuth>('auth.test'),
-    /** Conversations of these types; the bot lists every public one, so `is_member` is read by the caller. */
-    conversations: (types: string, cursor?: string) =>
-      call<Page<'channels', SlackConversation>>('conversations.list', { types, exclude_archived: true, limit: 200, cursor }),
+    /**
+     * The conversations of these types the token is a member of (`users.conversations`). With
+     * `user`, those that person is in, among the ones the token can see: for the bot, a private
+     * channel shows only when the bot and that person are both in it.
+     */
+    memberships: (types: string, user?: string, cursor?: string) =>
+      call<Page<'channels', SlackConversation>>('users.conversations', { types, user, exclude_archived: true, limit: 200, cursor }),
     /** A conversation's top-level messages after `oldest`, newest first, a page at a time. */
     history: (channel: string, oldest: string, cursor?: string) =>
       call<Page<'messages', SlackMessage>>('conversations.history', { channel, oldest, limit: 200, inclusive: false, cursor }),

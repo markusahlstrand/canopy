@@ -307,12 +307,12 @@ function Connect({ space, first }: { space: Space; first: boolean }) {
             </li>
             <li>Install it to your workspace, and invite it to the channels you want here (<code>/invite @Canopy</code>).</li>
             <li>
-              Paste its Bot User OAuth Token. To include your own direct messages, paste your User OAuth Token too;
+              Paste its Bot User OAuth Token. To include your own direct messages and the private channels you are in, paste your User OAuth Token too;
               it is used for nothing else.
             </li>
           </ol>
           <wa-input type="password" label="Bot token (xoxb-…)" autocomplete="off" value={fields.botToken ?? ''} disabled={saving} onInput={set('botToken')} />
-          <wa-input type="password" label="Your user token for direct messages (xoxp-…, optional)" autocomplete="off" value={fields.userToken ?? ''} disabled={saving} onInput={set('userToken')} />
+          <wa-input type="password" label="Your user token for direct messages and private channels (xoxp-…, optional)" autocomplete="off" value={fields.userToken ?? ''} disabled={saving} onInput={set('userToken')} />
         </>
       )}
       <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>

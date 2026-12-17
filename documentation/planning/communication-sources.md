@@ -276,10 +276,23 @@ is needed.
 
 - **Bot token** (`xoxb-…`, required): `channels:read`, `channels:history`, `groups:read`,
   `groups:history`, `users:read`, `team:read`. The bot reads only channels it has been invited to:
-  `conversations.list` filtered to `is_member`.
+  its own memberships (`users.conversations`).
 - **User token** (`xoxp-…`, optional, the person's own consent for DMs): `im:read`, `im:history`,
   `mpim:read`, `mpim:history`, `users:read`. It is used only for DMs and group DMs the person is in,
   never for channels, so a channel the bot is not in stays out even when the person could read it.
+- **Private channels** need both: the bot must have been invited, *and* the person must be a member.
+  Membership is asked with the bot token (`users.conversations?user=<person>&types=private_channel`,
+  which shows a private channel only when the bot and the person share it). The person is known only
+  from a user token, so without one no private channel lands. A person who leaves a private channel
+  has it revoked at the next relist.
+
+**Relist and revocation.** Once a day, and on every new binding. A conversation is revoked only on a
+real loss: Slack answers `not_in_channel`/`channel_not_found`, the bot's complete membership list no
+longer has it, the person left a private channel or a DM, or the user token is gone. Being past the
+200-conversation cap never revokes; the cap only stops new conversations being added. A new binding
+(a reconnect) keeps the conversations already known, so a reconnect without the user token revokes
+the direct messages and private channels copied before. A conversation that answers any other error
+rests for an hour while the rest carry on.
 
 Both are sent only to `slack.com`. The workspace (`team_id`) is the connection's account, asked of
 Slack (`auth.test`) by the worker before anything is stored, as for GitHub; a user token must be

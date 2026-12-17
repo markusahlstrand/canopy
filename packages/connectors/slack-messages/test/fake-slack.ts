@@ -13,7 +13,7 @@ export const SAM = { id: 'U0SAM', name: 'Sam Sample' };
 export const BOT_USER = 'U0BOT';
 
 interface Message { ts: string; user?: string; text: string; subtype?: string; thread_ts?: string; edited?: { ts: string }; replies: Message[] }
-interface Conversation { id: string; name?: string; is_channel?: boolean; is_private?: boolean; is_im?: boolean; is_mpim?: boolean; user?: string; botIn: boolean; mayaIn: boolean; messages: Message[] }
+interface Conversation { id: string; name?: string; is_channel?: boolean; is_private?: boolean; is_im?: boolean; is_mpim?: boolean; user?: string; botIn: boolean; mayaIn: boolean; messages: Message[]; failWith?: string }
 
 let clock = 1_765_000_000;
 /** Slack timestamps, unique and increasing. */
@@ -66,6 +66,18 @@ export class FakeSlack {
         const user = [MAYA, SAM].find((x) => x.id === p.user);
         return user ? ok({ user: { id: user.id, name: user.name.toLowerCase(), real_name: user.name } }) : ok({ ok: false, error: 'user_not_found' });
       }
+      case 'users.conversations': {
+        const types = (p.types ?? '').split(',');
+        const member = (c: Conversation) => (p.user ? (p.user === MAYA.id ? c.mayaIn : p.user === BOT_USER ? c.botIn : false) : asBot ? c.botIn : c.mayaIn);
+        const listed = this.conversations.filter((c) =>
+          ((types.includes('im') && c.is_im) || (types.includes('mpim') && c.is_mpim)
+            || (types.includes('public_channel') && c.is_channel && !c.is_private) || (types.includes('private_channel') && c.is_channel && c.is_private))
+          // The token's own memberships; for a private channel asked about someone else, the token must be in it too.
+          && member(c) && (!c.is_private || (asBot ? c.botIn : c.mayaIn)) && (asBot ? !c.is_im && !c.is_mpim : true));
+        const from = p.cursor ? Number(p.cursor) : 0, limit = Number(p.limit ?? 100);
+        const next = from + limit < listed.length ? String(from + limit) : '';
+        return ok({ channels: listed.slice(from, from + limit).map(({ id, name, is_channel, is_private, is_im, is_mpim, user }) => ({ id, name, is_channel, is_private, is_im, is_mpim, user })), response_metadata: { next_cursor: next } });
+      }
       case 'conversations.list': {
         const types = (p.types ?? '').split(',');
         const listed = this.conversations.filter((c) =>
@@ -79,6 +91,7 @@ export class FakeSlack {
         const c = this.conversations.find((x) => x.id === p.channel);
         if (!c) return ok({ ok: false, error: 'channel_not_found' });
         if (!reaches(c)) return ok({ ok: false, error: 'not_in_channel' });
+        if (c.failWith) return ok({ ok: false, error: c.failWith });
         const after = c.messages.filter((m) => Number(m.ts) > Number(p.oldest ?? 0)).sort((a, b) => Number(b.ts) - Number(a.ts));
         return ok(page(after.map(top), p.cursor, Number(p.limit ?? 100)));
       }

@@ -13,7 +13,7 @@ import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { driveManifest, driveModule, DRIVE_PERM } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { slackAppManifest, slackMessagesConnectorDefinition, SLACK_MESSAGES_PROVIDER } from '../src/vertical.js';
-import { syncSlackMessages } from '../src/sync.js';
+import { FAILING_REST_MS, MAX_CONVERSATIONS, syncSlackMessages } from '../src/sync.js';
 import { API, BOT, FakeSlack, MAYA, MAYA_USER, OTHER_TEAM_USER, SAM, TEAM, tsAt } from './fake-slack.js';
 
 const dirs: string[] = [];
@@ -116,13 +116,12 @@ describe('the connector', () => {
 });
 
 describe('landing a person\'s Slack', () => {
-  it('lands only channels the bot was invited to, with their audience, and no direct messages without consent', async () => {
+  it('lands only public channels the bot was invited to, and no private channel or direct message without the person\'s token', async () => {
     const w = await world();
     club(w.slack);
     expect(await w.sweep()).toMatchObject({ more: false });
     const all = await w.threads();
-    expect(all.map((t) => t.channel.name).sort()).toEqual(['#garden', '#plans']);
-    expect(all.find((t) => t.channel.name === '#plans')?.channel).toMatchObject({ visibility: 'private', audience: 'private-channel' });
+    expect(all.map((t) => t.channel.name).sort()).toEqual(['#garden']);
     expect(all.find((t) => t.channel.name === '#garden')?.channel).toMatchObject({ visibility: 'public', audience: 'public-channel' });
     expect(await w.source()).toMatchObject({ account_label: TEAM.name, receiver_name: 'the Canopy app' });
     const q = await w.thread('tomatoes');
@@ -137,6 +136,8 @@ describe('landing a person\'s Slack', () => {
     const dms = (await w.threads()).filter((t) => t.channel.kind === 'dm');
     expect(dms).toHaveLength(2);
     expect(dms[0]!.channel).toMatchObject({ name: SAM.name, visibility: 'direct', audience: 'im' });
+    // A private channel the bot and Maya are both in lands, with its audience.
+    expect((await w.threads()).find((t) => t.channel.name === '#plans')?.channel).toMatchObject({ visibility: 'private', audience: 'private-channel' });
     const mayaSaid = await w.thread('direct reply from Maya');
     expect(mayaSaid.messages_in_order[0]).toMatchObject({ from_receiver: 1 });
     // Channels still come only through the bot: #general stays out though Maya is in it.
@@ -174,7 +175,7 @@ describe('landing a person\'s Slack', () => {
   });
 
   it('erases a channel the bot was removed from', async () => {
-    const w = await world();
+    const w = await world({ userToken: true });
     const { plans } = club(w.slack);
     await w.sweep();
     plans.botIn = false;
@@ -183,6 +184,67 @@ describe('landing a person\'s Slack', () => {
     const plan = (await w.threads()).find((t) => t.channel.audience === 'private-channel');
     expect(plan).toMatchObject({ channel: { state: 'revoked' }, messages: 0 });
     expect((await w.mine.invoke<{ hits: unknown[] }>('drive/search-messages', { term: 'private plan' })).hits).toEqual([]);
+  });
+
+  it('keeps a private channel the bot is in out unless the person is in it too, and erases it when they leave', async () => {
+    const w = await world({ userToken: true });
+    const { plans } = club(w.slack);
+    const board = w.slack.channel('board', { is_private: true, mayaIn: false });
+    w.slack.say(board, '2026-12-09T09:30:00Z', 'Synthetic board minutes');
+    await w.sweep();
+    const names = (await w.threads()).map((t) => t.channel.name);
+    expect(names).toContain('#plans');
+    expect(names).not.toContain('#board');
+    expect((await w.mine.invoke<{ hits: unknown[] }>('drive/search-messages', { term: 'minutes' })).hits).toEqual([]);
+    plans.mayaIn = false;
+    w.later(24 * 60 + 5); // past the daily relist
+    await w.sweep();
+    expect((await w.threads()).find((t) => t.channel.audience === 'private-channel')).toMatchObject({ channel: { state: 'revoked' }, messages: 0 });
+  });
+
+  it('erases the direct messages and private channels when the account is connected again without the user token', async () => {
+    const w = await world({ userToken: true });
+    club(w.slack);
+    await w.sweep();
+    expect((await w.threads()).filter((t) => t.channel.kind === 'dm')).toHaveLength(2);
+    (w.ctx as { secret: Record<string, string> }).secret = { botToken: BOT };
+    w.later(5);
+    w.ctx.scope.options = await w.def.bind!({} as ScopedConnectionContext, { backfillDays: 30 });
+    expect(await w.sweep()).toMatchObject({ more: false });
+    const all = await w.threads();
+    expect(all.filter((t) => t.channel.kind === 'dm' || t.channel.audience === 'private-channel').every((t) => t.channel.state === 'revoked' && t.messages === 0)).toBe(true);
+    expect(all.find((t) => t.channel.name === '#garden')?.channel.state).toBe('active');
+    expect((await w.mine.invoke<{ hits: unknown[] }>('drive/search-messages', { term: 'direct' })).hits).toEqual([]);
+  });
+
+  it('keeps reading a conversation listed past the cap', async () => {
+    const w = await world();
+    const { garden } = club(w.slack);
+    await w.sweep();
+    // Many more channels, listed before #garden.
+    const more = Array.from({ length: MAX_CONVERSATIONS }, (_, i) => w.slack.channel(`plot${i}`));
+    w.slack.conversations = [...more, ...w.slack.conversations.filter((c) => !more.includes(c))];
+    w.slack.say(garden, '2026-12-11T09:00:00Z', 'Synthetic later news from the garden');
+    w.later(24 * 60 + 5);
+    for (let i = 0; i < 20 && (await w.sweep()).more; i++);
+    const news = (await w.threads()).find((t) => t.latest?.excerpt?.includes('later news'));
+    expect(news?.channel).toMatchObject({ name: '#garden', state: 'active' });
+    expect((await w.threads()).some((t) => t.channel.state === 'revoked')).toBe(false);
+  });
+
+  it('reads past a conversation that keeps failing, and tries it again later', async () => {
+    const w = await world();
+    club(w.slack);
+    const broken = w.slack.channel('broken', { failWith: 'internal_error' });
+    w.slack.say(broken, '2026-12-09T12:00:00Z', 'Synthetic message behind an error');
+    w.slack.conversations = [broken, ...w.slack.conversations.filter((c) => c !== broken)];
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).some((t) => t.channel.name === '#garden')).toBe(true);
+    expect((await w.threads()).some((t) => t.channel.name === '#broken')).toBe(false);
+    broken.failWith = undefined;
+    w.clock.now = new Date(w.clock.now.getTime() + FAILING_REST_MS + 60_000);
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).find((t) => t.channel.name === '#broken')?.latest?.excerpt).toContain('behind an error');
   });
 
   it('stops at its request budget and carries on without landing anything twice', async () => {

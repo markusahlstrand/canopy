@@ -22,6 +22,7 @@
  */
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { createSlackClient, OutOfBudget, SlackError, type SlackClient, type SlackConversation, type SlackMessage } from './client.js';
+import type { MessageEvent } from './events.js';
 
 /** Requests one call makes; the platform records at most 100 outbound uses. */
 export const OUTBOUND_BUDGET = 90;
@@ -32,7 +33,12 @@ export const DEFAULT_BACKFILL_DAYS = 90;
 export const REREAD_DAYS = 7;
 /** A conversation read this recently is skipped. */
 export const FRESH_MS = 2 * 60 * 1000;
+/** Conversations the source takes on; past it no new one is added, and none is dropped. */
 export const MAX_CONVERSATIONS = 200;
+/** How long a conversation that keeps failing rests before it is tried again. */
+export const FAILING_REST_MS = 60 * 60 * 1000;
+/** Pages of memberships read on a relist; a listing cut short revokes nothing it did not see. */
+const MAX_LIST_PAGES = 10;
 /** Threads one conversation keeps re-reading for replies. */
 const MAX_ACTIVE_THREADS = 50;
 const MAX_USERS = 5000;
@@ -48,7 +54,7 @@ export interface SlackSyncOptions { apiBase?: string; now?: () => Date; budget?:
 export interface SlackSyncResult { landed: number; complete: boolean }
 export interface SlackBinding { backfillFrom: string }
 
-type Change = Record<string, unknown> & { change: string };
+type Change = MessageEvent;
 type LandAnswer = { applied: number; ignored: number; missing?: { channel: string; thread: string }[] };
 
 interface Walk { oldest: string; cursor?: string; newest?: string; seen: string[]; started: string }
@@ -65,6 +71,10 @@ interface ConversationProgress {
   due: string[];
   syncedAt: string | null;
   revoked?: boolean;
+  /** A private channel: kept only while the person is in it too. */
+  private?: boolean;
+  /** This conversation answered with an error that is not about the token: it rests until then. */
+  failing?: { code: string; until: string };
 }
 interface Progress {
   conversations: Record<string, ConversationProgress>;
@@ -118,7 +128,7 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
   const held = (await ctx.state.get(PROGRESS_KEY)) as Progress | undefined;
   const pinned = typeof ctx.scope.options.backfillFrom === 'string';
   const progress: Progress = held && (!pinned || held.backfillFrom === binding.backfillFrom)
-    ? held : { conversations: {}, next: 0, backfillFrom: binding.backfillFrom, users: {} };
+    ? held : restart(held, binding.backfillFrom);
   const save = () => ctx.state.put(PROGRESS_KEY, progress);
   const floor = isoToTs(binding.backfillFrom);
   let landed = 0;
@@ -165,31 +175,50 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
         change: 'source', accountRef: team.team_id, accountLabel: team.team.slice(0, 200), receiverRef,
         receiverName: me ? (progress.users[me.user_id] ?? me.user ?? me.user_id) : 'the Canopy app',
       }]);
-      const listed: { c: SlackConversation; viaUser: boolean }[] = [];
-      const list = async (client: SlackClient, types: string, viaUser: boolean, keep: (c: SlackConversation) => boolean) => {
-        let cursor: string | undefined;
+      // Memberships, not the workspace's channel list: what the bot is in, which of the private ones
+      // the person is in too, and the person's own direct and group messages.
+      const memberships = async (client: SlackClient, types: string, user?: string) => {
+        const found: SlackConversation[] = [];
+        let cursor: string | undefined, pages = 0;
         do {
-          const page = await client.conversations(types, cursor);
-          for (const c of page.channels) if (keep(c) && !c.is_archived) listed.push({ c, viaUser });
+          const page = await client.memberships(types, user, cursor);
+          found.push(...page.channels.filter((c) => !c.is_archived));
           cursor = page.response_metadata?.next_cursor || undefined;
-        } while (cursor && listed.length < MAX_CONVERSATIONS);
+        } while (cursor && ++pages < MAX_LIST_PAGES);
+        return { found, ids: new Set(found.map((c) => c.id)), complete: !cursor };
       };
-      // Channels only through the bot, and only those it was invited to.
-      await list(bot, 'public_channel,private_channel', false, (c) => c.is_member === true);
-      // Direct and group messages only through the person's own token.
-      if (person) await list(person, 'im,mpim', true, () => true);
-      const reached = listed.slice(0, MAX_CONVERSATIONS);
-      await learnNames(reached.map(({ c }) => ({ ts: '0', ...(c.user ? { user: c.user } : {}) })));
-      const seen = new Set(reached.map(({ c }) => c.id));
+      const direct = person ? await memberships(person, 'im,mpim') : null;
+      // Names first: they are kept even when this call runs out before the relist is done.
+      if (direct) await learnNames(direct.found.map((c) => ({ ts: '0', ...(c.user ? { user: c.user } : {}) })));
+      const botIn = await memberships(bot, 'public_channel,private_channel');
+      // Only a user token says who the person is. Without one no private channel lands: being in it is the bot's, not theirs.
+      const shared = me ? await memberships(bot, 'private_channel', me.user_id) : null;
+      const isPrivate = (c: SlackConversation) => !!(c.is_private || c.is_group);
+      const listed = [
+        ...botIn.found.filter((c) => !isPrivate(c) || shared?.ids.has(c.id)).map((c) => ({ c, viaUser: false })),
+        ...(direct?.found ?? []).map((c) => ({ c, viaUser: true })),
+      ];
+      const listedIds = new Set(listed.map(({ c }) => c.id));
+      // Revoked only on a real loss, never for being past a cap: the bot left, the person left a
+      // private channel or their direct messages, or there is no user token to read those any more.
+      const lost = (c: ConversationProgress) => {
+        if (c.viaUser) return !direct || direct.complete;
+        if (!botIn.ids.has(c.id) && botIn.complete) return true;
+        if (c.private) return !shared || (!shared.ids.has(c.id) && shared.complete);
+        return false;
+      };
       for (const c of Object.values(progress.conversations)) {
-        if (!seen.has(c.id) && !c.revoked) { await queue([{ change: 'channel-revoked', externalId: c.id }]); c.revoked = true; }
+        if (!c.revoked && !listedIds.has(c.id) && lost(c)) { await queue([{ change: 'channel-revoked', externalId: c.id }]); c.revoked = true; }
       }
+      let room = MAX_CONVERSATIONS - Object.values(progress.conversations).filter((c) => !c.revoked).length;
+      const reached = listed.filter(({ c }) => progress.conversations[c.id] || room-- > 0);
+      await learnNames(reached.map(({ c }) => ({ ts: '0', ...(c.user ? { user: c.user } : {}) })));
       for (const { c, viaUser } of reached) {
         const change = conversationOf(c, progress.users);
         await queue([change]);
         const known = progress.conversations[c.id];
-        if (known) Object.assign(known, { revoked: false, viaUser });
-        else progress.conversations[c.id] = { id: c.id, kind: change.kind, viaUser, cursor: floor, walk: null, recent: [], threads: {}, due: [], syncedAt: null };
+        if (known) Object.assign(known, { revoked: false, viaUser, private: isPrivate(c) });
+        else progress.conversations[c.id] = { id: c.id, kind: change.kind, viaUser, private: isPrivate(c), cursor: floor, walk: null, recent: [], threads: {}, due: [], syncedAt: null };
       }
       await flush();
       progress.checkedAt = new Date(started).toISOString();
@@ -197,18 +226,21 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
     }
 
     const live = Object.values(progress.conversations).filter((c) => !c.revoked);
-    const fresh = (c: ConversationProgress) => !!c.syncedAt && started - Date.parse(c.syncedAt) < FRESH_MS;
+    const fresh = (c: ConversationProgress) => (!!c.syncedAt && started - Date.parse(c.syncedAt) < FRESH_MS)
+      || (!!c.failing && started < Date.parse(c.failing.until));
     const first = live.length ? progress.next % live.length : 0;
     for (let i = 0; i < live.length; i++) {
       const at = (first + i) % live.length;
       const c = live[at]!;
       if (fresh(c)) continue;
+      // Moved on before the conversation is read, so one that never finishes cannot starve the others.
       progress.next = at + 1;
+      await save();
       checkTime();
       await syncConversation(c);
       await save();
     }
-    return { landed, complete: live.every(fresh) };
+    return { landed, complete: live.every((c) => c.revoked || fresh(c)) };
   } catch (error) {
     if (error instanceof OutOfBudget || error instanceof StopForNow || (error instanceof SlackError && error.rateLimited)) {
       await flush().catch(() => undefined);
@@ -286,11 +318,18 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
       }
       await flush();
       c.syncedAt = new Date(now().getTime()).toISOString();
+      delete c.failing;
     } catch (error) {
       if (error instanceof SlackError && error.lostAccess) {
-        await flush();
+        pending.length = 0;
         await land([{ change: 'channel-revoked', externalId: c.id }]);
         c.revoked = true;
+        return;
+      }
+      // Anything else that is about this conversation, not the token: it rests, the others carry on.
+      if (error instanceof SlackError && !error.rateLimited && !error.refused) {
+        pending.length = 0;
+        c.failing = { code: error.code, until: new Date(now().getTime() + FAILING_REST_MS).toISOString() };
         return;
       }
       throw error;
@@ -322,3 +361,21 @@ export async function syncSlackMessages(ctx: ScopedConnectionContext, options: S
 }
 
 class StopForNow extends Error {}
+
+/**
+ * Progress for a new binding. The conversations already known stay known, read again from the
+ * start, so a reconnect that reads less (no user token, a bot removed from a channel) revokes
+ * what it no longer reads instead of leaving it behind.
+ */
+function restart(held: Progress | undefined, backfillFrom: string): Progress {
+  const floor = isoToTs(backfillFrom);
+  const conversations: Record<string, ConversationProgress> = {};
+  for (const c of Object.values(held?.conversations ?? {})) {
+    conversations[c.id] = {
+      id: c.id, kind: c.kind, viaUser: c.viaUser, ...(c.private ? { private: true } : {}),
+      cursor: floor, walk: null, recent: [], threads: {}, due: [], syncedAt: null,
+      ...(c.revoked ? { revoked: true } : {}),
+    };
+  }
+  return { conversations, next: 0, backfillFrom, users: held?.users ?? {} };
+}
