@@ -6,21 +6,28 @@
  * - **The token is the person's**, so what lands is what they can read and nothing more. A repo's
  *   visibility becomes the channel's audience, and a repo the token can no longer read is revoked,
  *   which erases what was copied from it.
- * - **Resumable.** Every stream reads in `updated` order from a cursor kept in connector state, a page
- *   at a time. A call stops at {@link OUTBOUND_BUDGET} requests, at {@link CALL_MS}, or when GitHub
- *   says the token is out of requests, and the next call carries on where it stopped. Everything
- *   landed is keyed on GitHub's ids, so reading a page twice writes nothing twice.
+ * - **Resumable.** Every stream reads in `updated` order from a cursor kept in connector state. The
+ *   cursor is the last time read, not a page number, so an item edited mid-walk (which moves to the
+ *   end) cannot push an unread one back onto a page already read. A call stops at
+ *   {@link OUTBOUND_BUDGET} requests, at {@link CALL_MS}, or when GitHub says the token is out of
+ *   requests, and the next call carries on where it stopped. Everything landed is keyed on GitHub's
+ *   ids, so reading something twice writes nothing twice.
  * - **Threads first.** A repo's comments are read only once its issues have caught up, so a
  *   comment's thread has landed. One that has not (an old issue whose comment was edited) is
  *   reported by the landing, and the issue is fetched and landed before the comment is sent again.
  * - **Deletes.** GitHub's lists do not report a deleted comment. Once a repo has caught up, an issue
  *   that changed has its comments read again and sent as a snapshot, and what is no longer there is
- *   erased. A whole repo the token lost is revoked.
+ *   erased; only an answer read in one request is a snapshot, since pages read apart can shift under
+ *   a delete. A whole repo the token lost is revoked, and only a repo: a stream the token may not
+ *   read (pull requests without that permission, say) is skipped, never taken for the repo lost.
+ * - **Identity.** A repo is its node id, not its name. One not in the latest listing is found again
+ *   by that id before it is read, so a renamed repo whose old name was taken by another is not read
+ *   under the old one.
  * - **Nothing is logged** but counts and GitHub's status codes.
  */
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import {
-  createGithubClient, GithubError, OutOfBudget,
+  createGithubClient, GithubError, graphqlFailure, OutOfBudget,
   type GithubClient, type GithubComment, type GithubIssue, type GithubRepo, type GithubReview, type GithubUser,
 } from './client.js';
 import type { MessageEvent } from './events.js';
@@ -51,8 +58,13 @@ interface RepoProgress {
   issues: Stream; comments: Stream; reviewComments: Stream;
   /** Discussions are read newest first until `since`, which then moves to the newest seen. */
   discussions: { since: string; after: string | null; newest: string | null; enabled: boolean };
-  /** Pull requests whose reviews are still to be read. */
+  /** Pull requests whose reviews are still to be read, and the page the first of them is at. */
   reviews: number[];
+  reviewPage?: number;
+  /** Issues whose comments are to be read again for deletes, one request each. */
+  snapshots?: number[];
+  /** Streams the token may not read here, and until when they are left alone. */
+  denied?: Partial<Record<Stage, string>>;
   /** Where the next call picks up, so a call that ran out mid-repo does not start it over. */
   stage: Stage;
   /** When every stage last finished; a repo read this recently is skipped. */
@@ -66,8 +78,9 @@ interface RepoProgress {
    */
   failing?: { status: number; until: string };
   /**
-   * Known from before a reconnect: the new token may read less. The repo is read once by name before
-   * anything else, so one the token cannot reach is revoked and one it can gets its channel back.
+   * Known from before a reconnect (the new token may read less) or not in the latest listing. The repo
+   * is found by its node id before anything else: one the token cannot reach is revoked, and one it
+   * can gets its current name and its channel back.
    */
   recheck?: boolean;
 }
@@ -77,6 +90,8 @@ interface Progress {
   repos: Record<string, RepoProgress>;
   /** Where the next call starts, round robin, so one busy repo does not starve the rest. */
   next: number;
+  /** Named repos whose lookup failed for some other reason than access: tried again once rested. */
+  retryNames?: { name: string; until: string }[];
   /**
    * The binding's `backfillFrom` this progress was made for. Every connect binds a new one, so a
    * person who disconnected (and had their messages erased) and connected again is read from the
@@ -86,13 +101,15 @@ interface Progress {
 }
 
 const PROGRESS_KEY = 'github:progress';
-const STAGES = ['issues', 'comments', 'reviewComments', 'reviews', 'discussions'] as const;
+const STAGES = ['issues', 'snapshots', 'comments', 'reviewComments', 'reviews', 'discussions'] as const;
 type Stage = (typeof STAGES)[number];
 /** A repo read this recently is fresh: a pass over quiet repos costs nothing. */
 export const FRESH_MS = 2 * 60 * 1000;
 
 /** How long a repo that keeps failing rests before it is tried again. */
 export const FAILING_REST_MS = 60 * 60 * 1000;
+/** Further GraphQL reads one discussion may take for its comments and replies past the first answer. */
+export const DISCUSSION_MORE = 6;
 
 class StopForNow extends Error {}
 
@@ -124,6 +141,21 @@ const bounded = (body: string | null | undefined) => {
   return text.length > BODY_MAX ? `${text.slice(0, BODY_MAX - 1)}…` : text;
 };
 const lostAccess = (e: unknown) => e instanceof GithubError && (e.status === 404 || e.status === 403) && !e.rateLimited;
+/** A failure that says nothing about the token: a 5xx, a 422. Rested and tried again. */
+const transient = (e: unknown) => e instanceof GithubError && !e.rateLimited && e.status !== 401 && !lostAccess(e);
+const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Where a stream's cursor goes after a page. Keyset on `updated_at`: the next read starts at the last
+ * time read (whatever is at that time is read again and lands as the same rows), so nothing moves
+ * from an unread page to a read one. Only a full page all at the time it started from moves by page.
+ */
+function advance(cursor: Stream, page: { updated_at: string }[], full: boolean): { next: Stream; done: boolean } {
+  const last = page.at(-1)?.updated_at;
+  if (!full) return { next: { since: last && last > cursor.since ? last : cursor.since, page: 1 }, done: true };
+  if (last && last > cursor.since) return { next: { since: last, page: 1 }, done: false };
+  return { next: { since: cursor.since, page: cursor.page + 1 }, done: false };
+}
 const senderOf = (user: GithubUser | null) => ({ senderRef: user ? String(user.id) : null, senderName: user ? user.login : null });
 
 export function parseBinding(options: Record<string, unknown>, now: Date): GithubBinding {
@@ -187,21 +219,48 @@ const DISCUSSIONS_QUERY = `query($owner: String!, $name: String!, $after: String
         id number title url body createdAt updatedAt closed
         author { login ... on User { databaseId } }
         comments(first: 50) {
-          totalCount
+          pageInfo { hasNextPage endCursor }
           nodes {
             id body url createdAt updatedAt author { login ... on User { databaseId } }
-            replies(first: 30) { totalCount nodes { id body url createdAt updatedAt author { login ... on User { databaseId } } } }
+            replies(first: 30) { pageInfo { hasNextPage endCursor } nodes { id body url createdAt updatedAt author { login ... on User { databaseId } } } }
           }
         }
       }
     }
   }
 }`;
+const MORE_COMMENTS_QUERY = `query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on Discussion {
+      comments(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id body url createdAt updatedAt author { login ... on User { databaseId } }
+          replies(first: 30) { pageInfo { hasNextPage endCursor } nodes { id body url createdAt updatedAt author { login ... on User { databaseId } } } }
+        }
+      }
+    }
+  }
+}`;
+const MORE_REPLIES_QUERY = `query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on DiscussionComment {
+      replies(first: 100, after: $after) { pageInfo { hasNextPage endCursor } nodes { id body url createdAt updatedAt author { login ... on User { databaseId } } } }
+    }
+  }
+}`;
+/** A repo by its node id: its current name, or nothing when the token cannot read it. */
+const REPO_BY_ID_QUERY = `query($id: ID!) {
+  node(id: $id) { ... on Repository { id nameWithOwner url isPrivate visibility hasDiscussionsEnabled isArchived } }
+}`;
+type GqlRepo = { id: string; nameWithOwner: string; url: string; isPrivate: boolean; visibility: string; hasDiscussionsEnabled: boolean; isArchived: boolean };
 type GqlAuthor = { login: string; databaseId?: number | null } | null;
 type GqlComment = { id: string; body: string; url: string; createdAt: string; updatedAt: string; author: GqlAuthor };
+type GqlPage = { hasNextPage: boolean; endCursor: string | null };
+type GqlTopComment = GqlComment & { replies: { pageInfo: GqlPage; nodes: GqlComment[] } };
 type GqlDiscussion = GqlComment & {
   number: number; title: string; closed: boolean;
-  comments: { totalCount: number; nodes: (GqlComment & { replies: { totalCount: number; nodes: GqlComment[] } })[] };
+  comments: { pageInfo: GqlPage; nodes: GqlTopComment[] };
 };
 const gqlSender = (author: GqlAuthor) => ({ senderRef: author ? String(author.databaseId ?? author.login) : null, senderName: author?.login ?? null });
 
@@ -226,7 +285,11 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     landed += answer.applied;
     return answer;
   };
-  /** Lands what is queued; a message whose thread has not landed gets its issue fetched and is sent again. */
+  /**
+   * Lands what is queued. A message whose thread has not landed gets its issue fetched, and each
+   * issue lands as soon as it is fetched, so a call that runs out keeps every thread it repaired.
+   * The messages are then sent again, never more than {@link BATCH} at a time.
+   */
   const flush = async (repo?: RepoProgress) => {
     while (pending.length) {
       const batch = pending.splice(0, BATCH);
@@ -238,10 +301,11 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
         const number = Number(thread.replace(/^#/, ''));
         if (channel !== repo.nodeId || !Number.isInteger(number)) continue;
         const issue = await gh.issue(repo.fullName, number).catch((e) => { if (e instanceof GithubError && (e.status === 404 || e.status === 410)) return null; throw e; });
-        if (issue) again.push(...issueChanges(channel, issue));
+        if (!issue) continue;
+        await land(issueChanges(channel, issue));
         again.push(...batch.filter((c) => 'thread' in c && c.channel === channel && c.thread === thread));
       }
-      if (again.length) await land(again);
+      for (let i = 0; i < again.length; i += BATCH) await land(again.slice(i, i + BATCH));
     }
   };
   const queue = async (changes: Change[], repo?: RepoProgress) => {
@@ -249,6 +313,50 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     if (pending.length >= BATCH) await flush(repo);
   };
   const checkTime = () => { if (now().getTime() - started > CALL_MS) throw new StopForNow(); };
+  const later = (ms: number) => new Date(now().getTime() + ms).toISOString();
+
+  /** A repo the listing (or a lookup) answered: its channel, and progress kept or begun. */
+  const adopt = async (repo: GithubRepo) => {
+    await queue([channelChange(repo)]);
+    const held = progress.repos[repo.node_id];
+    if (held) {
+      Object.assign(held, { fullName: repo.full_name, revoked: false });
+      // Discussions turned on since are read from now on; turned off, the stage is skipped.
+      held.discussions.enabled = repo.has_discussions !== false;
+      delete held.recheck;
+      return;
+    }
+    progress.repos[repo.node_id] = {
+      fullName: repo.full_name, nodeId: repo.node_id,
+      issues: fromStart(binding.backfillFrom), comments: fromStart(binding.backfillFrom), reviewComments: fromStart(binding.backfillFrom),
+      discussions: { since: binding.backfillFrom, after: null, newest: null, enabled: repo.has_discussions !== false }, reviews: [], caughtUp: false,
+      stage: 'issues', syncedAt: null,
+    };
+  };
+  const revoke = async (held: RepoProgress) => {
+    pending.length = 0;
+    await land([{ change: 'channel-revoked', externalId: held.nodeId }]);
+    held.revoked = true;
+    delete held.recheck;
+  };
+  /** A repo by its node id, whatever it is called now. Throws a 404 when the token cannot read it. */
+  const byId = async (nodeId: string): Promise<GithubRepo> => {
+    const answer = await gh.graphql<{ node: GqlRepo | null }>(REPO_BY_ID_QUERY, { id: nodeId });
+    const found = answer.data?.node;
+    if (!found?.nameWithOwner) throw graphqlFailure(answer.errors);
+    return {
+      node_id: found.id, full_name: found.nameWithOwner, html_url: found.url, private: found.isPrivate,
+      visibility: found.visibility.toLowerCase(), has_discussions: found.hasDiscussionsEnabled, archived: found.isArchived,
+    };
+  };
+  /** A named repo looked up by name: found, gone (`null`), or failing for now (`'later'`). */
+  const named = async (name: string): Promise<GithubRepo | null | 'later'> => {
+    try { return await gh.repo(name); } catch (e) {
+      if (lostAccess(e)) return null;
+      if (transient(e)) return 'later';
+      throw e;
+    }
+  };
 
   try {
     // ── Who the token is, and which repos it reads, once a day ──
@@ -258,11 +366,16 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       progress.user = { id: user.id, login: user.login, name: user.name ?? null };
       await land([{ change: 'source', accountRef: String(user.id), accountLabel: `@${user.login}`, receiverRef: String(user.id), receiverName: user.name || user.login }]);
       const listed: GithubRepo[] = [];
+      const retry: string[] = [];
       if (binding.repos) {
+        // Each name is looked up on its own: one failing for now does not stop the others, and is
+        // tried again later rather than taken for gone.
         for (const name of binding.repos) {
-          const repo = await gh.repo(name).catch((e) => { if (lostAccess(e)) return null; throw e; });
-          if (repo) listed.push(repo);
+          const repo = await named(name);
+          if (repo === 'later') retry.push(name);
+          else if (repo) listed.push(repo);
         }
+        progress.retryNames = retry.map((name) => ({ name, until: later(FAILING_REST_MS) }));
       } else {
         for (let page = 1; page <= 3 && listed.length < MAX_REPOS; page++) {
           const repos = await gh.repos(page);
@@ -272,34 +385,35 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       }
       const reached = listed.slice(0, MAX_REPOS);
       const seen = new Set(reached.map((r) => r.node_id));
-      // Not being listed is not lost access: the listing is capped at the most recently pushed
-      // repos, so a repo already known keeps being read, listed or not, and is revoked only when it
-      // answers 404 or 403 (`syncRepo`). Named repos are each read by name, so one missing here is
-      // no longer named or no longer readable.
-      if (binding.repos) {
-        for (const held of Object.values(progress.repos)) {
-          if (!seen.has(held.nodeId) && !held.revoked) {
-            await queue([{ change: 'channel-revoked', externalId: held.nodeId }]);
-            held.revoked = true;
-          }
+      for (const held of Object.values(progress.repos)) {
+        if (seen.has(held.nodeId) || held.revoked) continue;
+        if (binding.repos) {
+          // Named repos are each read by name, so one missing here is no longer named or no longer
+          // readable; one whose lookup failed for now is neither.
+          if (retry.some((name) => sameName(name, held.fullName))) continue;
+          await queue([{ change: 'channel-revoked', externalId: held.nodeId }]);
+          held.revoked = true;
+        } else {
+          // Not being listed is not lost access: the listing is capped at the most recently pushed
+          // repos. It is found again by its id before it is read (`syncRepo`).
+          held.recheck = true;
         }
       }
-      for (const repo of reached) {
-        const held = progress.repos[repo.node_id];
-        await queue([channelChange(repo)]);
-        if (held) { Object.assign(held, { fullName: repo.full_name, revoked: false }); delete held.recheck; }
-        else {
-          progress.repos[repo.node_id] = {
-            fullName: repo.full_name, nodeId: repo.node_id,
-            issues: fromStart(binding.backfillFrom), comments: fromStart(binding.backfillFrom), reviewComments: fromStart(binding.backfillFrom),
-            discussions: { since: binding.backfillFrom, after: null, newest: null, enabled: repo.has_discussions !== false }, reviews: [], caughtUp: false,
-            stage: 'issues', syncedAt: null,
-          };
-        }
-      }
+      for (const repo of reached) await adopt(repo);
       await flush();
       progress.checkedAt = new Date(started).toISOString();
       await save();
+    } else if (progress.retryNames?.length) {
+      const due = progress.retryNames.filter((r) => started >= Date.parse(r.until));
+      for (const retry of due) {
+        const repo = await named(retry.name);
+        if (repo === 'later') { retry.until = later(FAILING_REST_MS); continue; }
+        progress.retryNames = progress.retryNames.filter((r) => r !== retry);
+        if (repo) await adopt(repo);
+        else for (const held of Object.values(progress.repos)) if (!held.revoked && sameName(held.fullName, retry.name)) await revoke(held);
+        await flush();
+        await save();
+      }
     }
 
     const live = Object.values(progress.repos).filter((r) => !r.revoked);
@@ -317,6 +431,7 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       await syncRepo(repo);
       await save();
     }
+    await flush();
     return { landed, complete: live.every((r) => r.revoked || fresh(r)) };
   } catch (error) {
     if (error instanceof OutOfBudget || error instanceof StopForNow || (error instanceof GithubError && error.rateLimited)) {
@@ -327,34 +442,44 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     throw error;
   }
 
-  /** One repo, from the stage it stopped at, as far as the call allows. */
   /**
-   * One repo, stage by stage. A repo the token cannot read any more is revoked; one that fails some
-   * other way (a 422, a 5xx) rests for {@link FAILING_REST_MS} while the others carry on. Only a
-   * verdict on the token itself (401, out of requests) stops the call.
+   * One repo, stage by stage, from the stage it stopped at. A repo the token cannot read any more is
+   * revoked; one that fails some other way (a 422, a 5xx) rests for {@link FAILING_REST_MS} while the
+   * others carry on. Only a verdict on the token itself (401, out of requests) stops the call.
    */
   async function syncRepo(repo: RepoProgress): Promise<void> {
     const channel = repo.nodeId;
     try {
       if (repo.recheck) {
-        const found = await gh.repo(repo.fullName);
-        await queue([channelChange(found)]);
+        const found = await byId(repo.nodeId);
+        await adopt(found);
         await flush();
-        delete repo.recheck;
         await save();
       }
       while (true) {
         checkTime();
         const stage = repo.stage ?? 'issues';
-        try {
-          if (stage === 'issues') await issuesStage(repo, channel);
-          else if (stage === 'comments' || stage === 'reviewComments') await commentsStage(repo, channel, stage);
-          else if (stage === 'reviews') await reviewsStage(repo, channel);
-          else if (repo.discussions.enabled) await discussions(repo);
-        } catch (error) {
-          // 410: the repo has issues turned off (a fork, often). There is nothing in that stream.
-          if (!(error instanceof GithubError && error.status === 410)) throw error;
-          pending.length = 0;
+        const deniedUntil = repo.denied?.[stage];
+        if (!deniedUntil || started >= Date.parse(deniedUntil)) {
+          try {
+            if (stage === 'issues') await issuesStage(repo, channel);
+            else if (stage === 'snapshots') await snapshotsStage(repo);
+            else if (stage === 'comments' || stage === 'reviewComments') await commentsStage(repo, channel, stage);
+            else if (stage === 'reviews') await reviewsStage(repo, channel);
+            else if (repo.discussions.enabled) await discussions(repo);
+            if (repo.denied?.[stage]) delete repo.denied[stage];
+          } catch (error) {
+            pending.length = 0;
+            // 410: the repo has issues turned off (a fork, often). There is nothing in that stream.
+            if (error instanceof GithubError && error.status === 410) { /* next stage */ }
+            else if (lostAccess(error)) {
+              // Refused one stream: the token may lack that permission (pull requests, discussions)
+              // while still reading the repo. Only a repo its id no longer finds is lost; byId throws
+              // that 404 to the catch below. A stream refused is left alone until the next relist.
+              await adopt(await byId(repo.nodeId));
+              repo.denied = { ...repo.denied, [stage]: later(RELIST_MS) };
+            } else throw error;
+          }
         }
         const next = STAGES[STAGES.indexOf(stage) + 1];
         if (next) { repo.stage = next; await save(); continue; }
@@ -363,17 +488,10 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
         return;
       }
     } catch (error) {
-      if (lostAccess(error)) {
-        // The token cannot read this repo any more.
+      if (lostAccess(error)) { await revoke(repo); return; }
+      if (transient(error)) {
         pending.length = 0;
-        await land([{ change: 'channel-revoked', externalId: channel }]);
-        repo.revoked = true;
-        delete repo.recheck;
-        return;
-      }
-      if (error instanceof GithubError && !error.rateLimited && error.status !== 401) {
-        pending.length = 0;
-        repo.failing = { status: error.status, until: new Date(now().getTime() + FAILING_REST_MS).toISOString() };
+        repo.failing = { status: (error as GithubError).status, until: later(FAILING_REST_MS) };
         return;
       }
       throw error;
@@ -394,11 +512,26 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       }
       await queue(changes, repo);
       await flush(repo);
-      // Caught up: an issue that changed may have lost comments, so read them all again.
-      if (repo.caughtUp) for (const issue of page) if (issue.updated_at > readBefore) await snapshot(repo, issue.number);
-      if (page.length === 50) { repo.issues.page++; await save(); continue; }
-      repo.issues = { since: page.at(-1)?.updated_at ?? repo.issues.since, page: 1 };
-      return;
+      // Caught up: an issue that changed may have lost comments. Its comments are read again in the
+      // next stage, one issue at a time, so a call that runs out picks up from the next one.
+      if (repo.caughtUp) {
+        const snapshots = (repo.snapshots ??= []);
+        for (const issue of page) if (issue.updated_at > readBefore && !snapshots.includes(issue.number)) snapshots.push(issue.number);
+      }
+      const { next, done } = advance(repo.issues, page, page.length === 50);
+      repo.issues = next;
+      await save();
+      if (done) return;
+    }
+  }
+
+  async function snapshotsStage(repo: RepoProgress) {
+    const snapshots = repo.snapshots ?? [];
+    while (snapshots.length) {
+      checkTime();
+      await snapshot(repo, snapshots[0]!);
+      snapshots.shift();
+      await save();
     }
   }
 
@@ -413,40 +546,79 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
       await queue(page.map((c) => commentChange(channel, threadKey(numberFromUrl(kind === 'comment' ? c.issue_url : c.pull_request_url)), kind, c))
         .filter((c) => c.thread !== '#NaN'), repo);
       await flush(repo);
-      if (page.length === 100) { cursor.page++; await save(); continue; }
-      repo[stream] = { since: page.at(-1)?.updated_at ?? cursor.since, page: 1 };
-      return;
+      const { next, done } = advance(cursor, page, page.length === 100);
+      repo[stream] = next;
+      await save();
+      if (done) return;
     }
   }
 
+  /** Each pull request's reviews, every page of them, before it leaves the queue. */
   async function reviewsStage(repo: RepoProgress, channel: string) {
     while (repo.reviews.length) {
       checkTime();
       const number = repo.reviews[0]!;
-      const reviews = await gh.reviews(repo.fullName, number).catch((e) => { if (e instanceof GithubError && e.status === 404) return []; throw e; });
+      const page = repo.reviewPage ?? 1;
+      const reviews = await gh.reviews(repo.fullName, number, page).catch((e) => { if (e instanceof GithubError && e.status === 404) return []; throw e; });
       await queue(reviews.map((r) => reviewChange(channel, number, r)).filter((c): c is Change => !!c), repo);
       await flush(repo);
+      if (reviews.length === 100) { repo.reviewPage = page + 1; await save(); continue; }
       repo.reviews.shift();
+      delete repo.reviewPage;
       await save();
     }
   }
 
-  /** Every comment an issue has now; the landing erases the ones it no longer has. */
+  /**
+   * Every comment an issue has now, and the landing erases the ones it no longer has. Only an answer
+   * that came in one request is a snapshot: pages read apart can shift under a delete, so a comment
+   * still there could look gone. A longer thread lands what was read and erases nothing.
+   */
   async function snapshot(repo: RepoProgress, number: number) {
-    const present: string[] = [];
-    const changes: Change[] = [];
-    for (let page = 1; page <= 3; page++) {
-      const comments = await gh.commentsOf(repo.fullName, number, page);
-      for (const c of comments) { present.push(c.node_id); changes.push(commentChange(repo.nodeId, threadKey(number), 'comment', c)); }
-      if (comments.length < 100) {
-        await queue([...changes, { change: 'thread-snapshot', channel: repo.nodeId, thread: threadKey(number), kinds: ['comment'], present }], repo);
-        await flush(repo);
-        return;
-      }
-    }
-    // More than 300 comments: no snapshot, since a partial list would erase what it did not read.
+    const comments = await gh.commentsOf(repo.fullName, number, 1).catch((e) => {
+      // The issue itself is gone (deleted, or moved away): there is nothing to compare with.
+      if (e instanceof GithubError && (e.status === 404 || e.status === 410)) return null;
+      throw e;
+    });
+    if (!comments) return;
+    const changes: Change[] = comments.map((c) => commentChange(repo.nodeId, threadKey(number), 'comment', c));
+    if (comments.length < 100) changes.push({ change: 'thread-snapshot', channel: repo.nodeId, thread: threadKey(number), kinds: ['comment'], present: comments.map((c) => c.node_id) });
     await queue(changes, repo);
     await flush(repo);
+  }
+
+  /**
+   * A discussion's comments and replies past the first answer, cursor by cursor, up to
+   * {@link DISCUSSION_MORE} further reads. `whole` says everything was read, so a snapshot may erase.
+   */
+  async function restOf(node: GqlDiscussion): Promise<{ comments: GqlTopComment[]; replies: Map<string, GqlComment[]>; whole: boolean }> {
+    let more = 0;
+    const comments = [...node.comments.nodes];
+    let page = node.comments.pageInfo;
+    while (page.hasNextPage) {
+      if (more++ >= DISCUSSION_MORE) return { comments, replies: new Map(comments.map((c) => [c.id, c.replies.nodes])), whole: false };
+      const answer = await gh.graphql<{ node: { comments?: { pageInfo: GqlPage; nodes: GqlTopComment[] } } | null }>(MORE_COMMENTS_QUERY, { id: node.id, after: page.endCursor });
+      const next = answer.data?.node?.comments;
+      if (!next) throw graphqlFailure(answer.errors);
+      comments.push(...next.nodes);
+      page = next.pageInfo;
+    }
+    const replies = new Map<string, GqlComment[]>();
+    let whole = true;
+    for (const comment of comments) {
+      const list = [...comment.replies.nodes];
+      replies.set(comment.id, list);
+      let at = comment.replies.pageInfo;
+      while (at.hasNextPage) {
+        if (more++ >= DISCUSSION_MORE) { whole = false; break; }
+        const answer = await gh.graphql<{ node: { replies?: { pageInfo: GqlPage; nodes: GqlComment[] } } | null }>(MORE_REPLIES_QUERY, { id: comment.id, after: at.endCursor });
+        const next = answer.data?.node?.replies;
+        if (!next) throw graphqlFailure(answer.errors);
+        list.push(...next.nodes);
+        at = next.pageInfo;
+      }
+    }
+    return { comments, replies, whole };
   }
 
   async function discussions(repo: RepoProgress) {
@@ -454,11 +626,13 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     const d = repo.discussions;
     for (;;) {
       checkTime();
-      const answer = await gh.graphql<{ repository: { hasDiscussionsEnabled: boolean; discussions: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: GqlDiscussion[] } } | null }>(
+      const answer = await gh.graphql<{ repository: { hasDiscussionsEnabled: boolean; discussions: { pageInfo: GqlPage; nodes: GqlDiscussion[] } } | null }>(
         DISCUSSIONS_QUERY, { owner, name, after: d.after },
       );
       const repository = answer.data?.repository;
-      if (!repository || !repository.hasDiscussionsEnabled) { d.enabled = false; return; }
+      // No repository is a failure (rate limits are thrown by the client), never "no discussions".
+      if (!repository) throw graphqlFailure(answer.errors);
+      if (!repository.hasDiscussionsEnabled) { d.enabled = false; return; }
       let older = false;
       for (const node of repository.discussions.nodes) {
         if (node.updatedAt < d.since) { older = true; break; }
@@ -468,23 +642,23 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
           { change: 'thread', channel: repo.nodeId, externalId: thread, kind: 'discussion', title: node.title.slice(0, 500), url: node.url, state: node.closed ? 'closed' : 'open' },
           { change: 'message', channel: repo.nodeId, thread, externalId: `body:${node.id}`, kind: 'description', ...gqlSender(node.author), body: bounded(node.body), bodyFormat: 'markdown', url: node.url, sentAt: node.createdAt, sourceUpdatedAt: node.updatedAt },
         ];
+        const { comments, replies, whole } = await restOf(node);
         const present: string[] = [];
-        let whole = node.comments.totalCount <= node.comments.nodes.length;
-        for (const c of node.comments.nodes) {
+        for (const c of comments) {
           present.push(c.id);
           changes.push({ change: 'message', channel: repo.nodeId, thread, externalId: c.id, kind: 'comment', ...gqlSender(c.author), body: bounded(c.body), bodyFormat: 'markdown', url: c.url, sentAt: c.createdAt, sourceUpdatedAt: c.updatedAt });
-          if (c.replies.totalCount > c.replies.nodes.length) whole = false;
-          for (const r of c.replies.nodes) {
+          for (const r of replies.get(c.id) ?? []) {
             present.push(r.id);
             changes.push({ change: 'message', channel: repo.nodeId, thread, externalId: r.id, kind: 'reply', ...gqlSender(r.author), body: bounded(r.body), bodyFormat: 'markdown', url: r.url, sentAt: r.createdAt, sourceUpdatedAt: r.updatedAt });
           }
         }
         if (whole) changes.push({ change: 'thread-snapshot', channel: repo.nodeId, thread, kinds: ['comment', 'reply'], present });
+        // The thread lands before its messages, a batch at a time, and the snapshot last.
         await queue(changes, repo);
       }
       await flush(repo);
       const { hasNextPage, endCursor } = repository.discussions.pageInfo;
-      if (!older && hasNextPage) { d.after = endCursor; continue; }
+      if (!older && hasNextPage) { d.after = endCursor; await save(); continue; }
       // The walk reached what it had read before: next time, stop at the newest seen now.
       Object.assign(d, { since: d.newest ?? d.since, after: null, newest: null });
       return;

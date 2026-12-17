@@ -20,7 +20,7 @@ export interface GithubClientOptions {
 
 export interface GithubUser { id: number; login: string; name?: string | null; type?: string }
 export interface GithubRepo {
-  id: number; node_id: string; full_name: string; html_url: string; private: boolean; visibility?: string;
+  id?: number; node_id: string; full_name: string; html_url: string; private: boolean; visibility?: string;
   has_discussions?: boolean; archived?: boolean;
 }
 export interface GithubIssue {
@@ -90,10 +90,31 @@ export function createGithubClient(options: GithubClientOptions) {
       call<GithubComment[]>(`${repoPath(fullName)}/issues/${number}/comments?${query({ page, per_page: 100 })}`),
     reviewComments: (fullName: string, since: string, page: number) =>
       call<GithubComment[]>(`${repoPath(fullName)}/pulls/comments?${query({ sort: 'updated', direction: 'asc', since, page, per_page: 100 })}`),
-    reviews: (fullName: string, number: number) => call<GithubReview[]>(`${repoPath(fullName)}/pulls/${number}/reviews?per_page=100`),
-    graphql: <T>(query: string, variables: Record<string, unknown>) =>
-      call<{ data?: T; errors?: { message: string; type?: string }[] }>('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }) }),
+    /** A pull request's reviews, oldest first, a page at a time. */
+    reviews: (fullName: string, number: number, page = 1) => call<GithubReview[]>(`${repoPath(fullName)}/pulls/${number}/reviews?${query({ per_page: 100, page })}`),
+    /**
+     * GitHub answers a GraphQL rate limit with a 200 and an `errors` list. That is thrown as the rate
+     * limit it is, so no caller mistakes a missing answer for a missing feature.
+     */
+    graphql: async <T>(query: string, variables: Record<string, unknown>) => {
+      const answer = await call<{ data?: T | null; errors?: GraphqlError[] }>('/graphql', { method: 'POST', body: JSON.stringify({ query, variables }) });
+      if (answer.errors?.some((e) => e.type === 'RATE_LIMITED')) throw new GithubError('GitHub answered a GraphQL rate limit', 429, true);
+      return answer;
+    },
   };
 }
 
 export type GithubClient = ReturnType<typeof createGithubClient>;
+
+export interface GraphqlError { message: string; type?: string }
+
+/**
+ * A GraphQL answer that came back without what was asked, as the REST status it stands for: not
+ * found (404) and forbidden (403) say what the token may read, anything else is a failure to retry.
+ * GitHub's message is never passed on.
+ */
+export function graphqlFailure(errors: GraphqlError[] | undefined): GithubError {
+  const types = new Set((errors ?? []).map((e) => e.type));
+  const status = types.has('NOT_FOUND') || !errors?.length ? 404 : types.has('FORBIDDEN') ? 403 : 502;
+  return new GithubError(`GitHub's GraphQL answered ${[...types].join(', ') || 'nothing'}`, status);
+}

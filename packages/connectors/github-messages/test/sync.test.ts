@@ -13,7 +13,7 @@ import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { driveManifest, driveModule, DRIVE_PERM } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { githubMessagesConnectorDefinition, GITHUB_MESSAGES_PROVIDER } from '../src/vertical.js';
-import { FAILING_REST_MS, MAX_REPOS, syncGithubMessages } from '../src/sync.js';
+import { DISCUSSION_MORE, FAILING_REST_MS, MAX_REPOS, syncGithubMessages } from '../src/sync.js';
 import { API, FakeGithub, MAYA, NARROW_TOKEN, SAM, TOKEN, nodeId } from './fake-github.js';
 
 const dirs: string[] = [];
@@ -293,6 +293,204 @@ describe('landing a person\'s GitHub', () => {
     garden(w.gh);
     (w.ctx as { secret: Record<string, string> }).secret = { token: 'github_pat_revoked' };
     await expect(w.sweep()).rejects.toThrow(/401/);
+  });
+});
+
+describe('reading GitHub without losing or wrongly erasing anything', () => {
+  const drain = async (w: Awaited<ReturnType<typeof world>>, budget?: number, calls = 30) => {
+    for (let i = 0; i < calls; i++) {
+      const result = await syncGithubMessages(w.ctx, { apiBase: API, now: () => w.clock.now, ...(budget ? { budget } : {}) });
+      if (result.complete) return i + 1;
+    }
+    throw new Error('never caught up');
+  };
+  const messagesOf = async (w: Awaited<ReturnType<typeof world>>) =>
+    (await w.mine.invoke<{ sources: { messages: number }[] }>('drive/message-sources', {})).sources[0]!.messages;
+
+  it('keeps a readable repo whose pull requests the token may not read, and asks for them only once a day', async () => {
+    const w = await world();
+    const { repo } = garden(w.gh);
+    repo.deny = ['/pulls'];
+    expect(await w.sweep()).toMatchObject({ more: false });
+    const issue = await w.thread('Watering schedule drifts');
+    expect(issue.messages_in_order).toHaveLength(3);
+    expect((await w.threads()).find((e) => e.title === 'Add drip irrigation')?.channel.state).toBe('active');
+    const asked = () => w.gh.requests.filter((r) => r.endsWith('/repos/example-org/garden/pulls/comments')).length;
+    expect(asked()).toBe(1);
+    w.clock.now = new Date('2026-12-10T12:10:00Z');
+    await w.sweep();
+    expect(asked()).toBe(1);
+  });
+
+  it('does not take comments that shifted between two pages for deleted', async () => {
+    const w = await world();
+    const repo = w.gh.repo('garden');
+    const issue = w.gh.issue(repo, { at: '2026-12-01T09:00:00Z', title: 'Busy thread' });
+    for (let i = 0; i < 101; i++) w.gh.comment(repo, issue, { at: `2026-12-02T${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00Z`, body: `Synthetic comment ${i}` });
+    await w.sweep();
+    expect((await w.thread('Busy thread')).messages_in_order).toHaveLength(102);
+    // The issue changes; while its comments are read again, the first is deleted between two pages.
+    issue.updated_at = '2026-12-10T09:00:00Z';
+    w.gh.afterAnswer = (request, url) => {
+      if (request.endsWith(`/issues/${issue.number}/comments`) && url.searchParams.get('page') === '1') {
+        w.gh.comments.get(repo.full_name)!.shift();
+        w.gh.afterAnswer = () => {};
+      }
+    };
+    w.clock.now = new Date('2026-12-10T12:10:00Z');
+    await w.sweep();
+    const last = (await w.thread('Busy thread')).messages_in_order.find((m) => m.body === 'Synthetic comment 100');
+    expect(last).toMatchObject({ deleted_at: null });
+  });
+
+  it('does not skip an issue that moved onto a page already read', async () => {
+    const w = await world();
+    const repo = w.gh.repo('garden');
+    for (let i = 0; i < 51; i++) w.gh.issue(repo, { at: `2026-12-01T09:${String(i).padStart(2, '0')}:00Z` });
+    // The first call reads one page of issues, then runs out.
+    await syncGithubMessages(w.ctx, { apiBase: API, now: () => w.clock.now, budget: 3 });
+    expect((await w.threads()).length).toBe(50);
+    // The first issue is edited: it moves to the end, and the 51st moves up onto the first page.
+    w.gh.issues.get(repo.full_name)![0]!.updated_at = '2026-12-09T09:00:00Z';
+    await drain(w);
+    expect((await w.threads()).map((e) => e.title)).toContain('Synthetic issue 51');
+  });
+
+  it('reads a repo that left the listing by its id, not under a name another repo has taken', async () => {
+    const w = await world();
+    for (let i = 0; i < MAX_REPOS; i++) w.gh.issue(w.gh.repo(`plot-${i}`), { at: '2026-12-01T09:00:00Z', title: `Plot ${i}` });
+    await drain(w);
+    // plot-0 is renamed and drops out of the listing; a new repo takes its old name.
+    const moved = w.gh.repos[0]!;
+    moved.full_name = 'example-org/plot-0-moved';
+    w.gh.issues.set(moved.full_name, w.gh.issues.get('example-org/plot-0')!);
+    w.gh.comments.set(moved.full_name, w.gh.comments.get('example-org/plot-0')!);
+    w.gh.reviews.set(moved.full_name, w.gh.reviews.get('example-org/plot-0')!);
+    w.gh.discussions.set(moved.full_name, w.gh.discussions.get('example-org/plot-0')!);
+    for (let i = 0; i < 4; i++) w.gh.repo(`bed-${i}`);
+    w.gh.issue(w.gh.repo('plot-0'), { at: '2026-12-11T09:00:00Z', title: 'Not Plot 0' });
+    w.clock.now = new Date('2026-12-12T12:00:00Z');
+    await drain(w);
+    const listed = await w.threads();
+    expect(listed.filter((e) => e.title === 'Not Plot 0')).toHaveLength(1);
+    expect(listed.find((e) => e.title === 'Not Plot 0')?.channel.name).toBe('example-org/plot-0');
+    expect(listed.find((e) => e.title === 'Plot 0')?.channel).toMatchObject({ name: 'example-org/plot-0-moved', state: 'active' });
+  });
+
+  it('reads every page of a pull request\'s reviews', async () => {
+    const w = await world();
+    const repo = w.gh.repo('garden');
+    const pull = w.gh.issue(repo, { at: '2026-12-01T09:00:00Z', title: 'Much reviewed', pull: { merged_at: null } });
+    for (let i = 0; i < 101; i++) w.gh.review(repo, pull, { at: '2026-12-02T09:00:00Z', body: `Synthetic review ${i}`, state: 'COMMENTED' });
+    await w.sweep();
+    expect((await w.thread('Much reviewed')).messages_in_order.filter((m) => m.kind === 'review')).toHaveLength(101);
+  });
+
+  it('takes a GraphQL rate limit for a pause, not for discussions turned off', async () => {
+    const w = await world();
+    const { notes } = garden(w.gh);
+    w.gh.repos = [notes];
+    w.gh.graphqlLimited = true;
+    expect(await w.sweep()).toMatchObject({ more: true });
+    w.gh.graphqlLimited = false;
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).map((e) => e.title)).toContain('Seed swap ideas');
+  });
+
+  it('reads every comment and reply of a long discussion before it erases anything', async () => {
+    const w = await world();
+    const notes = w.gh.repo('notes', { private: false, visibility: 'public', has_discussions: true });
+    const d = w.gh.discussion(notes, { at: '2026-12-05T09:00:00Z', title: 'Long talk' });
+    for (let i = 0; i < 60; i++) {
+      d.comments.push({ id: nodeId('DC'), body: `Synthetic comment ${i}`, author: SAM, createdAt: '2026-12-05T10:00:00Z', updatedAt: '2026-12-05T10:00:00Z', replies: [] });
+    }
+    for (let i = 0; i < 35; i++) d.comments[59]!.replies.push({ id: nodeId('DR'), body: `Synthetic reply ${i}`, author: MAYA, createdAt: '2026-12-05T11:00:00Z', updatedAt: '2026-12-05T11:00:00Z' });
+    await w.sweep();
+    expect((await w.thread('Long talk')).messages_in_order).toHaveLength(1 + 60 + 35);
+    // One that needs more reads than allowed lands what it read and erases nothing.
+    for (let i = 0; i < 60; i++) for (let j = 0; j < 31; j++) d.comments[i]!.replies.push({ id: nodeId('DR'), body: `More ${i}.${j}`, author: SAM, createdAt: '2026-12-05T12:00:00Z', updatedAt: '2026-12-05T12:00:00Z' });
+    d.updatedAt = '2026-12-10T09:00:00Z';
+    w.clock.now = new Date('2026-12-10T12:10:00Z');
+    await w.sweep();
+    const read = await w.thread('Long talk');
+    expect(read.messages_in_order.filter((m) => m.deleted_at)).toEqual([]);
+    expect(DISCUSSION_MORE).toBeGreaterThan(0);
+  });
+
+  it('keeps every thread it repaired when a call runs out mid-repair', async () => {
+    const w = await world({ backfillDays: 3 });
+    const repo = w.gh.repo('garden');
+    for (let i = 0; i < 6; i++) {
+      const old = w.gh.issue(repo, { at: '2026-11-01T09:00:00Z', title: `Old ${i}` });
+      const c = w.gh.comment(repo, old, { at: '2026-11-01T10:00:00Z', body: `Old comment ${i}` });
+      c.updated_at = `2026-12-09T10:0${i}:00Z`;
+      old.updated_at = '2026-11-01T10:00:00Z';
+    }
+    // Three requests a call: never enough to repair all six threads in one.
+    await drain(w, 3);
+    expect((await w.threads()).length).toBe(6);
+  });
+
+  it('repairs a thread with ninety-nine new comments without sending more than a batch', async () => {
+    const w = await world({ backfillDays: 3 });
+    const repo = w.gh.repo('garden');
+    const old = w.gh.issue(repo, { at: '2026-11-01T09:00:00Z', title: 'Old and busy' });
+    for (let i = 0; i < 99; i++) {
+      const c = w.gh.comment(repo, old, { at: '2026-11-01T10:00:00Z', body: `Comment ${i}` });
+      c.updated_at = `2026-12-09T10:${String(i % 60).padStart(2, '0')}:${String(Math.floor(i / 60)).padStart(2, '0')}Z`;
+    }
+    old.updated_at = '2026-11-01T10:00:00Z';
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.thread('Old and busy')).messages_in_order).toHaveLength(100);
+  });
+
+  it('reads past a named repo that fails for now, tries it again later, and does not revoke it', async () => {
+    const w = await world({ repos: ['example-org/broken', 'example-org/garden'] });
+    const broken = w.gh.repo('broken', { failLookup: 502 });
+    w.gh.issue(broken, { at: '2026-12-03T09:00:00Z', title: 'Behind a 502' });
+    garden(w.gh);
+    expect(await w.sweep()).toMatchObject({ more: false });
+    expect((await w.threads()).map((e) => e.title)).toContain('Watering schedule drifts');
+    broken.failLookup = undefined;
+    w.clock.now = new Date(w.clock.now.getTime() + FAILING_REST_MS + 60_000);
+    await w.sweep();
+    expect((await w.threads()).find((e) => e.title === 'Behind a 502')?.channel.state).toBe('active');
+    // Known now, it fails its lookup at the next daily relist: it is kept, not revoked.
+    broken.failLookup = 503;
+    w.clock.now = new Date('2026-12-12T12:00:00Z');
+    await w.sweep();
+    expect((await w.threads()).find((e) => e.title === 'Behind a 502')?.channel.state).toBe('active');
+  });
+
+  it('starts reading discussions a repo turned on after its first read', async () => {
+    const w = await world();
+    const notes = w.gh.repo('notes', { has_discussions: false });
+    await w.sweep();
+    notes.has_discussions = true;
+    w.gh.discussion(notes, { at: '2026-12-11T09:00:00Z', title: 'Now with discussions' });
+    w.clock.now = new Date('2026-12-12T12:00:00Z');
+    await w.sweep();
+    expect((await w.threads()).map((e) => e.title)).toContain('Now with discussions');
+  });
+
+  it('carries on reading changed issues again where the last call stopped', async () => {
+    const w = await world();
+    const repo = w.gh.repo('garden');
+    const issues = [0, 1, 2, 3].map((i) => w.gh.issue(repo, { at: `2026-12-01T0${i}:00:00Z`, title: `Bed ${i}` }));
+    for (const issue of issues) for (let j = 0; j < 2; j++) w.gh.comment(repo, issue, { at: `2026-12-02T0${issue.number}:0${j}:00Z`, body: `On ${issue.number}: ${j}` });
+    await w.sweep();
+    const before = await messagesOf(w);
+    // Every issue loses a comment; reading them all again takes more than one call can do.
+    for (const issue of issues) {
+      const list = w.gh.comments.get(repo.full_name)!;
+      list.splice(list.findIndex((c) => c.number === issue.number), 1);
+      issue.updated_at = '2026-12-10T09:00:00Z';
+    }
+    w.clock.now = new Date('2026-12-10T12:10:00Z');
+    await drain(w, 3);
+    const erased = (await Promise.all(issues.map((i) => w.thread(i.title)))).flatMap((t) => t.messages_in_order.filter((m) => m.deleted_at));
+    expect(erased).toHaveLength(4);
+    expect(before).toBe(12);
   });
 });
 

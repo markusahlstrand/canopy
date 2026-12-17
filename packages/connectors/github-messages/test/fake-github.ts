@@ -10,7 +10,7 @@ type User = { id: number; login: string; name: string | null };
 export const MAYA: User = { id: 1001, login: 'maya-example', name: 'Maya Example' };
 export const SAM: User = { id: 2002, login: 'sam-sample', name: 'Sam Sample' };
 
-interface Repo { id: number; node_id: string; full_name: string; private: boolean; visibility: string; has_discussions: boolean; readable: boolean; archived?: boolean; pushed: number; issuesDisabled?: boolean; failWith?: number }
+interface Repo { id: number; node_id: string; full_name: string; private: boolean; visibility: string; has_discussions: boolean; readable: boolean; archived?: boolean; pushed: number; issuesDisabled?: boolean; failWith?: number; failLookup?: number; deny?: string[] }
 interface Issue { number: number; node_id: string; title: string; body: string; user: User; state: string; created_at: string; updated_at: string; pull?: { merged_at: string | null } }
 interface Comment { node_id: string; number: number; body: string; user: User; created_at: string; updated_at: string; review?: boolean }
 interface Review { node_id: string; number: number; body: string; user: User; state: string; submitted_at: string }
@@ -28,6 +28,10 @@ export class FakeGithub {
   requests: string[] = [];
   /** After this many requests, every answer is a rate limit. */
   limitAfter = Infinity;
+  /** GraphQL answers a rate limit the way GitHub does: a 200 with an `errors` list and no data. */
+  graphqlLimited = false;
+  /** Called after each answer, with the request it answered: a test changes GitHub between two reads. */
+  afterAnswer: (request: string, url: URL) => void = () => {};
   /** The repos {@link NARROW_TOKEN} reads. */
   narrow = new Set<string>();
   private pushes = 0;
@@ -66,7 +70,14 @@ export class FakeGithub {
 
   fetch = async (input: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}) => {
     const url = new URL(input);
-    this.requests.push(`${init.method ?? 'GET'} ${url.host}${url.pathname}`);
+    const request = `${init.method ?? 'GET'} ${url.host}${url.pathname}`;
+    this.requests.push(request);
+    const answered = this.answer(url, init);
+    this.afterAnswer(request, url);
+    return answered;
+  };
+
+  private answer(url: URL, init: { method?: string; headers?: Record<string, string>; body?: unknown }) {
     if (this.requests.length > this.limitAfter) return answer(403, { message: 'API rate limit exceeded for user.' });
     if (url.host !== 'api.github.com') return answer(599, { message: 'unexpected host' });
     const narrow = init.headers?.authorization === `Bearer ${NARROW_TOKEN}`;
@@ -81,12 +92,14 @@ export class FakeGithub {
 
     if (path === '/user') return answer(200, MAYA);
     if (path === '/user/repos') return answer(200, paged([...this.repos].filter(reads).sort((a, b) => b.pushed - a.pushed).map(repoJson)));
-    if (path === '/graphql') return answer(200, this.graphql(JSON.parse(String(init.body)), reads));
+    if (path === '/graphql') return answer(200, this.graphqlLimited ? { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } : this.graphql(JSON.parse(String(init.body)), reads));
     if ((m = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path))) {
       const repo = this.repos.find((r) => r.full_name === decodeURIComponent(m![1]!));
       if (!repo || !reads(repo)) return answer(404, { message: 'Not Found' });
       const rest = m[2] ?? '';
+      if (repo.failLookup && rest === '') return answer(repo.failLookup, { message: 'Server Error' });
       if (repo.failWith && rest !== '') return answer(repo.failWith, { message: 'Server Error' });
+      if (repo.deny?.some((prefix) => rest.startsWith(prefix))) return answer(403, { message: 'Resource not accessible by personal access token' });
       if (repo.issuesDisabled && rest.startsWith('/issues')) return answer(410, { message: 'Issues are disabled for this repo' });
       const name = repo.full_name;
       const byUpdated = <T extends { updated_at: string }>(items: T[]) => items.filter((i) => i.updated_at >= since).sort((a, b) => a.updated_at.localeCompare(b.updated_at));
@@ -99,31 +112,64 @@ export class FakeGithub {
       if (rest === '/issues/comments') return answer(200, paged(byUpdated(this.comments.get(name)!.filter((c) => !c.review))).map((c) => commentJson(repo, c)));
       if ((m = /^\/issues\/(\d+)\/comments$/.exec(rest))) return answer(200, paged(this.comments.get(name)!.filter((c) => !c.review && c.number === Number(m![1]))).map((c) => commentJson(repo, c)));
       if (rest === '/pulls/comments') return answer(200, paged(byUpdated(this.comments.get(name)!.filter((c) => c.review))).map((c) => commentJson(repo, c)));
-      if ((m = /^\/pulls\/(\d+)\/reviews$/.exec(rest))) return answer(200, this.reviews.get(name)!.filter((r) => r.number === Number(m![1])).map((r) => ({ id: 1, node_id: r.node_id, body: r.body, html_url: `https://github.com/${name}/pull/${r.number}#review`, user: r.user, state: r.state, submitted_at: r.submitted_at })));
+      if ((m = /^\/pulls\/(\d+)\/reviews$/.exec(rest))) return answer(200, paged(this.reviews.get(name)!.filter((r) => r.number === Number(m![1]))).map((r) => ({ id: 1, node_id: r.node_id, body: r.body, html_url: `https://github.com/${name}/pull/${r.number}#review`, user: r.user, state: r.state, submitted_at: r.submitted_at })));
     }
     return answer(404, { message: 'Not Found' });
   };
 
-  private graphql(body: { variables: { owner: string; name: string; after: string | null } }, reads: (r: Repo) => boolean) {
-    const repo = this.repos.find((r) => r.full_name === `${body.variables.owner}/${body.variables.name}`);
-    if (!repo || !reads(repo)) return { data: { repository: null } };
-    const all = [...this.discussions.get(repo.full_name)!].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-    const start = body.variables.after ? Number(body.variables.after) : 0;
-    const nodes = all.slice(start, start + 10);
+  private graphql(body: { query: string; variables: { owner?: string; name?: string; after?: string | null; id?: string } }, reads: (r: Repo) => boolean) {
     const author = (u: User) => ({ login: u.login, databaseId: u.id });
+    const firstOf = (field: string, fallback: number) => Number(new RegExp(`${field}\\(first: (\\d+)`).exec(body.query)?.[1] ?? fallback);
+    const page = <T>(items: T[], first: number, after: string | null | undefined) => {
+      const start = after ? Number(after) : 0;
+      return { pageInfo: { hasNextPage: start + first < items.length, endCursor: String(start + first) }, slice: items.slice(start, start + first) };
+    };
+    type Reply = Discussion['comments'][number]['replies'][number];
+    const replyJson = (repo: Repo, d: Discussion, r: Reply) => ({ id: r.id, body: r.body, url: `https://github.com/${repo.full_name}/discussions/${d.number}#${r.id}`, createdAt: r.createdAt, updatedAt: r.updatedAt, author: author(r.author) });
+    const repliesJson = (repo: Repo, d: Discussion, c: Discussion['comments'][number], first: number, after?: string | null) => {
+      const { pageInfo, slice } = page(c.replies, first, after);
+      return { pageInfo, nodes: slice.map((r) => replyJson(repo, d, r)) };
+    };
+    const commentsJson = (repo: Repo, d: Discussion, first: number, after?: string | null) => {
+      const { pageInfo, slice } = page(d.comments, first, after);
+      return { pageInfo, nodes: slice.map((c) => ({
+        id: c.id, body: c.body, url: `https://github.com/${repo.full_name}/discussions/${d.number}#${c.id}`, createdAt: c.createdAt, updatedAt: c.updatedAt, author: author(c.author),
+        replies: repliesJson(repo, d, c, firstOf('replies', 30)),
+      })) };
+    };
+    const notFound = { data: { node: null }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a node' }] };
+
+    if (body.variables.id) {
+      const id = body.variables.id;
+      if (body.query.includes('... on Repository')) {
+        const repo = this.repos.find((r) => r.node_id === id);
+        if (!repo || !reads(repo)) return notFound;
+        return { data: { node: { id: repo.node_id, nameWithOwner: repo.full_name, url: `https://github.com/${repo.full_name}`, isPrivate: repo.private, visibility: repo.visibility.toUpperCase(), hasDiscussionsEnabled: repo.has_discussions, isArchived: repo.archived ?? false } } };
+      }
+      for (const repo of this.repos.filter(reads)) {
+        for (const d of this.discussions.get(repo.full_name)!) {
+          if (d.id === id && body.query.includes('... on Discussion ')) return { data: { node: { comments: commentsJson(repo, d, firstOf('comments', 100), body.variables.after) } } };
+          const c = d.comments.find((x) => x.id === id);
+          if (c && body.query.includes('... on DiscussionComment')) return { data: { node: { replies: repliesJson(repo, d, c, firstOf('replies', 100), body.variables.after) } } };
+        }
+      }
+      return notFound;
+    }
+
+    const repo = this.repos.find((r) => r.full_name === `${body.variables.owner}/${body.variables.name}`);
+    if (!repo || !reads(repo)) return { data: { repository: null }, errors: [{ type: 'NOT_FOUND', message: 'Could not resolve to a Repository' }] };
+    const all = [...this.discussions.get(repo.full_name)!].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const { pageInfo, slice } = page(all, 10, body.variables.after);
     return {
       data: {
         repository: {
           hasDiscussionsEnabled: repo.has_discussions,
           discussions: {
-            pageInfo: { hasNextPage: start + 10 < all.length, endCursor: String(start + 10) },
-            nodes: nodes.map((d) => ({
+            pageInfo,
+            nodes: slice.map((d) => ({
               id: d.id, number: d.number, title: d.title, url: `https://github.com/${repo.full_name}/discussions/${d.number}`, body: d.body,
               createdAt: d.createdAt, updatedAt: d.updatedAt, closed: d.closed, author: author(d.author),
-              comments: { totalCount: d.comments.length, nodes: d.comments.map((c) => ({
-                id: c.id, body: c.body, url: `https://github.com/${repo.full_name}/discussions/${d.number}#${c.id}`, createdAt: c.createdAt, updatedAt: c.updatedAt, author: author(c.author),
-                replies: { totalCount: c.replies.length, nodes: c.replies.map((r) => ({ id: r.id, body: r.body, url: `https://github.com/${repo.full_name}/discussions/${d.number}#${r.id}`, createdAt: r.createdAt, updatedAt: r.updatedAt, author: author(r.author) })) },
-              })) },
+              comments: commentsJson(repo, d, firstOf('comments', 50)),
             })),
           },
         },
