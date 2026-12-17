@@ -182,13 +182,13 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   return (
     <>
       <div className="tools calendar-toolbar">
-        <div className="tools">
+        <div className="tabs" role="group" aria-label="Calendar view">
           {modes.map((m) => (
             <wa-button
               size="small"
               key={m}
               variant={mode === m ? 'brand' : 'neutral'}
-              appearance={mode === m ? 'filled' : 'outlined'}
+              appearance={mode === m ? 'filled' : 'plain'}
               aria-pressed={mode === m ? 'true' : 'false'}
               onClick={() => go(m, day)}
             >

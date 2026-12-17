@@ -178,7 +178,8 @@ h2 {
 h2 > svg {
   color: var(--wa-color-brand-on-quiet);
 }
-h2 > small {
+h2 > small,
+h2 > button > small {
   padding: 1px 7px;
   border-radius: 6px;
   background: var(--wa-color-neutral-fill-normal);
@@ -195,15 +196,49 @@ small,
 .overdue {
   color: var(--wa-color-danger-on-quiet);
 }
+/* Lists are hairline rows on the canvas, like the handover's inbox and task lists. */
 .panel {
   background: var(--wa-color-surface-default);
-  border: 1px solid var(--wa-color-surface-border);
-  border-radius: var(--wa-border-radius-l);
-  box-shadow: var(--wa-shadow-m);
+  border-block: 1px solid var(--wa-color-surface-border);
 }
 .row,
 .editor {
-  padding: var(--wa-space-m);
+  padding: 15px 6px;
+}
+.panel > .editor:first-child {
+  border-top: 0;
+}
+
+/* Tab bars: the chosen view in mint, the rest as quiet text. Web Awesome tabs use
+   variant brand + appearance filled when chosen and appearance plain otherwise. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block: 15px;
+}
+.tabs > button {
+  min-height: var(--canopy-touch);
+  padding: 7px 12px;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+.tabs > button:hover {
+  background: var(--wa-color-neutral-fill-normal);
+  color: var(--wa-color-text-normal);
+}
+.tabs > button[aria-pressed='true'] {
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+  font-weight: 550;
+}
+.tabs > wa-button[appearance='plain'] {
+  --wa-color-on-quiet: var(--wa-color-text-quiet);
 }
 .row + .row,
 .editor {
@@ -298,7 +333,7 @@ dialog.side-panel {
     font-size: 2rem;
   }
   .row {
-    padding: var(--wa-space-s);
+    padding: 12px 4px;
   }
   dialog {
     padding: 20px;

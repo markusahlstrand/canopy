@@ -61,7 +61,6 @@
   }
 }
 .task-section {
-  .task-nav,
   .task-add {
     display: flex;
     gap: var(--wa-space-xs);
