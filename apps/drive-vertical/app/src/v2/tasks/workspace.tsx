@@ -200,12 +200,13 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
       {data && (
         <>
           {project && (
-            <div className="task-nav">
+            <div className="task-nav tabs" role="group" aria-label="Project view">
               {['Tasks', 'Buy', 'Timeline', 'Research'].map((v) => (
                 <wa-button
                   key={v}
                   size="small"
-                  appearance={view === v ? 'filled' : 'outlined'}
+                  aria-pressed={view === v ? 'true' : 'false'}
+                  appearance={view === v ? 'filled' : 'plain'}
                   variant={view === v ? 'brand' : 'neutral'}
                   onClick={() => setView(v)}
                 >

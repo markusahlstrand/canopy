@@ -329,6 +329,10 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
   await page.getByRole('button', { name: /June exhibition/ }).click();
   await button(page, 'Timeline').click();
   await expect(page.getByText('◆ Send final artwork')).toBeVisible();
+  const projectView = page.getByRole('group', { name: 'Project view' });
+  await expect(projectView).toHaveCSS('display', 'flex');
+  await expect(projectView).toHaveCSS('margin-bottom', '15px');
+  await expect(projectView.locator('wa-button[aria-pressed="true"]')).toHaveText('Timeline');
   await shot(page, info.project.name, 'timeline');
   await button(page, 'Buy').click();
   await field(page, 'Shopping item').fill('Drawing board');
