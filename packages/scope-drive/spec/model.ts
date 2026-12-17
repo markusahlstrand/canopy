@@ -1203,11 +1203,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     permission: 'drive:read',
     input: z.object({
       limit: z.number().int().min(1).max(500).optional(),
-      facts: z.enum(['entity', 'document']).optional(), afterSubject: z.string().optional(),
+      facts: z.enum(['entity', 'document']).optional(), afterFacts: z.string().optional(),
     }),
     output: z.object({
       entities: z.array(graphEntitySummary), canMerge: z.boolean(),
-      groups: z.array(factGroup).optional(), nextSubject: z.string().optional(),
+      groups: z.array(factGroup).optional(), nextFacts: z.string().optional(), scanLimited: z.boolean().optional(),
     }),
     http: { method: 'GET', path: '/graph/entities' },
   },

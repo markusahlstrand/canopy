@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { graphHandlers } from '../src/graph.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -104,6 +106,35 @@ describe('grouped facts', () => {
       { ...first, subject: { ...subject, entity: { ...subject.entity, id: 'another' } } }]);
     expect(groups.map(g => g.claims.length)).toEqual([2, 1, 1, 1, 1, 1]);
   });
+  it('bounds unauthorized file checks and resumes without disclosing a hidden subject or claim ID', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, id, status, file_id, predicate, object_kind, object_value);
+        CREATE TABLE drive_files (id PRIMARY KEY, name, state);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1000)
+        INSERT INTO drive_files SELECT 'hidden-' || i, 'Private', 'live' FROM n;
+        INSERT INTO drive_files VALUES ('visible', 'Public', 'live');
+        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files;`);
+      let checks = 0;
+      const list = graphHandlers['drive/graph-entities'];
+      const ctx = {
+        sql: { query: (sql: string, args: string[]) => db.prepare(sql).all(...args) },
+        check: async (_perm: string, file?: {entityId:string}) => {
+          if (file) checks++;
+          return { allowed: !file || file.entityId === 'visible' };
+        },
+      } as unknown as Parameters<typeof list>[0];
+      const first = await list(ctx, { facts: 'document' });
+      expect(checks).toBe(1000);
+      expect(first).toMatchObject({ groups: [], scanLimited: true });
+      expect(JSON.stringify(first)).not.toContain('hidden-');
+      if (!('nextFacts' in first)) throw new Error('Missing continuation');
+      const second = await list(ctx, { facts: 'document', afterFacts: first.nextFacts });
+      expect(second).toMatchObject({ groups: [{ documents: 1, claims: [{ fileId: 'visible' }] }] });
+      expect(checks).toBe(1001);
+    } finally { db.close(); }
+  });
+
   it('pages whole subjects, separates documents and drops trashed evidence from counts', async () => {
     const w = await world();
     const files = [await w.upload('a.pdf'), await w.upload('b.pdf'), await w.upload('c.pdf')];
@@ -112,17 +143,17 @@ describe('grouped facts', () => {
         claims: [{ subject: 'p', predicate: 'email', object: { value: i === 2 ? 'lake@example.org' : 'jun@example.org' } }] });
       await w.decide(file.id, (await w.claims(file.id)).map(c => c.id), 'accept');
     }
-    const page = (afterSubject?: string, facts = 'entity') =>
-      w.human.invoke<{ groups: FactGroup[]; nextSubject?: string }>('drive/graph-entities', { facts, limit: 1, afterSubject });
+    const page = (afterFacts?: string, facts = 'entity') =>
+      w.human.invoke<{ groups: FactGroup[]; nextFacts?: string }>('drive/graph-entities', { facts, limit: 1, afterFacts });
     const first = await page();
-    expect(first.nextSubject).toBeTruthy();
-    const second = await page(first.nextSubject);
-    expect(second.nextSubject).toBeUndefined();
+    expect(first.nextFacts).toBeTruthy();
+    const second = await page(first.nextFacts);
+    expect(second.nextFacts).toBeUndefined();
     expect([...first.groups, ...second.groups].map(g => g.documents).sort()).toEqual([1, 2]);
     expect((await page(undefined, 'document')).groups[0]!.claims[0]!.subject.kind).toBe('document');
     await w.human.invoke('drive/trash-file', { fileId: files[0]!.id });
     const remaining = await page();
-    const groups = [...remaining.groups, ...(await page(remaining.nextSubject)).groups];
+    const groups = [...remaining.groups, ...(await page(remaining.nextFacts)).groups];
     expect(groups.map(g => g.documents)).toEqual([1, 1]);
     expect(groups.flatMap(g => g.claims).some(c => c.fileId === files[0]!.id)).toBe(false);
     await expect(w.reader.invoke('drive/graph-entities', { facts: 'entity' })).rejects.toMatchObject({ code: 'permission_denied' });

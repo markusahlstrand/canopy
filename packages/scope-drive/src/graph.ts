@@ -79,32 +79,43 @@ async function entityVisible(ctx: OperationContext, readable: (fileId: string) =
   return false;
 }
 
-// Page by readable subject, never by claim. Stop at the first readable row of the next
-// subject. Hidden subjects must not affect the cursor, source counts or page boundaries.
-async function factPage(ctx: OperationContext, kind: 'entity' | 'document', after: string, limit: number) {
+function factCursor(cursor?: string): [string, string, number] {
+  if (!cursor) return ['', '', 0];
+  try {
+    const values: unknown = JSON.parse(cursor);
+    if (Array.isArray(values) && values.length === 3 && typeof values[0] === 'string' && typeof values[1] === 'string'
+      && Number.isSafeInteger(values[2]) && values[2] >= 0 && values[2] <= 2147483647) return [values[0], values[1], values[2]];
+  } catch { /* invalid cursor */ }
+  throw substratError('validation_failed', 'Invalid facts cursor');
+}
+
+// A normal page ends between subjects. Bound permission work even for a single
+// enormous subject or a scan where none of the candidate files are readable.
+async function factPage(ctx: OperationContext, kind: 'entity' | 'document', cursor: string | undefined, limit: number) {
+  const [subject, id, skipped] = factCursor(cursor);
+  const budget = 1000;
+  const rows = ctx.sql.query<ClaimRow>(
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested'
+      ORDER BY subject_id, id LIMIT ? OFFSET ?`, [kind, subject, id, budget + 1, skipped * budget],
+  );
   const readable = readability(ctx);
   const claims: ClaimRow[] = [];
-  let subject = after, last = '', count = 0;
-  let nextSubject: string | undefined;
-  scan: for (;;) {
-    const rows = ctx.sql.query<ClaimRow>(
-      `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id > ? AND status <> 'suggested'
-        AND (subject_id, id) > (?, ?) ORDER BY subject_id, id LIMIT 250`, [kind, after, subject, last],
-    );
-    for (const row of rows) {
-      subject = row.subject_id;
-      last = row.id;
-      if (!(await readable(row.file_id))) continue;
-      const previous = claims.at(-1)?.subject_id;
-      if (previous !== subject && ++count > limit) {
-        nextSubject = previous;
-        break scan;
-      }
-      claims.push(row);
+  let count = 0;
+  for (const row of rows.slice(0, budget)) {
+    if (!(await readable(row.file_id))) continue;
+    const previous = claims.at(-1);
+    if (previous?.subject_id !== row.subject_id && ++count > limit && previous) {
+      return { groups: groupFacts(await viewClaims(ctx, claims)), nextFacts: JSON.stringify([previous.subject_id, previous.id, 0]) };
     }
-    if (rows.length < 250) break;
+    claims.push(row);
   }
-  return { groups: groupFacts(await viewClaims(ctx, claims)), nextSubject };
+  const groups = groupFacts(await viewClaims(ctx, claims));
+  if (rows.length <= budget) return { groups };
+  // Only name a readable boundary. An entirely hidden block advances by a
+  // fixed window from the previous boundary, never by exposing a hidden ID.
+  const last = claims.at(-1);
+  const nextFacts = JSON.stringify(last ? [last.subject_id, last.id, 0] : [subject, id, skipped + 1]);
+  return { groups, nextFacts, scanLimited: true };
 }
 
 const RANK: Record<GraphClaim['status'], number> = { accepted: 0, rejected: 1, suggested: 2, superseded: 3 };
@@ -476,7 +487,7 @@ export const graphHandlers = {
     const canMerge = (await ctx.check(DRIVE_PERM.write)).allowed;
     if (input.facts) return {
       entities: [], canMerge,
-      ...await factPage(ctx, input.facts, input.afterSubject ?? '', input.limit ?? 20),
+      ...await factPage(ctx, input.facts, input.afterFacts, input.limit ?? 20),
     };
     const readable = readability(ctx);
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(

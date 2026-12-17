@@ -219,24 +219,39 @@ export function Profile({ space, entity, claims }: { space: Space; entity: Graph
   );
 }
 
-type PageProps = { space: Space; query: string; facts: 'entity' | 'document'; afterSubject?: string };
-function Page({ space, query, facts, afterSubject }: PageProps) {
-  const { data, error, loading } = useRead(space, reads.graphEntities({ facts, limit: 20, afterSubject }));
+type PageProps = {
+  space: Space;
+  query: string;
+  facts: 'entity' | 'document';
+  afterFacts?: string;
+  carried?: FactGroup[];
+};
+function Page({ space, query, facts, afterFacts, carried = [] }: PageProps) {
+  const { data, error, loading } = useRead(space, reads.graphEntities({ facts, limit: 20, afterFacts }));
   const [more, setMore] = useState('');
-  if (error) return <ReadError name="Facts" space={space} error={error} />;
-  if (loading || !data) return <Loading />;
-  const groups = data.groups?.filter((g) => g.claims.some((c) => matches(searchable(c), query))) ?? [];
+  const fresh = error ? [] : (data?.groups ?? []);
+  const combined = carried.length ? groupFacts([...carried, ...fresh].flatMap((g) => g.claims)) : fresh;
+  // A bounded scan may split a subject. Recombine before searching or counting sources.
+  if (!error && data?.scanLimited && data.nextFacts && more === data.nextFacts)
+    return <Page key={more} space={space} query={query} facts={facts} afterFacts={more} carried={combined} />;
+  const groups = combined.filter((g) => g.claims.some((c) => matches(searchable(c), query)));
   const current = groups.filter((g) => latest(g).status === 'accepted');
   return (
     <>
       {!!current.length && <Subjects groups={current} space={space} />}
       <History groups={groups} space={space} />
-      {!groups.length && <Empty>No matching facts in {space.site.name} on this page.</Empty>}
-      {data.nextSubject &&
-        (more === data.nextSubject ? (
-          <Page key={more} space={space} query={query} facts={facts} afterSubject={more} />
+      <ReadError name="Facts" space={space} error={error} />
+      {loading && <Loading />}
+      {!loading && !error && !groups.length && <Empty>No matching facts in {space.site.name} on this page.</Empty>}
+      {(data?.scanLimited || (carried.length > 0 && (loading || error))) && (
+        <p className="muted">Partial results. More evidence may change the document counts.</p>
+      )}
+      {!error &&
+        data?.nextFacts &&
+        (more === data.nextFacts ? (
+          <Page key={more} space={space} query={query} facts={facts} afterFacts={more} />
         ) : (
-          <wa-button onClick={() => setMore(data.nextSubject!)}>Search more in {space.site.name}</wa-button>
+          <wa-button onClick={() => setMore(data.nextFacts!)}>Search more in {space.site.name}</wa-button>
         ))}
     </>
   );

@@ -476,16 +476,28 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
       .request()
       .postDataJSON()
       .reads.map(
-        ({ operation, id, input }: { operation: string; id: string; input: { fileId?: string; facts?: string } }) => ({
+        ({
+          operation,
+          id,
+          input,
+        }: {
+          operation: string;
+          id: string;
+          input: { afterFacts?: string; facts?: string };
+        }) => ({
           id,
           result:
             operation === 'drive/graph-entities'
               ? {
                   entities: [{ entity, documents: 6 }],
                   canMerge: false,
-                  groups: (input.facts === 'document' ? [[mention]] : [email, address, [alternate], [phone]]).map(
-                    (rows) => ({ documents: rows.length, claims: rows.slice().reverse() }),
-                  ),
+                  ...(input.facts === 'entity' && !input.afterFacts ? { scanLimited: true, nextFacts: 'next' } : {}),
+                  groups: (input.facts === 'document'
+                    ? [[mention]]
+                    : !input.afterFacts
+                      ? [email.slice(0, 3)]
+                      : [email.slice(3), address, [alternate], [phone]]
+                  ).map((rows) => ({ documents: rows.length, claims: rows.slice().reverse() })),
                 }
               : operation === 'drive/graph-suggestions'
                 ? { claims: [suggestion] }
@@ -507,7 +519,11 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await page.goto('/v2/memory/facts');
   const value = page.locator('.fact-value summary').filter({ hasText: 'leona@example.org' });
   await expect(value).toHaveCount(1);
+  await expect(value).toContainText('3 documents');
+  await expect(page.getByText(/Partial results/)).toBeVisible();
+  await page.getByRole('button', { name: 'Search more in Library' }).click();
   await expect(value).toContainText('6 documents');
+  await expect(page.getByText(/Partial results/)).toHaveCount(0);
   await expect(page.getByText('Conflicting values')).toBeVisible();
   await expect(page.getByText('Mentions', { exact: true })).toHaveCount(0);
   await capture('facts');
