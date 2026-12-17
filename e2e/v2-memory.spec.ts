@@ -493,7 +493,7 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
                   canMerge: false,
                   ...(input.facts === 'entity' && !input.afterFacts ? { scanLimited: true, nextFacts: 'next' } : {}),
                   groups: (input.facts === 'document'
-                    ? [[mention]]
+                    ? [[mention], [{ ...mention, id: 'dismissed', status: 'rejected' }]]
                     : !input.afterFacts
                       ? [email.slice(0, 3)]
                       : [email.slice(3), address, [alternate], [phone]]
@@ -533,15 +533,25 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await value.press('Enter');
   const filter = page.getByLabel('Document facts only');
   await filter.check();
-  await expect(page.getByText('Mentions', { exact: true })).toBeVisible();
+  await expect(page.getByText('Mentions', { exact: true }).first()).toBeVisible();
   await expect(value).toHaveCount(0);
-  await filter.uncheck();
-  await page.getByRole('link', { name: 'Leona Brooks' }).first().click();
+  await page.getByText('History (1)').click();
+  await page.locator('.fact-history .fact-value summary').click();
+  await expect(page.locator('.fact-history .proof')).toBeVisible();
+  await expect(page.locator('.fact-history a[data-entity]')).toHaveCount(0);
+  await page.locator('.fact-value summary').first().press('Enter');
+  const profile = page.getByRole('link', { name: 'Leona Brooks' });
+  await expect(profile).toHaveAttribute('href', '/v2/memory/entity?space=library&id=p');
+  await profile.click();
   await expect(page.getByRole('heading', { name: 'Leona Brooks' })).toBeVisible();
   await expect(page.getByText('events@example.org')).toBeVisible();
   await capture('profile');
+  await page.getByText('Mentions and relationships (1)').click();
+  await page.locator('.memory > section .fact-history .fact-value summary').click();
+  await expect(page.locator('.memory > section .fact-history .proof')).toBeVisible();
+  await expect(profile).toHaveCount(0);
   await expect(page.getByText('7 River Lane')).toBeHidden();
-  await page.getByText('History (1)').click();
+  await page.locator('.memory > .fact-history > summary').click();
   await expect(page.getByText('7 River Lane')).toBeVisible();
   await page.getByText('Original name').click();
   await expect(page.getByText(entity.name, { exact: true })).toBeVisible();

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { createContext, useContext, useState } from 'react';
 import {
   groupFacts,
   nodeKey,
@@ -46,9 +46,12 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
   );
 }
 
+const ProfileId = createContext<string | undefined>(undefined);
+
 function Value({ space, group }: { space: Space; group: FactGroup }) {
   const [open, setOpen] = useState(false);
   const c = latest(group);
+  const self = useContext(ProfileId);
   const active = c.status === 'suggested' || c.status === 'accepted';
   return (
     <details className="fact-value" onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -60,7 +63,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
       </summary>
       {open && (
         <>
-          {active && c.subject.kind === 'entity' && c.object.kind === 'entity' && (
+          {active && c.object.kind === 'entity' && c.object.entity.id !== self && (
             <EntityLink space={space} entity={c.object.entity} />
           )}
           {group.claims.map((item) => (
@@ -167,7 +170,7 @@ export function Profile({ space, entity, claims }: { space: Space; entity: Graph
   );
   const [all, setAll] = useState(false);
   return (
-    <>
+    <ProfileId value={entity.id}>
       {(['accepted', 'suggested'] as const).map((s) => {
         const rows = live.filter((g) => latest(g).status === s);
         const fields = rows.filter(own);
@@ -215,7 +218,7 @@ export function Profile({ space, entity, claims }: { space: Space; entity: Graph
           </details>
         )}
       </section>
-    </>
+    </ProfileId>
   );
 }
 
