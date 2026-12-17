@@ -130,8 +130,10 @@ function threadOf(ctx: OperationContext, channel: Channel, externalId: string): 
   return ctx.sql.query<Thread>('SELECT id, channel_id, external_id, last_message_at, deleted_at FROM drive_message_threads WHERE channel_id = ? AND external_id = ?', [channel.id, externalId])[0];
 }
 
-/** Applies one change; answers whether it wrote anything. */
-function applyChange(ctx: OperationContext, source: Source, change: MessageChange): boolean {
+type Outcome = boolean | 'missing';
+
+/** Applies one change; answers whether it wrote anything, or that it names a thread not landed yet. */
+function applyChange(ctx: OperationContext, source: Source, change: MessageChange): Outcome {
   const now = ctx.now();
   switch (change.change) {
     case 'source': {
@@ -205,7 +207,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const channel = channelOf(ctx, source, change.channel);
       if (channel.state === 'revoked') return false;
       const thread = threadOf(ctx, channel, change.thread);
-      if (!thread) throw substratError('validation_failed', 'A message change names a thread that has not landed.');
+      if (!thread) return 'missing';
       if (thread.deleted_at) return false;
       const held = ctx.sql.query<Message>('SELECT id, thread_id, source_updated_at, deleted_at FROM drive_messages WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
       const sentAt = iso(change.sentAt);
@@ -236,6 +238,16 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       tombstoneMessages(ctx, 'id = ?', [held.id], now);
       return true;
     }
+    case 'thread-snapshot': {
+      const channel = channelOf(ctx, source, change.channel);
+      if (channel.state === 'revoked') return false;
+      const thread = threadOf(ctx, channel, change.thread);
+      if (!thread) return 'missing';
+      if (thread.deleted_at) return false;
+      return tombstoneMessages(ctx,
+        'thread_id = ? AND kind IN (SELECT value FROM json_each(?)) AND external_id NOT IN (SELECT value FROM json_each(?))',
+        [thread.id, JSON.stringify(change.kinds), JSON.stringify(change.present)], now) > 0;
+    }
   }
 }
 
@@ -247,10 +259,17 @@ export const messageHandlers = {
     // Only into a source its owner added: a connection cannot start one of its own accord.
     if (!source) throw substratError('conflict', 'No one has added this connection as a message source here.');
     if (source.state !== 'active') throw substratError('conflict', 'This message source is disconnected.');
-    let applied = 0;
-    for (const change of changes) if (applyChange(ctx, source, change)) applied++;
+    let applied = 0, ignored = 0;
+    const missing = new Map<string, { channel: string; thread: string }>();
+    for (const change of changes) {
+      const outcome = applyChange(ctx, source, change);
+      if (outcome === 'missing' && (change.change === 'message' || change.change === 'thread-snapshot')) {
+        missing.set(JSON.stringify([change.channel, change.thread]), { channel: change.channel, thread: change.thread });
+      } else if (outcome) applied++;
+      else ignored++;
+    }
     if (applied) ctx.sql.exec('UPDATE drive_message_sources SET last_landed_at = ? WHERE id = ?', [ctx.now(), source.id]);
-    return { applied, ignored: changes.length - applied };
+    return { applied, ignored, missing: [...missing.values()] };
   },
 
   'drive/add-message-source': async (ctx, input) => {

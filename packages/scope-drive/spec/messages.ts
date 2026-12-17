@@ -100,6 +100,14 @@ export const messageChange = z.discriminatedUnion('change', [
     sourceUpdatedAt: instant.nullable().optional(),
   }),
   z.object({ change: z.literal('message-deleted'), externalId: id }),
+  /**
+   * Every message of these kinds the thread holds in the source now. One that landed before and is
+   * not in `present` was deleted there. For a source whose lists do not report deletions (GitHub).
+   */
+  z.object({
+    change: z.literal('thread-snapshot'), channel: id, thread: id,
+    kinds: z.array(messageKind).min(1), present: z.array(id).max(5000),
+  }),
 ]);
 export type MessageChange = z.infer<typeof messageChange>;
 
@@ -111,6 +119,11 @@ export const landMessageChangesOutput = z.object({
   /** Changes that wrote something; a repeat or an older edit writes nothing. */
   applied: z.number().int(),
   ignored: z.number().int(),
+  /**
+   * Threads a message or snapshot named that have not landed. Those changes are skipped, not
+   * refused, so the connector can land the thread and send them again; the rest of the batch lands.
+   */
+  missing: z.array(z.object({ channel: z.string(), thread: z.string() })),
 });
 
 // ── The person's side ─────────────────────────────────────────────────────────

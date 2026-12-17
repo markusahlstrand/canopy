@@ -70,7 +70,7 @@ async function connected() {
   const w = await world();
   const mine = await w.as(w.maya);
   const source = await mine.invoke<View>('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' });
-  const land = async (changes: MessageChange[]) => (await w.as(w.connection)).invoke<{ applied: number; ignored: number }>('drive/land-message-changes', { connectionId: CONN, changes });
+  const land = async (changes: MessageChange[]) => (await w.as(w.connection)).invoke<{ applied: number; ignored: number; missing: { channel: string; thread: string }[] }>('drive/land-message-changes', { connectionId: CONN, changes });
   return { ...w, mine, source, land };
 }
 
@@ -78,9 +78,9 @@ describe('landing', () => {
   it('lands a source, a channel, a thread and its messages, once', async () => {
     const w = await connected();
     const batch = [ghSource, repo(), issue(), comment('c1'), comment('c2', { senderRef: 'gh-1001', senderName: 'Maya Example', sentAt: '2026-12-02T09:00:00Z', sourceUpdatedAt: '2026-12-02T09:00:00Z' })];
-    expect(await w.land(batch)).toEqual({ applied: 5, ignored: 0 });
+    expect(await w.land(batch)).toEqual({ applied: 5, ignored: 0, missing: [] });
     // Redelivery writes nothing.
-    expect(await w.land(batch)).toEqual({ applied: 0, ignored: 5 });
+    expect(await w.land(batch)).toEqual({ applied: 0, ignored: 5, missing: [] });
 
     const { sources } = await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {});
     expect(sources).toEqual([expect.objectContaining({ id: w.source.id, account_label: '@maya-example', receiver_name: 'Maya Example', channels: 1, threads: 1, messages: 2 })]);
@@ -121,9 +121,9 @@ describe('landing', () => {
     const w = await connected();
     await w.land([ghSource, repo(), issue(), comment('c1')]);
     // Older or as old as what landed: a page read out of order, or a redelivery.
-    expect(await w.land([comment('c1', { body: 'stale', sourceUpdatedAt: '2026-11-30T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1 });
-    expect(await w.land([comment('c1', { body: 'same time', sourceUpdatedAt: '2026-12-01T10:00:00Z' })])).toEqual({ applied: 0, ignored: 1 });
-    expect(await w.land([comment('c1', { body: 'Corrected synthetic text', sourceUpdatedAt: '2026-12-03T08:00:00Z' })])).toEqual({ applied: 1, ignored: 0 });
+    expect(await w.land([comment('c1', { body: 'stale', sourceUpdatedAt: '2026-11-30T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1, missing: [] });
+    expect(await w.land([comment('c1', { body: 'same time', sourceUpdatedAt: '2026-12-01T10:00:00Z' })])).toEqual({ applied: 0, ignored: 1, missing: [] });
+    expect(await w.land([comment('c1', { body: 'Corrected synthetic text', sourceUpdatedAt: '2026-12-03T08:00:00Z' })])).toEqual({ applied: 1, ignored: 0, missing: [] });
     const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
     const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
     expect(read.messages_in_order[0]).toMatchObject({ body: 'Corrected synthetic text', edited_at: '2026-12-03T08:00:00.000Z' });
@@ -134,9 +134,9 @@ describe('landing', () => {
   it('keeps a deleted message as a tombstone with its text gone, for good', async () => {
     const w = await connected();
     await w.land([ghSource, repo(), issue(), comment('c1'), comment('c2')]);
-    expect(await w.land([{ change: 'message-deleted', externalId: 'c1' }])).toEqual({ applied: 1, ignored: 0 });
+    expect(await w.land([{ change: 'message-deleted', externalId: 'c1' }])).toEqual({ applied: 1, ignored: 0, missing: [] });
     // A late copy of it does not bring the text back.
-    expect(await w.land([comment('c1', { sourceUpdatedAt: '2026-12-09T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1 });
+    expect(await w.land([comment('c1', { sourceUpdatedAt: '2026-12-09T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1, missing: [] });
     const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
     expect(thread!.messages).toBe(1);
     const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
@@ -152,7 +152,7 @@ describe('landing', () => {
     expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toEqual([]);
     await expect(w.mine.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: 'not_found' });
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'watering' })).hits).toEqual([]);
-    expect(await w.land([comment('c9')])).toEqual({ applied: 0, ignored: 1 });
+    expect(await w.land([comment('c9')])).toEqual({ applied: 0, ignored: 1, missing: [] });
   });
 
   it('erases a channel the source no longer lets the person read', async () => {
@@ -163,17 +163,38 @@ describe('landing', () => {
     expect(thread).toMatchObject({ title: null, messages: 0, channel: { state: 'revoked' } });
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
     // Nothing lands while it is revoked; access given back brings the channel back, not the erased text.
-    expect(await w.land([comment('c2')])).toEqual({ applied: 0, ignored: 1 });
-    expect(await w.land([repo()])).toEqual({ applied: 1, ignored: 0 });
-    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0 });
+    expect(await w.land([comment('c2')])).toEqual({ applied: 0, ignored: 1, missing: [] });
+    expect(await w.land([repo()])).toEqual({ applied: 1, ignored: 0, missing: [] });
+    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0, missing: [] });
     const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
     expect(read.messages_in_order.map((m) => [m.external_id, m.body === null])).toEqual([['c1', true], ['c2', false]]);
   });
 
-  it('refuses a message whose channel or thread has not landed, without landing the batch', async () => {
+  it('refuses a message whose channel has not landed, without landing the batch', async () => {
     const w = await connected();
-    await expect(w.land([ghSource, repo(), comment('c1')])).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(w.land([ghSource, comment('c1')])).rejects.toMatchObject({ code: 'validation_failed' });
     expect((await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {})).sources[0]).toMatchObject({ channels: 0, account_label: null });
+  });
+
+  it('skips a message whose thread has not landed and says which, landing the rest', async () => {
+    const w = await connected();
+    expect(await w.land([ghSource, repo(), comment('c1'), comment('c2', { thread: 'issue:8' }), comment('c3', { thread: 'issue:8' })]))
+      .toEqual({ applied: 2, ignored: 0, missing: [{ channel: 'repo-1', thread: 'issue:7' }, { channel: 'repo-1', thread: 'issue:8' }] });
+    // The connector lands the thread and sends the message again.
+    expect(await w.land([issue(), comment('c1')])).toEqual({ applied: 2, ignored: 0, missing: [] });
+  });
+
+  it('tombstones what a thread snapshot no longer lists, of those kinds only', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1'), comment('c2'), comment('d1', { kind: 'description' })]);
+    expect(await w.land([{ change: 'thread-snapshot', channel: 'repo-1', thread: 'issue:7', kinds: ['comment'], present: ['c2'] }]))
+      .toEqual({ applied: 1, ignored: 0, missing: [] });
+    // Nothing more is missing the second time.
+    expect(await w.land([{ change: 'thread-snapshot', channel: 'repo-1', thread: 'issue:7', kinds: ['comment'], present: ['c2'] }]))
+      .toEqual({ applied: 0, ignored: 1, missing: [] });
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
+    expect(read.messages_in_order.map((m) => [m.external_id, m.body === null])).toEqual([['c1', true], ['c2', false], ['d1', false]]);
   });
 
   it('refuses a connection that now reaches another account', async () => {
@@ -211,7 +232,7 @@ describe('disconnecting', () => {
     await expect(w.land([comment('c2')])).rejects.toMatchObject({ code: 'conflict' });
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toHaveLength(1);
     expect(await w.mine.invoke<View>('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' })).toMatchObject({ id: w.source.id, state: 'active', messages: 1 });
-    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0 });
+    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0, missing: [] });
   });
 });
 
