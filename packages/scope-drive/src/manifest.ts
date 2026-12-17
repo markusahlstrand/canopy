@@ -97,8 +97,9 @@ export const driveManifest = moduleManifest.parse({
     { provider: 'canopy.a3doc', operation: 'drive/land-source-change', permission: 'drive:land-source', bind: 'on-request' },
     { provider: 'canopy.s3', operation: 'drive/land-source-change', permission: 'drive:land-source', bind: 'on-request' },
     { provider: 'canopy.qonto', operation: 'drive/land-source-change', permission: 'drive:land-source', bind: 'on-request' },
-    // A person's GitHub conversations, landed into their inbox scope's message store.
+    // A person's GitHub and Slack conversations, landed into their inbox scope's message store.
     { provider: 'canopy.github', operation: 'drive/land-message-changes', permission: 'drive:land-messages', bind: 'on-request' },
+    { provider: 'canopy.slack', operation: 'drive/land-message-changes', permission: 'drive:land-messages', bind: 'on-request' },
     // The platform's inbound mail (substrat#2611): an address per space, asked for from settings.
     { provider: 'mail-in', operation: 'drive/receive-mail', permission: 'drive:receive-mail' },
   ],

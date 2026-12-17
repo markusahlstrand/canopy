@@ -5,6 +5,7 @@ import { connectionId as connectionIdSchema } from '@substrat-run/contracts';
 import type { FetchLike, ScopeStub } from '@substrat-run/kernel';
 import { bindConnection, ConnectionRequestError, syncConnections, unbindConnection, upsertConnection } from '@substrat-run/vertical-host';
 import { GITHUB_MESSAGES_PROVIDER, probeGithubToken } from '@canopy/connector-github-messages';
+import { SLACK_MESSAGES_PROVIDER, whoIsSlack } from '@canopy/connector-slack-messages';
 import type { SourceRelay } from './source-routes.js';
 
 /** A person's inbox: the scope their GitHub and Slack conversations land in. `scope` is null while it is still being made. */
@@ -33,14 +34,21 @@ const githubConnectInput = z.object({
   repos: z.array(z.string().regex(/^[\w.-]+\/[\w.-]+$/)).max(50).optional(),
 });
 
+const slackConnectInput = z.object({
+  botToken: z.string().trim().regex(/^xoxb-[A-Za-z0-9-]{10,400}$/),
+  userToken: z.string().trim().regex(/^xoxp-[A-Za-z0-9-]{10,400}$/).optional().or(z.literal('').transform(() => undefined)),
+  backfillDays: z.number().int().min(1).max(365).default(DEFAULT_BACKFILL_DAYS),
+});
+type MessageProvider = typeof GITHUB_MESSAGES_PROVIDER | typeof SLACK_MESSAGES_PROVIDER;
+
 /**
- * Connect a person's GitHub (and later Slack) to their inbox, disconnect it, and sync it now
+ * Connect a person's GitHub and Slack to their inbox, disconnect them, and sync them now
  * (`documentation/planning/communication-sources.md`).
  *
  * The inbox is a scope only its person is the owner of; every message read goes to it with the
  * generated client (`x-site: <inbox slug>`), where `drive/*-message*` decide who may read what. These
- * routes only do what module code cannot: reach the platform's connection relay, and ask GitHub
- * who a token belongs to before it is stored, so each GitHub account is its own connection.
+ * routes only do what module code cannot: reach the platform's connection relay, and ask the
+ * provider whose account a token is before it is stored, so each account is its own connection.
  */
 export function mountMessages<E extends Env>(
   app: Hono<E>,
@@ -49,8 +57,8 @@ export function mountMessages<E extends Env>(
     inbox: (c: Context<E>) => Promise<InboxAccess | null>;
     /** Ask for the caller's inbox to be made; the worker refuses whoever may not create a space. */
     createInbox: (c: Context<E>) => Promise<{ slug: string }>;
-    /** How a connect asks GitHub who a token is: the worker's own fetch, to api.github.com only. */
-    githubFetch: FetchLike;
+    /** How a connect asks the provider who a token is (`api.github.com`, `slack.com`): the worker's own fetch. */
+    outbound: FetchLike;
     /** The time, in ms, a connect's read window counts back from. */
     now: () => number;
   },
@@ -77,8 +85,38 @@ export function mountMessages<E extends Env>(
     return c.json({ inbox: { slug: made.slug, ready: false } }, 202);
   });
 
-  app.post('/api/messages/github', async (c) => {
+  /**
+   * Store a token the provider has just named the account of, record the source, and bind it. The
+   * account keys the platform connection, so a second account is a second connection rather than a
+   * new token on the first, and connecting the same one again replaces its token.
+   */
+  async function connect(c: Context<E>, input: { provider: MessageProvider; accountRef: string; label: string; secret: Record<string, string>; backfillDays: number; options?: Record<string, unknown> }) {
     const { scope, relay } = await ready(c);
+    const { principal } = await scope.invoke<{ principal: string }>('drive/source-access');
+    const access = relay();
+    const { connectionId } = await relayed(() => upsertConnection({
+      ...access, provider: input.provider, owner: 'scope', label: input.label.slice(0, 200),
+      externalAccountRef: input.accountRef, secret: input.secret, createdBy: principal,
+    }));
+    const before = (await sourcesOf(scope)).find((s) => s.connection_id === connectionId);
+    const backfillFrom = new Date(deps.now() - input.backfillDays * 86_400_000).toISOString();
+    // Recorded before the binding, so the first sweep finds the source it lands into.
+    const source = await scope.invoke<MessageSource>('drive/add-message-source', { connectionId, provider: input.provider, backfillFrom });
+    try {
+      await relayed(() => bindConnection({ ...access, connectionId, options: { backfillFrom, ...input.options }, boundBy: principal }));
+    } catch (error) {
+      // A source made by this request goes again. One that was disconnected goes back to how it was:
+      // disconnected, with what it kept (or erased, as it was). One already active stays as it is.
+      if (!before) await scope.invoke('drive/remove-message-source', { sourceId: source.id }).catch(() => {});
+      else if (before.state !== 'active') await scope.invoke('drive/remove-message-source', { sourceId: source.id, keep: !before.erased_at }).catch(() => {});
+      throw error;
+    }
+    background(c, syncConnections({ ...access, provider: input.provider }).catch(() => {}));
+    return source;
+  }
+
+  app.post('/api/messages/github', async (c) => {
+    await ready(c);
     const input = githubConnectInput.safeParse(await c.req.json().catch(() => null));
     if (!input.success) {
       const installation = input.error.issues.some((i) => i.message === 'installation');
@@ -87,33 +125,34 @@ export function mountMessages<E extends Env>(
         : 'Paste a GitHub access token, and up to 50 repositories as owner/name.' });
     }
     const { token, backfillDays, repos } = input.data;
-    // Who the token is, asked before anything is stored: the account is what keys the connection,
-    // so a second GitHub account is a second connection rather than a new token on the first.
-    const probe = await probeGithubToken({ token }, { fetch: deps.githubFetch });
+    // Who the token is, asked before anything is stored.
+    const probe = await probeGithubToken({ token }, { fetch: deps.outbound });
     if (!probe.ok || !probe.accountRef) {
       throw new HTTPException(probe.refused ? 422 : 503, { message: probe.refused ? 'GitHub refused this token.' : 'Could not reach GitHub to check this token. Try again in a moment.' });
     }
-    const { principal } = await scope.invoke<{ principal: string }>('drive/source-access');
-    const access = relay();
-    const { connectionId } = await relayed(() => upsertConnection({
-      ...access, provider: GITHUB_MESSAGES_PROVIDER, owner: 'scope', label: `GitHub ${probe.accountLabel ?? probe.accountRef}`.slice(0, 200),
-      externalAccountRef: probe.accountRef!, secret: { token }, createdBy: principal,
+    return c.json(await connect(c, {
+      provider: GITHUB_MESSAGES_PROVIDER, accountRef: probe.accountRef, label: `GitHub ${probe.accountLabel ?? probe.accountRef}`,
+      secret: { token }, backfillDays, ...(repos ? { options: { repos } } : {}),
     }));
-    const before = (await sourcesOf(scope)).find((s) => s.connection_id === connectionId);
-    const backfillFrom = new Date(deps.now() - backfillDays * 86_400_000).toISOString();
-    // Recorded before the binding, so the first sweep finds the source it lands into.
-    const source = await scope.invoke<MessageSource>('drive/add-message-source', { connectionId, provider: GITHUB_MESSAGES_PROVIDER, backfillFrom });
-    try {
-      await relayed(() => bindConnection({ ...access, connectionId, options: { backfillFrom, ...(repos ? { repos } : {}) }, boundBy: principal }));
-    } catch (error) {
-      // A source made by this request goes again. One that was disconnected goes back to how it was:
-      // disconnected, with what it kept (or erased, as it was). One already active stays as it is.
-      if (!before) await scope.invoke('drive/remove-message-source', { sourceId: source.id }).catch(() => {});
-      else if (before.state !== 'active') await scope.invoke('drive/remove-message-source', { sourceId: source.id, keep: !before.erased_at }).catch(() => {});
-      throw error;
-    }
-    background(c, syncConnections({ ...access, provider: GITHUB_MESSAGES_PROVIDER }).catch(() => {}));
-    return c.json(source);
+  });
+
+  /**
+   * Slack: the bot token of the internal app the person made in their workspace, and, for their
+   * direct messages, their own user token. The workspace is the account, so pasting tokens for the
+   * same workspace again replaces them: leaving out the user token stops reading direct messages.
+   */
+  app.post('/api/messages/slack', async (c) => {
+    await ready(c);
+    const input = slackConnectInput.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) throw new HTTPException(400, { message: 'Paste the app\u2019s bot token (xoxb-…) and, for direct messages, your user token (xoxp-…).' });
+    const { botToken, userToken, backfillDays } = input.data;
+    const who = await whoIsSlack({ botToken, ...(userToken ? { userToken } : {}) }, { fetch: deps.outbound });
+    if ('refused' in who) throw new HTTPException(422, { message: who.refused });
+    if ('unreachable' in who) throw new HTTPException(503, { message: 'Could not reach Slack to check these tokens. Try again in a moment.' });
+    return c.json(await connect(c, {
+      provider: SLACK_MESSAGES_PROVIDER, accountRef: who.team.team_id, label: `Slack ${who.team.team}`,
+      secret: { botToken, ...(userToken ? { userToken } : {}) }, backfillDays,
+    }));
   });
 
   /** Disconnect one account. Its messages are erased unless `?keep=1`. */

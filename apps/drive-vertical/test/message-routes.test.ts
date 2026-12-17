@@ -28,8 +28,23 @@ const ACCOUNTS: Record<string, { id: number; login: string }> = {
   [SAM_TOKEN]: { id: 2002, login: 'sam-sample' },
 };
 
-/** GitHub, as far as a connect asks it: who is this token? */
+const SLACK_BOT = 'xoxb-synthetic-bot-0000000000';
+const SLACK_MAYA = 'xoxp-synthetic-maya-000000000';
+const SLACK_SAM = 'xoxp-synthetic-sam-0000000000';
+const SLACK_ELSEWHERE = 'xoxp-synthetic-elsewhere-0000';
+const SLACK: Record<string, Record<string, string>> = {
+  [SLACK_BOT]: { team_id: 'T0SYNTH', team: 'Example Garden Club', user_id: 'U0BOT', bot_id: 'B0BOT' },
+  [SLACK_MAYA]: { team_id: 'T0SYNTH', team: 'Example Garden Club', user_id: 'U0MAYA' },
+  [SLACK_SAM]: { team_id: 'T0SYNTH', team: 'Example Garden Club', user_id: 'U0SAM' },
+  [SLACK_ELSEWHERE]: { team_id: 'T0OTHER', team: 'Another Club', user_id: 'U0ELSE' },
+};
+
+/** GitHub and Slack, as far as a connect asks them: who is this token? */
 const github = (async (url: string, init?: { headers?: Record<string, string> }) => {
+  if (url.startsWith('https://slack.com/api/auth.test')) {
+    const who = SLACK[(init?.headers?.authorization ?? '').replace(/^Bearer /, '')];
+    return Response.json(who ? { ok: true, ...who } : { ok: false, error: 'invalid_auth' });
+  }
   if (!url.endsWith('/user')) return new Response('not here', { status: 404 });
   const token = (init?.headers?.authorization ?? init?.headers?.Authorization ?? '').replace(/^Bearer /, '');
   const account = ACCOUNTS[token];
@@ -96,11 +111,12 @@ async function world(options: { relayRefuses?: string } = {}) {
       return resolve(who, (c.req.header('x-into') ?? who) as Who);
     },
     createInbox: async () => { inboxRequests.push('asked'); return { slug: 'inbox-unmade' }; },
-    githubFetch: github,
+    outbound: github,
     now: () => Date.now(),
   });
 
   const as = (who: Who, into: Who = who) => ({
+    slack: (body: unknown) => app.request('/api/messages/slack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify(body) }),
     connect: (body: unknown) => app.request('/api/messages/github', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify(body) }),
     remove: (id: string, keep = false) => app.request(`/api/messages/sources/${id}${keep ? '?keep=1' : ''}`, { method: 'DELETE', headers: { 'x-as': who, 'x-into': into } }),
     sync: () => app.request('/api/messages/sync', { method: 'POST', headers: { 'x-as': who, 'x-into': into } }),
@@ -222,5 +238,39 @@ describe('a second person', () => {
     // Maya holds no role in Sam's inbox at all: the scope refuses her before any source is looked at.
     expect((await w.as('maya', 'sam').remove(sams.id)).status).toBe(403);
     expect(await w.as('sam').sources()).toMatchObject([{ id: sams.id, state: 'active' }]);
+  });
+});
+
+describe('connecting Slack', () => {
+  it('keys the connection on the workspace, keeps both tokens, and binds it', async () => {
+    const w = await world();
+    const res = await w.as('maya').slack({ botToken: SLACK_BOT, userToken: SLACK_MAYA, backfillDays: 30 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ provider: 'canopy.slack', state: 'active' });
+    expect(w.calls.find((c) => c.path === '/internal/connections/upsert')!.body).toMatchObject({
+      provider: 'canopy.slack', owner: 'scope', externalAccountRef: 'T0SYNTH', label: 'Slack Example Garden Club',
+      secret: { botToken: SLACK_BOT, userToken: SLACK_MAYA },
+    });
+    // Pasting again for the same workspace, without the user token, replaces the tokens on the same source.
+    const again = await (await w.as('maya').slack({ botToken: SLACK_BOT })).json() as MessageSource;
+    expect(w.calls.filter((c) => c.path === '/internal/connections/upsert').at(-1)!.body.secret).toEqual({ botToken: SLACK_BOT });
+    expect(await w.as('maya').sources()).toEqual([expect.objectContaining({ id: again.id })]);
+  });
+
+  it('refuses a user token from another workspace, a user token as the bot token, and a refused token', async () => {
+    const w = await world();
+    expect((await w.as('maya').slack({ botToken: SLACK_BOT, userToken: SLACK_ELSEWHERE })).status).toBe(422);
+    expect((await w.as('maya').slack({ botToken: SLACK_MAYA })).status).toBe(400);
+    expect((await w.as('maya').slack({ botToken: 'xoxb-synthetic-unknown-0000' })).status).toBe(422);
+    expect(w.calls).toEqual([]);
+  });
+
+  it('gives two people in one workspace two connections, each reading only their own', async () => {
+    const w = await world();
+    const mayas = await (await w.as('maya').slack({ botToken: SLACK_BOT, userToken: SLACK_MAYA })).json() as MessageSource;
+    const sams = await (await w.as('sam').slack({ botToken: SLACK_BOT, userToken: SLACK_SAM })).json() as MessageSource;
+    expect(sams.connection_id).not.toBe(mayas.connection_id);
+    expect((await w.as('maya').sources()).map((s) => s.id)).toEqual([mayas.id]);
+    expect(await w.as('sam', 'maya').sources()).toEqual([]);
   });
 });

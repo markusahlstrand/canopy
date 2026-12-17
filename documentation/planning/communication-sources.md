@@ -276,13 +276,38 @@ is needed.
 
 - **Bot token** (`xoxb-…`, required): `channels:read`, `channels:history`, `groups:read`,
   `groups:history`, `users:read`, `team:read`. The bot reads only channels it has been invited to:
-  `conversations.list` filtered to `is_member`.
+  its own memberships (`users.conversations`).
 - **User token** (`xoxp-…`, optional, the person's own consent for DMs): `im:read`, `im:history`,
   `mpim:read`, `mpim:history`, `users:read`. It is used only for DMs and group DMs the person is in,
   never for channels, so a channel the bot is not in stays out even when the person could read it.
+- **Private channels** need both: the bot must have been invited, *and* the person must be a member.
+  Membership is asked with the bot token (`users.conversations?user=<person>&types=private_channel`,
+  which shows a private channel only when the bot and the person share it). The person is known only
+  from a user token, so without one no private channel lands. A person who leaves a private channel
+  has it revoked at the next relist.
 
-Both are sent only to `slack.com`. The receiver identity is the user token's own user, or, without
-one, the person names their Slack user at connect.
+**Relist and revocation.** Once a day, and on every new binding. A conversation is revoked only on a
+real loss: Slack answers `not_in_channel`/`channel_not_found`, the bot's complete membership list no
+longer has it, the person left a private channel or a DM, or the user token is gone. Being past the
+200-conversation cap never revokes; the cap only stops new conversations being added. A new binding
+(a reconnect) keeps the conversations already known, so a reconnect without the user token revokes
+the direct messages and private channels copied before. A conversation that answers any other error
+rests for an hour while the rest carry on.
+
+Both are sent only to `slack.com`. The workspace (`team_id`) is the connection's account, asked of
+Slack (`auth.test`) by the worker before anything is stored, as for GitHub; a user token must be
+from the same workspace and not a bot's. Pasting tokens for the same workspace again replaces them,
+so leaving out the user token stops reading direct messages (they are revoked at the next relist).
+The receiver identity is the user token's own user. Without one, the honest receiver is the app
+itself, and the Inbox says the account "reads as the Canopy app".
+
+**Shape.** A conversation is a channel (`#name` for channels, the other person's name for a DM).
+Every top-level message is a thread keyed on its `ts`, whose first message is itself (`message`)
+and whose replies are `reply`. A Slack thread has no title; the Inbox shows its latest words.
+Message ids are `channel:ts`, since a `ts` is unique only within its conversation.
+
+The manifest the person pastes is shipped with the connector (`slackAppManifest`, read scopes only)
+and shown in the Inbox's connect form.
 
 **Rate limits (checked 2026-12-17).** Since 2025-05-29, `conversations.history` and
 `conversations.replies` are cut to 1 request a minute and 15 messages for commercially distributed
@@ -329,7 +354,10 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
   The source revoked the person's access, so Canopy does too. Only the repo or channel itself counts:
   a stream refused inside a repo the token still reads (pull requests, for a token without that
   permission) is left alone until the next daily relist, and nothing is erased. A rate limit, a
-  `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off.
+  `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off. In Slack the
+  membership listing decides: a read refused for another reason (`access_denied`) rests the
+  conversation and lists again, an archived conversation (still readable in Slack) is kept and no
+  longer read, and a listing that fails for now rests while the known conversations are read.
 
 ## 8. Retention, consent and the Inbox
 
