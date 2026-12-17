@@ -154,6 +154,9 @@ importers:
       '@canopy/connector-a3docs':
         specifier: workspace:*
         version: link:../../packages/connectors/a3docs
+      '@canopy/connector-github-messages':
+        specifier: workspace:*
+        version: link:../../packages/connectors/github-messages
       '@canopy/connector-qonto':
         specifier: workspace:*
         version: link:../../packages/connectors/qonto

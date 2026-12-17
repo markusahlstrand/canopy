@@ -66,6 +66,12 @@ interface Progress {
   repos: Record<string, RepoProgress>;
   /** Where the next call starts, round robin, so one busy repo does not starve the rest. */
   next: number;
+  /**
+   * The binding's `backfillFrom` this progress was made for. Every connect binds a new one, so a
+   * person who disconnected (and had their messages erased) and connected again is read from the
+   * start, not from where the old binding stopped.
+   */
+  backfillFrom?: string;
 }
 
 const PROGRESS_KEY = 'github:progress';
@@ -172,7 +178,10 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
   const token = ctx.secret.token;
   if (!token) throw new Error('The GitHub connection has no token.');
   const gh = createGithubClient({ token, fetch: ctx.fetch, budget: options.budget ?? OUTBOUND_BUDGET, ...(options.apiBase ? { apiBase: options.apiBase } : {}) });
-  const progress = ((await ctx.state.get(PROGRESS_KEY)) as Progress | undefined) ?? { repos: {}, next: 0 };
+  const held = (await ctx.state.get(PROGRESS_KEY)) as Progress | undefined;
+  // `bind` always stores a `backfillFrom`; options without one compute it afresh each call, so only a stored one restarts.
+  const pinned = typeof ctx.scope.options.backfillFrom === 'string';
+  const progress: Progress = held && (!pinned || held.backfillFrom === binding.backfillFrom) ? held : { repos: {}, next: 0, backfillFrom: binding.backfillFrom };
   const save = () => ctx.state.put(PROGRESS_KEY, progress);
   let landed = 0;
 

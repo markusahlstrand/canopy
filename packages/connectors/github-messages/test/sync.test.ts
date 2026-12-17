@@ -192,6 +192,21 @@ describe('landing a person\'s GitHub', () => {
     expect((await w.mine.invoke<{ hits: unknown[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
   });
 
+  it('reads everything again when an erased account is connected again', async () => {
+    const w = await world();
+    garden(w.gh);
+    await w.sweep();
+    const [source] = (await w.mine.invoke<{ sources: { id: string }[] }>('drive/message-sources', {})).sources;
+    await w.mine.invoke('drive/remove-message-source', { sourceId: source!.id });
+    // A connect adds the source again and binds again, with a window that starts from now.
+    await w.mine.invoke('drive/add-message-source', { connectionId: w.ctx.connection.id, provider: GITHUB_MESSAGES_PROVIDER });
+    w.clock.now = new Date('2026-12-10T12:05:00Z');
+    w.ctx.scope.options = await w.def.bind!({} as ScopedConnectionContext, { backfillDays: 30 });
+    expect(await w.sweep()).toMatchObject({ more: false });
+    const { sources } = await w.mine.invoke<{ sources: { messages: number; threads: number; erased_at: string | null }[] }>('drive/message-sources', {});
+    expect(sources[0]).toMatchObject({ threads: 3, messages: 9, erased_at: null });
+  });
+
   it('stops at its request budget and carries on in the next call without landing anything twice', async () => {
     const w = await world();
     garden(w.gh);

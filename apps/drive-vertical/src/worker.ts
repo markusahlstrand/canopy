@@ -7,6 +7,7 @@ import { claimSafeInvite, claimSafeInviteByCapability, unbindProtectedPrincipal,
 import { mountInviteSite } from './invite-site-route.js';
 import { mountSpaceSettings, mountSpaceViews } from './space-settings-routes.js';
 import { mountSource, type DriveSource } from './source-routes.js';
+import { mountMessages } from './message-routes.js';
 import { mountMail } from './mail-routes.js';
 import { spaceSettingsSchema, parseSpaceSettings, provisionSpaceSettings, type SpaceSettings } from './space-settings.js';
 import { bindSpaceCreator, reserveSpaceCreation } from './space-creation.js';
@@ -76,7 +77,7 @@ import {
   type ScopeSweeperDo,
 } from '@substrat-run/adapter-cloudflare';
 import type { DurableObjectNamespace, DurableObjectStub } from '@cloudflare/workers-types';
-import { ulid, type ScopeStub } from '@substrat-run/kernel';
+import { ulid, type FetchLike, type ScopeStub } from '@substrat-run/kernel';
 import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
 import {
   AuthConfigError,
@@ -165,6 +166,31 @@ export class IdentityDO extends PlatformIdentityDO {
   }
   async reserveSpace(slug: string, subject: string, owner: string): Promise<{owner:string;error?:'cap'|'rate'|'conflict'}> {
     return this.ctx.storage.transactionSync(() => reserveSpaceCreation(this.ctx.storage.sql, slug, subject, owner, Date.now()));
+  }
+  /**
+   * Each login's inbox: the space its GitHub and Slack conversations land in
+   * (`communication-sources.md` §2). One per login, claimed before it is asked for, so two tabs
+   * asking at once make one. It is a space only to the platform; no list of spaces shows it.
+   */
+  private inboxes() {
+    this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS canopy_inboxes (subject TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE)');
+    return this.ctx.storage.sql;
+  }
+  async claimInbox(subject: string, slug: string): Promise<string> {
+    const sql = this.inboxes();
+    sql.exec('INSERT OR IGNORE INTO canopy_inboxes (subject, slug) VALUES (?, ?)', subject, slug);
+    return sql.exec<{ slug: string }>('SELECT slug FROM canopy_inboxes WHERE subject = ?', subject).toArray()[0]!.slug;
+  }
+  async forgetInbox(subject: string, slug: string): Promise<void> {
+    this.inboxes().exec('DELETE FROM canopy_inboxes WHERE subject = ? AND slug = ?', subject, slug);
+  }
+  async inboxOf(subject: string): Promise<string | null> {
+    return this.inboxes().exec<{ slug: string }>('SELECT slug FROM canopy_inboxes WHERE subject = ?', subject).toArray()[0]?.slug ?? null;
+  }
+  /** The spaces, without anyone's inbox: the switcher, the assistant and every cross-space list read this. */
+  override async listSites() {
+    const inboxes = new Set(this.inboxes().exec<{ slug: string }>('SELECT slug FROM canopy_inboxes').toArray().map((r) => r.slug));
+    return (await super.listSites()).filter((site) => !inboxes.has(site.slug));
   }
   async rememberSpaceCreator(owner: string, subject: string): Promise<void> {
     this.ctx.storage.sql.exec('CREATE TABLE IF NOT EXISTS canopy_space_creators (owner TEXT PRIMARY KEY, subject TEXT NOT NULL)');
@@ -568,6 +594,9 @@ type SiteRegistry = {
   reserveSpace(slug: string, subject: string, owner: string): Promise<{owner:string;error?:'cap'|'rate'|'conflict'}>;
   rememberSpaceCreator(owner: string, subject: string): Promise<void>;
   spaceCreator(owner: string): Promise<string | null>;
+  claimInbox(subject: string, slug: string): Promise<string>;
+  forgetInbox(subject: string, slug: string): Promise<void>;
+  inboxOf(subject: string): Promise<string | null>;
   createAppPassword(id: string, subject: string, name: string, tokenHash: string): Promise<AppPassword | { error: 'limit' }>;
   listAppPasswords(subject: string): Promise<AppPassword[]>;
   revokeAppPassword(subject: string, id: string): Promise<boolean>;
@@ -1003,6 +1032,50 @@ mountSource(app, async (c) => {
   checksFolders: (provider) => hasFolderChecks(connectors.definition(provider)),
 });
 /**
+ * A person's inbox for their GitHub and Slack conversations (`message-routes.ts`). Reads go to it
+ * with the generated client; these routes find it, make it, and connect accounts to it.
+ */
+mountMessages(app, {
+  inbox: async (c) => {
+    const { base, sub } = await subjectOf(c.req.raw, c.env);
+    const directory = identityDo(c.env, base);
+    const slug = await directory.inboxOf(sub);
+    if (!slug) return null;
+    const noRelay = () => { throw new HTTPException(409, { message: 'Your inbox is still being made. Try again in a moment.' }); };
+    const resolved = await directory.resolveSiteScope(slug);
+    const bound = resolved ? await directory.resolvePrincipal(resolved, sub) : null;
+    if (!resolved || !bound) return { slug, scope: null, relay: noRelay };
+    const inbox = scopeId.parse(resolved);
+    return {
+      slug,
+      scope: await hostFor(c.env).getScope(principalId.parse(bound), base.tenantId, inbox),
+      relay: () => {
+        if (!c.env.CONTROL_PLANE_URL || !c.env.PLATFORM_SECRET) throw new HTTPException(503, { message: 'Connecting an account needs the hosted platform.' });
+        return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, platformSecret: c.env.PLATFORM_SECRET, tenantId: base.tenantId, scopeId: inbox };
+      },
+    };
+  },
+  // Made the way any space is, so for now only someone who may create a space gets an inbox.
+  createInbox: async (c) => {
+    const node = await nodeFor(c.req.raw, c.env);
+    const principal = await requirePeopleAdmin(c);
+    const { base, sub } = await subjectOf(c.req.raw, c.env);
+    const directory = identityDo(c.env, base);
+    const asked = `inbox-${ulid().toLowerCase().slice(-12)}`;
+    const slug = await directory.claimInbox(sub, asked);
+    if (slug !== asked) return { slug };
+    try {
+      await requestSpace(c, node, principal, sub, { name: 'Inbox', slug, settings: { name: 'Inbox', icon: 'users', color: '#64748b' } });
+    } catch (error) {
+      await directory.forgetInbox(sub, slug);
+      throw error;
+    }
+    return { slug };
+  },
+  githubFetch: ((url: string, init?: unknown) => fetch(url, init as RequestInit)) as unknown as FetchLike,
+  now: () => Date.now(),
+});
+/**
  * Flows belong to the install: a caller sees and edits those whose every space they own. Each
  * route reaches the spaces as the caller, and a flow saved acts as the caller's login.
  */
@@ -1159,16 +1232,21 @@ app.post('/api/sites', async (c) => {
   if (!subject) throw new HTTPException(401, { message: 'unauthorized' });
   const input = z.object({ name: z.string().trim().min(1).max(100), slug: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/), settings: spaceSettingsSchema.optional() }).safeParse(await c.req.json());
   if (!input.success) throw new HTTPException(400, { message: 'Enter a name and a valid space address.' });
-  const reservation = await identityDo(c.env, node).reserveSpace(input.data.slug, subject.sub, ulid());
+  return c.json(await requestSpace(c, node, principal, subject.sub, input.data), 202);
+});
+
+/** Reserve a space address for this login and ask the platform to make the space, with this login as its owner. */
+async function requestSpace(c: Context<{ Bindings: Env }>, node: Node, principal: PrincipalId, sub: string, input: { name: string; slug: string; settings?: SpaceSettings }) {
+  const reservation = await identityDo(c.env, node).reserveSpace(input.slug, sub, ulid());
   if (reservation.error) throw new HTTPException(reservation.error === 'rate' ? 429 : 409, {message: reservation.error === 'rate' ? 'You can create up to 10 spaces per hour.' : reservation.error === 'cap' ? 'This tenant has reached its 100-space limit.' : 'This space address is already reserved.'});
   const owner = principalId.parse(reservation.owner);
-  await identityDo(c.env, node).rememberSpaceCreator(owner, subject.sub);
-  if (input.data.settings) await identityDo(c.env, node).writeSpaceSettings(`creator:${owner}`, {...input.data.settings, name: input.data.name});
+  await identityDo(c.env, node).rememberSpaceCreator(owner, sub);
+  if (input.settings) await identityDo(c.env, node).writeSpaceSettings(`creator:${owner}`, {...input.settings, name: input.name});
   // The provision request is a platform intent; flagging the response kicks an immediate
   // drain, so the space is created in seconds rather than at the next sweep.
   const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId, kickFlags((name, value) => c.header(name, value)));
-  return c.json(await scope.invoke('drive/request-space', { ...input.data, owner }), 202);
-});
+  return scope.invoke('drive/request-space', { ...input, owner });
+}
 app.get('/api/site-requests', async (c) => {
   const node = await nodeFor(c.req.raw, c.env);
   const principal = await requirePeopleAdmin(c);
