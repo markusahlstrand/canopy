@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ApiError,
   connectGithub,
@@ -21,6 +21,14 @@ type Hit = Awaited<ReturnType<DriveClient['searchMessages']>>['hits'][number];
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 const PROVIDERS: Record<string, string> = { 'canopy.github': 'GitHub', 'canopy.slack': 'Slack' };
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+/**
+ * The thread list pages by its own cursor, not the platform's paged reads, so the client hands back
+ * `{ entries, next }` as the operation answered it. The generated type unwraps any answer of that
+ * shape to its rows, so both are accepted here.
+ */
+const rowsOf = (data: unknown): Thread[] =>
+  Array.isArray(data) ? (data as Thread[]) : ((data as { entries?: Thread[] } | undefined)?.entries ?? []);
+const count = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
 const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull request', discussion: 'Discussion' };
 
 /**
@@ -91,6 +99,9 @@ export function Messages() {
 
 function Conversations({ slug }: { slug: string }) {
   const space = useMemo(() => new Space({ slug, name: 'Your inbox', current: false }), [slug]);
+  // The shell re-renders for the spaces it shows; the inbox is not one of them, so it listens itself.
+  useSyncExternalStore(space.subscribe, space.revision);
+  useEffect(() => () => space.close(), [space]);
   const sources = useRead(space, reads.messageSources({}));
   const threads = useRead(space, reads.listMessageThreads({ limit: 50 }));
   const [open, setOpen] = useState<string | null>(null);
@@ -109,7 +120,7 @@ function Conversations({ slug }: { slug: string }) {
           key={source.id}
           space={space}
           source={source}
-          threads={(threads.data ?? []).filter((t) => t.source_id === source.id)}
+          threads={rowsOf(threads.data).filter((t) => t.source_id === source.id)}
           onOpen={setOpen}
         />
       ))}
@@ -143,7 +154,7 @@ function Account({ space, source, threads, onOpen }: { space: Space; source: Sou
           <div>
             <small>
               {source.state === 'active' ? '' : 'Disconnected · '}
-              {source.threads} conversations · {source.messages} messages
+              {count(source.threads, 'conversation')} · {count(source.messages, 'message')}
               {source.last_landed_at && ' · updated ' + when(source.last_landed_at)}
             </small>
           </div>
@@ -163,7 +174,7 @@ function Account({ space, source, threads, onOpen }: { space: Space; source: Sou
                 <span className="where">
                   {t.channel.visibility === 'private' && (
                     <span className="lock" title="Private in GitHub" aria-label="Private">
-                      🔒
+                      🔒{' '}
                     </span>
                   )}
                   {t.channel.name ?? '(removed)'} · {KIND[t.kind] ?? t.kind}

@@ -1,0 +1,97 @@
+import { test, expect, type Page } from '@playwright/test';
+
+// Everything here is invented: accounts, repositories, messages and the token.
+const INBOX = 'inbox-ada';
+const TOKEN = 'github_pat_synthetic_for_e2e_only_000';
+const sources = [
+  { id: 's-home', provider: 'canopy.github', account_label: '@ada-example', receiver_name: 'Ada Green', state: 'active', threads: 1, messages: 3, last_landed_at: '2026-12-16T09:00:00Z', erased_at: null },
+  { id: 's-work', provider: 'canopy.github', account_label: '@ada-at-work', receiver_name: 'Ada Green', state: 'active', threads: 1, messages: 1, last_landed_at: '2026-12-16T09:00:00Z', erased_at: null },
+];
+const channel = (name: string, visibility: 'private' | 'public') => ({ id: 'c-' + name, name, kind: 'repo', visibility, audience: visibility + '-repo', state: 'active' });
+const threads = [
+  { id: 't-garden', source_id: 's-home', kind: 'issue', title: 'Watering schedule drifts', url: null, state: 'open', last_message_at: '2026-12-16T08:00:00Z', channel: channel('example-org/garden', 'private'), messages: 3, from_others: 2, latest: { sender_name: 'Sam Sample', excerpt: 'Synthetic reply about tomatoes', sent_at: '2026-12-16T08:00:00Z' } },
+  { id: 't-notes', source_id: 's-work', kind: 'pull_request', title: 'Add drip irrigation', url: null, state: 'merged', last_message_at: '2026-12-15T08:00:00Z', channel: channel('example-org/notes', 'public'), messages: 1, from_others: 1, latest: { sender_name: 'Sam Sample', excerpt: 'Synthetic review', sent_at: '2026-12-15T08:00:00Z' } },
+];
+const thread = {
+  ...threads[0],
+  messages_in_order: [
+    { id: 'm1', kind: 'description', sender_name: 'Sam Sample', from_receiver: 0, body: 'Synthetic description', sent_at: '2026-12-15T07:00:00Z', edited_at: null, deleted_at: null },
+    { id: 'm2', kind: 'comment', sender_name: 'Ada Green', from_receiver: 1, body: 'Synthetic answer from Ada', sent_at: '2026-12-15T09:00:00Z', edited_at: '2026-12-15T10:00:00Z', deleted_at: null },
+    { id: 'm3', kind: 'comment', sender_name: null, from_receiver: 0, body: null, sent_at: '2026-12-16T08:00:00Z', edited_at: null, deleted_at: '2026-12-16T09:00:00Z' },
+  ],
+};
+
+async function world(page: Page, inbox: { slug: string; ready: boolean } | null, mine = sources) {
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', current: true }] }));
+  await page.route('**/api/messages/inbox', (r) => r.fulfill({ json: { inbox } }));
+  await page.route('**/api/messages/sync', (r) => r.fulfill({ json: { synced: [] } }));
+  await page.route('**/api/reads', (r) => {
+    const inInbox = r.request().headers()['x-site'] === INBOX || r.request().url().includes('site=' + INBOX);
+    const reads = r.request().postDataJSON().reads as { id: string; operation: string }[];
+    const result = (operation: string) =>
+      !inInbox
+        ? { claims: [], canWrite: true, source: null, entries: [], next: null }
+        : operation === 'drive/message-sources'
+          ? { sources: mine }
+          : operation === 'drive/list-message-threads'
+            ? { entries: threads.filter((t) => mine.some((s) => s.id === t.source_id)), next: null }
+            : operation === 'drive/get-message-thread'
+              ? thread
+              : {};
+    return r.fulfill({ json: { answers: reads.map(({ id, operation }) => ({ id, result: result(operation) })) } });
+  });
+}
+
+const block = (page: Page) => page.getByRole('region', { name: 'Messages' });
+
+test('a person sets up their inbox for conversations', async ({ page }) => {
+  await world(page, null);
+  let made = false;
+  await page.route('**/api/messages/inbox', (r) =>
+    r.request().method() === 'POST'
+      ? ((made = true), r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } }))
+      : r.fulfill({ json: { inbox: made ? { slug: INBOX, ready: false } : null } }),
+  );
+  await page.goto('/v2/inbox');
+  await expect(block(page).getByText('nobody else in Canopy can read them')).toBeVisible();
+  await block(page).getByRole('button', { name: 'Set up' }).click();
+  await expect(block(page).getByText('Setting up your inbox')).toBeVisible();
+  expect(made).toBe(true);
+});
+
+test('connecting GitHub sends the token and the window, and nothing else', async ({ page }) => {
+  await world(page, { slug: INBOX, ready: true }, []);
+  let sent: unknown;
+  await page.route('**/api/messages/github', (r) => {
+    sent = r.request().postDataJSON();
+    return r.fulfill({ json: { id: 's-home' } });
+  });
+  await page.goto('/v2/inbox');
+  await block(page).getByLabel('GitHub token').fill(TOKEN);
+  await block(page).getByRole('button', { name: 'Connect GitHub' }).click();
+  await expect.poll(() => sent).toEqual({ token: TOKEN, backfillDays: 90 });
+});
+
+test('each account is shown apart, a private repo carries a lock, and a thread opens beside', async ({ page }, info) => {
+  await world(page, { slug: INBOX, ready: true });
+  await page.goto('/v2/inbox');
+  const messages = block(page);
+  await expect(messages.getByText('@ada-example')).toBeVisible();
+  await expect(messages.getByText('@ada-at-work')).toBeVisible();
+  await expect(messages.getByText('reads as Ada Green').first()).toBeVisible();
+  const garden = messages.getByRole('button', { name: /Watering schedule drifts/ });
+  const notes = messages.getByRole('button', { name: /Add drip irrigation/ });
+  await expect(garden.getByLabel('Private')).toBeVisible();
+  await expect(notes.getByLabel('Private')).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  if (process.env.V2_SHOTS)
+    await page.screenshot({ path: process.env.V2_SHOTS + '/messages-' + info.project.name + '.png', fullPage: true, animations: 'disabled', scale: 'css' });
+  await garden.click();
+  const panel = page.getByRole('dialog');
+  await expect(panel.getByText('Synthetic answer from Ada')).toBeVisible();
+  await expect(panel.getByText('You', { exact: true })).toBeVisible();
+  await expect(panel.getByText('This message was deleted.')).toBeVisible();
+  if (process.env.V2_SHOTS)
+    await page.screenshot({ path: process.env.V2_SHOTS + '/messages-thread-' + info.project.name + '.png', animations: 'disabled', scale: 'css' });
+});
