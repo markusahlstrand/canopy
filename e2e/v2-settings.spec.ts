@@ -98,7 +98,9 @@ test('Settings keeps a theme, light or dark and density, and lists data sources'
   await expect(home).toBeVisible();
   await expect(page.getByText('S3 storage · studio-nas · Prints')).toBeVisible();
   await expect(page.getByRole('link', { name: /Manage in v1 \(Studio/ })).toHaveAttribute('href', /site=studio/);
-  await expect(page.getByText('Accounts you connect for yourself, such as GitHub and Slack')).toBeVisible();
+  // A person's own connections: GitHub and Slack, each with its own panel.
+  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Slack', exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
 

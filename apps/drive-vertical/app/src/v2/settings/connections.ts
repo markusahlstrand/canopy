@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+import { GithubConnection, SlackConnection } from '../inbox/accounts';
 
 /**
  * Where a person's own connections plug into Settings → Data sources, beside the sources of
@@ -20,4 +21,17 @@ export type Connection = {
   Panel: ComponentType<{ active: boolean }>;
 };
 
-export const CONNECTIONS: Connection[] = [];
+export const CONNECTIONS: Connection[] = [
+  {
+    id: 'github',
+    name: 'GitHub',
+    about: 'Issues, pull requests, reviews and discussions from the repositories your token reads, in your own inbox.',
+    Panel: GithubConnection,
+  },
+  {
+    id: 'slack',
+    name: 'Slack',
+    about: 'The channels you invite the Canopy app to, and your own direct messages, in your own inbox.',
+    Panel: SlackConnection,
+  },
+];
