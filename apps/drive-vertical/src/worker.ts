@@ -1089,7 +1089,7 @@ mountMessages(app, {
     }
     return { slug };
   },
-  githubFetch: ((url: string, init?: unknown) => fetch(url, init as RequestInit)) as unknown as FetchLike,
+  outbound: ((url: string, init?: unknown) => fetch(url, init as RequestInit)) as unknown as FetchLike,
   now: () => Date.now(),
 });
 /**

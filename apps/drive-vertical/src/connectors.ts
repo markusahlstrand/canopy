@@ -2,6 +2,7 @@ import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
 import { githubMessagesConnectorDefinition, GITHUB_MESSAGES_PROVIDER } from '@canopy/connector-github-messages';
 import { qontoConnectorDefinition, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
+import { slackMessagesConnectorDefinition, SLACK_MESSAGES_PROVIDER } from '@canopy/connector-slack-messages';
 import { s3ConnectorDefinition, s3FolderChecks, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
 import { FOLDER_NOTICE_REVISION_KEY, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from './folder-checks.js';
@@ -16,12 +17,13 @@ const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERA
  * its folders are the connector's own year/month buckets, not anything Qonto can list, so a
  * folder check there runs its ordinary incremental pass, which reads what changed since the last.
  *
- * GitHub is not a drive source: it lands conversations into a person's message store
+ * GitHub and Slack are not drive sources: they land conversations into a person's message store
  * (`drive/land-message-changes`), so it has no folders and no folder checks.
  */
 export const connectors = defineConnectors({
   [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition(a3doc), a3docFolderChecks(a3doc)),
   [GITHUB_MESSAGES_PROVIDER]: githubMessagesConnectorDefinition(),
   [QONTO_VERTICAL_PROVIDER]: qontoConnectorDefinition({ folderCheckedOperation: FOLDER_CHECKED_OPERATION }),
+  [SLACK_MESSAGES_PROVIDER]: slackMessagesConnectorDefinition(),
   [S3_VERTICAL_PROVIDER]: withFolderChecks(s3ConnectorDefinition({ journalOperation }), s3FolderChecks({ journalOperation })),
 });

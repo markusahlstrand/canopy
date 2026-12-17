@@ -21,6 +21,7 @@
     "@canopy/connector-github-messages": "workspace:*",
     "@canopy/connector-qonto": "workspace:*",
     "@canopy/connector-s3": "workspace:*",
+    "@canopy/connector-slack-messages": "workspace:*",
     "@canopy/core": "workspace:*",
     "@canopy/example-plugins": "workspace:*",
     "@canopy/plugin-sdk": "workspace:*",
@@ -124,6 +125,7 @@
       "thirdparty.qonto.com",
       "*.qonto.com",
       "api.github.com",
+      "slack.com",
       "*.amazonaws.com"
     ],
     "client": {

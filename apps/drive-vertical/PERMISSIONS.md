@@ -69,6 +69,7 @@ A key and binding an earlier version granted every instance stay until they are 
 | `canopy.github` *(on request)* | `@canopy/scope-drive` | `drive/land-message-changes` | `drive:land-messages` | — |
 | `canopy.qonto` *(on request)* | `@canopy/scope-drive` | `drive/land-source-change` | `drive:land-source` | — |
 | `canopy.s3` *(on request)* | `@canopy/scope-drive` | `drive/land-source-change` | `drive:land-source` | — |
+| `canopy.slack` *(on request)* | `@canopy/scope-drive` | `drive/land-message-changes` | `drive:land-messages` | — |
 | `mail-in` | `@canopy/scope-drive` | `drive/receive-mail` | `drive:receive-mail` | — |
 
 ## 6. Operations — which key each checks
