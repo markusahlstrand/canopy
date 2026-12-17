@@ -1,6 +1,3 @@
-.page:has(> .calendar:not([hidden])) {
-  max-width: 76rem;
-}
 .calendar {
   --hour: 48px;
   --line: 1px solid var(--wa-color-surface-border);

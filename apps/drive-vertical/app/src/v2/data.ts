@@ -4,7 +4,8 @@ import { ApiError, createClient, type DriveClient } from './api.generated';
 import type { Site } from '../api';
 export { reads } from './api.generated';
 
-export type SectionProps = { visible: Space[]; day: string };
+// `name` is the signed-in person's display name, for greetings only.
+export type SectionProps = { visible: Space[]; day: string; name?: string };
 export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
