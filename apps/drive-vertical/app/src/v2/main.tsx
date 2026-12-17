@@ -1,12 +1,13 @@
 import { createRoot } from 'react-dom/client';
 import { useEffect, useState, useSyncExternalStore, useMemo, useRef, lazy, Suspense } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft, Settings as SettingsIcon } from 'lucide-react';
 import type {} from '@substrat-run/elements/jsx';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/user-menu';
 import '@substrat-run/elements/themes/base.css';
 import './elements/app-shell';
 import './canopy-theme.css';
+import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
@@ -17,6 +18,7 @@ import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
+import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
 const pages = [
   ['my-day', 'My Day', Sun, lazy(() => import('./my-day'))],
   ['inbox', 'Inbox', Inbox, lazy(() => import('./inbox'))],
@@ -25,6 +27,8 @@ const pages = [
   ['documents', 'Documents', Files, lazy(() => import('./documents'))],
   ['memory', 'Memory', Brain, lazy(() => import('./memory'))],
 ] as const;
+// Reached from the account menu rather than the sidebar.
+const routes = [...pages, ['settings', 'Settings', SettingsIcon, lazy(() => import('./settings'))]] as const;
 const filters = ['All', 'Personal', 'Work'];
 type Login = Awaited<ReturnType<typeof whoami>>;
 
@@ -38,7 +42,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const [day, setDay] = useState(today);
   const [filter, setFilter] = useState('All');
   const [sorting, setSorting] = useState(false);
-  const [dark, setDark] = useState(matchMedia('(prefers-color-scheme: dark)').matches);
+  const appearance = useAppearance(login.principal ?? null);
   const watch = useMemo(
     () => (notify: () => void) => {
       const off = spaces.map((s) => s.subscribe(notify));
@@ -47,9 +51,6 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     [spaces],
   );
   useSyncExternalStore(watch, () => spaces.map((s) => s.revision()).join(','));
-  useEffect(() => {
-    document.documentElement.classList.toggle('wa-dark', dark);
-  }, [dark]);
   useEffect(() => {
     for (const space of spaces) {
       // "current" follows the v1 site selection, while login uses the hostname default.
@@ -80,7 +81,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const groups = useGroups();
   const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
-  const heading = pages.find(([path]) => path === page)?.[1];
+  const heading = routes.find(([path]) => path === page)?.[1];
   const brand = (
     <>
       <img src="/favicon.svg" width="32" height="32" alt="" />
@@ -88,6 +89,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     </>
   );
   return (
+    <AppearanceContext.Provider value={appearance}>
     <canopy-app-shell>
       <a
         slot="brand"
@@ -162,7 +164,9 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                   .finally(() => location.assign(LOGOUT_URL));
               };
               const select = (event: Event) => {
-                if ((event as CustomEvent).detail.item.value === 'dark') setDark((current) => !current);
+                const value = (event as CustomEvent).detail.item.value;
+                if (value === 'dark') appearance.update({ mode: appearance.dark ? 'light' : 'dark' });
+                if (value === 'settings') navigate('/v2/settings');
               };
               el.addEventListener('wa-select', select);
               el.addEventListener('sub-sign-out', logout);
@@ -177,7 +181,10 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               {session.email && <small>{session.email}</small>}
               <small>No offline copy yet</small>
             </div>
-            <wa-dropdown-item type="checkbox" checked={dark} value="dark">
+            <wa-dropdown-item value="settings" data-closes-menu>
+              Settings
+            </wa-dropdown-item>
+            <wa-dropdown-item type="checkbox" checked={appearance.dark} disabled={appearance.appearance.theme === 'night'} value="dark">
               Dark mode
             </wa-dropdown-item>
           </sub-user-menu>
@@ -201,7 +208,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
             {!heading && <Unavailable />}
           </div>
         )}
-        {pages.map(([name, , , Section]) => {
+        {routes.map(([name, , , Section]) => {
           const saved = visited.get(name);
           if (!saved) return null;
           return (
@@ -209,7 +216,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
                   <Suspense fallback={<Loading />}>
-                    <Section visible={visible} day={day} name={session.display} />
+                    <Section visible={visible} day={day} name={session.display} email={session.email ?? undefined} />
                   </Suspense>
                 </RouteContext.Provider>
               </Active.Provider>
@@ -218,9 +225,12 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
         })}
       </div>
     </canopy-app-shell>
+    </AppearanceContext.Provider>
   );
 }
 document.documentElement.classList.add('canopy');
+// The last appearance chosen in this browser, until sign-in says whose it is.
+applyAppearance(readAppearance());
 const root = createRoot(document.getElementById('root')!);
 root.render(<p>Opening Canopy…</p>);
 whoami(null)

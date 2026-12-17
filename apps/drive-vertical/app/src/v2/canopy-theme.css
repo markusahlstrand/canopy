@@ -6,9 +6,13 @@
  *
  * Brand #3F7A55 is the mark. Action #195F49 fills primary buttons. Ink, secondary text,
  * the sidebar tint, the selected mint, hairlines and the focus ring are the handover's.
+ *
+ * Canopy is the default of the themes in ./themes. Each one also applies to a
+ * `.theme-preview.theme-<id>` element, so Settings can show it beside the one in use.
  */
 @layer wa-theme-overrides {
-  .canopy {
+  .canopy,
+  .theme-preview.theme-canopy {
     /* A green brand scale around the action colour, and a faintly green neutral scale. */
     --wa-color-brand-95: oklch(96.8% 0.012 160);
     --wa-color-brand-90: oklch(93.2% 0.022 160);
@@ -75,7 +79,8 @@
     --canopy-touch: 2.25rem;
   }
 
-  .canopy:not(.wa-dark) {
+  .canopy:not(.wa-dark),
+  .theme-preview.theme-canopy {
     --wa-color-surface-default: #ffffff;
     --wa-color-surface-raised: #ffffff;
     --wa-color-surface-lowered: #f5f8f6;
@@ -109,9 +114,12 @@
     --canopy-wordmark: #163f32;
     --canopy-masthead: #fafbf8;
     --canopy-veil: #112c2550;
+    --canopy-sun: #bc7c30;
+    --canopy-landscape: none;
   }
 
-  .canopy.wa-dark {
+  .canopy.wa-dark,
+  .wa-dark .theme-preview.theme-canopy {
     --wa-color-surface-default: #131b18;
     --wa-color-surface-raised: #1a2420;
     --wa-color-surface-lowered: #0f1613;
@@ -154,6 +162,8 @@
     --canopy-wordmark: #cfe6d9;
     --canopy-masthead: #131b18;
     --canopy-veil: #000000a0;
+    --canopy-sun: #d39a55;
+    --canopy-landscape: brightness(0.4) saturate(0.75);
   }
 
   @media (max-width: 1110px) {
@@ -172,6 +182,16 @@
       --canopy-content-width: 91%;
       --wa-form-control-height: 2.75rem;
       --canopy-touch: 2.75rem;
+    }
+  }
+  /* Compact density, from Settings: tighter spacing on a desktop. Phones keep 44px targets. */
+  @media (min-width: 691px) {
+    .canopy.density-compact {
+      --wa-space-scale: 0.8;
+      --wa-font-size-scale: 0.95;
+      --wa-form-control-height: 2rem;
+      --canopy-row-height: 34px;
+      --canopy-touch: 2rem;
     }
   }
 }

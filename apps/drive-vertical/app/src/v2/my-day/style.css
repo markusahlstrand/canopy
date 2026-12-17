@@ -42,7 +42,7 @@
     font-weight: 500;
   }
   .date svg {
-    color: #bc7c30;
+    color: var(--canopy-sun, #bc7c30);
   }
   .summary {
     margin-top: 13px;
@@ -157,8 +157,9 @@
   }
 }
 
-.wa-dark .my-day .masthead canvas {
-  filter: brightness(0.4) saturate(0.75);
+/* Each theme tints the painted landscape: dusk for dark, sepia for Paper, and so on. */
+.my-day .masthead canvas {
+  filter: var(--canopy-landscape, none);
 }
 
 @media (min-width: 941px) and (max-height: 910px) {
