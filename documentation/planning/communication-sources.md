@@ -59,8 +59,9 @@ showed the shape that works: a row per delivery keyed on the source's own id so 
 no-op, and the bytes or text kept where erasure and permissions already reach. This generalises it
 with what conversations need: source, channel, thread, sender, audience and provenance.
 
-Migration `0031` adds four tables. Each is a kernel entity with a declared parent edge, so a grant
-on a source reaches everything under it and nothing else:
+Migration `0031` adds four tables (`packages/scope-drive/src/migrations.ts`, field schemas in
+`spec/messages.ts`). Each is a kernel entity with a declared parent edge, so a grant on a source
+reaches everything under it and nothing else:
 
 ```
 message_source   the connection, as this scope knows it        (no parent)
@@ -71,58 +72,75 @@ message_source   the connection, as this scope knows it        (no parent)
 
 ```sql
 CREATE TABLE drive_message_sources (
-  id TEXT PRIMARY KEY,                 -- ulid
-  connection_id TEXT NOT NULL UNIQUE,  -- the platform's connection id
-  provider TEXT NOT NULL,              -- 'canopy.github' | 'canopy.slack'
-  account_ref TEXT NOT NULL,           -- github user id / slack team id + user id
-  account_label TEXT NOT NULL,         -- '@octo' / 'Acme workspace'
-  receiver_ref TEXT NOT NULL,          -- who the person is in the source (the receiver identity)
-  receiver_name TEXT NOT NULL,
-  owner TEXT NOT NULL,                 -- the principal who connected it
-  state TEXT NOT NULL,                 -- 'active' | 'disconnected'
-  backfill_from TEXT,                  -- how far back the first pass reads
-  connected_at TEXT NOT NULL, disconnected_at TEXT
+  id TEXT PRIMARY KEY NOT NULL,
+  connection_id TEXT NOT NULL UNIQUE,
+  provider TEXT NOT NULL,
+  account_ref TEXT, account_label TEXT,
+  receiver_ref TEXT, receiver_name TEXT,
+  owner TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('active', 'disconnected')),
+  backfill_from TEXT,
+  connected_at TEXT NOT NULL, disconnected_at TEXT, erased_at TEXT,
+  last_landed_at TEXT
 );
+CREATE INDEX drive_message_sources_owner ON drive_message_sources (owner, state);
 CREATE TABLE drive_message_channels (
-  id TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
-  external_id TEXT NOT NULL,           -- 'owner/repo' node id, Slack channel id
-  kind TEXT NOT NULL,                  -- 'repo' | 'channel' | 'group' | 'dm'
-  name TEXT NOT NULL, url TEXT,
-  visibility TEXT NOT NULL,            -- 'public' | 'private' | 'direct'  (§4)
-  audience TEXT NOT NULL,              -- the source's own words: 'public-repo', 'private-repo',
-                                       -- 'internal-repo', 'public-channel', 'private-channel',
-                                       -- 'shared-channel', 'mpim', 'im'
-  state TEXT NOT NULL,                 -- 'active' | 'revoked' (the source took access away)
+  id TEXT PRIMARY KEY NOT NULL,
+  source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
+  external_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('repo', 'channel', 'group', 'dm')),
+  name TEXT, url TEXT,
+  visibility TEXT NOT NULL CHECK (visibility IN ('public', 'private', 'direct')),
+  audience TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('active', 'revoked')),
   updated_at TEXT NOT NULL,
   UNIQUE (source_id, external_id)
 );
 CREATE TABLE drive_message_threads (
-  id TEXT PRIMARY KEY, channel_id TEXT NOT NULL REFERENCES drive_message_channels(id),
-  external_id TEXT NOT NULL,           -- 'issue:42', 'pr:7', 'discussion:3', Slack thread_ts
-  kind TEXT NOT NULL,                  -- 'issue' | 'pull_request' | 'discussion' | 'thread'
-  title TEXT, url TEXT, state TEXT,    -- 'open' | 'closed' | 'merged' | null
-  last_message_at TEXT NOT NULL, deleted_at TEXT,
+  id TEXT PRIMARY KEY NOT NULL,
+  channel_id TEXT NOT NULL REFERENCES drive_message_channels(id),
+  external_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('issue', 'pull_request', 'discussion', 'thread')),
+  title TEXT, url TEXT, state TEXT,
+  last_message_at TEXT NOT NULL,
+  deleted_at TEXT,
   UNIQUE (channel_id, external_id)
 );
+CREATE INDEX drive_message_threads_recent ON drive_message_threads (last_message_at, id);
 CREATE TABLE drive_messages (
-  id TEXT PRIMARY KEY, thread_id TEXT NOT NULL REFERENCES drive_message_threads(id),
+  id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL REFERENCES drive_message_threads(id),
   source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
-  external_id TEXT NOT NULL,           -- github comment/review node id, Slack channel+ts
-  kind TEXT NOT NULL,                  -- 'description' | 'comment' | 'review' | 'review_comment'
-                                       -- | 'message' | 'reply'
-  sender_ref TEXT, sender_name TEXT,   -- the source's own id and display name
-  from_receiver INTEGER NOT NULL,      -- 1 when the person wrote it themselves
-  body TEXT, body_format TEXT NOT NULL,  -- 'markdown' | 'slack' | 'text'
+  external_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('description', 'comment', 'review', 'review_comment', 'message', 'reply')),
+  sender_ref TEXT, sender_name TEXT,
+  from_receiver INTEGER NOT NULL CHECK (from_receiver IN (0, 1)),
+  body TEXT,
+  body_format TEXT NOT NULL CHECK (body_format IN ('markdown', 'slack', 'text')),
   url TEXT,
   sent_at TEXT NOT NULL,
-  source_updated_at TEXT,              -- the source's own edit time: orders edits (§7)
-  edited_at TEXT, deleted_at TEXT,
-  landed_at TEXT NOT NULL, landed_by TEXT NOT NULL,   -- provenance: when, and which connection principal
+  source_updated_at TEXT, edited_at TEXT, deleted_at TEXT,
+  landed_at TEXT NOT NULL, landed_by TEXT NOT NULL,
   UNIQUE (source_id, external_id)
 );
-CREATE INDEX drive_messages_thread ON drive_messages (thread_id, sent_at);
-CREATE INDEX drive_messages_recent ON drive_messages (sent_at, id);
+CREATE INDEX drive_messages_thread ON drive_messages (thread_id, sent_at, id);
 ```
+
+What the less obvious columns hold:
+
+- `external_id`: the source's own id (a GitHub node id, `issue:42`, a Slack channel id or `ts`).
+  Every landing is keyed on it, so redelivery writes nothing.
+- `account_ref` / `account_label`: the account the connection reaches (a GitHub user, a Slack
+  team). `receiver_ref` / `receiver_name`: who the person is there, shown in the Inbox. Both are
+  filled in by the connector's first `source` change. A later change naming another account is
+  refused, because a different account is a different connection.
+- `visibility` (`public` | `private` | `direct`) and `audience`: the source's own word for who may
+  read a channel: `public-repo`, `private-repo`, `internal-repo`, `public-channel`,
+  `private-channel`, `shared-channel`, `mpim` or `im` (§4).
+- `from_receiver`: the person wrote it themselves.
+- `source_updated_at`: the source's own edit time, which orders edits (§7).
+- `landed_at` / `landed_by`: provenance, meaning when it landed and as which connection principal.
+- `erased_at`: when disconnecting erased what the source had copied (§8).
 
 `body`, `sender_name` and `title` are declared `erasable`, so a subject erasure reaches them.
 Every landing event is classified `piiClass: 'personal'`. Search uses the kernel's searchables
@@ -142,13 +160,17 @@ until something needs it.
 
 ## 4. The audience model
 
-Two checks guard every read, and either one alone is enough to refuse:
+Three checks guard every read, and each one alone is enough to refuse:
 
 1. **The scope.** Messages land only in the owner's inbox scope, and nobody else is a member of it.
 2. **The key.** New permission key `drive:read-messages`, checked on the message's
    `message_source` entity and reaching down the parent edges. Only the `owner` role holds it.
    `viewer`, `editor` and `member` never do, and no entity-grant shape offers it. So even a member
    added to an inbox scope by mistake reads nothing.
+3. **The person.** Every read also compares the caller with the source's `owner`, the principal
+   who added it. A second person holding the same role in the same scope, or granted the key on
+   the very channel, still reads nothing. A source they did not connect answers `not_found`, so
+   its existence is not something they can learn.
 
 Landing is guarded by `drive:land-messages`, which only the connection's principal holds, through
 the binding's on-request landing (the same mechanism as `drive:land-source`). The landing operation

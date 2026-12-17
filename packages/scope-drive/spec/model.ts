@@ -45,6 +45,12 @@ export * from './task-work.js';
 import { addTaskNoteInput, linkTaskInput, reorderStepsInput, taskActivity, taskActivityPage, taskLink } from './task-work.js';
 export * from './projects.js';
 import { createProjectInput, createStoreInput, project, shoppingRead, store, storeView, updateProjectInput, updateStoreInput } from './projects.js';
+export * from './messages.js';
+import {
+  addMessageSourceInput, getMessageThreadInput, landMessageChangesInput, landMessageChangesOutput, listMessageThreadsInput, messageChannelFields,
+  messageFields, messageSearchHit, messageSourceFields, messageSourceView, messageThreadFields, messageThreadPage, messageThreadView,
+  removeMessageSourceInput, searchMessagesInput,
+} from './messages.js';
 
 /**
  * One path segment: a folder or file name, never a path.
@@ -344,6 +350,35 @@ export const driveEntities = defineEntities({
     erasable: ['title', 'notes', 'location'],
   },
 
+  /**
+   * Conversations copied from a person's GitHub or Slack (`spec/messages.ts`). A source is one
+   * connection, owned by the person who connected it; channels, threads and messages hang below it
+   * by declared parent edges, so the read key checked on a source reaches all of it.
+   */
+  message_source: {
+    table: 'drive_message_sources',
+    fields: messageSourceFields,
+    erasable: ['account_label', 'receiver_name'],
+  },
+  message_channel: {
+    table: 'drive_message_channels',
+    fields: messageChannelFields,
+    parents: ['message_source'],
+    erasable: ['name'],
+  },
+  message_thread: {
+    table: 'drive_message_threads',
+    fields: messageThreadFields,
+    parents: ['message_channel'],
+    erasable: ['title'],
+  },
+  message: {
+    table: 'drive_messages',
+    fields: messageFields,
+    parents: ['message_thread'],
+    erasable: ['body', 'sender_name'],
+  },
+
   /** Display identity only. The principal is the row key; no permission is granted on it. */
   person: {
     table: 'drive_people',
@@ -371,7 +406,12 @@ export const driveEntities = defineEntities({
  * never held scope-wide, so one member's folders stay unreachable to another
  * unless a grant says otherwise.
  */
-export const DRIVE_PERMISSIONS = ['drive:read', 'drive:write', 'drive:manage', 'drive:land-source', 'drive:receive-mail'] as const;
+export const DRIVE_PERMISSIONS = [
+  'drive:read', 'drive:write', 'drive:manage', 'drive:land-source', 'drive:receive-mail',
+  // A person's own GitHub and Slack conversations (`spec/messages.ts`): read by the owner role
+  // only, landed only by the connection.
+  'drive:read-messages', 'drive:land-messages',
+] as const;
 
 /**
  * A person as this drive displays them: a principal, and what to call it.
@@ -615,6 +655,59 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     permission: 'drive:receive-mail',
     input: z.object({ change: z.enum(['message', 'attachment', 'raw']), connectionId: z.string(), messageId: z.string() }).passthrough(),
     output: z.object({ entity: z.object({ entityType: z.string(), entityId: z.string() }).optional(), raw: z.boolean().optional(), ok: z.boolean().optional() }),
+  },
+  /**
+   * A person's GitHub and Slack conversations (`spec/messages.ts`). Only the person who connected a
+   * source reads it: each handler checks `drive:read-messages` on the source and that the caller is
+   * its owner. Landing is the connection's alone, through the binding's on-request landing.
+   */
+  'drive/land-message-changes': {
+    summary: 'Land what a connection saw in its source: channels, threads, messages, edits and deletes',
+    permission: 'drive:land-messages',
+    input: landMessageChangesInput,
+    output: landMessageChangesOutput,
+  },
+  'drive/add-message-source': {
+    summary: 'Record a connection the caller made as their own message source',
+    permission: 'drive:read-messages',
+    input: addMessageSourceInput,
+    output: messageSourceView,
+    http: { method: 'POST', path: '/messages/sources' },
+  },
+  'drive/remove-message-source': {
+    summary: 'Disconnect one of the caller\'s message sources, erasing what it copied unless asked to keep it',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'only a source the caller connected: the grant on it AND being its owner' },
+    input: removeMessageSourceInput,
+    output: messageSourceView,
+    http: { method: 'POST', path: '/messages/sources/remove' },
+  },
+  'drive/message-sources': {
+    summary: 'The caller\'s own message sources, with what each has copied',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'sources the caller connected' },
+    input: z.object({}),
+    output: z.object({ sources: z.array(messageSourceView) }),
+    http: { method: 'GET', path: '/messages/sources' },
+  },
+  'drive/list-message-threads': {
+    summary: 'Threads from the caller\'s own sources, most recent first',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'sources the caller connected' },
+    input: listMessageThreadsInput,
+    output: messageThreadPage,
+    http: { method: 'GET', path: '/messages/threads' },
+  },
+  'drive/get-message-thread': {
+    summary: 'One thread from one of the caller\'s sources, its messages in order',
+    permission: { key: 'drive:read-messages', entity: 'message_thread', resolved: 'only a thread from a source the caller connected: the grant on it AND being its owner' },
+    input: getMessageThreadInput,
+    output: messageThreadView,
+    http: { method: 'GET', path: '/messages/thread' },
+  },
+  'drive/search-messages': {
+    summary: 'Search the caller\'s own messages by their text and thread titles',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'sources the caller connected' },
+    input: searchMessagesInput,
+    output: z.object({ hits: z.array(messageSearchHit) }),
+    http: { method: 'GET', path: '/messages/search' },
   },
   /**
    * The authorizing act for the space's mail address: the worker asks the platform for, rotates or

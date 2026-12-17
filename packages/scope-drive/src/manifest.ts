@@ -19,6 +19,8 @@ export const DRIVE_PERM = {
   manage: permissionKey.parse('drive:manage'),
   landSource: permissionKey.parse('drive:land-source'),
   receiveMail: permissionKey.parse('drive:receive-mail'),
+  readMessages: permissionKey.parse('drive:read-messages'),
+  landMessages: permissionKey.parse('drive:land-messages'),
 } as const;
 
 export const driveManifest = moduleManifest.parse({
@@ -33,6 +35,8 @@ export const driveManifest = moduleManifest.parse({
       'drive:read': 'See a folder and the files in it',
       'drive:write': 'Add files and folders, and supersede a file with a new version',
       'drive:manage': 'Share a folder and delete what is in it',
+      'drive:read-messages': 'Read and disconnect the GitHub and Slack conversations you connected yourself',
+      'drive:land-messages': 'Copy what a connected GitHub or Slack account sees into its owner\'s inbox',
     },
   }),
   /**
@@ -51,6 +55,10 @@ export const driveManifest = moduleManifest.parse({
       // and the one it had before a rename — a person searches for what they saw.
       { entityType: 'file', fields: ['name', 'suggested_name', 'pinned_name', 'original_name'] },
       { entityType: 'file_details', fields: ['description', 'labels_json'], tokenizer: 'substring' },
+      // A person's own conversations (`spec/messages.ts`): what was said, and what a thread is called.
+      // A tombstone's text is NULL, so a delete in the source leaves the index with it.
+      { entityType: 'message', fields: ['body'] },
+      { entityType: 'message_thread', fields: ['title'] },
     ],
   }),
   /**

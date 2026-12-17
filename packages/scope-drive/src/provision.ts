@@ -32,7 +32,10 @@ export const ENTITLEMENT_KEYS = ['drive'];
 export const ROLES: RoleDefinition[] = [
   {
     key: 'owner',
-    permissions: [DRIVE_PERM.read, DRIVE_PERM.write, DRIVE_PERM.manage],
+    // `drive:read-messages` is the owner's alone: a person's GitHub and Slack conversations land in
+    // their own inbox scope, where they are the owner, and every read also checks that the caller
+    // connected the source. No other role holds it and no entity grant offers it.
+    permissions: [DRIVE_PERM.read, DRIVE_PERM.write, DRIVE_PERM.manage, DRIVE_PERM.readMessages],
     source: 'vertical',
   },
   { key: 'viewer', permissions: [DRIVE_PERM.read], source: 'vertical' },

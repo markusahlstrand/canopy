@@ -1,0 +1,300 @@
+/**
+ * A person's GitHub and Slack conversations (`src/messages.ts`): landing, edits and deletes,
+ * disconnecting, and above all who reads them. Every fixture here is invented: no real account,
+ * token or message text.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { platformActorId, principalId, scopeId, tenantId, type PrincipalId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { driveManifest, driveModule, DRIVE_PERM } from '../src/index.js';
+import { ROLES } from '../src/provision.js';
+import type { MessageChange } from '../spec/messages.js';
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+type View = { id: string; state: string; account_label: string | null; receiver_name: string | null; channels: number; threads: number; messages: number; erased_at: string | null };
+type Summary = { id: string; title: string | null; messages: number; from_others: number; channel: { name: string | null; visibility: string; audience: string; state: string }; latest: { excerpt: string | null } | null };
+type Thread = Summary & { messages_in_order: { external_id: string; body: string | null; sender_name: string | null; edited_at: string | null; deleted_at: string | null; from_receiver: number }[] };
+type Hit = { message_id: string; thread_id: string; excerpt: string | null };
+
+async function world() {
+  const dir = mkdtempSync(join(tmpdir(), 'messages-')); dirs.push(dir);
+  const host = new SqliteScopeHost({ dir }); host.registerModule(driveModule);
+  const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: 'msg', name: 'Messages' });
+  await host.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
+  for (const role of ROLES) await host.admin.defineRole(staff, t, role);
+  const newScope = async () => {
+    const s = scopeId.parse(ulid());
+    await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'drive' });
+    await host.admin.activateScope(staff, t, s);
+    return s;
+  };
+  /** Maya's inbox scope: she is its owner. */
+  const inbox = await newScope();
+  const maya = principalId.parse(ulid());
+  await host.admin.assignRole(staff, { principalId: maya, roleKey: 'owner', node: { tenantId: t, scopeId: inbox } });
+  /** The connection Maya made, as the platform grants a binding's landing: the declared key, nothing else. */
+  const connection = principalId.parse(ulid());
+  await host.admin.grant(staff, { principalId: connection, permission: DRIVE_PERM.landMessages, node: { tenantId: t, scopeId: inbox }, grantedBy: maya });
+  const as = (who: PrincipalId, scope = inbox) => host.getScope(who, t, scope);
+  const role = (who: PrincipalId, roleKey: string, scope = inbox) => host.admin.assignRole(staff, { principalId: who, roleKey, node: { tenantId: t, scopeId: scope } });
+  const grantOn = (who: PrincipalId, entityType: string, entityId: string) => host.admin.grant(staff, {
+    principalId: who, permission: DRIVE_PERM.readMessages, node: { tenantId: t, scopeId: inbox }, entity: { entityType, entityId }, grantedBy: maya,
+  });
+  const grantLand = (who: PrincipalId) => host.admin.grant(staff, { principalId: who, permission: DRIVE_PERM.landMessages, node: { tenantId: t, scopeId: inbox }, grantedBy: who });
+  return { host, inbox, newScope, maya, connection, as, role, grantOn, grantLand };
+}
+
+const CONN = 'conn-github-maya';
+const ghSource: MessageChange = { change: 'source', accountRef: 'gh-1001', accountLabel: '@maya-example', receiverRef: 'gh-1001', receiverName: 'Maya Example' };
+const repo = (over: Partial<Extract<MessageChange, { change: 'channel' }>> = {}): MessageChange => ({
+  change: 'channel', externalId: 'repo-1', kind: 'repo', name: 'example-org/garden', url: 'https://github.example/example-org/garden',
+  visibility: 'private', audience: 'private-repo', ...over,
+});
+const issue = (over: Partial<Extract<MessageChange, { change: 'thread' }>> = {}): MessageChange => ({
+  change: 'thread', channel: 'repo-1', externalId: 'issue:7', kind: 'issue', title: 'Watering schedule drifts in spring', state: 'open', ...over,
+});
+const comment = (externalId: string, over: Partial<Extract<MessageChange, { change: 'message' }>> = {}): MessageChange => ({
+  change: 'message', channel: 'repo-1', thread: 'issue:7', externalId, kind: 'comment',
+  senderRef: 'gh-2002', senderName: 'Sam Sample', body: `Synthetic comment ${externalId} about tomatoes`, bodyFormat: 'markdown',
+  sentAt: '2026-12-01T10:00:00Z', sourceUpdatedAt: '2026-12-01T10:00:00Z', ...over,
+});
+
+async function connected() {
+  const w = await world();
+  const mine = await w.as(w.maya);
+  const source = await mine.invoke<View>('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' });
+  const land = async (changes: MessageChange[]) => (await w.as(w.connection)).invoke<{ applied: number; ignored: number }>('drive/land-message-changes', { connectionId: CONN, changes });
+  return { ...w, mine, source, land };
+}
+
+describe('landing', () => {
+  it('lands a source, a channel, a thread and its messages, once', async () => {
+    const w = await connected();
+    const batch = [ghSource, repo(), issue(), comment('c1'), comment('c2', { senderRef: 'gh-1001', senderName: 'Maya Example', sentAt: '2026-12-02T09:00:00Z', sourceUpdatedAt: '2026-12-02T09:00:00Z' })];
+    expect(await w.land(batch)).toEqual({ applied: 5, ignored: 0 });
+    // Redelivery writes nothing.
+    expect(await w.land(batch)).toEqual({ applied: 0, ignored: 5 });
+
+    const { sources } = await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {});
+    expect(sources).toEqual([expect.objectContaining({ id: w.source.id, account_label: '@maya-example', receiver_name: 'Maya Example', channels: 1, threads: 1, messages: 2 })]);
+    expect(sources[0]).not.toHaveProperty('owner');
+
+    const page = await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {});
+    expect(page.entries).toHaveLength(1);
+    expect(page.entries[0]).toMatchObject({
+      title: 'Watering schedule drifts in spring', messages: 2, from_others: 1,
+      channel: { name: 'example-org/garden', visibility: 'private', audience: 'private-repo', state: 'active' },
+      latest: { excerpt: 'Synthetic comment c2 about tomatoes' },
+    });
+    const thread = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: page.entries[0]!.id });
+    expect(thread.messages_in_order.map((m) => [m.external_id, m.from_receiver])).toEqual([['c1', 0], ['c2', 1]]);
+    expect(thread.messages_in_order[0]).not.toHaveProperty('landed_by');
+
+    const { hits } = await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' });
+    expect(hits).toHaveLength(2);
+    // A thread found by its title answers with its first message.
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'watering' })).hits.map((h) => h.excerpt)).toEqual(['Synthetic comment c1 about tomatoes']);
+  });
+
+  it('orders threads by their newest message and pages without skipping', async () => {
+    const w = await connected();
+    const threads = Array.from({ length: 5 }, (_, i) => [
+      issue({ externalId: `issue:${i}`, title: `Thread ${i}` }),
+      comment(`m${i}`, { thread: `issue:${i}`, sentAt: `2026-12-0${i + 1}T10:00:00Z` }),
+    ]).flat();
+    await w.land([ghSource, repo(), ...threads]);
+    const first = await w.mine.invoke<{ entries: Summary[]; next: string | null }>('drive/list-message-threads', { limit: 2 });
+    const second = await w.mine.invoke<{ entries: Summary[]; next: string | null }>('drive/list-message-threads', { limit: 2, after: first.next! });
+    const third = await w.mine.invoke<{ entries: Summary[]; next: string | null }>('drive/list-message-threads', { limit: 2, after: second.next! });
+    expect([...first.entries, ...second.entries, ...third.entries].map((e) => e.title)).toEqual(['Thread 4', 'Thread 3', 'Thread 2', 'Thread 1', 'Thread 0']);
+    expect(third.next).toBeNull();
+  });
+
+  it('replaces the text only for a newer edit from the source', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    // Older or as old as what landed: a page read out of order, or a redelivery.
+    expect(await w.land([comment('c1', { body: 'stale', sourceUpdatedAt: '2026-11-30T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1 });
+    expect(await w.land([comment('c1', { body: 'same time', sourceUpdatedAt: '2026-12-01T10:00:00Z' })])).toEqual({ applied: 0, ignored: 1 });
+    expect(await w.land([comment('c1', { body: 'Corrected synthetic text', sourceUpdatedAt: '2026-12-03T08:00:00Z' })])).toEqual({ applied: 1, ignored: 0 });
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
+    expect(read.messages_in_order[0]).toMatchObject({ body: 'Corrected synthetic text', edited_at: '2026-12-03T08:00:00.000Z' });
+    // The old words are gone from search too.
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
+  });
+
+  it('keeps a deleted message as a tombstone with its text gone, for good', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1'), comment('c2')]);
+    expect(await w.land([{ change: 'message-deleted', externalId: 'c1' }])).toEqual({ applied: 1, ignored: 0 });
+    // A late copy of it does not bring the text back.
+    expect(await w.land([comment('c1', { sourceUpdatedAt: '2026-12-09T00:00:00Z' })])).toEqual({ applied: 0, ignored: 1 });
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    expect(thread!.messages).toBe(1);
+    const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
+    expect(read.messages_in_order[0]).toMatchObject({ external_id: 'c1', body: null, sender_name: null, deleted_at: expect.any(String) });
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits.map((h) => h.excerpt)).toEqual(['Synthetic comment c2 about tomatoes']);
+  });
+
+  it('removes a deleted thread and everything said in it', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    await w.land([{ change: 'thread-deleted', channel: 'repo-1', externalId: 'issue:7' }]);
+    expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toEqual([]);
+    await expect(w.mine.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: 'not_found' });
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'watering' })).hits).toEqual([]);
+    expect(await w.land([comment('c9')])).toEqual({ applied: 0, ignored: 1 });
+  });
+
+  it('erases a channel the source no longer lets the person read', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    await w.land([{ change: 'channel-revoked', externalId: 'repo-1' }]);
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    expect(thread).toMatchObject({ title: null, messages: 0, channel: { state: 'revoked' } });
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
+    // Nothing lands while it is revoked; access given back brings the channel back, not the erased text.
+    expect(await w.land([comment('c2')])).toEqual({ applied: 0, ignored: 1 });
+    expect(await w.land([repo()])).toEqual({ applied: 1, ignored: 0 });
+    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0 });
+    const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
+    expect(read.messages_in_order.map((m) => [m.external_id, m.body === null])).toEqual([['c1', true], ['c2', false]]);
+  });
+
+  it('refuses a message whose channel or thread has not landed, without landing the batch', async () => {
+    const w = await connected();
+    await expect(w.land([ghSource, repo(), comment('c1')])).rejects.toMatchObject({ code: 'validation_failed' });
+    expect((await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {})).sources[0]).toMatchObject({ channels: 0, account_label: null });
+  });
+
+  it('refuses a connection that now reaches another account', async () => {
+    const w = await connected();
+    await w.land([ghSource]);
+    await expect(w.land([{ ...ghSource, accountRef: 'gh-9999' } as MessageChange])).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('lands only into a source a person added, and only as the connection', async () => {
+    const w = await connected();
+    const other = async (changes: MessageChange[], connectionId: string) => (await w.as(w.connection)).invoke('drive/land-message-changes', { connectionId, changes });
+    await expect(other([ghSource], 'conn-nobody-added')).rejects.toMatchObject({ code: 'conflict' });
+    // The owner reads; she does not land. Only the connection holds the landing key.
+    await expect(w.mine.invoke('drive/land-message-changes', { connectionId: CONN, changes: [ghSource] })).rejects.toMatchObject({ code: 'permission_denied' });
+  });
+});
+
+describe('disconnecting', () => {
+  it('erases what was copied by default, and refuses to land or reconnect the same connection', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    const view = await w.mine.invoke<View>('drive/remove-message-source', { sourceId: w.source.id });
+    expect(view).toMatchObject({ state: 'disconnected', erased_at: expect.any(String), messages: 0 });
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    expect(thread).toMatchObject({ title: null, channel: { name: null } });
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
+    await expect(w.land([comment('c2')])).rejects.toMatchObject({ code: 'conflict' });
+    await expect(w.mine.invoke('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' })).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('keeps what was copied when asked, read-only until the person reconnects', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    expect(await w.mine.invoke<View>('drive/remove-message-source', { sourceId: w.source.id, keep: true })).toMatchObject({ state: 'disconnected', erased_at: null, messages: 1 });
+    await expect(w.land([comment('c2')])).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toHaveLength(1);
+    expect(await w.mine.invoke<View>('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' })).toMatchObject({ id: w.source.id, state: 'active', messages: 1 });
+    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0 });
+  });
+});
+
+describe('who reads a person\'s messages', () => {
+  it('gives the read key to the owner role alone', () => {
+    for (const role of ROLES) expect(role.permissions.includes(DRIVE_PERM.readMessages)).toBe(role.key === 'owner');
+    for (const role of ROLES) expect(role.permissions.includes(DRIVE_PERM.landMessages)).toBe(false);
+  });
+
+  it('refuses a second person with no role in the inbox, and one in their own scope sees none of it', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    const sam = principalId.parse(ulid());
+    const stranger = await w.as(sam);
+    for (const [operation, input] of [
+      ['drive/message-sources', {}], ['drive/list-message-threads', {}], ['drive/search-messages', { term: 'tomatoes' }],
+    ] as const) await expect(stranger.invoke(operation, input)).rejects.toMatchObject({ code: 'permission_denied' });
+    await expect(stranger.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: expect.stringMatching(/^(permission_denied|not_found)$/) });
+
+    // Sam's own inbox is another scope: Maya's threads do not exist there.
+    const samsInbox = await w.newScope();
+    await w.role(sam, 'owner', samsInbox);
+    const own = await w.as(sam, samsInbox);
+    expect((await own.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toEqual([]);
+    await expect(own.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: 'not_found' });
+  });
+
+  it('refuses a viewer, editor or member of the inbox scope', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    for (const roleKey of ['viewer', 'editor', 'member']) {
+      const sam = principalId.parse(ulid());
+      await w.role(sam, roleKey);
+      const scope = await w.as(sam);
+      await expect(scope.invoke('drive/list-message-threads', {})).rejects.toMatchObject({ code: 'permission_denied' });
+      await expect(scope.invoke('drive/search-messages', { term: 'tomatoes' })).rejects.toMatchObject({ code: 'permission_denied' });
+    }
+  });
+
+  it('shows a second person holding the same role nothing from a source they did not connect', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    const sam = principalId.parse(ulid());
+    await w.role(sam, 'owner');
+    const scope = await w.as(sam);
+    expect((await scope.invoke<{ sources: View[] }>('drive/message-sources', {})).sources).toEqual([]);
+    expect((await scope.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toEqual([]);
+    expect((await scope.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
+    // Answered as if it did not exist, so its existence is not something Sam can learn.
+    await expect(scope.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(scope.invoke('drive/list-message-threads', { sourceId: w.source.id })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(scope.invoke('drive/remove-message-source', { sourceId: w.source.id })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(scope.invoke('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' })).rejects.toMatchObject({ code: 'conflict' });
+    // Maya's source is untouched by any of it.
+    expect((await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {})).sources[0]).toMatchObject({ state: 'active', messages: 1 });
+
+    // Sam's own source in the same scope is Sam's alone.
+    await scope.invoke('drive/add-message-source', { connectionId: 'conn-slack-sam', provider: 'canopy.slack' });
+    const samsConnection = principalId.parse(ulid());
+    await w.grantLand(samsConnection);
+    await (await w.as(samsConnection)).invoke('drive/land-message-changes', { connectionId: 'conn-slack-sam', changes: [
+      { change: 'channel', externalId: 'C1', kind: 'channel', name: 'garden-club', visibility: 'public', audience: 'public-channel' },
+      { change: 'thread', channel: 'C1', externalId: '1700000000.000100', kind: 'thread' },
+      { change: 'message', channel: 'C1', thread: '1700000000.000100', externalId: 'C1/1700000000.000100', kind: 'message', body: 'Synthetic tomatoes in Slack', bodyFormat: 'slack', sentAt: '2026-12-05T10:00:00Z' },
+    ] });
+    expect((await scope.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries.map((e) => e.channel.name)).toEqual(['garden-club']);
+    expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries.map((e) => e.channel.name)).toEqual(['example-org/garden']);
+    expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits.map((h) => h.excerpt)).toEqual(['Synthetic comment c1 about tomatoes']);
+  });
+
+  it('does not let a grant on a private channel stand in for having connected the source', async () => {
+    const w = await connected();
+    await w.land([ghSource, repo(), issue(), comment('c1')]);
+    const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    const sam = principalId.parse(ulid());
+    await w.role(sam, 'member');
+    // Even granted the read key on the channel and the thread themselves, Sam did not connect them.
+    const { channel } = await w.mine.invoke<Thread & { channel: { id: string } }>('drive/get-message-thread', { threadId: thread!.id });
+    await w.grantOn(sam, 'message_channel', channel.id);
+    await w.grantOn(sam, 'message_thread', thread!.id);
+    const scope = await w.as(sam);
+    await expect(scope.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});

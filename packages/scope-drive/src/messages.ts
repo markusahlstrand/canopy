@@ -1,0 +1,363 @@
+import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
+import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import type { driveOperations } from '../spec/model.js';
+import { landMessageChangesInput, type MessageChange } from '../spec/messages.js';
+import { DRIVE_PERM } from './manifest.js';
+
+/**
+ * A person's GitHub and Slack conversations, in one store for every communication source
+ * (`spec/messages.ts`; design in `documentation/planning/communication-sources.md`).
+ *
+ * Who reads: the person who connected a source, and nobody else. Three things say so, and each
+ * alone refuses: the source lands only in its owner's inbox scope (the worker's rule), the read key
+ * `drive:read-messages` is held by the `owner` role alone and checked on the source's entity tree,
+ * and every read here compares the caller with the source's `owner`. What the source says about its
+ * audience (`visibility`, `audience`) is recorded and shown, and never consulted to let anyone in.
+ *
+ * Who writes: the connection, through `drive/land-message-changes`, into a source its owner added.
+ * Everything is keyed on the source's own ids, so a batch landed twice writes nothing the second
+ * time, and an edit older than what landed is ignored. A delete keeps the row as a tombstone with
+ * its text gone, so the thread keeps its shape and nothing searchable is left behind.
+ */
+
+type Ops = typeof driveOperations;
+type Ref = { entityType: string; entityId: string };
+const ref = (entityType: string, entityId: string): Ref => ({ entityType, entityId });
+
+type Source = {
+  id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null;
+  receiver_ref: string | null; receiver_name: string | null; owner: string; state: string; backfill_from: string | null;
+  connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null;
+};
+type Channel = { id: string; source_id: string; external_id: string; state: string };
+type Thread = { id: string; channel_id: string; external_id: string; last_message_at: string; deleted_at: string | null };
+type Message = { id: string; thread_id: string; source_updated_at: string | null; deleted_at: string | null };
+
+/** Where a thread with no message yet sorts: before every real one. */
+const NO_MESSAGE_YET = '1970-01-01T00:00:00.000Z';
+const EXCERPT = 200;
+
+const iso = (value: string) => new Date(Date.parse(value)).toISOString();
+const excerpt = (body: string | null) => (body === null ? null : body.replace(/\s+/g, ' ').trim().slice(0, EXCERPT));
+
+// ── Reading: only the caller's own sources ─────────────────────────────────────
+
+/** The sources the caller connected and may still read, by id. */
+async function ownSources(ctx: OperationContext): Promise<Map<string, Source>> {
+  const rows = ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE owner = ? ORDER BY connected_at, id', [ctx.principal]);
+  const readable = new Map<string, Source>();
+  for (const row of rows) {
+    if ((await ctx.check(DRIVE_PERM.readMessages, ref('message_source', row.id))).allowed) readable.set(row.id, row);
+  }
+  return readable;
+}
+
+/**
+ * One of the caller's sources, or `not_found`: a source someone else connected is answered exactly
+ * as one that does not exist, so its existence is not something a caller can learn.
+ */
+async function ownSource(ctx: OperationContext, sourceId: string): Promise<Source> {
+  const row = ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE id = ?', [sourceId])[0];
+  if (!row || row.owner !== ctx.principal || !(await ctx.check(DRIVE_PERM.readMessages, ref('message_source', row.id))).allowed) {
+    throw substratError('not_found', 'No such message source.');
+  }
+  return row;
+}
+
+function sourceView(ctx: OperationContext, source: Source) {
+  const { owner: _owner, ...rest } = source;
+  const count = (sql: string) => ctx.sql.query<{ n: number }>(sql, [source.id])[0]?.n ?? 0;
+  return {
+    ...rest,
+    channels: count('SELECT COUNT(*) AS n FROM drive_message_channels WHERE source_id = ?'),
+    threads: count(`SELECT COUNT(*) AS n FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id
+                     WHERE c.source_id = ? AND t.deleted_at IS NULL`),
+    messages: count('SELECT COUNT(*) AS n FROM drive_messages WHERE source_id = ? AND deleted_at IS NULL'),
+  };
+}
+
+type ThreadRow = {
+  id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string;
+  channel_id: string; channel_name: string | null; channel_kind: string; visibility: string; audience: string; channel_state: string;
+};
+const THREAD_SELECT = `SELECT t.id, c.source_id, t.kind, t.title, t.url, t.state, t.last_message_at,
+       c.id AS channel_id, c.name AS channel_name, c.kind AS channel_kind, c.visibility, c.audience, c.state AS channel_state
+  FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id`;
+
+function threadSummary(ctx: OperationContext, row: ThreadRow) {
+  const counts = ctx.sql.query<{ n: number; others: number }>(
+    'SELECT COUNT(*) AS n, COALESCE(SUM(from_receiver = 0), 0) AS others FROM drive_messages WHERE thread_id = ? AND deleted_at IS NULL', [row.id],
+  )[0];
+  const latest = ctx.sql.query<{ sender_name: string | null; body: string | null; sent_at: string }>(
+    'SELECT sender_name, body, sent_at FROM drive_messages WHERE thread_id = ? AND deleted_at IS NULL ORDER BY sent_at DESC, id DESC LIMIT 1', [row.id],
+  )[0];
+  return {
+    id: row.id, source_id: row.source_id, kind: row.kind, title: row.title, url: row.url, state: row.state, last_message_at: row.last_message_at,
+    channel: { id: row.channel_id, name: row.channel_name, kind: row.channel_kind, visibility: row.visibility, audience: row.audience, state: row.channel_state },
+    messages: counts?.n ?? 0,
+    from_others: counts?.others ?? 0,
+    latest: latest ? { sender_name: latest.sender_name, excerpt: excerpt(latest.body), sent_at: latest.sent_at } : null,
+  };
+}
+
+function boundary(after?: string): [string, string] | [] {
+  if (after === undefined) return [];
+  try {
+    const pair: unknown = JSON.parse(after);
+    if (Array.isArray(pair) && pair.length === 2 && pair.every((s) => typeof s === 'string')) return pair as [string, string];
+  } catch { /* malformed cursor */ }
+  throw substratError('validation_failed', 'Invalid page cursor');
+}
+
+// ── Landing ───────────────────────────────────────────────────────────────────
+
+/** Erase what a message said, keeping that it was there. */
+function tombstoneMessages(ctx: OperationContext, where: string, params: string[], at: string): number {
+  return ctx.sql.exec(
+    `UPDATE drive_messages SET body = NULL, sender_name = NULL, url = NULL, deleted_at = COALESCE(deleted_at, ?)
+      WHERE deleted_at IS NULL AND ${where}`,
+    [at, ...params] as string[],
+  ).changes;
+}
+
+function channelOf(ctx: OperationContext, source: Source, externalId: string): Channel {
+  const channel = ctx.sql.query<Channel>('SELECT id, source_id, external_id, state FROM drive_message_channels WHERE source_id = ? AND external_id = ?', [source.id, externalId])[0];
+  if (!channel) throw substratError('validation_failed', 'A message change names a channel that has not landed.');
+  return channel;
+}
+
+function threadOf(ctx: OperationContext, channel: Channel, externalId: string): Thread | undefined {
+  return ctx.sql.query<Thread>('SELECT id, channel_id, external_id, last_message_at, deleted_at FROM drive_message_threads WHERE channel_id = ? AND external_id = ?', [channel.id, externalId])[0];
+}
+
+/** Applies one change; answers whether it wrote anything. */
+function applyChange(ctx: OperationContext, source: Source, change: MessageChange): boolean {
+  const now = ctx.now();
+  switch (change.change) {
+    case 'source': {
+      // A connection keeps reaching one account. A token for another account is another connection.
+      if (source.account_ref !== null && source.account_ref !== change.accountRef) {
+        throw substratError('conflict', 'This connection now reaches a different account.');
+      }
+      if (source.account_ref === change.accountRef && source.account_label === change.accountLabel
+        && source.receiver_ref === change.receiverRef && source.receiver_name === change.receiverName) return false;
+      ctx.sql.exec('UPDATE drive_message_sources SET account_ref = ?, account_label = ?, receiver_ref = ?, receiver_name = ? WHERE id = ?',
+        [change.accountRef, change.accountLabel, change.receiverRef, change.receiverName, source.id]);
+      Object.assign(source, { account_ref: change.accountRef, account_label: change.accountLabel, receiver_ref: change.receiverRef, receiver_name: change.receiverName });
+      return true;
+    }
+    case 'channel': {
+      const held = ctx.sql.query<Channel & { name: string | null; url: string | null; kind: string; visibility: string; audience: string }>(
+        'SELECT * FROM drive_message_channels WHERE source_id = ? AND external_id = ?', [source.id, change.externalId],
+      )[0];
+      const url = change.url ?? null;
+      if (!held) {
+        const id = ulid();
+        ctx.sql.exec(`INSERT INTO drive_message_channels (id, source_id, external_id, kind, name, url, visibility, audience, state, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`, [id, source.id, change.externalId, change.kind, change.name, url, change.visibility, change.audience, now]);
+        ctx.link(ref('message_channel', id), ref('message_source', source.id));
+        return true;
+      }
+      if (held.kind !== change.kind) throw substratError('conflict', 'A channel changed kind.');
+      if (held.name === change.name && held.url === url && held.visibility === change.visibility && held.audience === change.audience && held.state === 'active') return false;
+      // A channel the source let this connection read again comes back; what it erased stays erased.
+      ctx.sql.exec(`UPDATE drive_message_channels SET name = ?, url = ?, visibility = ?, audience = ?, state = 'active', updated_at = ? WHERE id = ?`,
+        [change.name, url, change.visibility, change.audience, now, held.id]);
+      return true;
+    }
+    case 'channel-revoked': {
+      const held = ctx.sql.query<Channel>('SELECT id, source_id, external_id, state FROM drive_message_channels WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
+      if (!held || held.state === 'revoked') return false;
+      ctx.sql.exec(`UPDATE drive_message_channels SET state = 'revoked', url = NULL, updated_at = ? WHERE id = ?`, [now, held.id]);
+      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id = ?', [held.id]);
+      tombstoneMessages(ctx, 'thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ?)', [held.id], now);
+      return true;
+    }
+    case 'thread': {
+      const channel = channelOf(ctx, source, change.channel);
+      if (channel.state === 'revoked') return false;
+      const held = threadOf(ctx, channel, change.externalId);
+      const title = change.title ?? null, url = change.url ?? null, state = change.state ?? null;
+      if (!held) {
+        const id = ulid();
+        ctx.sql.exec(`INSERT INTO drive_message_threads (id, channel_id, external_id, kind, title, url, state, last_message_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [id, channel.id, change.externalId, change.kind, title, url, state, NO_MESSAGE_YET]);
+        ctx.link(ref('message_thread', id), ref('message_channel', channel.id));
+        return true;
+      }
+      // Deleted in the source is final: a late change does not bring the text back.
+      if (held.deleted_at) return false;
+      const row = ctx.sql.query<{ kind: string; title: string | null; url: string | null; state: string | null }>('SELECT kind, title, url, state FROM drive_message_threads WHERE id = ?', [held.id])[0]!;
+      if (row.kind !== change.kind) throw substratError('conflict', 'A thread changed kind.');
+      if (row.title === title && row.url === url && row.state === state) return false;
+      ctx.sql.exec('UPDATE drive_message_threads SET title = ?, url = ?, state = ? WHERE id = ?', [title, url, state, held.id]);
+      return true;
+    }
+    case 'thread-deleted': {
+      const channel = channelOf(ctx, source, change.channel);
+      const held = threadOf(ctx, channel, change.externalId);
+      if (!held || held.deleted_at) return false;
+      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, deleted_at = ? WHERE id = ?', [now, held.id]);
+      tombstoneMessages(ctx, 'thread_id = ?', [held.id], now);
+      return true;
+    }
+    case 'message': {
+      const channel = channelOf(ctx, source, change.channel);
+      if (channel.state === 'revoked') return false;
+      const thread = threadOf(ctx, channel, change.thread);
+      if (!thread) throw substratError('validation_failed', 'A message change names a thread that has not landed.');
+      if (thread.deleted_at) return false;
+      const held = ctx.sql.query<Message>('SELECT id, thread_id, source_updated_at, deleted_at FROM drive_messages WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
+      const sentAt = iso(change.sentAt);
+      const updatedAt = change.sourceUpdatedAt ? iso(change.sourceUpdatedAt) : null;
+      const fromReceiver = change.fromReceiver ?? (!!change.senderRef && change.senderRef === source.receiver_ref);
+      if (!held) {
+        const id = ulid();
+        ctx.sql.exec(`INSERT INTO drive_messages (id, thread_id, source_id, external_id, kind, sender_ref, sender_name, from_receiver,
+            body, body_format, url, sent_at, source_updated_at, edited_at, deleted_at, landed_at, landed_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?)`,
+        [id, thread.id, source.id, change.externalId, change.kind, change.senderRef ?? null, change.senderName ?? null, fromReceiver ? 1 : 0,
+          change.body, change.bodyFormat, change.url ?? null, sentAt, updatedAt, now, ctx.principal]);
+        ctx.link(ref('message', id), ref('message_thread', thread.id));
+        if (sentAt > thread.last_message_at) ctx.sql.exec('UPDATE drive_message_threads SET last_message_at = ? WHERE id = ?', [sentAt, thread.id]);
+        return true;
+      }
+      if (held.thread_id !== thread.id) throw substratError('conflict', 'A message moved to another thread.');
+      if (held.deleted_at) return false;
+      // Only a newer edit replaces the text: a redelivery, or a page read out of order, changes nothing.
+      if (!updatedAt || (held.source_updated_at !== null && updatedAt <= held.source_updated_at)) return false;
+      ctx.sql.exec(`UPDATE drive_messages SET body = ?, body_format = ?, sender_name = ?, url = ?, source_updated_at = ?, edited_at = ? WHERE id = ?`,
+        [change.body, change.bodyFormat, change.senderName ?? null, change.url ?? null, updatedAt, updatedAt, held.id]);
+      return true;
+    }
+    case 'message-deleted': {
+      const held = ctx.sql.query<Message>('SELECT id, thread_id, source_updated_at, deleted_at FROM drive_messages WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
+      if (!held || held.deleted_at) return false;
+      tombstoneMessages(ctx, 'id = ?', [held.id], now);
+      return true;
+    }
+  }
+}
+
+export const messageHandlers = {
+  'drive/land-message-changes': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.landMessages));
+    const { connectionId, changes } = landMessageChangesInput.parse(input);
+    const source = ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE connection_id = ?', [connectionId])[0];
+    // Only into a source its owner added: a connection cannot start one of its own accord.
+    if (!source) throw substratError('conflict', 'No one has added this connection as a message source here.');
+    if (source.state !== 'active') throw substratError('conflict', 'This message source is disconnected.');
+    let applied = 0;
+    for (const change of changes) if (applyChange(ctx, source, change)) applied++;
+    if (applied) ctx.sql.exec('UPDATE drive_message_sources SET last_landed_at = ? WHERE id = ?', [ctx.now(), source.id]);
+    return { applied, ignored: changes.length - applied };
+  },
+
+  'drive/add-message-source': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
+    const held = ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE connection_id = ?', [input.connectionId])[0];
+    if (held) {
+      // Someone else's connection is not the caller's to add, and is answered as a conflict that names no one.
+      if (held.owner !== ctx.principal) throw substratError('conflict', 'This connection is already a message source.');
+      if (held.provider !== input.provider) throw substratError('conflict', 'This connection is a different kind of source.');
+      if (held.state === 'active') return sourceView(ctx, held);
+      // What was erased stays erased, and a reconnect is a new connection.
+      if (held.erased_at) throw substratError('conflict', 'This source was disconnected and erased. Connect the account again.');
+      ctx.sql.exec(`UPDATE drive_message_sources SET state = 'active', disconnected_at = NULL WHERE id = ?`, [held.id]);
+      return sourceView(ctx, { ...held, state: 'active', disconnected_at: null });
+    }
+    const id = ulid();
+    const source: Source = {
+      id, connection_id: input.connectionId, provider: input.provider, account_ref: null, account_label: null,
+      receiver_ref: null, receiver_name: null, owner: ctx.principal, state: 'active',
+      backfill_from: input.backfillFrom ? iso(input.backfillFrom) : null,
+      connected_at: ctx.now(), disconnected_at: null, erased_at: null, last_landed_at: null,
+    };
+    ctx.sql.exec(`INSERT INTO drive_message_sources (id, connection_id, provider, owner, state, backfill_from, connected_at)
+      VALUES (?, ?, ?, ?, 'active', ?, ?)`, [id, source.connection_id, source.provider, source.owner, source.backfill_from, source.connected_at]);
+    return sourceView(ctx, source);
+  },
+
+  'drive/remove-message-source': async (ctx, input) => {
+    const source = await ownSource(ctx, input.sourceId);
+    const now = ctx.now();
+    if (source.state === 'active') {
+      ctx.sql.exec(`UPDATE drive_message_sources SET state = 'disconnected', disconnected_at = ? WHERE id = ?`, [now, source.id]);
+      Object.assign(source, { state: 'disconnected', disconnected_at: now });
+    }
+    if (!input.keep && !source.erased_at) {
+      tombstoneMessages(ctx, 'source_id = ?', [source.id], now);
+      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)', [source.id]);
+      ctx.sql.exec('UPDATE drive_message_channels SET name = NULL, url = NULL, updated_at = ? WHERE source_id = ?', [now, source.id]);
+      ctx.sql.exec('UPDATE drive_message_sources SET erased_at = ? WHERE id = ?', [now, source.id]);
+      source.erased_at = now;
+    }
+    return sourceView(ctx, source);
+  },
+
+  'drive/message-sources': async (ctx) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
+    return { sources: [...(await ownSources(ctx)).values()].map((s) => sourceView(ctx, s)) };
+  },
+
+  'drive/list-message-threads': async (ctx, { sourceId, after, limit = 50 }) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
+    const ids = sourceId ? [(await ownSource(ctx, sourceId)).id] : [...(await ownSources(ctx)).keys()];
+    if (!ids.length) return { entries: [], next: null };
+    const cursor = boundary(after);
+    const rows = ctx.sql.query<ThreadRow>(
+      `${THREAD_SELECT}
+        WHERE c.source_id IN (SELECT value FROM json_each(?)) AND t.deleted_at IS NULL
+          ${cursor.length ? 'AND (t.last_message_at, t.id) < (?, ?)' : ''}
+        ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
+      [JSON.stringify(ids), ...cursor, limit + 1],
+    );
+    const entries = rows.slice(0, limit).map((row) => threadSummary(ctx, row));
+    const last = entries.at(-1);
+    return { entries, next: last && rows.length > limit ? JSON.stringify([last.last_message_at, last.id]) : null };
+  },
+
+  'drive/get-message-thread': async (ctx, { threadId }) => {
+    const row = ctx.sql.query<ThreadRow & { deleted_at: string | null }>(`${THREAD_SELECT.replace('t.last_message_at,', 't.last_message_at, t.deleted_at,')} WHERE t.id = ?`, [threadId])[0];
+    const source = row ? ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE id = ?', [row.source_id])[0] : undefined;
+    if (!row || row.deleted_at || !source || source.owner !== ctx.principal || !(await ctx.check(DRIVE_PERM.readMessages, ref('message_thread', row.id))).allowed) {
+      throw substratError('not_found', 'No such thread.');
+    }
+    const messages = ctx.sql.query<{ landed_by: string } & Record<string, unknown>>(
+      'SELECT * FROM drive_messages WHERE thread_id = ? ORDER BY sent_at, id', [row.id],
+    ).map(({ landed_by: _by, ...m }) => m);
+    const { latest: _latest, ...summary } = threadSummary(ctx, row);
+    return { ...summary, messages_in_order: messages as HandlerOutput<Ops['drive/get-message-thread']>['messages_in_order'] };
+  },
+
+  'drive/search-messages': async (ctx, { term, limit = 20 }) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
+    const sources = await ownSources(ctx);
+    if (!sources.size) return { hits: [] };
+    // Over-fetch, since hits from sources the caller did not connect are dropped below.
+    const reach = Math.min(limit * 3, 100);
+    const byBody = ctx.search('message', term, { limit: reach });
+    const byTitle = ctx.search('message_thread', term, { limit: reach });
+    type Hit = { message_id: string; thread_id: string; source_id: string; thread_title: string | null; sender_name: string | null; sent_at: string; body: string | null; url: string | null };
+    const select = `SELECT m.id AS message_id, m.thread_id, m.source_id, t.title AS thread_title, m.sender_name, m.sent_at, m.body, m.url
+      FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id
+      WHERE m.deleted_at IS NULL AND t.deleted_at IS NULL AND m.source_id IN (SELECT value FROM json_each(?))`;
+    const owned = JSON.stringify([...sources.keys()]);
+    const found = new Map<string, Hit>();
+    for (const row of ctx.sql.query<Hit>(`${select} AND m.id IN (SELECT value FROM json_each(?))`, [owned, JSON.stringify(byBody.map((h) => h.id))])) found.set(row.message_id, row);
+    // A thread found by its title answers with its first message.
+    for (const row of ctx.sql.query<Hit>(
+      `${select} AND m.thread_id IN (SELECT value FROM json_each(?))
+         AND m.id = (SELECT id FROM drive_messages WHERE thread_id = m.thread_id AND deleted_at IS NULL ORDER BY sent_at, id LIMIT 1)`,
+      [owned, JSON.stringify(byTitle.map((h) => h.id))],
+    )) if (!found.has(row.message_id)) found.set(row.message_id, row);
+    const rank = new Map<string, number>([...byTitle.map((h) => [h.id, h.rank] as const), ...byBody.map((h) => [h.id, h.rank] as const)]);
+    const order = (hit: Hit) => Math.min(rank.get(hit.message_id) ?? Infinity, rank.get(hit.thread_id) ?? Infinity);
+    const hits = [...found.values()].sort((a, b) => order(a) - order(b)).slice(0, limit)
+      .map(({ body, ...hit }) => ({ ...hit, excerpt: excerpt(body) }));
+    return { hits };
+  },
+} satisfies {
+  [K in 'drive/land-message-changes' | 'drive/add-message-source' | 'drive/remove-message-source' | 'drive/message-sources'
+    | 'drive/list-message-threads' | 'drive/get-message-thread' | 'drive/search-messages']: OperationHandler<HandlerInput<Ops[K]>, HandlerOutput<Ops[K]>>;
+};

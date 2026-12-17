@@ -597,4 +597,65 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   // with granted folder ids and must never walk other messages to fill a page.
   { version: '0030', sql: `CREATE INDEX drive_mail_received ON drive_mail_messages (received_at, message_id);
   CREATE INDEX drive_mail_folder ON drive_mail_messages (folder_id);` },
+
+  /**
+   * A person's GitHub and Slack conversations (`spec/messages.ts`, design in
+   * `documentation/planning/communication-sources.md`). One store for every communication source:
+   * a source per connection, then channel, thread and message, each keyed on the source's own id so
+   * a change landed twice writes nothing. A delete in the source keeps the row as a tombstone with
+   * its text gone. Additive: nothing existing is read, changed or dropped.
+   */
+  { version: '0031', sql: `CREATE TABLE drive_message_sources (
+    id TEXT PRIMARY KEY NOT NULL,
+    connection_id TEXT NOT NULL UNIQUE,
+    provider TEXT NOT NULL,
+    account_ref TEXT, account_label TEXT,
+    receiver_ref TEXT, receiver_name TEXT,
+    owner TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('active', 'disconnected')),
+    backfill_from TEXT,
+    connected_at TEXT NOT NULL, disconnected_at TEXT, erased_at TEXT,
+    last_landed_at TEXT
+  );
+  CREATE INDEX drive_message_sources_owner ON drive_message_sources (owner, state);
+  CREATE TABLE drive_message_channels (
+    id TEXT PRIMARY KEY NOT NULL,
+    source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
+    external_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('repo', 'channel', 'group', 'dm')),
+    name TEXT, url TEXT,
+    visibility TEXT NOT NULL CHECK (visibility IN ('public', 'private', 'direct')),
+    audience TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('active', 'revoked')),
+    updated_at TEXT NOT NULL,
+    UNIQUE (source_id, external_id)
+  );
+  CREATE TABLE drive_message_threads (
+    id TEXT PRIMARY KEY NOT NULL,
+    channel_id TEXT NOT NULL REFERENCES drive_message_channels(id),
+    external_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('issue', 'pull_request', 'discussion', 'thread')),
+    title TEXT, url TEXT, state TEXT,
+    last_message_at TEXT NOT NULL,
+    deleted_at TEXT,
+    UNIQUE (channel_id, external_id)
+  );
+  CREATE INDEX drive_message_threads_recent ON drive_message_threads (last_message_at, id);
+  CREATE TABLE drive_messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    thread_id TEXT NOT NULL REFERENCES drive_message_threads(id),
+    source_id TEXT NOT NULL REFERENCES drive_message_sources(id),
+    external_id TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('description', 'comment', 'review', 'review_comment', 'message', 'reply')),
+    sender_ref TEXT, sender_name TEXT,
+    from_receiver INTEGER NOT NULL CHECK (from_receiver IN (0, 1)),
+    body TEXT,
+    body_format TEXT NOT NULL CHECK (body_format IN ('markdown', 'slack', 'text')),
+    url TEXT,
+    sent_at TEXT NOT NULL,
+    source_updated_at TEXT, edited_at TEXT, deleted_at TEXT,
+    landed_at TEXT NOT NULL, landed_by TEXT NOT NULL,
+    UNIQUE (source_id, external_id)
+  );
+  CREATE INDEX drive_messages_thread ON drive_messages (thread_id, sent_at, id);` },
 ];
