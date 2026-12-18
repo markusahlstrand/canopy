@@ -422,14 +422,18 @@ export const graphHandlers = {
     const page = 200;
     for (let offset = 0; offset < 1000 && out.length < limit; offset += page) {
       const rows = ctx.sql.query<ClaimRow>(
-        `SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+        `WITH current_values AS (
+            SELECT subject_type, subject_id, predicate,
+              MIN(COALESCE(object_entity_id, object_value)) AS low,
+              MAX(COALESCE(object_entity_id, object_value)) AS high
+            FROM graph_claims WHERE status = 'accepted' AND predicate IN (SELECT value FROM json_each(?))
+            GROUP BY subject_type, subject_id, predicate
+          )
+          SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+          LEFT JOIN current_values p ON p.subject_type = c.subject_type AND p.subject_id = c.subject_id AND p.predicate = c.predicate
           WHERE c.status = 'suggested' AND c.predicate <> 'mentions' AND f.state = 'live' AND f.current_version_id = c.version_id
           ORDER BY CASE
-            WHEN c.predicate IN (SELECT value FROM json_each(?)) AND EXISTS (
-              SELECT 1 FROM graph_claims p WHERE p.subject_type = c.subject_type AND p.subject_id = c.subject_id
-                AND p.predicate = c.predicate AND p.status = 'accepted'
-                AND (p.object_entity_id IS NOT c.object_entity_id OR p.object_value IS NOT c.object_value)
-            ) THEN -1
+            WHEN p.low <> p.high OR p.low <> COALESCE(c.object_entity_id, c.object_value) THEN -1
             WHEN c.predicate IN ('vatID','iban','es:nif','se:orgnr','se:personnummer') THEN 0
             WHEN c.predicate IN ('email','telephone','address','url') THEN 1
             WHEN c.object_entity_id IS NOT NULL THEN 2
@@ -565,7 +569,7 @@ export const graphHandlers = {
       `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
         WHERE c.object_entity_id IN (SELECT value FROM json_each(?)) AND c.predicate = 'mentions'
           AND (c.status = 'accepted' OR (c.status = 'suggested' AND f.current_version_id = c.version_id))
-          AND f.state = 'live' LIMIT 5000`, [JSON.stringify(selected.map(({ row }) => row.id))],
+          AND f.state = 'live'`, [JSON.stringify(selected.map(({ row }) => row.id))],
     );
     for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
     const entities = selected.map(({ row, files }) => ({ entity: entityOf(row), documents: files.size }));

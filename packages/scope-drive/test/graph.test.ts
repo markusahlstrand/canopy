@@ -164,6 +164,26 @@ describe('grouped facts', () => {
 });
 
 describe('graph suggestions', () => {
+  it('counts all readable appearances of a qualified entity across a large directory', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, object_entity_id, file_id, predicate, status, version_id);
+        CREATE TABLE drive_files (id PRIMARY KEY, state, current_version_id);
+        CREATE TABLE graph_entities (id, type, name, name_key, status, merged_into);
+        INSERT INTO graph_entities VALUES ('a','Place','Fir Park','fir park','accepted',NULL);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 5003)
+        INSERT INTO drive_files SELECT 'f' || i, 'live', 'v' FROM n;
+        INSERT INTO graph_claims VALUES ('entity','a',NULL,'f1','address','accepted','v');
+        INSERT INTO graph_claims SELECT 'document',id,'a',id,'mentions','suggested','v' FROM drive_files;`);
+      const list = graphHandlers['drive/graph-entities'];
+      const ctx = {
+        sql: { query: (sql: string, args: string[] = []) => db.prepare(sql).all(...args) },
+        check: async (_perm: string, file?: {entityId:string}) => ({ allowed: file?.entityId !== 'f2' }),
+      } as unknown as Parameters<typeof list>[0];
+      expect(await list(ctx, {})).toMatchObject({ entities: [{ documents: 5002 }] });
+    } finally { db.close(); }
+  });
+
   it('preserves accepted and rejected mention history while hiding an existing open row', async () => {
     const db = new DatabaseSync(':memory:');
     try {

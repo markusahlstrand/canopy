@@ -597,6 +597,7 @@ test('Review counts one statement and decides only its writable sources', async 
     confidence: 1,
   };
   let saved = false;
+  let inbox = true;
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Editor' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', icon: 'home' }] }));
   await page.route('**/api/reads', (r) => {
@@ -609,7 +610,10 @@ test('Review counts one statement and decides only its writable sources', async 
           operation === 'drive/graph-entities'
             ? { entities: [], canMerge: false }
             : operation === 'drive/graph-suggestions' || operation === 'drive/file-graph'
-              ? { claims: [mention, ...(saved ? rows.slice(2) : rows)], canWrite: !saved }
+              ? {
+                  claims: [mention, ...(saved ? [{ ...rows[2], canWrite: inbox }] : [rows[2], rows[0], rows[1]])],
+                  canWrite: inbox || !saved,
+                }
               : { tasks: [], me: 'editor', events: [], settings: {}, steps: [], canWrite: true },
       }));
     return r.fulfill({ json: { answers } });
@@ -631,6 +635,13 @@ test('Review counts one statement and decides only its writable sources', async 
     await expect(decisions.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(1);
     await expect(decisions.getByRole('link', { name: 'second.pdf' })).toBeVisible();
     await expect(decisions.getByText(/mentions/)).toHaveCount(0);
+    if (inbox) {
+      await decisions.getByRole('button', { name: 'Accept', exact: true }).click();
+      await expect(decisions.getByRole('link', { name: 'second.pdf' })).toHaveCount(0);
+      await expect(decisions.getByRole('button', { name: 'Accept', exact: true })).toBeEnabled();
+      inbox = false;
+      saved = false;
+    }
   }
   await page.goto('/v2/memory/review');
   await expect(page.getByRole('button', { name: 'Review 1' })).toBeVisible();

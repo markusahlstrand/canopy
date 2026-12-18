@@ -36,6 +36,7 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
     if (busy.current || !(repeated ? selection : access.data?.canWrite)) return;
     busy.current = true;
     setSaving(true);
+    setError('');
     try {
       await space
         .client(crypto.randomUUID())
@@ -44,6 +45,7 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
       space.refresh();
     } catch (e) {
       setError(reason(e));
+    } finally {
       busy.current = false;
       setSaving(false);
     }
