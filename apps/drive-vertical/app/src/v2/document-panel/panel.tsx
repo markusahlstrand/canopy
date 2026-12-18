@@ -99,6 +99,16 @@ function Earlier({
   const asked = useRead(space, reads.getVersion({ fileId: loaded.file.id, versionId: wanted }));
   const found = asked.data?.version;
   if (!found && asked.loading) return <Loading as="detail">Loading version…</Loading>;
+  // A read that failed says so, rather than passing for a version that is gone.
+  if (!found && asked.error && !asked.denied)
+    return (
+      <p className="doc-message" role="status">
+        Could not load the version this came from.{' '}
+        <wa-button size="small" appearance="outlined" onClick={space.refresh}>
+          Try again
+        </wa-button>
+      </p>
+    );
   if (!found)
     return (
       <>

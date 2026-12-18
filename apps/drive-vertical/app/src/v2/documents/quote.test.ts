@@ -17,3 +17,7 @@ it('finds nothing for an absent or tiny quote', () => {
   expect(findQuote('some text', 'so')).toBeNull();
   expect(findQuote('some text', undefined)).toBeNull();
 });
+it('matches a quote with itself in Greek capitals and beyond the basic plane', () => {
+  expect(marked('ΛΟΓΟΣ', 'ΛΟΓΟΣ')).toBe('ΛΟΓΟΣ');
+  expect(marked('see 𐐀𐐁𐐂 here', '𐐀𐐁𐐂')).toBe('𐐀𐐁𐐂');
+});

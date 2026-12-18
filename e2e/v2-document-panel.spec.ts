@@ -97,7 +97,9 @@ async function mock(page: Page, opts: { secret?: boolean } = {}) {
                   version: { ...file('invoice', 'New invoice.txt', 'v4').version, created_at: '2026-04-12T10:00:00Z' },
                 },
               }
-            : { id, problem: { status: 404 } };
+            : input?.versionId === 'broken'
+              ? { id, problem: { status: 503 } }
+              : { id, problem: { status: 404 } };
         // The Documents page lists versions; the panel does not.
         if (operation === 'drive/file-versions') return { id, result: [] };
         if (operation === 'drive/file-details') return { id, result: { labels: [], description: '', revision: 0 } };
@@ -340,4 +342,12 @@ test('a version that is gone says so and shows the newest', async ({ page }) => 
   await page.goto('/v2/memory/review?doc=invoice&in=home&v=gone');
   await expect(panel(page)).toContainText('The version this came from isn’t available');
   await expect(panel(page)).toContainText('Office at 9 Elm Lane');
+});
+
+test('a failed read of the version says so instead of showing another one', async ({ page }) => {
+  await mock(page);
+  await page.goto('/v2/memory/review?doc=invoice&in=home&v=broken');
+  await expect(panel(page)).toContainText('Could not load the version this came from');
+  await expect(panel(page)).not.toContainText('Office at 9 Elm Lane');
+  await expect(panel(page).getByRole('button', { name: 'Try again' })).toBeVisible();
 });
