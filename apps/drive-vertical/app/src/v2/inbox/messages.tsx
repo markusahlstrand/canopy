@@ -35,6 +35,8 @@ function ConnectionsLink({ provider = 'github', children }: { provider?: string;
     <a
       href={'/v2/settings#connection-' + provider}
       onClick={(e) => {
+        // A click with a modifier opens Settings where the browser would (a new tab, a window).
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
         navigate(e.currentTarget.href);
       }}

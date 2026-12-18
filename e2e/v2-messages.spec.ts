@@ -249,3 +249,49 @@ test('an inbox still not made is asked for again, once', async ({ page }) => {
   await page.waitForTimeout(3500);
   expect(posted).toBe(1);
 });
+
+test('setting up from one connection readies the other, with no second request', async ({ page }) => {
+  await world(page, null, []);
+  let posted = 0;
+  let made = false;
+  await page.route('**/api/messages/inbox', (r) =>
+    r.request().method() === 'POST'
+      ? ((posted++, made = true), r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } }))
+      : r.fulfill({ json: { inbox: made ? { slug: INBOX, ready: true } : null } }),
+  );
+  await page.goto('/v2/settings');
+  await expect(connection(page, 'Slack').getByRole('button', { name: 'Set up' })).toBeVisible();
+  await connection(page, 'GitHub').getByRole('button', { name: 'Set up' }).click();
+  await expect(connection(page, 'Slack').getByRole('button', { name: 'Connect Slack' })).toBeVisible();
+  await expect(connection(page, 'GitHub').getByRole('button', { name: 'Connect GitHub' })).toBeVisible();
+  expect(posted).toBe(1);
+});
+
+test('a lookup that failed stops saying so once the next one answers', async ({ page }) => {
+  await world(page, null, []);
+  let looked = 0;
+  await page.route('**/api/messages/inbox', (r) =>
+    r.request().method() === 'POST'
+      ? r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } })
+      : ++looked <= 2
+        ? r.fulfill({ status: 503, json: { error: 'Try again in a moment' } })
+        : r.fulfill({ json: { inbox: { slug: INBOX, ready: true } } }),
+  );
+  await page.goto('/v2/settings');
+  // The first lookups fail: both panels say so, look again, and stop saying so once one answers.
+  const alerts = page.locator('.message-accounts [role=alert]');
+  await expect(alerts.first()).toBeVisible();
+  await expect(connection(page, 'GitHub').getByRole('button', { name: 'Connect GitHub' })).toBeVisible();
+  await expect(alerts).toHaveCount(0);
+});
+
+test('a modified click on the Settings link leaves the Inbox where it is', async ({ page, context }) => {
+  await world(page, { slug: INBOX, ready: true });
+  await page.goto('/v2/inbox');
+  const link = block(page).getByRole('link', { name: 'Connect or disconnect accounts in Settings' });
+  await expect(link).toHaveAttribute('href', '/v2/settings#connection-github');
+  const opened = context.waitForEvent('page');
+  await link.click({ modifiers: ['ControlOrMeta'] });
+  await opened;
+  await expect(page).toHaveURL(/\/v2\/inbox$/);
+});

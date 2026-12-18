@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { ApiError, createMessageInbox, getMessageInbox, type MessageInbox } from '../../api';
 import { Space } from '../data';
 import { reason } from './approvals';
@@ -8,6 +8,25 @@ export const count = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? ''
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 /**
+ * What is known of the inbox, shared by everyone who shows it (the Inbox, and the GitHub and Slack
+ * panels in Settings): set up from one, it is ready in all of them.
+ */
+let known: { inbox: MessageInbox | null | undefined; error: string } = { inbox: undefined, error: '' };
+/** Asked for again once a page load, whoever finds it unmade first. */
+let askedAgain = false;
+const watchers = new Set<() => void>();
+const learn = (next: Partial<typeof known>) => {
+  known = { ...known, ...next };
+  watchers.forEach((notify) => notify());
+};
+const watch = (notify: () => void) => {
+  watchers.add(notify);
+  return () => {
+    watchers.delete(notify);
+  };
+};
+
+/**
  * The person's inbox: the space their GitHub and Slack conversations land in. `undefined` while it
  * is being looked up, `null` when there is none yet. While the platform makes it, it is looked up
  * again every few seconds; one found not made is asked for again once a visit, so a request the
@@ -15,10 +34,9 @@ export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { d
  * `active` is false.
  */
 export function useMessageInbox(active: boolean) {
-  const [inbox, setInbox] = useState<MessageInbox | null | undefined>(undefined);
+  const { inbox, error: lookError } = useSyncExternalStore(watch, () => known);
   const [error, setError] = useState('');
   const [making, setMaking] = useState(false);
-  const askedAgain = useRef(false);
   useEffect(() => {
     if (!active || inbox?.ready) return;
     let stopped = false;
@@ -26,16 +44,17 @@ export function useMessageInbox(active: boolean) {
       getMessageInbox().then(
         (r) => {
           if (stopped) return;
-          setInbox(r.inbox);
-          if (r.inbox && !r.inbox.ready && !askedAgain.current) {
-            askedAgain.current = true;
+          learn({ inbox: r.inbox, error: '' });
+          if (r.inbox && !r.inbox.ready && !askedAgain) {
+            askedAgain = true;
             createMessageInbox().catch(() => {});
           }
         },
-        (e) => !stopped && setError(reason(e)),
+        (e) => !stopped && learn({ error: reason(e) }),
       );
     look();
-    const timer = inbox && !inbox.ready ? window.setInterval(look, 3000) : undefined;
+    // Looked up again while it is being made, and while a lookup has not answered yet.
+    const timer = inbox === undefined || (inbox && !inbox.ready) ? window.setInterval(look, 3000) : undefined;
     return () => {
       stopped = true;
       window.clearInterval(timer);
@@ -46,7 +65,7 @@ export function useMessageInbox(active: boolean) {
     setMaking(true);
     setError('');
     try {
-      setInbox((await createMessageInbox()).inbox);
+      learn({ inbox: (await createMessageInbox()).inbox });
     } catch (e) {
       setError(
         e instanceof ApiError && e.status === 403
@@ -57,7 +76,7 @@ export function useMessageInbox(active: boolean) {
       setMaking(false);
     }
   }
-  return { inbox, error, making, make };
+  return { inbox, error: error || lookError, making, make };
 }
 
 /**
