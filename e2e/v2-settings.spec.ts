@@ -6,6 +6,10 @@ const sites = [
   { name: 'Home', slug: 'home', icon: 'home' },
   { name: 'Studio', slug: 'studio', icon: 'folder' },
 ];
+const THEMED = [
+  ['canopy', 'light'], ['canopy', 'dark'], ['paper', 'light'], ['paper', 'dark'], ['crisp', 'light'], ['crisp', 'dark'],
+  ['night', 'dark'], ['meadow', 'light'], ['meadow', 'dark'],
+];
 // Invented people, tasks and events.
 async function mock(page: Page) {
   await page.clock.setFixedTime(new Date(2026, 5, 16, 9));
@@ -49,7 +53,7 @@ async function mock(page: Page) {
         id,
         result:
           operation === 'drive/calendar'
-            ? { events }
+            ? { events, canWrite: true }
             : operation === 'drive/get-source'
               ? { source }
               : { tasks, me: home ? 'p1' : 'p2', steps: [], settings: { showDaysBefore: 7 }, canWrite: true },
@@ -99,6 +103,98 @@ test('Settings keeps a theme, light or dark and density, and leads to Connection
   await page.getByRole('link', { name: 'Open Connections' }).click();
   await expect(page).toHaveURL(/\/v2\/connections$/);
   await expect(page.getByRole('heading', { name: 'Connections', level: 1 })).toBeVisible();
+});
+
+// Web Awesome writes its own default (appearance="accent") on a button that names none. The shared
+// rule in theme.css draws those like an outlined one, so that Cancel, Close and Refresh look like buttons.
+test('a neutral button looks like a button in every theme, and reads well', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await mock(page);
+  await page.goto('/v2');
+  for (const [theme, mode] of THEMED) {
+    await page.evaluate((value) => {
+      localStorage.setItem('canopy.v2.appearance', value);
+      localStorage.setItem(JSON.stringify(['canopy.v2.appearance', 'ada']), value);
+    }, JSON.stringify({ theme, mode, density: 'comfortable' }));
+    await page.goto('/v2');
+    await expect(page.locator('html')).toHaveClass(new RegExp('theme-' + theme));
+    await page.getByRole('button', { name: /Morning swim/ }).click();
+    await page.getByRole('textbox', { name: 'Title' }).fill('Evening swim');
+    await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Discard changes?' });
+    const cancel = dialog.getByRole('button', { name: 'Cancel' });
+    await expect(cancel).toBeVisible();
+    if (process.env.V2_SHOTS) {
+      await page.mouse.move(0, 0);
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: `${process.env.V2_SHOTS}/${info.project.name}-${theme}-${mode}-dialog.png`, animations: 'disabled', scale: 'css' });
+    }
+    // Beside it, the same button asked to be outlined, and one that can't be pressed.
+    await dialog.locator('.tools').last().evaluate((tools) => {
+      const add = (label: string, set: object) => {
+        const button = Object.assign(document.createElement('wa-button'), { textContent: label, ...set });
+        tools.append(button);
+      };
+      add('Outlined', { appearance: 'outlined' });
+      add('Off', { disabled: true });
+      add('Outlined off', { appearance: 'outlined', disabled: true });
+      // Where a failed save asks what to do: a colour of its own behind the button.
+      for (const variant of ['danger', 'warning']) {
+        const callout = Object.assign(document.createElement('wa-callout'), { variant });
+        callout.append(Object.assign(document.createElement('wa-button'), { textContent: 'In ' + variant }));
+        tools.after(callout);
+      }
+    });
+    const look = (name: string) =>
+      dialog.getByRole('button', { name, exact: true }).evaluate(async (button) => {
+        await Promise.all(button.getAnimations().map((a) => a.finished));
+        const { color, backgroundColor, borderTopColor, borderTopStyle, borderTopWidth, boxShadow, opacity, outlineStyle, outlineColor, height } = getComputedStyle(button);
+        return { color, backgroundColor, borderTopColor, borderTopStyle, borderTopWidth, boxShadow, opacity, outlineStyle, outlineColor, height };
+      });
+    const where = `${theme} ${mode}`;
+    const rest = await look('Cancel');
+    expect(rest, where).toEqual(await look('Outlined'));
+    expect(rest.borderTopColor, where).not.toBe('rgba(0, 0, 0, 0)');
+    expect(await look('Off'), where).toEqual(await look('Outlined off'));
+    if (info.project.name === 'desktop') {
+      await cancel.hover();
+      const hovered = await look('Cancel');
+      await dialog.getByRole('button', { name: 'Outlined', exact: true }).hover();
+      expect(hovered, where).toEqual(await look('Outlined'));
+      expect(hovered.backgroundColor, where).not.toBe(rest.backgroundColor);
+      await page.mouse.move(0, 0);
+    }
+    await dialog.getByRole('button', { name: 'Close' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(cancel).toBeFocused();
+    const focused = await look('Cancel');
+    expect(focused.outlineStyle, where).toBe('solid');
+    const inCallout = [await look('In danger'), await look('In warning')];
+    // Text 4.5:1 and the focus ring 3:1, on everything a button stands on, and text under the pointer.
+    const ratios = await page.evaluate(
+      ({ text, ring, inCallout }) => {
+        const pen = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })!;
+        const light = (color: string) => {
+          pen.fillStyle = color;
+          pen.fillRect(0, 0, 1, 1);
+          const [r, g, b] = [...pen.getImageData(0, 0, 1, 1).data].map((c) => (c / 255 <= 0.04045 ? c / 255 / 12.92 : ((c / 255 + 0.055) / 1.055) ** 2.4));
+          return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+        };
+        const contrast = (a: string, b: string) => {
+          const [x, y] = [light(a), light(b)].sort((m, n) => n - m);
+          return (x! + 0.05) / (y! + 0.05);
+        };
+        const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue('--wa-color-' + name);
+        const surfaces = ['surface-default', 'surface-raised', 'surface-lowered'].map(token);
+        return { callout: Math.min(...inCallout.map((b) => (/, 0\)$/.test(b.backgroundColor) ? 0 : contrast(b.color, b.backgroundColor)))), text: Math.min(...[...surfaces, token('neutral-fill-quiet')].map((s) => contrast(text, s))), ring: Math.min(...surfaces.map((s) => contrast(ring, s))) };
+      },
+      { text: rest.color, ring: focused.outlineColor, inCallout },
+    );
+    if (process.env.V2_SHOTS) console.log(where, ratios);
+    expect(ratios.text, where).toBeGreaterThanOrEqual(4.5);
+    expect(ratios.callout, where).toBeGreaterThanOrEqual(4.5);
+    expect(ratios.ring, where).toBeGreaterThanOrEqual(3);
+  }
 });
 
 // Screenshots of every theme for the PR, only when asked for.
