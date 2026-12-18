@@ -732,6 +732,30 @@ describe('geography and document roles', () => {
     const reader = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: shared.id });
     expect(reader.claims.map(c => c.predicate)).toEqual(['location']);
   });
+  it('keeps a venue inside a postal address in Places and Review', async () => {
+    const w = await world();
+    const f = await w.upload('exhibition.txt');
+    await w.record(f, { entities: [entities[0]!, { ...entities[1]!, name: 'Fern Gallery' }],
+      claims: [{ ...location, quote: 'In 2024 Fern Gallery' },
+        { subject: 'p', predicate: 'address', object: { value: 'Calle del Albar 18, Fern Gallery, 12345 Monteclaro' } }] });
+    expect((await w.claims(f.id)).map(c => c.predicate)).toContain('location');
+    expect(JSON.stringify(await w.human.invoke('drive/graph-entities', {}))).toContain('Fern Gallery');
+    expect(JSON.stringify(await w.human.invoke('drive/graph-suggestions', {}))).toContain('Fern Gallery');
+  });
+  it.each([true, false])('prefers an explicit address before a partial location (street first: %s)', async first => {
+    const w = await world();
+    const f = await w.upload('complete.txt');
+    const address = { subject: 'p', predicate: 'address', object: { value: 'Calle del Albar 18, 12345 Monteclaro' } };
+    const people = [entities[0]!, { ...entities[1]!, name: 'Calle del Albar 18' }];
+    await w.record(f, { entities: people, claims: first ? [location, address] : [address, location] });
+    const claims = await w.claims(f.id);
+    expect(claims.map(triple)).toEqual(['Alba Fern address ' + address.object.value]);
+    await w.decide(f.id, [claims[0]!.id], 'accept');
+    const later = await w.upload('short.txt');
+    expect(await w.record(later, { entities: people, claims: [location] })).toMatchObject({ suggested: 0 });
+    expect(await w.claims(later.id)).toEqual([]);
+    expect((await w.claims(f.id))[0]?.status).toBe('accepted');
+  });
   it('reads an extracted street as a party address instead of a separate location', async () => {
     const w = await world();
     const f = await w.upload('street.txt');

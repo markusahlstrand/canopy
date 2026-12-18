@@ -46,6 +46,11 @@ it('requires positive geography evidence, preserving venues and occupational tit
   expect(localityEvidence('Brightwater', 'City of Brightwater')).toBe(true);
   expect(localityEvidence('Brightwater', '12345 Brightwater')).toBe(true);
   expect(localityEvidence('Brightwater', '', '14 Brightwater Lane')).toBe(false);
+  const postal = 'Calle del Albar 18, Fern Gallery, 12345 Monteclaro';
+  expect(localityEvidence('Fern Gallery', 'In 2024 Fern Gallery', postal)).toBe(false);
+  expect(localityEvidence('Monteclaro', '', postal)).toBe(true);
+  expect(localityEvidence('Monteclaro', '', '14 Dawn Lane, Monteclaro 12345')).toBe(true);
+  expect(localityEvidence('Monte', '', '14 Dawn Lane, Monte Claro 12345')).toBe(false);
   expect(localityEvidence('Brightwater Hall', '12345 Brightwater Hall')).toBe(false);
   expect(documentRole('Paciente')).toBe(true);
   expect(documentRole('Patient advocate')).toBe(false);

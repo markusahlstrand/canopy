@@ -28,7 +28,7 @@ import { assertAllowed, ulid, type OperationContext, type OperationHandler } fro
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -463,6 +463,7 @@ export const graphHandlers = {
     // that normalise. Anything else is the model guessing, and a guess is dropped.
     type Valid = { subject: string; predicate: string; object: { ref: string } | { kind: ValueKind; value: string }; quote: string | null; confidence: number | null };
     const valid: Valid[] = [];
+    const streets: (Valid & { object: { kind: 'text'; value: string } })[] = [];
     for (const c of input.claims) {
       const subjectType: SubjectType | undefined = c.subject === DOCUMENT ? 'Document' : extracted.get(c.subject)?.type;
       if (!subjectType) { dropped++; continue; }
@@ -472,7 +473,7 @@ export const graphHandlers = {
         const target = extracted.get(c.object.ref);
         if (!target || c.object.ref === c.subject || !factObject(subjectType, c.predicate, { entity: target.type })) { dropped++; continue; }
         if (c.predicate === 'location' && looksLikeStreet(target.name)) {
-          valid.push({ subject: c.subject, predicate: 'address', object: { kind: 'text', value: target.name }, quote, confidence });
+          streets.push({ subject: c.subject, predicate: 'address', object: { kind: 'text', value: target.name }, quote, confidence });
           continue;
         }
         valid.push({ subject: c.subject, predicate: c.predicate, object: { ref: c.object.ref }, quote, confidence });
@@ -515,6 +516,27 @@ export const graphHandlers = {
         created++;
       }
       if (!removed(ctx, id)) resolved.set(ref, id);
+    }
+
+    // A street-shaped location is a fallback. Resolve identity first so
+    // order and duplicate refs cannot manufacture a competing address.
+    const canRead = readability(ctx);
+    for (const street of streets) {
+      const id = resolved.get(street.subject);
+      if (!id) continue;
+      const matches = (value: string) => compareAddresses(street.object.value, value).match !== 'different';
+      if (valid.some(c => c.predicate === 'address' && resolved.get(c.subject) === id &&
+          'value' in c.object && matches(c.object.value))) continue;
+      let covered = false;
+      for (const existing of ctx.sql.query<ClaimRow>(
+        `SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate='address'
+          AND status='accepted' AND ${retained()}`, [id])) {
+        if (existing.object_value && matches(existing.object_value) && await canRead(existing.file_id)) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) valid.push(street);
     }
 
     // Every entity the document names is at least mentioned by it — the edge that says which
