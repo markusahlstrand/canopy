@@ -195,7 +195,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
 }
 
 /** A file's claims worth showing: this version's open ones, and everything decided. */
-async function fileClaims(ctx: OperationContext, fileId: string, currentVersion?: string) {
+async function fileClaims(ctx: OperationContext, fileId: string, currentVersion: string) {
   const rows = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE file_id = ? AND (status <> 'superseded' OR ${historyClaim})
         AND NOT (predicate = 'mentions' AND status = 'suggested')
@@ -214,7 +214,7 @@ async function fileClaims(ctx: OperationContext, fileId: string, currentVersion?
         value: normalizeValue(row.object_kind as ValueKind, row.object_value)?.display ?? row.object_value, quote: row.quote });
     }
   }
-  return { claims: await viewClaims(ctx, claims, currentVersion !== undefined ? 'review' : undefined), readings };
+  return { claims: await viewClaims(ctx, claims, 'review'), readings };
 }
 
 /**
@@ -411,7 +411,7 @@ export const graphHandlers = {
       if (decision === 'earlier' && (!changeable(row.predicate) || !prior.length)) throw conflict();
       if (decision !== 'reject' && prior.length) {
         for (const old of prior) if (!(await readable(old.file_id))) throw conflict();
-        if (decision === 'accept' && !input.replaceCurrent && (order === 'older' || (sourceFiles && claimIds.length > 1)))
+        if (decision === 'accept' && !input.replaceCurrent)
           throw substratError('conflict', 'Review the document dates and explicitly choose whether to replace the current value.');
       }
       if (sourceFiles) {
@@ -451,7 +451,7 @@ export const graphHandlers = {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
       return { changed, claims: await viewClaims(ctx, rows) };
     }
-    return { changed, claims: (await fileClaims(ctx, input.fileId)).claims };
+    return { changed, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims };
   },
 
   'drive/graph-suggestions': async (ctx, input) => {

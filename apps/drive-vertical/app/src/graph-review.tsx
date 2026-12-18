@@ -145,7 +145,10 @@ export function FileGraphPanel({ fileId, versionId }: { fileId: string; versionI
             </Button>
           ) : null}
         </div>
-        {error ? <p role="alert" className="text-destructive">{error}</p> : null}
+        {error ? <p role="alert" className="text-destructive">{error}{' '}
+          <Button type="button" size="sm" variant="outline" disabled={busy}
+            onClick={() => { setClaims(null); setError(null); void load(); }}>Refresh suggestions</Button>
+        </p> : null}
         {notice ? <p role="status" className="text-xs text-muted-foreground">{notice}</p> : null}
         {claims === null && !error ? <p className="text-xs text-muted-foreground">Loading…</p> : null}
         {claims !== null && !claims.length && !readings.length ? <p className="text-xs text-muted-foreground">Nothing read from this document yet.</p> : null}
@@ -271,7 +274,8 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
     setBusy(true); setError(null);
     try {
       await decideGraphClaims(fileId, ids, decision, guard);
-      setClaims((now) => now?.filter((c) => !ids.includes(c.id)) ?? null);
+      setClaims(null);
+      await load();
     } catch (e) { setError(message(e, 'That did not work.')); } finally { setBusy(false); }
   };
 
@@ -289,7 +293,10 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
               <TabsTrigger value="entities">People and companies</TabsTrigger>
             </TabsList>
             <TabsContent value="statements" className="min-h-0 space-y-4 overflow-y-auto px-5 py-4 text-sm">
-              {error ? <p role="alert" className="text-destructive">{error}</p> : null}
+              {error ? <p role="alert" className="text-destructive">{error}{' '}
+                <Button type="button" size="sm" variant="outline" disabled={busy}
+                  onClick={() => { setClaims(null); setError(null); void load(); }}>Refresh suggestions</Button>
+              </p> : null}
               {claims === null && !error ? <p role="status" className="text-xs text-muted-foreground">Loading…</p> : null}
               {claims && !statements.length ? <p className="text-muted-foreground">Nothing waiting. New documents are read as they arrive, when “Suggest people and companies” is on in space settings.</p> : null}
               {groups.map(({ rows: list, repeated }) => {

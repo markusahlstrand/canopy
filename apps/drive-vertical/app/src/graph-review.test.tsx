@@ -95,6 +95,37 @@ describe('a file’s people and companies', () => {
 });
 
 describe('the space’s suggestions', () => {
+  it('refreshes other proposals after success and allows a fresh review after a conflict', async () => {
+    const address = (id: string, value: string, reviewToken: string, replaces: string[]) => claim({
+      id, reviewToken, replaces, predicate: 'address', subject: { kind: 'entity', entity: acme },
+      object: { kind: 'value', valueKind: 'text', value, display: value },
+    });
+    let reads = 0;
+    const posts: { decision: string; expected: string[] }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/graph/decisions')) {
+        posts.push(JSON.parse(init!.body as string));
+        if (posts.length === 2) return Response.json({ error: 'Changed' }, { status: 409 });
+        return Response.json({ changed: 1, claims: [] });
+      }
+      reads++;
+      const claims = reads === 1 ? [address('a', 'Oak', 'one', []), address('b', 'Elm', 'two', [])]
+        : reads === 2 ? [address('b', 'Elm', 'three', ['Oak'])]
+        : reads === 3 ? [address('b', 'Elm', 'four', ['Pine'])] : [];
+      return Response.json({ claims });
+    }));
+    render(<SuggestionsDialog open onOpenChange={() => {}} />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Accept' }))[0]!);
+    expect(await screen.findByText(/Current: Oak/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Was true earlier' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh suggestions' }));
+    expect(await screen.findByText(/Current: Pine/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Replace current' }));
+    expect(await screen.findByText(/Nothing waiting/)).toBeTruthy();
+    expect(posts).toMatchObject([{ decision: 'accept', expected: ['one'] },
+      { decision: 'earlier', expected: ['three'] }, { decision: 'accept', expected: ['four'], replaceCurrent: true }]);
+  });
+
   it('counts one statement across sources and ignores legacy open mentions', async () => {
     const rows = ['one', 'two'].map(id => claim({ id, fileId: id, fileName: id + '.pdf', canWrite: true,
       reviewToken: 'token-' + id, subject: { kind: 'entity', entity: acme }, predicate: 'address',

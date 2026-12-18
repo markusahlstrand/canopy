@@ -111,10 +111,8 @@ describe('time-aware review', () => {
     const proposal = await w.add('proposal.txt', 'Birch', date);
     expect(reviewOptions(proposal)).toMatchObject({ earlier: true, recommendEarlier, recommendAccept });
     const input = guarded(proposal.fileId, [proposal]);
-    if (recommendEarlier) {
-      await expect(w.human.invoke('drive/decide-graph-claims', input)).rejects.toMatchObject({ code: 'conflict' });
-      await expect(w.decide(proposal.fileId, [proposal.id], 'accept')).rejects.toMatchObject({ code: 'conflict' });
-    }
+    await expect(w.human.invoke('drive/decide-graph-claims', input)).rejects.toMatchObject({ code: 'conflict' });
+    await expect(w.decide(proposal.fileId, [proposal.id], 'accept')).rejects.toMatchObject({ code: 'conflict' });
     await w.human.invoke('drive/decide-graph-claims', { ...input, replaceCurrent: true });
     expect((await w.claims(proposal.fileId))[0]?.status).toBe('accepted');
   });
@@ -177,6 +175,21 @@ describe('time-aware review', () => {
       claims: [{ id: old.id, status: 'superseded', decidedBy: expect.stringMatching(/^earlier:/) }],
     });
     expect((await w.claims(now.fileId))[0]?.status).toBe('accepted');
+  });
+
+  it('returns a fresh token for a second proposal in the same file after accepting the first', async () => {
+    const w = await world();
+    const file = await w.upload('alternatives.txt');
+    const options = reading('Pine', '2025-01-01');
+    options.claims.push(...reading('Birch', '2025-01-01').claims);
+    await w.record(file, options);
+    const [first, other] = await w.claims(file.id);
+    const result = await w.decide(file.id, [first!.id], 'accept');
+    const refreshed = result.claims.find(c => c.id === other!.id)!;
+    expect(refreshed.reviewToken).toBeTruthy();
+    expect(refreshed.reviewToken).not.toBe(other!.reviewToken);
+    await expect(w.human.invoke('drive/decide-graph-claims', { ...guarded(file.id, [refreshed]), decision: 'earlier' }))
+      .resolves.toMatchObject({ changed: 1 });
   });
 
   it('blocks bulk acceptance of an older replacement before changing any other claim', async () => {
@@ -517,15 +530,15 @@ describe('graph suggestions', () => {
     const email = review.find(c => c.predicate === 'email')!;
     const move = review.find(c => c.predicate === 'address')!;
     expect(move.replaces).toEqual(['1 Pine Road']);
-    const request = guarded(next.id, [email, move]);
+    const request = { ...guarded(next.id, [email, move]), replaceCurrent: true };
     await w.record(concurrent, address('3 Pine Road'));
-    await other.invoke('drive/decide-graph-claims', guarded(concurrent.id, await w.claims(concurrent.id)));
+    await other.invoke('drive/decide-graph-claims', { ...guarded(concurrent.id, await w.claims(concurrent.id)), replaceCurrent: true });
     await expect(w.human.invoke('drive/decide-graph-claims', request)).rejects.toMatchObject({ code: 'conflict' });
     const refreshed = await w.claims(next.id);
     expect(refreshed.every(c => c.status === 'suggested')).toBe(true);
     expect(refreshed.find(c => c.id === move.id)?.replaces).toEqual(['3 Pine Road']);
     const selected = refreshed.filter(c => request.claimIds.includes(c.id));
-    await expect(w.human.invoke('drive/decide-graph-claims', guarded(next.id, selected))).resolves.toMatchObject({ changed: 2 });
+    await expect(w.human.invoke('drive/decide-graph-claims', { ...guarded(next.id, selected), replaceCurrent: true })).resolves.toMatchObject({ changed: 2 });
   });
 
   it('checks the live file version even before extraction retires old suggestions', async () => {
@@ -680,7 +693,7 @@ describe('graph suggestions', () => {
     await w.record(b, person('Gran Vía 2, Madrid'));
     const fresh = (await w.claims(b.id)).find((c) => c.predicate === 'address')!;
     expect(fresh.replaces).toEqual(['Calle Mayor 1, Madrid']);
-    await w.decide(b.id, [fresh.id], 'accept');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(b.id, [fresh]), replaceCurrent: true });
     // History, not deleted: no longer listed with the file's live claims.
     expect((await w.claims(a.id)).find((c) => c.id === old.id)).toBeUndefined();
     const entityId = old.subject.kind === 'entity' && old.subject.entity.id;
