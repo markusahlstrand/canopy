@@ -155,6 +155,32 @@ function setAssignment(ctx: OperationContext, id: string, value: Assignment | nu
     [id, value.employer_entity_id, value.evidence_claim_id, value.actor, value.recorded_at]);
 }
 
+// Run inside the write transaction, after all evidence changes. A refusal
+// rolls back the operation. Do not disclose a title or a hidden source.
+function checkTitles(ctx: OperationContext, changed: Iterable<ClaimRow>, entityId?: string) {
+  const people = new Set<string>();
+  for (const row of changed)
+    if (row.predicate === 'worksFor' || row.predicate === 'jobTitle') people.add(row.subject_id);
+  if (entityId) {
+    people.add(entityId);
+    for (const row of ctx.sql.query<{subject_id:string}>(`SELECT DISTINCT subject_id FROM graph_claims
+      WHERE object_entity_id=? AND predicate='worksFor' AND status='accepted'`, [entityId]))
+      people.add(row.subject_id);
+  }
+  for (const person of people) {
+    const current = new Map<string | undefined, string | null>();
+    for (const title of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity'
+      AND subject_id=? AND predicate='jobTitle' AND status='accepted' AND ${retained()}`, [person])) {
+      const company = employerId(ctx,title);
+      if (current.has(company) && current.get(company) !== title.object_value)
+        throw substratError('conflict', company
+          ? 'This would leave two current titles at one employer. Review the current title at that employer and reassign or correct it first.'
+          : 'This would leave two unassigned titles. Assign the current unassigned title to its employer or correct it first.');
+      current.set(company, title.object_value);
+    }
+  }
+}
+
 function replacements(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) }): ClaimRow[] {
   if (row.status !== 'suggested' || predicateById(row.predicate)?.cardinality !== 'single') return [];
   return ctx.sql.query<ClaimRow>(
@@ -419,6 +445,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     [group, ctx.principal]);
   if (!rows.some(r => r.file_id === fileId) || (!earlierId && rows.length !== rows[0]?.group_size)) throw editConflict();
   const readable = readability(ctx);
+  const affected: ClaimRow[] = [];
   const restore = new Map<string, (ClaimRow & { assignment?: Assignment | null }) | null>();
   for (const row of rows) {
     // Earlier decisions can be reopened independently. Other edits stay atomic.
@@ -434,8 +461,15 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       if (optional) continue;
       throw editConflict();
     }
+    affected.push(current);
     const after: ClaimRow & { assignment?: Assignment | null } = JSON.parse(snapshot.after_json);
     const actual = 'assignment' in after ? { ...current, assignment: assignment(ctx,current.id) } : current;
+    // A date edit may have been undone since assignment. The restored
+    // evidence ID can differ while the employer, actor and decision stay put.
+    if (after.assignment && 'assignment' in actual && actual.assignment &&
+        !claimById(ctx,after.assignment.evidence_claim_id) &&
+        employerId(ctx,current) === after.assignment.employer_entity_id)
+      after.assignment.evidence_claim_id = actual.assignment.evidence_claim_id;
     // Merges move endpoints in place. Undoing an earlier decision restores only
     // decision fields and must keep the new canonical endpoints.
     if (after.decided_by === 'earlier:' + ctx.principal || after.decided_by === 'auto:matched') {
@@ -444,7 +478,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
         if (optional) continue;
         throw editConflict();
       }
-    } else if (JSON.stringify(actual) !== snapshot.after_json) throw editConflict();
+    } else if (JSON.stringify(actual) !== JSON.stringify(after)) throw editConflict();
     const before: (ClaimRow & { assignment?: Assignment | null }) | null = snapshot.before_json && JSON.parse(snapshot.before_json);
     if (before?.status === 'suggested' && !currentVersion(ctx, before)) {
       if (optional) continue;
@@ -454,12 +488,12 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       ? (await addressBook(ctx, readable).group(before.object_value)).spellings : [];
     const context = before && 'assignment' in before ? { employer: before.assignment?.employer_entity_id } : undefined;
     if (before?.assignment) {
-      const link = claimById(ctx,before.assignment.evidence_claim_id);
-      if (!link || link.file_id !== before.file_id || link.subject_id !== before.subject_id ||
-          link.object_entity_id !== context?.employer || removedClaim(ctx,link) ||
-          !ctx.sql.query(`SELECT 1 FROM graph_claims WHERE file_id=? AND subject_id=? AND predicate='worksFor'
-            AND object_entity_id=? AND status='accepted' LIMIT 1`,[before.file_id,before.subject_id,link.object_entity_id]).length)
-        throw editConflict();
+      const link = ctx.sql.query<{id:string}>(`SELECT id FROM graph_claims WHERE file_id=? AND subject_id=?
+        AND predicate='worksFor' AND object_entity_id=? AND status='accepted' AND ${retained()}
+        ORDER BY id=? DESC, id LIMIT 1`,
+        [before.file_id,before.subject_id,before.assignment.employer_entity_id,before.assignment.evidence_claim_id])[0];
+      if (!link) throw editConflict();
+      before.assignment.evidence_claim_id = link.id;
     }
     if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }, equivalents, context).some(c =>
       !rows.some(r => r.claim_id === c.id))) throw editConflict();
@@ -468,10 +502,23 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
   if (earlierId && !restore.has(earlierId)) throw editConflict();
   for (const [id, before] of restore) {
     if (before && 'assignment' in before) setAssignment(ctx,id,before.assignment ?? null);
-    if (!before) ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [id]);
-    else ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
+    if (before) ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
       [before.status, before.decided_by, before.decided_at, id]);
   }
+  // Restore first, then move references before the evidence FK can cascade.
+  for (const row of affected) {
+    if (restore.get(row.id) !== null) continue;
+    if (row.predicate === 'worksFor' &&
+        ctx.sql.query('SELECT 1 FROM graph_job_context WHERE evidence_claim_id=? LIMIT 1',[row.id]).length) {
+      const replacement = ctx.sql.query<{id:string}>(`SELECT id FROM graph_claims WHERE file_id=? AND subject_id=?
+        AND predicate='worksFor' AND object_entity_id=? AND status='accepted' AND id<>? AND ${retained()}
+        ORDER BY id LIMIT 1`, [row.file_id,row.subject_id,row.object_entity_id,row.id])[0];
+      if (!replacement) throw substratError('conflict','Clear the title’s employer before undoing its only employment evidence.');
+      ctx.sql.exec('UPDATE graph_job_context SET evidence_claim_id=? WHERE evidence_claim_id=?',[replacement.id,row.id]);
+    }
+    ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [row.id]);
+  }
+  checkTitles(ctx,affected);
   ctx.sql.exec('UPDATE graph_edits SET undone_at = ?, undone_by = ? WHERE group_id = ? AND claim_id IN (SELECT value FROM json_each(?))',
     [ctx.now(), ctx.principal, group, JSON.stringify([...restore.keys()])]);
 }
@@ -632,6 +679,7 @@ export const graphHandlers = {
 
     const validTime = input.validTime && normalizeValue('date', input.validTime)?.value || null;
     let suggested = 0, corroborated = 0;
+    const employment: ClaimRow[] = [];
     const locations: string[] = [];
     const seen = new Set<string>();
     const readable = readability(ctx);
@@ -678,8 +726,12 @@ export const graphHandlers = {
         if (c.predicate === 'location' && objectEntity) locations.push(objectEntity);
         else if (c.predicate !== 'jobTitle' || !documentRole(objectValue ?? '')) suggested++;
       }
-      if (status === 'accepted') corroborated++;
+      if (status === 'accepted') {
+        corroborated++;
+        if (c.predicate === 'worksFor' || c.predicate === 'jobTitle') employment.push(claimById(ctx,claimId)!);
+      }
     }
+    checkTitles(ctx,employment);
     pruneEntities(ctx);
     const policy = reviewPolicy(ctx);
     for (const id of locations) if (!await policy.geographic(id)) suggested++;
@@ -848,6 +900,7 @@ export const graphHandlers = {
           employer_entity_id: target, evidence_claim_id: evidence.id, actor: ctx.principal, recorded_at: ctx.now(),
         } : null);
         ctx.sql.exec('UPDATE graph_claims SET decided_at=?,decided_by=? WHERE id=?', [ctx.now(), ctx.principal, row.id]);
+        checkTitles(ctx,[row]);
         return { undoId: journal(ctx, 'employer', before) };
       }
       if (edit.action === 'undoEarlier') {
@@ -861,6 +914,7 @@ export const graphHandlers = {
         }
         // Earlier decisions predating the journal can only be undone per source.
         ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [row.id]);
+        checkTitles(ctx,[row]);
         journal(ctx, edit.action, new Map([[row.id, row]]));
         return {};
       }
@@ -899,6 +953,7 @@ export const graphHandlers = {
         [edit.action === 'false' ? 'rejected' : 'superseded',
           edit.action === 'false' ? ctx.principal : 'source:' + ctx.principal, ctx.now(), id]);
     }
+    checkTitles(ctx,Array.from(before, ([id,c]) => c ?? claimById(ctx,id)!));
     return { undoId: journal(ctx, edit.action, before) };
   },
 
@@ -1001,6 +1056,7 @@ export const graphHandlers = {
         journal(ctx, 'match', new Map([[c.id, c]]));
       }
     }
+    checkTitles(ctx,selection.values());
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
@@ -1189,6 +1245,7 @@ export const graphHandlers = {
         if (replacements(ctx, { ...claim, status: 'suggested' }).length) throw editConflict();
       }
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
+      checkTitles(ctx,[],entityId);
       return {};
     }
     const readable = readability(ctx);
@@ -1202,6 +1259,7 @@ export const graphHandlers = {
     if (expected !== await removalToken(entity, claims)) throw editConflict();
     const undoId = ulid();
     ctx.sql.exec('INSERT INTO graph_removals (entity_id,removal_id,actor_id) VALUES (?,?,?)', [entityId, undoId, ctx.principal]);
+    checkTitles(ctx,[],entityId);
     return { undoId };
   },
 
@@ -1340,15 +1398,12 @@ export const graphHandlers = {
     // One value at a time: two accepted values of a one-value predicate keep the one true latest
     // (the document's date, then when it was read); the other becomes history, as accepting it would.
     const byPredicate = new Map<string, ClaimRow[]>();
-    // Merging two employers can also put a person's previously separate titles in one context.
-    const jobs = keep.type === 'Organization' ? ctx.sql.query<ClaimRow>(
-      `SELECT c.* FROM graph_claims c JOIN graph_job_context j ON c.id=j.claim_id
-        WHERE j.employer_entity_id=? AND c.status='accepted' AND ${retained('c.')}`, [keep.id])
-      .filter(c => employerId(ctx,c) === keep.id) : [];
-    for (const c of [...live(), ...jobs]) {
-      if (c.subject_type !== 'entity' || (c.subject_id !== keep.id && c.predicate !== 'jobTitle') || c.status !== 'accepted') continue;
-      if (predicateById(c.predicate)?.cardinality !== 'single') continue;
-      const field = JSON.stringify([c.subject_id, c.predicate, employerId(ctx, c)]);
+    // A merge must not choose a job title on the person's behalf.
+    checkTitles(ctx,live(),keep.id);
+    for (const c of live()) {
+      if (c.subject_type !== 'entity' || c.subject_id !== keep.id || c.status !== 'accepted') continue;
+      if (c.predicate === 'jobTitle' || predicateById(c.predicate)?.cardinality !== 'single') continue;
+      const field = c.predicate;
       byPredicate.set(field, [...(byPredicate.get(field) ?? []), c]);
     }
     const book = addressBook(ctx, readable);

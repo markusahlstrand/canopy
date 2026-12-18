@@ -1789,4 +1789,83 @@ describe('employment across sources', () => {
       expect((await w.claims(second.fileId)).find(c=>c.id===second.id)).toMatchObject({status:'accepted',employer:{name:'Juniper Works'}});
       expect((await w.claims(file.id))[0]).toMatchObject({status:'accepted',object:{value:'Designer'}});
     });
+
+  it.each(['source', 'false', 'change', 'remove', 'restore', 'undo source', 'undo date', 'merge'] as const)(
+    'checks resulting title contexts when changing employment via %s', async action => {
+      const w = await world();
+      const f = await w.upload('catalogue.txt');
+      await w.record(f, title('Alba Fern', 'Curator', 'Fern Studio'));
+      await w.decide(f.id, (await w.claims(f.id)).map(c => c.id), 'accept');
+      const current = async (predicate: string) =>
+        (await w.claims(f.id)).find(c => c.predicate === predicate && c.status === 'accepted')!;
+      const job = await current('jobTitle');
+      const link = await current('worksFor');
+      const id = (node: GraphClaim['subject']) => node.kind === 'entity' ? node.entity.id : '';
+      const entityId = id(link.object);
+      const correct = (fileId: string, edit: unknown) =>
+        w.human.invoke<{undoId: string}>('drive/correct-graph-fact', {fileId, edit});
+      const undo = (groupId: string) => correct(f.id, {action:'undo',groupId});
+      const assign = (row: GraphClaim, evidence: string) => correct(row.fileId, {
+        action:'employer',claimId:row.id,expected:row.editToken,evidence,
+      });
+      const change = (object: unknown) => correct(f.id, {
+        action:'change',claimId:link.id,expected:link.editToken,versionId:f.versionId,
+        fact:{subject:{kind:'existing',id:id(link.subject)},predicate:'worksFor',object,validTime:'2025-03-01'},
+      });
+      if (action === 'undo date') {
+        const date = await change({kind:'existing',id:entityId});
+        const receipt = await assign(job,(await current('worksFor')).id);
+        await undo(date.undoId);
+        expect((await current('worksFor')).id).toBe(link.id);
+        expect((await current('jobTitle')).employer?.id).toBe(entityId);
+        await undo(receipt.undoId);
+        expect((await current('jobTitle')).employer).toBeUndefined();
+        return;
+      }
+      await assign(job,link.id);
+      const remove = async () => {
+        const profile = await w.human.invoke<{removalToken:string}>('drive/graph-entity',{entityId,profile:true});
+        return w.human.invoke<{undoId:string}>('drive/remove-graph-entity',{entityId,expected:profile.removalToken});
+      };
+      if (action === 'restore') {
+        const receipt = await remove();
+        expect((await current('jobTitle')).employer).toBeUndefined();
+        await w.human.invoke('drive/remove-graph-entity',{entityId,expected:receipt.undoId,undo:true});
+      } else {
+        const other = await w.upload('annual.txt');
+        const data = title('Alba Fern','Director','Juniper Works');
+        data.entities.push({ref:'second',type:'Organization',name:'Fern Studio'});
+        data.claims.push({subject:'p',predicate:'worksFor',object:{ref:'second'}});
+        await w.record(other,data);
+        await w.decide(other.id,(await w.claims(other.id)).filter(c=>c.status==='suggested').map(c=>c.id),'accept');
+        const rows = await w.claims(other.id);
+        const director = rows.find(c => c.predicate === 'jobTitle')!;
+        const juniper = rows.find(c => triple(c).endsWith('Juniper Works'))!;
+        const conflict = {code:'conflict',message:expect.stringMatching(/title/i)};
+        if (action === 'undo source' || action === 'merge') {
+          await assign(director,juniper.id);
+          if (action === 'merge') {
+            await expect(w.human.invoke('drive/merge-graph-entities',{entityId,mergeIds:[id(juniper.object)]}))
+              .rejects.toMatchObject(conflict);
+          } else {
+            const receipt = await correct(f.id,{action:'source',claimId:link.id,expected:link.editToken});
+            const currentDirector = (await w.claims(other.id)).find(c=>c.id===director.id)!;
+            const moved = await assign(currentDirector,rows.find(c=>id(c.object)===entityId)!.id);
+            await expect(undo(receipt.undoId)).rejects.toMatchObject(conflict);
+            expect((await current('jobTitle')).employer).toBeUndefined();
+            await correct(other.id,{action:'undo',groupId:moved.undoId});
+            await undo(receipt.undoId);
+          }
+          expect((await w.claims(other.id)).find(c=>c.id===director.id)?.employer?.id).toBe(id(juniper.object));
+        } else {
+          const attempt = action === 'remove' ? remove() : action === 'change'
+            ? change({kind:'existing',id:id(juniper.object)})
+            : correct(f.id,{action,claimId:link.id,expected:link.editToken});
+          await expect(attempt).rejects.toMatchObject(conflict);
+          expect((await w.claims(other.id)).find(c=>c.id===director.id)?.employer).toBeUndefined();
+        }
+      }
+      expect((await current('worksFor')).id).toBe(link.id);
+      expect((await current('jobTitle')).employer?.id).toBe(entityId);
+    });
 });
