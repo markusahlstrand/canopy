@@ -298,6 +298,8 @@ small,
 }
 wa-callout {
   margin-top: var(--wa-space-l);
+  /* Quiet text does not read on a callout's own colour, so its buttons bring the page's. */
+  --canopy-button-fill: var(--wa-color-surface-default);
 }
 wa-input,
 wa-select {
@@ -349,14 +351,20 @@ dialog.side-panel {
   border-radius: 0;
 }
 
-/* Neutral buttons read as white controls with a hairline, like the handover's .btn. */
-.canopy wa-button:is(:not([variant]), [variant='neutral']) {
-  --wa-color-fill-loud: var(--wa-color-surface-default);
-  --wa-color-on-loud: var(--wa-color-text-normal);
-}
-.canopy wa-button:is(:not([variant]), [variant='neutral']):is(:not([appearance]), [appearance='filled'])::part(base) {
-  border-color: var(--wa-color-neutral-border-normal);
-  box-shadow: var(--wa-shadow-s);
+/* A button that names no look gets Web Awesome's default, which it writes on the element itself as
+   appearance="accent". A neutral one is then drawn like an outlined one, so that it reads as a button. */
+.canopy wa-button[variant='neutral'][appearance='accent'] {
+  &::part(base) {
+    color: var(--wa-color-on-quiet);
+    background-color: var(--canopy-button-fill, transparent);
+    border-color: var(--wa-color-border-loud);
+  }
+  &:not([disabled], [loading])::part(base):hover {
+    background-color: var(--wa-color-fill-quiet);
+  }
+  &:not([disabled], [loading])::part(base):active {
+    background-color: color-mix(in oklab, var(--wa-color-fill-quiet), var(--wa-color-mix-active));
+  }
 }
 
 @media (max-width: 940px) {
