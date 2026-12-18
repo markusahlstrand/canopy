@@ -42,7 +42,7 @@ describe('a file’s people and companies', () => {
     expect(await screen.findByText('“Acme S.L. — Factura 42”')).toBeTruthy();
     expect(screen.getAllByText('This document')).toHaveLength(2);
     expect(screen.getByText('was issued by')).toBeTruthy();
-    expect(screen.getByText('92% sure')).toBeTruthy();
+    expect(screen.getByText('92% extraction confidence')).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/files/f1/graph/decisions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ claimIds: ['c1'], decision: 'accept' }) })));
     expect(await screen.findByText('Known')).toBeTruthy();
@@ -79,11 +79,25 @@ describe('a file’s people and companies', () => {
 });
 
 describe('the space’s suggestions', () => {
+  it('counts one statement across sources and ignores legacy open mentions', async () => {
+    const rows = ['one', 'two'].map(id => claim({ id, fileId: id, fileName: id + '.pdf', canWrite: true,
+      reviewToken: 'token-' + id, subject: { kind: 'entity', entity: acme }, predicate: 'address',
+      object: { kind: 'value', valueKind: 'text', value: '4 Fir Lane', display: '4 Fir Lane' } }));
+    const fetch = mockApi([...rows, claim({ id: 'legacy', predicate: 'mentions', confidence: 1 })]);
+    render(<SuggestionsDialog open onOpenChange={() => {}} />);
+    expect(await screen.findByText('Statements (1)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await waitFor(() => expect(screen.getByText(/Nothing waiting/)).toBeTruthy());
+    const post = fetch.mock.calls.find(([url]) => url.endsWith('/graph/decisions'))!;
+    expect(JSON.parse(post[1]!.body as string)).toEqual({ claimIds: ['one', 'two'], decision: 'reject',
+      sourceFiles: ['one', 'two'], expected: ['token-one', 'token-two'] });
+  });
+
   it('groups by file and accepts a file’s suggestions together', async () => {
     const fetch = mockApi([
       claim({ id: 'c1' }),
       claim({ id: 'c2', subject: { kind: 'entity', entity: acme }, predicate: 'vatID', object: { kind: 'value', valueKind: 'vatID', value: 'ESB58818501', display: 'ESB58818501' } }),
-      claim({ id: 'c3', fileId: 'f2', fileName: 'memo.pdf', subject: { kind: 'document', fileId: 'f2', name: 'memo.pdf' }, predicate: 'mentions' }),
+      claim({ id: 'c3', fileId: 'f2', fileName: 'memo.pdf', subject: { kind: 'document', fileId: 'f2', name: 'memo.pdf' }, predicate: 'customer' }),
     ]);
     const onOpenFile = vi.fn();
     render(<SuggestionsDialog open onOpenChange={() => {}} onOpenFile={onOpenFile} />);

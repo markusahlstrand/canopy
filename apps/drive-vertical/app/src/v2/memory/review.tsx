@@ -1,5 +1,5 @@
 import type { KeyboardEvent } from 'react';
-import { predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
+import { reviewSections, reviewSelection, predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import { reads, useRead, useReads, type Space } from '../data';
 import { Empty, Loading, ReadError } from '../ui';
 import { Evidence, label, matches, searchable } from './evidence';
@@ -15,11 +15,13 @@ function Proposal({
   space,
   claims,
   proposal,
+  sources,
   disabled,
   canWrite,
   decide,
 }: Group & {
   proposal: GraphClaim;
+  sources?: GraphClaim[];
   disabled: boolean;
   canWrite: boolean;
   decide: (decision: 'accept' | 'reject', selection: GraphClaim[]) => void;
@@ -59,14 +61,24 @@ function Proposal({
         <div>
           <strong>Proposed</strong>
           <Evidence space={space} claim={proposal} />
+          {sources?.slice(1).map((item) => (
+            <Evidence key={item.id} space={space} claim={item} sourceOnly />
+          ))}
         </div>
       </div>
       {!!proposal.replaces.length && (
         <small>Accepting supersedes the current value. The server keeps the previous record.</small>
       )}
+      {proposal.replacementUnavailable && (
+        <small>Current evidence unavailable. Acceptance requires readable evidence.</small>
+      )}
       {canWrite && (
         <div className="actions">
-          <wa-button variant="brand" disabled={disabled || !ready} onClick={() => decide('accept', [proposal])}>
+          <wa-button
+            variant="brand"
+            disabled={disabled || !ready || !!proposal.replacementUnavailable}
+            onClick={() => decide('accept', [proposal])}
+          >
             Accept
           </wa-button>
           <wa-button disabled={disabled} onClick={() => decide('reject', [proposal])}>
@@ -77,12 +89,53 @@ function Proposal({
     </article>
   );
 }
+function Repeated({ space, claims }: Group) {
+  const selection = reviewSelection(claims);
+  const queue = changes(space);
+  const decide = (decision: 'accept' | 'reject') => {
+    if (!selection) return;
+    void queue.send({
+      id: selection.fileId,
+      key: crypto.randomUUID(),
+      title: decision === 'accept' ? 'Accept repeated statement' : 'Reject repeated statement',
+      reviewed: reviewedClaims(claims),
+      input: { ...selection, decision },
+    });
+  };
+  return (
+    <section>
+      <h2>
+        {claims.length} documents · {space.site.name}
+      </h2>
+      {!selection ? (
+        <small>Read only</small>
+      ) : (
+        selection.claimIds.length !== claims.length && (
+          <small>Applies to {selection.claimIds.length} writable documents only.</small>
+        )
+      )}
+      <div className="panel">
+        <Proposal
+          proposal={claims[0]!}
+          sources={claims}
+          space={space}
+          claims={claims}
+          canWrite={!!selection}
+          disabled={queue.pending.size > 0}
+          decide={decide}
+        />
+      </div>
+    </section>
+  );
+}
 function FileReview({ space, claims, query }: Group & { query: string }) {
   const fileId = claims[0]!.fileId;
   const { data, error, loading } = useRead(space, reads.fileGraph({ fileId }));
   if (!data || error) return loading ? <Loading /> : <ReadError name="Review" space={space} error={error} />;
   const ids = new Set(claims.map((c) => c.id));
-  const open = data.claims.filter((c) => c.status === 'suggested' && ids.has(c.id));
+  const open = data.claims
+    .filter((c) => c.status === 'suggested' && ids.has(c.id))
+    .sort((a, b) => claims.findIndex((c) => c.id === a.id) - claims.findIndex((c) => c.id === b.id));
   const rows = open.filter((c) => matches(searchable(c), query));
   if (!rows.length) return null;
   const queue = changes(space);
@@ -99,7 +152,9 @@ function FileReview({ space, claims, query }: Group & { query: string }) {
   const bulk =
     rows.length > 1 &&
     rows.length === open.length &&
-    rows.every((c) => !c.replaces.length && predicateById(c.predicate)?.cardinality === 'multi');
+    rows.every(
+      (c) => !c.replacementUnavailable && !c.replaces.length && predicateById(c.predicate)?.cardinality === 'multi',
+    );
   return (
     <section>
       <h2>
@@ -157,23 +212,24 @@ export function Review({ results, query }: { results: ReturnType<typeof useMemor
           appear.
         </p>
       )}
-      {results.map(({ space, data, loading, error, atLimit }) => {
-        const groups = new Map<string, GraphClaim[]>();
-        for (const c of data?.claims ?? []) {
-          const list = groups.get(c.fileId) ?? [];
-          list.push(c);
-          groups.set(c.fileId, list);
-        }
+      {results.map(({ space, data, groups, loading, error, atLimit }) => {
+        const sections = reviewSections(groups.filter((group) => group.some((c) => matches(searchable(c), query))));
         return (
           <div key={space.site.slug}>
             <ReadError name="Review" space={space} error={error} />
             {loading && <Loading />}
             {atLimit && <small>Showing the first 100 suggestions in {space.site.name}.</small>}
-            {data && !error && !data.claims.some((c) => matches(searchable(c), query)) && (
+            {data && !error && !sections.length && (
               <Empty>No matching suggestions in {space.site.name} within this scan.</Empty>
             )}
             {!error &&
-              Array.from(groups, ([id, claims]) => <FileReview key={id} space={space} claims={claims} query={query} />)}
+              sections.map(({ repeated, rows }) =>
+                repeated ? (
+                  <Repeated key={rows[0]!.id} space={space} claims={rows} />
+                ) : (
+                  <FileReview key={rows[0]!.id} space={space} claims={rows} query={query} />
+                ),
+              )}
           </div>
         );
       })}

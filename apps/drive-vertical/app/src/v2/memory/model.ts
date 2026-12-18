@@ -1,3 +1,4 @@
+import { reviewGroups } from '@canopy/scope-drive/spec/model';
 import { ApiError, type DriveClient } from '../api.generated';
 import { Queue, reads, useReads, type Change, type Space } from '../data';
 
@@ -5,13 +6,17 @@ const limit = 100;
 // Counts are lower bounds. The suggestions endpoint scans a bounded set
 // and has neither pagination nor a total.
 export function useMemoryReview(spaces: Space[]) {
-  return useReads(spaces, reads.graphSuggestions({ limit })).map((result) => ({
-    ...result,
-    count: result.data?.claims.length,
-    boundedScan: true,
-    atLimit: result.data?.claims.length === limit,
-    href: '/v2/memory/review',
-  }));
+  return useReads(spaces, reads.graphSuggestions({ limit })).map((result) => {
+    const groups = reviewGroups(result.data?.claims ?? []);
+    return {
+      ...result,
+      groups,
+      count: result.data ? groups.length : undefined,
+      boundedScan: true,
+      atLimit: result.data?.claims.length === limit,
+      href: '/v2/memory/review',
+    };
+  });
 }
 type Decision = Parameters<DriveClient['decideGraphClaims']>[0];
 type Merge = Parameters<DriveClient['mergeGraphEntities']>[0];
@@ -34,6 +39,12 @@ type Review = { input: Decision; reviewed: ReturnType<typeof reviewedClaims> };
 type Mutation = Change & { reason?: string } & (Review | { input: Merge });
 
 async function decide(read: DriveClient, write: DriveClient, { input: decision, reviewed }: Review) {
+  // A grouped write already carries the exact readable queue snapshot and all
+  // source IDs. The transaction checks every token and permission on each retry.
+  if (decision.sourceFiles) {
+    await write.decideGraphClaims(decision);
+    return;
+  }
   const input = { ...decision, expected: [] as string[] };
   const fileId = input.fileId;
   const [graph, head] = await Promise.all([read.fileGraph({ fileId }), read.getFile({ fileId })]);

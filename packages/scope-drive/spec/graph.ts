@@ -32,10 +32,52 @@ export const graphClaim = z.object({
   status: claimStatus, decidedBy: z.string().nullable(), decidedAt: z.string().nullable(),
   /** For a one-value predicate: the accepted value(s) accepting this one would replace. */
   replaces: z.array(z.string()),
-  /** Opaque precondition for suggestions returned by file-graph. */
+  replacementUnavailable: z.boolean().optional(),
+  /** Opaque precondition for file and queue decisions. */
   reviewToken: z.string().optional(),
+  /** Source-specific access on review queue rows. */
+  canWrite: z.boolean().optional(),
 });
 export type GraphClaim = z.infer<typeof graphClaim>;
+
+// Call once per space. Unlike display grouping, decisions require exact stored values:
+// two differently cased strings can still supersede one another in the graph.
+export function reviewGroups(claims: GraphClaim[]) {
+  const groups = new Map<string, GraphClaim[]>();
+  for (const c of claims) {
+    if (c.status !== 'suggested' || c.predicate === 'mentions') continue;
+    const object = c.object.kind === 'value' ? [c.object.valueKind, c.object.value] : nodeKey(c.object);
+    const key = JSON.stringify([nodeKey(c.subject), c.predicate, object]);
+    const group = groups.get(key) ?? [];
+    group.push(c);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
+}
+
+// Adjacent single-source statements can share a document heading and existing bulk controls.
+export function reviewSections(groups: GraphClaim[][]) {
+  const sections: { repeated: boolean; rows: GraphClaim[] }[] = [];
+  for (const rows of groups) {
+    const previous = sections.at(-1);
+    if (rows.length === 1 && previous && !previous.repeated && previous.rows[0]!.fileId === rows[0]!.fileId)
+      previous.rows.push(rows[0]!);
+    else sections.push({ repeated: rows.length > 1, rows: [...rows] });
+  }
+  return sections;
+}
+
+// Only the writable evidence actually shown to this reviewer is selected.
+export function reviewSelection(rows: GraphClaim[]) {
+  const selected = rows.filter(c => c.canWrite && c.reviewToken);
+  if (!selected.length) return undefined;
+  return {
+    fileId: selected[0]!.fileId,
+    claimIds: selected.map(c => c.id),
+    sourceFiles: selected.map(c => c.fileId),
+    expected: selected.map(c => c.reviewToken!),
+  };
+}
 
 export const factGroup = z.object({ documents: z.number().int(), claims: z.array(graphClaim) });
 export type FactGroup = z.infer<typeof factGroup>;

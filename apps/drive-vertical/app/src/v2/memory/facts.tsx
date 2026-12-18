@@ -153,7 +153,17 @@ function History({ space, groups }: Groups) {
   );
 }
 
-export function Profile({ space, entity, claims }: { space: Space; entity: GraphEntity; claims: GraphClaim[] }) {
+export function Profile({
+  space,
+  entity,
+  claims,
+  appearances = [],
+}: {
+  space: Space;
+  entity: GraphEntity;
+  claims: GraphClaim[];
+  appearances?: GraphClaim[];
+}) {
   const groups = groupFacts(claims);
   const own = (g: FactGroup) => {
     const s = latest(g).subject;
@@ -162,7 +172,7 @@ export function Profile({ space, entity, claims }: { space: Space; entity: Graph
   const live = groups.filter((g) => ['accepted', 'suggested'].includes(latest(g).status));
   const sources = Array.from(
     byKey(
-      claims
+      [...claims, ...appearances]
         .filter((c) => c.status === 'accepted' || c.status === 'suggested')
         .sort((a, b) => b.ingestTime.localeCompare(a.ingestTime)),
       (c) => c.fileId,
@@ -193,7 +203,7 @@ export function Profile({ space, entity, claims }: { space: Space; entity: Graph
       <History space={space} groups={groups} />
       <section>
         <h2>
-          Sources <small>{sources.length}</small>
+          In documents <small>{sources.length}</small>
         </h2>
         <div className="panel">
           {(all ? sources : sources.slice(0, 3)).map(
