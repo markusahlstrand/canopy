@@ -1725,6 +1725,47 @@ describe('employment across sources', () => {
     };
     return {...w,add,job:await add('team.txt','Fern Studio')};
   }
+  it.each(['reassign', 'replace'] as const)('restores a previously inactive assignment after %s', async action => {
+    const w = await world();
+    const first = await w.upload('exhibition.txt');
+    const data = title('Alba Fern','Curator','Fern Studio');
+    data.entities.push({ref:'j',type:'Organization',name:'Juniper Works'});
+    data.claims.push({subject:'p',predicate:'worksFor',object:{ref:'j'}});
+    await w.record(first,data);
+    await w.decide(first.id,(await w.claims(first.id)).map(c=>c.id),'accept');
+    const job = async (fileId:string) => (await w.claims(fileId)).find(c=>c.predicate==='jobTitle')!;
+    const link = async (fileId:string, name:string) => (await w.claims(fileId)).find(c=>triple(c).endsWith(name))!;
+    const edit = (fileId:string, change:unknown) =>
+      w.human.invoke<{undoId:string}>('drive/correct-graph-fact',{fileId,edit:change});
+    const assign = async (fileId:string, evidence:string|null, replace?:GraphClaim) => {
+      const row = await job(fileId);
+      return edit(fileId,{action:'employer',claimId:row.id,expected:row.editToken,evidence,
+        replaceTitles:replace ? [{id:replace.id,expected:replace.editToken}] : undefined});
+    };
+    const studio = await link(first.id,'Fern Studio');
+    await assign(first.id,studio.id);
+    let target = first.id;
+    if (action === 'replace') {
+      const second = await w.upload('roles.txt');
+      await w.record(second,title('Alba Fern','Director','Juniper Works'));
+      await w.decide(second.id,[(await job(second.id)).id],'accept');
+      target = second.id;
+      await assign(target,(await link(target,'Juniper Works')).id);
+    }
+    const removed = await edit(first.id,{action:'source',claimId:studio.id,expected:studio.editToken});
+    const dormant = await job(first.id);
+    expect(dormant.employer).toBeUndefined();
+    const change = action === 'replace'
+      ? await assign(target,null,dormant)
+      : await assign(target,(await link(target,'Juniper Works')).id);
+    await edit(target,{action:'undo',groupId:change.undoId});
+    expect((await job(first.id)).status).toBe('accepted');
+    expect((await job(first.id)).employer).toBeUndefined();
+    if (action === 'replace') expect((await job(target)).employer?.name).toBe('Juniper Works');
+    await edit(first.id,{action:'undo',groupId:removed.undoId});
+    expect((await job(first.id)).employer?.name).toBe('Fern Studio');
+  });
+
   it('resolves an older assigned title through a newer corrected employment date and undo',async()=>{
     const w=await setup();
     const f=await w.upload('team.txt','again');
