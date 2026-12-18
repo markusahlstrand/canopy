@@ -127,7 +127,7 @@ export function Check({ space, task }: { space: Space; task: Task }) {
   );
 }
 type Edit = {
-  /** Opened from outside the list, so its row comes into view and takes focus. */
+  /** Opened from outside the list, so its row comes into view and takes focus, once. */
   reveal?: boolean;
   note?: string;
   extra?: Patch;
@@ -555,9 +555,12 @@ function useLinkedTask(visible: Space[], editor: TaskEditor, show: () => void) {
   const task = space?.rows.find((t) => t.id === id);
   useEffect(() => {
     if (!space || !task) return;
-    if (editor.close()) {
+    const { active } = editor;
+    // Already open: what is being written there stays.
+    const same = active && !active.refusal && active.space === space && active.original.id === task.id;
+    if (same || editor.close()) {
       show();
-      editor.setEdit({ ...editOf(space, task), reveal: true });
+      editor.setEdit({ ...(same ? active : editOf(space, task)), reveal: true });
     }
     navigate('/v2/tasks', true);
   }, [href, !!task]);

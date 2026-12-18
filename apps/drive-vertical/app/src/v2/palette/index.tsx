@@ -100,11 +100,11 @@ function Dialog({ onClose, spaces, pages, day, onOpen, conversation }: Props & {
   const held = useRef(false);
   const go = (href: string, space?: string) => {
     leave();
-    // Where the palette was opened from is not where the person is going, so focus goes to the page.
-    // What opens may then take it for itself.
-    document.getElementById('page')?.focus({ preventScroll: true });
     onOpen(space);
     navigate(href);
+    // Where the palette was opened from is not where the person is going, so focus goes to the page,
+    // which an open drawer kept inert until now. What opens may then take it for itself.
+    document.getElementById('page')?.focus({ preventScroll: true });
   };
   return (
     <dialog

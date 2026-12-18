@@ -188,6 +188,8 @@ function Title(props: { row: TaskTableRow; editor: TaskEditor; open: boolean; wh
     if (!reveal) return;
     button.current!.focus({ preventScroll: true });
     button.current!.scrollIntoView({ block: 'center' });
+    // Done once, so the next link to this task does it again, and a row that is redrawn does not.
+    editor.setEdit((edit) => edit && { ...edit, reveal: false });
   }, [reveal]);
   return (
     <button

@@ -181,6 +181,17 @@ test('a task, an event, an entity and a conversation each open where they live',
   await expect(row).toHaveAttribute('aria-expanded', 'false');
   await open('photograph', /Photograph the garden/);
   await expect(row).toHaveAttribute('aria-expanded', 'true');
+  await expect(row).toBeFocused();
+  // And while it is open: what was being written stays, and the row comes back to the eye and the keyboard.
+  const title = page.getByRole('textbox', { name: 'Title' });
+  await title.fill('Photograph the garden at noon');
+  await open('photograph', /Photograph the garden/);
+  await expect(row).toBeFocused();
+  await expect(row).toBeInViewport();
+  await expect(title).toHaveValue('Photograph the garden at noon');
+  // Only the link brings it into view. Typing afterwards keeps its own field.
+  await title.fill('Photograph the garden');
+  await expect(title).toBeFocused();
 
   await open('party', /Garden party/);
   await expect(page).toHaveURL(/\/v2\/calendar\/day\/2026-06-20\?space=home&event=e1$/);
@@ -198,6 +209,25 @@ test('a task, an event, an entity and a conversation each open where they live',
   await panel.getByRole('button', { name: 'Close' }).click();
   await expect(panel).toBeHidden();
   await expect(page).toHaveURL(/\/v2\/inbox$/);
+});
+
+test('a result opened over the drawer closes it and takes the focus to the page', async ({ page }, info) => {
+  test.skip(info.project.name !== 'mobile', 'the sidebar is a drawer only on a narrow screen');
+  await mock(page);
+  await page.goto('/v2/inbox');
+  const combo = await keys(page);
+  for (const [term, name, target] of [
+    ['garden lease', /Garden lease 2026/, page.locator('#page')],
+    ['photograph', /Photograph the garden/, page.getByRole('button', { name: /Photograph the garden/ })],
+  ] as const) {
+    await v2Menu(page);
+    await page.keyboard.press(combo);
+    await box(page).fill(term);
+    await page.getByRole('option', { name }).click();
+    await expect(dialog(page)).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Open navigation' })).toHaveAttribute('aria-expanded', 'false');
+    await expect(target).toBeFocused();
+  }
 });
 
 test('a result in a space the sidebar has filtered away shows that space again', async ({ page }) => {

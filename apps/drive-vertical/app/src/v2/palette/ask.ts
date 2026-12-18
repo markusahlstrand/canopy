@@ -9,7 +9,10 @@ export function sourceHref(ref: string | null | undefined): string | null {
   return '/v2/documents?' + new URLSearchParams({ space: ref.slice(0, cut), file: ref.slice(cut + 1) });
 }
 
-/** The events in a `text/event-stream` body. The connection's keep-alive comments are skipped. */
+/**
+ * The events in a `text/event-stream` body. The connection's keep-alive comments are skipped, and so
+ * is an event the connection was cut in: only a blank line completes one.
+ */
 export async function* eventsIn(body: ReadableStream<Uint8Array>): AsyncGenerator<AssistantEvent> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -17,9 +20,10 @@ export async function* eventsIn(body: ReadableStream<Uint8Array>): AsyncGenerato
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      rest += done ? decoder.decode() : decoder.decode(value, { stream: true });
+      if (done) return;
+      rest += decoder.decode(value, { stream: true });
       const parts = rest.split('\n\n');
-      rest = done ? '' : parts.pop()!;
+      rest = parts.pop()!;
       for (const part of parts) {
         const data = part.split('\n').flatMap((line) => (line.startsWith('data:') ? [line.slice(5)] : [])).join('\n');
         if (!data) continue;
@@ -27,7 +31,6 @@ export async function* eventsIn(body: ReadableStream<Uint8Array>): AsyncGenerato
         // A newer server may say more than this page knows.
         if (read.known) yield read.event;
       }
-      if (done) return;
     }
   } finally {
     // Whoever stopped reading closes the connection, and that is what ends the run on the server.

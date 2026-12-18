@@ -60,6 +60,17 @@ describe('a conversation', () => {
     expect(model.retry()).toBe(true);
   });
 
+  it('keeps what arrived when the connection is cut in the middle of an event', async () => {
+    const next = line({ t: 'text-delta', pid: 'a', delta: ' And then', id: 2 });
+    vi.stubGlobal('fetch', async () => new Response(bodyOf(line({ t: 'text-delta', pid: 'a', delta: 'In June.', id: 1 }), next.slice(0, 30))));
+    const model = newConversation();
+    model.send('When?');
+    const [turn] = (await rest(model)).turns;
+    expect(turn).toMatchObject({ status: 'ended-early', failure: null });
+    expect(answerOf(turn!)).toBe('In June.');
+    expect(model.retry()).toBe(true);
+  });
+
   it('closes the connection when it is stopped', async () => {
     let signal: AbortSignal | undefined;
     vi.stubGlobal('fetch', (_: string, init: RequestInit) => {

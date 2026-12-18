@@ -25,8 +25,12 @@ class AppShell extends LitElement {
   private onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && this.model.expanded) this.close(true);
   };
-  // Going somewhere by other means than the drawer, such as a search result, closes it too.
-  private onRoute = () => this.close(false);
+  // Going somewhere by other means than the drawer, such as a search result, closes it too. Drawn at
+  // once, because the page is inert until then and whoever navigated may be about to focus it.
+  private onRoute = () => {
+    this.close(false);
+    this.performUpdate();
+  };
   constructor() {
     super();
     this.labels = { menu: 'Open navigation', close: 'Close navigation', sections: 'Sections' };
