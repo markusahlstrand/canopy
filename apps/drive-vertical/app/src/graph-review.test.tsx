@@ -37,7 +37,7 @@ function mockApi(claims: GraphClaim[], canWrite = true) {
 
 describe('a file’s people and companies', () => {
   it('shows a suggestion with its quote and confidence, and accepts it', async () => {
-    const fetch = mockApi([claim({ id: 'c1' }), claim({ id: 'c2', predicate: 'totalPaymentDue', object: { kind: 'value', valueKind: 'money', value: '1210.00 EUR', display: '1210.00 EUR' }, quote: null, confidence: 0.8 })]);
+    const fetch = mockApi([claim({ id: 'c1' }), claim({ id: 'c2', predicate: 'customer', quote: null, confidence: 0.8 })]);
     render(<FileGraphPanel fileId="f1" />);
     expect(await screen.findByText('“Acme S.L. — Factura 42”')).toBeTruthy();
     expect(screen.getAllByText('This document')).toHaveLength(2);
@@ -47,6 +47,22 @@ describe('a file’s people and companies', () => {
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/files/f1/graph/decisions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ claimIds: ['c1'], decision: 'accept' }) })));
     expect(await screen.findByText('Known')).toBeTruthy();
     expect(screen.getByText('Suggested (1)')).toBeTruthy();
+  });
+
+  it('shows unconfirmed document readings with evidence and no decision controls', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      claims: [], canWrite: true, readings: [
+        { id: 'a', versionId: 'v1', predicate: 'totalPaymentDue', value: '25.00 EUR', quote: 'Balance EUR 25' },
+        { id: 'b', versionId: 'v2', predicate: 'identifier', value: 'INV-42', quote: null },
+      ],
+    })));
+    render(<FileGraphPanel fileId="f1" versionId="v1" />);
+    const section = await screen.findByRole('region', { name: 'Read from document' });
+    expect(section.textContent).toContain('Not confirmed by a person');
+    expect(section.textContent).toContain('25.00 EUR');
+    expect(section.textContent).toContain('Balance EUR 25');
+    expect(section.textContent).not.toContain('INV-42');
+    expect(screen.queryByRole('button')).toBeNull();
   });
 
   it('offers reading the file where the space has it on, and hides itself where it is off and nothing was read', async () => {

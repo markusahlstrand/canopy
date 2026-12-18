@@ -9,7 +9,7 @@ import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/c
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
-import { reviewGroups, reviewSelection, groupFacts, type FactGroup, type GraphClaim, type GraphExtraction } from '../spec/model.js';
+import { reviewGroups, reviewSelection, groupFacts, type FactGroup, type DocumentReading, type GraphClaim, type GraphExtraction } from '../spec/model.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -142,7 +142,7 @@ describe('grouped facts', () => {
     const files = [await w.upload('a.pdf'), await w.upload('b.pdf'), await w.upload('c.pdf')];
     for (const [i, file] of files.entries()) {
       await w.record(file, { entities: [{ ref: 'p', type: 'Person', name: i === 2 ? 'Jules Lake' : 'Jun Field' }],
-        claims: [{ subject: 'document', predicate: 'dateIssued', object: { value: '2025-03-19' } },
+        claims: [{ subject: 'document', predicate: 'customer', object: { ref: 'p' } },
           { subject: 'p', predicate: 'email', object: { value: i === 2 ? 'lake@example.org' : 'jun@example.org' } }] });
       await w.decide(file.id, (await w.claims(file.id)).map(c => c.id), 'accept');
     }
@@ -358,18 +358,69 @@ describe('graph suggestions', () => {
     expect((await w.claims(file.id)).every(c => c.status === 'suggested')).toBe(true);
   });
 
+  it('keeps extracted document values out of the queue, counts and stale review actions', async () => {
+    const w = await world();
+    const file = await w.upload('statement.pdf');
+    const values = { identifier: 'INV-52', dateIssued: '2026-03-01', paymentDueDate: '2026-03-31', totalPaymentDue: '25.00 EUR' };
+    const claims = Object.entries(values).map(([predicate, value]) => ({
+      subject: 'document', predicate, object: { value }, quote: 'Source ' + value, confidence: 1,
+    }));
+    expect(await w.record(file, { entities: [], claims })).toMatchObject({ suggested: 0, dropped: 0 });
+    const read = () => w.human.invoke<{ readings: DocumentReading[]; claims: GraphClaim[] }>('drive/file-graph', { fileId: file.id });
+    const graph = await read();
+    expect(graph.claims).toEqual([]);
+    expect(graph.readings).toHaveLength(4);
+    for (const [predicate, value] of Object.entries(values)) {
+      expect(graph.readings).toContainEqual(expect.objectContaining({ predicate, value, quote: 'Source ' + value, versionId: file.versionId }));
+    }
+    expect(await w.human.invoke('drive/graph-suggestions', { limit: 1 })).toEqual({ claims: [] });
+    await expect(w.reader.invoke('drive/file-graph', { fileId: file.id })).rejects.toMatchObject({ code: 'permission_denied' });
+    const ids = graph.readings.map(r => r.id);
+    expect((await w.decide(file.id, ids, 'accept')).changed).toBe(0);
+    await expect(w.human.invoke('drive/decide-graph-claims', {
+      fileId: file.id, claimIds: ids, expected: ids.map(() => '0'.repeat(64)), decision: 'reject',
+    })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await read()).toEqual(graph);
+    const mixed = await w.upload('mixed.pdf');
+    await w.record(mixed, { entities: [{ ref: 'p', type: 'Person', name: 'Jun Field' }],
+      claims: [...claims, { subject: 'p', predicate: 'email', object: { value: 'jun@example.org' } }] });
+    const queue = await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', { limit: 1 });
+    expect(queue.claims.map(c => c.predicate)).toEqual(['email']);
+    await w.upload('statement.pdf', 'replacement');
+    expect((await read()).readings).toEqual([]);
+  });
+
+  it('separates existing open metadata from earlier decisions without rewriting evidence', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_kind, object_value, status, quote, version_id);
+        CREATE TABLE drive_files (id, name, state, current_version_id);
+        INSERT INTO drive_files VALUES ('doc','Receipt.pdf','live','v2');
+        INSERT INTO graph_claims VALUES ('a','document','doc','doc','identifier','text','A','accepted','Number A','v1'),
+          ('b','document','doc','doc','identifier','text','B','rejected','Number B','v1'),
+          ('c','document','doc','doc','identifier','text','C','suggested','Number C','v2');`);
+      const read = graphHandlers['drive/file-graph'];
+      const ctx = {
+        sql: { query: (sql: string, args: string[] = []) => db.prepare(sql).all(...args) },
+        check: async () => ({ allowed: true }),
+      } as unknown as Parameters<typeof read>[0];
+      const result = await read(ctx, { fileId: 'doc' });
+      expect(result.claims.map(c => [c.status, c.quote])).toEqual([['accepted', 'Number A'], ['rejected', 'Number B']]);
+      expect(result.readings).toEqual([{ id: 'c', versionId: 'v2', predicate: 'identifier', value: 'C', quote: 'Number C' }]);
+    } finally { db.close(); }
+  });
+
   it('records what fits the vocabulary as suggestions and drops the rest', async () => {
     const w = await world();
     const file = await w.upload('factura.pdf');
     const result = await w.record(file, invoice);
-    expect(result).toMatchObject({ suggested: 5, corroborated: 0, dropped: 3, entities: 2 });
+    expect(result).toMatchObject({ suggested: 4, corroborated: 0, dropped: 3, entities: 2 });
     const list = await w.claims(file.id);
     expect(list.map(triple).sort()).toEqual([
       'Acme, S.L. es:nif B58818501',
       'Acme, S.L. vatID ESB58818501',
       'doc customer Canopy AB',
       'doc provider Acme, S.L.',
-      'doc totalPaymentDue 1210.00 EUR',
     ]);
     expect(list.every((c) => c.status === 'suggested' && c.validTime === '2026-10-01')).toBe(true);
     expect(list.find((c) => c.predicate === 'provider')).toMatchObject({ quote: 'Acme, S.L. — Factura', confidence: 0.95, extractedBy: 'test-model' });

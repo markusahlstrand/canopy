@@ -12,7 +12,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, Input, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@canopy/ui';
-import { nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
+import { DocumentReadings } from './document-readings';
+import { type DocumentReading, needsReview, nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
 import {
   decideGraphClaims, extractEntities, fileGraph, graphEntities, graphEntity, graphSuggestions, mergeGraphEntities,
   type GraphClaim, type GraphConnection, type GraphEntity, type GraphEntitySummary,
@@ -78,7 +79,8 @@ function DecideButtons({ disabled, blocked, onAccept, onReject }: { disabled: bo
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message || fallback : String(e));
 
 /** A file's Details: what was read from it, and the suggestions waiting on someone. */
-export function FileGraphPanel({ fileId }: { fileId: string }) {
+export function FileGraphPanel({ fileId, versionId }: { fileId: string; versionId?: string | undefined }) {
+  const [readings, setReadings] = useState<DocumentReading[]>([]);
   const extraction = useContext(EntityExtractionContext);
   const [claims, setClaims] = useState<GraphClaim[] | null>(null);
   const [canWrite, setCanWrite] = useState(false);
@@ -90,12 +92,13 @@ export function FileGraphPanel({ fileId }: { fileId: string }) {
     try {
       const got = await fileGraph(fileId);
       // An answer without a list (an older worker, a proxy page) reads as nothing read, not a crash.
+      setReadings(got?.readings?.filter(r => r.versionId === versionId) ?? []);
       setClaims(Array.isArray(got?.claims) ? got.claims : []); setCanWrite(got?.canWrite === true); setError(null);
     } catch (e) {
       setError(message(e, 'Could not load what was read from this file.'));
     }
-  }, [fileId]);
-  useEffect(() => { setClaims(null); setNotice(null); void load(); }, [load]);
+  }, [fileId, versionId]);
+  useEffect(() => { setReadings([]); setClaims(null); setNotice(null); void load(); }, [load]);
 
   const decide = async (ids: string[], decision: 'accept' | 'reject') => {
     setBusy(true); setError(null);
@@ -106,25 +109,27 @@ export function FileGraphPanel({ fileId }: { fileId: string }) {
     try { await extractEntities({ fileId }); setNotice('Reading this document. Suggestions appear here in a minute or two.'); } catch (e) { setError(message(e, 'Could not start reading.')); } finally { setBusy(false); }
   };
 
-  const open = claims?.filter((c) => c.status === 'suggested' && c.predicate !== 'mentions') ?? [];
+  const open = claims?.filter((c) => c.status === 'suggested' && needsReview(c.predicate)) ?? [];
   const known = claims?.filter((c) => c.status === 'accepted') ?? [];
-  if (!extraction && claims !== null && !claims.length && !error) return null;
+  const values = <DocumentReadings readings={readings} className="mt-4 space-y-2 border-t pt-3 text-sm" />;
+  if (!extraction && claims !== null && !claims.length && !error) return values;
 
   return (
     <EntityCardHost>
+      {values}
       <section aria-label="People and companies" className="mt-4 space-y-2 border-t pt-3 text-sm">
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-medium text-muted-foreground">People and companies</h3>
           {extraction && canWrite ? (
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void find()}>
-              <Icon name="sparkles" size={14} /> {claims?.length ? 'Read again' : 'Find people and companies'}
+              <Icon name="sparkles" size={14} /> {claims?.length || readings.length ? 'Read again' : 'Find people and companies'}
             </Button>
           ) : null}
         </div>
         {error ? <p role="alert" className="text-destructive">{error}</p> : null}
         {notice ? <p role="status" className="text-xs text-muted-foreground">{notice}</p> : null}
         {claims === null && !error ? <p className="text-xs text-muted-foreground">Loading…</p> : null}
-        {claims !== null && !claims.length ? <p className="text-xs text-muted-foreground">Nothing read from this document yet.</p> : null}
+        {claims !== null && !claims.length && !readings.length ? <p className="text-xs text-muted-foreground">Nothing read from this document yet.</p> : null}
         {open.length ? (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">

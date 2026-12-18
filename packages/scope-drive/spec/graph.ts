@@ -21,6 +21,21 @@ export const graphNode = z.discriminatedUnion('kind', [
 ]);
 export type GraphNode = z.infer<typeof graphNode>;
 
+export const documentFields = {
+  dateIssued: 'Document date',
+  identifier: 'Document number',
+  totalPaymentDue: 'Total due',
+  paymentDueDate: 'Due date',
+} as const;
+export const documentReading = z.object({
+  id: z.string(), versionId: z.string(), predicate: z.enum(['dateIssued', 'identifier', 'totalPaymentDue', 'paymentDueDate']),
+  value: z.string(), quote: z.string().nullable(),
+});
+export type DocumentReading = z.infer<typeof documentReading>;
+export const isDocumentField = (predicate: string): predicate is DocumentReading['predicate'] =>
+  Object.hasOwn(documentFields, predicate);
+export const needsReview = (predicate: string) => predicate !== 'mentions' && !isDocumentField(predicate);
+
 export const graphClaim = z.object({
   id: z.string(),
   subject: graphNode,
@@ -45,7 +60,7 @@ export type GraphClaim = z.infer<typeof graphClaim>;
 export function reviewGroups(claims: GraphClaim[]) {
   const groups = new Map<string, GraphClaim[]>();
   for (const c of claims) {
-    if (c.status !== 'suggested' || c.predicate === 'mentions') continue;
+    if (c.status !== 'suggested' || !needsReview(c.predicate)) continue;
     const object = c.object.kind === 'value' ? [c.object.valueKind, c.object.value] : nodeKey(c.object);
     const key = JSON.stringify([nodeKey(c.subject), c.predicate, object]);
     const group = groups.get(key) ?? [];

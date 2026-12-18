@@ -652,3 +652,63 @@ test('Review counts one statement and decides only its writable sources', async 
   await expect(page.getByRole('link', { name: 'third.pdf' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(0);
 });
+
+test('Document readings show evidence for the displayed version and stay out of Review', async ({ page }) => {
+  const readings = [
+    { id: 'a', versionId: 'v1', predicate: 'identifier', value: 'INV-52', quote: 'Invoice INV-52' },
+    { id: 'b', versionId: 'v1', predicate: 'dateIssued', value: '2026-03-01', quote: 'Issued March 1' },
+    { id: 'c', versionId: 'v1', predicate: 'totalPaymentDue', value: '25.00 EUR', quote: 'Balance EUR 25' },
+    { id: 'd', versionId: 'v1', predicate: 'paymentDueDate', value: '2026-03-31', quote: null },
+  ];
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Editor' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) => {
+    const results: Record<string, unknown> = {
+      'drive/get-folder': { id: 'root', name: 'Home', path: '' },
+      'drive/get-source': { source: null },
+      'drive/get-file': {
+        file: { id: 'paper', folder_id: 'root', name: 'Statement.pdf' },
+        canWrite: false,
+        version: { id: 'v1', mime: 'application/pdf', source: 'external' },
+      },
+      'drive/file-details': { labels: [], description: '', canWrite: false },
+      'drive/file-tasks': { tasks: [] },
+      'drive/file-graph': {
+        claims: [],
+        readings: [...readings, { ...readings[0], id: 'old', versionId: 'v0', value: 'OLD-42' }],
+      },
+      'drive/graph-suggestions': {
+        claims: readings.map((item) => ({
+          ...item,
+          status: 'suggested',
+          subject: { kind: 'document', fileId: 'paper' },
+          object: { kind: 'value', value: item.value },
+        })),
+      },
+    };
+    return r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ id, operation }: { id: string; operation: string }) => ({
+            id,
+            result: results[operation] ?? [],
+          })),
+      },
+    });
+  });
+  await page.goto('/v2/documents?space=home&file=paper');
+  const section = page.getByRole('region', { name: 'Read from document' });
+  await expect(section).toContainText('Not confirmed by a person');
+  for (const item of readings) {
+    await expect(section).toContainText(item.value);
+    await expect(section).toContainText(item.quote ?? 'No quote available');
+  }
+  await expect(section).not.toContainText('OLD-42');
+  expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(section.getByRole('button')).toHaveCount(0);
+  await page.goto('/v2/memory/review');
+  await expect(page.getByText(/No matching suggestions in Home/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Review', exact: true })).toBeVisible();
+});
