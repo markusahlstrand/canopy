@@ -464,7 +464,7 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   const email = sourceNames.map((_, i) => fact('email', 'leona@example.org', i));
   const address = [fact('address', '42 Clover Lane', 0), fact('address', '42 Clover Lane', 2)];
   const alternate = fact('address', '9 Cedar Court', 3);
-  const phone = fact('telephone', '+12025550129', 4);
+  const phone = { ...fact('telephone', '+12025550129', 4), validTime: null };
   const mention = {
     ...fact('mentions', '', 0),
     subject: { kind: 'document', fileId: 'file0', name: 'Library registration.pdf' },
@@ -533,6 +533,8 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await expect(page.getByText(/Partial results/)).toBeVisible();
   await page.getByRole('button', { name: 'Search more in Library' }).click();
   await expect(value).toContainText('6 documents');
+  await expect(value).toContainText('15 Feb');
+  await expect(page.locator('.fact-value summary').filter({ hasText: '+12025550129' })).toContainText('Document date unknown');
   await expect(page.getByText(/Partial results/)).toHaveCount(0);
   await expect(page.getByText('Conflicting values')).toBeVisible();
   await expect(page.getByText('Mentions', { exact: true })).toHaveCount(0);

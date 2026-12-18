@@ -674,6 +674,47 @@ describe('time-aware review', () => {
   });
 });
 
+describe('geography and document roles', () => {
+  const entities = [{ ref: 'p', type: 'Person', name: 'Alba Fern' }, { ref: 't', type: 'Place', name: 'Monteclaro' }];
+  const location = { subject: 'p', predicate: 'location', object: { ref: 't' } };
+  it('filters pending geography and non-jobs without deleting evidence or hiding a venue with facts', async () => {
+    const w = await world();
+    const f = await w.upload('form.txt');
+    const result = await w.record(f, { entities, claims: [location,
+      { subject: 'p', predicate: 'address', object: { value: 'Calle del Albar 18 12345 Monteclaro' } },
+      { subject: 'p', predicate: 'jobTitle', object: { value: 'Patient' } }] });
+    expect(result.suggested).toBe(1);
+    expect((await w.claims(f.id)).map(c => c.predicate)).toEqual(['address']);
+    const list = () => w.human.invoke('drive/graph-entities', {});
+    expect(JSON.stringify(await list())).not.toContain('Monteclaro');
+    const queue = await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {});
+    expect(queue.claims.map(c => c.predicate)).toEqual(['address']);
+    expect(w.database().prepare("SELECT id FROM graph_claims WHERE predicate IN ('jobTitle','location') AND status='suggested'").all()).toHaveLength(2);
+    await w.record(await w.upload('venue.txt'), { entities, claims: [
+      { subject: 't', predicate: 'address', object: { value: '14 Dawn Lane' } }] });
+    expect(JSON.stringify(await list())).toContain('Monteclaro');
+    expect((await w.claims(f.id)).map(c => c.predicate)).toContain('location');
+  });
+  it('keeps accepted town mentions in history and ignores unreadable evidence when classifying', async () => {
+    const w = await world();
+    const shared = await w.upload('public.txt', 'x', w.shared.id);
+    await w.record(shared, { entities, claims: [location] });
+    const f = await w.upload('private.txt');
+    await w.record(f, { entities, claims: [{ subject: 'document', predicate: 'mentions', object: { ref: 't' }, quote: 'City of Monteclaro' }] });
+    w.database().prepare("UPDATE graph_claims SET status='accepted' WHERE file_id=? AND quote IS NOT NULL").run(f.id);
+    expect(JSON.stringify(await w.human.invoke('drive/graph-entities', {}))).not.toContain('Monteclaro');
+    expect((await w.claims(f.id))[0]).toMatchObject({ status: 'accepted', predicate: 'mentions' });
+    const reader = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: shared.id });
+    expect(reader.claims.map(c => c.predicate)).toEqual(['location']);
+  });
+  it('reads an extracted street as a party address instead of a separate location', async () => {
+    const w = await world();
+    const f = await w.upload('street.txt');
+    await w.record(f, { entities: [entities[0]!, { ...entities[1]!, name: 'Calle del Albar 18' }], claims: [location] });
+    expect((await w.claims(f.id)).map(triple)).toEqual(['Alba Fern address Calle del Albar 18']);
+  });
+});
+
 describe('grouped facts', () => {
   const subject = { kind: 'entity' as const, entity: { id: 'one', name: 'Jun Field', type: 'Person' as const, status: 'accepted' as const } };
   const claim: GraphClaim = {
@@ -681,6 +722,11 @@ describe('grouped facts', () => {
     fileId: 'f', fileName: 'one.pdf', versionId: 'v1', status: 'accepted', validTime: null,
     ingestTime: '2026-03-01', decidedAt: null, decidedBy: null, confidence: null, quote: null, extractedBy: 'test', replaces: [],
   };
+  it('orders evidence by document date even when imported in reverse order', () => {
+    const older = { ...claim, id: 'old', validTime: '2021-01-01' };
+    const recent = { ...claim, id: 'new', validTime: '2024-01-01', ingestTime: '2025-01-01' };
+    expect(groupFacts([claim, older, recent])[0]!.claims).toEqual([recent, older, claim]);
+  });
   it('counts documents once, keeps every version, and orders normalized values by newest evidence', () => {
     const rows = Array.from({ length: 510 }, (_, i) => ({ ...claim, id: String(i), fileId: String(i) }));
     const newest = { ...claim, id: 'new', versionId: 'v2', fileId: '1', ingestTime: '2026-03-02',

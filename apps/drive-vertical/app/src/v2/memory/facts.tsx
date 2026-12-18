@@ -2,6 +2,7 @@ import { createContext, useContext, useState } from 'react';
 import {
   groupFacts,
   keptEarlier,
+  newestDocumentFirst,
   nodeKey,
   predicateById,
   type FactGroup,
@@ -25,6 +26,7 @@ function byKey<T>(items: T[], key: (item: T) => string) {
   }
   return result;
 }
+const documentDate = (c: GraphClaim) => c.validTime ? dateLabel(c.validTime) : 'Document date unknown';
 const latest = (g: FactGroup) => g.claims[0]!;
 const status = { accepted: 'Verified', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
 function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
@@ -63,8 +65,8 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
     <details className="fact-value" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
         <strong>{c.object.kind === 'entity' ? displayName(c.object.entity) : label(c.object)}</strong>
-        <small title="Documents and latest date recorded">
-          {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {dateLabel(c.ingestTime)}
+        <small title="Sources and latest document date">
+          {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {documentDate(c)}
         </small>
       </summary>
       {open && (
@@ -98,7 +100,7 @@ function Attributes({ space, groups }: Groups) {
               {conflict && <small>Conflicting values</small>}
             </div>
             <div className={conflict ? 'comparison' : ''}>
-              {values.map((g) => (
+              {values.sort((a, b) => newestDocumentFirst(latest(a), latest(b))).map((g) => (
                 <Value key={latest(g).id} space={space} group={g} />
               ))}
             </div>
@@ -180,7 +182,7 @@ export function Profile({
     byKey(
       [...claims, ...appearances]
         .filter((c) => c.status === 'accepted' || c.status === 'suggested')
-        .sort((a, b) => b.ingestTime.localeCompare(a.ingestTime)),
+        .sort(newestDocumentFirst),
       (c) => c.fileId,
     ).values(),
   );
@@ -218,7 +220,7 @@ export function Profile({
               c && (
                 <div key={c.fileId} className="row">
                   <Source space={space} claim={c} />
-                  <small>{dateLabel(c.ingestTime)}</small>
+                  <small>{documentDate(c)}</small>
                   {c.editToken && c.currentVersionId && (
                     <wa-button size="small" onClick={() => add(c)}>
                       Add a fact
