@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { connect, type ReadOf } from '@substrat-run/app-client';
 import { ApiError, createClient, type DriveClient } from './api.generated';
 import type { Site } from '../api';
@@ -143,15 +143,28 @@ export class Space {
 // component constructs an equivalent descriptor or visible array on render.
 export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
   const active = useActive();
-  const key = JSON.stringify([spaces.map((s) => s.site.slug), query, pages]);
-  const results = useMemo<Result<T>[]>(() => spaces.map((space) => ({ space, loading: true })), [key]);
+  const asked = JSON.stringify([query, pages]);
+  const key = JSON.stringify([spaces.map((s) => s.site.slug), asked]);
+  // Showing more or fewer spaces asks the same of the ones that stay, so their answers stay too.
+  const last = useRef<{ asked: string; results: Result<T>[] }>(undefined);
+  const results = useMemo<Result<T>[]>(() => {
+    const kept = last.current?.asked === asked ? last.current.results : [];
+    return spaces.map((space) => kept.find((r) => r.space === space) ?? { space, loading: true });
+  }, [key]);
+  last.current = { asked, results };
   useEffect(() => {
     if (!active) return;
     const stop = results.map((r, i) =>
       r.space.watch(
         query,
         (result) => {
-          results[i] = result;
+          // A page shown again watches anew, with no answer of its own to fall back on. One that then
+          // fails leaves what was read before on screen, beside the error. A refusal does not.
+          const { data, asOf, hasMore, total } = results[i]!;
+          results[i] =
+            result.error && !result.denied && result.data === undefined
+              ? { ...result, data, asOf, hasMore, total }
+              : result;
         },
         pages,
       ),

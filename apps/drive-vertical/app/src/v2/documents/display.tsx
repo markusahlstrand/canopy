@@ -5,7 +5,7 @@ import { kindForName } from '../../items';
 import { FileIcon } from '../../file-icon';
 import { shortDate, formatTime, localDateOf } from '../../schedule-dates';
 import { reads, useReads, type SectionProps } from '../data';
-import { Empty, ReadError } from '../ui';
+import { Empty, Loading, ReadError } from '../ui';
 import { Link } from './index';
 import { url } from './links';
 
@@ -59,6 +59,11 @@ export function Spaces({ visible }: SectionProps) {
                   <ChevronRight size={16} aria-hidden />
                 </span>
               </Link>
+              {top.loading && (
+                <div className="top-folders">
+                  <Loading as="text">Loading folders…</Loading>
+                </div>
+              )}
               {!top.error && !!top.data?.length && (
                 <div className="top-folders">
                   {top.data.map((folder) => (

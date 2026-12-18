@@ -2,7 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../api';
 import { spaceLink } from '../../space-navigation';
 import { reads, useActive, useReads, type Space } from '../data';
-import { ReadError, SpaceLabel } from '../ui';
+import { Loading, ReadError, SpaceLabel } from '../ui';
 import { outcome, reason, subscribe } from './approvals';
 
 function OpenSpace({ space }: { space: Space }) {
@@ -16,7 +16,7 @@ function OpenSpace({ space }: { space: Space }) {
 // These v1 endpoints have no read subscription. Recheck permissions on return.
 function useLookup<T>(load: () => Promise<T>, key: string, poll = false) {
   const active = useActive();
-  const [result, set] = useState<{ data?: T; error?: string }>({});
+  const [result, set] = useState<{ key?: string; data?: T; error?: string }>({});
   const [attempt, retry] = useState(0);
   useEffect(() => {
     if (!active) return;
@@ -25,18 +25,17 @@ function useLookup<T>(load: () => Promise<T>, key: string, poll = false) {
     function refresh() {
       loading = true;
       const current = ++generation;
-      if (!poll) set({});
       load().then(
         (data) => {
           if (current === generation) {
             loading = false;
-            set({ data });
+            set({ key, data });
           }
         },
         (e) => {
           if (current === generation) {
             loading = false;
-            set({ error: reason(e) });
+            set({ key, error: reason(e) });
           }
         },
       );
@@ -54,7 +53,9 @@ function useLookup<T>(load: () => Promise<T>, key: string, poll = false) {
       window.removeEventListener('focus', refresh);
     };
   }, [active, key, attempt, poll]);
-  return { ...result, retry: () => retry((n) => n + 1) };
+  // What was found stays while it is looked up again. Another key's answer does not.
+  const { data, error }: typeof result = poll || result.key === key ? result : {};
+  return { data, error, loading: data === undefined && !error, retry: () => retry((n) => n + 1) };
 }
 
 async function addressFor(slug: string): Promise<SpaceMail | null> {
@@ -68,7 +69,7 @@ async function addressFor(slug: string): Promise<SpaceMail | null> {
 
 function Address({ space }: { space: Space }) {
   const { slug } = space.site;
-  const { data, error, retry } = useLookup(() => addressFor(slug), slug);
+  const { data, error, loading, retry } = useLookup(() => addressFor(slug), slug);
   if (error)
     return (
       <div className="row" role="alert">
@@ -76,6 +77,12 @@ function Address({ space }: { space: Space }) {
         <wa-button appearance="outlined" size="small" onClick={retry}>
           Try again
         </wa-button>
+      </div>
+    );
+  if (loading)
+    return (
+      <div className="row">
+        <Loading as="line">Loading forwarding addresses…</Loading>
       </div>
     );
   if (!data || (!data.address && data.connected)) return null;
@@ -180,6 +187,11 @@ export function Attention({ visible }: { visible: Space[] }) {
               </div>
             );
           })}
+          {(failures.loading || sources.some((r) => r.loading)) && (
+            <div className="row">
+              <Loading as="line">Checking what needs attention…</Loading>
+            </div>
+          )}
           <div className="row muted">
             Inbox shows up to 200 failed flow deliveries. Check individual upload errors on the file in{' '}
             <a href="/">v1</a>.

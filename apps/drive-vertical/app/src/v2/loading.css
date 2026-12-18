@@ -1,0 +1,187 @@
+/* Loaders: bones in the shape of what is coming, and a quiet spinner. Colours are theme tokens. */
+.loading {
+  display: block;
+}
+.loading .bones {
+  display: block;
+}
+/* Room is kept from the start, so what stands below does not move when a loader shows. */
+.loading:not([data-shown]) .bones {
+  visibility: hidden;
+}
+.loading[data-shown] .bones {
+  animation: loading-in 0.2s ease-out;
+}
+@keyframes loading-in {
+  from {
+    opacity: 0;
+  }
+}
+.loading wa-skeleton {
+  --color: var(--wa-color-neutral-fill-normal);
+  /* A line of text high, with the bone as tall as the letters in it. */
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  height: var(--bone, 1lh);
+  min-height: 0;
+  padding-block: calc((var(--bone, 1lh) - var(--bone, 0.72em)) / 2);
+  flex: none;
+}
+.loading wa-skeleton::part(indicator) {
+  border-radius: var(--wa-border-radius-m);
+}
+/* Rows pulse where a list would answer the pointer. */
+.loading .row {
+  pointer-events: none;
+}
+
+.loading-spinner .bones {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--wa-space-s);
+  min-height: 6rem;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+}
+.loading wa-spinner {
+  --track-width: 2px;
+  --track-color: var(--wa-color-neutral-fill-normal);
+  --indicator-color: var(--wa-color-brand-on-quiet);
+  font-size: 1.5rem;
+}
+/* Only in place of the spinner, for someone who asked for less motion. */
+.loading .unsaid {
+  display: none;
+}
+.loading-line .bones {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-xs);
+  padding-block: var(--wa-space-xs);
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+}
+.loading-line wa-spinner {
+  font-size: 0.9rem;
+}
+.loading-text,
+.loading-text .bones {
+  display: inline-block;
+}
+.loading-fill,
+.loading-fill .bones {
+  height: 100%;
+}
+.loading-fill wa-skeleton {
+  padding: 0;
+}
+
+/* As h2 is. */
+.bones-heading {
+  margin-top: 28px;
+  font-size: 1.18rem;
+}
+.bones-table {
+  margin-block: var(--wa-space-m);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  overflow: hidden;
+}
+.bones-table > div {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-m);
+  min-height: 2.5rem;
+  padding-inline: 10px;
+}
+.bones-table > div:first-child {
+  min-height: 2.1rem;
+  background: var(--wa-color-surface-lowered);
+}
+.bones-table > div + div {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.bones-table > div > :last-child:not(:first-child) {
+  margin-left: auto;
+}
+.bones-event {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 4px;
+  padding: 11px 6px 11px 0;
+}
+.bones-event > div {
+  flex: 1;
+  padding-left: 13px;
+  border-left: 3px solid var(--wa-color-neutral-fill-normal);
+}
+.loading-detail .bones > wa-skeleton + wa-skeleton {
+  margin-top: var(--wa-space-xs);
+}
+.loading-detail .panel {
+  margin-top: var(--wa-space-l);
+}
+.loading-detail .panel:empty {
+  display: none;
+}
+.bones-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  min-height: 60dvh;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: 13px;
+  overflow: hidden;
+}
+.bones-calendar > div {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: var(--wa-space-l);
+  padding: var(--wa-space-xs);
+}
+.bones-calendar > div + div {
+  border-left: 1px solid var(--wa-color-surface-border);
+}
+
+/* A section that is still opening. */
+.opening {
+  display: grid;
+  gap: var(--wa-space-m);
+  margin-top: var(--wa-space-m);
+}
+.opening-day .masthead {
+  background: var(--canopy-masthead);
+  margin-bottom: 34px;
+  padding-block: clamp(35px, 5vh, 58px);
+}
+
+@media (max-width: 48rem) {
+  /* A phone's calendar is a list of days. */
+  .bones-calendar {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 0;
+    border: 0;
+  }
+  .bones-calendar > div {
+    justify-items: start;
+  }
+  .bones-calendar > div + div {
+    border-left: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading[data-shown] .bones {
+    animation: none;
+  }
+  .loading wa-skeleton::part(indicator) {
+    animation: none;
+  }
+  .loading wa-spinner {
+    display: none;
+  }
+  .loading .unsaid {
+    display: inline;
+  }
+}

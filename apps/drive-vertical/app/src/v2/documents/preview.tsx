@@ -15,9 +15,9 @@ function TextBody({ file, version, space }: Props) {
   const [error, fail] = useState('');
   const [retry, again] = useState(0);
   useEffect(() => {
-    if (!active) return;
+    // A version never changes, so one that is here is not read again when the section is shown again.
+    if (!active || body) return;
     let live = true;
-    set(undefined);
     fail('');
     void fileBodyAsText(file.id, version.id, space.site.slug).then(
       (value) => {
@@ -37,7 +37,7 @@ function TextBody({ file, version, space }: Props) {
         {error} <wa-button onClick={() => again(retry + 1)}>Retry</wa-button>
       </p>
     );
-  if (!body) return <Loading />;
+  if (!body) return <Loading>Loading preview…</Loading>;
   return (
     <>
       {body.truncated && <p>Preview truncated. Download for the full text.</p>}
