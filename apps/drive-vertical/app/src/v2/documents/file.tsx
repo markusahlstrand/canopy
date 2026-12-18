@@ -1,4 +1,6 @@
-import { keptEarlier } from '@canopy/scope-drive/spec/model';
+import { Corrections, EditFact, SourceActions } from '../memory/corrections';
+import { dateLabel, label } from '../memory/evidence';
+import { keptEarlier, predicateById } from '@canopy/scope-drive/spec/model';
 import { DocumentReadings } from '../../document-readings';
 import { Access } from './access';
 import { SourceNote } from './source';
@@ -330,6 +332,8 @@ export function FileView(props: Props) {
   const { space, file, version, canWrite } = props;
   const fileId = file.id;
   const graph = useRead(space, reads.fileGraph({ fileId }));
+  const [adding, add] = useState<{ fileId: string; versionId: string }>();
+  const editable = canWrite && graph.data?.canWrite && !graph.error && version;
   const details = useRead(space, reads.fileDetails({ fileId }));
   const source = useRead(space, reads.getSource());
   const { run, busy, status } = useWrite(space);
@@ -411,25 +415,47 @@ export function FileView(props: Props) {
       <Comments {...props} />
       <Related {...props} />
       <details className="panel">
-        <summary>Graph evidence</summary>
-        <ReadError space={space} name="Graph" error={graph.error} />
-        {graph.data && !graph.data.claims.length && <p>No claims for this file</p>}
-        {graph.data?.claims.map((claim) => {
-          const label = (node: typeof claim.subject) =>
-            node.kind === 'entity' ? node.entity.name : node.kind === 'document' ? node.name : node.display;
-          return (
-            <div className="editor" key={claim.id}>
-              <strong>
-                {label(claim.subject)} · {claim.predicate} · {label(claim.object)}
-              </strong>
-              {claim.quote && <q>{claim.quote}</q>}
-              <small>
-                {keptEarlier(claim) ? 'Was true earlier' : claim.status} · Version {claim.versionId} ·{' '}
-                {timestamp(claim.ingestTime)}
-              </small>
-            </div>
-          );
-        })}
+        <summary>Facts from this document</summary>
+        <Corrections key={fileId}>
+          <ReadError space={space} name="Graph" error={graph.error} />
+          {adding && adding.fileId === fileId ? (
+            <EditFact
+              space={space}
+              {...adding}
+              stale={!editable || adding.versionId !== editable.id}
+              close={() => add(undefined)}
+            />
+          ) : (
+            editable && <wa-button onClick={() => add({ fileId, versionId: editable.id })}>Add a fact</wa-button>
+          )}
+          {!adding && graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
+          {graph.data?.claims.map((claim) => {
+            return (
+              <div className="editor" key={claim.id}>
+                <strong>
+                  {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate}{' '}
+                  {label(claim.object)}
+                </strong>
+                <details>
+                  <summary>Source details</summary>
+                  {claim.quote && <q>{claim.quote}</q>}
+                  <small>
+                    Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
+                  </small>
+                </details>
+                <small>
+                  {keptEarlier(claim)
+                    ? 'Was true earlier'
+                    : claim.status === 'accepted' && claim.extractedBy.startsWith('manual:')
+                      ? 'Added by a person'
+                      : claim.status}{' '}
+                  · {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
+                </small>
+                {editable && <SourceActions space={space} claim={claim} />}
+              </div>
+            );
+          })}
+        </Corrections>
       </details>
     </>
   );

@@ -8,6 +8,7 @@ import {
   type GraphClaim,
   type GraphEntity,
 } from '@canopy/scope-drive/spec/model';
+import { EditFact, SourceActions } from './corrections';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
 import { Loading, ReadError, Empty } from '../ui';
@@ -46,6 +47,7 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
       <small>
         {space.site.name} · Version {c.versionId}
       </small>
+      <SourceActions space={space} claim={c} />
     </div>
   );
 }
@@ -183,6 +185,7 @@ export function Profile({
     ).values(),
   );
   const [all, setAll] = useState(false);
+  const [adding, add] = useState<GraphClaim>();
   return (
     <ProfileId value={entity.id}>
       {(['accepted', 'suggested'] as const).map((s) => {
@@ -216,10 +219,30 @@ export function Profile({
                 <div key={c.fileId} className="row">
                   <Source space={space} claim={c} />
                   <small>{dateLabel(c.ingestTime)}</small>
+                  {c.editToken && c.currentVersionId && (
+                    <wa-button size="small" onClick={() => add(c)}>
+                      Add a fact
+                    </wa-button>
+                  )}
                 </div>
               ),
           )}
         </div>
+        {adding?.currentVersionId && (
+          <EditFact
+            key={adding.fileId}
+            about={entity}
+            fileId={adding.fileId}
+            versionId={adding.currentVersionId}
+            stale={
+              !sources.some(
+                ([c]) => c?.fileId === adding.fileId && c.currentVersionId === adding.currentVersionId && c.editToken,
+              )
+            }
+            space={space}
+            close={() => add(undefined)}
+          />
+        )}
         {sources.length > 3 && (
           <wa-button size="small" appearance="plain" onClick={() => setAll(!all)}>
             {all ? 'Show fewer' : 'Show all ' + sources.length + ' documents'}

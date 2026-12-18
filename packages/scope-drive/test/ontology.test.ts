@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { nameKey, normalizeValue, PREDICATES, predicateById } from '../spec/model.js';
+import { factObject, nameKey, normalizeValue, PREDICATES, predicateById } from '../spec/model.js';
 
 describe('vocabulary', () => {
   it('has unique predicate ids, each with a domain and a range', () => {
@@ -7,6 +7,17 @@ describe('vocabulary', () => {
     for (const p of PREDICATES) expect(p.domain.length).toBeGreaterThan(0);
     expect(predicateById('vatID')?.matchKey).toBe(true);
     expect(predicateById('nope')).toBeUndefined();
+  });
+});
+
+describe('factObject', () => {
+  it('checks both ends of a relation and normalizes literal values', () => {
+    expect(factObject('Person', 'worksFor', { entity: 'Organization' })).toEqual({ kind: 'entity' });
+    expect(factObject('Place', 'worksFor', { entity: 'Organization' })).toBeNull();
+    expect(factObject('Person', 'worksFor', { entity: 'Place' })).toBeNull();
+    expect(factObject('Person', 'worksFor', { value: 'Reed Lab' })).toBeNull();
+    expect(factObject('Person', 'email', { value: 'invalid' })).toBeNull();
+    expect(factObject('Person', 'email', { value: ' Ena@Example.org ' })).toEqual({ kind: 'email', value: 'ena@example.org' });
   });
 });
 
