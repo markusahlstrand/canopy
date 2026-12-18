@@ -684,4 +684,24 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     entity_id TEXT PRIMARY KEY NOT NULL REFERENCES graph_entities(id),
     removal_id TEXT NOT NULL UNIQUE, actor_id TEXT NOT NULL
   );` },
+  // Confirmation IDs are provenance only. No cascade from any one document:
+  // a spelling resolves through any live readable source carrying it.
+  { version: '0034', sql: `CREATE TABLE graph_address_aliases (
+    id TEXT PRIMARY KEY NOT NULL, left_key TEXT NOT NULL, right_key TEXT NOT NULL,
+    left_claim_id TEXT NOT NULL, right_claim_id TEXT NOT NULL,
+    actor TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, change_id TEXT NOT NULL
+  );
+  CREATE INDEX graph_alias_left ON graph_address_aliases(left_key, revoked_at);
+  CREATE INDEX graph_alias_right ON graph_address_aliases(right_key, revoked_at);
+  CREATE TABLE graph_address_labels (
+    id TEXT PRIMARY KEY NOT NULL, anchor_key TEXT NOT NULL, preferred_text TEXT NOT NULL,
+    source_claim_id TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, change_id TEXT NOT NULL
+  );
+  CREATE INDEX graph_label_anchor ON graph_address_labels(anchor_key, revoked_at);
+  CREATE TABLE graph_job_context (
+    claim_id TEXT PRIMARY KEY NOT NULL REFERENCES graph_claims(id) ON DELETE CASCADE,
+    employer_entity_id TEXT NOT NULL REFERENCES graph_entities(id),
+    evidence_claim_id TEXT NOT NULL REFERENCES graph_claims(id) ON DELETE CASCADE,
+    actor TEXT NOT NULL, recorded_at TEXT NOT NULL
+  );` },
 ];

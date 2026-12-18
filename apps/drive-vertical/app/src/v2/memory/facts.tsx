@@ -8,6 +8,7 @@ import {
   type GraphClaim,
   type GraphEntity,
 } from '@canopy/scope-drive/spec/model';
+import { Spellings, Employer } from './spellings';
 import { EditFact, SourceActions } from './corrections';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
@@ -47,6 +48,8 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
       <small>
         {space.site.name} · Version {c.versionId}
       </small>
+      {c.addressGroup && c.object.kind === 'value' && <small>As written · {c.object.value}</small>}
+      {c.predicate === 'jobTitle' && c.editToken && c.status === 'accepted' && <Employer space={space} claim={c} />}
       <SourceActions space={space} claim={c} />
     </div>
   );
@@ -62,7 +65,10 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
   return (
     <details className="fact-value" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        <strong>{c.object.kind === 'entity' ? displayName(c.object.entity) : label(c.object)}</strong>
+        <strong>
+          {c.object.kind === 'entity' ? displayName(c.object.entity) : (c.addressGroup?.preferred ?? label(c.object))}
+          {c.employer && ' · ' + displayName(c.employer)}
+        </strong>
         <small title="Documents and latest date recorded">
           {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {dateLabel(c.ingestTime)}
         </small>
@@ -72,6 +78,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
           {active && c.object.kind === 'entity' && c.object.entity.id !== self && (
             <EntityLink space={space} entity={c.object.entity} />
           )}
+          {c.addressGroup?.canManage && c.status === 'accepted' && <Spellings space={space} anchor={c} />}
           {group.claims.map((item) => (
             <Proof key={item.id} claim={item} space={space} />
           ))}
@@ -88,6 +95,7 @@ function Attributes({ space, groups }: Groups) {
       {Array.from(fields, ([id, values]) => {
         const conflict =
           values.length > 1 &&
+          id !== 'jobTitle' &&
           predicateById(id)?.cardinality === 'single' &&
           latest(values[0]!).status !== 'superseded' &&
           latest(values[0]!).status !== 'rejected';

@@ -11,6 +11,7 @@ import { reads, useRead, useReads, type Space } from '../data';
 import { Empty, Loading, ReadError } from '../ui';
 import { EntityLink, Evidence, label, dateLabel, fieldLabel, matches, searchable } from './evidence';
 import { changes, replacementSet, reviewedClaims, type useMemoryReview } from './model';
+import { Spellings, variantQuestions } from './spellings';
 import { fileLink } from '../../file-links';
 
 const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Date unknown');
@@ -33,7 +34,11 @@ function ComparisonValue({ space, claims }: Group) {
   return (
     <div className="comparison-value">
       <strong>
-        {c.object.kind === 'entity' ? <EntityLink space={space} entity={c.object.entity} /> : label(c.object)}
+        {c.object.kind === 'entity' ? (
+          <EntityLink space={space} entity={c.object.entity} />
+        ) : (
+          (c.addressGroup?.preferred ?? label(c.object))
+        )}
       </strong>
       <small>
         {claims.length > 1 ? 'Latest document' : 'Document date'} · {documentDate(c)}
@@ -85,12 +90,14 @@ function Proposal({
       item.status === 'accepted' &&
       item.predicate === proposal.predicate &&
       sameNode(item.subject, proposal.subject) &&
-      !sameNode(item.object, proposal.object),
+      !sameNode(item.object, proposal.object) &&
+      (!proposal.addressGroup || item.addressGroup?.revision !== proposal.addressGroup.revision),
   );
 
   const current = new Map<string, GraphClaim[]>();
   for (const item of old) {
-    const key = item.object.kind === 'entity' ? item.object.entity.id : label(item.object);
+    const key =
+      item.addressGroup?.revision ?? (item.object.kind === 'entity' ? item.object.entity.id : label(item.object));
     current.set(key, [...(current.get(key) ?? []), item]);
   }
   const { conflict, earlier, recommendEarlier, recommendAccept } = reviewOptions(proposal);
@@ -174,6 +181,9 @@ function Proposal({
       {canWrite && (
         <div className="actions">
           {recommendEarlier ? buttons.reverse() : buttons}
+          {ready && !disabled && proposal.addressGroup?.canManage && old[0]?.addressGroup && (
+            <Spellings space={space} anchor={old[0]} proposals={sources ?? [proposal]} />
+          )}
           <wa-button appearance="plain" disabled={disabled} onClick={() => decide('reject', [proposal])}>
             Reject
           </wa-button>
@@ -233,7 +243,8 @@ function Repeated({ space, claims }: Group) {
 function FileReview({ space, claims, query }: Group & { query: string }) {
   const fileId = claims[0]!.fileId;
   const { data, error, loading } = useRead(space, reads.fileGraph({ fileId }));
-  if (!data || error) return loading ? <Loading as="rows" rows={2} /> : <ReadError name="Review" space={space} error={error} />;
+  if (!data || error)
+    return loading ? <Loading as="rows" rows={2} /> : <ReadError name="Review" space={space} error={error} />;
   const ids = new Set(claims.map((c) => c.id));
   const open = data.claims
     .filter((c) => c.status === 'suggested' && ids.has(c.id))
@@ -328,15 +339,22 @@ export function Review({ results, query }: { results: ReturnType<typeof useMemor
         </p>
       )}
       {results.map(({ space, data, groups, loading, error, atLimit }) => {
-        const sections = reviewSections(groups.filter((group) => group.some((c) => matches(searchable(c), query))));
+        const visible = groups.filter((group) => group.some((c) => matches(searchable(c), query)));
+        const { questions, seen } = variantQuestions(space, visible.flat(), (rows) =>
+          rows.map((c) => <FileReview key={c.id} space={space} claims={[c]} query={query} />),
+        );
+        const sections = reviewSections(
+          visible.map((group) => group.filter((c) => !seen.has(c.id))).filter((g) => g.length),
+        );
         return (
           <div key={space.site.slug}>
             <ReadError name="Review" space={space} error={error} />
             {loading && <Loading as="rows" rows={3} />}
             {atLimit && <small>Showing the first 100 suggestions in {space.site.name}.</small>}
-            {data && !error && !sections.length && (
+            {data && !error && !sections.length && !seen.size && (
               <Empty>No matching suggestions in {space.site.name} within this scan.</Empty>
             )}
+            {!error && questions}
             {!error &&
               sections.map(({ repeated, rows }) =>
                 repeated ? (

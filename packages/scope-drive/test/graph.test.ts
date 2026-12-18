@@ -1293,3 +1293,127 @@ describe('merging entities', () => {
     expect((await w.list()).entities).toHaveLength(3);
   });
 });
+
+describe('address spellings', () => {
+  const operation = 'drive/manage-address-aliases';
+  const first = 'Calle del Albar 18 12345 Monteclaro', second = 'CL Albar 18 12345 Monteclaro';
+  const preferred = 'Calle Álbar 18, 12345 Monteclaro';
+  async function setup() {
+    const w = await world();
+    const add = async (name:string, value:string, shared=false, date='2025-01-01') => {
+      const file = await w.upload(ulid()+'.txt','x',shared ? w.shared.id : ROOT_FOLDER_ID);
+      await w.record(file,{validTime:date,entities:[{ref:'p',type:'Person',name}],
+        claims:[{subject:'p',predicate:'address',object:{value}}]});
+      return (await w.claims(file.id))[0]!;
+    };
+    const accepted = async (c:GraphClaim) => {
+      await w.human.invoke('drive/decide-graph-claims',guarded(c.fileId,[c]));
+      return (await w.claims(c.fileId))[0]!;
+    };
+    const a = await accepted(await add('Alba Fern',first,true));
+    const b = await add('Alba Fern',second);
+    const link = {edit:{action:'link',anchor:a.id,revision:a.addressGroup!.revision,preferred,
+      sources:[{id:b.id,expected:b.reviewToken!,revision:b.addressGroup!.revision}]}};
+    const run = (input:unknown) => w.human.invoke<{changeId:string;revision:string}>(operation,input);
+    return {...w,add,accepted,a,b,link,run};
+  }
+  it('uses any surviving readable spelling, across people and after trash and physical deletion',async()=>{
+    const w = await setup();
+    const other = await w.accepted(await w.add('Jun Brook',first));
+    const waiting = await w.add('Jun Brook',second);
+    await expect(w.reader.invoke(operation,w.link)).rejects.toMatchObject({code:'permission_denied'});
+    await expect(w.run({edit:{...w.link.edit,sources:[{...w.link.edit.sources[0],expected:'stale'}]}})).rejects.toMatchObject({code:'conflict'});
+    await w.run(w.link);
+    expect((await w.claims(waiting.fileId))[0]).toMatchObject({status:'accepted',decidedBy:'auto:corroborates',subject:other.subject});
+    expect((await w.claims(w.a.fileId))[0]?.addressGroup?.preferred).toBe(preferred);
+    const restricted = await w.reader.invoke<{claims:GraphClaim[]}>('drive/file-graph',{fileId:w.a.fileId});
+    expect(restricted.claims[0]?.addressGroup?.spellings).toEqual([first]);
+    expect(JSON.stringify(restricted)).not.toContain(second);
+    await w.human.invoke('drive/trash-file',{fileId:w.a.fileId});
+    expect((await w.claims(other.fileId))[0]?.addressGroup?.preferred).toBe(preferred);
+    const db = w.database();
+    db.prepare('DELETE FROM graph_claims WHERE file_id=?').run(w.a.fileId);
+    db.prepare('DELETE FROM drive_file_versions WHERE file_id=?').run(w.a.fileId);
+    db.prepare('DELETE FROM drive_files WHERE id=?').run(w.a.fileId);
+    expect((await w.claims(other.fileId))[0]?.addressGroup?.preferred).toBe(preferred);
+    expect(await w.add('Jun Brook',second)).toMatchObject({status:'accepted',addressGroup:{preferred}});
+    expect(await w.add('Sage Lake',second)).toMatchObject({status:'suggested',addressGroup:{preferred}});
+  });
+  it('preserves both accepted spellings through a merge and repeated extraction of a new version',async()=>{
+    const w=await setup();
+    await w.run(w.link);
+    const duplicate=await w.accepted(await w.add('A Fern',second));
+    const id=(c:GraphClaim)=>c.subject.kind==='entity'?c.subject.entity.id:'';
+    await w.human.invoke('drive/merge-graph-entities',{entityId:id(w.a),mergeIds:[id(duplicate)]});
+    for(const c of [w.a,w.b,duplicate]) expect((await w.claims(c.fileId))[0]).toMatchObject({status:'accepted',addressGroup:{preferred}});
+    const file=await w.upload(w.a.fileName!,'revised',w.shared.id);
+    for(let i=0;i<2;i++) await w.record(file,{entities:[{ref:'p',type:'Person',name:'Alba Fern'}],
+      claims:[{subject:'p',predicate:'address',object:{value:second}}]});
+    const rows=(await w.claims(file.id)).filter(c=>c.versionId===file.versionId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({status:'accepted',addressGroup:{preferred}});
+  });
+  it('links earlier variants without replacing current or suppressing a later move back',async()=>{
+    const w=await setup();
+    const old=await w.add('Alba Fern','Calle del Prado 9',false,'2020-01-01');
+    const copy=await w.add('Alba Fern','C/ Prado 9',false,'2021-01-01');
+    await w.run({edit:{action:'link',earlier:true,anchor:old.id,revision:old.addressGroup!.revision,
+      preferred:'Calle Prado 9',sources:[old,copy].map(c=>({id:c.id,expected:c.reviewToken,revision:c.addressGroup!.revision}))}});
+    expect((await w.claims(w.a.fileId))[0]?.status).toBe('accepted');
+    expect((await w.claims(copy.fileId))[0]?.status).toBe('superseded');
+    expect(await w.add('Alba Fern','C/ Prado 9',false,'2018-01-01')).toMatchObject({decidedBy:'auto:earlier'});
+    expect(await w.add('Alba Fern','C/ Prado 9',false,'2026-01-01')).toMatchObject({status:'suggested'});
+  });
+  it('never copies a private spelling to a public label',async()=>{
+    const w=await setup();
+    await w.run({edit:{...w.link.edit,preferred:second}});
+    const fileId=w.a.fileId;
+    const restricted=await w.reader.invoke<{claims:GraphClaim[]}>('drive/file-graph',{fileId});
+    expect(JSON.stringify(restricted)).not.toContain(second);
+    expect(restricted.claims[0]?.addressGroup?.preferred).toBe(first);
+  });
+  it('requires explicit number differences and refuses stale undo after a later label edit',async()=>{
+    const w=await setup();
+    const edit={...w.link.edit,preferred:'Calle del Albar 19 12345 Monteclaro'};
+    await expect(w.run({edit})).rejects.toMatchObject({code:'conflict'});
+    expect((await w.claims(w.b.fileId))[0]?.status).toBe('suggested');
+    const link=await w.run({edit:{...edit,confirmDifferences:true}});
+    const row=(await w.claims(w.a.fileId))[0]!;
+    await w.run({edit:{action:'label',anchor:row.id,revision:row.addressGroup!.revision,preferred,sources:[]}});
+    await expect(w.run({edit:{action:'undo',...link}})).rejects.toMatchObject({code:'conflict'});
+  });
+  it('splits and restores a group without deleting original text, and undoes the original link',async()=>{
+    const w = await setup();
+    const link = await w.run(w.link);
+    const row = (await w.claims(w.a.fileId))[0]!;
+    expect(row.object).toMatchObject({value:first});
+    const split = await w.run({edit:{action:'unlink',anchor:row.id,revision:row.addressGroup!.revision,spelling:second,sources:[]}});
+    expect((await w.claims(w.b.fileId))[0]).toMatchObject({status:'accepted',addressGroup:{spellings:[second]}});
+    await w.run({edit:{action:'undo',...split}});
+    expect((await w.claims(w.b.fileId))[0]?.addressGroup?.preferred).toBe(preferred);
+    await w.run({edit:{action:'undo',...link}});
+    expect((await w.claims(w.b.fileId))[0]).toMatchObject({status:'suggested',addressGroup:{spellings:[second]}});
+  });
+});
+
+it('assigns a title only to employment confirmed for that person and version, and keeps independent titles',async()=>{
+  const w=await world();
+  for(const [company,title] of [['Fern Studio','Curator'],['Juniper Works','Designer']] as const){
+    const f=await w.upload(company+'.txt');
+    await w.record(f,{entities:[{ref:'p',type:'Person',name:'Alba Fern'},{ref:'o',type:'Organization',name:company},
+      {ref:'q',type:'Person',name:'Jun Brook'}],claims:[
+      {subject:'p',predicate:'jobTitle',object:{value:title}},
+      {subject:'p',predicate:'worksFor',object:{ref:'o'}},
+      {subject:'q',predicate:'worksFor',object:{ref:'o'}}]});
+    const rows=await w.claims(f.id);
+    await w.human.invoke('drive/decide-graph-claims',guarded(f.id,rows));
+    const accepted=await w.claims(f.id);
+    const job=accepted.find(c=>c.predicate==='jobTitle')!;
+    const assign=(name:string)=>w.human.invoke('drive/correct-graph-fact',{fileId:f.id,
+      edit:{action:'employer',claimId:job.id,expected:job.editToken,evidence:accepted.find(c=>triple(c)===name+' worksFor '+company)!.id}});
+    await expect(assign('Jun Brook')).rejects.toMatchObject({code:'conflict'});
+    await assign('Alba Fern');
+    expect((await w.claims(f.id)).find(c=>c.id===job.id)?.employer?.name).toBe(company);
+  }
+  expect(w.database().prepare("SELECT id FROM graph_claims WHERE status='accepted' AND predicate='jobTitle'").all()).toHaveLength(2);
+});

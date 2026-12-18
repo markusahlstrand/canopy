@@ -33,6 +33,7 @@ export * from './flows.js';
 export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './graph.js';
+export * from './addresses.js';
 export * from './names.js';
 import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
@@ -1278,12 +1279,26 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ changed: z.number().int(), claims: z.array(graphClaim) }),
     http: { method: 'POST', path: '/files/{fileId}/graph/decisions' },
   },
+  'drive/manage-address-aliases': {
+    summary: 'Link, label or unlink address spellings in this space or undo a change',
+    permission: 'drive:write',
+    input: z.object({ edit: z.discriminatedUnion('action', [
+      z.object({ action: z.literal('undo'), changeId: z.string(), revision: z.string() }),
+      z.object({ action: z.enum(['link', 'unlink', 'label']), anchor: z.string(), revision: z.string(),
+        spelling: z.string().optional(), preferred: z.string().trim().min(1).max(400).optional(),
+        sources: z.array(z.object({ id: z.string(), expected: z.string(), revision: z.string() })).max(100),
+        earlier: z.boolean().optional(), confirmDifferences: z.boolean().optional() }),
+    ]) }),
+    output: z.object({ changeId: z.string().optional(), revision: z.string() }),
+    http: { method: 'POST', path: '/graph/addresses' },
+  },
   'drive/correct-graph-fact': {
     summary: 'Correct a fact from a document or undo a correction',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
       fileId: z.string(),
       edit: z.discriminatedUnion('action', [
+        z.object({ action: z.literal('employer'), claimId: z.string(), expected: z.string(), evidence: z.string().nullable() }),
         z.object({ action: z.literal('add'), versionId: z.string(), fact: manualFact }),
         z.object({ action: z.literal('change'), versionId: z.string(), claimId: z.string(), expected: z.string(), fact: manualFact }),
         z.object({ action: z.enum(['source', 'false', 'undoEarlier']), claimId: z.string(), expected: z.string() }),

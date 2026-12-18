@@ -99,6 +99,7 @@ describe('the derived route table', () => {
       'POST /api/folders/:folderId/shares',
       'POST /api/folders/:parentId/ensure-path',
       'POST /api/folders/:parentId/folders',
+      'POST /api/graph/addresses',
       'POST /api/graph/entities/:entityId/merge',
       'POST /api/graph/entities/:entityId/remove',
       'POST /api/messages/sources',

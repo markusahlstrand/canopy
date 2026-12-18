@@ -262,7 +262,9 @@ export default function Memory({ visible }: SectionProps) {
         }}
       >
         {list === 'review' ? (
-          <Review results={review} query={search} />
+          <Corrections>
+            <Review results={review} query={search} />
+          </Corrections>
         ) : list === 'facts' ? (
           <Corrections>
             <Facts spaces={visible} query={search} />

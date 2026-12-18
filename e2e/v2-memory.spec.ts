@@ -919,3 +919,97 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     expect((await page.request.delete('/api/files/' + encodeURIComponent(file.id))).ok()).toBeTruthy();
   }
 });
+
+test('Address spellings keep selected evidence and a typed label', async ({ page }, info) => {
+  const entity = { id: 'p', type: 'Person', name: 'Alba Fern', status: 'accepted' };
+  const values = ['Calle del Álbar 18, 12345 Monteclaro', 'CL Albar 18 12345 Monteclaro', 'C/ Albar 18'];
+  const preferred = 'Calle Álbar 18, 12345 Monteclaro';
+  let saved = false;
+  const claims = () =>
+    values.map((value, i) => {
+      const linked = saved && i < 2;
+      return {
+        id: 'row' + i,
+        fileId: 'file' + i,
+        fileName: ['Library card.pdf', 'Garden club.pdf', 'Workshop.pdf'][i],
+        versionId: 'v1',
+        subject: { kind: 'entity', entity },
+        predicate: 'address',
+        object: { kind: 'value', valueKind: 'text', value, display: value },
+        status: linked ? 'accepted' : 'suggested',
+        validTime: '2025-02-1' + i,
+        ingestTime: '2026-03-1' + i,
+        addressGroup: {
+          preferred: linked ? preferred : value,
+          spellings: linked ? values.slice(0, 2) : [value],
+          revision: 'r' + i,
+          canManage: true,
+        },
+        canWrite: true,
+        reviewToken: 'review' + i,
+        replaces: [],
+        quote: 'Address on file: ' + value,
+      };
+    });
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    if (process.env.MEMORY_SHOTS)
+      await page.screenshot({
+        path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-' + name + '.png',
+        scale: 'css',
+        animations: 'disabled',
+        fullPage: true,
+      });
+  };
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'library', name: 'Library', icon: 'folder' }] }));
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ operation, input, id }: { operation: string; input: { fileId: string }; id: string }) => ({
+            id,
+            result:
+              operation === 'drive/graph-entities'
+                ? { entities: [{ entity, documents: 3 }], canMerge: true }
+                : operation === 'drive/graph-entity'
+                  ? { entity, claims: claims(), appearances: [], connections: [] }
+                  : {
+                      canWrite: true,
+                      claims: claims().filter((c) =>
+                        operation === 'drive/graph-suggestions' ? c.status === 'suggested' : c.fileId === input.fileId,
+                      ),
+                    },
+          })),
+      },
+    }),
+  );
+  await page.route('**/api/graph/addresses', (r) => {
+    const { edit } = r.request().postDataJSON();
+    expect(edit.action).toBe('link');
+    expect(edit.preferred).toBe(preferred);
+    expect(edit.sources.map((s: { id: string }) => s.id)).toEqual(['row0', 'row1']);
+    saved = true;
+    return r.fulfill({ json: { revision: 'linked', changeId: 'group' } });
+  });
+  await page.goto('/v2/memory/review');
+  await page.getByRole('button', { name: 'Review spellings' }).click();
+  await page.getByRole('checkbox', { name: values[2] }).uncheck();
+  await page.getByLabel('Preferred spelling').fill(preferred);
+  await page.getByLabel('Preferred spelling').blur();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await capture('question');
+  await page.getByRole('button', { name: 'Confirm same address' }).click();
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+  await page.goto('/v2/memory/entity?space=library&id=p');
+  const current = page.locator('.fact-value summary').filter({ hasText: preferred });
+  await expect(current).toContainText('2 documents');
+  await current.click();
+  await expect(page.getByText('As written · ' + values[1])).toBeVisible();
+  await capture('accepted');
+  await page.getByRole('button', { name: 'Manage spellings' }).click();
+  await expect(page.getByRole('button', { name: 'Unlink' })).toHaveCount(2);
+  await capture('spellings');
+});
