@@ -243,6 +243,25 @@ describe('landing a person\'s GitHub', () => {
     expect((await w.threads()).some((e) => e.title === 'Behind a 502')).toBe(true);
   });
 
+  it('reads a repo from the start of the window again once the token reads it again', async () => {
+    const w = await world();
+    const { repo } = garden(w.gh);
+    await w.sweep();
+    const before = (await w.thread('Watering schedule drifts')).messages_in_order.map((m) => m.body);
+    repo.readable = false;
+    w.clock.now = new Date('2026-12-12T12:00:00Z'); // past the daily relist
+    await w.sweep();
+    expect((await w.threads()).find((e) => e.kind === 'issue')).toMatchObject({ title: null, messages: 0 });
+    // One comment was deleted meanwhile: the source is the truth, so it does not come back.
+    const comments = w.gh.comments.get(repo.full_name)!;
+    comments.splice(comments.findIndex((c) => c.body === before.at(-1)), 1);
+    repo.readable = true;
+    w.clock.now = new Date('2026-12-13T12:30:00Z');
+    await w.sweep();
+    expect((await w.thread('Watering schedule drifts')).messages_in_order.map((m) => m.body)).toEqual(before.slice(0, -1));
+    expect((await w.threads()).filter((e) => e.title === null || e.channel.state === 'revoked')).toEqual([]);
+  });
+
   it('revokes what a narrower token no longer reads when the account is connected again', async () => {
     const w = await world();
     garden(w.gh);
@@ -633,7 +652,8 @@ describe('one token per owner', () => {
     await club.sweep();
     expect(await w.titles()).toEqual(['Beds need compost', 'Minutes of the meeting', 'Open question']);
     expect(await w.source(all.sourceId)).toMatchObject({ channels: 3, threads: 3, shown_elsewhere: 0 });
-    expect(await w.source(club.sourceId)).toMatchObject({ channels: 2, threads: 0, messages: 0, shown_elsewhere: 1 });
+    // It holds what the other had read further back too, from the moment it reads the repos.
+    expect(await w.source(club.sourceId)).toMatchObject({ channels: 2, threads: 0, messages: 0, shown_elsewhere: 2 });
     // A reply the club's token reads first is in the one shown, though the other has not read since.
     w.gh.comment(w.repos.notes, w.issues.notes, { at: '2026-12-10T12:30:00Z', body: 'Synthetic late reply' });
     w.clock.now = new Date('2026-12-10T13:00:00Z');

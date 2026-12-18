@@ -278,7 +278,9 @@ organisation. GitHub has no endpoint that says which, so the connector works it 
 is shown once: every list, search and count takes the copy of one active source, in a fixed order.
 Only the same person's sources of the same provider count, and only repos, by the repo's node id.
 When one source is disconnected or loses the repo, the messages only it had are first handed to the
-source that still reads the repo. Nothing is handed to a source that does not.
+source that still reads the repo. Nothing is handed to a source that does not. A source that gains a
+repo, or reads one again that it had lost, first takes what the person's other sources hold of it, so
+the copy shown is never the shorter one.
 
 **What lands:** for each repo the token can read and the person picks, its issues, pull requests
 and discussions, each with its body (`description`), comments, reviews and review comments. A repo's
@@ -389,7 +391,9 @@ wakes up is not seen until Slack can tell Canopy, which needs event ingress (§9
   landing of it is ignored.
 - **Access lost:** a repo or channel the token can no longer read (`404`/`403`, `not_in_channel`,
   `channel_not_found`) gets its channel marked `revoked`, and its messages are erased like deletes.
-  The source revoked the person's access, so Canopy does too. Only the repo or channel itself counts:
+  The source revoked the person's access, so Canopy does too. A repo the token reads again later starts
+  over: the blanks are dropped and the connector reads it from the start of its window, while what the
+  source itself deleted is remembered by id and stays deleted. Only the repo or channel itself counts:
   a stream refused inside a repo the token still reads (pull requests, for a token without that
   permission) is left alone until the next daily relist, and nothing is erased. A rate limit, a
   `5xx` or a GraphQL error is a pause, never a lost repo or a feature turned off. In Slack the

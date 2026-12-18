@@ -217,6 +217,34 @@ function handOver(ctx: OperationContext, from: Source, to: Source, repoId: strin
   }
 }
 
+/**
+ * Remembers by id the messages of a channel that the source itself deleted, up to `at`. Losing access
+ * blanks messages the same way, so this is what tells the two apart once access is given back.
+ */
+function rememberDeletedIn(ctx: OperationContext, source: Source, channelId: string, at: string, upTo: '<' | '<='): void {
+  ctx.sql.exec(
+    `INSERT OR IGNORE INTO drive_message_deletions (source_id, kind, channel_external_id, external_id, deleted_at)
+      SELECT m.source_id, 'message', '', m.external_id, m.deleted_at FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id
+       WHERE m.source_id = ? AND t.channel_id = ? AND m.deleted_at ${upTo} ?`, [source.id, channelId, at]);
+}
+
+/**
+ * A repo this source lost and reads again starts over: the blanks that losing it left are dropped, so
+ * its conversations can land again. What was deleted in the source stays deleted: a thread keeps its
+ * tombstone, a message is remembered by id.
+ */
+function startOver(ctx: OperationContext, source: Source, channelId: string, revokedAt: string): void {
+  // A revocation remembers these itself; one from before it did left only the time to go by.
+  rememberDeletedIn(ctx, source, channelId, revokedAt, '<');
+  ctx.sql.exec('DELETE FROM drive_messages WHERE thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ? AND deleted_at IS NULL)', [channelId]);
+  ctx.sql.exec('DELETE FROM drive_message_threads WHERE channel_id = ? AND deleted_at IS NULL', [channelId]);
+}
+
+/** What the person's other connected sources hold of a repo this one now reads. */
+function catchUp(ctx: OperationContext, source: Source, repoId: string): void {
+  for (const sibling of siblingsOf(ctx, source, repoId)) handOver(ctx, sibling, source, repoId);
+}
+
 /** Every repo `source` reads, handed to the sibling that goes on reading it. */
 function handOverAll(ctx: OperationContext, source: Source): void {
   for (const repoId of activeRepos(ctx, source)) {
@@ -255,7 +283,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       return true;
     }
     case 'channel': {
-      const held = ctx.sql.query<Channel & { name: string | null; url: string | null; kind: string; visibility: string; audience: string }>(
+      const held = ctx.sql.query<Channel & { name: string | null; url: string | null; kind: string; visibility: string; audience: string; updated_at: string }>(
         'SELECT * FROM drive_message_channels WHERE source_id = ? AND external_id = ?', [source.id, change.externalId],
       )[0];
       const url = change.url ?? null;
@@ -264,13 +292,18 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
         ctx.sql.exec(`INSERT INTO drive_message_channels (id, source_id, external_id, kind, name, url, visibility, audience, state, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`, [id, source.id, change.externalId, change.kind, change.name, url, change.visibility, change.audience, now]);
         ctx.link(ref('message_channel', id), ref('message_source', source.id));
+        if (change.kind === 'repo') catchUp(ctx, source, change.externalId);
         return true;
       }
       if (held.kind !== change.kind) throw substratError('conflict', 'A channel changed kind.');
       if (held.name === change.name && held.url === url && held.visibility === change.visibility && held.audience === change.audience && held.state === 'active') return false;
-      // A channel the source let this connection read again comes back; what it erased stays erased.
+      // A channel the source let this connection read again comes back. A repo starts over, with what
+      // another of the person's connections holds of it; elsewhere, what was erased stays erased.
+      const regained = held.kind === 'repo' && held.state === 'revoked';
+      if (regained) startOver(ctx, source, held.id, held.updated_at);
       ctx.sql.exec(`UPDATE drive_message_channels SET name = ?, url = ?, visibility = ?, audience = ?, state = 'active', updated_at = ? WHERE id = ?`,
         [change.name, url, change.visibility, change.audience, now, held.id]);
+      if (regained) catchUp(ctx, source, change.externalId);
       return true;
     }
     case 'channel-revoked': {
@@ -279,6 +312,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       // Another of the person's connections may still read this repo: it keeps the conversations.
       const sibling = siblingsOf(ctx, source, change.externalId)[0];
       if (sibling) handOver(ctx, source, sibling, change.externalId);
+      rememberDeletedIn(ctx, source, held.id, now, '<=');
       ctx.sql.exec(`UPDATE drive_message_channels SET state = 'revoked', url = NULL, updated_at = ? WHERE id = ?`, [now, held.id]);
       ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id = ?', [held.id]);
       tombstoneMessages(ctx, 'thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ?)', [held.id], now);
@@ -429,7 +463,7 @@ export const messageHandlers = {
       }
       ctx.sql.exec(`UPDATE drive_message_sources SET state = 'active', disconnected_at = NULL WHERE id = ?`, [held.id]);
       // While it was away, another connection may have read the same repos: it catches up from there.
-      for (const repoId of activeRepos(ctx, held)) for (const sibling of siblingsOf(ctx, held, repoId)) handOver(ctx, sibling, held, repoId);
+      for (const repoId of activeRepos(ctx, held)) catchUp(ctx, held, repoId);
       return sourceView(ctx, { ...held, state: 'active', disconnected_at: null });
     }
     const id = ulid();

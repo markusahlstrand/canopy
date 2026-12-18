@@ -360,8 +360,9 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
   const adopt = async (repo: GithubRepo) => {
     await queue([channelChange(repo)]);
     const held = progress.repos[repo.node_id];
-    if (held) {
-      Object.assign(held, { fullName: repo.full_name, revoked: false });
+    // One that was lost is read from the start of the window again: losing it erased what was read.
+    if (held && !held.revoked) {
+      held.fullName = repo.full_name;
       // Discussions turned on since are read from now on; turned off, the stage is skipped.
       held.discussions.enabled = repo.has_discussions !== false;
       delete held.recheck;

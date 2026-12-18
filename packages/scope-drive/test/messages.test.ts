@@ -179,12 +179,16 @@ describe('landing', () => {
     const [thread] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
     expect(thread).toMatchObject({ title: null, messages: 0, channel: { state: 'revoked' } });
     expect((await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term: 'tomatoes' })).hits).toEqual([]);
-    // Nothing lands while it is revoked; access given back brings the channel back, not the erased text.
+    // Nothing lands while it is revoked; access given back starts the repo over: nothing erased shows,
+    // and the connector lands the thread again when it next reads it.
     expect(await w.land([comment('c2')])).toEqual({ applied: 0, ignored: 1, missing: [] });
     expect(await w.land([repo()])).toEqual({ applied: 1, ignored: 0, missing: [] });
-    expect(await w.land([comment('c2')])).toEqual({ applied: 1, ignored: 0, missing: [] });
-    const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: thread!.id });
-    expect(read.messages_in_order.map((m) => [m.external_id, m.body === null])).toEqual([['c1', true], ['c2', false]]);
+    expect((await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toEqual([]);
+    expect(await w.land([comment('c2')])).toMatchObject({ applied: 0, missing: [{ channel: 'repo-1', thread: 'issue:7' }] });
+    expect(await w.land([issue(), comment('c2')])).toEqual({ applied: 2, ignored: 0, missing: [] });
+    const [back] = (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries;
+    const read = await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: back!.id });
+    expect(read.messages_in_order.map((m) => [m.external_id, m.body === null])).toEqual([['c2', false]]);
   });
 
   it('refuses a message whose channel has not landed, without landing the batch', async () => {
@@ -403,6 +407,47 @@ describe('one repo through two of a person\'s connections', () => {
     expect(await w.bodies()).toEqual([said('c1')]);
     await w.landTwo([{ change: 'channel-revoked', externalId: 'repo-1' }]);
     expect(await w.find('tomatoes')).toEqual([]);
+  });
+
+  const lost: MessageChange = { change: 'channel-revoked', externalId: 'repo-1' };
+
+  it('gives a repo lost and read again its conversations back, so disconnecting the other loses nothing', async () => {
+    const w = await both();
+    const gone: MessageChange = { change: 'message-deleted', externalId: 'c0' };
+    await w.land([ghSource, repo(), issue(), later('c0', 1), later('c1', 1), issue({ externalId: 'issue:8', title: 'Deleted while away' })]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    // c0 is deleted in the source in the same batch that loses the repo: a delete, not lost access.
+    await w.land([gone, lost]);
+    await w.landTwo([{ change: 'thread-deleted', channel: 'repo-1', externalId: 'issue:8' }, later('c3', 3)]);
+    await w.land([repo()]);
+    expect((await w.threads()).map((t) => t.title)).toEqual(['Watering schedule drifts in spring']);
+    expect(await w.threads(w.source.id)).toHaveLength(1);
+    expect(await w.bodies()).toEqual([said('c1'), said('c2'), said('c3')]);
+    expect(await w.find('tomatoes')).toHaveLength(3);
+    // What the source deleted stays deleted, however late it is sent again.
+    expect(await w.land([later('c0', 1)])).toMatchObject({ applied: 0 });
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.other.id });
+    expect(await w.bodies()).toEqual([said('c1'), said('c2'), said('c3')]);
+  });
+
+  it('shows a repo the first gains after the second read it whole, not only from then on', async () => {
+    const w = await both();
+    await w.land([ghSource]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    await w.land([repo(), issue(), later('c3', 3)]);
+    expect(await w.threads(w.source.id)).toHaveLength(1);
+    expect(await w.bodies()).toEqual([said('c1'), said('c2'), said('c3')]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.other.id });
+    expect(await w.bodies()).toEqual([said('c1'), said('c2'), said('c3')]);
+  });
+
+  it('takes in what a later connection reads of a repo that was lost and read again before it', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1), lost, repo()]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    expect(await w.bodies()).toEqual([said('c1'), said('c2')]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.other.id });
+    expect(await w.bodies()).toEqual([said('c1'), said('c2')]);
   });
 
   it('keeps a kept copy apart from the live one, and catches it up when it is connected again', async () => {
