@@ -15,6 +15,7 @@
 
 import { offlineSessionEpoch } from './offline-content';
 import type { AssistantMessage, AssistantReply } from '../../src/assistant-contract';
+import type { GithubAccountStatus, GithubAnswer, GithubAsk } from '../../src/github-accounts';
 import type { FlowPreview } from '../../src/flow-contract';
 
 /** Every derived route sits under `/api` — `mountOperations`' default base path. */
@@ -1126,8 +1127,14 @@ export const readShopping = (selectedSite = site, after: string | null = null) =
 export interface MessageInbox { slug: string; ready: boolean }
 export const getMessageInbox = () => call<{ inbox: MessageInbox | null }>('/messages/inbox');
 export const createMessageInbox = () => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' });
-export const connectGithub = (input: { token: string; backfillDays: number }) =>
-  call<{ id: string }>('/messages/github', { method: 'POST', body: JSON.stringify(input) });
+export type { GithubAccountStatus as GithubAccount, GithubAnswer as GithubAnswers, GithubAsk } from '../../src/github-accounts';
+/** Connects, or answers a question only the person can settle; then nothing was stored. */
+export const connectGithub = (input: { token: string; backfillDays?: number } & GithubAnswer) =>
+  call<{ id: string } | GithubAsk>('/messages/github', { method: 'POST', body: JSON.stringify(input) });
+/** What each connected GitHub token is for, when it expires, and whether GitHub still takes it. */
+export const getGithubAccounts = () => call<{ accounts: GithubAccountStatus[] }>('/messages/github');
+export const checkGithubAccount = (sourceId: string) =>
+  call<{ account: GithubAccountStatus | null }>(`/messages/github/${encodeURIComponent(sourceId)}/check`, { method: 'POST' });
 export const disconnectMessageSource = (sourceId: string, keep: boolean) =>
   call<{ id: string }>(`/messages/sources/${encodeURIComponent(sourceId)}${keep ? '?keep=1' : ''}`, { method: 'DELETE' });
 export const syncMessages = () =>

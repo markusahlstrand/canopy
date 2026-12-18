@@ -1,6 +1,7 @@
 import { connectionProbe, type ConnectionProbe } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
-import { createGithubClient, GithubError } from './client.js';
+import { createGithubClient } from './client.js';
+import { refusesToken } from './token.js';
 
 /**
  * Who the token is. Only 401 (and a 403 that is not a rate limit) is a verdict on the token; an
@@ -18,7 +19,7 @@ export async function probeGithubToken(raw: Readonly<Record<string, string>>, op
       facts: [{ label: 'Signed in as', value: `@${user.login}` }],
     });
   } catch (e) {
-    const refused = e instanceof GithubError && (e.status === 401 || (e.status === 403 && !e.rateLimited));
+    const refused = refusesToken(e);
     return probeOf({ ok: false, refused, error: refused ? 'GitHub refused this token.' : (e instanceof Error ? e.message : String(e)).slice(0, 600) });
   }
 }

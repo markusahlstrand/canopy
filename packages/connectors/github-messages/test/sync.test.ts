@@ -14,7 +14,7 @@ import { driveManifest, driveModule, DRIVE_PERM } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { githubMessagesConnectorDefinition, GITHUB_MESSAGES_PROVIDER } from '../src/vertical.js';
 import { DISCUSSION_MORE, FAILING_REST_MS, MAX_REPOS, syncGithubMessages } from '../src/sync.js';
-import { API, FakeGithub, MAYA, NARROW_TOKEN, SAM, TOKEN, nodeId } from './fake-github.js';
+import { API, FakeGithub, MAYA, NARROW_TOKEN, ownerId, SAM, TOKEN, nodeId } from './fake-github.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -37,33 +37,44 @@ async function world(options: { backfillDays?: number; repos?: string[]; now?: s
 
   const gh = new FakeGithub();
   const clock = { now: new Date(options.now ?? '2026-12-10T12:00:00Z') };
-  const id = connectionId.parse(ulid());
   const mine = await host.getScope(maya, t, inbox);
-  await mine.invoke('drive/add-message-source', { connectionId: id, provider: GITHUB_MESSAGES_PROVIDER });
   const def = githubMessagesConnectorDefinition({ apiBase: API, now: () => clock.now });
-  const state = new Map<string, unknown>();
-  const bound = await def.bind!({} as ScopedConnectionContext, { ...(options.repos ? { repos: options.repos } : {}), backfillDays: options.backfillDays ?? 30 });
-  const ctx: ScopedConnectionContext = {
-    connection: { id, tenantId: t, provider: GITHUB_MESSAGES_PROVIDER, vertical: 'drive', externalAccountRef: String(MAYA.id), expiresAt: null },
-    secret: { token: TOKEN }, fetch: gh.fetch as never,
-    state: {
-      get: async (key) => structuredClone(state.get(key)),
-      put: async (key, value) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
-      list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
-    },
-    scope: { tenantId: t, scopeId: inbox, operation: 'drive/land-message-changes', options: bound },
-    land: async <O>(input: unknown) => (await host.getScope(conn, t, inbox)).invoke<O>('drive/land-message-changes', input),
-    invoke: async <O>(op: string, input?: unknown) => (await host.getScope(conn, t, inbox)).invoke<O>(op, input),
-    attachments: { upload: async () => { throw new Error('no bytes'); }, open: async () => null },
+  /** One connection of Maya's, as the platform holds it: its token, its binding's options and its state. */
+  const connect = async (token: string, raw: Record<string, unknown>) => {
+    const id = connectionId.parse(ulid());
+    const { id: sourceId } = await mine.invoke<{ id: string }>('drive/add-message-source', { connectionId: id, provider: GITHUB_MESSAGES_PROVIDER });
+    const state = new Map<string, unknown>();
+    const ctx: ScopedConnectionContext = {
+      connection: { id, tenantId: t, provider: GITHUB_MESSAGES_PROVIDER, vertical: 'drive', externalAccountRef: String(MAYA.id), expiresAt: null },
+      secret: { token }, fetch: gh.fetch as never,
+      state: {
+        get: async (key) => structuredClone(state.get(key)),
+        put: async (key, value) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
+        list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
+      },
+      scope: { tenantId: t, scopeId: inbox, operation: 'drive/land-message-changes', options: {} },
+      land: async <O>(input: unknown) => (await host.getScope(conn, t, inbox)).invoke<O>('drive/land-message-changes', input),
+      invoke: async <O>(op: string, input?: unknown) => (await host.getScope(conn, t, inbox)).invoke<O>(op, input),
+      attachments: { upload: async () => { throw new Error('no bytes'); }, open: async () => null },
+    };
+    /** Bind as the platform does: what was declared before stays unless it is named again. */
+    let declared = raw;
+    const bind = async (more: Record<string, unknown> = {}, secret = ctx.secret) => {
+      declared = { ...declared, ...more };
+      Object.assign(ctx, { secret });
+      return ctx.scope.options = await def.bind!(ctx, declared);
+    };
+    await bind();
+    return { id, sourceId, ctx, state, bind, sweep: () => def.sweep!(ctx) as Promise<{ landed: number; more: boolean }> };
   };
+  const { ctx, state, sweep } = await connect(TOKEN, { ...(options.repos ? { repos: options.repos } : {}), backfillDays: options.backfillDays ?? 30 });
   const threads = async () => (await mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', { limit: 100 })).entries;
   const thread = async (title: string) => {
     const found = (await threads()).find((e) => e.title === title);
     if (!found) throw new Error(`no thread ${title}`);
     return mine.invoke<Thread>('drive/get-message-thread', { threadId: found.id });
   };
-  const sweep = () => def.sweep!(ctx) as Promise<{ landed: number; more: boolean }>;
-  return { host, staff, t, inbox, maya, gh, clock, ctx, state, mine, threads, thread, sweep, def };
+  return { host, staff, t, inbox, maya, gh, clock, ctx, state, mine, threads, thread, sweep, def, connect };
 }
 
 /** A repo with a bit of everything, all inside the last month. */
@@ -98,9 +109,10 @@ describe('the connector', () => {
   });
 
   it('refuses binding options it cannot read', async () => {
-    const def = githubMessagesConnectorDefinition();
-    await expect(def.bind!({} as ScopedConnectionContext, { repos: ['not a repo'] })).rejects.toThrow(/owner\/name/);
-    expect(await def.bind!({} as ScopedConnectionContext, { repos: ['a/b', 'a/b'], backfillFrom: '2026-01-01T00:00:00Z' })).toEqual({ repos: ['a/b'], backfillFrom: '2026-01-01T00:00:00.000Z' });
+    const w = await world();
+    const { def } = w;
+    await expect(def.bind!(w.ctx, { repos: ['not a repo'] })).rejects.toThrow(/owner\/name/);
+    expect(await def.bind!(w.ctx, { repos: ['a/b', 'a/b'], backfillFrom: '2026-01-01T00:00:00Z' })).toEqual({ repos: ['a/b'], backfillFrom: '2026-01-01T00:00:00.000Z', user: '1001' });
   });
 });
 
@@ -239,7 +251,7 @@ describe('landing a person\'s GitHub', () => {
     w.gh.narrow.add('example-org/notes');
     (w.ctx as { secret: Record<string, string> }).secret = { token: NARROW_TOKEN };
     w.clock.now = new Date('2026-12-10T12:05:00Z');
-    w.ctx.scope.options = await w.def.bind!({} as ScopedConnectionContext, { backfillDays: 30 });
+    w.ctx.scope.options = await w.def.bind!(w.ctx, { backfillDays: 30 });
     expect(await w.sweep()).toMatchObject({ more: false });
     const listed = await w.threads();
     expect(listed.find((e) => e.kind === 'issue')).toMatchObject({ title: null, messages: 0, channel: { state: 'revoked' } });
@@ -256,7 +268,7 @@ describe('landing a person\'s GitHub', () => {
     // A connect adds the source again and binds again, with a window that starts from now.
     await w.mine.invoke('drive/add-message-source', { connectionId: w.ctx.connection.id, provider: GITHUB_MESSAGES_PROVIDER });
     w.clock.now = new Date('2026-12-10T12:05:00Z');
-    w.ctx.scope.options = await w.def.bind!({} as ScopedConnectionContext, { backfillDays: 30 });
+    w.ctx.scope.options = await w.def.bind!(w.ctx, { backfillDays: 30 });
     expect(await w.sweep()).toMatchObject({ more: false });
     const { sources } = await w.mine.invoke<{ sources: { messages: number; threads: number; erased_at: string | null }[] }>('drive/message-sources', {});
     expect(sources[0]).toMatchObject({ threads: 3, messages: 9, erased_at: null });
@@ -510,5 +522,128 @@ describe('who reads what the GitHub source landed', () => {
     const member = principalId.parse(ulid());
     await w.host.admin.assignRole(w.staff, { principalId: member, roleKey: 'member', node: { tenantId: w.t, scopeId: w.inbox } });
     await expect((await w.host.getScope(member, w.t, w.inbox)).invoke('drive/list-message-threads', {})).rejects.toMatchObject({ code: 'permission_denied' });
+  });
+});
+
+describe('one token per owner', () => {
+  const GARDEN = 'github_pat_synthetic_garden_token_0', CLUB = 'github_pat_synthetic_club_token_000', RENEWED = 'github_pat_synthetic_renewed_0000';
+  const at = '2026-12-01T09:00:00Z';
+  const owner = (login: string) => ({ coverage: { id: String(ownerId(login)), login }, coverageBy: 'token' });
+  type View = { id: string; state: string; account_label: string; channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number };
+  /** Two owners, each with a private repo, and a public one of the club's that every token reads. */
+  async function owners() {
+    const w = await world();
+    const beds = w.gh.repo('beds', { full_name: 'example-garden/beds' });
+    const notes = w.gh.repo('notes', { full_name: 'example-club/notes' });
+    const open = w.gh.repo('open', { full_name: 'example-club/open', private: false, visibility: 'public' });
+    const issues = { beds: w.gh.issue(beds, { at, title: 'Beds need compost' }), notes: w.gh.issue(notes, { at, title: 'Minutes of the meeting' }), open: w.gh.issue(open, { at, title: 'Open question' }) };
+    w.gh.tokens.set(GARDEN, { owner: 'example-garden', expires: '2026-12-30 10:00:00 UTC' });
+    w.gh.tokens.set(CLUB, { owner: 'example-club' });
+    const source = async (id: string) => (await w.mine.invoke<{ sources: View[] }>('drive/message-sources', {})).sources.find((s) => s.id === id)!;
+    const titles = async (sourceId?: string) => (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', { limit: 100, ...(sourceId ? { sourceId } : {}) })).entries.map((e) => e.title).sort();
+    return { ...w, repos: { beds, notes, open }, issues, source, titles };
+  }
+
+  it('reads each owner\'s repositories through its own token, and not the public ones of others', async () => {
+    const w = await owners();
+    const garden = await w.connect(GARDEN, { backfillDays: 30, ...owner('example-garden') });
+    const club = await w.connect(CLUB, { backfillDays: 30, ...owner('example-club') });
+    await garden.sweep(); await club.sweep();
+    expect(await w.titles(garden.sourceId)).toEqual(['Beds need compost']);
+    expect(await w.titles(club.sourceId)).toEqual(['Minutes of the meeting', 'Open question']);
+    expect(await w.source(garden.sourceId)).toMatchObject({ account_label: '@maya-example · example-garden', channels: 1, private_channels: 1 });
+    expect(await w.source(club.sourceId)).toMatchObject({ account_label: '@maya-example · example-club', channels: 2, private_channels: 1 });
+  });
+
+  it('notes on bind which owner an earlier connection is for, and keeps what it had read', async () => {
+    const w = await owners();
+    w.gh.tokens.set(GARDEN, { owner: 'example-garden', expires: '2026-12-30 10:00:00 UTC' });
+    // As before this change: bound with a window and nothing about the token, reading all it lists.
+    const before = await w.connect(GARDEN, { backfillDays: 30 });
+    const bound = before.ctx.scope.options;
+    before.ctx.scope.options = { backfillFrom: bound.backfillFrom };
+    await before.sweep();
+    expect(await w.titles(before.sourceId)).toEqual(['Beds need compost', 'Open question']);
+    const progress = structuredClone(before.state.get('github:progress')) as { backfillFrom: string };
+    const noted = await before.bind({ backfillFrom: bound.backfillFrom });
+    expect(noted).toMatchObject({ backfillFrom: progress.backfillFrom, user: '1001', ...owner('example-garden'), expiresAt: '2026-12-30T10:00:00.000Z' });
+    w.clock.now = new Date('2026-12-12T12:00:00Z');
+    await before.sweep();
+    // The public repo it had read is still readable, so nothing of it is erased.
+    expect(await w.titles(before.sourceId)).toEqual(['Beds need compost', 'Open question']);
+  });
+
+  it('notes a refused token and another owner than the person named, and changes nothing when GitHub is down', async () => {
+    const w = await owners();
+    const garden = await w.connect(GARDEN, { backfillDays: 30, coverage: { id: '5', login: 'somebody-else' }, coverageBy: 'person' });
+    expect(garden.ctx.scope.options).toMatchObject({ coverage: { login: 'somebody-else' }, coverageBy: 'person', otherOwner: 'example-garden' });
+    // Named wrongly, it lands nothing rather than another owner's conversations.
+    await garden.sweep();
+    expect(await w.titles(garden.sourceId)).toEqual([]);
+    w.gh.tokens.set(GARDEN, { refused: true });
+    expect(await garden.bind(owner('example-garden'))).toMatchObject({ ...owner('example-garden'), refusedAt: w.clock.now.toISOString() });
+    const { fetch } = garden.ctx;
+    Object.assign(garden.ctx, { fetch: async () => { throw new Error('network'); } });
+    const down = await garden.bind();
+    expect(down).toMatchObject(owner('example-garden'));
+    expect(down).not.toHaveProperty('refusedAt');
+    Object.assign(garden.ctx, { fetch });
+  });
+
+  it('asks a renewed token at once what it reads, without reading anything from the start', async () => {
+    const w = await owners();
+    const club = await w.connect(CLUB, { backfillFrom: '2026-11-10T12:00:00Z', ...owner('example-club'), tokenAt: '2026-12-10T12:00:00Z' });
+    await club.sweep();
+    const later = w.gh.repo('rota', { full_name: 'example-club/rota' });
+    w.gh.issue(later, { at, title: 'Rota for spring' });
+    w.clock.now = new Date('2026-12-10T13:00:00Z');
+    await club.sweep();
+    expect(await w.titles(club.sourceId)).not.toContain('Rota for spring');
+    w.gh.tokens.set(RENEWED, { owner: 'example-club' });
+    await club.bind({ tokenAt: '2026-12-10T13:30:00Z' }, { token: RENEWED });
+    const requests: string[] = [];
+    w.gh.afterAnswer = (request, url) => { if (url.pathname.endsWith('/example-club/notes/issues')) requests.push(url.searchParams.get('since')!); };
+    w.clock.now = new Date('2026-12-10T14:00:00Z');
+    await club.sweep();
+    expect(await w.titles(club.sourceId)).toEqual(['Minutes of the meeting', 'Open question', 'Rota for spring']);
+    expect(requests).toEqual([w.issues.notes.updated_at]);
+  });
+
+  it('keeps asking a token that reads nothing yet, so an approval is noticed the same hour', async () => {
+    const w = await owners();
+    w.gh.tokens.set(CLUB, { owner: 'example-club', pending: true });
+    const club = await w.connect(CLUB, { backfillDays: 30, ...owner('example-club'), coverageBy: 'person' });
+    await club.sweep();
+    expect(await w.source(club.sourceId)).toMatchObject({ channels: 0, threads: 0 });
+    w.gh.tokens.set(CLUB, { owner: 'example-club' });
+    w.clock.now = new Date('2026-12-10T12:11:00Z');
+    await club.sweep();
+    expect(await w.titles(club.sourceId)).toEqual(['Minutes of the meeting', 'Open question']);
+  });
+
+  it('shows a repo two tokens read once, and keeps it when one of them goes', async () => {
+    const w = await owners();
+    w.gh.comment(w.repos.notes, w.issues.notes, { at: '2026-11-20T10:00:00Z', body: 'Synthetic early comment' });
+    w.gh.tokens.set('ghp_synthetic_classic_00000000000', {});
+    // The classic token reads a month back; the club's own only the last week.
+    const all = await w.connect('ghp_synthetic_classic_00000000000', { backfillDays: 30 });
+    w.issues.notes.updated_at = '2026-12-08T09:00:00Z';
+    await all.sweep();
+    const club = await w.connect(CLUB, { backfillDays: 7, ...owner('example-club') });
+    await club.sweep();
+    expect(await w.titles()).toEqual(['Beds need compost', 'Minutes of the meeting', 'Open question']);
+    expect(await w.source(all.sourceId)).toMatchObject({ channels: 3, threads: 3, shown_elsewhere: 0 });
+    expect(await w.source(club.sourceId)).toMatchObject({ channels: 2, threads: 0, messages: 0, shown_elsewhere: 1 });
+    // A reply the club's token reads first is in the one shown, though the other has not read since.
+    w.gh.comment(w.repos.notes, w.issues.notes, { at: '2026-12-10T12:30:00Z', body: 'Synthetic late reply' });
+    w.clock.now = new Date('2026-12-10T13:00:00Z');
+    await club.sweep();
+    expect((await w.thread('Minutes of the meeting')).messages_in_order.map((m) => m.body)).toContain('Synthetic late reply');
+
+    await w.mine.invoke('drive/remove-message-source', { sourceId: all.sourceId });
+    // What only the gone one covered is erased; what the club's token still covers is whole.
+    expect((await w.titles()).filter(Boolean)).toEqual(['Minutes of the meeting', 'Open question']);
+    expect((await w.thread('Minutes of the meeting')).messages_in_order.map((m) => m.body)).toEqual(['Synthetic early comment', 'Synthetic description', 'Synthetic late reply']);
+    expect(JSON.stringify(await w.mine.invoke('drive/search-messages', { term: 'compost' }))).not.toContain('Beds');
   });
 });

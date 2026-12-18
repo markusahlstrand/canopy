@@ -347,3 +347,89 @@ describe('who reads a person\'s messages', () => {
     await expect(scope.invoke('drive/get-message-thread', { threadId: thread!.id })).rejects.toMatchObject({ code: 'not_found' });
   });
 });
+
+describe('one repo through two of a person\'s connections', () => {
+  type Full = View & { private_channels: number; shown_elsewhere: number };
+  const second = 'conn-github-maya-two';
+  async function both() {
+    const w = await connected();
+    const other = await w.mine.invoke<Full>('drive/add-message-source', { connectionId: second, provider: 'canopy.github' });
+    const landTwo = async (changes: MessageChange[]) => (await w.as(w.connection)).invoke<{ applied: number; missing: unknown[] }>('drive/land-message-changes', { connectionId: second, changes });
+    const threads = async (sourceId?: string) => (await w.mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', sourceId ? { sourceId } : {})).entries;
+    const bodies = async () => { const [only] = await threads(); return (await w.mine.invoke<Thread>('drive/get-message-thread', { threadId: only!.id })).messages_in_order.map((m) => m.body); };
+    const find = async (term: string) => (await w.mine.invoke<{ hits: Hit[] }>('drive/search-messages', { term })).hits;
+    const sources = async () => (await w.mine.invoke<{ sources: Full[] }>('drive/message-sources', {})).sources;
+    return { ...w, other, landTwo, threads, bodies, find, sources };
+  }
+  const said = (id: string) => `Synthetic comment ${id} about tomatoes`;
+  const later = (id: string, day: number) => comment(id, { sentAt: `2026-12-0${day}T10:00:00Z`, sourceUpdatedAt: `2026-12-0${day}T10:00:00Z` });
+
+  it('shows its threads once, in lists, counts and search, with what either one read', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1)]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    expect(await w.threads()).toHaveLength(1);
+    expect(await w.threads(w.source.id)).toHaveLength(1);
+    expect(await w.threads(w.other.id)).toEqual([]);
+    expect(await w.bodies()).toEqual([said('c1'), said('c2')]);
+    expect((await w.find('tomatoes')).map((h) => h.excerpt).sort()).toEqual([said('c1'), said('c2')]);
+    expect(await w.sources()).toMatchObject([{ channels: 1, private_channels: 1, threads: 1, messages: 2, shown_elsewhere: 0 }, { channels: 1, threads: 0, messages: 0, shown_elsewhere: 1 }]);
+    // Deleted in the source, as the second one sees it: gone from the copy shown too.
+    await w.landTwo([{ change: 'thread-snapshot', channel: 'repo-1', thread: 'issue:7', kinds: ['comment'], present: ['c2'] }]);
+    expect(await w.bodies()).toEqual([null, said('c2')]);
+    expect(await w.find('c1')).toEqual([]);
+  });
+
+  it('keeps every conversation the other still covers when one is disconnected, and erases both with the last', async () => {
+    const w = await both();
+    // The first read further back; the second never saw c1, nor issue 8.
+    await w.land([ghSource, repo(), issue(), later('c1', 1), issue({ externalId: 'issue:8', title: 'Older synthetic question' })]);
+    await w.land([repo({ externalId: 'repo-2', name: 'example-org/shed' }), issue({ channel: 'repo-2', title: 'Only in the first' })]);
+    await w.landTwo([ghSource, repo(), issue(), later('c2', 2)]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.source.id });
+    expect((await w.threads(w.other.id)).map((t) => t.title)).toEqual(['Watering schedule drifts in spring', 'Older synthetic question']);
+    expect((await w.find('tomatoes')).map((h) => h.excerpt).sort()).toEqual([said('c1'), said('c2')]);
+    expect((await w.threads()).map((t) => t.title)).not.toContain('Only in the first');
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.other.id });
+    expect(await w.find('tomatoes')).toEqual([]);
+  });
+
+  it('keeps them when one loses the repo, until the other does too', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1)]);
+    await w.landTwo([ghSource, repo()]);
+    await w.land([{ change: 'channel-revoked', externalId: 'repo-1' }]);
+    expect(await w.threads()).toHaveLength(1);
+    expect(await w.bodies()).toEqual([said('c1')]);
+    await w.landTwo([{ change: 'channel-revoked', externalId: 'repo-1' }]);
+    expect(await w.find('tomatoes')).toEqual([]);
+  });
+
+  it('keeps a kept copy apart from the live one, and catches it up when it is connected again', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1)]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1)]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.source.id, keep: true });
+    await w.landTwo([later('c2', 2)]);
+    expect(await w.threads()).toHaveLength(1);
+    expect(await w.threads(w.source.id)).toEqual([]);
+    await w.mine.invoke('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' });
+    expect(await w.threads(w.source.id)).toHaveLength(1);
+    expect(await w.bodies()).toEqual([said('c1'), said('c2')]);
+  });
+
+  it('reaches no one else\'s copy: a second person\'s source of the same repo is neither read, written nor hidden', async () => {
+    const w = await both();
+    const sam = principalId.parse(ulid());
+    await w.role(sam, 'owner');
+    const sams = await w.as(sam);
+    const theirs = await sams.invoke<View>('drive/add-message-source', { connectionId: 'conn-github-sam', provider: 'canopy.github' });
+    await w.grantLand(w.connection);
+    await (await w.as(w.connection)).invoke('drive/land-message-changes', { connectionId: 'conn-github-sam', changes: [ghSource, repo(), issue()] });
+    await w.land([ghSource, repo(), issue(), later('c1', 1)]);
+    expect(await sams.invoke<{ sources: Full[] }>('drive/message-sources', {})).toMatchObject({ sources: [{ id: theirs.id, threads: 1, messages: 0, shown_elsewhere: 0 }] });
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.source.id });
+    expect(await sams.invoke('drive/search-messages', { term: 'tomatoes' })).toEqual({ hits: [] });
+    expect((await sams.invoke<{ entries: Summary[] }>('drive/list-message-threads', {})).entries).toMatchObject([{ title: 'Watering schedule drifts in spring', messages: 0 }]);
+  });
+});

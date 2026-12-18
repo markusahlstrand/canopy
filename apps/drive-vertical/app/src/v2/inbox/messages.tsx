@@ -176,7 +176,7 @@ function Account({ space, source, failed, onRetry, onOpen }: { space: Space; sou
           )}
         </div>
       </div>
-      <Threads space={space} sourceId={source.id} active={source.state === 'active'} onOpen={onOpen} />
+      <Threads space={space} sourceId={source.id} active={source.state === 'active'} elsewhere={source.shown_elsewhere} onOpen={onOpen} />
     </div>
   );
 }
@@ -185,7 +185,7 @@ function Account({ space, source, failed, onRetry, onOpen }: { space: Space; sou
  * One account's threads, newest first, a page at a time. A further page is its own read, after the
  * cursor the last one answered, so what was shown stays while more comes in below it.
  */
-function Threads({ space, sourceId, active, after, onOpen }: { space: Space; sourceId: string; active: boolean; after?: string; onOpen: (id: string) => void }) {
+function Threads({ space, sourceId, active, elsewhere = 0, after, onOpen }: { space: Space; sourceId: string; active: boolean; elsewhere?: number; after?: string; onOpen: (id: string) => void }) {
   const read = useRead(space, reads.listMessageThreads({ sourceId, limit: PAGE, ...(after ? { after } : {}) }));
   const [more, setMore] = useState('');
   const threads = rowsOf(read.data);
@@ -220,7 +220,13 @@ function Threads({ space, sourceId, active, after, onOpen }: { space: Space; sou
       ) : read.loading ? (
         <Loading as={after ? 'line' : 'rows'} rows={3}>Loading conversations…</Loading>
       ) : (
-        !after && active && read.data && <Empty>Nothing here yet. The first read can take a few minutes.</Empty>
+        !after && active && read.data && (
+          <Empty>
+            {elsewhere
+              ? 'Another of your connections reads the same repositories, and their conversations are shown there.'
+              : 'Nothing here yet. The first read can take a few minutes.'}
+          </Empty>
+        )
       )}
       {next &&
         (more === next ? (

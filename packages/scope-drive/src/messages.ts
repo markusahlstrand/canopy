@@ -18,6 +18,13 @@ import { DRIVE_PERM } from './manifest.js';
  * Everything is keyed on the source's own ids, so a batch landed twice writes nothing the second
  * time, and an edit older than what landed is ignored. A delete keeps the row as a tombstone with
  * its text gone, so the thread keeps its shape and nothing searchable is left behind.
+ *
+ * **One repo through two connections.** A person may connect several GitHub tokens, and two may read
+ * the same repo. Each source keeps its own copy, so either can go without touching the other's, and
+ * the reads show one of them ({@link VISIBLE}). What one lands is landed in the other's copy too
+ * ({@link siblingsOf}), so the one shown is current whichever token read it, and a source that stops
+ * covering a repo first hands over what its sibling lacks ({@link handOver}). Only between sources
+ * of the same person and provider: nothing here reaches anyone else's.
  */
 
 type Ops = typeof driveOperations;
@@ -64,15 +71,32 @@ async function ownSource(ctx: OperationContext, sourceId: string): Promise<Sourc
   return row;
 }
 
+/**
+ * A thread `t` in channel `c` that is shown: not one whose repo another of the person's sources also
+ * holds, when that other copy comes first. An active source comes before a disconnected one, a repo
+ * still read before one that was lost, then the source connected first. The order does not depend on
+ * what landed last, so a thread does not move between accounts with every sync.
+ */
+const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
+  SELECT 1 FROM drive_message_sources mine
+    JOIN drive_message_sources other ON other.owner = mine.owner AND other.provider = mine.provider AND other.id <> mine.id
+    JOIN drive_message_channels oc ON oc.source_id = other.id AND oc.external_id = c.external_id
+    JOIN drive_message_threads ot ON ot.channel_id = oc.id AND ot.external_id = t.external_id
+   WHERE mine.id = c.source_id AND other.erased_at IS NULL AND oc.state = 'active' AND ot.deleted_at IS NULL
+     AND (c.state = 'revoked' OR (other.state = 'active') > (mine.state = 'active')
+       OR ((other.state = 'active') = (mine.state = 'active') AND (other.connected_at, other.id) < (mine.connected_at, mine.id)))))`;
+
 function sourceView(ctx: OperationContext, source: Source) {
   const { owner: _owner, ...rest } = source;
   const count = (sql: string) => ctx.sql.query<{ n: number }>(sql, [source.id])[0]?.n ?? 0;
+  const threads = 'FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id WHERE c.source_id = ? AND t.deleted_at IS NULL';
   return {
     ...rest,
-    channels: count('SELECT COUNT(*) AS n FROM drive_message_channels WHERE source_id = ?'),
-    threads: count(`SELECT COUNT(*) AS n FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id
-                     WHERE c.source_id = ? AND t.deleted_at IS NULL`),
-    messages: count('SELECT COUNT(*) AS n FROM drive_messages WHERE source_id = ? AND deleted_at IS NULL'),
+    channels: count(`SELECT COUNT(*) AS n FROM drive_message_channels WHERE source_id = ? AND state = 'active'`),
+    private_channels: count(`SELECT COUNT(*) AS n FROM drive_message_channels WHERE source_id = ? AND state = 'active' AND visibility <> 'public'`),
+    threads: count(`SELECT COUNT(*) AS n ${threads} AND ${VISIBLE}`),
+    shown_elsewhere: count(`SELECT COUNT(*) AS n ${threads} AND NOT (${VISIBLE})`),
+    messages: count(`SELECT COALESCE(SUM((SELECT COUNT(*) FROM drive_messages m WHERE m.thread_id = t.id AND m.deleted_at IS NULL)), 0) AS n ${threads} AND ${VISIBLE}`),
   };
 }
 
@@ -149,6 +173,71 @@ function rememberDeleted(ctx: OperationContext, source: Source, kind: 'message' 
   ).changes > 0;
 }
 
+/** The person's other connected sources that read this repo now, the one shown first, first. */
+function siblingsOf(ctx: OperationContext, source: Source, repoId: string): Source[] {
+  return ctx.sql.query<Source>(
+    `SELECT s.* FROM drive_message_sources s JOIN drive_message_channels c ON c.source_id = s.id
+      WHERE c.external_id = ? AND c.kind = 'repo' AND c.state = 'active' AND s.state = 'active'
+        AND s.owner = ? AND s.provider = ? AND s.id <> ? ORDER BY s.connected_at, s.id`,
+    [repoId, source.owner, source.provider, source.id],
+  );
+}
+
+/**
+ * Copies to `to` the threads and messages of one repo that `from` holds and it does not: what it read
+ * further back, or before the two overlapped. What was deleted in the source stays deleted.
+ */
+function handOver(ctx: OperationContext, from: Source, to: Source, repoId: string): void {
+  const held = channelOf(ctx, from, repoId), target = channelOf(ctx, to, repoId);
+  if (held.state !== 'active' || target.state !== 'active') return;
+  type Row = { id: string; external_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string };
+  for (const t of ctx.sql.query<Row>('SELECT id, external_id, kind, title, url, state, last_message_at FROM drive_message_threads WHERE channel_id = ? AND deleted_at IS NULL', [held.id])) {
+    const there = threadOf(ctx, target, t.external_id);
+    if (there?.deleted_at || (!there && deletedEarly(ctx, to, 'thread', t.external_id, repoId))) continue;
+    const threadId = there?.id ?? ulid();
+    if (!there) {
+      ctx.sql.exec(`INSERT INTO drive_message_threads (id, channel_id, external_id, kind, title, url, state, last_message_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [threadId, target.id, t.external_id, t.kind, t.title, t.url, t.state, t.last_message_at]);
+      ctx.link(ref('message_thread', threadId), ref('message_channel', target.id));
+    }
+    const lacking = ctx.sql.query<{ id: string; external_id: string }>(
+      `SELECT m.id, m.external_id FROM drive_messages m WHERE m.thread_id = ? AND m.deleted_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM drive_messages o WHERE o.source_id = ? AND o.external_id = m.external_id)`, [t.id, to.id]);
+    for (const m of lacking) {
+      if (deletedEarly(ctx, to, 'message', m.external_id)) continue;
+      const id = ulid();
+      ctx.sql.exec(`INSERT INTO drive_messages (id, thread_id, source_id, external_id, kind, sender_ref, sender_name, from_receiver,
+          body, body_format, url, sent_at, source_updated_at, edited_at, deleted_at, landed_at, landed_by)
+        SELECT ?, ?, ?, external_id, kind, sender_ref, sender_name, COALESCE(sender_ref = ?, 0),
+          body, body_format, url, sent_at, source_updated_at, edited_at, NULL, landed_at, landed_by FROM drive_messages WHERE id = ?`,
+      [id, threadId, to.id, to.receiver_ref, m.id]);
+      ctx.link(ref('message', id), ref('message_thread', threadId));
+    }
+    if (there && lacking.length && t.last_message_at > there.last_message_at) ctx.sql.exec('UPDATE drive_message_threads SET last_message_at = ? WHERE id = ?', [t.last_message_at, there.id]);
+  }
+}
+
+/** Every repo `source` reads, handed to the sibling that goes on reading it. */
+function handOverAll(ctx: OperationContext, source: Source): void {
+  for (const repoId of activeRepos(ctx, source)) {
+    const sibling = siblingsOf(ctx, source, repoId)[0];
+    if (sibling) handOver(ctx, source, sibling, repoId);
+  }
+}
+const activeRepos = (ctx: OperationContext, source: Source): string[] =>
+  ctx.sql.query<{ external_id: string }>(`SELECT external_id FROM drive_message_channels WHERE source_id = ? AND kind = 'repo' AND state = 'active'`, [source.id]).map((c) => c.external_id);
+
+/**
+ * What `source` landed about a repo, landed in the copies of the person's other sources that read it
+ * too. A sibling that cannot take it (a thread it has not read yet) reads it itself in time.
+ */
+function landInSiblings(ctx: OperationContext, source: Source, change: MessageChange, siblings: (repoId: string) => Source[]): void {
+  if (change.change !== 'thread' && change.change !== 'thread-deleted' && change.change !== 'message' && change.change !== 'thread-snapshot') return;
+  for (const sibling of siblings(change.channel)) {
+    try { applyChange(ctx, sibling, change); } catch { /* Refused before anything was written: the sibling's own read settles it. */ }
+  }
+}
+
 /** Applies one change; answers whether it wrote anything, or that it names a thread not landed yet. */
 function applyChange(ctx: OperationContext, source: Source, change: MessageChange): Outcome {
   const now = ctx.now();
@@ -187,6 +276,9 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
     case 'channel-revoked': {
       const held = ctx.sql.query<Channel>('SELECT id, source_id, external_id, state FROM drive_message_channels WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
       if (!held || held.state === 'revoked') return false;
+      // Another of the person's connections may still read this repo: it keeps the conversations.
+      const sibling = siblingsOf(ctx, source, change.externalId)[0];
+      if (sibling) handOver(ctx, source, sibling, change.externalId);
       ctx.sql.exec(`UPDATE drive_message_channels SET state = 'revoked', url = NULL, updated_at = ? WHERE id = ?`, [now, held.id]);
       ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id = ?', [held.id]);
       tombstoneMessages(ctx, 'thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ?)', [held.id], now);
@@ -290,8 +382,17 @@ export const messageHandlers = {
     if (source.state !== 'active') throw substratError('conflict', 'This message source is disconnected.');
     let applied = 0, ignored = 0;
     const missing = new Map<string, { channel: string; thread: string }>();
+    // Asked once a repo: a batch changes which repos its own source reads, never a sibling's.
+    const known = new Map<string, Source[]>();
+    const siblings = (repoId: string) => {
+      let found = known.get(repoId);
+      if (!found) known.set(repoId, found = channelOf(ctx, source, repoId).state === 'active' ? siblingsOf(ctx, source, repoId) : []);
+      return found;
+    };
     for (const change of changes) {
       const outcome = applyChange(ctx, source, change);
+      if (change.change === 'channel' || change.change === 'channel-revoked') known.delete(change.externalId);
+      landInSiblings(ctx, source, change, siblings);
       if (outcome === 'missing' && (change.change === 'message' || change.change === 'thread-snapshot')) {
         missing.set(JSON.stringify([change.channel, change.thread]), { channel: change.channel, thread: change.thread });
       } else if (outcome) applied++;
@@ -327,6 +428,8 @@ export const messageHandlers = {
         return sourceView(ctx, fresh);
       }
       ctx.sql.exec(`UPDATE drive_message_sources SET state = 'active', disconnected_at = NULL WHERE id = ?`, [held.id]);
+      // While it was away, another connection may have read the same repos: it catches up from there.
+      for (const repoId of activeRepos(ctx, held)) for (const sibling of siblingsOf(ctx, held, repoId)) handOver(ctx, sibling, held, repoId);
       return sourceView(ctx, { ...held, state: 'active', disconnected_at: null });
     }
     const id = ulid();
@@ -345,6 +448,8 @@ export const messageHandlers = {
     const source = await ownSource(ctx, input.sourceId);
     const now = ctx.now();
     if (source.state === 'active') {
+      // What another of the person's connections still covers stays readable through that one.
+      handOverAll(ctx, source);
       ctx.sql.exec(`UPDATE drive_message_sources SET state = 'disconnected', disconnected_at = ? WHERE id = ?`, [now, source.id]);
       Object.assign(source, { state: 'disconnected', disconnected_at: now });
     }
@@ -371,7 +476,7 @@ export const messageHandlers = {
     const cursor = boundary(after);
     const rows = ctx.sql.query<ThreadRow>(
       `${THREAD_SELECT}
-        WHERE c.source_id IN (SELECT value FROM json_each(?)) AND t.deleted_at IS NULL
+        WHERE c.source_id IN (SELECT value FROM json_each(?)) AND t.deleted_at IS NULL AND ${VISIBLE}
           ${cursor.length ? 'AND (t.last_message_at, t.id) < (?, ?)' : ''}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
       [JSON.stringify(ids), ...cursor, limit + 1],
@@ -404,8 +509,8 @@ export const messageHandlers = {
     const byTitle = ctx.search('message_thread', term, { limit: reach });
     type Hit = { message_id: string; thread_id: string; source_id: string; thread_title: string | null; sender_name: string | null; sent_at: string; body: string | null; url: string | null };
     const select = `SELECT m.id AS message_id, m.thread_id, m.source_id, t.title AS thread_title, m.sender_name, m.sent_at, m.body, m.url
-      FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id
-      WHERE m.deleted_at IS NULL AND t.deleted_at IS NULL AND m.source_id IN (SELECT value FROM json_each(?))`;
+      FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id JOIN drive_message_channels c ON c.id = t.channel_id
+      WHERE m.deleted_at IS NULL AND t.deleted_at IS NULL AND ${VISIBLE} AND m.source_id IN (SELECT value FROM json_each(?))`;
     const owned = JSON.stringify([...sources.keys()]);
     const found = new Map<string, Hit>();
     for (const row of ctx.sql.query<Hit>(`${select} AND m.id IN (SELECT value FROM json_each(?))`, [owned, JSON.stringify(byBody.map((h) => h.id))])) found.set(row.message_id, row);

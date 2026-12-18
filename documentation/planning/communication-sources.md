@@ -231,16 +231,54 @@ it means the connector holds the app's private key.
 **Connecting** goes through the same platform connection relay as Canopy's other sources
 (`upsertConnection` → `bindConnection`), so the token is stored by the platform and never in a
 scope row. Before it is stored, the worker asks GitHub `GET /user` who the token is (the a3doc
-sign-in already talks to its provider from the worker the same way): that account id is the
-connection's `externalAccountRef`. The platform keys a connection on (scope, provider, account), so
-a person's second GitHub account is a second connection rather than a new token on the first, and
-one person's inbox can never rotate another's. The route then records the source, binds it, and
+sign-in already talks to its provider from the worker the same way), and works out which owner it is
+for (below). The platform keys a connection on (scope, provider, `externalAccountRef`), and that
+reference is `<user id>/<owner id>`, so a token for another owner is a second connection and one for
+the same owner renews the first. One person's inbox can never rotate another's. The route then records the source, binds it, and
 starts the first sync. The kernel's `requestConnectCredential` (the person types the token into the
 platform's own form) is the better end state; it moves there together with Canopy's other sources.
 
 While credential injection is off on every environment, the connector reads the token from
 `ctx.secret`, and its `sentTo` keeps it to `api.github.com`. It moves to `injectAs` the day
 injection is switched on.
+
+**One token per owner.** A fine-grained token covers one resource owner: the person, or one
+organisation. GitHub has no endpoint that says which, so the connector works it out:
+
+| The token | Owner | Certain? |
+| --- | --- | --- |
+| classic (`ghp_`), or a GitHub App user token (`ghu_`) | `all`: it covers every owner the person reaches | yes |
+| fine-grained, its private repos all have one owner | that owner: a fine-grained token reads no other owner's private repos | yes |
+| fine-grained, only public repos | unknown: every token reads public repos, so they prove nothing | the person says |
+| fine-grained, nothing yet (empty, or waiting for approval) | unknown | the person says |
+
+- **Asking.** When the owner is unknown the form asks, and nothing is stored until it is answered.
+  What the person said is marked "(as you said)". It is checked whenever the token's private repos
+  show: if they prove another owner, the row says so and nothing is read with the token.
+- **Never a silent replace.** A token proven to be for the owner a connection is proven to be for
+  renews it. Anything less certain asks first. *Replace token* with a token proven to be for another
+  owner is refused, and so is one that reads no private repo where the working connection has some:
+  an unapproved token would otherwise look like lost access and erase them.
+- **Renewal** rotates the same connection and keeps its `backfillFrom` and cursors, so nothing is
+  read again from the start, and the repos are listed again at once.
+- **Connections from before this** are keyed on the user id alone, and keep that key, their source
+  and their messages. Their owner is learned from the token they already have, by binding again:
+  the connector's `bind` runs with the stored secret and notes the answer in the binding's
+  options. A token for the same owner then renews in place. If the old token no longer works and its
+  owner was never learned, the person is asked whether the new one replaces it or is another owner's.
+  An old connection that was *disconnected* before this is not found again: connecting that account
+  makes a new connection.
+- **Facts on the row:** the owner, the repos read, and the expiry, from GitHub's
+  `github-authentication-token-expiration` response header. A token without an expiry, or an answer
+  without the header, shows none. The row warns from 14 days before. A failed sweep does not say why, so
+  a failing account is checked once per visit, and a `401` is shown as a refused token.
+- **At most 50 repos per token**, the most recently pushed; the row says when that is reached.
+
+**A repo two tokens read** lands in both sources, because each token is its own proof of access, and
+is shown once: every list, search and count takes the copy of one active source, in a fixed order.
+Only the same person's sources of the same provider count, and only repos, by the repo's node id.
+When one source is disconnected or loses the repo, the messages only it had are first handed to the
+source that still reads the repo. Nothing is handed to a source that does not.
 
 **What lands:** for each repo the token can read and the person picks, its issues, pull requests
 and discussions, each with its body (`description`), comments, reviews and review comments. A repo's
@@ -370,6 +408,7 @@ keep what was copied (frozen, read-only, marked disconnected) or erase it. Erase
 Connecting an erased account again gets the same platform connection back (it is keyed on the
 account), and starts over: the erased rows are dropped, never revived, and the connector reads
 from the new window, because every connect binds a new `backfillFrom`.
+A repo another of the person's connected tokens still reads stays, under that one (§5).
 Erasing blanks message text, thread titles, channel names and the source's account and person
 names, keeping only the ids. A subject erasure does not reach these rows yet (§3).
 

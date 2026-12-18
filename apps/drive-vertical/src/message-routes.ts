@@ -3,9 +3,10 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { connectionId as connectionIdSchema } from '@substrat-run/contracts';
 import type { FetchLike, ScopeStub } from '@substrat-run/kernel';
-import { bindConnection, ConnectionRequestError, syncConnections, unbindConnection, upsertConnection } from '@substrat-run/vertical-host';
-import { GITHUB_MESSAGES_PROVIDER, probeGithubToken } from '@canopy/connector-github-messages';
+import { bindConnection, ConnectionRequestError, listBindings, syncConnections, unbindConnection, upsertConnection } from '@substrat-run/vertical-host';
+import { describeGithubToken, GITHUB_MESSAGES_PROVIDER } from '@canopy/connector-github-messages';
 import { SLACK_MESSAGES_PROVIDER, whoIsSlack } from '@canopy/connector-slack-messages';
+import { heldOf, planGithubConnect, statusOf, type GithubAccountStatus, type GithubHeld } from './github-accounts.js';
 import type { SourceRelay } from './source-routes.js';
 
 /** A person's inbox: the scope their GitHub and Slack conversations land in. `scope` is null while it is still being made. */
@@ -16,7 +17,7 @@ export interface MessageSource {
   id: string; connection_id: string; provider: string;
   account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null;
   state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null;
-  channels: number; threads: number; messages: number;
+  channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number;
 }
 
 /** What one poll of a source did; see `SourceSyncOutcome` for a space's source. */
@@ -30,7 +31,12 @@ const githubConnectInput = z.object({
   // GitHub App user token (ghu_). An installation token (ghs_) acts as the app, not as the person,
   // so it could read what the person cannot: refused (communication-sources.md §5).
   token: z.string().trim().min(20).max(400).regex(/^[A-Za-z0-9_]+$/).refine((t) => !t.startsWith('ghs_'), 'installation'),
-  backfillDays: z.number().int().min(1).max(365).default(DEFAULT_BACKFILL_DAYS),
+  backfillDays: z.number().int().min(1).max(365).optional(),
+  // The person's answers, when GitHub does not say enough about the token (`GithubAnswer`).
+  owner: z.string().trim().regex(/^@?[A-Za-z0-9](?:[A-Za-z0-9-]|_){0,99}$/).transform((o) => o.replace(/^@/, '')).optional(),
+  replaces: z.string().min(1).max(200).optional(),
+  confirmed: z.boolean().optional(),
+  separate: z.boolean().optional(),
   repos: z.array(z.string().regex(/^[\w.-]+\/[\w.-]+$/)).max(50).optional(),
 });
 
@@ -39,6 +45,8 @@ const slackConnectInput = z.object({
   userToken: z.string().trim().regex(/^xoxp-[A-Za-z0-9-]{10,400}$/).optional().or(z.literal('').transform(() => undefined)),
   backfillDays: z.number().int().min(1).max(365).default(DEFAULT_BACKFILL_DAYS),
 });
+const GITHUB_UNREACHABLE = 'Could not reach GitHub to check this token. Try again in a moment.';
+const GITHUB_REFUSES = 'GitHub refuses this token: it has expired or was revoked. Replace it in Settings.';
 type MessageProvider = typeof GITHUB_MESSAGES_PROVIDER | typeof SLACK_MESSAGES_PROVIDER;
 
 /**
@@ -69,6 +77,7 @@ export function mountMessages<E extends Env>(
     if (!inbox.scope) throw new HTTPException(409, { message: 'Your inbox is still being made. Try again in a moment.' });
     return { ...inbox, scope: inbox.scope };
   };
+  const daysAgo = (days: number) => new Date(deps.now() - days * 86_400_000).toISOString();
   const sourcesOf = async (scope: ScopeStub) => (await scope.invoke<{ sources: MessageSource[] }>('drive/message-sources', {})).sources;
 
   app.get('/api/messages/inbox', async (c) => {
@@ -88,9 +97,10 @@ export function mountMessages<E extends Env>(
   /**
    * Store a token the provider has just named the account of, record the source, and bind it. The
    * account keys the platform connection, so a second account is a second connection rather than a
-   * new token on the first, and connecting the same one again replaces its token.
+   * new token on the first, and connecting the same one again replaces its token. `backfillFrom` is
+   * the window to read from: a connection whose window does not change is not read from the start.
    */
-  async function connect(c: Context<E>, input: { provider: MessageProvider; accountRef: string; label: string; secret: Record<string, string>; backfillDays: number; options?: Record<string, unknown> }) {
+  async function connect(c: Context<E>, input: { provider: MessageProvider; accountRef: string; label: string; secret: Record<string, string>; backfillFrom: string; options?: Record<string, unknown> }) {
     const { scope, relay } = await ready(c);
     const { principal } = await scope.invoke<{ principal: string }>('drive/source-access');
     const access = relay();
@@ -99,7 +109,7 @@ export function mountMessages<E extends Env>(
       externalAccountRef: input.accountRef, secret: input.secret, createdBy: principal,
     }));
     const before = (await sourcesOf(scope)).find((s) => s.connection_id === connectionId);
-    const backfillFrom = new Date(deps.now() - input.backfillDays * 86_400_000).toISOString();
+    const { backfillFrom } = input;
     // Recorded before the binding, so the first sweep finds the source it lands into.
     const source = await scope.invoke<MessageSource>('drive/add-message-source', { connectionId, provider: input.provider, backfillFrom });
     try {
@@ -109,6 +119,10 @@ export function mountMessages<E extends Env>(
       // disconnected, with what it kept (or erased, as it was). One already active stays as it is.
       if (!before) await scope.invoke('drive/remove-message-source', { sourceId: source.id }).catch(() => {});
       else if (before.state !== 'active') await scope.invoke('drive/remove-message-source', { sourceId: source.id, keep: !before.erased_at }).catch(() => {});
+      // The platform is reading this account at this moment, and a binding is not changed mid-read.
+      if (error instanceof HTTPException && /bind again shortly/.test(error.message)) {
+        throw new HTTPException(503, { message: 'Canopy is reading this account right now. Try again in a minute.' });
+      }
       throw error;
     }
     background(c, syncConnections({ ...access, provider: input.provider }).catch(() => {}));
@@ -124,16 +138,73 @@ export function mountMessages<E extends Env>(
         ? 'That is a GitHub App installation token, which acts as the app rather than as you. Paste a token that acts as you.'
         : 'Paste a GitHub access token, and up to 50 repositories as owner/name.' });
     }
-    const { token, backfillDays, repos } = input.data;
-    // Who the token is, asked before anything is stored.
-    const probe = await probeGithubToken({ token }, { fetch: deps.outbound });
-    if (!probe.ok || !probe.accountRef) {
-      throw new HTTPException(probe.refused ? 422 : 503, { message: probe.refused ? 'GitHub refused this token.' : 'Could not reach GitHub to check this token. Try again in a moment.' });
+    const { token, backfillDays, repos, ...answer } = input.data;
+    // Who and what the token is, asked before anything is stored.
+    const described = await describeGithubToken(token, { fetch: deps.outbound });
+    if (!described.ok) {
+      throw new HTTPException(described.refused ? 422 : 503, { message: described.refused ? 'GitHub refused this token.' : GITHUB_UNREACHABLE });
     }
+    const { facts } = described;
+    let accounts = await githubAccounts(c);
+    // A connection from before owners were noted is asked about with its own token first, so a person
+    // is only asked what GitHub cannot say.
+    const unknown = accounts.held.filter((h) => !h.coverage && !h.options.refusedAt && (h.user === null || h.user === facts.user.id));
+    for (const h of unknown) await checkGithub(c, h);
+    if (unknown.length) accounts = await githubAccounts(c);
+    const plan = await planGithubConnect(facts, answer, accounts.held, token, deps.outbound)
+      .catch(() => { throw new HTTPException(503, { message: GITHUB_UNREACHABLE }); });
+    if ('refuse' in plan) throw new HTTPException(plan.status, { message: plan.refuse });
+    if ('ask' in plan) return c.json(plan, 202);
+    // A renewal goes on from where the old token stopped, unless the person asks to read further back.
+    const asked = daysAgo(backfillDays ?? DEFAULT_BACKFILL_DAYS);
+    const from = plan.renews?.options.backfillFrom;
+    const backfillFrom = from && (answer.replaces || backfillDays === undefined || from <= asked) ? from : asked;
+    const owner = plan.coverage === 'all' ? '' : ` \u00b7 ${plan.coverage.login}`;
     return c.json(await connect(c, {
-      provider: GITHUB_MESSAGES_PROVIDER, accountRef: probe.accountRef, label: `GitHub ${probe.accountLabel ?? probe.accountRef}`,
-      secret: { token }, backfillDays, ...(repos ? { options: { repos } } : {}),
+      provider: GITHUB_MESSAGES_PROVIDER, accountRef: plan.account, label: `GitHub @${facts.user.login}${owner}`,
+      secret: { token }, backfillFrom,
+      options: {
+        account: plan.account, user: facts.user.id, coverage: plan.coverage, coverageBy: plan.by,
+        // Named even when GitHub gives none: a rebind keeps an option left out, the old token's expiry here.
+        expiresAt: facts.expiresAt, tokenAt: new Date(deps.now()).toISOString(), ...(repos ? { repos } : {}),
+      },
     }));
+  });
+
+  /** The caller's connected GitHub accounts, with what the platform holds of each one's binding. */
+  async function githubAccounts(c: Context<E>) {
+    const { scope, relay } = await ready(c);
+    const sources = (await sourcesOf(scope)).filter((s) => s.provider === GITHUB_MESSAGES_PROVIDER && s.state === 'active');
+    const bindings = sources.length ? (await relayed(() => listBindings(relay()))).bindings : [];
+    return { held: sources.map((s) => heldOf(s, bindings)), statuses: sources.map((s) => statusOf(s, bindings)) };
+  }
+
+  /**
+   * Ask GitHub about a stored token. The app does not hold it, but binding again runs the connector's
+   * own `bind` with it, which notes what GitHub answers. Best effort: a binding being read right now
+   * cannot be bound again, and is asked about next time. What is known already goes along, so a token
+   * GitHub no longer takes does not lose whose it was.
+   */
+  async function checkGithub(c: Context<E>, { source, options: { user, coverage, coverageBy, expiresAt } }: GithubHeld, more: Record<string, unknown> = {}) {
+    const { scope, relay } = await ready(c);
+    const { principal } = await scope.invoke<{ principal: string }>('drive/source-access');
+    await bindConnection({
+      ...relay(), connectionId: connectionIdSchema.parse(source.connection_id),
+      options: { ...(user ? { user } : {}), ...(coverage ? { coverage, coverageBy } : {}), ...(expiresAt ? { expiresAt } : {}), ...more }, boundBy: principal,
+    }).catch(() => {});
+  }
+
+  /** What each connected GitHub token is for, when it expires, and whether GitHub still takes it. */
+  app.get('/api/messages/github', async (c) => c.json<{ accounts: GithubAccountStatus[] }>({ accounts: (await githubAccounts(c)).statuses }));
+
+  /** Ask GitHub about one connected account's token now. One that reads nothing yet is read again at once. */
+  app.post('/api/messages/github/:sourceId/check', async (c) => {
+    const found = (await githubAccounts(c)).held.find((h) => h.source.id === c.req.param('sourceId'));
+    if (!found) throw new HTTPException(404, { message: 'No such connected account.' });
+    const waiting = found.source.channels === 0;
+    await checkGithub(c, found, waiting ? { tokenAt: new Date(deps.now()).toISOString() } : {});
+    if (waiting) background(c, (async () => { await syncConnections({ ...(await ready(c)).relay(), provider: GITHUB_MESSAGES_PROVIDER }); })().catch(() => {}));
+    return c.json({ account: (await githubAccounts(c)).statuses.find((a) => a.sourceId === found.source.id) ?? null });
   });
 
   /**
@@ -151,7 +222,7 @@ export function mountMessages<E extends Env>(
     if ('unreachable' in who) throw new HTTPException(503, { message: 'Could not reach Slack to check these tokens. Try again in a moment.' });
     return c.json(await connect(c, {
       provider: SLACK_MESSAGES_PROVIDER, accountRef: who.team.team_id, label: `Slack ${who.team.team}`,
-      secret: { botToken, ...(userToken ? { userToken } : {}) }, backfillDays,
+      secret: { botToken, ...(userToken ? { userToken } : {}) }, backfillFrom: daysAgo(backfillDays),
     }));
   });
 
@@ -191,6 +262,18 @@ export function mountMessages<E extends Env>(
         if (error instanceof ConnectionRequestError && error.status === 429) { for (const s of mine) synced.push({ sourceId: s.id, outcome: 'recent' }); continue; }
         await relayed(() => Promise.reject(error));
       }
+    }
+    // The platform says a read failed, not why. Whether GitHub refuses the token is asked once; the
+    // answer is kept with the binding until a token is given or a read works.
+    const failed = synced.filter((s) => s.outcome === 'failed' && active.some((a) => a.id === s.sourceId && a.provider === GITHUB_MESSAGES_PROVIDER));
+    if (failed.length) {
+      const refusals = await (async () => {
+        const { held, statuses } = await githubAccounts(c);
+        const unasked = held.filter((h) => failed.some((f) => f.sourceId === h.source.id) && !statuses.find((a) => a.sourceId === h.source.id)?.refused);
+        for (const h of unasked) await checkGithub(c, h);
+        return unasked.length ? (await githubAccounts(c)).statuses : statuses;
+      })().catch(() => []);
+      for (const f of failed) if (refusals.find((a) => a.sourceId === f.sourceId)?.refused) f.error = GITHUB_REFUSES;
     }
     return c.json({ synced });
   });

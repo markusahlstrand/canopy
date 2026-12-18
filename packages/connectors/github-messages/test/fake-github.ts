@@ -6,6 +6,18 @@ export const TOKEN = 'github_pat_synthetic_for_tests_only';
 /** A second token of Maya's that reads only the repos in `FakeGithub.narrow`. */
 export const NARROW_TOKEN = 'github_pat_synthetic_narrow_for_tests';
 
+/** Another token on the fake: whose it is, the owner it was made for, and how GitHub treats it. */
+export interface FakeToken {
+  user?: User;
+  /** A fine-grained token: it reads this owner's repos, and public ones; `repos` narrows it further. */
+  owner?: string; repos?: string[];
+  /** Still waiting for the owner to approve it: nothing private, and nothing listed. */
+  pending?: boolean;
+  refused?: boolean;
+  /** As GitHub writes it: `2026-12-30 10:00:00 UTC`. */
+  expires?: string;
+}
+
 type User = { id: number; login: string; name: string | null };
 export const MAYA: User = { id: 1001, login: 'maya-example', name: 'Maya Example' };
 export const SAM: User = { id: 2002, login: 'sam-sample', name: 'Sam Sample' };
@@ -34,6 +46,8 @@ export class FakeGithub {
   afterAnswer: (request: string, url: URL) => void = () => {};
   /** The repos {@link NARROW_TOKEN} reads. */
   narrow = new Set<string>();
+  /** Tokens beside {@link TOKEN}, which reads everything. */
+  tokens = new Map<string, FakeToken>();
   private pushes = 0;
   /** Someone pushed to this repo: it moves to the top of `/user/repos?sort=pushed`. */
   push(repo: Repo) { repo.pushed = ++this.pushes; }
@@ -68,11 +82,11 @@ export class FakeGithub {
     return d;
   }
 
-  fetch = async (input: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}) => {
+  fetch = async (input: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): Promise<ReturnType<typeof answer>> => {
     const url = new URL(input);
     const request = `${init.method ?? 'GET'} ${url.host}${url.pathname}`;
     this.requests.push(request);
-    const answered = this.answer(url, init);
+    const answered = { ...this.answer(url, init), ...expiryHeader(this.tokens.get(bearer(init))?.expires) };
     this.afterAnswer(request, url);
     return answered;
   };
@@ -81,8 +95,10 @@ export class FakeGithub {
     if (this.requests.length > this.limitAfter) return answer(403, { message: 'API rate limit exceeded for user.' });
     if (url.host !== 'api.github.com') return answer(599, { message: 'unexpected host' });
     const narrow = init.headers?.authorization === `Bearer ${NARROW_TOKEN}`;
-    if (init.headers?.authorization !== `Bearer ${TOKEN}` && !narrow) return answer(401, { message: 'Bad credentials' });
-    const reads = (r: Repo) => r.readable && (!narrow || this.narrow.has(r.full_name));
+    const token = this.tokens.get(bearer(init));
+    if ((bearer(init) !== TOKEN && !narrow && !token) || token?.refused) return answer(401, { message: 'Bad credentials' });
+    const granted = (r: Repo) => !token?.pending && (!token?.owner || r.full_name.startsWith(`${token.owner}/`)) && (!token?.repos || token.repos.includes(r.full_name));
+    const reads = (r: Repo) => r.readable && (!narrow || this.narrow.has(r.full_name)) && (!token || !r.private || granted(r));
     const q = url.searchParams;
     const page = Number(q.get('page') ?? 1), perPage = Number(q.get('per_page') ?? 30);
     const paged = <T>(items: T[]) => items.slice((page - 1) * perPage, page * perPage);
@@ -90,8 +106,13 @@ export class FakeGithub {
     const path = url.pathname;
     let m: RegExpExecArray | null;
 
-    if (path === '/user') return answer(200, MAYA);
-    if (path === '/user/repos') return answer(200, paged([...this.repos].filter(reads).sort((a, b) => b.pushed - a.pushed).map(repoJson)));
+    if (path === '/user') return answer(200, token?.user ?? MAYA);
+    if ((m = /^\/users\/([^/]+)$/.exec(path))) {
+      const login = decodeURIComponent(m[1]!).toLowerCase();
+      const known = this.repos.map((r) => r.full_name.split('/')[0]!).find((o) => o.toLowerCase() === login);
+      return known ? answer(200, { id: ownerId(known), login: known }) : answer(404, { message: 'Not Found' });
+    }
+    if (path === '/user/repos') return answer(200, paged([...this.repos].filter((r) => reads(r) && !token?.pending).sort((a, b) => b.pushed - a.pushed).map(repoJson)));
     if (path === '/graphql') return answer(200, this.graphqlLimited ? { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } : this.graphql(JSON.parse(String(init.body)), reads));
     if ((m = /^\/repos\/([^/]+\/[^/]+)(\/.*)?$/.exec(path))) {
       const repo = this.repos.find((r) => r.full_name === decodeURIComponent(m![1]!));
@@ -180,8 +201,14 @@ export class FakeGithub {
 
 export const nodeId = node;
 
+const bearer = (init: { headers?: Record<string, string> }) => (init.headers?.authorization ?? '').replace(/^Bearer /, '');
+const expiryHeader = (expires?: string) => (expires ? { headers: new Headers({ 'github-authentication-token-expiration': expires }) } : {});
+/** An owner's id, invented from its name. */
+export const ownerId = (login: string) => [...login].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) % 1_000_003, 7);
+
 function repoJson(r: Repo) {
-  return { id: r.id, node_id: r.node_id, full_name: r.full_name, html_url: `https://github.com/${r.full_name}`, private: r.private, visibility: r.visibility, has_discussions: r.has_discussions, archived: r.archived ?? false };
+  const owner = r.full_name.split('/')[0]!;
+  return { owner: { id: ownerId(owner), login: owner }, id: r.id, node_id: r.node_id, full_name: r.full_name, html_url: `https://github.com/${r.full_name}`, private: r.private, visibility: r.visibility, has_discussions: r.has_discussions, archived: r.archived ?? false };
 }
 function issueJson(repo: Repo, i: Issue) {
   return {

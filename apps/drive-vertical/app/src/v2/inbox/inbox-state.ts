@@ -1,11 +1,17 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ApiError, createMessageInbox, getMessageInbox, type MessageInbox } from '../../api';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { ApiError, checkGithubAccount, createMessageInbox, getGithubAccounts, getMessageInbox, type GithubAccount, type MessageInbox } from '../../api';
 import { Space } from '../data';
 import { reason } from './approvals';
 
 export const PROVIDERS: Record<string, string> = { 'canopy.github': 'GitHub', 'canopy.slack': 'Slack' };
-export const count = (n: number, noun: string) => n + ' ' + noun + (n === 1 ? '' : 's');
+export const count = (n: number, noun: string) => n + ' ' + (n === 1 ? noun : noun.endsWith('y') ? noun.slice(0, -1) + 'ies' : noun + 's');
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
+/** A token this close to its end is worth a word; most are made for thirty days or more. */
+export const EXPIRY_NOTICE_DAYS = 14;
+/** Repositories the connector reads per token (`MAX_REPOS`). */
+export const GITHUB_REPO_LIMIT = 50;
 
 /**
  * What is known of the inbox, shared by everyone who shows it (the Inbox, and the GitHub and Slack
@@ -77,6 +83,37 @@ export function useMessageInbox(active: boolean) {
     }
   }
   return { inbox, error: error || lookError, making, make };
+}
+
+/**
+ * What each connected GitHub token is for and how it fares, by source id. Read again when an account
+ * changes. GitHub is asked about one that does not say its owner, or whose last read failed, once a
+ * visit: the app does not hold the token, so only the platform can ask.
+ */
+export function useGithubAccounts(space: Space, wanted: boolean): Map<string, GithubAccount> {
+  const [accounts, setAccounts] = useState<Map<string, GithubAccount>>(new Map());
+  const asked = useRef(new Set<string>());
+  const version = space.saveVersion;
+  useEffect(() => {
+    if (!wanted) return;
+    let stopped = false;
+    const show = (list: GithubAccount[]) => !stopped && setAccounts(new Map(list.map((a) => [a.sourceId, a])));
+    (async () => {
+      const { accounts } = await getGithubAccounts();
+      show(accounts);
+      const unsure = accounts.filter((a) => !a.refused && (!a.owner || a.failing) && !asked.current.has(a.sourceId));
+      if (!unsure.length || stopped) return;
+      for (const a of unsure) {
+        asked.current.add(a.sourceId);
+        await checkGithubAccount(a.sourceId);
+      }
+      show((await getGithubAccounts()).accounts);
+    })().catch(() => {}); // The rows stand without it: what is missing is the small print.
+    return () => {
+      stopped = true;
+    };
+  }, [wanted, version]);
+  return accounts;
 }
 
 /**
