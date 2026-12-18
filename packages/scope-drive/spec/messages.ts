@@ -141,7 +141,12 @@ export const removeMessageSourceInput = z.object({
 
 /** A source as its owner sees it. */
 export const messageSourceView = messageSourceFields.omit({ owner: true }).extend({
-  channels: z.number().int(), threads: z.number().int(), messages: z.number().int(),
+  /** Channels it reads now, and how many of them are not public. */
+  channels: z.number().int(), private_channels: z.number().int(),
+  /** Threads and messages shown under this source. */
+  threads: z.number().int(), messages: z.number().int(),
+  /** Threads it holds that another of the person's sources shows, because both read that repo. */
+  shown_elsewhere: z.number().int(),
 });
 
 export const listMessageThreadsInput = z.object({

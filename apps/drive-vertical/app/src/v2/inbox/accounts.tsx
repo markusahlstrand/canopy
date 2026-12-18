@@ -1,11 +1,12 @@
 import { useState } from 'react';
-import { connectGithub, connectSlack, disconnectMessageSource } from '../../api';
+import { connectSlack, disconnectMessageSource, type GithubAccount } from '../../api';
 import { slackAppManifest } from '@canopy/connector-slack-messages/manifest';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useRead } from '../data';
 import { Confirm, Empty, Loading, ReadError } from '../ui';
 import { reason } from './approvals';
-import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
+import { GithubForm, githubFacts, GithubNotices, needsToken } from './github';
+import { count, PROVIDERS, useGithubAccounts, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
 
 type Source = Awaited<ReturnType<DriveClient['messageSources']>>['sources'][number];
@@ -37,23 +38,24 @@ export function MessageAccounts({ provider, active }: { provider: MessageProvide
       ) : inbox && !inbox.ready ? (
         <Empty>Setting up your inbox…</Empty>
       ) : inbox ? (
-        <Accounts slug={inbox.slug} provider={provider} />
+        <Accounts slug={inbox.slug} provider={provider} active={active} />
       ) : null}
     </div>
   );
 }
 
-function Accounts({ slug, provider }: { slug: string; provider: MessageProvider }) {
+function Accounts({ slug, provider, active }: { slug: string; provider: MessageProvider; active: boolean }) {
   const space = useInboxSpace(slug);
   const sources = useRead(space, reads.messageSources({}));
   const list = (sources.data?.sources ?? []).filter(
     (s) => s.provider === PROVIDER_ID[provider] && (s.state === 'active' || (s.messages > 0 && !s.erased_at)),
   );
+  const github = useGithubAccounts(space, active && provider === 'github' && list.some((s) => s.state === 'active'));
   return (
     <>
       <ReadError space={space} name="Accounts" error={sources.error} />
       {list.map((source) => (
-        <Account key={source.id} space={space} source={source} />
+        <Account key={source.id} space={space} source={source} github={github.get(source.id)} />
       ))}
       {sources.loading ? (
         <Loading as="rows" rows={1}>Checking your connections…</Loading>
@@ -64,13 +66,15 @@ function Accounts({ slug, provider }: { slug: string; provider: MessageProvider 
   );
 }
 
-function Account({ space, source }: { space: Space; source: Source }) {
+function Account({ space, source, github }: { space: Space; source: Source; github?: GithubAccount }) {
   const [asking, setAsking] = useState(false);
+  const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState('');
   async function disconnect(keep: boolean) {
     setAsking(false);
     try {
       await disconnectMessageSource(source.id, keep);
+      setReplacing(false);
       space.saved();
       space.refresh();
     } catch (e) {
@@ -78,22 +82,47 @@ function Account({ space, source }: { space: Space; source: Source }) {
     }
   }
   const provider = PROVIDERS[source.provider] ?? source.provider;
+  const active = source.state === 'active';
+  const tokened = active && source.provider === PROVIDER_ID.github;
   return (
     <div className="row account">
       <div className="grow">
         {source.account_label ?? 'connecting…'}
         {source.receiver_name && <span className="muted"> · reads as {source.receiver_name}</span>}
+        {tokened && <small>{githubFacts(github, source.channels)}</small>}
         <small>
-          {source.state === 'active' ? '' : 'Disconnected · '}
+          {active ? '' : 'Disconnected · '}
           {count(source.threads, 'conversation')} · {count(source.messages, 'message')}
+          {!!source.shown_elsewhere && ` · ${source.shown_elsewhere} more shown under another connection`}
           {source.last_landed_at && ' · updated ' + when(source.last_landed_at)}
         </small>
+        {tokened && github && <GithubNotices space={space} github={github} repos={source.channels} landed={!!source.last_landed_at} />}
         {error && <div role="alert">{error}</div>}
       </div>
-      {source.state === 'active' && (
-        <wa-button appearance="outlined" size="small" onClick={() => setAsking(true)}>
-          Disconnect
-        </wa-button>
+      {active && (
+        <div className="tools">
+          {tokened && !replacing && (
+            <wa-button
+              appearance={needsToken(github) ? 'accent' : 'outlined'}
+              variant={needsToken(github) ? 'brand' : 'neutral'}
+              size="small"
+              onClick={() => setReplacing(true)}
+            >
+              Replace token
+            </wa-button>
+          )}
+          <wa-button appearance="outlined" size="small" onClick={() => setAsking(true)}>
+            Disconnect
+          </wa-button>
+        </div>
+      )}
+      {tokened && replacing && (
+        <GithubForm
+          space={space}
+          replaces={source.id}
+          {...(github?.owner && github.owner !== 'all' ? { owner: github.owner } : {})}
+          onClose={() => setReplacing(false)}
+        />
       )}
       {asking && (
         <Confirm
@@ -102,7 +131,10 @@ function Account({ space, source }: { space: Space; source: Source }) {
           onConfirm={() => disconnect(false)}
           onClose={() => setAsking(false)}
         >
-          <p>Canopy stops reading this account and erases what it copied. Nothing changes in {provider}.</p>
+          <p>
+            Canopy stops reading this account and erases what it copied
+            {tokened ? ', except from repositories another of your tokens reads' : ''}. Nothing changes in {provider}.
+          </p>
           <wa-button appearance="plain" size="small" onClick={() => disconnect(true)}>
             Disconnect but keep what was copied
           </wa-button>
@@ -135,9 +167,7 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
     setSaving(true);
     setError('');
     try {
-      const backfillDays = Number(days);
-      if (provider === 'github') await connectGithub({ token: field('token'), backfillDays });
-      else await connectSlack({ botToken: field('botToken'), ...(field('userToken') ? { userToken: field('userToken') } : {}), backfillDays });
+      await connectSlack({ botToken: field('botToken'), ...(field('userToken') ? { userToken: field('userToken') } : {}), backfillDays: Number(days) });
       close();
       space.saved();
       space.refresh();
@@ -151,11 +181,12 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
     return (
       <div className="row">
         <wa-button appearance="outlined" size="small" onClick={() => setOpen(true)}>
-          {first ? 'Connect ' + name : 'Connect another ' + name + ' account'}
+          {first ? 'Connect ' + name : provider === 'github' ? 'Connect another GitHub token' : 'Connect another Slack account'}
         </wa-button>
       </div>
     );
-  const ready = provider === 'github' ? field('token').length >= 20 : field('botToken').startsWith('xoxb-');
+  if (provider === 'github') return <GithubForm space={space} onClose={close} />;
+  const ready = field('botToken').startsWith('xoxb-');
   return (
     <form
       className="connect"
@@ -164,52 +195,32 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
         submit();
       }}
     >
-      {provider === 'github' ? (
-        <>
-          <p>
-            Create a{' '}
-            <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">
-              fine-grained token
-            </a>{' '}
-            with read-only access to Issues, Pull requests, Discussions and Metadata, for the repositories you want here.
-            Canopy reads only what that token can read.
-          </p>
-          <p className="hint">
-            An organization may block fine-grained tokens or ask an owner to approve one before it reads that organization's
-            repositories. Until then, Canopy sees only your own.
-          </p>
-          <wa-input type="password" label="GitHub token" autocomplete="off" value={fields.token ?? ''} disabled={saving} onInput={set('token')} />
-        </>
-      ) : (
-        <>
-          <ol>
-            <li>
-              At{' '}
-              <a href="https://api.slack.com/apps" target="_blank" rel="noopener">
-                api.slack.com/apps
-              </a>
-              , choose Create New App → From a manifest, pick your workspace, and paste this. It only asks to read.
-              <pre className="manifest">{MANIFEST}</pre>
-            </li>
-            <li>
-              Install it to your workspace, and invite it to the channels you want here (<code>/invite @Canopy</code>).
-            </li>
-            <li>
-              Paste its Bot User OAuth Token. To include your own direct messages and the private channels you are in, paste
-              your User OAuth Token too; it is used for nothing else.
-            </li>
-          </ol>
-          <wa-input type="password" label="Bot token (xoxb-…)" autocomplete="off" value={fields.botToken ?? ''} disabled={saving} onInput={set('botToken')} />
-          <wa-input
-            type="password"
-            label="Your user token for direct messages and private channels (xoxp-…, optional)"
-            autocomplete="off"
-            value={fields.userToken ?? ''}
-            disabled={saving}
-            onInput={set('userToken')}
-          />
-        </>
-      )}
+      <ol>
+        <li>
+          At{' '}
+          <a href="https://api.slack.com/apps" target="_blank" rel="noopener">
+            api.slack.com/apps
+          </a>
+          , choose Create New App → From a manifest, pick your workspace, and paste this. It only asks to read.
+          <pre className="manifest">{MANIFEST}</pre>
+        </li>
+        <li>
+          Install it to your workspace, and invite it to the channels you want here (<code>/invite @Canopy</code>).
+        </li>
+        <li>
+          Paste its Bot User OAuth Token. To include your own direct messages and the private channels you are in, paste
+          your User OAuth Token too; it is used for nothing else.
+        </li>
+      </ol>
+      <wa-input type="password" label="Bot token (xoxb-…)" autocomplete="off" value={fields.botToken ?? ''} disabled={saving} onInput={set('botToken')} />
+      <wa-input
+        type="password"
+        label="Your user token for direct messages and private channels (xoxp-…, optional)"
+        autocomplete="off"
+        value={fields.userToken ?? ''}
+        disabled={saving}
+        onInput={set('userToken')}
+      />
       <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>
         <wa-option value="30">The last month</wa-option>
         <wa-option value="90">The last three months</wa-option>
