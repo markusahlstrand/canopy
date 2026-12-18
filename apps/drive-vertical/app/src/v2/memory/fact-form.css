@@ -1,0 +1,49 @@
+fieldset.fact-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  max-width: 44rem;
+  min-width: 0;
+  gap: var(--wa-space-m);
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.fact-form legend {
+  padding: 0;
+  margin-bottom: var(--wa-space-s);
+  font-weight: 600;
+}
+.fact-form label {
+  min-width: 0;
+}
+.fact-form :is(select, input) {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--wa-space-xs);
+}
+.fact-form > :is(div, small) {
+  grid-column: 1 / -1;
+}
+
+.fact-form :is(select, input) {
+  display: block;
+  padding: var(--wa-space-s);
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+}
+.source-actions {
+  margin-block: var(--wa-space-s);
+  min-width: 0;
+}
+.source-actions p {
+  margin: var(--wa-space-s) 0;
+}
+.source-actions wa-button {
+  max-width: 100%;
+}
+.source-actions wa-button::part(label) {
+  white-space: normal;
+}

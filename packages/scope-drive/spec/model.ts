@@ -34,7 +34,7 @@ export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './graph.js';
 export * from './names.js';
-import { documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
+import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
   calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, taskSettings, updatedTask,
@@ -1278,6 +1278,28 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ changed: z.number().int(), claims: z.array(graphClaim) }),
     http: { method: 'POST', path: '/files/{fileId}/graph/decisions' },
   },
+  'drive/correct-graph-fact': {
+    summary: 'Correct a fact from a document or undo a correction',
+    permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
+    input: z.object({
+      fileId: z.string(),
+      edit: z.discriminatedUnion('action', [
+        z.object({ action: z.literal('add'), versionId: z.string(), fact: manualFact }),
+        z.object({ action: z.literal('change'), versionId: z.string(), claimId: z.string(), expected: z.string(), fact: manualFact }),
+        z.object({ action: z.enum(['source', 'false', 'undoEarlier']), claimId: z.string(), expected: z.string() }),
+        z.object({ action: z.literal('undo'), groupId: z.string() }),
+      ]),
+    }),
+    output: z.object({ undoId: z.string().optional() }),
+    http: { method: 'POST', path: '/files/{fileId}/graph/correct' },
+  },
+  'drive/remove-graph-entity': {
+    summary: 'Remove an entity from Memory or undo its removal',
+    permission: 'drive:write',
+    input: z.object({ entityId: z.string(), expected: z.string(), undo: z.boolean().optional() }),
+    output: z.object({ undoId: z.string().optional() }),
+    http: { method: 'POST', path: '/graph/entities/{entityId}/remove' },
+  },
   /** The space's review queue: open statements from readable files, prioritized for review. */
   'drive/graph-suggestions': {
     summary: 'List open graph suggestions',
@@ -1293,7 +1315,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ entityId: z.string(), depth: z.number().int().min(1).max(4).optional(), profile: z.boolean().optional() }),
     output: z.object({
       entity: graphEntity, claims: z.array(graphClaim), connections: z.array(graphConnection),
-      appearances: z.array(graphClaim).optional(),
+      appearances: z.array(graphClaim).optional(), removalToken: z.string().optional(),
     }),
     http: { method: 'GET', path: '/graph/entities/{entityId}' },
   },

@@ -169,6 +169,7 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
     // A version id that is not the file's: the allowed half is then refused as a conflict, after
     // the permission check the pair measures.
     'drive/record-graph-suggestions': { versionId: 'conformance', extractedBy: 'conformance', entities: [], claims: [] },
+    'drive/correct-graph-fact': { edit: { action: 'undo', groupId: 'conformance' } },
     'drive/decide-graph-claims': { claimIds: ['conformance'], decision: 'reject' },
     'drive/record-file-origin': { flowId: 'conformance', sourceScope: 'conformance', sourceFileId: 'conformance', sourceVersionId: 'conformance' },
     // The `external` branch on purpose: a `blob` version names an attachment the
