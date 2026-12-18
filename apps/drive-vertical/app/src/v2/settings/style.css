@@ -2,6 +2,10 @@
   display: grid;
   gap: 38px;
   max-width: 62rem;
+  /* A wide child (the Slack app manifest) scrolls in its own box, not the page. */
+  > * {
+    min-width: 0;
+  }
   .settings-group > h2,
   .settings-group > h3 {
     display: flex;

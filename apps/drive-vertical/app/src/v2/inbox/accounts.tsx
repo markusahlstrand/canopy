@@ -1,0 +1,227 @@
+import { useState } from 'react';
+import { connectGithub, connectSlack, disconnectMessageSource } from '../../api';
+import { slackAppManifest } from '@canopy/connector-slack-messages/manifest';
+import type { DriveClient } from '../api.generated';
+import { reads, type Space, useRead } from '../data';
+import { Confirm, Empty, ReadError } from '../ui';
+import { reason } from './approvals';
+import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
+import './style.css';
+
+type Source = Awaited<ReturnType<DriveClient['messageSources']>>['sources'][number];
+export type MessageProvider = 'github' | 'slack';
+
+const PROVIDER_ID: Record<MessageProvider, string> = { github: 'canopy.github', slack: 'canopy.slack' };
+const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
+const MANIFEST = JSON.stringify(slackAppManifest(), null, 2);
+
+/**
+ * One provider's accounts, for Settings → Your connections: which are connected and who each reads
+ * as, disconnecting one (erasing what was copied, or keeping it), and connecting another. What they
+ * bring in lands in the person's own inbox, which is made on first use; the Inbox shows it.
+ */
+export function MessageAccounts({ provider, active }: { provider: MessageProvider; active: boolean }) {
+  const { inbox, error, making, make } = useMessageInbox(active);
+  return (
+    <div className="message-accounts">
+      {error && <p role="alert">{error}</p>}
+      {inbox === undefined && !error ? null : inbox === null ? (
+        <div className="row">
+          <div className="grow">What you connect lands in your own inbox, which nobody else in Canopy can read.</div>
+          <wa-button variant="brand" size="small" disabled={making} onClick={make}>
+            Set up
+          </wa-button>
+        </div>
+      ) : inbox && !inbox.ready ? (
+        <Empty>Setting up your inbox…</Empty>
+      ) : inbox ? (
+        <Accounts slug={inbox.slug} provider={provider} />
+      ) : null}
+    </div>
+  );
+}
+
+function Accounts({ slug, provider }: { slug: string; provider: MessageProvider }) {
+  const space = useInboxSpace(slug);
+  const sources = useRead(space, reads.messageSources({}));
+  const list = (sources.data?.sources ?? []).filter(
+    (s) => s.provider === PROVIDER_ID[provider] && (s.state === 'active' || (s.messages > 0 && !s.erased_at)),
+  );
+  return (
+    <>
+      <ReadError space={space} name="Accounts" error={sources.error} />
+      {list.map((source) => (
+        <Account key={source.id} space={space} source={source} />
+      ))}
+      <Connect space={space} provider={provider} first={!list.length} />
+    </>
+  );
+}
+
+function Account({ space, source }: { space: Space; source: Source }) {
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState('');
+  async function disconnect(keep: boolean) {
+    setAsking(false);
+    try {
+      await disconnectMessageSource(source.id, keep);
+      space.saved();
+      space.refresh();
+    } catch (e) {
+      setError(reason(e));
+    }
+  }
+  const provider = PROVIDERS[source.provider] ?? source.provider;
+  return (
+    <div className="row account">
+      <div className="grow">
+        {source.account_label ?? 'connecting…'}
+        {source.receiver_name && <span className="muted"> · reads as {source.receiver_name}</span>}
+        <small>
+          {source.state === 'active' ? '' : 'Disconnected · '}
+          {count(source.threads, 'conversation')} · {count(source.messages, 'message')}
+          {source.last_landed_at && ' · updated ' + when(source.last_landed_at)}
+        </small>
+        {error && <div role="alert">{error}</div>}
+      </div>
+      {source.state === 'active' && (
+        <wa-button appearance="outlined" size="small" onClick={() => setAsking(true)}>
+          Disconnect
+        </wa-button>
+      )}
+      {asking && (
+        <Confirm
+          title={'Disconnect ' + provider + ' ' + (source.account_label ?? '')}
+          confirm="Disconnect and erase"
+          onConfirm={() => disconnect(false)}
+          onClose={() => setAsking(false)}
+        >
+          <p>Canopy stops reading this account and erases what it copied. Nothing changes in {provider}.</p>
+          <wa-button appearance="plain" size="small" onClick={() => disconnect(true)}>
+            Disconnect but keep what was copied
+          </wa-button>
+        </Confirm>
+      )}
+    </div>
+  );
+}
+
+/** Connect an account of this provider: its few fields, and how far back to start. */
+function Connect({ space, provider, first }: { space: Space; provider: MessageProvider; first: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [fields, setFields] = useState<Record<string, string>>({});
+  const [days, setDays] = useState('90');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const name = provider === 'github' ? 'GitHub' : 'Slack';
+  const field = (key: string) => (fields[key] ?? '').trim();
+  // Read now: the event's target is gone by the time React runs the update.
+  const set = (key: string) => (e: Event) => {
+    const typed = value(e);
+    setFields((f) => ({ ...f, [key]: typed }));
+  };
+  const close = () => {
+    setOpen(false);
+    setFields({});
+    setError('');
+  };
+  async function submit() {
+    setSaving(true);
+    setError('');
+    try {
+      const backfillDays = Number(days);
+      if (provider === 'github') await connectGithub({ token: field('token'), backfillDays });
+      else await connectSlack({ botToken: field('botToken'), ...(field('userToken') ? { userToken: field('userToken') } : {}), backfillDays });
+      close();
+      space.saved();
+      space.refresh();
+    } catch (e) {
+      setError(reason(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  if (!open)
+    return (
+      <div className="row">
+        <wa-button appearance="outlined" size="small" onClick={() => setOpen(true)}>
+          {first ? 'Connect ' + name : 'Connect another ' + name + ' account'}
+        </wa-button>
+      </div>
+    );
+  const ready = provider === 'github' ? field('token').length >= 20 : field('botToken').startsWith('xoxb-');
+  return (
+    <form
+      className="connect"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      {provider === 'github' ? (
+        <>
+          <p>
+            Create a{' '}
+            <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">
+              fine-grained token
+            </a>{' '}
+            with read-only access to Issues, Pull requests, Discussions and Metadata, for the repositories you want here.
+            Canopy reads only what that token can read.
+          </p>
+          <p className="hint">
+            An organization may block fine-grained tokens or ask an owner to approve one before it reads that organization's
+            repositories. Until then, Canopy sees only your own.
+          </p>
+          <wa-input type="password" label="GitHub token" autocomplete="off" value={fields.token ?? ''} disabled={saving} onInput={set('token')} />
+        </>
+      ) : (
+        <>
+          <ol>
+            <li>
+              At{' '}
+              <a href="https://api.slack.com/apps" target="_blank" rel="noopener">
+                api.slack.com/apps
+              </a>
+              , choose Create New App → From a manifest, pick your workspace, and paste this. It only asks to read.
+              <pre className="manifest">{MANIFEST}</pre>
+            </li>
+            <li>
+              Install it to your workspace, and invite it to the channels you want here (<code>/invite @Canopy</code>).
+            </li>
+            <li>
+              Paste its Bot User OAuth Token. To include your own direct messages and the private channels you are in, paste
+              your User OAuth Token too; it is used for nothing else.
+            </li>
+          </ol>
+          <wa-input type="password" label="Bot token (xoxb-…)" autocomplete="off" value={fields.botToken ?? ''} disabled={saving} onInput={set('botToken')} />
+          <wa-input
+            type="password"
+            label="Your user token for direct messages and private channels (xoxp-…, optional)"
+            autocomplete="off"
+            value={fields.userToken ?? ''}
+            disabled={saving}
+            onInput={set('userToken')}
+          />
+        </>
+      )}
+      <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>
+        <wa-option value="30">The last month</wa-option>
+        <wa-option value="90">The last three months</wa-option>
+        <wa-option value="365">The last year</wa-option>
+      </wa-select>
+      {error && <p role="alert">{error}</p>}
+      <div className="tools">
+        <wa-button appearance="outlined" size="small" disabled={saving} onClick={close}>
+          Cancel
+        </wa-button>
+        <wa-button variant="brand" size="small" type="submit" disabled={saving || !ready}>
+          Connect {name}
+        </wa-button>
+      </div>
+    </form>
+  );
+}
+
+/** The panels Settings → Your connections draws (`settings/connections.ts`). */
+export const GithubConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="github" active={active} />;
+export const SlackConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="slack" active={active} />;

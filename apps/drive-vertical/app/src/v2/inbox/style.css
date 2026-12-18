@@ -59,14 +59,14 @@
   font-size: var(--wa-font-size-s);
   color: var(--wa-color-text-quiet);
 }
-.inbox-messages .connect,
+.message-accounts .connect,
 .inbox-messages .search {
   display: flex;
   flex-direction: column;
   gap: var(--wa-space-s);
   margin-top: var(--wa-space-m);
 }
-.inbox-messages .connect .hint {
+.message-accounts .connect .hint {
   margin: 0;
   font-size: var(--wa-font-size-s);
   color: var(--wa-color-text-quiet);
@@ -82,19 +82,38 @@
   white-space: pre-wrap;
   margin: var(--wa-space-2xs) 0 0;
 }
-.inbox-messages .connect-choice {
-  align-items: center;
-  gap: var(--wa-space-xs);
-}
-.inbox-messages .connect ol {
+.message-accounts .connect ol {
   margin: 0;
   padding-inline-start: 1.25rem;
 }
-.inbox-messages .manifest {
+.message-accounts .manifest {
   max-height: 12rem;
   overflow: auto;
   font-size: var(--wa-font-size-xs);
   background: var(--wa-color-neutral-fill-quiet);
   padding: var(--wa-space-xs);
   border-radius: var(--wa-border-radius-s);
+}
+.message-accounts {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.message-accounts .connect,
+.message-accounts .connect li {
+  min-width: 0;
+}
+.message-accounts [role='alert'] {
+  color: var(--wa-color-danger-on-quiet);
+}
+.message-accounts .account small {
+  display: block;
+  color: var(--wa-color-text-quiet);
+}
+.message-accounts .connect .tools {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--wa-space-xs);
+}
+.inbox-messages .connections-link {
+  margin: var(--wa-space-m) 0 0;
 }

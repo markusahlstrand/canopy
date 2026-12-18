@@ -1,4 +1,4 @@
-import { useId } from 'react';
+import { useEffect, useId } from 'react';
 import { Check, Database, ExternalLink, Plug, UserRound } from 'lucide-react';
 import { reads, useActive, useReads, type SectionProps } from '../data';
 import { ReadError } from '../ui';
@@ -164,6 +164,12 @@ const providerName = (id: string) => PROVIDERS[id] ?? id.replace(/^canopy\./, ''
 function DataSources({ visible }: { visible: SectionProps['visible'] }) {
   const active = useActive();
   const sources = useReads(active ? visible : [], reads.getSource());
+  // Opened at one connection (the Inbox links to `#connection-github`): show it.
+  useEffect(() => {
+    if (!active || !location.hash.startsWith('#connection-')) return;
+    const frame = requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' }));
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
   return (
     <section aria-labelledby="settings-sources" className="settings-group">
       <h2 id="settings-sources">
