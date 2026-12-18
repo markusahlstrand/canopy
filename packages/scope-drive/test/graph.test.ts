@@ -1868,4 +1868,89 @@ describe('employment across sources', () => {
       expect((await current('worksFor')).id).toBe(link.id);
       expect((await current('jobTitle')).employer?.id).toBe(entityId);
     });
+
+  it.each(['import','correct and undo','reject','replace','assign','merge'] as const)(
+    'allows %s with two existing current titles when no conflict grows', async action => {
+      const w = await world();
+      const f = await w.upload('programme.txt');
+      await w.record(f,title('Alba Fern','Curator','Fern Studio'));
+      await w.decide(f.id,(await w.claims(f.id)).map(c=>c.id),'accept');
+      const other = await w.upload('roster.txt');
+      await w.record(other,title('Alba Fern','Designer'));
+      // Reproduce pre-migration data which a guarded decision would now refuse.
+      w.database().prepare("UPDATE graph_claims SET status='accepted' WHERE file_id=? AND predicate='jobTitle'").run(other.id);
+      const rows = await w.claims(f.id);
+      const job = rows.find(c=>c.predicate==='jobTitle')!;
+      const link = rows.find(c=>c.predicate==='worksFor')!;
+      const id = (node:GraphClaim['subject']) => node.kind==='entity' ? node.entity.id : '';
+      const correct = (edit:unknown) => w.human.invoke<{undoId:string}>('drive/correct-graph-fact',{fileId:f.id,edit});
+      const current = async () => (await w.human.invoke<{claims:GraphClaim[]}>('drive/graph-entity',
+        {entityId:id(job.subject),profile:true})).claims.filter(c=>c.predicate==='jobTitle' && c.status==='accepted');
+      expect(await current()).toHaveLength(2);
+      if (action === 'correct and undo') {
+        await expect(correct({action:'add',versionId:f.versionId,fact:{
+          subject:{kind:'existing',id:id(job.subject)},predicate:'jobTitle',
+          object:{kind:'value',value:'Director'},validTime:null,
+        }})).rejects.toMatchObject({code:'conflict'});
+        expect(await current()).toHaveLength(2);
+        const change = await correct({action:'change',claimId:link.id,expected:link.editToken,versionId:f.versionId,
+          fact:{subject:{kind:'existing',id:id(link.subject)},predicate:'worksFor',
+            object:{kind:'existing',id:id(link.object)},validTime:'2025-01-03'}});
+        await correct({action:'undo',groupId:change.undoId});
+        expect((await w.claims(f.id)).find(c=>c.id===link.id)?.status).toBe('accepted');
+      } else if (action === 'assign' || action === 'reject') {
+        await correct({action:action==='assign'?'employer':'false',claimId:job.id,expected:job.editToken,
+          ...(action==='assign'?{evidence:link.id}:{})});
+        if (action==='assign') expect((await current()).find(c=>c.id===job.id)?.employer?.id).toBe(id(link.object));
+        else expect((await w.claims(f.id)).find(c=>c.id===job.id)?.status).toBe('rejected');
+      } else if (action === 'merge') {
+        const copies = [];
+        for (const name of ['A Fern','Alba F']) {
+          const doc = await w.upload(name+'.txt');
+          await w.record(doc,title(name,'Curator'));
+          copies.push(id((await w.claims(doc.id))[0]!.subject));
+        }
+        await w.human.invoke('drive/merge-graph-entities',{entityId:id(job.subject),mergeIds:copies});
+      } else {
+        const doc = await w.upload('report.txt');
+        if (action === 'replace') {
+          await w.record(doc,title('Alba Fern','Director'));
+          const pending = (await w.claims(doc.id))[0]!;
+          await w.human.invoke('drive/decide-graph-claims',{...guarded(doc.id,[pending]),replaceCurrent:true});
+          expect(await current()).toMatchObject([{id:pending.id}]);
+        } else {
+          const data = title('Alba Fern','Curator','Fern Studio');
+          await w.record(doc,{...data,claims:[...data.claims,{subject:'p',predicate:'email',object:{value:'team@example.org'}}]});
+          const imported = await w.claims(doc.id);
+          expect(imported.find(c=>c.predicate==='worksFor')?.status).toBe('accepted');
+          expect(imported.find(c=>c.predicate==='email')?.status).toBe('suggested');
+          expect(imported.find(c=>c.predicate==='jobTitle')?.status).toBe('accepted');
+        }
+      }
+      expect(new Set((await current()).map(c=>triple(c))).size).toBe(['reject','replace'].includes(action)?1:2);
+    });
+
+  it('leaves automatic employment pending if it would reactivate competing titles, without losing other facts', async () => {
+    const w=await setup();
+    // A previous decision removed the only employment evidence in the first
+    // file. Another document now holds a different title for the same employer.
+    w.database().prepare("UPDATE graph_claims SET status='superseded' WHERE file_id=? AND predicate='worksFor'").run(w.job.fileId);
+    const second=await w.upload('promotion.txt');
+    await w.record(second,title('Alba Fern','Director','Fern Studio'));
+    const rows=await w.claims(second.id);
+    // Seed the accepted assignment without replacing the dormant one.
+    w.database().prepare("UPDATE graph_claims SET status='accepted' WHERE file_id=?").run(second.id);
+    const link=rows.find(c=>c.predicate==='worksFor')!;
+    const role=rows.find(c=>c.predicate==='jobTitle')!;
+    const live=(await w.claims(second.id)).find(c=>c.id===role.id)!;
+    await w.human.invoke('drive/correct-graph-fact',{fileId:second.id,edit:{action:'employer',
+      claimId:role.id,expected:live.editToken,evidence:link.id}});
+    const file=await w.upload('team.txt','revision');
+    const data=title('Alba Fern','Curator','Fern Studio');
+    await w.record(file,{...data,claims:[data.claims[1]!,{subject:'p',predicate:'email',object:{value:'studio@example.org'}}]});
+    const added=(await w.claims(file.id)).filter(c=>c.versionId===file.versionId);
+    expect(added.find(c=>c.predicate==='worksFor')?.status).toBe('suggested');
+    expect(added.find(c=>c.predicate==='email')?.status).toBe('suggested');
+    expect((await w.claims(file.id)).find(c=>c.id===w.job.id)?.employer).toBeUndefined();
+  });
 });

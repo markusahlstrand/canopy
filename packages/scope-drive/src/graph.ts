@@ -155,30 +155,47 @@ function setAssignment(ctx: OperationContext, id: string, value: Assignment | nu
     [id, value.employer_entity_id, value.evidence_claim_id, value.actor, value.recorded_at]);
 }
 
-// Run inside the write transaction, after all evidence changes. A refusal
-// rolls back the operation. Do not disclose a title or a hidden source.
-function checkTitles(ctx: OperationContext, changed: Iterable<ClaimRow>, entityId?: string) {
-  const people = new Set<string>();
-  for (const row of changed)
-    if (row.predicate === 'worksFor' || row.predicate === 'jobTitle') people.add(row.subject_id);
-  if (entityId) {
-    people.add(entityId);
+const affectsTitle = (predicate: string) => predicate === 'worksFor' || predicate === 'jobTitle';
+
+// Capture only the affected people's current values before writing. Legacy
+// conflicts may shrink or remain unchanged, but never gain a competing value.
+function titleGuard(ctx: OperationContext, changed: Iterable<{predicate: string; subject_id: string}>, entities: string[] = []) {
+  const people = new Set(entities);
+  for (const row of changed) if (affectsTitle(row.predicate)) people.add(row.subject_id);
+  for (const id of entities) {
     for (const row of ctx.sql.query<{subject_id:string}>(`SELECT DISTINCT subject_id FROM graph_claims
-      WHERE object_entity_id=? AND predicate='worksFor' AND status='accepted'`, [entityId]))
+      WHERE object_entity_id=? AND predicate='worksFor' AND status='accepted'`, [id]))
       people.add(row.subject_id);
   }
-  for (const person of people) {
-    const current = new Map<string | undefined, string | null>();
-    for (const title of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity'
-      AND subject_id=? AND predicate='jobTitle' AND status='accepted' AND ${retained()}`, [person])) {
-      const company = employerId(ctx,title);
-      if (current.has(company) && current.get(company) !== title.object_value)
-        throw substratError('conflict', company
-          ? 'This would leave two current titles at one employer. Review the current title at that employer and reassign or correct it first.'
-          : 'This would leave two unassigned titles. Assign the current unassigned title to its employer or correct it first.');
-      current.set(company, title.object_value);
+  const snapshot = () => {
+    const groups = new Map<string, { person: string; company?: string; values: Set<string> }>();
+    for (const person of people) {
+      for (const title of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity'
+        AND subject_id=? AND predicate='jobTitle' AND status='accepted' AND ${retained()}`, [person])) {
+        const company = employerId(ctx,title);
+        const key = JSON.stringify([person,company]);
+        if (!groups.has(key)) groups.set(key,{person,company,values:new Set()});
+        groups.get(key)!.values.add(title.object_value!);
+      }
     }
-  }
+    return groups;
+  };
+  const before = snapshot();
+  // Compare each original group separately, even when a merge renames its
+  // person or employer. Unioning them would hide newly introduced conflicts.
+  const canonical = (id?: string) => id && entities.includes(id) ? entities[0] : id;
+  return (automatic = false) => {
+    for (const {person,company,values} of snapshot().values()) {
+      if (values.size < 2 || [...before.values()].some(old =>
+        canonical(old.person) === person && canonical(old.company) === company &&
+        [...values].every(value => old.values.has(value)))) continue;
+      if (automatic) return false;
+      throw substratError('conflict', company
+        ? 'This would leave competing titles at one employer. Review the current title at that employer and reassign or correct it first.'
+        : 'This would leave competing unassigned titles. Assign the current unassigned title to its employer or correct it first.');
+    }
+    return true;
+  };
 }
 
 function replacements(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) }): ClaimRow[] {
@@ -383,7 +400,8 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   const id = subject?.id ?? fileId;
   const value = object.kind === 'entity' ? null : object.value;
   // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
-  const single = predicateById(fact.predicate)?.cardinality === 'single';
+  // The title guard checks the complete resulting set, including legacy conflicts.
+  const single = fact.predicate !== 'jobTitle' && predicateById(fact.predicate)?.cardinality === 'single';
   // Keep the same-version duplicate guard literal. Only confirmed spellings
   // supported by evidence readable to this caller share a current value.
   const equivalents = fact.predicate === 'address' && value
@@ -486,7 +504,6 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     }
     const equivalents = before?.predicate === 'address' && before.object_value
       ? (await addressBook(ctx, readable).group(before.object_value)).spellings : [];
-    const context = before && 'assignment' in before ? { employer: before.assignment?.employer_entity_id } : undefined;
     if (before?.assignment) {
       const link = ctx.sql.query<{id:string}>(`SELECT id FROM graph_claims WHERE file_id=? AND subject_id=?
         AND predicate='worksFor' AND object_entity_id=? AND status='accepted' AND ${retained()}
@@ -495,11 +512,12 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       if (!link) throw editConflict();
       before.assignment.evidence_claim_id = link.id;
     }
-    if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }, equivalents, context).some(c =>
+    if (before?.status === 'accepted' && before.predicate !== 'jobTitle' && replacements(ctx, { ...before, status: 'suggested' }, equivalents).some(c =>
       !rows.some(r => r.claim_id === c.id))) throw editConflict();
     restore.set(row.claim_id, before);
   }
   if (earlierId && !restore.has(earlierId)) throw editConflict();
+  const checkTitles = titleGuard(ctx,affected);
   for (const [id, before] of restore) {
     if (before && 'assignment' in before) setAssignment(ctx,id,before.assignment ?? null);
     if (before) ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
@@ -518,7 +536,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     }
     ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [row.id]);
   }
-  checkTitles(ctx,affected);
+  checkTitles();
   ctx.sql.exec('UPDATE graph_edits SET undone_at = ?, undone_by = ? WHERE group_id = ? AND claim_id IN (SELECT value FROM json_each(?))',
     [ctx.now(), ctx.principal, group, JSON.stringify([...restore.keys()])]);
 }
@@ -679,7 +697,6 @@ export const graphHandlers = {
 
     const validTime = input.validTime && normalizeValue('date', input.validTime)?.value || null;
     let suggested = 0, corroborated = 0;
-    const employment: ClaimRow[] = [];
     const locations: string[] = [];
     const seen = new Set<string>();
     const readable = readability(ctx);
@@ -710,28 +727,31 @@ export const graphHandlers = {
         `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
           AND status = 'accepted' AND valid_time > ? AND ${retained()}`, [subjectType, subjectId, c.predicate, validTime],
       ).some(s => !employerId(ctx,s));
-      const status = peers.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
+      let status = peers.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
         : peers.some(s => s.status === 'rejected' && s.decided_by !== 'auto:rejected-before') && !historical ? 'rejected' : 'suggested';
       const decidedBy = status === 'accepted' ? 'auto:corroborates' : status === 'superseded' ? 'auto:earlier'
         : status === 'rejected' ? 'auto:rejected-before' : null;
       const claimId = ulid();
+      const safe = status === 'accepted' && affectsTitle(c.predicate)
+        ? titleGuard(ctx,[{subject_id:subjectId,predicate:c.predicate}]) : undefined;
       ctx.sql.exec(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_entity_id, object_kind, object_value,
           file_id, version_id, quote, confidence, extracted_by, valid_time, ingest_time, status, decided_by, decided_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [claimId, subjectType, subjectId, c.predicate, objectEntity, objectKind, objectValue,
         input.fileId, input.versionId, c.quote, c.confidence, input.extractedBy, validTime, now, status, decidedBy, decidedBy ? now : null]);
+      // An automatic corroboration must not abort the document import.
+      if (safe && !safe(true)) {
+        ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=NULL, decided_at=NULL WHERE id=?", [claimId]);
+        status = 'suggested';
+      }
       if (status === 'suggested' && c.predicate === 'address' && await reconcileAddress(ctx,claimById(ctx,claimId)!,book,readable)) {
         if (claimById(ctx,claimId)!.status === 'accepted') corroborated++;
       } else if (status === 'suggested' && needsReview(c.predicate)) {
         if (c.predicate === 'location' && objectEntity) locations.push(objectEntity);
         else if (c.predicate !== 'jobTitle' || !documentRole(objectValue ?? '')) suggested++;
       }
-      if (status === 'accepted') {
-        corroborated++;
-        if (c.predicate === 'worksFor' || c.predicate === 'jobTitle') employment.push(claimById(ctx,claimId)!);
-      }
+      if (status === 'accepted') corroborated++;
     }
-    checkTitles(ctx,employment);
     pruneEntities(ctx);
     const policy = reviewPolicy(ctx);
     for (const id of locations) if (!await policy.geographic(id)) suggested++;
@@ -870,11 +890,15 @@ export const graphHandlers = {
       return {};
     }
     const before = new Map<string, ClaimRow | null>();
+    const row = edit.action === 'add' ? undefined : claimById(ctx,edit.claimId);
+    const affected = row ? [{subject_id: row.subject_id, predicate: row.predicate}] : [];
+    if ('fact' in edit && edit.fact.subject.kind === 'existing')
+      affected.push({subject_id:edit.fact.subject.id,predicate:edit.fact.predicate});
+    const checkTitles = titleGuard(ctx,affected);
     if (edit.action === 'add') {
       if (!edit.versionId || headVersion(ctx, fileId) !== edit.versionId) throw editConflict();
       before.set(await addFact(ctx, fileId, edit.versionId, edit.fact), null);
     } else {
-      const row = claimById(ctx, edit.claimId);
       if (!row || row.file_id !== fileId || removedClaim(ctx, row) || edit.expected !== await reviewToken(ctx, row, [], headVersion(ctx, fileId))) throw editConflict();
       if (edit.action === 'employer') {
         if (row.predicate !== 'jobTitle' || row.status !== 'accepted') throw editConflict();
@@ -900,7 +924,7 @@ export const graphHandlers = {
           employer_entity_id: target, evidence_claim_id: evidence.id, actor: ctx.principal, recorded_at: ctx.now(),
         } : null);
         ctx.sql.exec('UPDATE graph_claims SET decided_at=?,decided_by=? WHERE id=?', [ctx.now(), ctx.principal, row.id]);
-        checkTitles(ctx,[row]);
+        checkTitles();
         return { undoId: journal(ctx, 'employer', before) };
       }
       if (edit.action === 'undoEarlier') {
@@ -914,7 +938,7 @@ export const graphHandlers = {
         }
         // Earlier decisions predating the journal can only be undone per source.
         ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [row.id]);
-        checkTitles(ctx,[row]);
+        checkTitles();
         journal(ctx, edit.action, new Map([[row.id, row]]));
         return {};
       }
@@ -953,7 +977,7 @@ export const graphHandlers = {
         [edit.action === 'false' ? 'rejected' : 'superseded',
           edit.action === 'false' ? ctx.principal : 'source:' + ctx.principal, ctx.now(), id]);
     }
-    checkTitles(ctx,Array.from(before, ([id,c]) => c ?? claimById(ctx,id)!));
+    checkTitles();
     return { undoId: journal(ctx, edit.action, before) };
   },
 
@@ -1020,6 +1044,7 @@ export const graphHandlers = {
       selection.set(id, row);
     }
     const now = ctx.now();
+    const checkTitles = titleGuard(ctx,selection.values());
     let changed = 0;
     for (const [claimId, row] of selection) {
       const target = decision === 'earlier' ? 'superseded' : decision === 'accept' ? 'accepted' : 'rejected';
@@ -1056,7 +1081,7 @@ export const graphHandlers = {
         journal(ctx, 'match', new Map([[c.id, c]]));
       }
     }
-    checkTitles(ctx,selection.values());
+    checkTitles();
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
@@ -1235,6 +1260,7 @@ export const graphHandlers = {
 
   'drive/remove-graph-entity': async (ctx, { entityId, expected, undo }) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
+    const checkTitles = titleGuard(ctx,[],[entityId]);
     if (undo) {
       const row = ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ? AND removal_id = ? AND actor_id = ?',
         [entityId, expected, ctx.principal])[0];
@@ -1245,7 +1271,7 @@ export const graphHandlers = {
         if (replacements(ctx, { ...claim, status: 'suggested' }).length) throw editConflict();
       }
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
-      checkTitles(ctx,[],entityId);
+      checkTitles();
       return {};
     }
     const readable = readability(ctx);
@@ -1259,7 +1285,7 @@ export const graphHandlers = {
     if (expected !== await removalToken(entity, claims)) throw editConflict();
     const undoId = ulid();
     ctx.sql.exec('INSERT INTO graph_removals (entity_id,removal_id,actor_id) VALUES (?,?,?)', [entityId, undoId, ctx.principal]);
-    checkTitles(ctx,[],entityId);
+    checkTitles();
     return { undoId };
   },
 
@@ -1312,6 +1338,7 @@ export const graphHandlers = {
       `SELECT * FROM graph_claims WHERE (subject_type = 'entity' AND subject_id IN (${marks(from)})) OR object_entity_id IN (${marks(from)})`,
       [...from, ...from],
     );
+    const checkTitles = titleGuard(ctx,moving,all);
     for (const row of moving) {
       touch(row);
       const subjectId = row.subject_type === 'entity' && merging.has(row.subject_id) ? keep.id : row.subject_id;
@@ -1399,7 +1426,7 @@ export const graphHandlers = {
     // (the document's date, then when it was read); the other becomes history, as accepting it would.
     const byPredicate = new Map<string, ClaimRow[]>();
     // A merge must not choose a job title on the person's behalf.
-    checkTitles(ctx,live(),keep.id);
+    checkTitles();
     for (const c of live()) {
       if (c.subject_type !== 'entity' || c.subject_id !== keep.id || c.status !== 'accepted') continue;
       if (c.predicate === 'jobTitle' || predicateById(c.predicate)?.cardinality !== 'single') continue;
