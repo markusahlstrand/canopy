@@ -9,6 +9,7 @@ import {
   type GraphClaim,
   type GraphEntity,
 } from '@canopy/scope-drive/spec/model';
+import { Spellings } from './spellings';
 import { EditFact, SourceActions } from './corrections';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
@@ -47,6 +48,7 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
             dateLabel(c.decidedAt)}{' '}
         · {space.site.name}
       </small>
+      {c.addressGroup && c.object.kind === 'value' && <small>As written · {c.object.value}</small>}
       <details className="source-details">
         <summary>Source details</summary>
         <small>Version {c.versionId}</small>
@@ -66,7 +68,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
   return (
     <details className="fact-value" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        <strong>{c.object.kind === 'entity' ? displayName(c.object.entity) : label(c.object)}</strong>
+        <strong>{c.object.kind === 'entity' ? displayName(c.object.entity) : (c.addressGroup?.preferred ?? label(c.object))}</strong>
         <small title="Sources and latest document date">
           {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {documentDate(c)}
         </small>
@@ -76,6 +78,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
           {active && c.object.kind === 'entity' && c.object.entity.id !== self && (
             <EntityLink space={space} entity={c.object.entity} />
           )}
+          {c.addressGroup?.canManage && c.status === 'accepted' && <Spellings space={space} anchor={c} />}
           {group.claims.map((item) => (
             <Proof key={item.id} claim={item} space={space} />
           ))}

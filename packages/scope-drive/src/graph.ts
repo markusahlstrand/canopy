@@ -25,6 +25,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { addressBook } from './address-book.js';
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
@@ -132,14 +133,14 @@ async function factPage(ctx: OperationContext, kind: 'entity' | 'document', curs
 const RANK: Record<GraphClaim['status'], number> = { accepted: 0, rejected: 1, suggested: 2, superseded: 3 };
 const tripleKey = (c: ClaimRow) => `${c.subject_type}|${c.subject_id}|${c.predicate}|${c.object_entity_id ?? ''}|${c.object_value ?? ''}`;
 
-function replacements(ctx: OperationContext, row: ClaimRow): ClaimRow[] {
+function replacements(ctx: OperationContext, row: ClaimRow, equivalents: string[] = []): ClaimRow[] {
   if (row.status !== 'suggested' || predicateById(row.predicate)?.cardinality !== 'single') return [];
   return ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()}
        AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))
        ORDER BY id`,
     [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value],
-  );
+  ).filter(c => !equivalents.includes(c.object_value ?? ''));
 }
 
 function newestDate(rows: readonly ClaimRow[]) {
@@ -176,6 +177,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     return row ? { kind: 'entity', entity: entityOf(row) } : null;
   };
   const readable = readability(ctx);
+  const book = addressBook(ctx, readable);
   const heads = new Map<string, string>();
   const writable = new Map<string, boolean>();
   const out: GraphClaim[] = [];
@@ -192,16 +194,20 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const head = heads.get(row.file_id);
     const editable = head && (row.status === 'accepted' || (row.version_id === head &&
       (row.status === 'suggested' || row.decided_by === 'earlier:' + ctx.principal)));
+    const addressGroup = row.predicate === 'address' && row.object_value &&
+      (row.status === 'accepted' || row.status === 'suggested' || row.decided_by?.startsWith('earlier:') || row.decided_by === 'auto:earlier')
+      && await book.supported(row.object_value) ? await book.group(row.object_value) : undefined;
+    const prior = mode === 'profile' ? [] : replacements(ctx, row, addressGroup?.spellings);
     const matchUndoId = editable && row.version_id === head && row.decided_by === 'auto:matched'
       ? ctx.sql.query<{ group_id: string }>(
         "SELECT group_id FROM graph_edits WHERE file_id=? AND claim_id=? AND actor=? AND action='match' AND undone_at IS NULL",
         [row.file_id, row.id, ctx.principal])[0]?.group_id : undefined;
-    const prior = mode === 'profile' ? [] : replacements(ctx, row);
     const visible: ClaimRow[] = [];
     for (const other of prior) if (await readable(other.file_id)) visible.push(other);
     const replaces = visible.map(other => other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)).filter(Boolean);
     out.push({
       id: row.id, subject, predicate: row.predicate, object,
+      ...(addressGroup ? { addressGroup } : {}),
       fileId: row.file_id, fileName: fileName(row.file_id), versionId: row.version_id,
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
@@ -327,13 +333,18 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   const value = object.kind === 'entity' ? null : object.value;
   // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
   const single = predicateById(fact.predicate)?.cardinality === 'single';
+  // Keep the same-version duplicate guard literal. Only confirmed spellings
+  // supported by evidence readable to this caller share a current value.
+  const equivalents = fact.predicate === 'address' && value
+    ? (await addressBook(ctx, readable).group(value)).spellings : [];
   const conflict = ctx.sql.query<{ found: number }>(
     `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${retained()}
       AND ((file_id = ? AND version_id = ? AND status IN ('suggested', 'accepted')
             AND object_entity_id IS ? AND object_value IS ?)
-        OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)))
+        OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)
+          AND COALESCE(object_value,'') NOT IN (SELECT value FROM json_each(?))))
       LIMIT 1`,
-    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
+    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value, JSON.stringify(equivalents)],
   );
   if (conflict.length) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
   const now = ctx.now();
@@ -358,8 +369,7 @@ const editConflict = () => substratError('conflict', 'The source or facts change
 const claimById = (ctx: OperationContext, id: string) =>
   ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ?', [id])[0];
 
-function journal(ctx: OperationContext, action: string, before: Map<string, ClaimRow | null>) {
-  const group = ulid();
+function journal(ctx: OperationContext, action: string, before: Map<string, ClaimRow | null>, group = ulid()) {
   for (const [id, row] of before) {
     const after = claimById(ctx, id)!;
     ctx.sql.exec(`INSERT INTO graph_edits (group_id,file_id,claim_id,action,actor,edited_at,before_json,after_json,group_size)
@@ -405,7 +415,9 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       if (optional) continue;
       throw editConflict();
     }
-    if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }).some(c =>
+    const equivalents = before?.predicate === 'address' && before.object_value
+      ? (await addressBook(ctx, readable).group(before.object_value)).spellings : [];
+    if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }, equivalents).some(c =>
       !rows.some(r => r.claim_id === c.id))) throw editConflict();
     restore.set(row.claim_id, before);
   }
@@ -428,9 +440,33 @@ function currentVersion(ctx: OperationContext, row: ClaimRow) {
     [row.file_id, row.version_id]).length;
 }
 
+// A spelling is shared, but corroboration is always scoped to one subject.
+// Resolve after insertion so a newly returned spelling can support its own edge.
+async function reconcileAddress(ctx: OperationContext, row: ClaimRow, book: ReturnType<typeof addressBook>,
+  readable: (id:string) => Promise<boolean>) {
+  if (!row.object_value || row.status !== 'suggested' || !await readable(row.file_id) ||
+      !(await ctx.check(DRIVE_PERM.write,fileRef(row.file_id))).allowed) return false;
+  const { spellings } = await book.group(row.object_value);
+  if (spellings.length < 2) return false;
+  const current: ClaimRow[] = [];
+  let earlier = false;
+  for (const other of ctx.sql.query<ClaimRow>(
+    `SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate='address'
+      AND (status='accepted' OR (status='superseded' AND decided_by LIKE 'earlier:%')) AND ${retained()}`,[row.subject_id])) {
+    if (!await readable(other.file_id)) continue;
+    if (other.status === 'accepted') current.push(other);
+    else if (spellings.includes(other.object_value!)) earlier = true;
+  }
+  const matches = current.length && current.every(c => spellings.includes(c.object_value!));
+  if (!matches && (!earlier || dateOrder(row.valid_time,newestDate(current)) !== 'older')) return false;
+  ctx.sql.exec('UPDATE graph_claims SET status=?, decided_by=?, decided_at=? WHERE id=?',
+    [matches?'accepted':'superseded',matches?'auto:corroborates':'auto:earlier',ctx.now(),row.id]);
+  return true;
+}
+
 type Ops = typeof driveOperations;
 type GraphOp = 'drive/record-graph-suggestions' | 'drive/file-graph' | 'drive/decide-graph-claims' | 'drive/graph-suggestions' | 'drive/graph-entity'
-  | 'drive/correct-graph-fact' | 'drive/remove-graph-entity'
+  | 'drive/manage-address-aliases' | 'drive/correct-graph-fact' | 'drive/remove-graph-entity'
   | 'drive/graph-entities' | 'drive/merge-graph-entities';
 
 export const graphHandlers = {
@@ -553,6 +589,8 @@ export const graphHandlers = {
     let suggested = 0, corroborated = 0;
     const locations: string[] = [];
     const seen = new Set<string>();
+    const readable = readability(ctx);
+    const book = addressBook(ctx,readable);
     for (const c of valid) {
       if ((c.subject !== DOCUMENT && !resolved.has(c.subject)) || ('ref' in c.object && !resolved.has(c.object.ref))) continue;
       const subjectType = c.subject === DOCUMENT ? 'document' : 'entity';
@@ -582,12 +620,15 @@ export const graphHandlers = {
         : same.some(s => s.status === 'rejected' && s.decided_by !== 'auto:rejected-before') && !historical ? 'rejected' : 'suggested';
       const decidedBy = status === 'accepted' ? 'auto:corroborates' : status === 'superseded' ? 'auto:earlier'
         : status === 'rejected' ? 'auto:rejected-before' : null;
+      const claimId = ulid();
       ctx.sql.exec(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_entity_id, object_kind, object_value,
           file_id, version_id, quote, confidence, extracted_by, valid_time, ingest_time, status, decided_by, decided_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [ulid(), subjectType, subjectId, c.predicate, objectEntity, objectKind, objectValue,
+      [claimId, subjectType, subjectId, c.predicate, objectEntity, objectKind, objectValue,
         input.fileId, input.versionId, c.quote, c.confidence, input.extractedBy, validTime, now, status, decidedBy, decidedBy ? now : null]);
-      if (status === 'suggested' && needsReview(c.predicate)) {
+      if (status === 'suggested' && c.predicate === 'address' && await reconcileAddress(ctx,claimById(ctx,claimId)!,book,readable)) {
+        if (claimById(ctx,claimId)!.status === 'accepted') corroborated++;
+      } else if (status === 'suggested' && needsReview(c.predicate)) {
         if (c.predicate === 'location' && objectEntity) locations.push(objectEntity);
         else if (c.predicate !== 'jobTitle' || !documentRole(objectValue ?? '')) suggested++;
       }
@@ -607,11 +648,126 @@ export const graphHandlers = {
     return { ...await fileClaims(ctx, input.fileId, file.current_version_id), canWrite };
   },
 
+  'drive/manage-address-aliases': async (ctx, {edit: input}) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    const readable = readability(ctx);
+    const book = addressBook(ctx, readable);
+    const now = ctx.now();
+    const changeId = ulid();
+    // Derive both receipts and undo checks from the same changed rows.
+    // The editor's starting spelling need not be an endpoint of an unlink.
+    const revision = async (id: string) => {
+      const keys = ctx.sql.query<{key: string}>(`WITH affected AS (
+          SELECT left_key, right_key FROM graph_address_aliases
+          WHERE (change_id=? AND actor=? AND revoked_at IS NULL) OR (revocation_id=? AND revoked_by=?)
+        )
+        SELECT left_key AS key FROM affected UNION SELECT right_key FROM affected
+        UNION SELECT anchor_key FROM graph_address_labels WHERE change_id=? AND actor=? AND revoked_at IS NULL
+        ORDER BY key`, [id,ctx.principal,id,ctx.principal,id,ctx.principal]);
+      if (!keys.length) throw editConflict();
+      const current = addressBook(ctx, readable);
+      const versions = [];
+      for (const {key} of keys) {
+        if (!await current.supported(key)) throw editConflict();
+        versions.push([key, (await current.group(key)).revision]);
+      }
+      return sha256(JSON.stringify(versions));
+    };
+    if (input.action === 'undo') {
+      const id = input.changeId;
+      if (await revision(id) !== input.revision) throw editConflict();
+      const edit = ctx.sql.query<{file_id:string}>('SELECT file_id FROM graph_edits WHERE group_id=? LIMIT 1', [id])[0];
+      if (edit) await undoEdit(ctx, edit.file_id, id);
+      ctx.sql.exec('UPDATE graph_address_aliases SET revoked_at=NULL, revocation_id=NULL, revoked_by=NULL WHERE revocation_id=? AND revoked_by=?', [id,ctx.principal]);
+      for (const table of ['graph_address_aliases','graph_address_labels'])
+        ctx.sql.exec(`UPDATE ${table} SET revoked_at=? WHERE change_id=? AND actor=? AND revoked_at IS NULL`, [now,id,ctx.principal]);
+      return { revision: '' };
+    }
+    const source = async (id: string, version: string) => {
+      const c = claimById(ctx,id);
+      if (!c || c.predicate !== 'address' || !c.object_value || removedClaim(ctx,c) || !await readable(c.file_id) ||
+          !(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
+          !(c.status === 'accepted' || (c.status === 'suggested' && currentVersion(ctx,c)) ||
+            (c.status === 'superseded' && c.decided_by?.startsWith('earlier:')))) throw editConflict();
+      const group = await book.group(c.object_value);
+      if (version !== group.revision) throw editConflict();
+      return { row:c, key:c.object_value, group };
+    };
+    const anchor = await source(input.anchor,input.revision);
+    const before = new Map<string,ClaimRow|null>();
+    if (input.action === 'unlink') {
+      const spelling = input.spelling;
+      if (!spelling || !anchor.group.spellings.includes(spelling)) throw editConflict();
+      const edges = ctx.sql.query<{id:string;left_key:string;right_key:string}>(
+        'SELECT * FROM graph_address_aliases WHERE revoked_at IS NULL AND (left_key=? OR right_key=?)',[spelling,spelling])
+        .filter(e => anchor.group.spellings.includes(e.left_key) && anchor.group.spellings.includes(e.right_key));
+      if (!edges.length) throw editConflict();
+      for (const edge of edges) {
+        ctx.sql.exec('UPDATE graph_address_aliases SET revoked_at=?, revoked_by=?, revocation_id=? WHERE id=?',
+          [now,ctx.principal,changeId,edge.id]);
+      }
+    } else {
+      if (!input.preferred) throw editConflict();
+      const links = new Map<string,string>();
+      if (input.action === 'link') {
+        if (!input.sources.length) throw editConflict();
+        for (const item of input.sources) {
+          const {row,key,group} = await source(item.id,item.revision);
+          const prior = replacements(ctx,row,group.spellings);
+          if (before.has(row.id) || !item.expected || await reviewToken(row,prior) !== item.expected) throw editConflict();
+          if (row.status === 'suggested') {
+            if (row.subject_id !== anchor.row.subject_id) throw editConflict();
+            for (const p of prior) if (!await readable(p.file_id)) throw editConflict();
+            if (input.earlier ? !prior.length : prior.some(p => !anchor.group.spellings.includes(p.object_value!))) throw editConflict();
+            before.set(row.id,row);
+          }
+          if (key !== anchor.key && !anchor.group.spellings.includes(key)) links.set(key,row.id);
+        }
+        if (anchor.row.status === 'suggested' && !before.has(anchor.row.id)) throw editConflict();
+        if (anchor.row.status === 'superseded' && !input.earlier) throw editConflict();
+      }
+      const numbers = (s:string) => JSON.stringify(s.match(/\d+[a-z]?/gi) ?? []);
+      if (!input.confirmDifferences && [...links.keys(),input.preferred].some(k => numbers(k) !== numbers(anchor.key)))
+        throw substratError('conflict','Check the different numbers and confirm explicitly.');
+      for (const [key,id] of links) {
+        ctx.sql.exec(`INSERT INTO graph_address_aliases
+          (id,left_key,right_key,left_claim_id,right_claim_id,actor,created_at,change_id) VALUES (?,?,?,?,?,?,?,?)`,
+          [ulid(),anchor.key,key,anchor.row.id,id,ctx.principal,now,changeId]);
+      }
+      // A chosen source spelling must not be copied onto a more public
+      // anchor. Only a genuinely typed label inherits the anchor's audience.
+      const joined = (await addressBook(ctx, readable).group(anchor.key)).spellings;
+      const labelKey = joined.includes(input.preferred) ? input.preferred : anchor.key;
+      ctx.sql.exec('INSERT INTO graph_address_labels VALUES (?,?,?,?,?,?,NULL,?)',
+        [ulid(),labelKey,input.preferred,links.get(labelKey) ?? anchor.row.id,ctx.principal,now,changeId]);
+      for (const [id,c] of before) {
+        ctx.sql.exec('UPDATE graph_claims SET status=?, decided_by=?, decided_at=? WHERE id=?',
+          [input.earlier?'superseded':'accepted',input.earlier?'earlier:'+ctx.principal:ctx.principal,now,id]);
+        ctx.sql.exec("UPDATE graph_entities SET status='accepted' WHERE id=?",[c!.subject_id]);
+      }
+      if (links.size) {
+        const updated = addressBook(ctx, readable);
+        const spellings = (await updated.group(anchor.key)).spellings;
+        // Never sweep unticked suggestions into this decision.
+        const waiting = ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN drive_files f ON c.file_id=f.id
+          WHERE c.status='suggested' AND c.predicate='address' AND c.object_value IN (SELECT value FROM json_each(?))
+          AND c.subject_id<>? AND c.version_id=f.current_version_id AND f.state='live' AND ${retained('c.')} LIMIT 100`,
+          [JSON.stringify(spellings),anchor.row.subject_id]);
+        for (const c of waiting) if (await reconcileAddress(ctx,c,updated,readable)) before.set(c.id,c);
+      }
+      if (before.size) journal(ctx,'alias',before,changeId);
+    }
+    return { changeId, revision: await revision(changeId) };
+  },
+
   'drive/correct-graph-fact': async (ctx, { fileId, edit }) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(fileId)));
     const readable = readability(ctx);
     if (!await readable(fileId)) throw editConflict();
     if (edit.action === 'undo') {
+      // Alias receipts must recheck the space-wide permission and group revision.
+      if (ctx.sql.query("SELECT 1 FROM graph_edits WHERE group_id=? AND action='alias' LIMIT 1",[edit.groupId]).length)
+        throw editConflict();
       await undoEdit(ctx, fileId, edit.groupId);
       return {};
     }
@@ -681,6 +837,8 @@ export const graphHandlers = {
     if (sourceFiles && (sourceFiles.length !== claimIds.length || sourceFiles[0] !== input.fileId)) throw conflict();
     if (expected && expected.length !== claimIds.length) throw conflict();
     const readable = readability(ctx);
+    const book = addressBook(ctx, readable);
+    const replace = new Map<string, ClaimRow[]>();
     const selection = new Map<string, ClaimRow>();
     const singles = new Set<string>();
     let statement: string | undefined;
@@ -704,7 +862,10 @@ export const graphHandlers = {
       }
       if (row.status === 'accepted' && decision === 'reject') throw conflict();
       // A legacy reversal of a rejection can replace a current fact too.
-      const prior = replacements(ctx, { ...row, status: 'suggested' });
+      const equivalents = row.predicate === 'address' && row.object_value && await book.supported(row.object_value)
+        ? (await book.group(row.object_value)).spellings : [];
+      const prior = replacements(ctx, { ...row, status: 'suggested' }, equivalents);
+      replace.set(row.id, prior);
       if (expected && (row.status !== 'suggested' || row.version_id !== version ||
           expected[i] !== await reviewToken(row, prior) || selection.has(id))) throw conflict();
       // Reject leaves the current value alone, even when its date is hidden from the reviewer.
@@ -742,10 +903,9 @@ export const graphHandlers = {
       if (decision === 'earlier') continue;
       // One value at a time: the accepted value it differs from becomes history.
       if (predicateById(row.predicate)?.cardinality === 'single') {
-        ctx.sql.exec(`UPDATE graph_claims SET status = 'superseded', decided_by = ?, decided_at = ?
-          WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()} AND id <> ?
-            AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))`,
-        [ctx.principal, now, row.subject_type, row.subject_id, row.predicate, claimId, row.object_entity_id, row.object_value]);
+        for (const prior of replace.get(claimId) ?? []) ctx.sql.exec(
+          "UPDATE graph_claims SET status='superseded', decided_by=?, decided_at=? WHERE id=? AND status='accepted'",
+          [ctx.principal, now, prior.id]);
       }
     }
     if (decision === 'accept' && changed) {
@@ -1087,8 +1247,12 @@ export const graphHandlers = {
       if (predicateById(c.predicate)?.cardinality !== 'single') continue;
       byPredicate.set(c.predicate, [...(byPredicate.get(c.predicate) ?? []), c]);
     }
+    const book = addressBook(ctx, readable);
     for (const group of byPredicate.values()) {
-      const value = (c: ClaimRow) => `${c.object_entity_id ?? ''}|${c.object_value ?? ''}`;
+      const keys = new Map<string,string>();
+      for (const row of group) if (row.predicate === 'address' && row.object_value && await readable(row.file_id))
+        keys.set(row.object_value, (await book.group(row.object_value)).spellings[0]!);
+      const value = (c: ClaimRow) => c.object_value === null ? c.object_entity_id : keys.get(c.object_value) ?? c.object_value;
       if (new Set(group.map(value)).size < 2) continue;
       const latest = [...group].sort((a, b) => (b.valid_time ?? '').localeCompare(a.valid_time ?? '') || b.ingest_time.localeCompare(a.ingest_time) || b.id.localeCompare(a.id))[0]!;
       for (const c of group) if (value(c) !== value(latest)) settle(c, 'superseded', 'merge:older');

@@ -9,8 +9,10 @@ import { ReadError } from '../ui';
 import { FactForm } from './fact-form';
 import { displayName } from './evidence';
 
-type Receipt = { space: Space; id: string; message: string } & ({ fileId: string } | { entityId: string });
-const Receipts = createContext<(r: Receipt) => void>(() => {});
+type Receipt = { space: Space; id: string; message: string } & (
+  { fileId: string } | { entityId: string } | { revision: string }
+);
+export const Receipts = createContext<(r: Receipt) => void>(() => {});
 function Undo({ receipt, close }: { receipt: Receipt; close: () => void }) {
   const { space, id, message } = receipt;
   const { run, busy, status } = useWrite(space);
@@ -28,9 +30,11 @@ function Undo({ receipt, close }: { receipt: Receipt; close: () => void }) {
             void run(
               { id },
               (client) =>
-                'entityId' in receipt
-                  ? client.removeGraphEntity({ entityId: receipt.entityId, expected: id, undo: true })
-                  : client.correctGraphFact({ fileId: receipt.fileId, edit: { action: 'undo', groupId: id } }),
+                'revision' in receipt
+                  ? client.manageAddressAliases({ edit: { action: 'undo', changeId: id, revision: receipt.revision } })
+                  : 'entityId' in receipt
+                    ? client.removeGraphEntity({ entityId: receipt.entityId, expected: id, undo: true })
+                    : client.correctGraphFact({ fileId: receipt.fileId, edit: { action: 'undo', groupId: id } }),
               close,
             )
           }

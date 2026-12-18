@@ -64,6 +64,9 @@ export const graphClaim = z.object({
   /** Opaque precondition for file and queue decisions. */
   reviewToken: z.string().optional(),
   editToken: z.string().optional(),
+  addressGroup: z.object({
+    spellings: z.array(z.string()), preferred: z.string(), revision: z.string(), canManage: z.boolean(),
+  }).optional(),
   matchUndoId: z.string().optional(),
   currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */
@@ -155,7 +158,7 @@ export function newestDocumentFirst(a: GraphClaim, b: GraphClaim) {
 export function groupFacts(claims: GraphClaim[]): FactGroup[] {
   const groups = new Map<string, GraphClaim[]>();
   for (const c of claims) {
-    const key = JSON.stringify([nodeKey(c.subject), c.predicate, nodeKey(c.object), c.status, keptEarlier(c)]);
+    const key = JSON.stringify([nodeKey(c.subject), c.predicate, c.addressGroup && c.addressGroup.spellings.length > 1 ? c.addressGroup.spellings : nodeKey(c.object), c.status, keptEarlier(c)]);
     const rows = groups.get(key) ?? [];
     rows.push(c);
     groups.set(key, rows);

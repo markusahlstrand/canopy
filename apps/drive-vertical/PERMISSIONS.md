@@ -155,6 +155,7 @@ shapes.
 | `drive/list-tasks` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-trash` | `drive:read` | each row, by a proof walk: Returns only trashed files the caller may read | `@canopy/scope-drive` |
 | `drive/mail-access` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/manage-address-aliases` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/merge-graph-entities` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/message-sources` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/move-file` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH folders — where the file is going and where it is leaving | `@canopy/scope-drive` |
