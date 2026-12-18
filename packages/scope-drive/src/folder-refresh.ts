@@ -50,6 +50,12 @@ export const clearFolderNotices = (ctx: OperationContext) => {
   ctx.sql.exec('DELETE FROM drive_source_writes WHERE key LIKE ?', [`${noticePrefix}%`]);
   putWrite(ctx, FOLDER_NOTICE_REVISION_KEY, ulid());
 };
+/** The folders whose files a sync could not update, as each of them shows it. One since removed has nobody to tell. */
+export const folderNotices = (ctx: OperationContext, limit = 50): { folderId: string; path: string; notice: string }[] =>
+  ctx.sql.query<{ id: string; path: string; value: string }>(
+    `SELECT f.id, f.path, w.value FROM drive_source_writes w JOIN drive_folders f ON f.id = substr(w.key, ?)
+      WHERE w.key LIKE ? ORDER BY f.path LIMIT ?`, [noticePrefix.length + 1, `${noticePrefix}%`, limit],
+  ).map(({ id, path, value }) => ({ folderId: id, path, notice: String(JSON.parse(value)) }));
 const hasSource = (ctx: OperationContext) =>
   ctx.sql.query<{ provider: string }>('SELECT provider FROM drive_source WHERE id = 1')[0]?.provider ?? null;
 

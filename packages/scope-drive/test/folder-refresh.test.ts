@@ -48,6 +48,24 @@ async function world() {
   return { connect, folder, ask, take, checked, updateNotice, settle, emitted, advance, member, human };
 }
 
+it('lists every folder with refused files beside the source, until they land or the source goes', async () => {
+  const w = await world();
+  await w.connect();
+  const read = () => w.member.invoke<{ refused?: object[] }>('drive/get-source');
+  expect(await read()).not.toHaveProperty('refused');
+  const invoices = await w.folder('Invoices');
+  await w.updateNotice(invoices, '1 item was not updated. march.pdf: a person changed it');
+  await w.updateNotice(ROOT_FOLDER_ID, '2 items were not updated.');
+  expect((await read()).refused).toEqual([
+    { folderId: ROOT_FOLDER_ID, path: '', notice: '2 items were not updated.' },
+    { folderId: invoices, path: 'Invoices', notice: '1 item was not updated. march.pdf: a person changed it' },
+  ]);
+  await w.updateNotice(ROOT_FOLDER_ID, null);
+  expect((await read()).refused).toHaveLength(1);
+  await w.human.invoke('drive/clear-source');
+  expect(await read()).not.toHaveProperty('refused');
+});
+
 it('asks nothing of a space with no source', async () => {
   const w = await world();
   expect(await w.ask(ROOT_FOLDER_ID)).toEqual({ decision: 'unsupported', provider: null, refresh: null });

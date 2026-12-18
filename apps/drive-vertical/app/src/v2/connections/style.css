@@ -30,37 +30,128 @@
     font-size: 0.93rem;
     color: var(--wa-color-warning-on-quiet);
   }
+  /* What a space is and how it goes, then what can be done about it. One that isn't connected is a line. */
   .source {
+    flex-wrap: wrap;
     align-items: flex-start;
+    > .grow {
+      flex: 1 1 18rem;
+    }
+    > .setup {
+      flex: 1 1 100%;
+    }
+    [role='status']:empty {
+      display: none;
+    }
+    [role='alert'] {
+      color: var(--wa-color-danger-on-quiet);
+    }
+    > .grow > :is([role='status'], [role='alert']) {
+      margin-top: 6px;
+      font-size: 0.93rem;
+    }
   }
-  .source > a {
+  .source a:has(svg) {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    white-space: nowrap;
   }
-  .source > * {
-    flex-shrink: 0;
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--wa-space-xs);
   }
-  .source > .grow {
-    flex-shrink: 1;
+  .refused {
+    margin-top: 6px;
+    font-size: 0.93rem;
+    summary {
+      color: var(--wa-color-warning-on-quiet);
+      cursor: pointer;
+    }
+    ul {
+      margin: 6px 0 0;
+      padding-inline-start: 1.2rem;
+    }
+    li + li {
+      margin-top: 6px;
+    }
+  }
+  .setup {
+    display: grid;
+    gap: var(--wa-space-m);
+    box-sizing: border-box;
+    min-width: 0;
+    padding: var(--wa-space-m);
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-l);
+    background: var(--wa-color-surface-lowered);
+    h3 {
+      outline: none;
+    }
+    p,
+    ol {
+      max-width: 44rem;
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    ol {
+      display: grid;
+      gap: var(--wa-space-xs);
+      padding-inline-start: 1.4rem;
+    }
+    form {
+      display: grid;
+      gap: var(--wa-space-m);
+      min-width: 0;
+      max-width: 44rem;
+    }
+    .hint {
+      font-size: 0.93rem;
+      color: var(--wa-color-text-quiet);
+    }
+  }
+  .fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: var(--wa-space-m);
+  }
+  .choices {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: var(--wa-space-s);
+    > div {
+      display: flex;
+      flex-direction: column;
+      align-items: start;
+      justify-content: space-between;
+      gap: var(--wa-space-s);
+      padding: var(--wa-space-m);
+      border: 1px solid var(--wa-color-surface-border);
+      border-radius: var(--wa-border-radius-m);
+      background: var(--wa-color-surface-default);
+    }
+    small {
+      display: block;
+      margin-top: 4px;
+      color: var(--wa-color-text-quiet);
+    }
+  }
+  .consequences {
+    display: grid;
+    gap: var(--wa-space-xs);
+    margin: 0;
+    padding-inline-start: 1.2rem;
   }
   /* Where a link landed. The top bar stays over the page on a phone. */
   [tabindex='-1'] {
     scroll-margin-top: 5rem;
   }
-  [tabindex='-1']:focus {
+  section[tabindex='-1']:focus {
     border-radius: var(--wa-border-radius-m);
     outline: 2px solid var(--wa-color-focus);
     outline-offset: 4px;
   }
   @media (max-width: 690px) {
-    .source {
-      flex-wrap: wrap;
-    }
-    .source > .grow {
-      flex-basis: 100%;
-    }
     .source > a {
       min-height: var(--canopy-touch);
     }
