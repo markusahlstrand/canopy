@@ -698,11 +698,5 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     id TEXT PRIMARY KEY NOT NULL, anchor_key TEXT NOT NULL, preferred_text TEXT NOT NULL,
     source_claim_id TEXT NOT NULL, actor TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, change_id TEXT NOT NULL
   );
-  CREATE INDEX graph_label_anchor ON graph_address_labels(anchor_key, revoked_at);
-  CREATE TABLE graph_job_context (
-    claim_id TEXT PRIMARY KEY NOT NULL REFERENCES graph_claims(id) ON DELETE CASCADE,
-    employer_entity_id TEXT NOT NULL REFERENCES graph_entities(id),
-    evidence_claim_id TEXT NOT NULL REFERENCES graph_claims(id) ON DELETE CASCADE,
-    actor TEXT NOT NULL, recorded_at TEXT NOT NULL
-  );` },
+  CREATE INDEX graph_label_anchor ON graph_address_labels(anchor_key, revoked_at);` },
 ];

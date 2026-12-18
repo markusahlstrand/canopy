@@ -89,7 +89,6 @@ function Proposal({
     (item) =>
       item.status === 'accepted' &&
       item.predicate === proposal.predicate &&
-      (proposal.predicate !== 'jobTitle' || item.employer?.id === proposal.employer?.id) &&
       sameNode(item.subject, proposal.subject) &&
       !sameNode(item.object, proposal.object) &&
       (!proposal.addressGroup || item.addressGroup?.revision !== proposal.addressGroup.revision),
