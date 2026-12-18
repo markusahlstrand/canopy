@@ -101,6 +101,9 @@ function Attributes({ space, groups }: Groups) {
   return (
     <div className="panel attributes">
       {Array.from(fields, ([id, values]) => {
+        const addresses = id === 'address'
+          ? values.flatMap(g => g.claims.find(c => c.status === 'accepted' && c.addressGroup?.canManage && c.reviewToken) ?? [])
+          : [];
         const conflict =
           values.length > 1 &&
           (id !== 'jobTitle' || new Set(values.map((g) => latest(g).employer?.id)).size < values.length) &&
@@ -120,6 +123,11 @@ function Attributes({ space, groups }: Groups) {
                   <Value key={latest(g).id} space={space} group={g} />
                 ))}
             </div>
+            {addresses.length > 1 && (
+              <div style={{ gridColumn: '-2 / -1' }}>
+                <Spellings space={space} anchor={addresses[0]!} proposals={addresses} grouped />
+              </div>
+            )}
           </div>
         );
       })}

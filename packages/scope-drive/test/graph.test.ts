@@ -1557,6 +1557,24 @@ describe('address spellings', () => {
     await w.human.invoke('drive/merge-graph-entities',{entityId:id(w.a),mergeIds:[id(duplicate)]});
     for (const c of [w.a,w.b,duplicate]) expect((await w.claims(c.fileId))[0]?.status).toBe('accepted');
   });
+  it('links separated accepted spellings again with fresh profile credentials', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const entityId = w.a.subject.kind === 'entity' ? w.a.subject.entity.id : '';
+    const profile = async () => (await w.human.invoke<{claims: GraphClaim[]}>(
+      'drive/graph-entity', { entityId, profile: true })).claims;
+    const joined = (await profile())[0]!;
+    await w.run({edit:{action:'unlink',anchor:joined.id,revision:joined.addressGroup!.revision,spelling:second,sources:[]}});
+    const rows = await profile();
+    expect(rows).toHaveLength(2);
+    const anchor = rows[0]!;
+    const sources = rows.map(c => ({id:c.id,expected:c.reviewToken,revision:c.addressGroup!.revision}));
+    const edit = {action:'link',anchor:anchor.id,revision:anchor.addressGroup!.revision,preferred,sources};
+    await expect(w.run({edit:{...edit,revision:joined.addressGroup!.revision}})).rejects.toMatchObject({code:'conflict'});
+    await w.run({edit});
+    for (const c of await profile()) expect(c).toMatchObject({status:'accepted',addressGroup:{preferred,spellings:[first,second].sort()}});
+  });
+
   it('splits and restores a group without deleting original text, and undoes the original link',async()=>{
     const w = await setup();
     const link = await w.run(w.link);
@@ -1595,8 +1613,8 @@ it('assigns a title only to employment confirmed for that person and version, an
 
 it('refuses a second current job title when assigning or clearing the employer', async () => {
   const w = await world();
-  async function create(title: string) {
-    const file = await w.upload(title + '.txt');
+  async function create(title: string, shared = false) {
+    const file = await w.upload(title + '.txt', 'x', shared ? w.shared.id : ROOT_FOLDER_ID);
     await w.record(file, { entities: [{ref:'p',type:'Person',name:'Alba Fern'}, {ref:'o',type:'Organization',name:'Fern Studio'}],
       claims: [{subject:'p',predicate:'jobTitle',object:{value:title}}, {subject:'p',predicate:'worksFor',object:{ref:'o'}}] });
     const pending = (await w.claims(file.id)).filter(c => c.status === 'suggested');
@@ -1611,7 +1629,14 @@ it('refuses a second current job title when assigning or clearing the employer',
   }
   const first = await create('Curator');
   await assign(first);
-  const next = await create('Director');
+  const next = await create('Director', true);
+  await w.allowWrite(next);
+  const rows = await w.claims(next);
+  const role = rows.find(c => c.predicate === 'jobTitle')!;
+  const input = {fileId: next, edit: {action:'employer',claimId:role.id,expected:role.editToken,
+    evidence:rows.find(c=>c.predicate==='worksFor')!.id}};
+  const unavailable = {code:'conflict',message:'A competing title has evidence you cannot read or that is no longer available. This assignment cannot be saved.'};
+  await expect(w.reader.invoke('drive/correct-graph-fact',input)).rejects.toMatchObject(unavailable);
   await expect(assign(next)).rejects.toMatchObject({code:'conflict'});
   await expect(assign(first,true)).rejects.toMatchObject({code:'conflict'});
   expect((await w.claims(first)).find(c => c.predicate === 'jobTitle')?.employer?.name).toBe('Fern Studio');
@@ -1629,6 +1654,8 @@ it('refuses a second current job title when assigning or clearing the employer',
   await w.human.invoke('drive/correct-graph-fact',{fileId:first,edit:{action:'undo',groupId:removed.undoId}});
   await undo();
   expect((await w.claims(first)).find(c=>c.id===prior.id)).toMatchObject({status:'accepted',employer:{name:'Fern Studio'}});
+  await w.human.invoke('drive/trash-file',{fileId:first});
+  await expect(w.human.invoke('drive/correct-graph-fact',input)).rejects.toMatchObject(unavailable);
   expect((await w.claims(next)).find(c=>c.predicate==='jobTitle')?.employer).toBeUndefined();
 });
 

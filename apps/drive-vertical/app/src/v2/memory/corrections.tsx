@@ -197,7 +197,9 @@ export function SourceActions({ space, claim }: { space: Space; claim: GraphClai
                   ? snapshot.employer
                     ? `Reject this title only at ${displayName(snapshot.employer)} in documents you can read and edit in ${space.site.name}.`
                     : `Reject only unassigned copies of this title in documents you can read and edit in ${space.site.name}.`
-                  : `Reject this statement on every document you can read and edit in ${space.site.name}. Future matches normally stay rejected.`}
+                  : snapshot.addressGroup && snapshot.addressGroup.spellings.length > 1 && snapshot.object.kind === 'value'
+                    ? `Reject only “${snapshot.object.value}” in documents you can read and edit in ${space.site.name}. Other accepted spellings keep the address on this profile.`
+                    : `Reject this statement on every document you can read and edit in ${space.site.name}. Future matches normally stay rejected.`}
               </p>
               <wa-button
                 size="small"

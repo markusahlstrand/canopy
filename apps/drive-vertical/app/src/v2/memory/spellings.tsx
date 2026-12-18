@@ -18,7 +18,7 @@ export function Spellings(props: Props) {
   if (!snapshot)
     return (
       <wa-button size="small" onClick={() => open(props)}>
-        {grouped ? 'Review spellings' : proposals ? 'Same address' : 'Manage spellings'}
+        {grouped && anchor.status === 'accepted' ? 'Link spellings' : grouped ? 'Review spellings' : proposals ? 'Same address' : 'Manage spellings'}
       </wa-button>
     );
   return <Editor {...snapshot} close={() => open(undefined)} />;
@@ -26,8 +26,9 @@ export function Spellings(props: Props) {
 
 function Editor({ space, anchor, proposals = [], grouped, close }: Props & { close: () => void }) {
   const group = anchor.addressGroup!;
+  const relink = grouped && anchor.status === 'accepted';
   const [preferred, set] = useState(group.preferred);
-  const [excluded, toggle] = useState<string[]>([]);
+  const [excluded, toggle] = useState<string[]>(() => relink ? proposals.slice(2).map(c => c.id) : []);
   const [confirmed, confirm] = useState('');
   const { run, busy, status } = useWrite(space);
   const remember = useContext(Receipts);
@@ -50,6 +51,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
     !preferred.trim() ||
     !root ||
     (proposals.length > 0 && !chosen.length) ||
+    (relink && (chosen.length < 2 || chosen.length > 100)) ||
     (check && confirmed !== signature);
   function save(action: 'link' | 'label' | 'unlink', spelling?: string, earlier = false) {
     if (!root) return;
@@ -84,6 +86,8 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
         {grouped ? 'Choose sources' : proposals.length ? 'Are these the same address?' : 'Address spellings'} ·{' '}
         {space.site.name}
       </strong>
+      {relink && <p>Choose the accepted spellings to link. Each keeps its sources.</p>}
+      {relink && chosen.length > 100 && <small>Choose at most 100 spellings at a time.</small>}
       <p>Applies to everyone at this address in this space. Documents keep their own wording.</p>
       {!grouped &&
         group.spellings.map((s) => (
@@ -111,7 +115,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
               checked={chosen.includes(c)}
               onChange={(e) => toggle(e.target.checked ? excluded.filter((id) => id !== c.id) : [...excluded, c.id])}
             />
-            {raw(c)}
+            {relink ? c.addressGroup!.spellings.join(' · ') : raw(c)}
           </label>{' '}
           <div>
             <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a> ·{' '}

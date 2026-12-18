@@ -182,7 +182,7 @@ function Proposal({
       {canWrite && (
         <div className="actions">
           {recommendEarlier ? buttons.reverse() : buttons}
-          {ready && !disabled && proposal.addressGroup?.canManage && old[0]?.addressGroup && (
+          {ready && !disabled && current.size === 1 && proposal.addressGroup?.canManage && old[0]?.addressGroup && (
             <Spellings space={space} anchor={old[0]} proposals={sources ?? [proposal]} />
           )}
           <wa-button appearance="plain" disabled={disabled} onClick={() => decide('reject', [proposal])}>

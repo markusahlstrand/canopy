@@ -285,7 +285,9 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
-      ...((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted') ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
+      ...(((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted')) ||
+        (mode === 'profile' && editable && row.status === 'accepted' && addressGroup?.canManage)
+        ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
     });
   }
   return out;
@@ -908,10 +910,13 @@ export const graphHandlers = {
             evidence.subject_id !== row.subject_id || !evidence.object_entity_id)) throw editConflict();
         const target = evidence?.object_entity_id ?? undefined;
         const prior = replacements(ctx, { ...row, status: 'suggested' }, [], { employer: target });
+        // An unavailable source cannot appear in the form's replacement list.
+        for (const c of prior) if (!await readable(c.file_id))
+          throw substratError('conflict', 'A competing title has evidence you cannot read or that is no longer available. This assignment cannot be saved.');
         const expected = new Map(edit.replaceTitles?.map(c => [c.id, c.expected]));
         if (prior.length !== expected.size || prior.length !== (edit.replaceTitles?.length ?? 0)) throw editConflict();
         for (const c of prior) {
-          if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
+          if (!(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
               expected.get(c.id) !== await reviewToken(ctx, c, [], headVersion(ctx,c.file_id))) throw editConflict();
         }
         const before = new Map<string, ClaimRow & { assignment: Assignment | null }>(
