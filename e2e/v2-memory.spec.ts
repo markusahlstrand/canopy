@@ -474,6 +474,9 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   suggestion.id = 'pending';
   const previous = fact('address', '7 River Lane', 1, 'superseded');
   const claims = [...email, ...address, alternate, phone, mention, suggestion, previous];
+  let includeLocalities = true;
+  const venues = ['Dawn Studio', 'Fern Hall', 'Willow School'];
+  const localities = ['Monteclaro', 'Mistford', 'Brightwater'];
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'library', name: 'Library', icon: 'folder' }] }));
   await page.route('**/api/reads', (r) => {
@@ -494,7 +497,13 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
           result:
             operation === 'drive/graph-entities'
               ? {
-                  entities: [{ entity, documents: 6 }],
+                  entities: [
+                    { entity, documents: 6 },
+                    ...[...venues, ...(includeLocalities ? localities : [])].map((name, i) => ({
+                      entity: { id: 'place' + i, name, type: 'Place', status: 'accepted' },
+                      documents: i + 1,
+                    })),
+                  ],
                   canMerge: false,
                   ...(input.facts === 'entity' && !input.afterFacts ? { scanLimited: true, nextFacts: 'next' } : {}),
                   groups: (input.facts === 'document'
@@ -570,6 +579,14 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await page.getByRole('button', { name: 'Show all 7 documents' }).click();
   await expect(page.locator('.memory > section .row a')).toHaveCount(7);
   await expect(page.getByRole('link', { name: 'Gazette.pdf' })).toBeVisible();
+  await page.goto('/v2/memory/places');
+  await expect(page.getByRole('link', { name: 'Monteclaro' })).toBeVisible();
+  await capture('places-before');
+  includeLocalities = false;
+  await page.reload();
+  await expect(page.getByRole('link', { name: 'Fern Hall' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Monteclaro' })).toHaveCount(0);
+  await capture('places-after');
 });
 
 test('Review counts one statement and decides only its writable sources', async ({ page }) => {

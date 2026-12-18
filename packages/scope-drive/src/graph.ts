@@ -192,6 +192,10 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const head = heads.get(row.file_id);
     const editable = head && (row.status === 'accepted' || (row.version_id === head &&
       (row.status === 'suggested' || row.decided_by === 'earlier:' + ctx.principal)));
+    const matchUndoId = editable && row.version_id === head && row.decided_by === 'auto:matched'
+      ? ctx.sql.query<{ group_id: string }>(
+        "SELECT group_id FROM graph_edits WHERE file_id=? AND claim_id=? AND actor=? AND action='match' AND undone_at IS NULL",
+        [row.file_id, row.id, ctx.principal])[0]?.group_id : undefined;
     const prior = mode === 'profile' ? [] : replacements(ctx, row);
     const visible: ClaimRow[] = [];
     for (const other of prior) if (await readable(other.file_id)) visible.push(other);
@@ -202,6 +206,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
+      ...(matchUndoId ? { matchUndoId } : {}),
       ...(editable ? { editToken: await reviewToken(row, [], head), currentVersionId: head } : {}),
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
@@ -388,7 +393,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     const after: ClaimRow = JSON.parse(snapshot.after_json);
     // Merges move endpoints in place. Undoing an earlier decision restores only
     // decision fields and must keep the new canonical endpoints.
-    if (after.decided_by === 'earlier:' + ctx.principal) {
+    if (after.decided_by === 'earlier:' + ctx.principal || after.decided_by === 'auto:matched') {
       if (current.status !== after.status || current.decided_by !== after.decided_by ||
           current.decided_at !== after.decided_at || current.version_id !== after.version_id) {
         if (optional) continue;
@@ -718,6 +723,22 @@ export const graphHandlers = {
           WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()} AND id <> ?
             AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))`,
         [ctx.principal, now, row.subject_type, row.subject_id, row.predicate, claimId, row.object_entity_id, row.object_value]);
+      }
+    }
+    if (decision === 'accept' && changed) {
+      // Only exact, current entity statements. One bounded batch across the
+      // whole request, with independent receipts for other writable sources.
+      const candidates = ctx.sql.query<ClaimRow>(
+        `SELECT DISTINCT c.* FROM graph_claims a JOIN graph_claims c
+          ON c.subject_type = a.subject_type AND c.subject_id = a.subject_id AND c.predicate = a.predicate
+          AND c.object_entity_id IS a.object_entity_id AND c.object_value IS a.object_value
+          JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id
+          WHERE a.id IN (SELECT value FROM json_each(?)) AND a.subject_type = 'entity' AND a.status = 'accepted'
+            AND c.status = 'suggested' AND f.state = 'live' LIMIT 100`, [JSON.stringify([...selection.keys()])]);
+      for (const c of candidates) {
+        if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+        ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+        journal(ctx, 'match', new Map([[c.id, c]]));
       }
     }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);

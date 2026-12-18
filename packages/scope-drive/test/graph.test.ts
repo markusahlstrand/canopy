@@ -188,6 +188,8 @@ describe('correcting Memory', () => {
     await w.record(b, reading());
     const [proposal] = await w.claims(a.id);
     await w.decide(a.id, [proposal!.id], 'accept');
+    // Reopen the automatic match to exercise mixed pending and accepted sources.
+    await w.human.invoke(operation, undo(b.id, (await w.claims(b.id))[0]!.matchUndoId!));
     await expect(w.human.invoke(operation, edit(proposal!, action))).rejects.toMatchObject({ code: 'conflict' });
     const [current] = await w.claims(a.id);
     const { undoId } = await w.human.invoke<{ undoId: string }>(operation, edit(current!, action));
@@ -672,6 +674,29 @@ describe('time-aware review', () => {
     for (const row of [a, b]) expect((await w.claims(row.fileId))[0]?.status).toBe('suggested');
     expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
   });
+});
+
+it('matches only current writable exact evidence and lets the reviewer reopen each source', async () => {
+  const w = await world();
+  const files = [];
+  for (const name of ['primary', 'extra', 'read-only', 'stale', 'private']) {
+    const file = await w.upload(name + '.txt', 'x', name === 'private' ? ROOT_FOLDER_ID : w.shared.id);
+    await w.record(file, { entities: [{ ref: 'p', type: 'Person', name: 'Alba Fern' }],
+      claims: [{ subject: 'p', predicate: 'address', object: { value: '14 Dawn Lane' } }] });
+    if (name !== 'read-only' && name !== 'private') await w.allowWrite(file.id);
+    files.push(file.id);
+  }
+  await w.upload('stale.txt', 'revised', w.shared.id);
+  const a = (await w.claims(files[0]!))[0]!;
+  await w.reader.invoke('drive/decide-graph-claims', guarded(a.fileId, [a]));
+  const fileId = files[1]!;
+  const extra = (await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims[0]!;
+  expect(extra).toMatchObject({ status: 'accepted', decidedBy: 'auto:matched', matchUndoId: expect.any(String) });
+  expect((await w.claims(fileId))[0]?.matchUndoId).toBeUndefined();
+  for (const id of files.slice(2)) expect((await w.claims(id))[0]?.status).toBe('suggested');
+  await w.reader.invoke('drive/correct-graph-fact', { fileId, edit: { action: 'undo', groupId: extra.matchUndoId } });
+  expect((await w.claims(fileId))[0]?.status).toBe('suggested');
+  expect((await w.claims(a.fileId))[0]?.status).toBe('accepted');
 });
 
 describe('geography and document roles', () => {

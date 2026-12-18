@@ -192,6 +192,12 @@ export function SourceActions({ space, claim }: { space: Space; claim: GraphClai
         </>
       ) : (
         <>
+          {claim.matchUndoId && (
+            <wa-button size="small" disabled={busy}
+              onClick={() => save({ action: 'undo', groupId: claim.matchUndoId! }, '', close)}>
+              Undo automatic match
+            </wa-button>
+          )}
           <wa-button size="small" onClick={() => set({ mode: 'change', snapshot: claim })}>
             Change
           </wa-button>{' '}
