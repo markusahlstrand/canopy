@@ -1,6 +1,12 @@
 import { localDateOf, shortDate } from '../../schedule-dates';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { predicateById, reviewGroups, reviewSelection } from '@canopy/scope-drive/spec/model';
+import {
+  type GraphDecision,
+  reviewOptions,
+  predicateById,
+  reviewGroups,
+  reviewSelection,
+} from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
 import { reads, useActive, useRead, useReads, type Space } from '../data';
 import { Confirm, Empty, Loading, ReadError, SpaceLabel } from '../ui';
@@ -25,6 +31,7 @@ const label = (n: Claim['subject']) =>
 
 function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
   const claim = group[0]!;
+  const options = reviewOptions(claim);
   const repeated = group.length > 1;
   const selection = reviewSelection(group);
   const { fileId, id } = claim;
@@ -32,15 +39,17 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
   const busy = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  async function submit(decision: 'accept' | 'reject') {
+  async function submit(decision: GraphDecision) {
     if (busy.current || !(repeated ? selection : access.data?.canWrite)) return;
     busy.current = true;
     setSaving(true);
     setError('');
     try {
-      await space
-        .client(crypto.randomUUID())
-        .decideGraphClaims({ ...(selection ?? { fileId, claimIds: [id] }), decision });
+      await space.client(crypto.randomUUID()).decideGraphClaims({
+        ...(selection ?? { fileId, claimIds: [id] }),
+        decision,
+        ...(decision === 'accept' && options.conflict && selection ? { replaceCurrent: true } : {}),
+      });
       space.saved();
       space.refresh();
     } catch (e) {
@@ -60,13 +69,20 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
           {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
         </div>
         {claim.replacementUnavailable && <small>Current evidence unavailable.</small>}
-        {!!claim.replaces?.length && <div>Accepting replaces {claim.replaces.join(', ')}.</div>}
+        {options.conflict && <div>Accepting replaces {[...new Set(claim.replaces)].join(', ')}.</div>}
+        {options.conflict && <small>Current document · {claim.currentValidTime ?? 'date unknown'}</small>}
+        {claim.currentDocuments && claim.subject.kind === 'entity' && (
+          <a href={'/v2/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: claim.subject.entity.id })}>
+            {claim.currentDocuments} {claim.currentDocuments === 1 ? 'document' : 'documents'}
+          </a>
+        )}
         {group.map((source) => (
           <div key={source.id}>
             {source.quote && !predicateById(source.predicate)?.sensitive && <small>“{source.quote}” </small>}
             <a target="_blank" rel="noopener" href={evidence(space.site.slug, source.fileId)}>
               {source.fileName || 'Open evidence'}
             </a>
+            {options.conflict && <small> · {source.validTime ?? 'date unknown'}</small>}
             {source.canWrite === false && <small> · Read only</small>}
           </div>
         ))}
@@ -77,13 +93,23 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
       </div>
       {(repeated ? !!selection && !!access.data : access.data?.canWrite) ? (
         <div className="tools">
+          {options.earlier && (
+            <wa-button
+              size="small"
+              variant={options.recommendEarlier ? 'brand' : 'neutral'}
+              disabled={saving || !!claim.replacementUnavailable || !selection}
+              onClick={() => submit('earlier')}
+            >
+              Was true earlier
+            </wa-button>
+          )}
           <wa-button
-            variant="brand"
+            variant={options.recommendAccept ? 'brand' : 'neutral'}
             size="small"
-            disabled={saving || !!claim.replacementUnavailable}
+            disabled={saving || !!claim.replacementUnavailable || (options.earlier && !selection)}
             onClick={() => submit('accept')}
           >
-            Accept
+            {options.conflict && selection ? 'Replace current' : 'Accept'}
           </wa-button>
           <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit('reject')}>
             Reject

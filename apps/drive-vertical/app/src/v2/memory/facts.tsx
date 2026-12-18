@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from 'react';
 import {
   groupFacts,
+  keptEarlier,
   nodeKey,
   predicateById,
   type FactGroup,
@@ -37,7 +38,10 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
       <small>
         Applied {c.validTime ? dateLabel(c.validTime) : 'date unknown'} · Recorded {dateLabel(c.ingestTime)}
         {c.decidedAt &&
-          ' · ' + (c.status === 'accepted' ? 'Accepted' : status[c.status]) + ' ' + dateLabel(c.decidedAt)}
+          ' · ' +
+            (keptEarlier(c) ? 'Kept as history' : c.status === 'accepted' ? 'Accepted' : status[c.status]) +
+            ' ' +
+            dateLabel(c.decidedAt)}
       </small>
       <small>
         {space.site.name} · Version {c.versionId}
@@ -140,11 +144,11 @@ function History({ space, groups }: Groups) {
   return (
     <details className="fact-history">
       <summary>History ({old.length})</summary>
-      {(['superseded', 'rejected'] as const).map((s) => {
-        const rows = old.filter((g) => latest(g).status === s);
+      {(['earlier', 'superseded', 'rejected'] as const).map((s) => {
+        const rows = old.filter((g) => (keptEarlier(latest(g)) ? 'earlier' : latest(g).status) === s);
         return rows.length ? (
           <section key={s}>
-            <h3>{status[s]}</h3>
+            <h3>{s === 'earlier' ? 'Was true earlier' : status[s]}</h3>
             <Subjects space={space} groups={rows} />
           </section>
         ) : null;

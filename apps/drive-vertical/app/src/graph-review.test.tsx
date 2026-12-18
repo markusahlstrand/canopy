@@ -42,7 +42,7 @@ describe('a file’s people and companies', () => {
     expect(await screen.findByText('“Acme S.L. — Factura 42”')).toBeTruthy();
     expect(screen.getAllByText('This document')).toHaveLength(2);
     expect(screen.getByText('was issued by')).toBeTruthy();
-    expect(screen.getByText('92% extraction confidence')).toBeTruthy();
+    expect(screen.getByText(/92% extraction confidence · Document date 2026-10-01/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/files/f1/graph/decisions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ claimIds: ['c1'], decision: 'accept' }) })));
     expect(await screen.findByText('Known')).toBeTruthy();
@@ -95,6 +95,50 @@ describe('a file’s people and companies', () => {
 });
 
 describe('the space’s suggestions', () => {
+  it.each(['file', 'dialog'])('leaves competing single values to individual review in the %s', async surface => {
+    const rows = ['Oak', 'Elm'].map(value => claim({
+      id: value, predicate: 'address', subject: { kind: 'entity', entity: acme },
+      object: { kind: 'value', valueKind: 'text', value, display: value },
+    }));
+    mockApi([...rows, claim({ id: 'mail', predicate: 'email', subject: { kind: 'entity', entity: acme },
+      object: { kind: 'value', valueKind: 'email', value: 'team@example.org', display: 'team@example.org' } })]);
+    render(surface === 'file' ? <FileGraphPanel fileId="f1" /> : <SuggestionsDialog open onOpenChange={() => {}} />);
+    expect(await screen.findAllByRole('button', { name: 'Accept' })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: /Accept all/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Reject' })).toHaveLength(3);
+  });
+
+  it('refreshes other proposals after success and allows a fresh review after a conflict', async () => {
+    const address = (id: string, value: string, reviewToken: string, replaces: string[]) => claim({
+      id, reviewToken, replaces, predicate: 'address', subject: { kind: 'entity', entity: acme },
+      object: { kind: 'value', valueKind: 'text', value, display: value },
+    });
+    let reads = 0;
+    const posts: { decision: string; expected: string[] }[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/graph/decisions')) {
+        posts.push(JSON.parse(init!.body as string));
+        if (posts.length === 2) return Response.json({ error: 'Changed' }, { status: 409 });
+        return Response.json({ changed: 1, claims: [] });
+      }
+      reads++;
+      const claims = reads === 1 ? [address('a', 'Oak', 'one', []), address('b', 'Elm', 'two', [])]
+        : reads === 2 ? [address('b', 'Elm', 'three', ['Oak'])]
+        : reads === 3 ? [address('b', 'Elm', 'four', ['Pine'])] : [];
+      return Response.json({ claims });
+    }));
+    render(<SuggestionsDialog open onOpenChange={() => {}} />);
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Accept' }))[0]!);
+    expect(await screen.findByText(/Current: Oak/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Was true earlier' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Refresh suggestions' }));
+    expect(await screen.findByText(/Current: Pine/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Replace current' }));
+    expect(await screen.findByText(/Nothing waiting/)).toBeTruthy();
+    expect(posts).toMatchObject([{ decision: 'accept', expected: ['one'] },
+      { decision: 'earlier', expected: ['three'] }, { decision: 'accept', expected: ['four'], replaceCurrent: true }]);
+  });
+
   it('counts one statement across sources and ignores legacy open mentions', async () => {
     const rows = ['one', 'two'].map(id => claim({ id, fileId: id, fileName: id + '.pdf', canWrite: true,
       reviewToken: 'token-' + id, subject: { kind: 'entity', entity: acme }, predicate: 'address',

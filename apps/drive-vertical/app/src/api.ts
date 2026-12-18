@@ -901,8 +901,8 @@ export type GraphEntity = import('@canopy/scope-drive/spec/model').GraphEntity;
 export interface GraphConnection { entity: GraphEntity; depth: number; via: string[] }
 /** What was read from a file: open suggestions and what has been decided. */
 export const fileGraph = (fileId: string) => call<{ claims: GraphClaim[]; readings: import('@canopy/scope-drive/spec/model').DocumentReading[]; canWrite: boolean }>(`/files/${encodeURIComponent(fileId)}/graph`);
-/** Accept or reject suggestions read from one file; answers with the file's claims after. */
-export const decideGraphClaims = (fileId: string, claimIds: string[], decision: 'accept' | 'reject', guard?: {sourceFiles: string[]; expected: string[]}) =>
+/** Decide a reviewed selection, optionally spanning several source files. */
+export const decideGraphClaims = (fileId: string, claimIds: string[], decision: import('@canopy/scope-drive/spec/model').GraphDecision, guard?: {sourceFiles?: string[]; expected: string[]; replaceCurrent?: boolean}) =>
   call<{ changed: number; claims: GraphClaim[] }>(`/files/${encodeURIComponent(fileId)}/graph/decisions`, { method: 'POST', body: JSON.stringify({ claimIds, decision, ...guard }) });
 /** The space's open suggestions in review order. */
 export const graphSuggestions = (limit = 50) => call<{ claims: GraphClaim[] }>(`/graph/suggestions?limit=${limit}`);
