@@ -42,12 +42,15 @@ export async function* eventsIn(body: ReadableStream<Uint8Array>): AsyncGenerato
 export const canopyAssistant: AssistantSource = {
   async *send({ text, history }, { signal }) {
     const turns = [...history.map((h) => ({ role: h.role, content: h.text.slice(0, MAX_ANSWER_CHARS) })), { role: 'user' as const, content: text }];
+    // boundary-lint-allow R14 — the assistant is a host route, not a model operation, so the generated client
+    // has no call for it; its answer is an event stream, read while it arrives.
     const response = await fetch('/api/assistant', {
       method: 'POST',
       headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
       body: JSON.stringify({ messages: historyWindow(turns) }),
       signal,
     });
+    // boundary-lint-end R14
     if (!response.ok || !response.body) {
       const problem = (await response.json().catch(() => null)) as { detail?: unknown } | null;
       const message = response.status === 401 ? 'Sign in again in another tab, then try again.' : typeof problem?.detail === 'string' ? problem.detail : '';
