@@ -11,6 +11,23 @@
 .inbox-decisions .row .tools {
   margin-inline-start: auto;
 }
+.inbox-decisions .tools:has(> .editor) {
+  flex: 1 0 100%;
+  min-width: 0;
+}
+.inbox-decisions .tools:has(> .editor) > wa-button {
+  display: none;
+}
+.inbox-decisions .tools > .editor {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.inbox-decisions .editor .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wa-space-xs);
+}
 .inbox-decisions a {
   overflow-wrap: anywhere;
 }

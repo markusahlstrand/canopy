@@ -7,15 +7,15 @@ import {
   type GraphDecision,
   type GraphClaim,
 } from '@canopy/scope-drive/spec/model';
-import { reads, useRead, useReads, type Space } from '../data';
+import { reads, useRead, type Space } from '../data';
 import { Empty, Loading, ReadError } from '../ui';
 import { EntityLink, Evidence, label, dateLabel, fieldLabel, matches, searchable } from './evidence';
-import { changes, replacementSet, reviewedClaims, type useMemoryReview } from './model';
+import { changes, reviewedClaims, type useMemoryReview } from './model';
+import { newest, useCurrentEvidence } from './current-evidence';
 import { Spellings, variantQuestions } from './spellings';
 import { fileLink } from '../../file-links';
 
 const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Date unknown');
-const newest = (rows: GraphClaim[]) => rows.reduce((a, b) => ((a.validTime ?? '') >= (b.validTime ?? '') ? a : b));
 function ComparisonValue({ space, claims }: Group) {
   const c = newest(claims);
   const documents = new Set(claims.map((item) => item.fileId)).size;
@@ -57,11 +57,6 @@ function ComparisonValue({ space, claims }: Group) {
   );
 }
 
-function sameNode(a: GraphClaim['subject'], b: GraphClaim['subject']) {
-  if (a.kind === 'entity') return b.kind === 'entity' && a.entity.id === b.entity.id;
-  if (a.kind === 'document') return b.kind === 'document' && a.fileId === b.fileId;
-  return b.kind === 'value' && a.value === b.value;
-}
 type Group = { space: Space; claims: GraphClaim[] };
 function Proposal({
   space,
@@ -78,39 +73,8 @@ function Proposal({
   canWrite: boolean;
   decide: (decision: GraphDecision, selection: GraphClaim[]) => void;
 }) {
-  const entityId =
-    proposal.replaces.length && proposal.subject.kind === 'entity' ? proposal.subject.entity.id : undefined;
-  const [entity] = useReads(
-    entityId ? [space] : [],
-    reads.graphEntity({ entityId: entityId ?? '', depth: 1, profile: true }),
-  );
-  const evidence = entityId ? (entity?.error ? [] : (entity?.data?.claims ?? [])) : claims;
-  const old = evidence.filter(
-    (item) =>
-      item.status === 'accepted' &&
-      item.predicate === proposal.predicate &&
-      (proposal.predicate !== 'jobTitle' || item.employer?.id === proposal.employer?.id) &&
-      sameNode(item.subject, proposal.subject) &&
-      !sameNode(item.object, proposal.object) &&
-      (!proposal.addressGroup || item.addressGroup?.revision !== proposal.addressGroup.revision),
-  );
-
-  const current = new Map<string, GraphClaim[]>();
-  for (const item of old) {
-    const key =
-      item.addressGroup?.revision ?? (item.object.kind === 'entity' ? item.object.entity.id : label(item.object));
-    current.set(key, [...(current.get(key) ?? []), item]);
-  }
+  const { entity, old, current, ready, address } = useCurrentEvidence(space, proposal, claims);
   const { conflict, earlier, recommendEarlier, recommendAccept } = reviewOptions(proposal);
-  const ready =
-    !proposal.replacementUnavailable &&
-    (!conflict ||
-      (!entity?.loading &&
-        replacementSet(old.map((item) => label(item.object))) === replacementSet(proposal.replaces) &&
-        (proposal.currentDocuments === undefined ||
-          proposal.currentDocuments === new Set(old.map((c) => c.fileId)).size) &&
-        (proposal.currentValidTime === undefined ||
-          (old.length > 0 && newest(old).validTime === proposal.currentValidTime))));
   const buttons = [
     <wa-button
       key="accept"
@@ -182,8 +146,8 @@ function Proposal({
       {canWrite && (
         <div className="actions">
           {recommendEarlier ? buttons.reverse() : buttons}
-          {ready && !disabled && current.size === 1 && proposal.addressGroup?.canManage && old[0]?.addressGroup && (
-            <Spellings space={space} anchor={old[0]} proposals={sources ?? [proposal]} />
+          {!disabled && address && (
+            <Spellings space={space} anchor={address} proposals={sources ?? [proposal]} />
           )}
           <wa-button appearance="plain" disabled={disabled} onClick={() => decide('reject', [proposal])}>
             Reject

@@ -125,6 +125,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
           <div>
             <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a> ·{' '}
             {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'}
+            {c.canWrite === false && ' · Read only'}
           </div>
           {c.quote && <q>{c.quote}</q>}{' '}
           <wa-button size="small" appearance="plain" disabled={relink && !chosen.includes(c)} onClick={() => set(raw(c))}>

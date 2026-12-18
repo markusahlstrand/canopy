@@ -21,17 +21,27 @@ import {
   type Page,
   type Proposal,
 } from './approvals';
+import { useCurrentEvidence } from '../memory/current-evidence';
+import { Spellings } from '../memory/spellings';
 import './style.css';
 
-type Props = { visible: Space[]; limit?: number };
+type Props = { visible: Space[]; limit?: number; addressReview?: boolean };
 type Claim = Awaited<ReturnType<DriveClient['graphSuggestions']>>['claims'][number];
 const evidence = (site: string, file: string) => '/?' + new URLSearchParams({ site, file });
 const label = (n: Claim['subject']) =>
   n.kind === 'entity' ? n.entity.name : n.kind === 'document' ? n.name : n.display;
 
-function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
+type SuggestionProps = { space: Space; group: Claim[]; addressReview?: boolean };
+
+function AddressChoice({ space, group }: SuggestionProps) {
+  const { address } = useCurrentEvidence(space, group[0]!, group);
+  return address ? <Spellings space={space} anchor={address} proposals={group} /> : null;
+}
+
+function Suggestion({ space, group, addressReview }: SuggestionProps) {
   const claim = group[0]!;
   const options = reviewOptions(claim);
+  const address = addressReview && claim.predicate === 'address' && options.conflict;
   const repeated = group.length > 1;
   const selection = reviewSelection(group);
   const { fileId, id } = claim;
@@ -59,6 +69,27 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
       setSaving(false);
     }
   }
+  const earlier = options.earlier && (
+    <wa-button
+      size="small"
+      variant={options.recommendEarlier ? 'brand' : 'neutral'}
+      disabled={saving || !!claim.replacementUnavailable || !selection}
+      onClick={() => submit('earlier')}
+    >
+      Was true earlier
+    </wa-button>
+  );
+  const acceptFirst = address && !options.recommendEarlier;
+  const accept = (
+    <wa-button
+      variant={options.recommendAccept ? 'brand' : 'neutral'}
+      size="small"
+      disabled={saving || !!claim.replacementUnavailable || (options.earlier && !selection)}
+      onClick={() => submit('accept')}
+    >
+      {options.conflict && selection ? 'Replace current' : 'Accept'}
+    </wa-button>
+  );
   if (access.error) return <ReadError name="Suggestion" space={space} error={access.error} />;
   if (access.data && !access.data.claims.some((c) => c.id === id && c.status === 'suggested')) return null;
   return (
@@ -69,8 +100,21 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
           {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
         </div>
         {claim.replacementUnavailable && <small>Current evidence unavailable.</small>}
-        {options.conflict && <div>Accepting replaces {[...new Set(claim.replaces)].join(', ')}.</div>}
-        {options.conflict && <small>Current document · {claim.currentValidTime ?? 'date unknown'}</small>}
+        {options.conflict && (
+          <div>
+            {address ? (
+              <>Current address · {claim.replaces.join(', ')}. Use “Replace current” for a different address.</>
+            ) : (
+              <>Accepting replaces {[...new Set(claim.replaces)].join(', ')}.</>
+            )}
+          </div>
+        )}
+        {options.conflict && (
+          <small>
+            Current document · {claim.currentValidTime ?? 'date unknown'}
+            {address && claim.currentDocuments ? ' · ' : ''}
+          </small>
+        )}
         {claim.currentDocuments && claim.subject.kind === 'entity' && (
           <a href={'/v2/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: claim.subject.entity.id })}>
             {claim.currentDocuments} {claim.currentDocuments === 1 ? 'document' : 'documents'}
@@ -93,24 +137,11 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
       </div>
       {(repeated ? !!selection && !!access.data : access.data?.canWrite) ? (
         <div className="tools">
-          {options.earlier && (
-            <wa-button
-              size="small"
-              variant={options.recommendEarlier ? 'brand' : 'neutral'}
-              disabled={saving || !!claim.replacementUnavailable || !selection}
-              onClick={() => submit('earlier')}
-            >
-              Was true earlier
-            </wa-button>
+          {acceptFirst ? accept : earlier}
+          {acceptFirst ? earlier : accept}
+          {address && selection && !saving && claim.addressGroup?.canManage && !claim.replacementUnavailable && (
+            <AddressChoice space={space} group={group} />
           )}
-          <wa-button
-            variant={options.recommendAccept ? 'brand' : 'neutral'}
-            size="small"
-            disabled={saving || !!claim.replacementUnavailable || (options.earlier && !selection)}
-            onClick={() => submit('accept')}
-          >
-            {options.conflict && selection ? 'Replace current' : 'Accept'}
-          </wa-button>
           <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit('reject')}>
             Reject
           </wa-button>
@@ -156,7 +187,7 @@ export function Decisions(props: Props) {
   return active ? <List key={JSON.stringify(props.visible.map((s) => s.site.slug))} {...props} /> : null;
 }
 
-function List({ visible, limit }: Props) {
+function List({ visible, limit, addressReview }: Props) {
   const status = useSyncExternalStore(subscribe, outcome);
   const [page, setPage] = useState<Page>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -201,7 +232,15 @@ function List({ visible, limit }: Props) {
   if (!visible.length) return null;
   return (
     <section className="inbox-decisions" aria-label="Decisions">
-      <h2>Waiting for you {limit && <a href="/v2/inbox">See all in Inbox</a>}</h2>
+      <h2>
+        Waiting for you{' '}
+        {addressReview && !!claims.length && (
+          <small>
+            · {claims.length} suggested {claims.length === 1 ? 'fact' : 'facts'}
+          </small>
+        )}{' '}
+        {limit && <a href="/v2/inbox">See all in Inbox</a>}
+      </h2>
       {suggestions.map((r) => (
         <ReadError key={r.space.site.slug} space={r.space} name="Suggestions" error={r.error} />
       ))}
@@ -295,7 +334,7 @@ function List({ visible, limit }: Props) {
           </div>
         ))}
         {claims.map((r) => (
-          <Suggestion key={r.space.site.slug + ':' + r.group[0]!.id} {...r} />
+          <Suggestion addressReview={addressReview} key={r.space.site.slug + ':' + r.group[0]!.id} {...r} />
         ))}
         {!page || suggestions.some((s) => s.loading) ? (
           <Loading as={rows.length || claims.length ? 'line' : 'rows'} rows={1}>
