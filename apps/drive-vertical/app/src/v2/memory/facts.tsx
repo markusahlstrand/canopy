@@ -219,7 +219,7 @@ export function Profile({
                 <div key={c.fileId} className="row">
                   <Source space={space} claim={c} />
                   <small>{dateLabel(c.ingestTime)}</small>
-                  {c.editToken && (
+                  {c.editToken && c.currentVersionId && (
                     <wa-button size="small" onClick={() => add(c)}>
                       Add a fact
                     </wa-button>
@@ -228,12 +228,17 @@ export function Profile({
               ),
           )}
         </div>
-        {adding && (
+        {adding?.currentVersionId && (
           <EditFact
             key={adding.fileId}
             about={entity}
             fileId={adding.fileId}
-            versionId={adding.versionId}
+            versionId={adding.currentVersionId}
+            stale={
+              !sources.some(
+                ([c]) => c?.fileId === adding.fileId && c.currentVersionId === adding.currentVersionId && c.editToken,
+              )
+            }
             space={space}
             close={() => add(undefined)}
           />

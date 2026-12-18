@@ -870,12 +870,28 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     await expect(panel.getByText(/Source removed/)).toBeVisible();
     await click('Undo');
     await expect(panel.getByText('Change', { exact: true })).toBeVisible();
+    const updated = await page.request.post('/api/folders/root/content?name=' + name, {
+      data: 'Ena Brook works at Reed Lab. 3 January 2024. Contact ena@example.org.',
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(updated.ok()).toBeTruthy();
+    const head = await updated.json();
+    expect(head.current_version_id).not.toBe(file.current_version_id);
     await page.goto('/v2/memory');
     await page.getByRole('link', { name: 'Ena Brook' }).click();
     const memory = page.locator('.memory');
     await memory.locator('summary').filter({ hasText: 'Reed Lab' }).click();
     await expect(memory.getByText('Change', { exact: true })).toBeVisible();
     await shot(memory, 'person');
+    await click('Add a fact');
+    await memory.getByLabel('Relation').selectOption('email');
+    await memory.getByLabel('Value').fill('ena@example.org');
+    const sent = page.waitForRequest('**/api/files/*/graph/correct');
+    await click('Add fact');
+    expect((await sent).postDataJSON().edit.versionId).toBe(head.current_version_id);
+    await expect(memory.getByText('ena@example.org', { exact: true })).toBeVisible();
+    await click('Undo');
+    await expect(memory.getByText('ena@example.org', { exact: true })).toHaveCount(0);
     await click('Remove');
     await click('This is not true');
     await expect(memory.getByText(/Statement rejected/)).toBeVisible();
@@ -891,6 +907,13 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     await shot(memory, 'undo');
     await click('Undo');
     await expect(memory.locator('h1')).toHaveText('Ena Brook');
+    await page.getByRole('button', { name: 'Facts', exact: true }).click();
+    await memory.locator('summary').filter({ hasText: 'Reed Lab' }).click();
+    await click('Remove');
+    await click('The document does not say this');
+    await expect(memory.getByText(/Source removed/)).toBeVisible();
+    await click('Undo');
+    await expect(memory.locator('.fact-value strong').filter({ hasText: 'Reed Lab' })).toBeVisible();
   } finally {
     // Both Chromium projects share one disposable worker and expect an empty directory.
     expect((await page.request.delete('/api/files/' + encodeURIComponent(file.id))).ok()).toBeTruthy();

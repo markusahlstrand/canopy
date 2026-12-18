@@ -116,11 +116,11 @@ async function factPage(ctx: OperationContext, kind: 'entity' | 'document', curs
     if (!(await readable(row.file_id))) continue;
     const previous = claims.at(-1);
     if (previous?.subject_id !== row.subject_id && ++count > limit && previous) {
-      return { groups: groupFacts(await viewClaims(ctx, claims)), nextFacts: JSON.stringify([previous.subject_id, previous.id, 0]) };
+      return { groups: groupFacts(await viewClaims(ctx, claims, 'profile')), nextFacts: JSON.stringify([previous.subject_id, previous.id, 0]) };
     }
     claims.push(row);
   }
-  const groups = groupFacts(await viewClaims(ctx, claims));
+  const groups = groupFacts(await viewClaims(ctx, claims, 'profile'));
   if (rows.length <= budget) return { groups };
   // Only name a readable boundary. An entirely hidden block advances by a
   // fixed window from the previous boundary, never by exposing a hidden ID.
@@ -187,9 +187,11 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     if (!subject || !object) continue;
     if (mode && !writable.has(row.file_id))
       writable.set(row.file_id, (await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed);
-    const editable = mode !== 'queue' && writable.get(row.file_id) && (row.status === 'suggested' || row.status === 'accepted' ||
-      (row.decided_by === 'earlier:' + ctx.principal && currentVersion(ctx, row)));
-    if (editable && !heads.has(row.file_id)) heads.set(row.file_id, headVersion(ctx, row.file_id));
+    if (mode !== 'queue' && writable.get(row.file_id) && !heads.has(row.file_id))
+      heads.set(row.file_id, headVersion(ctx, row.file_id));
+    const head = heads.get(row.file_id);
+    const editable = head && (row.status === 'accepted' || (row.version_id === head &&
+      (row.status === 'suggested' || row.decided_by === 'earlier:' + ctx.principal)));
     const prior = mode === 'profile' ? [] : replacements(ctx, row);
     const visible: ClaimRow[] = [];
     for (const other of prior) if (await readable(other.file_id)) visible.push(other);
@@ -200,7 +202,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
-      ...(editable ? { editToken: await reviewToken(row, [], heads.get(row.file_id)) } : {}),
+      ...(editable ? { editToken: await reviewToken(row, [], head), currentVersionId: head } : {}),
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
@@ -332,7 +334,14 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string) {
     const snapshot = ctx.sql.query<{ before_json: string | null; after_json: string }>(
       'SELECT before_json,after_json FROM graph_edits WHERE group_id = ? AND claim_id = ?', [group, row.claim_id])[0]!;
     const current = claimById(ctx, row.claim_id);
-    if (!current || JSON.stringify(current) !== snapshot.after_json || removedClaim(ctx, current)) throw editConflict();
+    if (!current || removedClaim(ctx, current)) throw editConflict();
+    const after: ClaimRow = JSON.parse(snapshot.after_json);
+    // Merges move endpoints in place. Undoing an earlier decision restores only
+    // decision fields and must keep the new canonical endpoints.
+    if (after.decided_by === 'earlier:' + ctx.principal) {
+      if (current.status !== after.status || current.decided_by !== after.decided_by ||
+          current.decided_at !== after.decided_at || current.version_id !== after.version_id) throw editConflict();
+    } else if (JSON.stringify(current) !== snapshot.after_json) throw editConflict();
     const before: ClaimRow | null = snapshot.before_json && JSON.parse(snapshot.before_json);
     if (before?.status === 'suggested' && !currentVersion(ctx, before)) throw editConflict();
     if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }).some(c =>
@@ -415,14 +424,15 @@ export const graphHandlers = {
       let id: string | undefined;
       for (const c of valid) {
         if (c.subject !== ref || 'ref' in c.object || !predicateById(c.predicate)?.matchKey) continue;
-        id = ctx.sql.query<{ id: string }>(
+        const candidate = ctx.sql.query<{ id: string }>(
           `SELECT e.id FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
             WHERE c.subject_type = 'entity' AND c.predicate = ? AND c.object_value = ? AND c.status IN ('suggested', 'accepted')
               AND e.type = ? AND e.merged_into IS NULL
-            ORDER BY e.status = 'accepted' DESC, e.created_at LIMIT 1`,
+            ORDER BY EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id), e.status = 'accepted' DESC, e.created_at LIMIT 1`,
           [c.predicate, c.object.value, e.type],
         )[0]?.id;
-        if (id) break;
+        if (candidate) id = candidate;
+        if (id && !removed(ctx, id)) break;
       }
       // A merged entity's name is an alias of the one it went into: the next document naming it
       // must not bring the duplicate back.
@@ -430,7 +440,7 @@ export const graphHandlers = {
         `SELECT id FROM graph_entities WHERE type = ? AND name_key = ?
           ORDER BY EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = COALESCE(graph_entities.merged_into, graph_entities.id)), merged_into IS NULL DESC, status = 'accepted' DESC, created_at LIMIT 1`, [e.type, e.key],
       )[0]?.id;
-      if (!id && named) id = canonicalEntity(ctx, named)?.id;
+      if (named && (!id || removed(ctx, id))) id = canonicalEntity(ctx, named)?.id ?? id;
       if (!id) {
         id = ulid();
         ctx.sql.exec(`INSERT INTO graph_entities (id, type, name, name_key, status, merged_into, created_at, created_by)
@@ -537,8 +547,11 @@ export const graphHandlers = {
           `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
             AND object_entity_id IS ? AND object_value IS ? AND status IN ('suggested','accepted')`,
           [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]);
-        for (const other of matches) if (await readable(other.file_id) && (await ctx.check(DRIVE_PERM.write, fileRef(other.file_id))).allowed)
-          before.set(other.id, other);
+        for (const other of matches) {
+          if (other.status === 'suggested' && !currentVersion(ctx, other)) continue;
+          if (await readable(other.file_id) && (await ctx.check(DRIVE_PERM.write, fileRef(other.file_id))).allowed)
+            before.set(other.id, other);
+        }
       }
       if (edit.action === 'change') {
         if (row.version_id !== edit.versionId) throw editConflict();
@@ -802,6 +815,11 @@ export const graphHandlers = {
       const row = ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ? AND removal_id = ? AND actor_id = ?',
         [entityId, expected, ctx.principal])[0];
       if (!row) throw editConflict();
+      // Restoring an incoming single relation must not create two current values.
+      for (const claim of ctx.sql.query<ClaimRow>(
+        "SELECT * FROM graph_claims WHERE object_entity_id = ? AND status = 'accepted'", [entityId])) {
+        if (replacements(ctx, { ...claim, status: 'suggested' }).length) throw editConflict();
+      }
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
       return {};
     }

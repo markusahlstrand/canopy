@@ -244,6 +244,64 @@ describe('correcting Memory', () => {
     expect(claims.filter(c => c.status === 'accepted').map(triple)).toEqual(['Sage Reed worksFor Fir Lab']);
   });
 
+  it('skips outdated suggestions when rejecting a group and can immediately undo', async () => {
+    const w = await world();
+    const a = await w.upload('a.txt'), b = await w.upload('b.txt');
+    for (const file of [a, b]) await w.record(file, reading());
+    await w.upload('b.txt', 'revised');
+    expect((await w.claims(b.id))[0]?.editToken).toBeUndefined();
+    const result = await w.human.invoke<{ undoId: string }>(operation, edit((await w.claims(a.id))[0]!, 'false'));
+    expect((await w.claims(b.id))[0]?.status).toBe('suggested');
+    await w.human.invoke(operation, undo(a.id, result.undoId));
+    expect((await w.claims(a.id))[0]?.status).toBe('suggested');
+  });
+
+  it('does not restore a hidden parent over a different accepted parent', async () => {
+    const w = await world();
+    const a = await w.upload('firm.txt');
+    await w.record(a, {
+      entities: ['Fir Lab', 'Oak Group'].map(ref => ({ ref, type: 'Organization', name: ref })),
+      claims: [{ subject: 'Fir Lab', predicate: 'parentOrganization', object: { ref: 'Oak Group' } },
+        { subject: 'Fir Lab', predicate: 'email', object: { value: 'fir@example.org' } }],
+    });
+    const claims = await w.claims(a.id);
+    await w.decide(a.id, claims.map(c => c.id), 'accept');
+    const parent = claims.find(c => c.predicate === 'parentOrganization')!;
+    const id = parent.object.kind === 'entity' ? parent.object.entity.id : '';
+    const view = await w.human.invoke<{ removalToken: string }>('drive/graph-entity', profile(id));
+    const { undoId } = await w.human.invoke<{ undoId: string }>('drive/remove-graph-entity', { entityId: id, expected: view.removalToken });
+    const b = await w.upload('new.txt');
+    await w.human.invoke(operation, { fileId: b.id, edit: { action: 'add', versionId: b.versionId, fact: {
+      subject: { kind: 'existing', id: entity(parent) }, predicate: 'parentOrganization',
+      object: { kind: 'new', name: 'Birch Group', type: 'Organization' }, validTime: null,
+    } } });
+    await expect(w.human.invoke('drive/remove-graph-entity', { entityId: id, expected: undoId, undo: true }))
+      .rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(a.id)).map(c => c.predicate)).toEqual(['email']);
+  });
+
+  it('prefers a hand-added profile to a removed match key, including a live name fallback', async () => {
+    const w = await world();
+    const a = await w.upload('before.txt');
+    await w.record(a, reading());
+    const [c] = await w.claims(a.id);
+    await w.decide(a.id, [c!.id], 'accept');
+    const id = entity(c!);
+    const view = await w.human.invoke<{ removalToken: string }>('drive/graph-entity', profile(id));
+    await w.human.invoke('drive/remove-graph-entity', { entityId: id, expected: view.removalToken });
+    const b = await w.upload('hand.txt');
+    await w.human.invoke(operation, { fileId: b.id, edit: { action: 'add', versionId: b.versionId, fact: {
+      subject: { kind: 'new', name: 'Ena Brook', type: 'Person' }, predicate: 'address',
+      object: { kind: 'value', value: 'Fir Way 5' }, validTime: null,
+    } } });
+    const live = entity((await w.claims(b.id))[0]!);
+    for (const name of ['Ena Brook', 'Other spelling']) {
+      const file = await w.upload(name + '.txt');
+      await w.record(file, reading(name));
+      expect(entity((await w.claims(file.id))[0]!)).toBe(live);
+    }
+  });
+
   it('restores incoming accepted relations and open evidence after a hidden profile was re-read', async () => {
     const w = await world();
     const a = await w.upload('site.txt');
@@ -390,6 +448,21 @@ describe('time-aware review', () => {
       edit: { action: 'undoEarlier', claimId: old.id, expected: past!.editToken } });
     expect((await w.claims(old.fileId))[0]?.status).toBe('suggested');
     expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
+  });
+
+  it('undoes earlier after a merge without moving the endpoint back', async () => {
+    const w = await setup();
+    const old = await w.add('past.txt', 'Oak', '2022-01-01');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(old.fileId, [old]), decision: 'earlier' });
+    const file = await w.upload('other.txt');
+    await w.record(file, reading('Writer', null, 'jobTitle', 'J. Field'));
+    const other = (await w.claims(file.id))[0]!.subject;
+    if (other.kind !== 'entity' || old.subject.kind !== 'entity') throw Error('missing entity');
+    await w.human.invoke('drive/merge-graph-entities', { entityId: other.entity.id, mergeIds: [old.subject.entity.id] });
+    const [moved] = await w.claims(old.fileId);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: old.fileId,
+      edit: { action: 'undoEarlier', claimId: old.id, expected: moved!.editToken } });
+    expect((await w.claims(old.fileId))[0]).toMatchObject({ status: 'suggested', subject: { entity: { id: other.entity.id } } });
   });
 
   it('keeps the previous parent visible as history without creating a live connection', async () => {
@@ -576,13 +649,13 @@ describe('grouped facts', () => {
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1000)
         INSERT INTO drive_files SELECT 'hidden-' || i, 'Private', 'live' FROM n;
         INSERT INTO drive_files VALUES ('visible', 'Public', 'live');
-        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files; ALTER TABLE graph_claims ADD COLUMN object_entity_id;`);
+        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files; ALTER TABLE graph_claims ADD COLUMN object_entity_id; ALTER TABLE drive_files ADD COLUMN current_version_id;`);
       let checks = 0;
       const list = graphHandlers['drive/graph-entities'];
       const ctx = {
         sql: { query: (sql: string, args: string[]) => db.prepare(sql).all(...args) },
         check: async (_perm: string, file?: {entityId:string}) => {
-          if (file) checks++;
+          if (file && _perm === DRIVE_PERM.read) checks++;
           return { allowed: !file || file.entityId === 'visible' };
         },
       } as unknown as Parameters<typeof list>[0];

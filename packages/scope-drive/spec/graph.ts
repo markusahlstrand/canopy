@@ -64,6 +64,7 @@ export const graphClaim = z.object({
   /** Opaque precondition for file and queue decisions. */
   reviewToken: z.string().optional(),
   editToken: z.string().optional(),
+  currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */
   canWrite: z.boolean().optional(),
 });

@@ -113,8 +113,11 @@ export function parseExtraction(raw: string, text: string): Omit<GraphExtraction
         if (!person || !target || !names(person) || !names(target)) return [];
         const start = evidence.indexOf(words(person)) + words(person).length - 1;
         const end = evidence.indexOf(words(target), start);
+        // The entire employer phrase must match. A possessive or a longer
+        // organization name following this target can point to another employer.
+        if (end < 0 || evidence.slice(end) !== words(target)) return [];
         const relation = evidence.slice(start, end).trim();
-        if (end < 0 || !/^(?:(?:is |was )?(?:employed by|an employee of)|works? (?:at|for)|worked (?:at|for)|trabaj(?:a|ó) (?:en|para)|(?:es )?emplead[oa] de|arbetar (?:på|för)|är anställd (?:hos|av)|travaille (?:chez|pour)|arbeitet bei)$/u.test(relation)) return [];
+        if (!/^(?:(?:is |was )?(?:employed by|an employee of)|works? (?:at|for)|worked (?:at|for)|trabaj(?:a|ó) (?:en|para)|(?:es )?emplead[oa] de|arbetar (?:på|för)|är anställd (?:hos|av)|travaille (?:chez|pour)|arbeitet bei)$/u.test(relation)) return [];
       } else if (person && !names(person) && !names(target)) {
         confidence = Math.min(confidence, 0.5);
       }

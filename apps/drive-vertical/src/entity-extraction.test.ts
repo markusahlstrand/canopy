@@ -31,6 +31,9 @@ describe('parseExtraction', () => {
       expect(extract('Ena Brook ' + link + ' Reed Lab')).toHaveLength(1);
     for (const link of ['represents', 'is not employed by', 'signed for', 'is a patient at', 'is a developer for', 'met Jo who works at'])
       expect(extract('Ena Brook ' + link + ' Reed Lab')).toHaveLength(0);
+    expect(extract('Ena Brook works for Reed Lab.')).toHaveLength(1);
+    expect(extract('Ena Brook works for Reed Lab’s customer.')).toHaveLength(0);
+    expect(extract("Ena Brook works for Reed Lab's supplier.")).toHaveLength(0);
     expect(extract('Ena Brook works at a lab')).toHaveLength(0);
     expect(extract('Ena Brook works at Reed Lab', 'Ena Brook visited Reed Lab')).toHaveLength(0);
     expect(extract('Membership renewed', undefined, 'memberOf')[0]?.confidence).toBe(0.5);
