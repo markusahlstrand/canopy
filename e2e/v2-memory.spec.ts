@@ -552,6 +552,8 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await capture('facts');
   await value.press('Enter');
   await expect(page.locator('.proof')).toHaveCount(6);
+  await expect(page.getByText(/Version 01SYNTHETIC/).first()).toBeHidden();
+  await page.getByText('Source details').first().click();
   await expect(page.getByText(/Version 01SYNTHETIC/).first()).toBeVisible();
   await value.press('Enter');
   const filter = page.getByLabel('Document facts only');
@@ -877,6 +879,9 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
         });
     };
     const click = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).click();
+    await panel.getByText('Source details').click();
+    await expect(panel.getByText(/^Version 01/)).toBeVisible();
+    await shot(panel, 'source');
     await click('Change');
     await panel.getByLabel('Relation').selectOption('email');
     await panel.getByLabel('Value').fill('ena@example.org');

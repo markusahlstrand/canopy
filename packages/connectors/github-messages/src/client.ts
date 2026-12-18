@@ -21,7 +21,7 @@ export interface GithubClientOptions {
 export interface GithubUser { id: number; login: string; name?: string | null; type?: string }
 export interface GithubRepo {
   id?: number; node_id: string; full_name: string; html_url: string; private: boolean; visibility?: string;
-  has_discussions?: boolean; archived?: boolean;
+  has_discussions?: boolean; archived?: boolean; owner?: { id: number; login: string };
 }
 export interface GithubIssue {
   id: number; node_id: string; number: number; title: string; body: string | null; html_url: string; state: string;
@@ -41,9 +41,19 @@ export interface GithubReview {
  * `api.github.com` is ever addressed, and the token travels only in the `Authorization` header, which
  * is what the connector's `sentTo` declares.
  */
+/** `2026-12-30 10:00:00 UTC` or `… +0100`, as GitHub writes a token's expiry, as an instant. */
+export function tokenExpiry(header: string | null | undefined): string | null {
+  const m = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})\s*(UTC|Z|[+-]\d{2}:?\d{2})$/.exec(header?.trim() ?? '');
+  if (!m) return null;
+  const zone = m[3] === 'UTC' || m[3] === 'Z' ? 'Z' : m[3]!.replace(/^(...)(\d\d)$/, '$1:$2');
+  const at = Date.parse(`${m[1]}T${m[2]}${zone}`);
+  return Number.isNaN(at) ? null : new Date(at).toISOString();
+}
+
 export function createGithubClient(options: GithubClientOptions) {
   const base = (options.apiBase ?? GITHUB_API).replace(/\/$/, '');
   let left = options.budget ?? Infinity;
+  let expiresAt: string | null = null;
   const headers = {
     authorization: `Bearer ${options.token}`,
     accept: 'application/vnd.github+json',
@@ -59,6 +69,8 @@ export function createGithubClient(options: GithubClientOptions) {
       headers: init.body ? { ...headers, 'content-type': 'application/json' } : headers,
       ...(init.body ? { body: init.body } : {}),
     });
+    // The platform's connector contract promises no headers, so the expiry is read where there are some.
+    expiresAt = tokenExpiry((response as { headers?: { get(name: string): string | null } }).headers?.get('github-authentication-token-expiration')) ?? expiresAt;
     if (!response.ok) {
       // The connector's response carries no headers, so a rate limit is told by its status, or by
       // GitHub's own error message on a 403. The message is read for that only and never passed on.
@@ -77,7 +89,11 @@ export function createGithubClient(options: GithubClientOptions) {
 
   return {
     get remaining() { return left; },
+    /** When the token expires, as GitHub's answers so far have said; null when they have not. */
+    get tokenExpiresAt() { return expiresAt; },
     user: () => call<GithubUser>('/user'),
+    /** A person or an organization by name: public, so it says nothing about the token. */
+    account: (login: string) => call<GithubUser>(`/users/${encodeURIComponent(login)}`),
     /** Repos the token can read, most recently pushed first. */
     repos: (page: number) => call<GithubRepo[]>(`/user/repos?${query({ per_page: 100, page, sort: 'pushed' })}`),
     repo: (fullName: string) => call<GithubRepo>(repoPath(fullName)),

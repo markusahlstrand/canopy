@@ -31,6 +31,7 @@ import {
   type GithubClient, type GithubComment, type GithubIssue, type GithubRepo, type GithubReview, type GithubUser,
 } from './client.js';
 import type { MessageEvent } from './events.js';
+import { LIST_PAGES, ownerOf, provenOwner, type GithubCoverage, type GithubOwner } from './token.js';
 
 /** Requests one call makes; the platform records at most 100 outbound uses. */
 export const OUTBOUND_BUDGET = 90;
@@ -40,6 +41,10 @@ export const DEFAULT_BACKFILL_DAYS = 90;
 export const MAX_REPOS = 50;
 /** How often the repo list and the account are read again. */
 const RELIST_MS = 24 * 60 * 60 * 1000;
+/** How often while the token reads no repo at all: it may be waiting for an organization to approve it. */
+export const RELIST_EMPTY_MS = 10 * 60 * 1000;
+/** Pages of a hundred listed to find the repos of one owner among everything the token lists. */
+const OWNER_PAGES = 10;
 const BATCH = 100;
 const BODY_MAX = 65_536;
 
@@ -47,7 +52,20 @@ export interface GithubSyncOptions { apiBase?: string; now?: () => Date; budget?
 export interface GithubSyncResult { landed: number; complete: boolean }
 
 /** What a binding holds: which repos (all the token reads when absent) and how far back. */
-export interface GithubBinding { repos?: string[]; backfillFrom: string }
+export interface GithubBinding {
+  repos?: string[]; backfillFrom: string;
+  /**
+   * What the connect learned about the token, kept with the binding because the platform answers a
+   * binding's options and nothing else about it. Never the token. Absent on a binding from before
+   * tokens were told apart by owner, until `bind` is asked again.
+   */
+  account?: string; user?: string; coverage?: Exclude<GithubCoverage, null>;
+  /** Who said which owner it is: GitHub's private repositories, or the person. */
+  coverageBy?: 'token' | 'person';
+  expiresAt?: string | null;
+  /** When this token was given. A new one is asked at once what it reads. */
+  tokenAt?: string;
+}
 
 type Change = MessageEvent;
 type LandAnswer = { applied: number; ignored: number; missing?: { channel: string; thread: string }[] };
@@ -98,6 +116,8 @@ interface Progress {
    * start, not from where the old binding stopped.
    */
   backfillFrom?: string;
+  /** The binding's `tokenAt` the repo list was read with. */
+  tokenAt?: string;
 }
 
 const PROGRESS_KEY = 'github:progress';
@@ -168,7 +188,20 @@ export function parseBinding(options: Record<string, unknown>, now: Date): Githu
     const days = typeof options.backfillDays === 'number' && options.backfillDays >= 1 && options.backfillDays <= 365 ? Math.floor(options.backfillDays) : DEFAULT_BACKFILL_DAYS;
     backfillFrom = new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString();
   }
-  return { ...(repos ? { repos: [...new Set(repos as string[])] } : {}), backfillFrom };
+  return { ...(repos ? { repos: [...new Set(repos as string[])] } : {}), backfillFrom, ...tokenNotes(options) };
+}
+
+/** What a connect noted about the token, as far as it reads. */
+function tokenNotes(options: Record<string, unknown>): Omit<GithubBinding, 'repos' | 'backfillFrom'> {
+  const text = (v: unknown) => (typeof v === 'string' && v.length > 0 && v.length <= 200 ? v : undefined);
+  const instant = (v: unknown) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? v : undefined);
+  const owner = options.coverage as Partial<GithubOwner> | 'all' | undefined;
+  const coverage = owner === 'all' ? owner : owner && text(owner.id) && text(owner.login) ? { id: owner.id!, login: owner.login! } : undefined;
+  const account = text(options.account), user = text(options.user), tokenAt = instant(options.tokenAt), expiresAt = instant(options.expiresAt);
+  return {
+    ...(account ? { account } : {}), ...(user ? { user } : {}), ...(tokenAt ? { tokenAt } : {}), ...(expiresAt ? { expiresAt } : {}),
+    ...(coverage ? { coverage, coverageBy: options.coverageBy === 'person' ? 'person' : 'token' } : {}),
+  };
 }
 
 function channelChange(repo: GithubRepo): Change {
@@ -276,6 +309,14 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
   // `bind` always stores a `backfillFrom`; options without one compute it afresh each call, so only a stored one restarts.
   const pinned = typeof ctx.scope.options.backfillFrom === 'string';
   const progress: Progress = held && (!pinned || held.backfillFrom === binding.backfillFrom) ? held : restart(held, binding.backfillFrom);
+  if (progress.tokenAt !== binding.tokenAt) {
+    // A renewed token: what it reads is asked at once, and what the old one was refused is tried
+    // again. Where each repo was read up to stays, so nothing is read from the start.
+    if (binding.tokenAt) progress.tokenAt = binding.tokenAt; else delete progress.tokenAt;
+    delete progress.checkedAt;
+    for (const repo of Object.values(progress.repos)) { delete repo.denied; delete repo.failing; }
+  }
+  const owner = binding.coverage && binding.coverage !== 'all' ? binding.coverage : null;
   const save = () => ctx.state.put(PROGRESS_KEY, progress);
   let landed = 0;
 
@@ -319,8 +360,9 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
   const adopt = async (repo: GithubRepo) => {
     await queue([channelChange(repo)]);
     const held = progress.repos[repo.node_id];
-    if (held) {
-      Object.assign(held, { fullName: repo.full_name, revoked: false });
+    // One that was lost is read from the start of the window again: losing it erased what was read.
+    if (held && !held.revoked) {
+      held.fullName = repo.full_name;
       // Discussions turned on since are read from now on; turned off, the stage is skipped.
       held.discussions.enabled = repo.has_discussions !== false;
       delete held.recheck;
@@ -358,14 +400,27 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     }
   };
 
+  const identify = async () => {
+    const user = await gh.user();
+    progress.user = { id: user.id, login: user.login, name: user.name ?? null };
+    await land([{ change: 'source', accountRef: String(user.id), accountLabel: (owner ? `@${user.login} · ${owner.login}` : `@${user.login}`).slice(0, 200), receiverRef: String(user.id), receiverName: user.name || user.login }]);
+  };
+
   try {
+    // Known to be for another owner than the person named (`bind`): it is said whose account it is, and
+    // no repo is read until the token is replaced, not even a public one of the owner named.
+    if (ctx.scope.options.otherOwner) {
+      if (!progress.user) { await identify(); await save(); }
+      return { landed, complete: true };
+    }
     // ── Who the token is, and which repos it reads, once a day ──
-    const stale = !progress.checkedAt || started - Date.parse(progress.checkedAt) > RELIST_MS;
+    const reads = Object.values(progress.repos).some((r) => !r.revoked);
+    const stale = !progress.checkedAt || started - Date.parse(progress.checkedAt) > (reads ? RELIST_MS : RELIST_EMPTY_MS);
     if (stale) {
-      const user = await gh.user();
-      progress.user = { id: user.id, login: user.login, name: user.name ?? null };
-      await land([{ change: 'source', accountRef: String(user.id), accountLabel: `@${user.login}`, receiverRef: String(user.id), receiverName: user.name || user.login }]);
+      await identify();
       const listed: GithubRepo[] = [];
+      /** What GitHub shows before it is narrowed to the owner: what tells whose token it is. */
+      const shown: GithubRepo[] = [];
       const retry: string[] = [];
       if (binding.repos) {
         // Each name is looked up on its own: one failing for now does not stop the others, and is
@@ -377,12 +432,19 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
         }
         progress.retryNames = retry.map((name) => ({ name, until: later(FAILING_REST_MS) }));
       } else {
-        for (let page = 1; page <= 3 && listed.length < MAX_REPOS; page++) {
+        // A token for one owner reads that owner's repos. Others it lists are public ones, which any
+        // token reads: they are not what the person connected, so they are not started here.
+        for (let page = 1; page <= (owner ? OWNER_PAGES : 3) && listed.length < MAX_REPOS; page++) {
           const repos = await gh.repos(page);
-          listed.push(...repos.filter((r) => !r.archived));
+          if (page <= LIST_PAGES) shown.push(...repos);
+          listed.push(...repos.filter((r) => !r.archived && (!owner || ownerOf(r)?.id === owner.id)));
           if (repos.length < 100) break;
         }
       }
+      // The person named the owner while GitHub showed nothing private. Now it does: if it is another's,
+      // nothing is read. The failed read is what has the app bind again, which notes whose it is.
+      const proven = owner && binding.coverageBy === 'person' ? provenOwner(binding.repos ? listed : shown) : null;
+      if (proven && proven.id !== owner!.id) throw new Error('GitHub shows this token is for another owner than the one it was connected for.');
       const reached = listed.slice(0, MAX_REPOS);
       const seen = new Set(reached.map((r) => r.node_id));
       for (const held of Object.values(progress.repos)) {

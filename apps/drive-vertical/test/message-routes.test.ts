@@ -14,6 +14,8 @@ import { ulid, type FetchLike } from '@substrat-run/kernel';
 import { problemResponse } from '@substrat-run/vertical-host';
 import { driveManifest, driveModule } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
+import { githubMessagesConnectorDefinition } from '@canopy/connector-github-messages';
+import type { GithubAccountStatus, GithubAsk } from '../src/github-accounts';
 import { mountMessages, type InboxAccess, type MessageSource } from '../src/message-routes';
 
 const dirs: string[] = [];
@@ -22,11 +24,23 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 const MAYA_TOKEN = 'github_pat_synthetic_maya_0000000000';
 const MAYA_WORK_TOKEN = 'github_pat_synthetic_maya_work_00000';
 const SAM_TOKEN = 'github_pat_synthetic_sam_00000000000';
-const ACCOUNTS: Record<string, { id: number; login: string }> = {
+/** `repos` are what the token lists: `owner/private…` is private, anything else public. */
+const ACCOUNTS: Record<string, { id: number; login: string; repos?: string[]; expires?: string; refused?: boolean }> = {
   [MAYA_TOKEN]: { id: 1001, login: 'maya-example' },
   [MAYA_WORK_TOKEN]: { id: 1002, login: 'maya-at-work' },
   [SAM_TOKEN]: { id: 2002, login: 'sam-sample' },
 };
+
+const OWNERS: Record<string, number> = { 'example-home': 51, 'example-garden': 52, 'example-club': 53 };
+const repoNamed = (full_name: string, i: number) => {
+  const [login, name] = full_name.split('/') as [string, string];
+  return { id: i, node_id: `R_${full_name}`, full_name, html_url: `https://github.com/${full_name}`, private: name.startsWith('private'), owner: { id: OWNERS[login], login } };
+};
+/** More of Maya's tokens, added by the tests that need them; `ACCOUNTS` is put back after each. */
+const GARDEN_TOKEN = 'github_pat_synthetic_garden_00000000', GARDEN_RENEWED = 'github_pat_synthetic_garden_renewed_0', CLUB_TOKEN = 'github_pat_synthetic_club_0000000000', CLASSIC_TOKEN = 'ghp_synthetic_classic_000000000000';
+const BEFORE = structuredClone(ACCOUNTS);
+afterEach(() => { for (const key of Object.keys(ACCOUNTS)) delete ACCOUNTS[key]; Object.assign(ACCOUNTS, structuredClone(BEFORE)); });
+const maya = (repos: string[], more: { expires?: string; refused?: boolean } = {}) => ({ id: 1001, login: 'maya-example', repos, ...more });
 
 const SLACK_BOT = 'xoxb-synthetic-bot-0000000000';
 const SLACK_MAYA = 'xoxp-synthetic-maya-000000000';
@@ -45,10 +59,16 @@ const github = (async (url: string, init?: { headers?: Record<string, string> })
     const who = SLACK[(init?.headers?.authorization ?? '').replace(/^Bearer /, '')];
     return Response.json(who ? { ok: true, ...who } : { ok: false, error: 'invalid_auth' });
   }
-  if (!url.endsWith('/user')) return new Response('not here', { status: 404 });
   const token = (init?.headers?.authorization ?? init?.headers?.Authorization ?? '').replace(/^Bearer /, '');
+  const path = new URL(url).pathname;
   const account = ACCOUNTS[token];
-  return account ? Response.json({ ...account, name: null }) : Response.json({ message: 'Bad credentials' }, { status: 401 });
+  if (!account || account.refused) return Response.json({ message: 'Bad credentials' }, { status: 401 });
+  const headers: Record<string, string> = account.expires ? { 'github-authentication-token-expiration': account.expires } : {};
+  if (path === '/user') return Response.json({ id: account.id, login: account.login, name: null }, { headers });
+  if (path === '/user/repos') return Response.json((account.repos ?? ['example-home/private']).map(repoNamed), { headers });
+  const owner = /^\/users\/(.+)$/.exec(path)?.[1];
+  if (owner && OWNERS[owner]) return Response.json({ id: OWNERS[owner], login: owner });
+  return new Response('not here', { status: 404 });
 }) as unknown as FetchLike;
 
 async function world(options: { relayRefuses?: string } = {}) {
@@ -72,8 +92,13 @@ async function world(options: { relayRefuses?: string } = {}) {
 
   /** The platform's connection relay: one connection per (scope, account), as the platform keys them. */
   const calls: { path: string; body: Record<string, unknown> }[] = [];
-  const relay = { refuses: options.relayRefuses };
+  const relay: { refuses?: string; down?: boolean } = { refuses: options.relayRefuses };
   const connections = new Map<string, string>();
+  /** What it holds of each: the sealed token, the binding as the connector's own `bind` answered it, its sweeps. */
+  const held = new Map<string, { provider: string; secret: Record<string, string>; declared?: Record<string, unknown>; options?: Record<string, unknown>; boundAt?: string; ok?: string; failed?: string }>();
+  const def = githubMessagesConnectorDefinition();
+  let tick = Date.now();
+  const at = () => new Date(tick += 1000).toISOString();
   const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     calls.push({ path, body });
@@ -82,11 +107,25 @@ async function world(options: { relayRefuses?: string } = {}) {
       case '/internal/connections/upsert': {
         const key = `${String(body.scopeId)}:${String(body.externalAccountRef)}`;
         if (!connections.has(key)) connections.set(key, ulid());
+        held.set(connections.get(key)!, { ...held.get(connections.get(key)!), provider: String(body.provider), secret: body.secret as Record<string, string> });
         return Response.json({ connectionId: connections.get(key), created: true, granted: [] });
       }
-      case '/internal/connections/bind': return Response.json({ connectionId: body.connectionId, scopeId: body.scopeId, options: body.options, boundAt: '2026-12-17T10:00:00.000Z' });
-      case '/internal/connections/unbind': return Response.json({ connectionId: body.connectionId, scopeId: body.scopeId, unbound: true });
-      case '/internal/connections/sync': return Response.json({ bindings: [...connections.values()].map((connectionId) => ({ connectionId, outcome: 'landed', at: '2026-12-17T10:00:00.000Z', pending: false })) });
+      case '/internal/connections/bind': {
+        const row = held.get(String(body.connectionId))!;
+        row.declared = { ...row.declared, ...(body.options as Record<string, unknown>) };
+        row.options = row.provider === 'canopy.github' ? await def.bind!({ secret: row.secret, fetch: github } as never, row.declared) : row.declared;
+        Object.assign(row, { boundAt: at(), ok: undefined, failed: undefined });
+        return Response.json({ connectionId: body.connectionId, scopeId: body.scopeId, options: row.options, boundAt: row.boundAt });
+      }
+      case '/internal/connections/bindings': return Response.json({ bindings: [...held].filter(([id, row]) => row.options && [...connections].some(([key, value]) => value === id && key.startsWith(`${String(body.scopeId)}:`))).map(([connectionId, row]) => ({
+        connectionId, provider: row.provider, status: row.failed ? 'error' : 'active', options: row.options, boundAt: row.boundAt, lastSyncedAt: row.ok ?? null, lastError: row.failed ? { at: row.failed, message: 'the binding did not land (reference SYNTHETIC)' } : null,
+      })) });
+      case '/internal/connections/unbind': held.set(String(body.connectionId), { ...held.get(String(body.connectionId))!, declared: undefined, options: undefined }); return Response.json({ connectionId: body.connectionId, scopeId: body.scopeId, unbound: true });
+      case '/internal/connections/sync': return Response.json({ bindings: [...connections.values()].map((connectionId) => {
+        const row = held.get(connectionId)!, refused = ACCOUNTS[row.secret.token ?? '']?.refused || relay.down;
+        if (refused) row.failed = at(); else row.ok = at();
+        return { connectionId, outcome: refused ? 'failed' : 'landed', at: at(), pending: false, ...(refused ? { error: 'the binding did not land (reference SYNTHETIC)' } : {}) };
+      }) });
     }
     return new Response(null, { status: 404 });
   }) as unknown as typeof fetch;
@@ -119,11 +158,31 @@ async function world(options: { relayRefuses?: string } = {}) {
     slack: (body: unknown) => app.request('/api/messages/slack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify(body) }),
     connect: (body: unknown) => app.request('/api/messages/github', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify(body) }),
     remove: (id: string, keep = false) => app.request(`/api/messages/sources/${id}${keep ? '?keep=1' : ''}`, { method: 'DELETE', headers: { 'x-as': who, 'x-into': into } }),
+    github: async () => (await (await app.request('/api/messages/github', { headers: { 'x-as': who, 'x-into': into } })).json() as { accounts: GithubAccountStatus[] }).accounts,
+    check: (id: string) => app.request(`/api/messages/github/${id}/check`, { method: 'POST', headers: { 'x-as': who, 'x-into': into } }),
     sync: () => app.request('/api/messages/sync', { method: 'POST', headers: { 'x-as': who, 'x-into': into } }),
     sources: async () => (await (await resolve(who, into)).scope!.invoke<{ sources: MessageSource[] }>('drive/message-sources', {})).sources,
   });
-  return { app, calls, as, people, relay, inboxRequests };
+  /** Land into one of Maya's connections, as the platform does for the connector. */
+  const land = async (connectionId: string, changes: unknown[]) => {
+    const conn = principalId.parse(ulid());
+    await host.admin.grant(staff, { principalId: conn, permission: 'drive:land-messages', node: { tenantId: t, scopeId: mayaInbox }, grantedBy: maya } as never);
+    await (await host.getScope(conn, t, mayaInbox)).invoke('drive/land-message-changes', { connectionId, changes });
+  };
+  /** A connection as they were before tokens were told apart by owner: keyed on the user, no notes in its options. */
+  const earlier = async (token: string) => {
+    const connectionId = ulid();
+    connections.set(`${mayaInbox}:1001`, connectionId);
+    const backfillFrom = '2026-09-01T00:00:00.000Z';
+    held.set(connectionId, { provider: 'canopy.github', secret: { token }, declared: { backfillFrom }, options: { backfillFrom }, boundAt: at() });
+    const source = await (await host.getScope(maya, t, mayaInbox)).invoke<MessageSource>('drive/add-message-source', { connectionId, provider: 'canopy.github', backfillFrom });
+    await land(connectionId, [{ change: 'source', accountRef: '1001', accountLabel: '@maya-example', receiverRef: '1001', receiverName: 'Maya Example' }, privateRepo('example-garden/private-beds')]);
+    return source;
+  };
+  return { app, calls, as, people, relay, inboxRequests, held, land, earlier };
 }
+
+const privateRepo = (name: string) => ({ change: 'channel', externalId: `R_${name}`, kind: 'repo', name, visibility: 'private', audience: 'private-repo' });
 
 describe('connecting GitHub', () => {
   it('asks GitHub whose token it is, stores it keyed on that account, records the source and binds it', async () => {
@@ -133,7 +192,7 @@ describe('connecting GitHub', () => {
     const source = await res.json() as MessageSource;
     expect(source).toMatchObject({ provider: 'canopy.github', state: 'active' });
     const upsert = w.calls.find((c) => c.path === '/internal/connections/upsert')!;
-    expect(upsert.body).toMatchObject({ provider: 'canopy.github', owner: 'scope', externalAccountRef: '1001', label: 'GitHub @maya-example', secret: { token: MAYA_TOKEN } });
+    expect(upsert.body).toMatchObject({ provider: 'canopy.github', owner: 'scope', externalAccountRef: '1001/51', label: 'GitHub @maya-example \u00b7 example-home', secret: { token: MAYA_TOKEN } });
     const bind = w.calls.find((c) => c.path === '/internal/connections/bind')!;
     expect(bind.body).toMatchObject({ connectionId: source.connection_id, options: { backfillFrom: expect.any(String) } });
     expect(Date.parse(String((bind.body.options as { backfillFrom: string }).backfillFrom))).toBeLessThan(Date.now() - 29 * 86_400_000);
@@ -272,5 +331,199 @@ describe('connecting Slack', () => {
     expect(sams.connection_id).not.toBe(mayas.connection_id);
     expect((await w.as('maya').sources()).map((s) => s.id)).toEqual([mayas.id]);
     expect(await w.as('sam', 'maya').sources()).toEqual([]);
+  });
+});
+
+describe('one GitHub token per owner', () => {
+  const upserts = (w: Awaited<ReturnType<typeof world>>) => w.calls.filter((c) => c.path === '/internal/connections/upsert').map((c) => c.body);
+  const said = async (res: Response) => ((await res.json()) as { error?: string; detail?: string; title?: string });
+
+  it('keeps a connection per owner for one GitHub user', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds', 'example-club/open'], { expires: '2027-01-30 10:00:00 UTC' });
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    const garden = await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json() as MessageSource;
+    const club = await (await w.as('maya').connect({ token: CLUB_TOKEN })).json() as MessageSource;
+    expect(club.connection_id).not.toBe(garden.connection_id);
+    expect(upserts(w).map((u) => u.externalAccountRef)).toEqual(['1001/52', '1001/53']);
+    expect(await w.as('maya').github()).toEqual([
+      { sourceId: garden.id, owner: 'example-garden', ownerStated: false, otherOwner: null, expiresAt: '2027-01-30T10:00:00.000Z', refused: false, failing: false },
+      { sourceId: club.id, owner: 'example-club', ownerStated: false, otherOwner: null, expiresAt: null, refused: false, failing: false },
+    ]);
+  });
+
+  it('renews the token of the same owner on the same connection, from where it had read to', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds'], { expires: '2026-12-20 10:00:00 UTC' });
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    const before = await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json() as MessageSource;
+    const from = w.held.get(before.connection_id)!.options!.backfillFrom;
+    const after = await (await w.as('maya').connect({ token: GARDEN_RENEWED, backfillDays: 30 })).json() as MessageSource;
+    expect(after.id).toBe(before.id);
+    expect(w.held.get(before.connection_id)).toMatchObject({ secret: { token: GARDEN_RENEWED }, options: { backfillFrom: from } });
+    // The old token's expiry does not stay behind.
+    expect(await w.as('maya').github()).toMatchObject([{ expiresAt: null }]);
+    // Asked to read further back, it does.
+    await w.as('maya').connect({ token: GARDEN_RENEWED, backfillDays: 365 });
+    expect(String(w.held.get(before.connection_id)!.options!.backfillFrom) < String(from)).toBe(true);
+  });
+
+  it('does not put another owner\'s, or another person\'s, token in place of one that works', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds']);
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    ACCOUNTS[CLASSIC_TOKEN] = maya(['example-garden/private-beds', 'example-club/private-notes']);
+    const garden = await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json() as MessageSource;
+    for (const [token, words] of [[CLUB_TOKEN, 'example-club'], [CLASSIC_TOKEN, 'every owner'], [MAYA_WORK_TOKEN, '@maya-at-work']] as const) {
+      const res = await w.as('maya').connect({ token, replaces: garden.id, confirmed: true });
+      expect(res.status).toBe(422);
+      const problem = JSON.stringify(await said(res));
+      expect(problem).toContain(words);
+      expect(problem).not.toContain(token);
+    }
+    expect((await w.as('maya').connect({ token: CLUB_TOKEN, owner: 'example-garden' })).status).toBe(422);
+    expect(upserts(w)).toHaveLength(1);
+    expect(w.held.get(garden.connection_id)!.secret.token).toBe(GARDEN_TOKEN);
+    // A classic token is a connection of its own.
+    expect((await w.as('maya').connect({ token: CLASSIC_TOKEN })).status).toBe(200);
+    expect(upserts(w).at(-1)!.externalAccountRef).toBe('1001/all');
+  });
+
+  it('asks which owner when GitHub shows only public repositories, or nothing yet', async () => {
+    const w = await world();
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/open', 'example-garden/open']);
+    ACCOUNTS[GARDEN_TOKEN] = maya([]);
+    const asked = await w.as('maya').connect({ token: CLUB_TOKEN });
+    expect(asked.status).toBe(202);
+    expect(await asked.json()).toEqual({ ask: 'owner', login: 'maya-example', owners: ['maya-example', 'example-club', 'example-garden'], expected: null, reads: 'public' });
+    expect(await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json()).toMatchObject({ ask: 'owner', reads: 'nothing', owners: ['maya-example'] });
+    expect(upserts(w)).toEqual([]);
+    expect((await w.as('maya').connect({ token: GARDEN_TOKEN, owner: 'no-such-owner' })).status).toBe(422);
+    const waiting = await (await w.as('maya').connect({ token: GARDEN_TOKEN, owner: '@example-garden' })).json() as MessageSource;
+    expect(upserts(w).at(-1)!.externalAccountRef).toBe('1001/52');
+    expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-garden', ownerStated: true }]);
+    // Approved since: GitHub shows the owner, and it is the one named.
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds']);
+    expect(await (await w.as('maya').check(waiting.id)).json()).toMatchObject({ account: { owner: 'example-garden', ownerStated: false, otherOwner: null } });
+    // Or it turns out to be for another.
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/open']);
+    const wrong = await (await w.as('maya').connect({ token: CLUB_TOKEN, owner: 'example-home' })).json() as MessageSource;
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    expect(await (await w.as('maya').check(wrong.id)).json()).toMatchObject({ account: { owner: 'example-home', otherOwner: 'example-club' } });
+  });
+
+  it('asks before an unproven token replaces a connection, and never lets a waiting one erase what is read', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds']);
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/open']);
+    const garden = await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json() as MessageSource;
+    expect(await (await w.as('maya').connect({ token: GARDEN_RENEWED, owner: 'example-garden' })).json())
+      .toEqual({ ask: 'replace', sourceId: garden.id, label: '@maya-example', owner: 'example-garden' } satisfies GithubAsk);
+    await w.land(garden.connection_id, [privateRepo('example-garden/private-beds')]);
+    const res = await w.as('maya').connect({ token: GARDEN_RENEWED, owner: 'example-garden', replaces: garden.id });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(await said(res))).toContain('once it is approved');
+    expect(w.held.get(garden.connection_id)!.secret.token).toBe(GARDEN_TOKEN);
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    expect((await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: garden.id })).status).toBe(200);
+    expect(w.held.get(garden.connection_id)!.secret.token).toBe(GARDEN_RENEWED);
+  });
+
+  it('keeps a connection from before owners, learns its owner from its own token, and renews it in place', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds']);
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    const before = await w.earlier(GARDEN_TOKEN);
+    expect(await w.as('maya').github()).toMatchObject([{ sourceId: before.id, owner: null, refused: false }]);
+    // Another owner's token is a second connection, with no question: the first one's owner is known now.
+    const club = await (await w.as('maya').connect({ token: CLUB_TOKEN })).json() as MessageSource;
+    expect(club.id).not.toBe(before.id);
+    expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-garden' }, { owner: 'example-club' }]);
+    const renewed = await (await w.as('maya').connect({ token: GARDEN_RENEWED })).json() as MessageSource;
+    expect(renewed).toMatchObject({ id: before.id, channels: 1 });
+    expect(upserts(w).at(-1)!.externalAccountRef).toBe('1001');
+    expect(w.held.get(before.connection_id)!.options).toMatchObject({ backfillFrom: '2026-09-01T00:00:00.000Z', coverage: { login: 'example-garden' } });
+    // It stays where it is: the next renewal finds the same one.
+    expect((await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json() as MessageSource).id).toBe(before.id);
+  });
+
+  it('asks whether a token is an earlier connection\'s when GitHub no longer takes the old one', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya([], { refused: true });
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    const before = await w.earlier(GARDEN_TOKEN);
+    expect(await (await w.as('maya').connect({ token: GARDEN_RENEWED })).json()).toEqual({ ask: 'earlier', sourceId: before.id, label: '@maya-example', owner: 'example-garden' });
+    expect(upserts(w)).toEqual([]);
+    expect(await (await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: before.id })).json()).toMatchObject({ ask: 'replace', sourceId: before.id });
+    expect(await (await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: before.id, confirmed: true })).json()).toMatchObject({ id: before.id });
+    expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-garden', refused: false }]);
+  });
+
+  it('does not make an earlier connection a second one for an owner that has one', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya([], { refused: true });
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-garden/private-beds']);
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    const before = await w.earlier(GARDEN_TOKEN);
+    const added = await (await w.as('maya').connect({ token: CLUB_TOKEN, separate: true })).json() as MessageSource;
+    const stored = upserts(w).length;
+    const res = await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: before.id, confirmed: true });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(await said(res))).toContain('already connected for example-garden');
+    expect(upserts(w)).toHaveLength(stored);
+    // On the one that has the owner, it is a renewal.
+    expect(await (await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: added.id })).json()).toMatchObject({ id: added.id });
+  });
+
+  it('says whose a token is when a failed read turns out to be another owner\'s token', async () => {
+    const w = await world();
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/open']);
+    const wrong = await (await w.as('maya').connect({ token: CLUB_TOKEN, owner: 'example-home' })).json() as MessageSource;
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    w.relay.down = true;
+    expect(await (await w.as('maya').sync()).json()).toEqual({ synced: [{ sourceId: wrong.id, outcome: 'failed', error: 'GitHub shows this token is for example-club, not example-home. Replace it in Settings.' }] });
+    expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-home', otherOwner: 'example-club', refused: false }]);
+  });
+
+  it('adds it beside the earlier one when the person says it is another', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya([], { refused: true });
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    const before = await w.earlier(GARDEN_TOKEN);
+    const added = await (await w.as('maya').connect({ token: CLUB_TOKEN, separate: true })).json() as MessageSource;
+    expect(added.id).not.toBe(before.id);
+    expect(await w.as('maya').sources()).toHaveLength(2);
+  });
+
+  it('says when GitHub refuses a token, tells that from an outage, and forgets it once the token is replaced', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya(['example-garden/private-beds'], { expires: '2026-12-20 10:00:00 UTC' });
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    const garden = await (await w.as('maya').connect({ token: GARDEN_TOKEN })).json() as MessageSource;
+    w.relay.down = true;
+    expect(await (await w.as('maya').sync()).json()).toEqual({ synced: [{ sourceId: garden.id, outcome: 'failed', error: 'the binding did not land (reference SYNTHETIC)' }] });
+    expect(await w.as('maya').github()).toMatchObject([{ refused: false }]);
+    w.relay.down = false;
+    ACCOUNTS[GARDEN_TOKEN]!.refused = true;
+    const binds = () => w.calls.filter((c) => c.path === '/internal/connections/bind').length;
+    expect((await (await w.as('maya').sync()).json() as { synced: { error: string }[] }).synced[0]!.error).toContain('Replace it in Settings');
+    expect(await w.as('maya').github()).toEqual([expect.objectContaining({ owner: 'example-garden', refused: true, expiresAt: '2026-12-20T10:00:00.000Z' })]);
+    // Known now: the next failed read does not ask again.
+    const asked = binds();
+    await w.as('maya').sync();
+    expect(binds()).toBe(asked);
+    await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: garden.id });
+    expect(await w.as('maya').github()).toMatchObject([{ refused: false, failing: false }]);
+  });
+
+  it('shows and checks only the caller\'s own accounts, and never a token', async () => {
+    const w = await world();
+    const mine = await (await w.as('maya').connect({ token: MAYA_TOKEN })).json() as MessageSource;
+    expect(await w.as('sam', 'maya').github()).toEqual([]);
+    expect((await w.as('sam', 'maya').check(mine.id)).status).toBe(404);
+    ACCOUNTS[SAM_TOKEN] = { id: 1001, login: 'maya-example', repos: ['example-home/private'] };
+    expect((await w.as('sam', 'maya').connect({ token: SAM_TOKEN, replaces: mine.id })).status).toBe(404);
+    expect(JSON.stringify(await w.as('maya').github())).not.toContain(MAYA_TOKEN);
   });
 });

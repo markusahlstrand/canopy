@@ -117,3 +117,41 @@
 .inbox-messages .connections-link {
   margin: var(--wa-space-m) 0 0;
 }
+/* A connected account: its buttons stay together, and wrap below on a phone; a form takes the whole row. */
+.message-accounts .account {
+  flex-wrap: wrap;
+}
+.message-accounts .account .grow {
+  flex-basis: 14rem;
+}
+.message-accounts .account > .tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wa-space-xs);
+  margin-inline-start: auto;
+}
+/* A form under the rows lines up with them; one inside a row already does. */
+.message-accounts .connect {
+  padding-inline: 6px;
+}
+.message-accounts .account > .connect {
+  flex-basis: 100%;
+  padding-inline: 0;
+}
+.message-accounts .account wa-callout {
+  margin-top: var(--wa-space-xs);
+}
+.message-accounts .connect > p {
+  margin: 0;
+}
+.message-accounts .connect .ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wa-space-s);
+  padding: var(--wa-space-s);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+}
+.message-accounts .connect .ask p {
+  margin: 0;
+}

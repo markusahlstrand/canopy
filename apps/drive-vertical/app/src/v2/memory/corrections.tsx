@@ -17,11 +17,14 @@ function Undo({ receipt, close }: { receipt: Receipt; close: () => void }) {
   const { space, id, message } = receipt;
   const { run, busy, status } = useWrite(space);
   return (
-    <div className="panel editor">
-      <div role="status">
-        {message} · {space.site.name}{' '}
+    <div className="panel">
+      <div role="status" className="row undo">
+        <span className="grow">
+          {message} · {space.site.name}
+        </span>
         <wa-button
           size="small"
+          appearance="outlined"
           disabled={busy}
           onClick={() =>
             void run(
@@ -37,7 +40,7 @@ function Undo({ receipt, close }: { receipt: Receipt; close: () => void }) {
           }
         >
           Undo
-        </wa-button>{' '}
+        </wa-button>
         <wa-button
           size="small"
           appearance="plain"
@@ -113,7 +116,7 @@ export function EditFact({
   ])
     if (entity && !entities.some((e) => e.id === entity.id)) entities.push(entity);
   return (
-    <div className="editor">
+    <div className="fact-editor">
       <small>
         Source · {space.site.name} · {claim?.fileName ?? 'This document'}
       </small>
@@ -163,52 +166,73 @@ export function SourceActions({ space, claim }: { space: Space; claim: GraphClai
   return (
     <div className="source-actions">
       {keptEarlier(claim) ? (
-        <wa-button size="small" disabled={busy} onClick={() => save({ ...identity, action: 'undoEarlier' }, '', close)}>
-          Undo “Was true earlier”
-        </wa-button>
+        <div className="fact-actions">
+          <wa-button
+            size="small"
+            appearance="outlined"
+            disabled={busy}
+            onClick={() => save({ ...identity, action: 'undoEarlier' }, '', close)}
+          >
+            Undo “Was true earlier”
+          </wa-button>
+        </div>
       ) : editing ? (
-        <>
+        <div className="fact-editor">
           <strong>Remove this fact?</strong>
-          <p>Remove only this source. Other documents can still support or suggest it.</p>
-          <wa-button
-            size="small"
-            disabled={busy}
-            onClick={() => save({ ...identity, action: 'source' }, 'Source removed', close)}
-          >
-            The document does not say this
-          </wa-button>
-          <p>
-            Reject this statement on every document you can read and edit in {space.site.name}. Future matches normally
-            stay rejected.
-          </p>
-          <wa-button
-            size="small"
-            variant="danger"
-            disabled={busy}
-            onClick={() => save({ ...identity, action: 'false' }, 'Statement rejected', close)}
-          >
-            This is not true
-          </wa-button>
-          <p>Removing a current value does not restore an older one.</p>
-          <wa-button size="small" appearance="plain" disabled={busy} onClick={close}>
-            Cancel
-          </wa-button>
-        </>
+          <div className="remove-choices">
+            <div>
+              <p>Remove only this source. Other documents can still support or suggest it.</p>
+              <wa-button
+                size="small"
+                appearance="outlined"
+                disabled={busy}
+                onClick={() => save({ ...identity, action: 'source' }, 'Source removed', close)}
+              >
+                The document does not say this
+              </wa-button>
+            </div>
+            <div>
+              <p>
+                Reject this statement on every document you can read and edit in {space.site.name}. Future matches
+                normally stay rejected.
+              </p>
+              <wa-button
+                size="small"
+                appearance="outlined"
+                variant="danger"
+                disabled={busy}
+                onClick={() => save({ ...identity, action: 'false' }, 'Statement rejected', close)}
+              >
+                This is not true
+              </wa-button>
+            </div>
+          </div>
+          <small>Removing a current value does not restore an older one.</small>
+          <div className="fact-actions">
+            <wa-button size="small" appearance="outlined" disabled={busy} onClick={close}>
+              Cancel
+            </wa-button>
+          </div>
+        </div>
       ) : (
-        <>
+        <div className="fact-actions">
           {claim.matchUndoId && (
-            <wa-button size="small" disabled={busy}
-              onClick={() => save({ action: 'undo', groupId: claim.matchUndoId! }, '', close)}>
+            <wa-button
+              size="small"
+              appearance="outlined"
+              disabled={busy}
+              onClick={() => save({ action: 'undo', groupId: claim.matchUndoId! }, '', close)}
+            >
               Undo automatic match
             </wa-button>
           )}
-          <wa-button size="small" onClick={() => set({ mode: 'change', snapshot: claim })}>
+          <wa-button size="small" appearance="outlined" onClick={() => set({ mode: 'change', snapshot: claim })}>
             Change
-          </wa-button>{' '}
-          <wa-button size="small" appearance="plain" onClick={() => set({ mode: 'remove', snapshot: claim })}>
+          </wa-button>
+          <wa-button size="small" appearance="outlined" onClick={() => set({ mode: 'remove', snapshot: claim })}>
             Remove
           </wa-button>
-        </>
+        </div>
       )}
       {status}
     </div>
@@ -234,13 +258,15 @@ export function RemoveEntity({
   const facts = active.length - relations;
   if (!expected)
     return (
-      <wa-button size="small" appearance="plain" onClick={() => show(token)}>
-        Remove from Memory
-      </wa-button>
+      <div className="fact-actions">
+        <wa-button size="small" appearance="outlined" onClick={() => show(token)}>
+          Remove from Memory
+        </wa-button>
+      </div>
     );
   const input = { entityId: entity.id, expected };
   return (
-    <div className="panel editor">
+    <div className="fact-editor">
       <strong>
         Remove {displayName(entity)} from {space.site.name}?
       </strong>
@@ -254,8 +280,9 @@ export function RemoveEntity({
         hand.
       </p>
       {token !== expected && <p role="alert">The facts changed. Cancel and review them again.</p>}
-      <div>
+      <div className="fact-actions">
         <wa-button
+          size="small"
           variant="danger"
           disabled={busy || token !== expected}
           onClick={() =>
@@ -271,8 +298,8 @@ export function RemoveEntity({
           }
         >
           Remove from Memory
-        </wa-button>{' '}
-        <wa-button disabled={busy} onClick={() => show(undefined)}>
+        </wa-button>
+        <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => show(undefined)}>
           Cancel
         </wa-button>
       </div>

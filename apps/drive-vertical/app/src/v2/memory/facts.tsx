@@ -46,15 +46,17 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
           ' · ' +
             (keptEarlier(c) ? 'Kept as history' : c.status === 'accepted' ? 'Accepted' : status[c.status]) +
             ' ' +
-            dateLabel(c.decidedAt)}
-      </small>
-      <small>
-        {space.site.name} · Version {c.versionId}
+            dateLabel(c.decidedAt)}{' '}
+        · {space.site.name}
       </small>
       {c.addressGroup && c.object.kind === 'value' && <small>As written · {c.object.value}</small>}
       {c.predicate === 'jobTitle' && c.editToken && c.status === 'accepted' && (
         <Employer space={space} claim={c} profileClaims={profile?.claims} />
       )}
+      <details className="source-details">
+        <summary>Source details</summary>
+        <small>Version {c.versionId}</small>
+      </details>
       <SourceActions space={space} claim={c} />
     </div>
   );
@@ -235,7 +237,7 @@ export function Profile({
                   <Source space={space} claim={c} />
                   <small>{documentDate(c)}</small>
                   {c.editToken && c.currentVersionId && (
-                    <wa-button size="small" onClick={() => add(c)}>
+                    <wa-button className="add-fact" size="small" appearance="outlined" onClick={() => add(c)}>
                       Add a fact
                     </wa-button>
                   )}

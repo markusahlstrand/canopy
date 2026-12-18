@@ -9,7 +9,7 @@ import { graphHandlers } from './graph.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
-import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderRefreshHandlers } from './folder-refresh.js';
+import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRefreshHandlers } from './folder-refresh.js';
 import { messageHandlers } from './messages.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
@@ -505,7 +505,8 @@ const operations = {
     const mark = asked ? sourceSignInMark.safeParse(parsedOrNull(asked.value)).data : undefined;
     const signIn = mark && mark.connectionId === source?.connectionId ? { reason: mark.reason, since: mark.since } : null;
     const waiting = source?.provider === 'canopy.a3doc' ? countWaiting(ctx) : 0;
-    return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}), ...(waiting ? { waiting } : {}) };
+    const refused = source ? folderNotices(ctx) : [];
+    return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}), ...(waiting ? { waiting } : {}), ...(refused.length ? { refused } : {}) };
   },
   'drive/source-access': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));

@@ -1,20 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
-import { connectSource, disconnectSource, getSourceStatus, isSourceMfa, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus, type SourceSyncOutcome, type SourceSyncReport } from './api';
+import { connectSource, disconnectSource, getSourceStatus, isSourceMfa, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus } from './api';
 import { useUnsavedDraft } from './drafts';
-import { signInNote, sourceLabel, sourceSyncNote, when } from './source-notes';
-export { fullReadSummary, sourceLabel, sourceSyncNote } from './source-notes';
+import { emptyLogin, emptyQontoLogin, loginPayload, loginReady, qontoLoginReady } from './source-login';
+import { FIRST_SYNC_POLL_MS, signInNote, sourceLabel, sourceSyncNote, syncOutcomeNote, when } from './source-notes';
+export * from './source-login';
+export { fullReadSummary, sourceLabel, sourceSyncNote, syncOutcomeNote } from './source-notes';
 
-export const emptyLogin: SourceLogin = { companyCode: '', user: '', password: '', customerId: '', folder: '' };
 const empty = emptyLogin;
-/** Enough to try a connection: a3doc itself judges the rest. */
-export const loginReady = (login: SourceLogin) => !!login.companyCode.trim() && !!login.user.trim() && !!login.password;
-/** The login as the connect route takes it: an empty customer NIF means none. */
-export const loginPayload = (login: SourceLogin): SourceLogin => ({ ...login, customerId: login.customerId?.trim() || undefined });
-
-export const emptyQontoLogin: QontoLogin = { provider: 'canopy.qonto', login: '', secretKey: '' };
 export const isQontoLogin = (login: LoginForm): login is QontoLogin => 'provider' in login && login.provider === 'canopy.qonto';
-export const qontoLoginReady = (login: QontoLogin) => !!login.login.trim() && !!login.secretKey.trim();
 
 /** The S3 form as typed: the backup folders are one comma-separated line until they are sent. */
 export type S3LoginForm = Omit<S3Login, 'backup' | 'region' | 'endpoint'> & { region: string; endpoint: string; backup: string };
@@ -52,20 +46,6 @@ export type LoginForm = SourceLogin | QontoLogin | S3LoginForm;
 export const loginFormReady = (login: LoginForm) => isQontoLogin(login) ? qontoLoginReady(login) : isS3Login(login) ? s3LoginReady(login) : loginReady(login);
 export const loginFormPayload = (login: LoginForm): SourceLogin | QontoLogin | S3Login => isQontoLogin(login) ? login : isS3Login(login) ? s3LoginPayload(login) : loginPayload(login);
 export const loginFormName = (login: LoginForm) => isQontoLogin(login) ? 'Qonto' : isS3Login(login) ? 'S3' : 'a3doc';
-
-/** What a **Sync now** did, in a sentence. */
-export function syncOutcomeNote(o: SourceSyncOutcome, label = 'a3doc'): { failed: boolean; text: string } {
-  const more = o.pending ? ' More is left; it continues on the next sync.' : '';
-  switch (o.outcome) {
-    case 'landed': return { failed: false, text: `Synced: new or changed documents arrived.${more}` };
-    case 'unchanged': return { failed: false, text: `Synced: nothing changed in ${label}.${more}` };
-    case 'in-progress': return { failed: false, text: 'A sync is already running. Documents appear as it lands them.' };
-    case 'failed': return { failed: true, text: `Sync failed: ${o.error ?? 'the platform gave no reason.'}` };
-  }
-}
-
-/** How often the panel re-reads the status until the first sync has finished. */
-const FIRST_SYNC_POLL_MS = 10_000;
 
 /** The a3doc login fields, shared by space settings and the create dialog. */
 export function SourceLoginFields({ value, disabled, onChange }: { value: SourceLogin; disabled: boolean; onChange: (next: SourceLogin) => void }) {

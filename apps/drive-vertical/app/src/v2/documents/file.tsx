@@ -426,23 +426,26 @@ export function FileView(props: Props) {
               close={() => add(undefined)}
             />
           ) : (
-            editable && <wa-button onClick={() => add({ fileId, versionId: editable.id })}>Add a fact</wa-button>
+            editable && (
+              <div className="fact-actions">
+                <wa-button
+                  size="small"
+                  appearance="outlined"
+                  onClick={() => add({ fileId, versionId: editable.id })}
+                >
+                  Add a fact
+                </wa-button>
+              </div>
+            )
           )}
           {!adding && graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
           {graph.data?.claims.map((claim) => {
             return (
-              <div className="editor" key={claim.id}>
+              <div className="document-fact" key={claim.id}>
                 <strong>
                   {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate}{' '}
                   {label(claim.object)}
                 </strong>
-                <details>
-                  <summary>Source details</summary>
-                  {claim.quote && <q>{claim.quote}</q>}
-                  <small>
-                    Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
-                  </small>
-                </details>
                 <small>
                   {keptEarlier(claim)
                     ? 'Was true earlier'
@@ -451,6 +454,13 @@ export function FileView(props: Props) {
                       : claim.status}{' '}
                   · {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
                 </small>
+                <details className="source-details">
+                  <summary>Source details</summary>
+                  {claim.quote && <q>{claim.quote}</q>}
+                  <small>
+                    Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
+                  </small>
+                </details>
                 {editable && <SourceActions space={space} claim={claim} />}
               </div>
             );

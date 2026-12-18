@@ -1,5 +1,5 @@
 /** What a space's source is doing, in words. Shared by space settings (v1) and Connections (v2). */
-import type { SourceSignIn, SourceStatus, SourceSyncReport } from './api';
+import type { SourceSignIn, SourceStatus, SourceSyncOutcome, SourceSyncReport } from './api';
 
 /** What a source is called to the person connecting it. */
 const labels: Record<string, string> = { 'canopy.qonto': 'Qonto', 'canopy.s3': 'S3', 'canopy.synology': 'Synology NAS', 'canopy.github': 'GitHub repository' };
@@ -52,3 +52,17 @@ export function sourceSyncNote({ source, binding, report, signIn, waiting }: Sou
   if (!report.complete) return { failed: false, text: `Syncing: read ${report.read} of ${documents(report.total)} so far.` };
   return { failed: false, text: `Last full read ${when(report.at)}: ${fullReadSummary(report)}.` };
 }
+
+/** What a **Sync now** did, in a sentence. */
+export function syncOutcomeNote(o: SourceSyncOutcome, label = 'a3doc'): { failed: boolean; text: string } {
+  const more = o.pending ? ' More is left; it continues on the next sync.' : '';
+  switch (o.outcome) {
+    case 'landed': return { failed: false, text: `Synced: new or changed documents arrived.${more}` };
+    case 'unchanged': return { failed: false, text: `Synced: nothing changed in ${label}.${more}` };
+    case 'in-progress': return { failed: false, text: 'A sync is already running. Documents appear as it lands them.' };
+    case 'failed': return { failed: true, text: `Sync failed: ${o.error ?? 'the platform gave no reason.'}` };
+  }
+}
+
+/** How often a page re-reads the status until the first sync has finished. */
+export const FIRST_SYNC_POLL_MS = 10_000;

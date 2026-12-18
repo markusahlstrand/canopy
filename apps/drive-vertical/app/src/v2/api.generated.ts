@@ -392,7 +392,7 @@ export interface DriveClient {
    *
    * `POST /messages/sources` — `drive/add-message-source`
    */
-  addMessageSource(input: { connectionId: string; provider: "canopy.github" | "canopy.slack"; backfillFrom?: string | null }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; threads: number; messages: number }>;
+  addMessageSource(input: { connectionId: string; provider: "canopy.github" | "canopy.slack"; backfillFrom?: string | null }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number }>;
 
   /**
    * Add a note to a task's log
@@ -611,7 +611,7 @@ export interface DriveClient {
    *
    * `GET /source` — `drive/get-source`
    */
-  getSource(): Promise<{ source: { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string } | null; report?: { connectionId: string; folder: string; at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }; signIn?: { reason: "mfa" | "refused" | "expired"; since: string }; waiting?: number }>;
+  getSource(): Promise<{ source: { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string } | null; report?: { connectionId: string; folder: string; at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }; signIn?: { reason: "mfa" | "refused" | "expired"; since: string }; waiting?: number; refused?: { folderId: string; path: string; notice: string }[] }>;
 
   /**
    * Read a task with its steps, links and log
@@ -803,7 +803,7 @@ export interface DriveClient {
    *
    * `GET /messages/sources` — `drive/message-sources`
    */
-  messageSources(input: Record<string, never>): Promise<{ sources: ({ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; threads: number; messages: number })[] }>;
+  messageSources(input: Record<string, never>): Promise<{ sources: ({ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number })[] }>;
 
   /**
    * Move a file into another folder
@@ -852,7 +852,7 @@ export interface DriveClient {
    *
    * `POST /messages/sources/remove` — `drive/remove-message-source`
    */
-  removeMessageSource(input: { sourceId: string; keep?: boolean }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; threads: number; messages: number }>;
+  removeMessageSource(input: { sourceId: string; keep?: boolean }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number }>;
 
   /**
    * Uninstall a plugin

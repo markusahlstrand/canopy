@@ -127,30 +127,30 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
   gap: var(--wa-space-l);
 }
-.memory .comparison .fact-value summary small {
+.memory .comparison .fact-value > summary small {
   flex-basis: 100%;
   margin-inline-start: var(--wa-space-m);
 }
-.memory .fact-value summary {
+.memory .fact-value > summary {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 0 var(--wa-space-s);
   margin: 0;
 }
-.memory .fact-value summary::before {
+.memory .fact-value > summary::before {
   content: '›';
   font-weight: 600;
 }
-.memory .fact-value[open] summary::before {
+.memory .fact-value[open] > summary::before {
   transform: rotate(90deg);
 }
-.memory .fact-value summary strong {
+.memory .fact-value > summary strong {
   color: var(--wa-color-text-normal);
   font-weight: 500;
   flex: 1 1 auto;
 }
-.memory .fact-value summary small {
+.memory .fact-value > summary small {
   color: var(--wa-color-brand-on-quiet);
 }
 .memory .proof {
