@@ -83,6 +83,74 @@ const guarded = (fileId: string, claims: GraphClaim[]) => ({
   fileId, decision: 'accept', claimIds: claims.map(c => c.id), expected: claims.map(c => c.reviewToken!),
 });
 
+describe('manual facts', () => {
+  const subject = { kind: 'new', type: 'Person', name: 'Ena Brook' };
+  const draft = { subject, predicate: 'email', object: { kind: 'value', value: 'Ena@example.org' }, validTime: '2024-01-03' };
+  const add = (file: { id: string; versionId: string }, fact: unknown = draft) => ({
+    fileId: file.id, decision: 'add', claimIds: [], addition: { versionId: file.versionId, fact },
+  });
+  const operation = 'drive/decide-graph-claims';
+
+  it('records the person and original version without synthetic evidence through reruns and uploads', async () => {
+    const w = await world();
+    const file = await w.upload('note.txt');
+    await w.human.invoke(operation, add(file));
+    const [claim] = await w.claims(file.id);
+    expect(claim).toMatchObject({ status: 'accepted', validTime: draft.validTime, quote: null, confidence: null,
+      object: { value: 'ena@example.org' }, versionId: file.versionId });
+    expect(claim!.decidedBy).toBeTruthy();
+    expect(claim!.extractedBy).toBe('manual:' + claim!.decidedBy);
+    const reading = {
+      entities: [{ ref: 'a', name: subject.name, type: subject.type }],
+      claims: [{ subject: 'a', predicate: 'email', object: { value: draft.object.value } }],
+    };
+    await w.record(file, reading);
+    expect(await w.claims(file.id)).toEqual([claim]);
+    const next = await w.upload('note.txt', 'revised');
+    await expect(w.human.invoke(operation, add(file))).rejects.toMatchObject({ code: 'conflict' });
+    await w.record(next, reading);
+    expect(await w.claims(file.id)).toEqual(expect.arrayContaining([claim, expect.objectContaining({
+      versionId: next.versionId, decidedBy: 'auto:corroborates',
+    })]));
+  });
+
+  it('validates all types before writing and refuses inaccessible parties and files', async () => {
+    const w = await world();
+    const file = await w.upload('notice.txt', 'x', w.shared.id);
+    await expect(w.reader.invoke(operation, add(file))).rejects.toMatchObject({ code: 'permission_denied' });
+    for (const fact of [
+      { ...draft, validTime: '2024-02-31' },
+      { ...draft, object: { kind: 'value', value: 'bad' } },
+      { ...draft, subject: { ...subject, type: 'Place' } },
+      { ...draft, predicate: 'worksFor', object: { kind: 'new', type: 'Place', name: 'Ink Hall' } },
+    ]) await expect(w.human.invoke(operation, add(file, fact))).rejects.toMatchObject({ code: 'validation_failed' });
+    const hidden = await w.upload('private.txt');
+    await w.human.invoke(operation, add(hidden));
+    const person = (await w.claims(hidden.id))[0]!.subject;
+    if (person.kind !== 'entity') throw Error('missing person');
+    await w.allowWrite(file.id);
+    const relation = { ...draft, subject: { kind: 'existing', id: person.entity.id }, predicate: 'worksFor',
+      object: { kind: 'new', type: 'Organization', name: 'Reed Lab' } };
+    await expect(w.reader.invoke(operation, add(file, relation))).rejects.toMatchObject({ code: 'conflict' });
+    expect(await w.claims(file.id)).toEqual([]);
+    await w.human.invoke(operation, add(file, relation));
+    expect((await w.claims(file.id)).map(triple)).toEqual(['Ena Brook worksFor Reed Lab']);
+  });
+
+  it('does not replace a single value when adding another source', async () => {
+    const w = await world();
+    const file = await w.upload('first.txt');
+    await w.human.invoke(operation, add(file, { ...draft, predicate: 'address', object: { kind: 'value', value: 'Fir Way 5' } }));
+    const person = (await w.claims(file.id))[0]!.subject;
+    if (person.kind !== 'entity') throw Error('missing person');
+    const other = await w.upload('other.txt');
+    await expect(w.human.invoke(operation, add(other, { ...draft, subject: { kind: 'existing', id: person.entity.id },
+      predicate: 'address', object: { kind: 'value', value: 'Elm Way 2' } }))).rejects.toMatchObject({ code: 'conflict' });
+    expect(await w.claims(other.id)).toEqual([]);
+    expect((await w.claims(file.id))[0]?.status).toBe('accepted');
+  });
+});
+
 describe('time-aware review', () => {
   const reading = (value: string, validTime: string | null, predicate = 'address', name = 'Jun Field') => ({
     validTime,

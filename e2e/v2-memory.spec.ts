@@ -804,3 +804,52 @@ test('An older proposal can be kept as history without replacing the current val
   await expect(page.getByText(/No matching suggestions in Studio/)).toBeVisible();
   expect(saved).toBe(true);
 });
+
+test('add a fact from a document and keep the draft after refusal', async ({ page }, info) => {
+  await signIn(page);
+  const name = 'Studio-note-' + info.project.name + '.txt';
+  const uploaded = await page.request.post('/api/folders/root/content?create=only&name=' + name, {
+    data: 'Ena Brook works at Reed Lab. 3 January 2024.',
+    headers: { 'content-type': 'text/plain' },
+  });
+  expect(uploaded.ok()).toBeTruthy();
+  const file = await uploaded.json();
+  expect(file.name).toBe(name);
+  try {
+    await page.goto('/v2/documents');
+    await page.locator('.places').getByText('Acceptance Drive').click();
+    await page.getByRole('link', { name: new RegExp(name) }).click();
+    const heading = page.getByText('Facts from this document', { exact: true });
+    const panel = page.locator('details').filter({ has: heading });
+    await heading.click();
+    await panel.getByText('Add a fact', { exact: true }).click();
+    await panel.getByLabel('About').selectOption('+Person');
+    await panel.getByLabel('Person name').fill('Ena Brook');
+    await panel.getByLabel('Relation').selectOption('worksFor');
+    await panel.getByLabel('Related to').selectOption('+Organization');
+    await panel.getByLabel('Organization name').fill('Reed Lab');
+    await panel.getByLabel('Document date').fill('2024-01-03');
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (process.env.CORRECTION_SHOTS)
+      await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/add-' + info.project.name + '.png' });
+    await page.route(
+      '**/api/files/*/graph/decisions',
+      (r) => r.fulfill({ status: 503, json: { detail: 'Storage busy' } }),
+      { times: 1 },
+    );
+    await panel.getByText('Add fact', { exact: true }).click();
+    await expect(panel.getByRole('alert')).toContainText('Storage busy');
+    await expect(panel.getByLabel('Organization name')).toHaveValue('Reed Lab');
+    await panel.getByText('Add fact', { exact: true }).click();
+    await expect(panel.getByText('Ena Brook works for Reed Lab')).toBeVisible();
+    await page.reload();
+    await heading.click();
+    await expect(panel.getByText('Ena Brook works for Reed Lab')).toBeVisible();
+    await expect(panel.getByText(/Added by a person.*3 Jan 2024/)).toBeVisible();
+    if (process.env.CORRECTION_SHOTS)
+      await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/document-' + info.project.name + '.png' });
+  } finally {
+    // Both Chromium projects share one disposable worker and expect an empty directory.
+    expect((await page.request.delete('/api/files/' + encodeURIComponent(file.id))).ok()).toBeTruthy();
+  }
+});

@@ -1,0 +1,26 @@
+fieldset.fact-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  max-width: 44rem;
+  min-width: 0;
+  gap: var(--wa-space-m);
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.fact-form legend {
+  padding: 0;
+  margin-bottom: var(--wa-space-s);
+  font-weight: 600;
+}
+.fact-form label {
+  min-width: 0;
+}
+.fact-form :is(select, input) {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: var(--wa-space-xs);
+}
+.fact-form > :is(div, small) {
+  grid-column: 1 / -1;
+}

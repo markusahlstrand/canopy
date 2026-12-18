@@ -34,7 +34,7 @@ export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './graph.js';
 export * from './names.js';
-import { documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
+import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
   calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, taskSettings, updatedTask,
@@ -1267,7 +1267,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Accept, reject or keep earlier graph claims',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
-      fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject', 'earlier']),
+      fileId: z.string(), claimIds: z.array(z.string()).max(100), decision: z.enum(['accept', 'reject', 'earlier', 'add']),
+      /** A manual addition targets the version the person saw and no existing claims. */
+      addition: z.object({ versionId: z.string().min(1), fact: manualFact }).optional(),
       /** Explicit, guarded replacement of the current value, never a bulk default. */
       replaceCurrent: z.boolean().optional(),
       /** One file-graph token per claim, in claimIds order. All must still match. */

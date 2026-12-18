@@ -29,7 +29,7 @@ import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
-  type driveOperations, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
+  type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
 const fileRef = (id: string) => ({ entityType: 'file', entityId: id }) as const;
@@ -229,6 +229,58 @@ function pruneEntities(ctx: OperationContext): void {
     AND merged_into IS NULL`);
 }
 
+async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact) {
+  const readable = readability(ctx);
+  if (!await readable(fileId)) throw substratError('permission_denied', 'Cannot read this document.');
+  const invalid = () => substratError('validation_failed', 'Check the subject, relation, value and document date.');
+  const pending: EntityRow[] = [];
+  async function resolve(party: Exclude<ManualFact['subject'], { kind: 'document' }>) {
+    if (party.kind === 'existing') {
+      const row = canonicalEntity(ctx, party.id);
+      if (!row || row.id !== party.id || !await entityVisible(ctx, readable, row.id))
+        throw substratError('conflict', 'Choose an available entity in this space.');
+      return row;
+    }
+    const name = party.name.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim();
+    const key = nameKey(party.type, name);
+    if (!key) throw invalid();
+    const row: EntityRow = { id: ulid(), type: party.type, name, name_key: key, status: 'accepted', merged_into: null };
+    pending.push(row);
+    return row;
+  }
+  const subject = fact.subject.kind === 'document' ? null : await resolve(fact.subject);
+  const target = fact.object.kind === 'value' ? null : await resolve(fact.object);
+  const object = factObject(subject?.type ?? 'Document', fact.predicate,
+    fact.object.kind === 'value' ? fact.object : { entity: target!.type });
+  if (!object || fact.predicate === 'mentions' || (target && target.id === subject?.id) ||
+      (fact.validTime !== null && normalizeValue('date', fact.validTime)?.value !== fact.validTime)) throw invalid();
+  const kind = subject ? 'entity' : 'document';
+  const id = subject?.id ?? fileId;
+  const value = object.kind === 'entity' ? null : object.value;
+  // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
+  const single = predicateById(fact.predicate)?.cardinality === 'single';
+  const conflict = ctx.sql.query<{ found: number }>(
+    `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
+      AND ((file_id = ? AND version_id = ? AND status IN ('suggested', 'accepted')
+            AND object_entity_id IS ? AND object_value IS ?)
+        OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)))
+      LIMIT 1`,
+    [kind, id, fact.predicate, fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
+  );
+  if (conflict.length) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
+  const now = ctx.now();
+  for (const row of pending) ctx.sql.exec(
+    `INSERT INTO graph_entities (id, type, name, name_key, status, created_at, created_by)
+      VALUES (?, ?, ?, ?, 'accepted', ?, ?)`, [row.id, row.type, row.name, row.name_key, now, ctx.principal]);
+  for (const row of [subject, target]) if (row?.status === 'suggested')
+    ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ?", [row.id]);
+  ctx.sql.exec(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_entity_id, object_kind, object_value,
+    file_id, version_id, extracted_by, valid_time, ingest_time, status, decided_by, decided_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)`,
+    [ulid(), kind, id, fact.predicate, target?.id ?? null, object.kind, value, fileId, versionId,
+      'manual:' + ctx.principal, fact.validTime, now, ctx.principal, now]);
+}
+
 type Ops = typeof driveOperations;
 type GraphOp = 'drive/record-graph-suggestions' | 'drive/file-graph' | 'drive/decide-graph-claims' | 'drive/graph-suggestions' | 'drive/graph-entity'
   | 'drive/graph-entities' | 'drive/merge-graph-entities';
@@ -238,6 +290,7 @@ export const graphHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string | null }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
+    if (input.extractedBy.startsWith('manual:')) throw substratError('validation_failed', 'Reserved source marker.');
     if (file.current_version_id !== input.versionId) throw substratError('conflict', 'file content changed — these suggestions describe an older version');
     const now = ctx.now();
 
@@ -377,6 +430,13 @@ export const graphHandlers = {
     // Validate the entire selection before writing anything, including every extra file.
     const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
     const { expected, sourceFiles, claimIds, decision } = input;
+    if (decision === 'add') {
+      if (!input.addition || input.addition.versionId !== file.current_version_id || claimIds.length || expected || sourceFiles || input.replaceCurrent)
+        throw conflict();
+      await addFact(ctx, input.fileId, file.current_version_id, input.addition.fact);
+      return { changed: 1, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims };
+    }
+    if (input.addition || !claimIds.length) throw conflict();
     if ((decision === 'earlier' || input.replaceCurrent || sourceFiles) && !expected) throw conflict();
     if (sourceFiles && (sourceFiles.length !== claimIds.length || sourceFiles[0] !== input.fileId)) throw conflict();
     if (expected && expected.length !== claimIds.length) throw conflict();

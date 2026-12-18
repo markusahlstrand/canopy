@@ -1,3 +1,4 @@
+import './fact-form.css';
 import { useState } from 'react';
 import {
   ENTITY_TYPES,
@@ -6,20 +7,14 @@ import {
   factObject,
   nameKey,
   predicateById,
-  type EntityType,
+  type ManualFact as FactDraft,
   type GraphClaim,
   type GraphEntity,
   type SubjectType,
 } from '@canopy/scope-drive/spec/model';
 import { displayName } from './evidence';
 
-type Party = { kind: 'existing'; id: string } | { kind: 'new'; type: EntityType; name: string };
-export type FactDraft = {
-  subject: Party | { kind: 'document' };
-  predicate: string;
-  object: Party | { kind: 'value'; value: string };
-  validTime: string | null;
-};
+type Party = Exclude<FactDraft['subject'], { kind: 'document' }>;
 
 function PartyChoice({
   label,
@@ -86,12 +81,14 @@ export function FactForm({
   claim,
   entities,
   busy,
+  stale = false,
   save,
   cancel,
 }: {
   claim?: GraphClaim;
   entities: GraphEntity[];
   busy: boolean;
+  stale?: boolean;
   save: (draft: FactDraft) => void;
   cancel: () => void;
 }) {
@@ -126,7 +123,7 @@ export function FactForm({
     object &&
     factObject(type, predicate, object.kind === 'value' ? object : target ? { entity: target } : { value: '' });
   return (
-    <fieldset className="editor" disabled={busy}>
+    <fieldset className="fact-form" disabled={busy}>
       <legend>{claim ? 'Change fact' : 'Add a fact'}</legend>
       <PartyChoice
         label="About"
@@ -192,9 +189,9 @@ export function FactForm({
       <div>
         <wa-button
           variant="brand"
-          disabled={busy || !valid}
+          disabled={busy || stale || !valid}
           onClick={() => {
-            if (valid && subject && object) save({ subject, predicate, object, validTime: date || null });
+            if (!stale && valid && subject && object) save({ subject, predicate, object, validTime: date || null });
           }}
         >
           {claim ? 'Save change' : 'Add fact'}
