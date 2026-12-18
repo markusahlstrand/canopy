@@ -6,7 +6,8 @@ import { ShellModel } from './shell-model';
  * Canopy's frame. From 941px a fixed sidebar (brand, scope switch, sections, footer) sits
  * beside the page. At 940px and below a top bar opens the same sidebar as a drawer.
  *
- * Slots: `brand` and `topbar` (the compact brand in the top bar), `scope`, `navigation`,
+ * Slots: `brand` and `topbar` (the compact brand in the top bar), `topbar-end` (one button at its
+ * end), `scope`, `navigation`,
  * `footer`, and the page as the default slot. A click on a link or on an element marked
  * `data-closes-menu` inside the drawer closes it. Escape and the veil close it too. While
  * the drawer is open the top bar and the page are inert, so focus stays in the drawer. When
@@ -24,6 +25,8 @@ class AppShell extends LitElement {
   private onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape' && this.model.expanded) this.close(true);
   };
+  // Going somewhere by other means than the drawer, such as a search result, closes it too.
+  private onRoute = () => this.close(false);
   constructor() {
     super();
     this.labels = { menu: 'Open navigation', close: 'Close navigation', sections: 'Sections' };
@@ -132,7 +135,7 @@ class AppShell extends LitElement {
         background: var(--wa-color-surface-default);
         border-bottom: 1px solid var(--wa-color-surface-border);
       }
-      .topbar ::slotted(*) {
+      .topbar ::slotted([slot='topbar']) {
         justify-self: center;
       }
       aside {
@@ -177,11 +180,13 @@ class AppShell extends LitElement {
     super.connectedCallback();
     this.wide.addEventListener('change', this.onWide);
     document.addEventListener('keydown', this.onKey);
+    window.addEventListener('canopy-route', this.onRoute);
   }
   override disconnectedCallback() {
     super.disconnectedCallback();
     this.wide.removeEventListener('change', this.onWide);
     document.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('canopy-route', this.onRoute);
   }
   private open() {
     this.model.toggle();
@@ -223,6 +228,7 @@ class AppShell extends LitElement {
             ${icon('M4 7h16M4 12h16M4 17h16')}
           </button>
           <slot name="topbar"></slot>
+          <slot name="topbar-end"></slot>
         </header>
         <div class="veil" @click=${() => this.close(true)}></div>
         <aside id="sidebar" tabindex="-1" @click=${this.onAsideClick}>

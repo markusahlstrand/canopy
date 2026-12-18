@@ -8,7 +8,7 @@ import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { formatDay } from '../../schedule-dates';
 import { assigneeName } from '../../task-options';
 import { reads, useReads } from '../data';
-import { Check, Editor, validation, type TaskEditor } from './index';
+import { Check, Editor, editOf, validation, type TaskEditor } from './index';
 import type { Task, TaskSpace } from './model';
 
 /** One task as a row: which space it is in, its steps, and a word on when it shows or where to buy it. */
@@ -182,8 +182,16 @@ function Title(props: { row: TaskTableRow; editor: TaskEditor; open: boolean; wh
   const extra = [show, steps.length ? done + '/' + steps.length + ' steps' : ''].filter(Boolean).join(' · ');
   // What a phone's table leaves out, said under the title instead.
   const meta = [space.site.name, task.due && formatDay(task.due), where, who].filter(Boolean).join(' · ');
+  const button = useRef<HTMLButtonElement>(null);
+  const reveal = open && !!editor.active?.reveal;
+  useEffect(() => {
+    if (!reveal) return;
+    button.current!.focus({ preventScroll: true });
+    button.current!.scrollIntoView({ block: 'center' });
+  }, [reveal]);
   return (
     <button
+      ref={button}
       type="button"
       className="open-task"
       aria-expanded={open}
@@ -194,7 +202,7 @@ function Title(props: { row: TaskTableRow; editor: TaskEditor; open: boolean; wh
           return;
         }
         if (editor.close() && !open)
-          editor.setEdit({ space, original: task, title: task.title, notes: task.notes, due: task.due ?? '', step: '' });
+          editor.setEdit(editOf(space, task));
       }}
     >
       <span className="title">

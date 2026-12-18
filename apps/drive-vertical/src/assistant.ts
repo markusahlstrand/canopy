@@ -20,11 +20,15 @@
  *    nothing it only saw in a search result, so a cited file is one the answer can rest on.
  *
  * The model call runs in host code, outside any operation (D-59).
+ *
+ * One route, two answers: JSON when the run is over (v1), or the same run as Substrat's
+ * assistant events (`text/event-stream`) while it happens, for `<sub-assistant>` in v2.
  */
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import { errorCodeOf } from '@substrat-run/contracts';
+import { ASSISTANT_STREAM_VERSION, ASSISTANT_TEXT_DELTA_MAX, type AssistantStreamBody } from '@substrat-run/contracts/assistant-stream';
 import type { ModelAttribution, ModelHost, ModelTool } from '@substrat-run/vertical-host/model';
 import { readBounded } from './upload-limit.js';
 import { historyWindow, MAX_ANSWER_CHARS, MAX_MESSAGES, MAX_QUESTION_CHARS, type AssistantMessage, type AssistantReply, type AssistantSource } from './assistant-contract.js';
@@ -63,6 +67,12 @@ export interface AssistantModel {
   host: ModelHost;
   spec: string;
   attribution: ModelAttribution;
+}
+
+/** Who is listening while a run goes on, and how they stop it. */
+export interface AssistantRun {
+  signal?: AbortSignal;
+  emit?: (event: AssistantStreamBody) => void;
 }
 
 /** Each refusal says what to change; the first issue is the one a person is shown. */
@@ -111,8 +121,38 @@ interface SearchHit { id: string; name: string; via: string; snippet?: string | 
 /** Search refusals that mean "no results here", not "search is down". */
 const REFUSED = new Set(['forbidden', 'not_found', 'validation_failed']);
 
+/** The icon a listening client draws beside a file, from its name. */
+function kindOf(name: string): string {
+  const ending = name.toLowerCase().split('.').at(-1) ?? '';
+  if (ending === 'pdf') return 'pdf';
+  if (['csv', 'tsv', 'xls', 'xlsx', 'ods', 'numbers'].includes(ending)) return 'spreadsheet';
+  if (['ppt', 'pptx', 'odp', 'key'].includes(ending)) return 'presentation';
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'heic', 'svg'].includes(ending)) return 'image';
+  return ending === 'eml' ? 'email' : 'document';
+}
+
 /** The tools and the record of what they returned, for the sources list. */
-export function assistantTools(spaces: AssistantSpace[]) {
+export function assistantTools(spaces: AssistantSpace[], { emit, signal }: AssistantRun = {}) {
+  let calls = 0;
+  /** A tool as a listener sees it: that it started, and how it ended. What it found stays here. */
+  const heard = <I>(tool: string, { execute, ...rest }: ModelTool<I>): ModelTool<I> => ({
+    ...rest,
+    execute: async (input) => {
+      // A stopped run reads nothing more.
+      signal?.throwIfAborted();
+      const callId = `call-${++calls}`;
+      emit?.({ t: 'tool-input', callId, tool, input: {} });
+      try {
+        const output = await execute(input);
+        emit?.({ t: 'tool-output', callId, tool });
+        return output;
+      } catch (error) {
+        // The model is shown the error; a listener only hears that this step failed.
+        emit?.({ t: 'tool-error', callId, tool, message: 'This step failed.' });
+        throw error;
+      }
+    },
+  });
   const bySlug = new Map(spaces.map(s => [s.slug, s]));
   const read = new Map<string, AssistantSource>();
   let readChars = 0;
@@ -196,6 +236,10 @@ export function assistantTools(spaces: AssistantSpace[]) {
       if (text) {
         readChars += text.length;
         read.set(key(source), source);
+        emit?.({
+          t: 'source', sid: `source-${read.size}`, ref: key(source), title: source.name.slice(0, 500),
+          kind: kindOf(source.name), detail: s.name.slice(0, 200),
+        });
       }
       return {
         name: file.name,
@@ -210,7 +254,7 @@ export function assistantTools(spaces: AssistantSpace[]) {
   };
 
   return {
-    tools: { search_documents: search, read_document: readDocument },
+    tools: { search_documents: heard('search_documents', search), read_document: heard('read_document', readDocument) },
     // Only what was read: a search hit the run never opened is not something it relied on.
     sources: (): AssistantSource[] => [...read.values()],
   };
@@ -245,10 +289,10 @@ function noTextNote(status: string | undefined): string {
 }
 
 
-export async function runAssistant(model: AssistantModel, spaces: AssistantSpace[], messages: AssistantMessage[]): Promise<AssistantReply> {
-  const { tools, sources } = assistantTools(spaces);
+export async function runAssistant(model: AssistantModel, spaces: AssistantSpace[], messages: AssistantMessage[], listener: AssistantRun = {}): Promise<AssistantReply> {
+  const { tools, sources } = assistantTools(spaces, listener);
   const history = historyWindow(messages, HISTORY_CHAR_BUDGET);
-  const ask = { spec: model.spec, attribution: model.attribution, maxOutputTokens: 1_200, temperature: 0.2 };
+  const ask = { spec: model.spec, attribution: model.attribution, maxOutputTokens: 1_200, temperature: 0.2, ...(listener.signal ? { abortSignal: listener.signal } : {}) };
   const run = await model.host.run({ ...ask, system: system(spaces), messages: history, tools, maxSteps: MAX_STEPS });
   let text = run.text.trim();
   // The loop can spend every step on tools and end with no answer. What it found is paid
@@ -285,6 +329,54 @@ export interface AssistantSession {
   model: AssistantModel;
 }
 
+/** Often enough that a closed connection is noticed within seconds, and a run in silence is not cut off. */
+const HEARTBEAT_MS = 5_000;
+
+/**
+ * A run as server-sent events, each one an `AssistantStreamEvent`. The steps and the sources are
+ * sent as they happen. The text is sent when the model has finished it: the platform's model host
+ * assembles the reply before handing it over, so there is nothing to send earlier.
+ *
+ * Nobody listening ends the run: a closed connection aborts the model call and the next read.
+ */
+function streamReply({ spaces, model }: AssistantSession, messages: AssistantMessage[]): Response {
+  const stopped = new AbortController();
+  const encoder = new TextEncoder();
+  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let id = 0;
+      const write = (text: string) => { if (!stopped.signal.aborted) controller.enqueue(encoder.encode(text)); };
+      const emit = (event: AssistantStreamBody) => write(`data: ${JSON.stringify({ ...event, id: ++id })}\n\n`);
+      heartbeat = setInterval(() => write(':\n\n'), HEARTBEAT_MS);
+      emit({ t: 'turn-start', v: ASSISTANT_STREAM_VERSION });
+      void runAssistant(model, spaces, messages, { signal: stopped.signal, emit })
+        .then(({ answer }) => {
+          emit({ t: 'text-start', pid: 'answer' });
+          for (let at = 0; at < answer.length; at += ASSISTANT_TEXT_DELTA_MAX) {
+            emit({ t: 'text-delta', pid: 'answer', delta: answer.slice(at, at + ASSISTANT_TEXT_DELTA_MAX) });
+          }
+          emit({ t: 'text-end', pid: 'answer' });
+          emit({ t: 'turn-finish', reason: 'done' });
+        }, (error: unknown) => {
+          if (stopped.signal.aborted) return;
+          console.error('drive.assistant.failed', { error: error instanceof Error ? error.message : String(error) });
+          emit({ t: 'turn-error', code: 'unavailable', message: COULD_NOT_ANSWER });
+        })
+        .finally(() => {
+          clearInterval(heartbeat);
+          if (!stopped.signal.aborted) controller.close();
+        });
+    },
+    cancel() {
+      clearInterval(heartbeat);
+      stopped.abort();
+    },
+  });
+  return new Response(body, { headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store, no-transform' } });
+}
+const COULD_NOT_ANSWER = 'The assistant could not answer just now. Try again in a moment.';
+
 /**
  * `resolve` authenticates (401), then answers null when this install has no model to run
  * (503) — before the caller's spaces are looked up, since there is nothing to use them for.
@@ -301,12 +393,13 @@ export function mountAssistant<E extends Env>(app: Hono<E>, resolve: (c: Context
     // An issue at the root is a malformed request, not a question to correct: say the general thing.
     const issue = body.success ? null : body.error.issues[0];
     if (!body.success) throw new HTTPException(400, { message: issue?.path.length ? issue.message : 'Type a question.' });
+    if (c.req.header('accept')?.includes('text/event-stream')) return streamReply(session, body.data.messages);
     const { spaces, model } = session;
     try {
       return c.json(await runAssistant(model, spaces, body.data.messages));
     } catch (error) {
       console.error('drive.assistant.failed', { error: error instanceof Error ? error.message : String(error) });
-      throw new HTTPException(502, { message: 'The assistant could not answer just now. Try again in a moment.' });
+      throw new HTTPException(502, { message: COULD_NOT_ANSWER });
     }
   });
 }

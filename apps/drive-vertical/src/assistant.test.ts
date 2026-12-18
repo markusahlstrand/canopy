@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { substratError } from '@substrat-run/contracts';
+import { readAssistantStreamEvent } from '@substrat-run/contracts/assistant-stream';
 import type { ModelHost, ModelRequest } from '@substrat-run/vertical-host/model';
 import { assistantTools, mountAssistant, runAssistant, type AssistantSpace } from './assistant';
 
@@ -396,5 +397,88 @@ describe('POST /api/assistant', () => {
     const res = await ask(app, { messages: [{ role: 'user', content: 'hi' }] });
     expect(res.status).toBe(502);
     expect(await res.text()).toContain('could not answer just now');
+  });
+
+  const listen = (app: Hono, body: unknown) =>
+    app.request('/api/assistant', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'text/event-stream' }, body: JSON.stringify(body) });
+  /** The events, read the way a client reads them: one the protocol does not know, or a broken one, throws. */
+  const eventsOf = (text: string) => text.split('\n\n').filter(part => part.startsWith('data: ')).map(part => {
+    const read = readAssistantStreamEvent(JSON.parse(part.slice(6)));
+    if (!read.known) throw new Error(`unknown event ${read.t}`);
+    return read.event;
+  });
+
+  it('streams the same run: each step as it happens, the files it read, then the answer', async () => {
+    const app = new Hono();
+    const work = space('work', { inv: 'ACME invoice, rent of a desk 300 EUR' });
+    const model = scripted(async tools => {
+      await tools.search_documents.execute({ query: 'rent' });
+      await tools.read_document.execute({ space: 'work', fileId: 'inv' });
+      await tools.read_document.execute({ space: 'work', fileId: 'gone' }).catch(() => {});
+      return 'The desk rent is 300 EUR.';
+    });
+    mountAssistant(app, async () => ({ spaces: [work], model }));
+    const res = await listen(app, { messages: [{ role: 'user', content: 'desk rent?' }] });
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    const text = await res.text();
+    const events = eventsOf(text);
+    expect(events.map(e => e.t)).toEqual([
+      'turn-start', 'tool-input', 'tool-output', 'tool-input', 'source', 'tool-output', 'tool-input', 'tool-error',
+      'text-start', 'text-delta', 'text-end', 'turn-finish',
+    ]);
+    expect(events.map(e => e.id)).toEqual(events.map((_, i) => i + 1));
+    expect(events.find(e => e.t === 'source')).toMatchObject({ ref: 'work/inv', title: 'inv.pdf', kind: 'pdf', detail: 'WORK' });
+    expect(events.find(e => e.t === 'text-delta')).toMatchObject({ delta: 'The desk rent is 300 EUR.' });
+    // A tool's result and its error are for the model, not for the wire.
+    expect(text).not.toContain('ACME');
+    expect(text).not.toContain('file not found');
+  });
+
+  it('refuses a stream exactly as it refuses a question', async () => {
+    const app = new Hono();
+    mountAssistant(app, async () => null);
+    expect((await listen(app, { messages: [{ role: 'user', content: 'hi' }] })).status).toBe(503);
+    const other = new Hono();
+    mountAssistant(other, async () => ({ spaces: [space('family', {})], model: scripted(async () => 'never') }));
+    expect((await listen(other, { messages: [] })).status).toBe(400);
+  });
+
+  it('ends a failed stream with words for a person, not the error', async () => {
+    const app = new Hono();
+    mountAssistant(app, async () => ({ spaces: [space('family', {})], model: scripted(async () => { throw new Error('upstream 500'); }) }));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const text = await (await listen(app, { messages: [{ role: 'user', content: 'hi' }] })).text();
+    expect(eventsOf(text).at(-1)).toMatchObject({ t: 'turn-error', code: 'unavailable', message: expect.stringContaining('could not answer just now') });
+    expect(text).not.toContain('upstream 500');
+  });
+
+  it('stops the model and every further read when nobody is listening any more', async () => {
+    const app = new Hono();
+    const family = space('family', { lease: 'rent' });
+    let carryOn!: () => void;
+    const paused = new Promise<void>(resolve => { carryOn = resolve; });
+    let after: unknown;
+    let finished!: () => void;
+    const over = new Promise<void>(resolve => { finished = resolve; });
+    const model = scripted(async tools => {
+      await paused;
+      after = await tools.search_documents.execute({ query: 'rent' }).catch((error: unknown) => error);
+      finished();
+      throw after;
+    });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    logged.mockClear();
+    mountAssistant(app, async () => ({ spaces: [family], model }));
+    const reader = (await listen(app, { messages: [{ role: 'user', content: 'rent?' }] })).body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    expect((model.run.mock.calls[0]![0] as ModelRequest).abortSignal?.aborted).toBe(true);
+    carryOn();
+    await over;
+    expect(after).toMatchObject({ name: 'AbortError' });
+    expect(family.calls).toEqual([]);
+    // Someone pressing Stop is not a failure.
+    await new Promise(resolve => setTimeout(resolve));
+    expect(logged).not.toHaveBeenCalled();
   });
 });

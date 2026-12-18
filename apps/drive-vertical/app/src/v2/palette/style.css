@@ -1,0 +1,315 @@
+/* The way in: a search field's look in the sidebar, an icon in the phone's top bar. */
+.open-palette {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-sizing: border-box;
+  width: calc(100% - 6px);
+  min-height: var(--canopy-touch);
+  margin: 0 3px 16px;
+  padding: 0 9px;
+  border: 1px solid var(--wa-color-neutral-border-normal);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  box-shadow: var(--wa-shadow-s);
+  color: var(--wa-color-text-quiet);
+  font: inherit;
+  font-size: 0.88rem;
+  text-align: left;
+  cursor: pointer;
+}
+.open-palette:hover {
+  color: var(--wa-color-text-normal);
+  border-color: var(--wa-color-neutral-border-loud);
+}
+.open-palette kbd {
+  margin-left: auto;
+}
+.open-palette.compact {
+  display: grid;
+  place-items: center;
+  width: var(--canopy-touch);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.open-palette.compact:hover {
+  background: var(--wa-color-neutral-fill-normal);
+}
+.open-palette kbd,
+.palette kbd {
+  padding: 1px 6px;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-s);
+  background: var(--wa-color-surface-lowered);
+  color: var(--wa-color-text-quiet);
+  font: 500 0.72rem/1.5 var(--wa-font-family-body);
+  white-space: nowrap;
+}
+/* On a phone the top bar has it, so the drawer does not repeat it. */
+@media (max-width: 940px) {
+  .open-palette:not(.compact) {
+    display: none;
+  }
+}
+
+dialog.palette {
+  --palette-pad: 18px;
+  width: min(94vw, 760px);
+  max-width: none;
+  max-height: none;
+  margin: 12dvh auto auto;
+  padding: 0;
+  overflow: hidden;
+  /* The same width with few results and many, and no jump as they come in. */
+  border-radius: 19px;
+}
+.palette-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: 72dvh;
+  min-height: 0;
+}
+.palette-head {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: none;
+  padding: 10px 10px 10px var(--palette-pad);
+  border-bottom: 1px solid var(--wa-color-surface-border);
+  color: var(--wa-color-text-quiet);
+}
+.palette-head:has(h2) {
+  padding-left: 10px;
+}
+.palette-head h2 {
+  flex: 1;
+  margin: 0;
+  gap: 8px;
+  font-size: 1rem;
+  color: var(--wa-color-text-normal);
+}
+.palette-head svg {
+  flex: none;
+}
+.palette-head input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--wa-color-text-normal);
+  /* 16px or more, or an iPhone zooms in on it. */
+  font: inherit;
+  font-size: 1.06rem;
+}
+/* The field is always the one with focus here, and the row it acts on is the one marked. */
+.palette-head input:focus-visible {
+  outline: 0;
+}
+.palette-head input::placeholder {
+  color: var(--wa-color-text-quiet);
+  opacity: 1;
+}
+.palette .icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  cursor: pointer;
+}
+.palette .icon:hover {
+  background: var(--wa-color-neutral-fill-normal);
+  color: var(--wa-color-text-normal);
+}
+.palette-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 8px 0;
+}
+.palette-group {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 10px 10px 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--wa-color-text-quiet);
+}
+.palette-group small {
+  font-size: 0.76rem;
+  font-weight: 400;
+}
+.palette .option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--canopy-row-height);
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border-radius: var(--wa-border-radius-m);
+  scroll-margin-block: 36px 76px;
+  cursor: pointer;
+}
+.palette .option > svg {
+  flex: none;
+  color: var(--wa-color-text-quiet);
+}
+.option-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.option-text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.option-title {
+  font-size: 0.95rem;
+}
+.option-text small {
+  font-size: 0.8rem;
+}
+.palette .option[aria-selected='true'] {
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+}
+.palette .option[aria-selected='true'] :is(svg, small) {
+  color: inherit;
+}
+.palette .option .enter {
+  visibility: hidden;
+}
+.palette .option[aria-selected='true'] .enter {
+  visibility: visible;
+}
+/* Always in view, under however many results there are. */
+.palette .option.ask {
+  position: sticky;
+  bottom: 0;
+  margin: 6px -8px 0;
+  padding: 10px var(--palette-pad);
+  border-top: 1px solid var(--wa-color-surface-border);
+  border-radius: 0;
+  background: var(--wa-color-surface-default);
+}
+.palette .option.ask > svg {
+  color: var(--wa-color-brand-on-quiet);
+}
+.palette .option.ask[aria-selected='true'] {
+  background: var(--wa-color-brand-fill-normal);
+}
+.palette-note {
+  padding: 14px 10px;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.9rem;
+}
+.palette-note.failed,
+.palette-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px var(--palette-pad);
+  border-top: 1px solid var(--wa-color-surface-border);
+  font-size: 0.8rem;
+  color: var(--wa-color-text-quiet);
+}
+.palette-note.failed {
+  color: var(--wa-color-warning-on-quiet);
+}
+:is(.palette-note, .palette-foot) button {
+  flex: none;
+  min-height: var(--canopy-touch);
+  padding: 0 10px;
+  border: 1px solid var(--wa-color-neutral-border-normal);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  color: var(--wa-color-text-normal);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.palette sub-assistant {
+  --sub-assistant-gap: var(--palette-pad);
+  flex: 1 1 auto;
+  height: 52dvh;
+  font-size: 0.95rem;
+}
+.palette sub-assistant p {
+  color: var(--wa-color-text-quiet);
+}
+.palette-busy {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--wa-color-brand-fill-loud), transparent) 0 0 / 40% 100% no-repeat;
+}
+
+/* A phone gives it the whole screen, less the keyboard. */
+@media (max-width: 690px) {
+  dialog.palette {
+    --palette-pad: 14px;
+    width: 100%;
+    height: var(--palette-height, 100dvh);
+    max-width: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  dialog.palette[open] {
+    grid-template-rows: 100%;
+  }
+  .palette-frame {
+    max-height: none;
+  }
+  .palette sub-assistant {
+    height: auto;
+    min-height: 0;
+  }
+  .palette .icon {
+    width: var(--canopy-touch);
+    height: var(--canopy-touch);
+  }
+  /* There is no such key to press. */
+  .palette .option :is(kbd, .enter) {
+    display: none;
+  }
+  .palette .option {
+    min-height: 52px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  dialog.palette[open] {
+    animation: palette-in 0.14s ease-out;
+  }
+  .palette-busy {
+    animation: palette-busy 1s ease-in-out infinite alternate;
+  }
+  @keyframes palette-in {
+    from {
+      opacity: 0;
+      transform: translateY(-8px) scale(0.985);
+    }
+  }
+  @keyframes palette-busy {
+    to {
+      background-position: 100% 0;
+    }
+  }
+}

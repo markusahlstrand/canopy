@@ -18,6 +18,7 @@ import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
+import { Palette, SearchButton, usePalette } from './palette';
 import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
 const pages = [
   ['my-day', 'My Day', Sun, lazy(() => import('./my-day'))],
@@ -29,6 +30,7 @@ const pages = [
 ] as const;
 // Reached from the account menu rather than the sidebar.
 const routes = [...pages, ['settings', 'Settings', SettingsIcon, lazy(() => import('./settings'))]] as const;
+const places = routes.map(([path, label]) => ({ path, label }));
 const filters = ['All', 'Personal', 'Work'];
 type Login = Awaited<ReturnType<typeof whoami>>;
 
@@ -41,6 +43,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   if (visited.get(page)?.href !== route.href) setVisited(new Map(visited).set(page, route));
   const [day, setDay] = useState(today);
   const [filter, setFilter] = useState('All');
+  const palette = usePalette();
   const [sorting, setSorting] = useState(false);
   const appearance = useAppearance(login.principal ?? null);
   const watch = useMemo(
@@ -106,6 +109,8 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       <span slot="topbar" className="brand compact">
         {brand}
       </span>
+      <SearchButton slot="topbar-end" compact onOpen={() => palette.setOpen(true)} />
+      <SearchButton slot="scope" onOpen={() => palette.setOpen(true)} />
       <div slot="scope" className="scopebar" role="group" aria-label="Show spaces">
         {filters.map((f) => (
           <button
@@ -190,7 +195,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           </sub-user-menu>
         </div>
       </div>
-      <div className="page">
+      <div className="page" id="page" tabIndex={-1}>
         {page !== 'my-day' && (
           <header className="page-head wrap">
             <h1>{heading ?? 'Page unavailable'}</h1>
@@ -225,6 +230,15 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
         })}
       </div>
     </canopy-app-shell>
+    <Palette
+      open={palette.open}
+      onClose={() => palette.setOpen(false)}
+      spaces={spaces}
+      pages={places}
+      day={day}
+      // Search covers every space, so a result may be in one the sidebar has filtered away.
+      onOpen={(slug) => slug && !visible.some((s) => s.site.slug === slug) && setFilter('All')}
+    />
     </AppearanceContext.Provider>
   );
 }

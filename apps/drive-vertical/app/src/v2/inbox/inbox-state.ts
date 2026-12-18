@@ -82,12 +82,17 @@ export function useMessageInbox(active: boolean) {
 /**
  * One live connection to the inbox, shared by whoever shows it (the Inbox, and each connection in
  * Settings): what is connected in one shows in the others at once. It closes when the last one
- * goes, a moment later, so a remount does not open it again.
+ * goes, a moment later, so a remount does not open it again. Null for someone with no inbox (yet).
  */
 const shared = new Map<string, { space: Space; users: number; closing?: number }>();
 
-export function useInboxSpace(slug: string): Space {
+const nothing = () => () => {};
+
+export function useInboxSpace(slug: string): Space;
+export function useInboxSpace(slug: string | null): Space | null;
+export function useInboxSpace(slug: string | null) {
   const entry = useMemo(() => {
+    if (slug === null) return null;
     let found = shared.get(slug);
     if (!found) {
       found = { space: new Space({ slug, name: 'Your inbox', current: false }), users: 0 };
@@ -96,6 +101,7 @@ export function useInboxSpace(slug: string): Space {
     return found;
   }, [slug]);
   useEffect(() => {
+    if (!entry) return;
     entry.users++;
     window.clearTimeout(entry.closing);
     return () => {
@@ -103,12 +109,12 @@ export function useInboxSpace(slug: string): Space {
       if (entry.users) return;
       entry.closing = window.setTimeout(() => {
         if (entry.users) return;
-        shared.delete(slug);
+        shared.delete(slug!);
         entry.space.close();
       }, 1000);
     };
   }, [entry, slug]);
   // The shell re-renders for the spaces it shows; the inbox is not one of them, so it listens itself.
-  useSyncExternalStore(entry.space.subscribe, entry.space.revision);
-  return entry.space;
+  useSyncExternalStore(entry?.space.subscribe ?? nothing, () => entry?.space.revision() ?? 0);
+  return entry?.space ?? null;
 }

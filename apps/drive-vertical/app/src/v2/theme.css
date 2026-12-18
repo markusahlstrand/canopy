@@ -150,6 +150,10 @@ h2 {
 .page {
   padding-bottom: 96px;
 }
+/* Focused after a search result opens, so reading goes on from here. It is not a control. */
+.page:focus-visible {
+  outline: 0;
+}
 .page-head {
   display: flex;
   flex-wrap: wrap;
