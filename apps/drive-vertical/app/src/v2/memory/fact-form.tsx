@@ -79,6 +79,7 @@ function PartyChoice({
 
 export function FactForm({
   claim,
+  about,
   entities,
   busy,
   stale = false,
@@ -86,6 +87,7 @@ export function FactForm({
   cancel,
 }: {
   claim?: GraphClaim;
+  about?: GraphEntity;
   entities: GraphEntity[];
   busy: boolean;
   stale?: boolean;
@@ -97,7 +99,9 @@ export function FactForm({
       ? { kind: 'existing', id: claim.subject.entity.id }
       : claim?.subject.kind === 'document'
         ? { kind: 'document' }
-        : undefined,
+        : about
+          ? { kind: 'existing', id: about.id }
+          : undefined,
   );
   const [predicate, setPredicate] = useState(claim?.predicate ?? '');
   const [object, setObject] = useState<FactDraft['object'] | undefined>(

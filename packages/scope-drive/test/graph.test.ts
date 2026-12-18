@@ -52,7 +52,9 @@ async function world() {
     human.invoke<{ changed: number; claims: GraphClaim[] }>('drive/decide-graph-claims', { fileId, claimIds, decision });
   const allowWrite = (id: string) => host.admin.grant(staff, { principalId: narrow, permission: DRIVE_PERM.write,
     node: { tenantId: t, scopeId: s }, entity: { entityType: 'file', entityId: id }, grantedBy: owner });
-  return { human, reader, shared, upload, record, claims, decide, secondWriter, allowWrite };
+  // Inspect the adapter's actual writer connection, not a separately opened database.
+  const database = () => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s);
+  return { human, reader, shared, upload, record, claims, decide, secondWriter, allowWrite, database };
 }
 
 const triple = (c: GraphClaim) => {
@@ -83,13 +85,26 @@ const guarded = (fileId: string, claims: GraphClaim[]) => ({
   fileId, decision: 'accept', claimIds: claims.map(c => c.id), expected: claims.map(c => c.reviewToken!),
 });
 
+it('enforces journal foreign keys and cascades hard deletion on the scope writer', async () => {
+  const w = await world();
+  const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'empty.txt' });
+  const db = w.database();
+  expect(db.prepare('PRAGMA foreign_keys').get()).toMatchObject({ foreign_keys: 1 });
+  const insert = db.prepare(`INSERT INTO graph_edits (group_id,file_id,claim_id,action,actor,edited_at,after_json,group_size)
+    VALUES ('group',?,'claim','change','writer','now','{}',1)`);
+  expect(() => insert.run('missing')).toThrow(/foreign key/i);
+  insert.run(file.id);
+  db.prepare('DELETE FROM drive_files WHERE id = ?').run(file.id);
+  expect(db.prepare('SELECT file_id FROM graph_edits').all()).toEqual([]);
+});
+
 describe('manual facts', () => {
   const subject = { kind: 'new', type: 'Person', name: 'Ena Brook' };
   const draft = { subject, predicate: 'email', object: { kind: 'value', value: 'Ena@example.org' }, validTime: '2024-01-03' };
   const add = (file: { id: string; versionId: string }, fact: unknown = draft) => ({
-    fileId: file.id, decision: 'add', claimIds: [], addition: { versionId: file.versionId, fact },
+    fileId: file.id, edit: { action: 'add', versionId: file.versionId, fact },
   });
-  const operation = 'drive/decide-graph-claims';
+  const operation = 'drive/correct-graph-fact';
 
   it('records the person and original version without synthetic evidence through reruns and uploads', async () => {
     const w = await world();
@@ -109,7 +124,12 @@ describe('manual facts', () => {
     const next = await w.upload('note.txt', 'revised');
     await expect(w.human.invoke(operation, add(file))).rejects.toMatchObject({ code: 'conflict' });
     await w.record(next, reading);
-    expect(await w.claims(file.id)).toEqual(expect.arrayContaining([claim, expect.objectContaining({
+    await expect(w.human.invoke(operation, { fileId: file.id, edit: {
+      action: 'source', claimId: claim!.id, expected: claim!.editToken,
+    } })).rejects.toMatchObject({ code: 'conflict' });
+    expect(await w.claims(file.id)).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: claim!.id, versionId: file.versionId, status: 'accepted', extractedBy: claim!.extractedBy,
+    }), expect.objectContaining({
       versionId: next.versionId, decidedBy: 'auto:corroborates',
     })]));
   });
@@ -148,6 +168,140 @@ describe('manual facts', () => {
       predicate: 'address', object: { kind: 'value', value: 'Elm Way 2' } }))).rejects.toMatchObject({ code: 'conflict' });
     expect(await w.claims(other.id)).toEqual([]);
     expect((await w.claims(file.id))[0]?.status).toBe('accepted');
+  });
+});
+
+describe('correcting Memory', () => {
+  const operation = 'drive/correct-graph-fact';
+  const reading = (name = 'Ena Brook') => ({
+    entities: [{ ref: 'p', type: 'Person', name }],
+    claims: [{ subject: 'p', predicate: 'email', object: { value: 'ena@example.org' }, quote: 'Ena' }],
+  });
+  const edit = (c: GraphClaim, action: string) => ({ fileId: c.fileId, edit: { action, claimId: c.id, expected: c.editToken } });
+  const undo = (fileId: string, groupId: string) => ({ fileId, edit: { action: 'undo', groupId } });
+  const profile = (entityId: string) => ({ entityId, profile: true });
+  const entity = (c: GraphClaim) => c.subject.kind === 'entity' ? c.subject.entity.id : '';
+  it.each(['source', 'false'])('removes and restores accepted and suggested claims with %s semantics', async action => {
+    const w = await world();
+    const a = await w.upload('a.txt'), b = await w.upload('b.txt');
+    await w.record(a, reading());
+    await w.record(b, reading());
+    const [proposal] = await w.claims(a.id);
+    await w.decide(a.id, [proposal!.id], 'accept');
+    await expect(w.human.invoke(operation, edit(proposal!, action))).rejects.toMatchObject({ code: 'conflict' });
+    const [current] = await w.claims(a.id);
+    const { undoId } = await w.human.invoke<{ undoId: string }>(operation, edit(current!, action));
+    expect((await w.claims(a.id))[0]?.status).toBe(action === 'source' ? 'superseded' : 'rejected');
+    expect((await w.claims(b.id))[0]?.status).toBe(action === 'source' ? 'suggested' : 'rejected');
+    const other = await w.upload('new.txt');
+    await w.record(other, reading());
+    expect((await w.claims(other.id))[0]?.status).toBe(action === 'source' ? 'suggested' : 'rejected');
+    await expect((await w.secondWriter()).invoke(operation, undo(a.id, undoId))).rejects.toMatchObject({ code: 'conflict' });
+    await w.human.invoke(operation, undo(a.id, undoId));
+    expect(await w.claims(a.id)).toEqual([current]);
+    expect((await w.claims(b.id))[0]?.status).toBe('suggested');
+    await expect(w.human.invoke(operation, undo(a.id, undoId))).rejects.toMatchObject({ code: 'conflict' });
+    const result = await w.human.invoke<{ undoId: string }>(operation, edit((await w.claims(b.id))[0]!, action));
+    await w.human.invoke(operation, undo(b.id, result.undoId));
+    expect((await w.claims(b.id))[0]?.status).toBe('suggested');
+  });
+
+  it('leaves other files untouched without write permission and refuses stale grouped undo', async () => {
+    const w = await world();
+    const a = await w.upload('a.txt', 'x', w.shared.id), b = await w.upload('b.txt', 'x', w.shared.id);
+    for (const file of [a, b]) await w.record(file, reading());
+    const [first] = await w.claims(a.id);
+    await expect(w.reader.invoke(operation, edit(first!, 'false'))).rejects.toMatchObject({ code: 'permission_denied' });
+    await w.allowWrite(a.id);
+    const limited = await w.reader.invoke<{ undoId: string }>(operation, edit(first!, 'false'));
+    expect((await w.claims(b.id))[0]?.status).toBe('suggested');
+    await w.reader.invoke(operation, undo(a.id, limited.undoId));
+    const all = await w.human.invoke<{ undoId: string }>(operation, edit(first!, 'false'));
+    await w.upload('b.txt', 'revised', w.shared.id);
+    await expect(w.human.invoke(operation, undo(a.id, all.undoId))).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(a.id))[0]?.status).toBe('rejected');
+  });
+
+  it('corrects the endpoints and relation, keeps history, validates before mutation and survives new versions', async () => {
+    const w = await world();
+    const a = await w.upload('memo.txt');
+    await w.record(a, reading());
+    const [original] = await w.claims(a.id);
+    const change = (type: string) => ({ fileId: a.id, edit: { ...edit(original!, 'change').edit, versionId: a.versionId,
+      fact: { subject: { kind: 'new', type: 'Person', name: 'Sage Reed' }, predicate: 'worksFor',
+        object: { kind: 'new', type, name: 'Fir Lab' }, validTime: null } } });
+    await expect(w.human.invoke(operation, change('Place'))).rejects.toMatchObject({ code: 'validation_failed' });
+    expect(await w.claims(a.id)).toEqual([original]);
+    const result = await w.human.invoke<{ undoId: string }>(operation, change('Organization'));
+    await w.human.invoke(operation, undo(a.id, result.undoId));
+    expect(await w.claims(a.id)).toEqual([original]);
+    await w.human.invoke(operation, change('Organization'));
+    await w.record(a, reading());
+    await w.record(await w.upload('memo.txt', 'again'), reading());
+    const claims = await w.claims(a.id);
+    expect(claims).toHaveLength(2);
+    expect(claims.find(c => c.id === original!.id)).toMatchObject({ quote: 'Ena', status: 'superseded' });
+    expect(claims.filter(c => c.status === 'accepted').map(triple)).toEqual(['Sage Reed worksFor Fir Lab']);
+  });
+
+  it('restores incoming accepted relations and open evidence after a hidden profile was re-read', async () => {
+    const w = await world();
+    const a = await w.upload('site.txt');
+    const data = {
+      entities: [...reading().entities, { ref: 'site', type: 'Place', name: 'Elm Hall' }],
+      claims: [...reading().claims, { subject: 'p', predicate: 'location', object: { ref: 'site' } },
+        { subject: 'site', predicate: 'address', object: { value: 'Elm Lane 11' } }],
+    };
+    await w.record(a, data);
+    const claims = await w.claims(a.id);
+    const relation = claims.find(c => c.predicate === 'location')!;
+    const place = relation.object.kind === 'entity' ? relation.object.entity.id : '';
+    await w.decide(a.id, [relation.id], 'accept');
+    const view = (id: string) => w.human.invoke<{ removalToken: string; claims: GraphClaim[] }>('drive/graph-entity', profile(id));
+    const remove = 'drive/remove-graph-entity';
+    const { undoId } = await w.human.invoke<{ undoId: string }>(remove, { entityId: place, expected: (await view(place)).removalToken });
+    await w.record(a, data);
+    expect(JSON.stringify(await view(entity(relation)))).not.toContain('Elm Hall');
+    expect(JSON.stringify(await w.human.invoke('drive/graph-suggestions', {}))).not.toContain('Elm Hall');
+    expect(JSON.stringify(await w.human.invoke('drive/graph-entities', { facts: 'entity' }))).not.toContain('Elm Hall');
+    await w.human.invoke(remove, { entityId: place, expected: undoId, undo: true });
+    const restored = await w.claims(a.id);
+    expect(restored.find(c => c.id === relation.id)?.status).toBe('accepted');
+    expect(restored.find(c => c.predicate === 'address')?.status).toBe('suggested');
+  });
+
+  it('hides a merged entity and aliases until undo and permits a manual addition', async () => {
+    const w = await world();
+    const a = await w.upload('one.txt'), b = await w.upload('two.txt');
+    const ref = (name: string) => ({ entities: [{ ref: 'p', type: 'Person', name }, { ref: 'o', type: 'Organization', name: 'Fir Lab' }],
+      claims: [{ subject: 'p', predicate: 'worksFor', object: { ref: 'o' } }] });
+    await w.record(a, ref('Ena Brook'));
+    await w.record(b, ref('E. Brook'));
+    const [first] = await w.claims(a.id), [second] = await w.claims(b.id);
+    const entityId = entity(first!), alias = entity(second!);
+    await w.decide(a.id, [first!.id], 'accept');
+    await w.human.invoke('drive/merge-graph-entities', { entityId, mergeIds: [alias] });
+    await expect(w.human.invoke(operation, edit(second!, 'source'))).rejects.toMatchObject({ code: 'conflict' });
+    const view = (id: string) => w.human.invoke<{ removalToken: string }>('drive/graph-entity', profile(id));
+    const remove = 'drive/remove-graph-entity';
+    const input = { entityId, expected: (await view(entityId)).removalToken };
+    await expect(w.reader.invoke(remove, input)).rejects.toMatchObject({ code: 'permission_denied' });
+    await expect(w.human.invoke(remove, { ...input, expected: 'old' })).rejects.toMatchObject({ code: 'conflict' });
+    const { undoId } = await w.human.invoke<{ undoId: string }>(remove, input);
+    for (const id of [entityId, alias]) await expect(view(id)).rejects.toMatchObject({ code: 'not_found' });
+    expect(await w.claims(a.id)).toEqual([]);
+    await w.record(a, ref('Ena Brook'));
+    await w.record(await w.upload('two.txt', 'again'), ref('E. Brook'));
+    const fresh = await w.upload('three.txt');
+    await w.record(fresh, ref('E. Brook'));
+    expect(await w.claims(fresh.id)).toEqual([]);
+    await w.human.invoke(remove, { entityId, expected: undoId, undo: true });
+    expect((await w.claims(a.id))[0]?.status).toBe('accepted');
+    await w.human.invoke(remove, { entityId, expected: (await view(entityId)).removalToken });
+    await w.human.invoke(operation, { fileId: fresh.id, edit: { action: 'add', versionId: fresh.versionId,
+      fact: { subject: { kind: 'new', type: 'Person', name: 'Ena Brook' }, predicate: 'email',
+        object: { kind: 'value', value: 'new@example.org' }, validTime: null } } });
+    expect(entity((await w.claims(fresh.id))[0]!)).not.toBe(entityId);
   });
 });
 
@@ -221,9 +375,21 @@ describe('time-aware review', () => {
     expect(await w.add('old.txt', 'Birch', '2027-01-01')).toMatchObject({ status: 'suggested' });
     expect(await w.add('undated.txt', 'Birch', null)).toMatchObject({ status: 'suggested' });
     expect(await w.add('same.txt', 'Birch', '2026-03-01')).toMatchObject({ status: 'suggested' });
-    // A legacy reversal of the current claim leaves no basis for inferring history.
-    for (const current of [w.first, second, third]) await w.decide(current.fileId, [current.id], 'reject');
+    await expect(w.decide(w.first.fileId, [w.first.id], 'reject')).rejects.toMatchObject({ code: 'conflict' });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: w.first.fileId,
+      edit: { action: 'false', claimId: w.first.id, expected: (await w.claims(w.first.fileId))[0]!.editToken } });
     expect(await w.add('after.txt', 'Birch', '2024-01-01')).toMatchObject({ status: 'suggested' });
+  });
+
+  it('undoes a human earlier decision without promoting it or replacing the current value', async () => {
+    const w = await setup();
+    const old = await w.add('past.txt', 'Oak', '2022-01-01');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(old.fileId, [old]), decision: 'earlier' });
+    const [past] = await w.claims(old.fileId);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: old.fileId,
+      edit: { action: 'undoEarlier', claimId: old.id, expected: past!.editToken } });
+    expect((await w.claims(old.fileId))[0]?.status).toBe('suggested');
+    expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
   });
 
   it('keeps the previous parent visible as history without creating a live connection', async () => {
@@ -370,6 +536,9 @@ describe('time-aware review', () => {
     expect((await w.claims(a.fileId))[0]?.status).toBe('suggested');
     await expect(w.human.invoke('drive/decide-graph-claims', input)).resolves.toMatchObject({ changed: 2 });
     for (const row of [a, b]) expect((await w.claims(row.fileId))[0]?.decidedBy).toMatch(/^earlier:/);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: a.fileId,
+      edit: { action: 'undoEarlier', claimId: a.id, expected: (await w.claims(a.fileId))[0]!.editToken } });
+    for (const row of [a, b]) expect((await w.claims(row.fileId))[0]?.status).toBe('suggested');
     expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
   });
 });
@@ -402,12 +571,12 @@ describe('grouped facts', () => {
   it('bounds unauthorized file checks and resumes without disclosing a hidden subject or claim ID', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, id, status, file_id, predicate, object_kind, object_value);
+      db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (subject_type, subject_id, id, status, file_id, predicate, object_kind, object_value);
         CREATE TABLE drive_files (id PRIMARY KEY, name, state);
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1000)
         INSERT INTO drive_files SELECT 'hidden-' || i, 'Private', 'live' FROM n;
         INSERT INTO drive_files VALUES ('visible', 'Public', 'live');
-        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files;`);
+        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files; ALTER TABLE graph_claims ADD COLUMN object_entity_id;`);
       let checks = 0;
       const list = graphHandlers['drive/graph-entities'];
       const ctx = {
@@ -458,7 +627,7 @@ describe('graph suggestions', () => {
   it('counts all readable appearances of a qualified entity across a large directory', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, object_entity_id, file_id, predicate, status, version_id, decided_by);
+      db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (subject_type, subject_id, object_entity_id, file_id, predicate, status, version_id, decided_by);
         CREATE TABLE drive_files (id PRIMARY KEY, state, current_version_id);
         CREATE TABLE graph_entities (id, type, name, name_key, status, merged_into);
         INSERT INTO graph_entities VALUES ('a','Place','Fir Park','fir park','accepted',NULL);
@@ -478,7 +647,7 @@ describe('graph suggestions', () => {
   it('preserves accepted and rejected mention history while hiding an existing open row', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote, decided_by,
+      db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote, decided_by,
           version_id DEFAULT 'v', ingest_time DEFAULT '2026-03-19');
         CREATE TABLE drive_files (id, name, state, current_version_id DEFAULT 'v');
         CREATE TABLE graph_entities (id, type, name, status, merged_into, name_key);
@@ -684,12 +853,12 @@ describe('graph suggestions', () => {
   it('separates existing open metadata from earlier decisions without rewriting evidence', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_kind, object_value, status, quote, version_id, decided_by);
+      db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_kind, object_value, status, quote, version_id, decided_by);
         CREATE TABLE drive_files (id, name, state, current_version_id);
         INSERT INTO drive_files VALUES ('doc','Receipt.pdf','live','v2');
         INSERT INTO graph_claims VALUES ('a','document','doc','doc','identifier','text','A','accepted','Number A','v1',NULL),
           ('b','document','doc','doc','identifier','text','B','rejected','Number B','v1',NULL),
-          ('c','document','doc','doc','identifier','text','C','suggested','Number C','v2',NULL);`);
+          ('c','document','doc','doc','identifier','text','C','suggested','Number C','v2',NULL); ALTER TABLE graph_claims ADD COLUMN object_entity_id;`);
       const read = graphHandlers['drive/file-graph'];
       const ctx = {
         sql: { query: (sql: string, args: string[] = []) => db.prepare(sql).all(...args) },

@@ -71,7 +71,14 @@ function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefin
 
 // A previously accepted mention is a human decision. An automatic appearance alone never qualifies.
 const historyClaim = "(status = 'superseded' AND (decided_by LIKE 'earlier:%' OR decided_by = 'auto:earlier'))";
-const visibleClaim = `(${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
+// A removal is a reversible visibility rule. No source or incoming edge is destroyed.
+const retained = (a = '') => `NOT EXISTS (SELECT 1 FROM graph_removals r WHERE
+  r.entity_id = ${a}object_entity_id OR (${a}subject_type = 'entity' AND r.entity_id = ${a}subject_id))`;
+const removed = (ctx: OperationContext, id: string) =>
+  !!ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ?', [id]).length;
+const removedClaim = (ctx: OperationContext, row: ClaimRow) =>
+  (row.subject_type === 'entity' && removed(ctx, row.subject_id)) || (!!row.object_entity_id && removed(ctx, row.object_entity_id));
+const visibleClaim = `${retained()} AND (${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
 
 /** Whether anything still said about an entity comes from a live file the caller can read. */
 async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
@@ -99,7 +106,7 @@ async function factPage(ctx: OperationContext, kind: 'entity' | 'document', curs
   const [subject, id, skipped] = factCursor(cursor);
   const budget = 1000;
   const rows = ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested'
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested' AND ${retained()}
       ORDER BY subject_id, id LIMIT ? OFFSET ?`, [kind, subject, id, budget + 1, skipped * budget],
   );
   const readable = readability(ctx);
@@ -128,7 +135,7 @@ const tripleKey = (c: ClaimRow) => `${c.subject_type}|${c.subject_id}|${c.predic
 function replacements(ctx: OperationContext, row: ClaimRow): ClaimRow[] {
   if (row.status !== 'suggested' || predicateById(row.predicate)?.cardinality !== 'single') return [];
   return ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted'
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()}
        AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))
        ORDER BY id`,
     [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value],
@@ -140,14 +147,14 @@ function newestDate(rows: readonly ClaimRow[]) {
 }
 
 // IDs distinguish even equal display values from different evidence. Keep other files' IDs off the wire.
-function reviewToken(row: ClaimRow, prior: ClaimRow[]) {
+function reviewToken(row: ClaimRow, prior: ClaimRow[], head?: string) {
   const state = (c: ClaimRow) => [c.id, c.version_id, c.subject_type, c.subject_id, c.predicate,
     c.object_entity_id, c.object_kind, c.object_value, c.status, c.valid_time, c.decided_at];
-  return sha256(JSON.stringify([state(row), prior.map(state)]));
+  return sha256(JSON.stringify([state(row), prior.map(state), head]));
 }
 
 /** Claim rows as the UI reads them: names resolved, values displayed, what accepting would replace. */
-async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode?: 'review' | 'profile'): Promise<GraphClaim[]> {
+async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode?: 'review' | 'profile' | 'queue'): Promise<GraphClaim[]> {
   const entities = new Map<string, EntityRow>();
   const files = new Map<string, string | null>();
   const entity = (id: string) => {
@@ -169,6 +176,8 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     return row ? { kind: 'entity', entity: entityOf(row) } : null;
   };
   const readable = readability(ctx);
+  const heads = new Map<string, string>();
+  const writable = new Map<string, boolean>();
   const out: GraphClaim[] = [];
   for (const row of rows) {
     const subject = node(row.subject_type, row.subject_id);
@@ -176,6 +185,11 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ? node('entity', row.object_entity_id)
       : { kind: 'value', valueKind: row.object_kind as ValueKind, value: row.object_value!, display: display(row.object_kind, row.object_value!) };
     if (!subject || !object) continue;
+    if (mode && !writable.has(row.file_id))
+      writable.set(row.file_id, (await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed);
+    const editable = mode !== 'queue' && writable.get(row.file_id) && (row.status === 'suggested' || row.status === 'accepted' ||
+      (row.decided_by === 'earlier:' + ctx.principal && currentVersion(ctx, row)));
+    if (editable && !heads.has(row.file_id)) heads.set(row.file_id, headVersion(ctx, row.file_id));
     const prior = mode === 'profile' ? [] : replacements(ctx, row);
     const visible: ClaimRow[] = [];
     for (const other of prior) if (await readable(other.file_id)) visible.push(other);
@@ -186,9 +200,11 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
+      ...(editable ? { editToken: await reviewToken(row, [], heads.get(row.file_id)) } : {}),
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
-      ...(mode === 'review' && (row.status === 'suggested' || row.status === 'accepted') ? { reviewToken: await reviewToken(row, prior) } : {}),
+      ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
+      ...((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted') ? { reviewToken: await reviewToken(row, prior) } : {}),
     });
   }
   return out;
@@ -197,7 +213,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
 /** A file's claims worth showing: this version's open ones, and everything decided. */
 async function fileClaims(ctx: OperationContext, fileId: string, currentVersion: string) {
   const rows = ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE file_id = ? AND (status <> 'superseded' OR ${historyClaim})
+    `SELECT * FROM graph_claims WHERE file_id = ? AND ${retained()} AND (status <> 'superseded' OR ${historyClaim} OR decided_by LIKE 'source:%')
         AND NOT (predicate = 'mentions' AND status = 'suggested')
       ORDER BY CASE status WHEN 'suggested' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, subject_type, subject_id, predicate, id`,
     [fileId],
@@ -223,13 +239,14 @@ async function fileClaims(ctx: OperationContext, fileId: string, currentVersion:
  */
 function pruneEntities(ctx: OperationContext): void {
   ctx.sql.exec(`DELETE FROM graph_entities WHERE status = 'suggested'
+    AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = graph_entities.id)
     AND NOT EXISTS (SELECT 1 FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = graph_entities.id)
     AND NOT EXISTS (SELECT 1 FROM graph_claims c WHERE c.object_entity_id = graph_entities.id)
     AND NOT EXISTS (SELECT 1 FROM graph_entities m WHERE m.merged_into = graph_entities.id)
     AND merged_into IS NULL`);
 }
 
-async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact) {
+async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact, original?: ClaimRow) {
   const readable = readability(ctx);
   if (!await readable(fileId)) throw substratError('permission_denied', 'Cannot read this document.');
   const invalid = () => substratError('validation_failed', 'Check the subject, relation, value and document date.');
@@ -260,12 +277,12 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
   const single = predicateById(fact.predicate)?.cardinality === 'single';
   const conflict = ctx.sql.query<{ found: number }>(
-    `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
+    `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id <> ? AND ${retained()}
       AND ((file_id = ? AND version_id = ? AND status IN ('suggested', 'accepted')
             AND object_entity_id IS ? AND object_value IS ?)
         OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)))
       LIMIT 1`,
-    [kind, id, fact.predicate, fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
+    [kind, id, fact.predicate, original?.id ?? '', fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
   );
   if (conflict.length) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
   const now = ctx.now();
@@ -274,15 +291,74 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
       VALUES (?, ?, ?, ?, 'accepted', ?, ?)`, [row.id, row.type, row.name, row.name_key, now, ctx.principal]);
   for (const row of [subject, target]) if (row?.status === 'suggested')
     ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ?", [row.id]);
+  const claimId = ulid();
   ctx.sql.exec(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_entity_id, object_kind, object_value,
     file_id, version_id, extracted_by, valid_time, ingest_time, status, decided_by, decided_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)`,
-    [ulid(), kind, id, fact.predicate, target?.id ?? null, object.kind, value, fileId, versionId,
+    [claimId, kind, id, fact.predicate, target?.id ?? null, object.kind, value, fileId, versionId,
       'manual:' + ctx.principal, fact.validTime, now, ctx.principal, now]);
+  return claimId;
+}
+
+const removalToken = (entity: EntityRow, claims: ClaimRow[]) =>
+  sha256(JSON.stringify([entity.id, entity.name, claims.map(c => [c.id, c.subject_id, c.object_entity_id, c.status, c.decided_at])]));
+
+const editConflict = () => substratError('conflict', 'The source or facts changed. Refresh and review the evidence again.');
+const claimById = (ctx: OperationContext, id: string) =>
+  ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ?', [id])[0];
+
+function journal(ctx: OperationContext, action: string, before: Map<string, ClaimRow | null>) {
+  const group = ulid();
+  for (const [id, row] of before) {
+    const after = claimById(ctx, id)!;
+    ctx.sql.exec(`INSERT INTO graph_edits (group_id,file_id,claim_id,action,actor,edited_at,before_json,after_json,group_size)
+      VALUES (?,?,?,?,?,?,?,?,?)`, [group, after.file_id, id, action, ctx.principal, ctx.now(),
+      row ? JSON.stringify(row) : null, JSON.stringify(after), before.size]);
+  }
+  return group;
+}
+
+async function undoEdit(ctx: OperationContext, fileId: string, group: string) {
+  const rows = ctx.sql.query<{ file_id: string; claim_id: string; group_size: number }>(
+    'SELECT file_id,claim_id,group_size FROM graph_edits WHERE group_id = ? AND actor = ? AND undone_at IS NULL',
+    [group, ctx.principal]);
+  if (!rows.some(r => r.file_id === fileId) || rows.length !== rows[0]?.group_size) throw editConflict();
+  const readable = readability(ctx);
+  for (const row of rows) {
+    if (!await readable(row.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed) throw editConflict();
+  }
+  const restore = new Map<string, ClaimRow | null>();
+  for (const row of rows) {
+    const snapshot = ctx.sql.query<{ before_json: string | null; after_json: string }>(
+      'SELECT before_json,after_json FROM graph_edits WHERE group_id = ? AND claim_id = ?', [group, row.claim_id])[0]!;
+    const current = claimById(ctx, row.claim_id);
+    if (!current || JSON.stringify(current) !== snapshot.after_json || removedClaim(ctx, current)) throw editConflict();
+    const before: ClaimRow | null = snapshot.before_json && JSON.parse(snapshot.before_json);
+    if (before?.status === 'suggested' && !currentVersion(ctx, before)) throw editConflict();
+    if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }).some(c =>
+      !rows.some(r => r.claim_id === c.id))) throw editConflict();
+    restore.set(row.claim_id, before);
+  }
+  for (const [id, before] of restore) {
+    if (!before) ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [id]);
+    else ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
+      [before.status, before.decided_by, before.decided_at, id]);
+  }
+  ctx.sql.exec('UPDATE graph_edits SET undone_at = ?, undone_by = ? WHERE group_id = ?', [ctx.now(), ctx.principal, group]);
+}
+
+function headVersion(ctx: OperationContext, fileId: string) {
+  return ctx.sql.query<{ current_version_id: string }>('SELECT current_version_id FROM drive_files WHERE id = ?', [fileId])[0]?.current_version_id ?? '';
+}
+
+function currentVersion(ctx: OperationContext, row: ClaimRow) {
+  return !!ctx.sql.query("SELECT id FROM drive_files WHERE id = ? AND current_version_id = ? AND state = 'live'",
+    [row.file_id, row.version_id]).length;
 }
 
 type Ops = typeof driveOperations;
 type GraphOp = 'drive/record-graph-suggestions' | 'drive/file-graph' | 'drive/decide-graph-claims' | 'drive/graph-suggestions' | 'drive/graph-entity'
+  | 'drive/correct-graph-fact' | 'drive/remove-graph-entity'
   | 'drive/graph-entities' | 'drive/merge-graph-entities';
 
 export const graphHandlers = {
@@ -298,7 +374,8 @@ export const graphHandlers = {
     // version replaces its own. Decisions stay either way.
     ctx.sql.exec("UPDATE graph_claims SET status = 'superseded', decided_at = ? WHERE file_id = ? AND status = 'suggested' AND version_id <> ?",
       [now, input.fileId, input.versionId]);
-    ctx.sql.exec("DELETE FROM graph_claims WHERE file_id = ? AND version_id = ? AND status = 'suggested'", [input.fileId, input.versionId]);
+    // Hidden suggestions cannot be rebuilt while their endpoint is removed. Preserve them for undo.
+    ctx.sql.exec(`DELETE FROM graph_claims WHERE file_id = ? AND version_id = ? AND status = 'suggested' AND ${retained()}`, [input.fileId, input.versionId]);
 
     let dropped = 0;
     // The entities, checked: a known type and a name that still says something once normalised.
@@ -351,7 +428,7 @@ export const graphHandlers = {
       // must not bring the duplicate back.
       const named = ctx.sql.query<{ id: string }>(
         `SELECT id FROM graph_entities WHERE type = ? AND name_key = ?
-          ORDER BY merged_into IS NULL DESC, status = 'accepted' DESC, created_at LIMIT 1`, [e.type, e.key],
+          ORDER BY EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = COALESCE(graph_entities.merged_into, graph_entities.id)), merged_into IS NULL DESC, status = 'accepted' DESC, created_at LIMIT 1`, [e.type, e.key],
       )[0]?.id;
       if (!id && named) id = canonicalEntity(ctx, named)?.id;
       if (!id) {
@@ -360,7 +437,7 @@ export const graphHandlers = {
           VALUES (?, ?, ?, ?, 'suggested', NULL, ?, ?)`, [id, e.type, e.name, e.key, now, ctx.principal]);
         created++;
       }
-      resolved.set(ref, id);
+      if (!removed(ctx, id)) resolved.set(ref, id);
     }
 
     // Every entity the document names is at least mentioned by it — the edge that says which
@@ -376,6 +453,7 @@ export const graphHandlers = {
     let suggested = 0, corroborated = 0;
     const seen = new Set<string>();
     for (const c of valid) {
+      if ((c.subject !== DOCUMENT && !resolved.has(c.subject)) || ('ref' in c.object && !resolved.has(c.object.ref))) continue;
       const subjectType = c.subject === DOCUMENT ? 'document' : 'entity';
       const subjectId = c.subject === DOCUMENT ? input.fileId : resolved.get(c.subject)!;
       const objectEntity = 'ref' in c.object ? resolved.get(c.object.ref)! : null;
@@ -388,11 +466,11 @@ export const graphHandlers = {
       const same = ctx.sql.query<{ status: string; file_id: string; version_id: string; decided_by: string | null }>(
         `SELECT status, file_id, version_id, decided_by FROM graph_claims
           WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND COALESCE(object_entity_id, '') = ? AND COALESCE(object_value, '') = ?
-            AND (status IN ('accepted', 'rejected') OR ${historyClaim})`,
+            AND (status IN ('accepted', 'rejected') OR ${historyClaim} OR decided_by LIKE 'source:%')`,
         [subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? ''],
       );
       // This version, already decided: a re-run asks nothing new.
-      if (same.some((s) => s.file_id === input.fileId && s.version_id === input.versionId)) continue;
+      if (same.some((s) => s.file_id === input.fileId && (s.version_id === input.versionId || s.decided_by?.startsWith('source:')))) continue;
       // A person kept this value as history. Only older evidence inherits that choice.
       const historical = changeable(c.predicate) && same.some(s => s.decided_by?.startsWith('earlier:'));
       const earlier = historical && validTime && ctx.sql.query<{ found: number }>(
@@ -400,7 +478,7 @@ export const graphHandlers = {
           AND status = 'accepted' AND valid_time > ? LIMIT 1`, [subjectType, subjectId, c.predicate, validTime],
       ).length > 0;
       const status = same.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
-        : same.some(s => s.status === 'rejected') && !historical ? 'rejected' : 'suggested';
+        : same.some(s => s.status === 'rejected' && s.decided_by !== 'auto:rejected-before') && !historical ? 'rejected' : 'suggested';
       const decidedBy = status === 'accepted' ? 'auto:corroborates' : status === 'superseded' ? 'auto:earlier'
         : status === 'rejected' ? 'auto:rejected-before' : null;
       ctx.sql.exec(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_entity_id, object_kind, object_value,
@@ -423,6 +501,57 @@ export const graphHandlers = {
     return { ...await fileClaims(ctx, input.fileId, file.current_version_id), canWrite };
   },
 
+  'drive/correct-graph-fact': async (ctx, { fileId, edit }) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(fileId)));
+    const readable = readability(ctx);
+    if (!await readable(fileId)) throw editConflict();
+    if (edit.action === 'undo') {
+      await undoEdit(ctx, fileId, edit.groupId);
+      return {};
+    }
+    const before = new Map<string, ClaimRow | null>();
+    if (edit.action === 'add') {
+      if (!edit.versionId || headVersion(ctx, fileId) !== edit.versionId) throw editConflict();
+      before.set(await addFact(ctx, fileId, edit.versionId, edit.fact), null);
+    } else {
+      const row = claimById(ctx, edit.claimId);
+      if (!row || row.file_id !== fileId || removedClaim(ctx, row) || edit.expected !== await reviewToken(row, [], headVersion(ctx, fileId))) throw editConflict();
+      if (edit.action === 'undoEarlier') {
+        if (row.status !== 'superseded' || row.decided_by !== 'earlier:' + ctx.principal || !currentVersion(ctx, row)) throw editConflict();
+        const previous = ctx.sql.query<{ group_id: string }>(
+          "SELECT group_id FROM graph_edits WHERE file_id = ? AND claim_id = ? AND action = 'earlier' AND undone_at IS NULL",
+          [fileId, row.id])[0];
+        if (previous) {
+          await undoEdit(ctx, fileId, previous.group_id);
+          return {};
+        }
+        // Earlier decisions predating the journal can only be undone per source.
+        ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [row.id]);
+        journal(ctx, edit.action, new Map([[row.id, row]]));
+        return {};
+      }
+      if (row.status !== 'accepted' && (row.status !== 'suggested' || !currentVersion(ctx, row))) throw editConflict();
+      before.set(row.id, row);
+      if (edit.action === 'false') {
+        const matches = ctx.sql.query<ClaimRow>(
+          `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
+            AND object_entity_id IS ? AND object_value IS ? AND status IN ('suggested','accepted')`,
+          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]);
+        for (const other of matches) if (await readable(other.file_id) && (await ctx.check(DRIVE_PERM.write, fileRef(other.file_id))).allowed)
+          before.set(other.id, other);
+      }
+      if (edit.action === 'change') {
+        if (row.version_id !== edit.versionId) throw editConflict();
+        before.set(await addFact(ctx, fileId, edit.versionId, edit.fact, row), null);
+      }
+      for (const [id, old] of before) if (old) ctx.sql.exec(
+        'UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
+        [edit.action === 'false' ? 'rejected' : 'superseded',
+          edit.action === 'false' ? ctx.principal : 'source:' + ctx.principal, ctx.now(), id]);
+    }
+    return { undoId: journal(ctx, edit.action, before) };
+  },
+
   'drive/decide-graph-claims': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
@@ -430,13 +559,6 @@ export const graphHandlers = {
     // Validate the entire selection before writing anything, including every extra file.
     const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
     const { expected, sourceFiles, claimIds, decision } = input;
-    if (decision === 'add') {
-      if (!input.addition || input.addition.versionId !== file.current_version_id || claimIds.length || expected || sourceFiles || input.replaceCurrent)
-        throw conflict();
-      await addFact(ctx, input.fileId, file.current_version_id, input.addition.fact);
-      return { changed: 1, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims };
-    }
-    if (input.addition || !claimIds.length) throw conflict();
     if ((decision === 'earlier' || input.replaceCurrent || sourceFiles) && !expected) throw conflict();
     if (sourceFiles && (sourceFiles.length !== claimIds.length || sourceFiles[0] !== input.fileId)) throw conflict();
     if (expected && expected.length !== claimIds.length) throw conflict();
@@ -457,10 +579,12 @@ export const graphHandlers = {
         version = current.current_version_id;
       }
       const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [id, source])[0];
+      if (row && removedClaim(ctx, row)) throw conflict();
       if (!row || row.status === 'superseded' || !needsReview(row.predicate)) {
         if (expected) throw conflict();
         continue;
       }
+      if (row.status === 'accepted' && decision === 'reject') throw conflict();
       // A legacy reversal of a rejection can replace a current fact too.
       const prior = replacements(ctx, { ...row, status: 'suggested' });
       if (expected && (row.status !== 'suggested' || row.version_id !== version ||
@@ -501,11 +625,12 @@ export const graphHandlers = {
       // One value at a time: the accepted value it differs from becomes history.
       if (predicateById(row.predicate)?.cardinality === 'single') {
         ctx.sql.exec(`UPDATE graph_claims SET status = 'superseded', decided_by = ?, decided_at = ?
-          WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND id <> ?
+          WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()} AND id <> ?
             AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))`,
         [ctx.principal, now, row.subject_type, row.subject_id, row.predicate, claimId, row.object_entity_id, row.object_value]);
       }
     }
+    if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
       return { changed, claims: await viewClaims(ctx, rows) };
@@ -527,12 +652,12 @@ export const graphHandlers = {
             SELECT subject_type, subject_id, predicate,
               MIN(COALESCE(object_entity_id, object_value)) AS low,
               MAX(COALESCE(object_entity_id, object_value)) AS high
-            FROM graph_claims WHERE status = 'accepted' AND predicate IN (SELECT value FROM json_each(?))
+            FROM graph_claims WHERE status = 'accepted' AND ${retained()} AND predicate IN (SELECT value FROM json_each(?))
             GROUP BY subject_type, subject_id, predicate
           )
           SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
           LEFT JOIN current_values p ON p.subject_type = c.subject_type AND p.subject_id = c.subject_id AND p.predicate = c.predicate
-          WHERE c.status = 'suggested' AND c.predicate NOT IN (SELECT value FROM json_each(?))
+          WHERE c.status = 'suggested' AND ${retained('c.')} AND c.predicate NOT IN (SELECT value FROM json_each(?))
             AND f.state = 'live' AND f.current_version_id = c.version_id
           ORDER BY CASE
             WHEN p.low <> p.high OR p.low <> COALESCE(c.object_entity_id, c.object_value) THEN -1
@@ -550,13 +675,7 @@ export const graphHandlers = {
       }
       if (rows.length < page) break;
     }
-    const claims = await viewClaims(ctx, out, 'review');
-    const writable = new Map<string, boolean>();
-    for (const c of claims) {
-      if (!writable.has(c.fileId)) writable.set(c.fileId, (await ctx.check(DRIVE_PERM.write, fileRef(c.fileId))).allowed);
-      c.canWrite = writable.get(c.fileId)!;
-    }
-    return { claims };
+    return { claims: await viewClaims(ctx, out, 'queue') };
   },
 
   'drive/graph-entity': async (ctx, input) => {
@@ -571,14 +690,14 @@ export const graphHandlers = {
     // What is said about it, or points at it, from documents the caller can read.
     const touching = (entityId: string, statuses: readonly string[]) => ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND predicate <> 'mentions' AND status IN (${statuses.map(() => '?').join(', ')}) ORDER BY predicate, ingest_time DESC, id LIMIT 500`,
+        AND ${retained()} AND predicate <> 'mentions' AND status IN (${statuses.map(() => '?').join(', ')}) ORDER BY predicate, ingest_time DESC, id LIMIT 500`,
       [entityId, entityId, ...statuses],
     );
     const claims: ClaimRow[] = [];
     // Profile values and their evidence must not be truncated at the connection walk's edge limit.
     const rows = input.profile ? ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND NOT (predicate = 'mentions' AND status = 'suggested')
+        AND ${retained()} AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [id, id],
     ) : touching(id, ['suggested', 'accepted']);
     for (const c of rows) if (await readable(c.file_id)) claims.push(c);
@@ -605,7 +724,7 @@ export const graphHandlers = {
       for (const node of frontier) {
         const edges = node.kind === 'entity'
           ? touching(node.id, ['accepted'])
-          : ctx.sql.query<ClaimRow>("SELECT * FROM graph_claims WHERE subject_type = 'document' AND subject_id = ? AND object_entity_id IS NOT NULL AND predicate <> 'mentions' AND status = 'accepted'", [node.id]);
+          : ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type = 'document' AND subject_id = ? AND object_entity_id IS NOT NULL AND predicate <> 'mentions' AND status = 'accepted' AND ${retained()}`, [node.id]);
         for (const e of edges) {
           if (!(await readable(e.file_id))) continue;
           const candidates: { kind: 'entity' | 'document'; id: string }[] = [];
@@ -637,7 +756,7 @@ export const graphHandlers = {
       .filter((c): c is NonNullable<typeof c> => !!c)
       .sort((a, b) => a.depth - b.depth || a.entity.name.localeCompare(b.entity.name));
 
-    return { entity: entityOf(row), claims: await viewClaims(ctx, claims, input.profile ? 'profile' : undefined),
+    return { entity: entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, claims) } : {}), claims: await viewClaims(ctx, claims, input.profile ? 'profile' : undefined),
       appearances: await viewClaims(ctx, appearances, 'profile'), connections };
   },
 
@@ -675,6 +794,29 @@ export const graphHandlers = {
     for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
     const entities = selected.map(({ row, files }) => ({ entity: entityOf(row), documents: files.size }));
     return { entities, canMerge };
+  },
+
+  'drive/remove-graph-entity': async (ctx, { entityId, expected, undo }) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    if (undo) {
+      const row = ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ? AND removal_id = ? AND actor_id = ?',
+        [entityId, expected, ctx.principal])[0];
+      if (!row) throw editConflict();
+      ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
+      return {};
+    }
+    const readable = readability(ctx);
+    const entity = canonicalEntity(ctx, entityId);
+    if (!entity || entity.id !== entityId || !await entityVisible(ctx, readable, entityId)) throw editConflict();
+    const claims: ClaimRow[] = [];
+    for (const c of ctx.sql.query<ClaimRow>(
+      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
+        AND ${retained()} AND NOT (predicate = 'mentions' AND status = 'suggested')
+        ORDER BY predicate, ingest_time DESC, id`, [entityId, entityId])) if (await readable(c.file_id)) claims.push(c);
+    if (expected !== await removalToken(entity, claims)) throw editConflict();
+    const undoId = ulid();
+    ctx.sql.exec('INSERT INTO graph_removals (entity_id,removal_id,actor_id) VALUES (?,?,?)', [entityId, undoId, ctx.principal]);
+    return { undoId };
   },
 
   'drive/merge-graph-entities': async (ctx, input) => {

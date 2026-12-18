@@ -8,6 +8,7 @@ import { Empty, Loading, Pending, ReadError, SpaceLabel, WriteStatus } from '../
 import { displayName, EntityLink, matches } from './evidence';
 import { Facts, Profile } from './facts';
 import { IdentifierMatches } from './matches';
+import { Corrections, RemoveEntity } from './corrections';
 import { Merge } from './merge';
 import { Review } from './review';
 import { changes, useMemoryReview } from './model';
@@ -63,6 +64,9 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
           entity={entity}
           items={items.filter((i) => i.space === space)}
         />
+      )}
+      {canMerge && !error && data.removalToken && (
+        <RemoveEntity key={entity.id} space={space} entity={entity} claims={claims} token={data.removalToken} />
       )}
       <Profile
         key={JSON.stringify([space.site.slug, entity.id])}
@@ -231,16 +235,18 @@ export default function Memory({ visible }: SectionProps) {
         .map((r) => (
           <small key={r.space.site.slug}>Showing the first 500 entities in {r.space.site.name}.</small>
         ))}
-      {detail &&
-        (selected ? (
-          <Detail
-            canMerge={results.some((r) => r.space === space && !r.error && r.data?.canMerge)}
-            result={selected}
-            items={items}
-          />
-        ) : (
-          <Empty>Entity unavailable in the visible spaces.</Empty>
-        ))}
+      <Corrections key={JSON.stringify([space?.site.slug, id])} missing={!!selected?.error}>
+        {detail &&
+          (selected ? (
+            <Detail
+              canMerge={results.some((r) => r.space === space && !r.error && r.data?.canMerge)}
+              result={selected}
+              items={items}
+            />
+          ) : (
+            <Empty>Entity unavailable in the visible spaces.</Empty>
+          ))}
+      </Corrections>
       <div
         hidden={detail}
         onClickCapture={(e) => {

@@ -24,3 +24,26 @@ fieldset.fact-form {
 .fact-form > :is(div, small) {
   grid-column: 1 / -1;
 }
+
+.fact-form :is(select, input) {
+  display: block;
+  padding: var(--wa-space-s);
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+}
+.source-actions {
+  margin-block: var(--wa-space-s);
+  min-width: 0;
+}
+.source-actions p {
+  margin: var(--wa-space-s) 0;
+}
+.source-actions wa-button {
+  max-width: 100%;
+}
+.source-actions wa-button::part(label) {
+  white-space: normal;
+}

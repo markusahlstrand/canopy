@@ -833,7 +833,7 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     if (process.env.CORRECTION_SHOTS)
       await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/add-' + info.project.name + '.png' });
     await page.route(
-      '**/api/files/*/graph/decisions',
+      '**/api/files/*/graph/correct',
       (r) => r.fulfill({ status: 503, json: { detail: 'Storage busy' } }),
       { times: 1 },
     );
@@ -848,6 +848,49 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     await expect(panel.getByText(/Added by a person.*3 Jan 2024/)).toBeVisible();
     if (process.env.CORRECTION_SHOTS)
       await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/document-' + info.project.name + '.png' });
+    const shot = async (target: typeof panel, stage: string) => {
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (process.env.CORRECTION_SHOTS)
+        await target.screenshot({
+          path: process.env.CORRECTION_SHOTS + '/' + stage + '-' + info.project.name + '.png',
+        });
+    };
+    const click = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).click();
+    await click('Change');
+    await panel.getByLabel('Relation').selectOption('email');
+    await panel.getByLabel('Value').fill('ena@example.org');
+    await shot(panel, 'change');
+    await click('Save change');
+    await expect(panel.getByText('Ena Brook has email ena@example.org')).toBeVisible();
+    await click('Undo');
+    await expect(panel.getByText('Ena Brook has email ena@example.org')).toHaveCount(0);
+    await click('Remove');
+    await shot(panel, 'remove');
+    await click('The document does not say this');
+    await expect(panel.getByText(/Source removed/)).toBeVisible();
+    await click('Undo');
+    await expect(panel.getByText('Change', { exact: true })).toBeVisible();
+    await page.goto('/v2/memory');
+    await page.getByRole('link', { name: 'Ena Brook' }).click();
+    const memory = page.locator('.memory');
+    await memory.locator('summary').filter({ hasText: 'Reed Lab' }).click();
+    await expect(memory.getByText('Change', { exact: true })).toBeVisible();
+    await shot(memory, 'person');
+    await click('Remove');
+    await click('This is not true');
+    await expect(memory.getByText(/Statement rejected/)).toBeVisible();
+    await click('Undo');
+    await expect(memory.locator('h1')).toHaveText('Ena Brook');
+    await click('Remove from Memory');
+    await expect(memory.getByText(/Documents stay untouched/)).toBeVisible();
+    await shot(memory, 'entity');
+    await click('Remove from Memory');
+    await expect(memory.getByText(/Removed from Memory/)).toBeVisible();
+    await expect(memory.locator('h1')).toHaveCount(0);
+    await expect(memory.getByText(/Access refused/)).toHaveCount(0);
+    await shot(memory, 'undo');
+    await click('Undo');
+    await expect(memory.locator('h1')).toHaveText('Ena Brook');
   } finally {
     // Both Chromium projects share one disposable worker and expect an empty directory.
     expect((await page.request.delete('/api/files/' + encodeURIComponent(file.id))).ok()).toBeTruthy();

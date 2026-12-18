@@ -1,5 +1,4 @@
-import { FactForm } from '../memory/fact-form';
-import { useLeaveWarning } from '../unsaved';
+import { Corrections, EditFact, SourceActions } from '../memory/corrections';
 import { dateLabel, label } from '../memory/evidence';
 import { keptEarlier, predicateById } from '@canopy/scope-drive/spec/model';
 import { DocumentReadings } from '../../document-readings';
@@ -329,43 +328,6 @@ function TaskPicker({
     </div>
   );
 }
-function AddFact({
-  space,
-  fileId,
-  versionId,
-  close,
-  stale,
-}: {
-  space: Space;
-  fileId: string;
-  versionId: string;
-  close: () => void;
-  stale: boolean;
-}) {
-  const directory = useRead(space, reads.graphEntities({ limit: 500 }));
-  const { run, busy, status } = useWrite(space);
-  useLeaveWarning(true);
-  return (
-    <div className="editor">
-      <small>Source · {space.site.name} · This document</small>
-      <ReadError name="Entities" space={space} error={directory.error} />
-      {directory.data?.entities.length === 500 && <small>Showing the first 500 entities.</small>}
-      {stale && <p role="alert">This document or its access changed. Cancel and reopen to use the latest version.</p>}
-      <FactForm
-        entities={directory.error ? [] : (directory.data?.entities.map((row) => row.entity) ?? [])}
-        busy={busy}
-        stale={stale}
-        cancel={close}
-        save={(fact) => {
-          const input = { fileId, claimIds: [], decision: 'add' as const, addition: { versionId, fact } };
-          void run(input, (client) => client.decideGraphClaims(input), close);
-        }}
-      />
-      {status}
-    </div>
-  );
-}
-
 export function FileView(props: Props) {
   const { space, file, version, canWrite } = props;
   const fileId = file.id;
@@ -454,42 +416,46 @@ export function FileView(props: Props) {
       <Related {...props} />
       <details className="panel">
         <summary>Facts from this document</summary>
-        <ReadError space={space} name="Graph" error={graph.error} />
-        {adding && adding.fileId === fileId ? (
-          <AddFact
-            space={space}
-            {...adding}
-            stale={!editable || adding.versionId !== editable.id}
-            close={() => add(undefined)}
-          />
-        ) : (
-          editable && <wa-button onClick={() => add({ fileId, versionId: editable.id })}>Add a fact</wa-button>
-        )}
-        {!adding && graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
-        {graph.data?.claims.map((claim) => {
-          return (
-            <div className="editor" key={claim.id}>
-              <strong>
-                {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
-              </strong>
-              <details>
-                <summary>Source details</summary>
-                {claim.quote && <q>{claim.quote}</q>}
+        <Corrections key={fileId}>
+          <ReadError space={space} name="Graph" error={graph.error} />
+          {adding && adding.fileId === fileId ? (
+            <EditFact
+              space={space}
+              {...adding}
+              stale={!editable || adding.versionId !== editable.id}
+              close={() => add(undefined)}
+            />
+          ) : (
+            editable && <wa-button onClick={() => add({ fileId, versionId: editable.id })}>Add a fact</wa-button>
+          )}
+          {!adding && graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
+          {graph.data?.claims.map((claim) => {
+            return (
+              <div className="editor" key={claim.id}>
+                <strong>
+                  {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate}{' '}
+                  {label(claim.object)}
+                </strong>
+                <details>
+                  <summary>Source details</summary>
+                  {claim.quote && <q>{claim.quote}</q>}
+                  <small>
+                    Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
+                  </small>
+                </details>
                 <small>
-                  Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
+                  {keptEarlier(claim)
+                    ? 'Was true earlier'
+                    : claim.status === 'accepted' && claim.extractedBy.startsWith('manual:')
+                      ? 'Added by a person'
+                      : claim.status}{' '}
+                  · {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
                 </small>
-              </details>
-              <small>
-                {keptEarlier(claim)
-                  ? 'Was true earlier'
-                  : claim.status === 'accepted' && claim.extractedBy.startsWith('manual:')
-                    ? 'Added by a person'
-                    : claim.status}{' '}
-                · {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
-              </small>
-            </div>
-          );
-        })}
+                {editable && <SourceActions space={space} claim={claim} />}
+              </div>
+            );
+          })}
+        </Corrections>
       </details>
     </>
   );
