@@ -13,7 +13,7 @@ import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, Input, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@canopy/ui';
 import { DocumentReadings } from './document-readings';
-import { type GraphDecision, keptEarlier, reviewOptions, type DocumentReading, needsReview, nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
+import { type GraphDecision, keptEarlier, nodeKey, reviewOptions, type DocumentReading, needsReview, nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
 import {
   currentSite, decideGraphClaims, extractEntities, fileGraph, graphEntities, graphEntity, graphSuggestions, mergeGraphEntities,
   type GraphClaim, type GraphConnection, type GraphEntity, type GraphEntitySummary,
@@ -89,6 +89,19 @@ function DecideButtons({ disabled, claim, onDecide }: { disabled: boolean; claim
   );
 }
 
+function canAcceptTogether(rows: GraphClaim[]) {
+  if (rows.length < 2) return false;
+  const singles = new Set<string>();
+  for (const row of rows) {
+    if (row.replaces.length || row.replacementUnavailable) return false;
+    if (predicateById(row.predicate)?.cardinality !== 'single') continue;
+    const field = JSON.stringify([nodeKey(row.subject), row.predicate]);
+    if (singles.has(field)) return false;
+    singles.add(field);
+  }
+  return true;
+}
+
 function guardFor(rows: GraphClaim[], decision: GraphDecision) {
   if (!rows.every(c => c.reviewToken)) return undefined;
   return { expected: rows.map(c => c.reviewToken!), ...(rows.length === 1 && decision === 'accept' && rows[0]!.replaces.length ? { replaceCurrent: true } : {}) };
@@ -156,8 +169,8 @@ export function FileGraphPanel({ fileId, versionId }: { fileId: string; versionI
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-medium">Suggested ({open.length})</p>
-              {canWrite && open.length > 1 && !open.some(c => c.replaces.length) ? (
-                <Button type="button" size="sm" variant="outline" disabled={busy || open.some(c => c.replacementUnavailable)} onClick={() => void decide(open, 'accept')}>Accept all</Button>
+              {canWrite && canAcceptTogether(open) ? (
+                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide(open, 'accept')}>Accept all</Button>
               ) : null}
             </div>
             <ul className="space-y-2">
@@ -328,7 +341,7 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
                         <span className="truncate">{list[0]!.fileName ?? 'Document'}</span>
                       </button>
                     ) : <span className="truncate text-xs font-medium">{list[0]!.fileName ?? 'Document'}</span>}
-                    {list.length > 1 && !list.some(c => c.replaces.length) ? <Button type="button" size="sm" variant="outline" disabled={busy || list.some(c => c.canWrite === false || c.replacementUnavailable)} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept', guardFor(list, 'accept'))}>Accept all {list.length}</Button> : null}
+                    {canAcceptTogether(list) ? <Button type="button" size="sm" variant="outline" disabled={busy || list.some(c => c.canWrite === false)} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept', guardFor(list, 'accept'))}>Accept all {list.length}</Button> : null}
                   </div>
                   <ul className="space-y-2">
                     {list.map((c) => (

@@ -95,6 +95,19 @@ describe('a file’s people and companies', () => {
 });
 
 describe('the space’s suggestions', () => {
+  it.each(['file', 'dialog'])('leaves competing single values to individual review in the %s', async surface => {
+    const rows = ['Oak', 'Elm'].map(value => claim({
+      id: value, predicate: 'address', subject: { kind: 'entity', entity: acme },
+      object: { kind: 'value', valueKind: 'text', value, display: value },
+    }));
+    mockApi([...rows, claim({ id: 'mail', predicate: 'email', subject: { kind: 'entity', entity: acme },
+      object: { kind: 'value', valueKind: 'email', value: 'team@example.org', display: 'team@example.org' } })]);
+    render(surface === 'file' ? <FileGraphPanel fileId="f1" /> : <SuggestionsDialog open onOpenChange={() => {}} />);
+    expect(await screen.findAllByRole('button', { name: 'Accept' })).toHaveLength(3);
+    expect(screen.queryByRole('button', { name: /Accept all/ })).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Reject' })).toHaveLength(3);
+  });
+
   it('refreshes other proposals after success and allows a fresh review after a conflict', async () => {
     const address = (id: string, value: string, reviewToken: string, replaces: string[]) => claim({
       id, reviewToken, replaces, predicate: 'address', subject: { kind: 'entity', entity: acme },
