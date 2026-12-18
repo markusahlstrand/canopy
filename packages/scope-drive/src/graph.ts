@@ -914,7 +914,8 @@ export const graphHandlers = {
           if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
               expected.get(c.id) !== await reviewToken(ctx, c, [], headVersion(ctx,c.file_id))) throw editConflict();
         }
-        const before = new Map<string, ClaimRow>(prior.map(c => [c.id,c]));
+        const before = new Map<string, ClaimRow & { assignment: Assignment | null }>(
+          prior.map(c => [c.id,{ ...c, assignment: assignment(ctx,c.id) }]));
         const snapshot = { ...row, assignment: assignment(ctx,row.id) };
         before.set(row.id, snapshot);
         for (const c of prior) ctx.sql.exec(
@@ -1064,6 +1065,7 @@ export const graphHandlers = {
           [ctx.principal, now, prior.id]);
       }
     }
+    checkTitles();
     if (decision === 'accept' && changed) {
       // Only exact, current entity statements. One bounded batch across the
       // whole request, with independent receipts for other writable sources.
@@ -1077,11 +1079,16 @@ export const graphHandlers = {
       for (const c of candidates) {
         if (c.predicate === 'jobTitle' && replacements(ctx,c).length) continue;
         if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+        const safe = affectsTitle(c.predicate) ? titleGuard(ctx,[c]) : undefined;
         ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+        if (safe && !safe(true)) {
+          ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=?, decided_at=? WHERE id=?",
+            [c.decided_by,c.decided_at,c.id]);
+          continue;
+        }
         journal(ctx, 'match', new Map([[c.id, c]]));
       }
     }
-    checkTitles();
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
@@ -1372,7 +1379,7 @@ export const graphHandlers = {
     // document's bare mention goes too when the same version ties it to the entity more strongly.
     const byVersion = new Map<string, ClaimRow[]>();
     for (const c of live()) {
-      const key = `${tripleKey(c)}|${c.file_id}|${c.version_id}`;
+      const key = JSON.stringify([tripleKey(c), c.file_id, c.version_id, employerId(ctx,c)]);
       byVersion.set(key, [...(byVersion.get(key) ?? []), c]);
     }
     for (const group of byVersion.values()) {
@@ -1383,16 +1390,6 @@ export const graphHandlers = {
         if (c.predicate === 'worksFor' && winner.status === 'accepted') {
           ctx.sql.exec('UPDATE graph_job_context SET evidence_claim_id=?, employer_entity_id=? WHERE evidence_claim_id=?',
             [winner.id,winner.object_entity_id,c.id]);
-        }
-        if (c.predicate === 'jobTitle' && c.status === 'accepted') {
-          const employer = employerId(ctx,c);
-          const retainedEmployer = employerId(ctx,winner);
-          // Identical titles at two different employers are separate facts.
-          if (employer && retainedEmployer && employer !== retainedEmployer) continue;
-          if (employer && !retainedEmployer) {
-            ctx.sql.exec('DELETE FROM graph_job_context WHERE claim_id=?', [winner.id]);
-            ctx.sql.exec('UPDATE graph_job_context SET claim_id=? WHERE claim_id=?', [winner.id,c.id]);
-          }
         }
         settle(c, 'superseded', 'merge:duplicate');
       }

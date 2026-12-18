@@ -42,6 +42,7 @@ export function searchable(c: GraphClaim) {
     predicateById(c.predicate)?.label,
     c.predicate,
     label(c.object),
+    c.employer?.name,
     c.fileName,
     c.validTime,
     c.ingestTime,

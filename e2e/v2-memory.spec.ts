@@ -1125,7 +1125,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
             id,
             result:
               operation === 'drive/graph-entities'
-                ? { entities: [{ entity, documents: 2 }], groups: [{ claims: [next], documents: 1 }] }
+                ? { entities: [{ entity, documents: 2 }], groups: [next,old].map(c => ({ claims: [c], documents: 1 })) }
                 : operation === 'drive/graph-entity'
                   ? {
                       entity,
@@ -1155,6 +1155,11 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
   });
   // A partial Facts page must still check the complete profile before replacing a title.
   await page.goto('/v2/memory/facts');
+  const search = page.getByRole('searchbox', {name:'Search Memory'});
+  await search.fill('Fern Studio');
+  await expect(page.getByText('Curator · Fern Studio')).toBeVisible();
+  await expect(page.getByText('Director', {exact:true})).toHaveCount(0);
+  await search.fill('Director');
   await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
   await page.getByLabel('Employer').selectOption('link');
   await expect(page.getByRole('button', { name: 'Replace current title' })).toBeEnabled();
@@ -1186,4 +1191,11 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
   await expect(page.getByRole('heading', { name: 'Verified facts' })).toHaveCount(1);
   await expect(page.getByText('Curator · Fern Studio')).toBeVisible();
   await expect(page.getByText('Director · Fern Studio')).toHaveCount(0);
+  const proof = page.locator('.proof').filter({ hasText: 'Director.pdf' });
+  await proof.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(proof).toContainText('Reject only unassigned copies of this title');
+  await page.locator('.fact-value summary').filter({ hasText: 'Curator' }).click();
+  const prior = page.locator('.proof').filter({ hasText: 'Curator.pdf' });
+  await prior.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(prior).toContainText('Reject this title only at Fern Studio');
 });

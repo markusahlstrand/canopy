@@ -1621,12 +1621,19 @@ it('refuses a second current job title when assigning or clearing the employer',
   const promotion = await assign(next,false,[{id:prior.id,expected:prior.editToken!}]);
   expect(w.database().prepare('SELECT status FROM graph_claims WHERE id=?').get(prior.id)).toMatchObject({status:'superseded'});
   expect((await w.claims(next)).find(c => c.predicate === 'jobTitle')?.employer?.name).toBe('Fern Studio');
-  await w.human.invoke('drive/correct-graph-fact',{fileId:next,edit:{action:'undo',groupId:promotion.undoId}});
+  const previousLink=(await w.claims(first)).find(c=>c.predicate==='worksFor')!;
+  const removed = await w.human.invoke<{undoId:string}>('drive/correct-graph-fact',{fileId:first,edit:{
+    action:'source',claimId:previousLink.id,expected:previousLink.editToken}});
+  const undo = () => w.human.invoke('drive/correct-graph-fact',{fileId:next,edit:{action:'undo',groupId:promotion.undoId}});
+  await expect(undo()).rejects.toMatchObject({code:'conflict'});
+  await w.human.invoke('drive/correct-graph-fact',{fileId:first,edit:{action:'undo',groupId:removed.undoId}});
+  await undo();
   expect((await w.claims(first)).find(c=>c.id===prior.id)).toMatchObject({status:'accepted',employer:{name:'Fern Studio'}});
   expect((await w.claims(next)).find(c=>c.predicate==='jobTitle')?.employer).toBeUndefined();
 });
 
-it.each(['Person','Organization'])('keeps job assignments when the losing %s has duplicate evidence', async type => {
+it.each(['Person','Organization','Person with both assigned'])('keeps job assignments when the losing %s has duplicate evidence', async scenario => {
+  const type = scenario === 'Organization' ? 'Organization' : 'Person';
   const w = await world();
   const f = await w.upload('staff.txt');
   const person = type === 'Person';
@@ -1647,6 +1654,11 @@ it.each(['Person','Organization'])('keeps job assignments when the losing %s has
   const job = rows.find(c=>c.predicate==='jobTitle' && id(c.subject)===id(evidence.subject))!;
   await w.human.invoke('drive/correct-graph-fact',{fileId:f.id,edit:{action:'employer',
     claimId:job.id,expected:job.editToken,evidence:evidence.id}});
+  if (scenario === 'Person with both assigned') {
+    const other = rows.find(c=>c.predicate==='jobTitle' && c.id!==job.id)!;
+    await w.human.invoke('drive/correct-graph-fact',{fileId:f.id,edit:{action:'employer',
+      claimId:other.id,expected:other.editToken,evidence:links[0]!.id}});
+  }
   // Force the assigned title and its employment evidence to lose both duplicate ties.
   w.database().prepare("UPDATE graph_claims SET ingest_time='2021-01-01' WHERE id IN (?,?)").run(job.id,evidence.id);
   w.database().prepare("UPDATE graph_claims SET ingest_time='2020-01-01' WHERE id NOT IN (?,?)").run(job.id,evidence.id);
@@ -1654,7 +1666,9 @@ it.each(['Person','Organization'])('keeps job assignments when the losing %s has
   await w.human.invoke('drive/merge-graph-entities',{entityId:endpoint(links[0]!),mergeIds:[endpoint(evidence)]});
   const retained = (await w.claims(f.id)).filter(c=>c.status==='accepted');
   expect(retained.filter(c=>c.predicate==='worksFor')).toHaveLength(1);
-  expect(retained.filter(c=>c.predicate==='jobTitle').map(c=>c.employer?.id)).toEqual([id(links[0]!.object)]);
+  const titles = retained.filter(c=>c.predicate==='jobTitle');
+  expect(titles.filter(c=>c.employer).map(c=>c.employer?.id)).toEqual([id(links[0]!.object)]);
+  expect(titles.filter(c=>!c.employer)).toHaveLength(scenario==='Person' ? 1 : 0);
 });
 
 it('preserves assigned titles on correction and on employment date changes, including undo', async () => {
@@ -1941,6 +1955,13 @@ describe('employment across sources', () => {
     // A previous decision removed the only employment evidence in the first
     // file. Another document now holds a different title for the same employer.
     w.database().prepare("UPDATE graph_claims SET status='superseded' WHERE file_id=? AND predicate='worksFor'").run(w.job.fileId);
+    const pending = [];
+    for (const name of ['direct.txt','safe.txt']) {
+      const doc = await w.upload(name);
+      const data = title('Alba Fern','Curator','Fern Studio');
+      await w.record(doc,{...data,claims:data.claims.slice(1)});
+      pending.push(doc);
+    }
     const second=await w.upload('promotion.txt');
     await w.record(second,title('Alba Fern','Director','Fern Studio'));
     const rows=await w.claims(second.id);
@@ -1957,6 +1978,13 @@ describe('employment across sources', () => {
     const added=(await w.claims(file.id)).filter(c=>c.versionId===file.versionId);
     expect(added.find(c=>c.predicate==='worksFor')?.status).toBe('suggested');
     expect(added.find(c=>c.predicate==='email')?.status).toBe('suggested');
+    const chosen = pending[0]!;
+    await w.decide(chosen.id,[(await w.claims(chosen.id))[0]!.id],'accept');
+    expect((await w.claims(chosen.id))[0]?.status).toBe('accepted');
+    expect((await w.claims(pending[1]!.id))[0]?.decidedBy).toBe('auto:matched');
+    const unsafe = (await w.claims(file.id)).find(c=>c.versionId===file.versionId && c.predicate==='worksFor')!;
+    expect(unsafe.status).toBe('suggested');
+    expect(unsafe.matchUndoId).toBeUndefined();
     expect((await w.claims(file.id)).find(c=>c.id===w.job.id)?.employer).toBeUndefined();
   });
 
@@ -1995,5 +2023,26 @@ describe('employment across sources', () => {
     }});
     expect((await titles()).find(c=>c.id===old.id)?.employer).toBeUndefined();
     expect((await titles()).find(c=>c.id===director.id)?.employer?.id).toBe(keep);
+  });
+
+  it('requires clearing a title before undo removes its only manual employment evidence', async () => {
+    const w = await world();
+    const file = await w.upload('staff-card.txt');
+    await w.record(file,title('Alba Fern','Curator'));
+    await w.decide(file.id,[(await w.claims(file.id))[0]!.id],'accept');
+    const job = (await w.claims(file.id))[0]!;
+    const correct = (edit:unknown) => w.human.invoke<{undoId:string}>('drive/correct-graph-fact',{fileId:file.id,edit});
+    const added = await correct({action:'add',versionId:file.versionId,fact:{
+      subject:{kind:'existing',id:job.subject.kind==='entity'?job.subject.entity.id:''},predicate:'worksFor',
+      object:{kind:'new',type:'Organization',name:'Fern Studio'},validTime:null,
+    }});
+    const link = (await w.claims(file.id)).find(c=>c.predicate==='worksFor')!;
+    const assigned = await correct({action:'employer',claimId:job.id,expected:job.editToken,evidence:link.id});
+    const undo = (groupId:string) => correct({action:'undo',groupId});
+    await expect(undo(added.undoId)).rejects.toMatchObject({code:'conflict',message:expect.stringMatching(/Clear the title/)});
+    expect((await w.claims(file.id)).find(c=>c.id===job.id)?.employer?.name).toBe('Fern Studio');
+    await undo(assigned.undoId);
+    await undo(added.undoId);
+    expect(await w.claims(file.id)).toMatchObject([{id:job.id}]);
   });
 });
