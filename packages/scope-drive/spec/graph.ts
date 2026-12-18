@@ -68,6 +68,11 @@ export const graphClaim = z.object({
     spellings: z.array(z.string()), preferred: z.string(), revision: z.string(), canManage: z.boolean(),
   }).optional(),
   employer: graphEntity.optional(),
+  identifier: z.object({
+    state: z.enum(['check', 'belongs', 'conflict']),
+    holders: z.array(graphEntity),
+    canReopen: z.boolean(),
+  }).optional(),
   matchUndoId: z.string().optional(),
   currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */

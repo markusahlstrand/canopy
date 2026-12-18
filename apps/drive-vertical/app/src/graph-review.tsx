@@ -54,7 +54,7 @@ export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: Grap
         <NodeText node={claim.subject} selfFileId={selfFileId} /> <span className="text-muted-foreground">{predicateLabel(claim.predicate)}</span>{' '}
         <NodeText node={claim.object} selfFileId={selfFileId} />
       </p>
-      {claim.quote ? <p className="truncate text-xs italic text-muted-foreground" title={claim.quote}>“{claim.quote}”</p> : null}
+      {claim.quote && !predicateById(claim.predicate)?.sensitive ? <p className="truncate text-xs italic text-muted-foreground" title={claim.quote}>“{claim.quote}”</p> : null}
       <p className="text-xs text-muted-foreground">
         {[
           claim.predicate !== 'mentions' && claim.confidence !== null && claim.status === 'suggested' ? `${Math.round(claim.confidence * 100)}% extraction confidence` : null,
@@ -76,9 +76,10 @@ export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: Grap
 
 function DecideButtons({ disabled, claim, onDecide }: { disabled: boolean; claim: GraphClaim; onDecide: (decision: GraphDecision) => void }) {
   const options = reviewOptions(claim);
-  const blocked = disabled || claim.replacementUnavailable || (options.conflict && !claim.reviewToken);
+  const blocked = disabled || !!claim.identifier || claim.replacementUnavailable || (options.conflict && !claim.reviewToken);
   return (
     <div className="flex flex-wrap gap-1">
+      {claim.identifier && <a href="/v2/memory/review">Needs checking in Memory</a>}
       {options.earlier && <Button type="button" size="sm" variant={options.recommendEarlier ? 'default' : 'outline'}
         disabled={blocked} onClick={() => onDecide('earlier')}>Was true earlier</Button>}
       <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={() => onDecide('accept')}>
@@ -93,7 +94,7 @@ function canAcceptTogether(rows: GraphClaim[]) {
   if (rows.length < 2) return false;
   const singles = new Set<string>();
   for (const row of rows) {
-    if (row.replaces.length || row.replacementUnavailable) return false;
+    if (row.identifier || row.replaces.length || row.replacementUnavailable) return false;
     if (predicateById(row.predicate)?.cardinality !== 'single') continue;
     const field = JSON.stringify([nodeKey(row.subject), row.predicate]);
     if (singles.has(field)) return false;

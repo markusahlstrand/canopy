@@ -254,3 +254,8 @@ export function factObject(subject: SubjectType, predicate: string, object: { en
   const normal = normalizeValue(kind, object.value);
   return normal ? { kind, value: normal.value } : null;
 }
+
+/** Contact channels and bank accounts can be shared. */
+export function holderIdentifier(predicate: string) {
+  return ['se:personnummer', 'es:nif', 'se:orgnr', 'vatID'].includes(predicate);
+}

@@ -1,3 +1,4 @@
+import { Identifier } from './identifier';
 import { createContext, useContext, useState } from 'react';
 import {
   groupFacts,
@@ -58,7 +59,9 @@ function Proof({ space, claim: c, group }: { space: Space; claim: GraphClaim; gr
         <summary>Source details</summary>
         <small>Version {c.versionId}</small>
       </details>
-      <SourceActions space={space} claim={c} evidence={group.claims} />
+      {c.status === 'superseded' && c.identifier
+        ? <Identifier space={space} claim={c} writable={!!c.editToken} />
+        : <SourceActions space={space} claim={c} evidence={group.claims} />}
     </div>
   );
 }
@@ -75,6 +78,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
       <summary>
         <strong>
           {c.object.kind === 'entity' ? displayName(c.object.entity) : (c.addressGroup?.preferred ?? label(c.object))}
+          {c.identifier && <small> · {c.identifier.state === 'conflict' ? 'Conflicting holders' : c.identifier.state === 'belongs' ? 'Kept in history' : 'Needs checking'}</small>}
           {c.employer && ' · ' + displayName(c.employer)}
         </strong>
         <small title="Sources and latest document date">
@@ -85,6 +89,9 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
         <>
           {active && c.object.kind === 'entity' && c.object.entity.id !== self && (
             <EntityLink space={space} entity={c.object.entity} />
+          )}
+          {c.status !== 'superseded' && (
+            <Identifier space={space} claim={group.claims.find(item => item.editToken) ?? c} writable={group.claims.some(item => !!item.editToken)} />
           )}
           {c.addressGroup?.canManage && c.status === 'accepted' && <Spellings space={space} anchor={c} />}
           {group.claims.map((item) => (

@@ -1,3 +1,4 @@
+import { Identifier } from '../memory/identifier';
 import { localDateOf, shortDate } from '../../schedule-dates';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -90,7 +91,7 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
     <wa-button
       variant={options.recommendAccept ? 'brand' : 'neutral'}
       size="small"
-      disabled={blocked || saving || !!claim.replacementUnavailable || (options.earlier && !selection)}
+      disabled={blocked || saving || !!claim.identifier || !!claim.replacementUnavailable || (options.earlier && !selection)}
       onClick={() => submit('accept')}
     >
       {options.conflict && selection ? 'Replace current' : 'Accept'}
@@ -140,6 +141,7 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
         {repeated && selection && selection.claimIds.length < group.length && (
           <small>Only writable documents will change.</small>
         )}
+        {addressReview ? <Identifier space={space} claim={group.find(c => c.canWrite && c.reviewToken) ?? claim} writable={!blocked && !!selection} /> : claim.identifier && <a href="/v2/memory/review">Needs checking in Memory</a>}
         <ReadError name="Suggestion" space={space} error={access.error} />
         {error && <p role="alert">{error}</p>}
       </div>
