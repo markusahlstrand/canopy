@@ -8,8 +8,42 @@ import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../ui';
 import { useActive, type Space } from '../data';
 registerImageViewer();
-type Props = { file: File; version: FileVersion; space: Space };
-function TextBody({ file, version, space }: Props) {
+type Props = { file: File; version: FileVersion; space: Space; /** Text to find and mark in a text document: the quote a fact rests on. */ mark?: string };
+const squash = (text: string) => text.replace(/\s+/g, ' ');
+/** The text with the first place `quote` occurs marked, ignoring case and how the lines are broken. Else as it is. */
+function Marked({ text, quote }: { text: string; quote?: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const found = (() => {
+    const want = quote ? squash(quote).trim().toLowerCase() : '';
+    if (want.length < 3) return null;
+    // Each character of the squashed text remembers where it came from, so the mark lands on the original.
+    let flat = '';
+    const at: number[] = [];
+    for (let i = 0; i < text.length; i++) {
+      const space = /\s/.test(text[i]!);
+      if (space && flat.endsWith(' ')) continue;
+      flat += space ? ' ' : text[i]!.toLowerCase();
+      at.push(i);
+    }
+    const start = flat.indexOf(want);
+    return start < 0 ? null : ([at[start]!, at[start + want.length - 1]! + 1] as const);
+  })();
+  // Scrolls only the box the text is in, never the page behind it.
+  useEffect(() => {
+    const mark = ref.current;
+    const box = mark?.closest<HTMLElement>('.doc-body') ?? mark?.closest<HTMLElement>('pre');
+    if (mark && box) box.scrollTop += mark.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+  }, [found?.[0]]);
+  if (!found) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, found[0])}
+      <mark ref={ref}>{text.slice(found[0], found[1])}</mark>
+      {text.slice(found[1])}
+    </>
+  );
+}
+function TextBody({ file, version, space, mark }: Props) {
   const active = useActive();
   const [body, set] = useState<{ text: string; truncated: boolean }>();
   const [error, fail] = useState('');
@@ -44,7 +78,9 @@ function TextBody({ file, version, space }: Props) {
       {/\.csv$/i.test(file.name) || version.mime.startsWith('text/csv') ? (
         <CsvTable text={body.text} />
       ) : (
-        <pre>{body.text}</pre>
+        <pre>
+          <Marked text={body.text} quote={mark} />
+        </pre>
       )}
     </>
   );
@@ -88,7 +124,11 @@ export function Preview(props: Props) {
         <ImageBody {...props} />
       ) : mime === 'application/pdf' ? (
         <object className="viewer" data={src} type="application/pdf" aria-label={file.name}>
-          Download to view this PDF.
+          This browser will not show the PDF here.{' '}
+          <a href={src} target="_blank" rel="noreferrer">
+            Open it in a new tab
+          </a>{' '}
+          or download it.
         </object>
       ) : mime.startsWith('audio/') ? (
         <audio controls preload="metadata" src={src} />

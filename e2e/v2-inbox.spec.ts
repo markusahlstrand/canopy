@@ -294,7 +294,7 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   failed = true;
   await page.clock.fastForward(61000);
   await expect(page.getByText(/Delivery failed.*Folder removed/)).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Letter.pdf' })).toHaveAttribute('href', '/?site=studio&file=letter');
+  await expect(page.getByRole('link', { name: 'Letter.pdf' })).toHaveAttribute('href', '/v2/documents?space=studio&file=letter');
   const addresses = page.locator('.inbox-addresses');
   await expect(addresses).toContainText('letters@example.com');
   await expect(addresses).toContainText('@maple.example');

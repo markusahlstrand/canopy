@@ -28,6 +28,17 @@ export function navigate(href: string, replace = false) {
   dispatchEvent(new Event(changed));
   window.scrollTo(0, 0);
 }
+/**
+ * Changes the address without leaving the page: no scroll to the top, and the caller keeps its own
+ * place. `state` marks an entry this app made, so a close can step back instead of adding another.
+ */
+export function setAddress(href: string, replace: boolean, state: unknown = null) {
+  const target = new URL(href, location.href);
+  if (target.origin !== location.origin || !/^\/v2(\/|$)/.test(target.pathname)) throw new Error('Expected a v2 route');
+  if (replace) history.replaceState(state, '', target);
+  else history.pushState(state, '', target);
+  dispatchEvent(new Event(changed));
+}
 /** Where the address points: a section, then the path inside it. */
 export function readLocation(href = url()) {
   const { pathname, search } = new URL(href, location.origin);

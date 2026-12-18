@@ -1,6 +1,6 @@
 import { predicateById, type GraphClaim, type GraphEntity } from '@canopy/scope-drive/spec/model';
 import { dateAt, localDateOf, shortDate } from '../../schedule-dates';
-import { fileLink } from '../../file-links';
+import { claimSource, DocLink } from '../document-panel/context';
 import type { Space } from '../data';
 import { navigate } from '../route';
 
@@ -72,10 +72,13 @@ export function Evidence({
   space,
   claim: c,
   sourceOnly = false,
+  among,
 }: {
   space: Space;
   claim: GraphClaim;
   sourceOnly?: boolean;
+  /** The other facts' documents of the same suggestion, to step between beside the page. */
+  among?: GraphClaim[];
 }) {
   const predicate = predicateById(c.predicate);
   const node = (n: GraphClaim['subject']) =>
@@ -90,7 +93,9 @@ export function Evidence({
       {c.quote && !predicate?.sensitive && <p className="muted">“{c.quote}”</p>}
       <small>
         {c.canWrite === false && 'Read only · '}
-        {space.site.name} · <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName ?? 'Open document'}</a> · Version{' '}
+        {space.site.name} · <DocLink space={space} source={claimSource(c)} sources={among?.map(claimSource)}>
+          {c.fileName ?? 'Open document'}
+        </DocLink> · Version{' '}
         {c.versionId}
       </small>
       <small>

@@ -6,7 +6,7 @@ import { useWrite } from '../documents/write';
 import { useLeaveWarning } from '../unsaved';
 import { Receipts } from './corrections';
 import { dateLabel, label } from './evidence';
-import { fileLink } from '../../file-links';
+import { claimSource, DocLink } from '../document-panel/context';
 
 const raw = (c: GraphClaim) => (c.object.kind === 'value' ? c.object.value : '');
 type Edit = Parameters<DriveClient['manageAddressAliases']>[0]['edit'];
@@ -123,7 +123,9 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
             {relink ? c.addressGroup!.spellings.join(' · ') : raw(c)}
           </label>{' '}
           <div>
-            <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a> ·{' '}
+            <DocLink space={space} source={claimSource(c)}>
+              {c.fileName}
+            </DocLink> ·{' '}
             {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'}
           </div>
           {c.quote && <q>{c.quote}</q>}{' '}
