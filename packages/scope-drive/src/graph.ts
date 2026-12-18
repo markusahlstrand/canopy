@@ -69,11 +69,14 @@ function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefin
   return row?.merged_into ? undefined : row;
 }
 
+// A previously accepted mention is a human decision. An automatic appearance alone never qualifies.
+const visibleClaim = "(status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))";
+
 /** Whether anything still said about an entity comes from a live file the caller can read. */
 async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
   const files = ctx.sql.query<{ file_id: string }>(
     `SELECT DISTINCT file_id FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-      AND predicate <> 'mentions' AND status IN ('suggested', 'accepted')`, [id, id],
+      AND ${visibleClaim}`, [id, id],
   );
   for (const f of files) if (await readable(f.file_id)) return true;
   return false;
@@ -462,7 +465,7 @@ export const graphHandlers = {
     // A merged entity answers as the one it was merged into.
     const row = canonicalEntity(ctx, input.entityId);
     const notFound = () => substratError('not_found', `entity not found: ${input.entityId}`);
-    if (!row) throw notFound();
+    if (!row || !(await entityVisible(ctx, readable, row.id))) throw notFound();
     const id = row.id;
 
     // What is said about it, or points at it, from documents the caller can read.
@@ -479,8 +482,6 @@ export const graphHandlers = {
         ORDER BY predicate, ingest_time DESC, id`, [id, id],
     ) : touching(id, ['suggested', 'accepted']);
     for (const c of rows) if (await readable(c.file_id)) claims.push(c);
-    // History alone does not grant visibility.
-    if (!claims.some(c => c.predicate !== 'mentions' && (c.status === 'suggested' || c.status === 'accepted'))) throw notFound();
 
     // Old and new undecided mentions are document appearances. They cannot establish
     // visibility, become suggestions or contribute an accepted connection.
@@ -551,8 +552,8 @@ export const graphHandlers = {
     const readable = readability(ctx);
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(
       `SELECT e.*, x.file_id FROM graph_entities e JOIN (
-          SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND status IN ('suggested', 'accepted')
-          UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND predicate <> 'mentions' AND status IN ('suggested', 'accepted')
+          SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND ${visibleClaim}
+          UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND ${visibleClaim}
         ) x ON x.entity_id = e.id
         WHERE e.merged_into IS NULL ORDER BY e.type, e.name_key, e.id LIMIT 5000`,
     );
@@ -564,7 +565,7 @@ export const graphHandlers = {
       else found.set(r.id, { row: r, files: new Set([r.file_id]) });
     }
     const selected = [...found.values()].slice(0, input.limit ?? 200);
-    // Only count appearances after independent, readable evidence qualifies the entity.
+    // Count automatic appearances only after readable evidence qualifies the entity.
     const mentions = ctx.sql.query<{ entity_id: string; file_id: string }>(
       `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
         WHERE c.object_entity_id IN (SELECT value FROM json_each(?)) AND c.predicate = 'mentions'

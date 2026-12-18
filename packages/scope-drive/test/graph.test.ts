@@ -187,22 +187,33 @@ describe('graph suggestions', () => {
   it('preserves accepted and rejected mention history while hiding an existing open row', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote);
-        CREATE TABLE drive_files (id, name, state);
-        CREATE TABLE graph_entities (id, type, name, status);
-        INSERT INTO drive_files VALUES ('doc', 'Guide.pdf', 'live');
-        INSERT INTO graph_entities VALUES ('a','Place','Fir Park','accepted'), ('b','Place','Elm Park','suggested'),
+      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote,
+          version_id DEFAULT 'v', ingest_time DEFAULT '2026-03-19');
+        CREATE TABLE drive_files (id, name, state, current_version_id DEFAULT 'v');
+        CREATE TABLE graph_entities (id, type, name, status, merged_into, name_key);
+        INSERT INTO drive_files (id, name, state) VALUES ('doc', 'Guide.pdf', 'live');
+        INSERT INTO graph_entities (id, type, name, status) VALUES ('a','Place','Fir Park','accepted'), ('b','Place','Elm Park','suggested'),
           ('c','Place','Oak Park','suggested');
-        INSERT INTO graph_claims VALUES ('1','document','doc','doc','mentions','a','accepted','Fir Park'),
+        INSERT INTO graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote) VALUES ('1','document','doc','doc','mentions','a','accepted','Fir Park'),
           ('2','document','doc','doc','mentions','b','rejected','Elm Park'),
           ('3','document','doc','doc','mentions','c','suggested','Oak Park');`);
       const read = graphHandlers['drive/file-graph'];
+      let canRead = true;
       const ctx = {
-        sql: { query: (sql: string, args: string[]) => db.prepare(sql).all(...args) },
-        check: async () => ({ allowed: true }),
+        sql: { query: (sql: string, args: string[] = []) => db.prepare(sql).all(...args) },
+        check: async (_perm: string, file?: { entityId: string }) => ({ allowed: !file || canRead }),
       } as unknown as Parameters<typeof read>[0];
       const result = await read(ctx, { fileId: 'doc' });
       expect(result.claims.map(c => [c.status, c.quote])).toEqual([['accepted', 'Fir Park'], ['rejected', 'Elm Park']]);
+      const list = () => graphHandlers['drive/graph-entities'](ctx, {});
+      const view = (entityId: string, profile = false) => graphHandlers['drive/graph-entity'](ctx, { entityId, profile });
+      expect(await list()).toMatchObject({ entities: [{ entity: { id: 'a' }, documents: 1 }] });
+      expect(await view('a')).toMatchObject({ appearances: [{ id: '1' }], connections: [] });
+      expect(await view('a', true)).toMatchObject({ claims: [{ id: '1', status: 'accepted' }] });
+      for (const id of ['b', 'c']) await expect(view(id, true)).rejects.toMatchObject({ code: 'not_found' });
+      canRead = false;
+      expect(await list()).toMatchObject({ entities: [] });
+      await expect(view('a')).rejects.toMatchObject({ code: 'not_found' });
       expect(db.prepare('SELECT * FROM graph_claims').all()).toHaveLength(3);
     } finally { db.close(); }
   });
