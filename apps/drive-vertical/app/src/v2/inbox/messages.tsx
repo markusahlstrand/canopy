@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { syncMessages } from '../../api';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useActive, useRead } from '../data';
-import { navigate } from '../route';
+import { navigate, useRoute } from '../route';
 import { Empty, ReadError, SidePanel } from '../ui';
 import { reason } from './approvals';
 import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
@@ -75,7 +75,10 @@ export function Messages() {
 function Conversations({ slug }: { slug: string }) {
   const space = useInboxSpace(slug);
   const sources = useRead(space, reads.messageSources({}));
-  const [open, setOpen] = useState<string | null>(null);
+  const [picked, setOpen] = useState<string | null>(null);
+  // Search opens a conversation by its address.
+  const linked = useRoute().query.get('thread');
+  const open = linked ?? picked;
   const active = useActive();
   const [syncing, setSyncing] = useState(0);
   const [synced, setSynced] = useState(0);
@@ -128,7 +131,16 @@ function Conversations({ slug }: { slug: string }) {
         )}
       </p>
       {!!list.length && <Search space={space} changed={`${space.saveVersion}:${synced}`} onOpen={setOpen} />}
-      {open && <ThreadPanel space={space} threadId={open} onClose={() => setOpen(null)} />}
+      {open && (
+        <ThreadPanel
+          space={space}
+          threadId={open}
+          onClose={() => {
+            setOpen(null);
+            if (linked) navigate('/v2/inbox', true);
+          }}
+        />
+      )}
     </>
   );
 }

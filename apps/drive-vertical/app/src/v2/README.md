@@ -38,6 +38,15 @@ corrections with a new key. Retry preserves the original key. Successful
 writes refresh active reads. See tasks/model.ts for immediate reconciliation.
 There is no offline copy. Reload loses drafts and queued changes.
 
+## Search and Ask Canopy
+
+palette/ is the dialog behind Cmd+K, Ctrl+K and the search button. It covers every space the
+person can read, whatever the sidebar shows. To make a new type findable, add its read to
+useFound in palette/index.tsx and its rows to groupResults in palette/results.ts. Each result
+needs an address that opens it, such as /v2/tasks?space=…&task=… or /v2/inbox?thread=….
+Cmd+K in an editor of your own: call preventDefault and the palette stays closed. Asking is
+`<sub-assistant>` over POST /api/assistant, which answers an event stream when asked for one.
+
 ## Rules and tests
 
 Use Elements, free Web Awesome and --wa-* tokens. No Tailwind, shadcn or

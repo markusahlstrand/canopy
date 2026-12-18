@@ -10,6 +10,8 @@ export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
 export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
+/** What a read answers when the person may not make it, rather than that it went wrong. */
+export const REFUSED = 'Access refused';
 export type Result<T> = {
   space: Space;
   data?: T;
@@ -117,7 +119,7 @@ export class Space {
               status === 401
                 ? 'Sign in again in another tab, then refresh.'
                 : denied
-                  ? 'Access refused'
+                  ? REFUSED
                   : 'Could not refresh',
           });
         }

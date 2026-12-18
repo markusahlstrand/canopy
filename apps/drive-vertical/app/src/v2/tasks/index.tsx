@@ -1,4 +1,4 @@
-import { useRoute } from '../route';
+import { navigate, useRoute } from '../route';
 import { Additions, Workspace, Tabs } from './workspace';
 import { Options, Work } from './work';
 import { ActionStatus, run } from './actions';
@@ -127,6 +127,8 @@ export function Check({ space, task }: { space: Space; task: Task }) {
   );
 }
 type Edit = {
+  /** Opened from outside the list, so its row comes into view and takes focus, once. */
+  reveal?: boolean;
   note?: string;
   extra?: Patch;
   refusal?: Change;
@@ -137,6 +139,14 @@ type Edit = {
   due: string;
   step: string;
 };
+export const editOf = (space: Space, task: Task): Edit => ({
+  space,
+  original: task,
+  title: task.title,
+  notes: task.notes,
+  due: task.due ?? '',
+  step: '',
+});
 function dirty(edit: Edit) {
   const { original, title, notes, due, step } = edit;
   return (
@@ -433,6 +443,10 @@ export function Tasks({
   const [foldedSearch, setFoldedSearch] = useState('');
   const expanded = search ? foldedSearch !== search : later;
   const ready = visible.filter((s) => s.settings);
+  const missing = useLinkedTask(myDay ? [] : visible, editor, () => {
+    setQuery('');
+    setLater(true);
+  });
   const tasks = ready
     .flatMap((s) => {
       const rows = s.rows;
@@ -476,6 +490,7 @@ export function Tasks({
           }}
         />
       )}
+      {missing && <Empty>That task is no longer open.</Empty>}
       {TASK_SECTIONS.map((section) => {
         if (myDay && section !== 'today' && section !== 'overdue') return null;
         const rows = tasks.filter((r) => r.section === section);
@@ -527,6 +542,29 @@ export function Tasks({
       )}
     </>
   );
+}
+
+/**
+ * Opens the task a link names (`?space=…&task=…`) in its row, then takes the link out of the
+ * address, so following it again opens it again. True when the task is not in the list any more.
+ */
+function useLinkedTask(visible: Space[], editor: TaskEditor, show: () => void) {
+  const { query, href } = useRoute();
+  const id = query.get('task');
+  const space = id ? visible.find((s) => s.site.slug === query.get('space')) : undefined;
+  const task = space?.rows.find((t) => t.id === id);
+  useEffect(() => {
+    if (!space || !task) return;
+    const { active } = editor;
+    // Already open: what is being written there stays.
+    const same = active && !active.refusal && active.space === space && active.original.id === task.id;
+    if (same || editor.close()) {
+      show();
+      editor.setEdit({ ...(same ? active : editOf(space, task)), reveal: true });
+    }
+    navigate('/v2/tasks', true);
+  }, [href, !!task]);
+  return !!space?.settings && !task;
 }
 
 // Decisions and today's tasks beside the agenda. One column below 690px, decisions first.

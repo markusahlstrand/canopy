@@ -1800,12 +1800,16 @@ const operations = {
     // work rather than walking the scope.
     const reach = Math.min(limit * 3, 100);
 
+    // The metadata index matches inside words, and refuses a term with no word of three characters.
+    // Searching everything, that must not take the name and content matches for `TV` down with it.
+    const metadata = input.via ? input.via === 'metadata' : /[\p{L}\p{N}_]{3}/u.test(input.term);
+
     const [byName, byText, byDetails] = await Promise.all([
       !input.via || input.via === 'name' ? ctx.search('file', input.term, { limit: reach }) : [],
       !input.via || input.via === 'content'
         ? ctx.sql.query<{ file_id: string; rank: number }>(CONTENT_SEARCH_SQL, [searchMatchExpression(input.term, 'prefix'), reach])
         : [],
-      !input.via || input.via === 'metadata' ? ctx.search('file_details', input.term, { limit: reach }) : [],
+      metadata ? ctx.search('file_details', input.term, { limit: reach }) : [],
     ]);
 
     // One row per matching file: a file whose current text matched.
