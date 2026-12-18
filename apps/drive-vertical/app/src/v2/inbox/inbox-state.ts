@@ -15,7 +15,7 @@ export const GITHUB_REPO_LIMIT = 50;
 
 /**
  * What is known of the inbox, shared by everyone who shows it (the Inbox, and the GitHub and Slack
- * panels in Settings): set up from one, it is ready in all of them.
+ * panels in Connections): set up from one, it is ready in all of them.
  */
 let known: { inbox: MessageInbox | null | undefined; error: string } = { inbox: undefined, error: '' };
 /** Asked for again once a page load, whoever finds it unmade first. */
@@ -119,7 +119,7 @@ export function useGithubAccounts(space: Space, wanted: boolean): Map<string, Gi
 
 /**
  * One live connection to the inbox, shared by whoever shows it (the Inbox, and each connection in
- * Settings): what is connected in one shows in the others at once. It closes when the last one
+ * Connections): what is connected in one shows in the others at once. It closes when the last one
  * goes, a moment later, so a remount does not open it again. Null for someone with no inbox (yet).
  */
 const shared = new Map<string, { space: Space; users: number; closing?: number }>();

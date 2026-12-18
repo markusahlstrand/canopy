@@ -17,7 +17,7 @@ const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 const MANIFEST = JSON.stringify(slackAppManifest(), null, 2);
 
 /**
- * One provider's accounts, for Settings → Your connections: which are connected and who each reads
+ * One provider's accounts, for Connections: which are connected and who each reads
  * as, disconnecting one (erasing what was copied, or keeping it), and connecting another. What they
  * bring in lands in the person's own inbox, which is made on first use; the Inbox shows it.
  */
@@ -239,6 +239,6 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
   );
 }
 
-/** The panels Settings → Your connections draws (`settings/connections.ts`). */
+/** The panels Connections draws (`connections/personal.ts`). */
 export const GithubConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="github" active={active} />;
 export const SlackConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="slack" active={active} />;

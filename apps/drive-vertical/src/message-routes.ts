@@ -46,7 +46,7 @@ const slackConnectInput = z.object({
   backfillDays: z.number().int().min(1).max(365).default(DEFAULT_BACKFILL_DAYS),
 });
 const GITHUB_UNREACHABLE = 'Could not reach GitHub to check this token. Try again in a moment.';
-const GITHUB_REFUSES = 'GitHub refuses this token: it has expired or was revoked. Replace it in Settings.';
+const GITHUB_REFUSES = 'GitHub refuses this token: it has expired or was revoked. Replace it in Connections.';
 type MessageProvider = typeof GITHUB_MESSAGES_PROVIDER | typeof SLACK_MESSAGES_PROVIDER;
 
 /**
@@ -276,7 +276,7 @@ export function mountMessages<E extends Env>(
       for (const f of failed) {
         const account = refusals.find((a) => a.sourceId === f.sourceId);
         if (account?.refused) f.error = GITHUB_REFUSES;
-        else if (account?.otherOwner) f.error = `GitHub shows this token is for ${account.otherOwner}, not ${account.owner}. Replace it in Settings.`;
+        else if (account?.otherOwner) f.error = `GitHub shows this token is for ${account.otherOwner}, not ${account.owner}. Replace it in Connections.`;
       }
     }
     return c.json({ synced });
