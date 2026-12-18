@@ -95,7 +95,7 @@ function Attributes({ space, groups }: Groups) {
       {Array.from(fields, ([id, values]) => {
         const conflict =
           values.length > 1 &&
-          id !== 'jobTitle' &&
+          (id !== 'jobTitle' || new Set(values.map((g) => latest(g).employer?.id)).size < values.length) &&
           predicateById(id)?.cardinality === 'single' &&
           latest(values[0]!).status !== 'superseded' &&
           latest(values[0]!).status !== 'rejected';

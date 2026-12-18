@@ -689,6 +689,7 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   { version: '0034', sql: `CREATE TABLE graph_address_aliases (
     id TEXT PRIMARY KEY NOT NULL, left_key TEXT NOT NULL, right_key TEXT NOT NULL,
     left_claim_id TEXT NOT NULL, right_claim_id TEXT NOT NULL,
+    revoked_by TEXT, revocation_id TEXT,
     actor TEXT NOT NULL, created_at TEXT NOT NULL, revoked_at TEXT, change_id TEXT NOT NULL
   );
   CREATE INDEX graph_alias_left ON graph_address_aliases(left_key, revoked_at);

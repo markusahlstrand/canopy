@@ -582,26 +582,31 @@ export const graphHandlers = {
     const book = addressBook(ctx, readable);
     const now = ctx.now();
     const changeId = ulid();
-    const revision = async (keys: string[]) => {
+    // Derive both receipts and undo checks from the same changed rows.
+    // The editor's starting spelling need not be an endpoint of an unlink.
+    const revision = async (id: string) => {
+      const keys = ctx.sql.query<{key: string}>(`WITH affected AS (
+          SELECT left_key, right_key FROM graph_address_aliases
+          WHERE (change_id=? AND actor=? AND revoked_at IS NULL) OR (revocation_id=? AND revoked_by=?)
+        )
+        SELECT left_key AS key FROM affected UNION SELECT right_key FROM affected
+        UNION SELECT anchor_key FROM graph_address_labels WHERE change_id=? AND actor=? AND revoked_at IS NULL
+        ORDER BY key`, [id,ctx.principal,id,ctx.principal,id,ctx.principal]);
+      if (!keys.length) throw editConflict();
       const current = addressBook(ctx, readable);
       const versions = [];
-      for (const key of [...new Set(keys)].sort()) {
+      for (const {key} of keys) {
         if (!await current.supported(key)) throw editConflict();
-        versions.push((await current.group(key)).revision);
+        versions.push([key, (await current.group(key)).revision]);
       }
       return sha256(JSON.stringify(versions));
     };
     if (input.action === 'undo') {
       const id = input.changeId;
-      const keys = ctx.sql.query<{key: string}>(`SELECT left_key AS key FROM graph_address_aliases
-        WHERE (change_id=? OR substr(revoked_at,-26)=?) AND actor=?
-        UNION SELECT right_key FROM graph_address_aliases WHERE (change_id=? OR substr(revoked_at,-26)=?) AND actor=?
-        UNION SELECT anchor_key FROM graph_address_labels WHERE change_id=? AND actor=? AND revoked_at IS NULL`,
-        [id,id,ctx.principal,id,id,ctx.principal,id,ctx.principal]).map(r => r.key);
-      if (!keys.length || await revision(keys) !== input.revision) throw editConflict();
+      if (await revision(id) !== input.revision) throw editConflict();
       const edit = ctx.sql.query<{file_id:string}>('SELECT file_id FROM graph_edits WHERE group_id=? LIMIT 1', [id])[0];
       if (edit) await undoEdit(ctx, edit.file_id, id);
-      ctx.sql.exec('UPDATE graph_address_aliases SET revoked_at=NULL WHERE substr(revoked_at,-26)=? AND actor=?', [id,ctx.principal]);
+      ctx.sql.exec('UPDATE graph_address_aliases SET revoked_at=NULL, revocation_id=NULL, revoked_by=NULL WHERE revocation_id=? AND revoked_by=?', [id,ctx.principal]);
       for (const table of ['graph_address_aliases','graph_address_labels'])
         ctx.sql.exec(`UPDATE ${table} SET revoked_at=? WHERE change_id=? AND actor=? AND revoked_at IS NULL`, [now,id,ctx.principal]);
       return { revision: '' };
@@ -617,7 +622,6 @@ export const graphHandlers = {
       return { row:c, key:c.object_value, group };
     };
     const anchor = await source(input.anchor,input.revision);
-    const keys = [anchor.key];
     const before = new Map<string,ClaimRow|null>();
     if (input.action === 'unlink') {
       const spelling = input.spelling;
@@ -627,8 +631,8 @@ export const graphHandlers = {
         .filter(e => anchor.group.spellings.includes(e.left_key) && anchor.group.spellings.includes(e.right_key));
       if (!edges.length) throw editConflict();
       for (const edge of edges) {
-        keys.push(edge.left_key,edge.right_key);
-        ctx.sql.exec('UPDATE graph_address_aliases SET revoked_at=? WHERE id=?',[now+'|'+changeId,edge.id]);
+        ctx.sql.exec('UPDATE graph_address_aliases SET revoked_at=?, revoked_by=?, revocation_id=? WHERE id=?',
+          [now,ctx.principal,changeId,edge.id]);
       }
     } else {
       if (!input.preferred) throw editConflict();
@@ -654,15 +658,14 @@ export const graphHandlers = {
       if (!input.confirmDifferences && [...links.keys(),input.preferred].some(k => numbers(k) !== numbers(anchor.key)))
         throw substratError('conflict','Check the different numbers and confirm explicitly.');
       for (const [key,id] of links) {
-        keys.push(key);
-        ctx.sql.exec('INSERT INTO graph_address_aliases VALUES (?,?,?,?,?,?,?,NULL,?)',
+        ctx.sql.exec(`INSERT INTO graph_address_aliases
+          (id,left_key,right_key,left_claim_id,right_claim_id,actor,created_at,change_id) VALUES (?,?,?,?,?,?,?,?)`,
           [ulid(),anchor.key,key,anchor.row.id,id,ctx.principal,now,changeId]);
       }
       // A chosen source spelling must not be copied onto a more public
       // anchor. Only a genuinely typed label inherits the anchor's audience.
       const joined = (await addressBook(ctx, readable).group(anchor.key)).spellings;
       const labelKey = joined.includes(input.preferred) ? input.preferred : anchor.key;
-      keys.push(labelKey);
       ctx.sql.exec('INSERT INTO graph_address_labels VALUES (?,?,?,?,?,?,NULL,?)',
         [ulid(),labelKey,input.preferred,links.get(labelKey) ?? anchor.row.id,ctx.principal,now,changeId]);
       for (const [id,c] of before) {
@@ -682,7 +685,7 @@ export const graphHandlers = {
       }
       if (before.size) journal(ctx,'alias',before,changeId);
     }
-    return { changeId, revision: await revision(keys) };
+    return { changeId, revision: await revision(changeId) };
   },
 
   'drive/correct-graph-fact': async (ctx, { fileId, edit }) => {
@@ -705,13 +708,19 @@ export const graphHandlers = {
       if (!row || row.file_id !== fileId || removedClaim(ctx, row) || edit.expected !== await reviewToken(row, [], headVersion(ctx, fileId))) throw editConflict();
       if (edit.action === 'employer') {
         if (row.predicate !== 'jobTitle' || row.status !== 'accepted') throw editConflict();
-        if (!edit.evidence) {
+        const evidence = edit.evidence === null ? undefined : claimById(ctx, edit.evidence);
+        if (edit.evidence !== null && (!evidence || evidence.predicate !== 'worksFor' || evidence.file_id !== fileId ||
+            evidence.version_id !== row.version_id || evidence.status !== 'accepted' || removedClaim(ctx, evidence) ||
+            evidence.subject_id !== row.subject_id || !evidence.object_entity_id)) throw editConflict();
+        const target = evidence?.object_entity_id ?? undefined;
+        const titles = ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity'
+          AND subject_id=? AND predicate='jobTitle' AND status='accepted' AND object_value<>? AND ${retained()}`,
+          [row.subject_id,row.object_value]);
+        if (titles.some(c => employerId(ctx,c) === target))
+          throw substratError('conflict','Cannot assign this title. Check current titles for this employer first.');
+        if (!evidence) {
           ctx.sql.exec('DELETE FROM graph_job_context WHERE claim_id=?', [row.id]);
         } else {
-          const evidence = claimById(ctx, edit.evidence);
-          if (!evidence || evidence.predicate !== 'worksFor' || evidence.file_id !== fileId ||
-              evidence.version_id !== row.version_id || evidence.status !== 'accepted' || removedClaim(ctx, evidence) ||
-              evidence.subject_id !== row.subject_id || !evidence.object_entity_id) throw editConflict();
           ctx.sql.exec(`INSERT OR REPLACE INTO graph_job_context
             (claim_id,employer_entity_id,evidence_claim_id,actor,recorded_at) VALUES (?,?,?,?,?)`,
             [row.id, evidence.object_entity_id, evidence.id, ctx.principal, ctx.now()]);
@@ -1167,8 +1176,8 @@ export const graphHandlers = {
     for (const group of byPredicate.values()) {
       const keys = new Map<string,string>();
       for (const row of group) if (row.predicate === 'address' && row.object_value && await readable(row.file_id))
-        keys.set(row.id, (await book.group(row.object_value)).spellings[0]!);
-      const value = (c: ClaimRow) => keys.get(c.id) ?? c.object_value ?? c.object_entity_id;
+        keys.set(row.object_value, (await book.group(row.object_value)).spellings[0]!);
+      const value = (c: ClaimRow) => c.object_value === null ? c.object_entity_id : keys.get(c.object_value) ?? c.object_value;
       if (new Set(group.map(value)).size < 2) continue;
       const latest = [...group].sort((a, b) => (b.valid_time ?? '').localeCompare(a.valid_time ?? '') || b.ingest_time.localeCompare(a.ingest_time) || b.id.localeCompare(a.id))[0]!;
       for (const c of group) if (value(c) !== value(latest)) settle(c, 'superseded', 'merge:older');

@@ -1382,6 +1382,43 @@ describe('address spellings', () => {
     await w.run({edit:{action:'label',anchor:row.id,revision:row.addressGroup!.revision,preferred,sources:[]}});
     await expect(w.run({edit:{action:'undo',...link}})).rejects.toMatchObject({code:'conflict'});
   });
+  it('undoes a label chosen from a different source spelling', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const row = (await w.claims(w.a.fileId))[0]!;
+    const label = await w.run({ edit: { action: 'label', anchor: row.id, revision: row.addressGroup!.revision,
+      preferred: second, sources: [] } });
+    expect((await w.claims(row.fileId))[0]?.addressGroup?.preferred).toBe(second);
+    await w.run({ edit: { action: 'undo', ...label } });
+    expect((await w.claims(row.fileId))[0]?.addressGroup?.preferred).toBe(preferred);
+  });
+  it('lets the editor undo unlinking another writer’s spelling from a third anchor', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const third = 'C/ Albar 18 12345 Monteclaro';
+    const c = await w.add('Alba Fern', third);
+    const row = (await w.claims(w.a.fileId))[0]!;
+    await w.run({ edit: { action: 'link', anchor: row.id, revision: row.addressGroup!.revision, preferred,
+      sources: [{ id: c.id, expected: c.reviewToken, revision: c.addressGroup!.revision }] } });
+    const editor = await w.secondWriter();
+    const b = (await w.claims(w.b.fileId))[0]!;
+    const split = await editor.invoke<{changeId:string;revision:string}>(operation, { edit: { action: 'unlink',
+      anchor: b.id, revision: b.addressGroup!.revision, spelling: third, sources: [] } });
+    expect((await w.claims(c.fileId))[0]?.addressGroup?.spellings).toEqual([third]);
+    await expect(w.run({ edit: { action: 'undo', ...split } })).rejects.toMatchObject({code:'conflict'});
+    await editor.invoke(operation, { edit: { action: 'undo', ...split } });
+    expect((await w.claims(c.fileId))[0]?.addressGroup?.spellings).toHaveLength(3);
+  });
+  it('does not retire live evidence when a newer trashed row uses the same literal during a merge', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const duplicate = await w.accepted(await w.add('A Fern',first));
+    const gone = await w.add('Alba Fern',first,false,'2027-01-01');
+    await w.human.invoke('drive/trash-file',{fileId:gone.fileId});
+    const id = (c:GraphClaim) => c.subject.kind === 'entity' ? c.subject.entity.id : '';
+    await w.human.invoke('drive/merge-graph-entities',{entityId:id(w.a),mergeIds:[id(duplicate)]});
+    for (const c of [w.a,w.b,duplicate]) expect((await w.claims(c.fileId))[0]?.status).toBe('accepted');
+  });
   it('splits and restores a group without deleting original text, and undoes the original link',async()=>{
     const w = await setup();
     const link = await w.run(w.link);
@@ -1416,4 +1453,29 @@ it('assigns a title only to employment confirmed for that person and version, an
     expect((await w.claims(f.id)).find(c=>c.id===job.id)?.employer?.name).toBe(company);
   }
   expect(w.database().prepare("SELECT id FROM graph_claims WHERE status='accepted' AND predicate='jobTitle'").all()).toHaveLength(2);
+});
+
+it('refuses a second current job title when assigning or clearing the employer', async () => {
+  const w = await world();
+  async function create(title: string) {
+    const file = await w.upload(title + '.txt');
+    await w.record(file, { entities: [{ref:'p',type:'Person',name:'Alba Fern'}, {ref:'o',type:'Organization',name:'Fern Studio'}],
+      claims: [{subject:'p',predicate:'jobTitle',object:{value:title}}, {subject:'p',predicate:'worksFor',object:{ref:'o'}}] });
+    const pending = (await w.claims(file.id)).filter(c => c.status === 'suggested');
+    await w.human.invoke('drive/decide-graph-claims', guarded(file.id,pending));
+    return file.id;
+  }
+  async function assign(fileId: string, clear = false) {
+    const rows = await w.claims(fileId);
+    const title = rows.find(c => c.predicate === 'jobTitle')!;
+    return w.human.invoke('drive/correct-graph-fact', {fileId, edit: {action:'employer',claimId:title.id,
+      expected:title.editToken,evidence:clear ? null : rows.find(c => c.predicate === 'worksFor')!.id}});
+  }
+  const first = await create('Curator');
+  await assign(first);
+  const next = await create('Director');
+  await expect(assign(next)).rejects.toMatchObject({code:'conflict'});
+  await expect(assign(first,true)).rejects.toMatchObject({code:'conflict'});
+  expect((await w.claims(first)).find(c => c.predicate === 'jobTitle')?.employer?.name).toBe('Fern Studio');
+  expect((await w.claims(next)).find(c => c.predicate === 'jobTitle')?.employer).toBeUndefined();
 });
