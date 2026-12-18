@@ -31,7 +31,7 @@ import {
   type GithubClient, type GithubComment, type GithubIssue, type GithubRepo, type GithubReview, type GithubUser,
 } from './client.js';
 import type { MessageEvent } from './events.js';
-import { ownerOf, type GithubCoverage, type GithubOwner } from './token.js';
+import { LIST_PAGES, ownerOf, provenOwner, type GithubCoverage, type GithubOwner } from './token.js';
 
 /** Requests one call makes; the platform records at most 100 outbound uses. */
 export const OUTBOUND_BUDGET = 90;
@@ -400,15 +400,27 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
     }
   };
 
+  const identify = async () => {
+    const user = await gh.user();
+    progress.user = { id: user.id, login: user.login, name: user.name ?? null };
+    await land([{ change: 'source', accountRef: String(user.id), accountLabel: (owner ? `@${user.login} · ${owner.login}` : `@${user.login}`).slice(0, 200), receiverRef: String(user.id), receiverName: user.name || user.login }]);
+  };
+
   try {
+    // Known to be for another owner than the person named (`bind`): it is said whose account it is, and
+    // no repo is read until the token is replaced, not even a public one of the owner named.
+    if (ctx.scope.options.otherOwner) {
+      if (!progress.user) { await identify(); await save(); }
+      return { landed, complete: true };
+    }
     // ── Who the token is, and which repos it reads, once a day ──
     const reads = Object.values(progress.repos).some((r) => !r.revoked);
     const stale = !progress.checkedAt || started - Date.parse(progress.checkedAt) > (reads ? RELIST_MS : RELIST_EMPTY_MS);
     if (stale) {
-      const user = await gh.user();
-      progress.user = { id: user.id, login: user.login, name: user.name ?? null };
-      await land([{ change: 'source', accountRef: String(user.id), accountLabel: (owner ? `@${user.login} · ${owner.login}` : `@${user.login}`).slice(0, 200), receiverRef: String(user.id), receiverName: user.name || user.login }]);
+      await identify();
       const listed: GithubRepo[] = [];
+      /** What GitHub shows before it is narrowed to the owner: what tells whose token it is. */
+      const shown: GithubRepo[] = [];
       const retry: string[] = [];
       if (binding.repos) {
         // Each name is looked up on its own: one failing for now does not stop the others, and is
@@ -424,10 +436,15 @@ export async function syncGithubMessages(ctx: ScopedConnectionContext, options: 
         // token reads: they are not what the person connected, so they are not started here.
         for (let page = 1; page <= (owner ? OWNER_PAGES : 3) && listed.length < MAX_REPOS; page++) {
           const repos = await gh.repos(page);
+          if (page <= LIST_PAGES) shown.push(...repos);
           listed.push(...repos.filter((r) => !r.archived && (!owner || ownerOf(r)?.id === owner.id)));
           if (repos.length < 100) break;
         }
       }
+      // The person named the owner while GitHub showed nothing private. Now it does: if it is another's,
+      // nothing is read. The failed read is what has the app bind again, which notes whose it is.
+      const proven = owner && binding.coverageBy === 'person' ? provenOwner(binding.repos ? listed : shown) : null;
+      if (proven && proven.id !== owner!.id) throw new Error('GitHub shows this token is for another owner than the one it was connected for.');
       const reached = listed.slice(0, MAX_REPOS);
       const seen = new Set(reached.map((r) => r.node_id));
       for (const held of Object.values(progress.repos)) {

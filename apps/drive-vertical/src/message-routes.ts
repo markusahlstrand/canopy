@@ -263,7 +263,7 @@ export function mountMessages<E extends Env>(
         await relayed(() => Promise.reject(error));
       }
     }
-    // The platform says a read failed, not why. Whether GitHub refuses the token is asked once; the
+    // The platform says a read failed, not why. Whether GitHub refuses the token, or shows it is another owner's, is asked once; the
     // answer is kept with the binding until a token is given or a read works.
     const failed = synced.filter((s) => s.outcome === 'failed' && active.some((a) => a.id === s.sourceId && a.provider === GITHUB_MESSAGES_PROVIDER));
     if (failed.length) {
@@ -273,7 +273,11 @@ export function mountMessages<E extends Env>(
         for (const h of unasked) await checkGithub(c, h);
         return unasked.length ? (await githubAccounts(c)).statuses : statuses;
       })().catch(() => []);
-      for (const f of failed) if (refusals.find((a) => a.sourceId === f.sourceId)?.refused) f.error = GITHUB_REFUSES;
+      for (const f of failed) {
+        const account = refusals.find((a) => a.sourceId === f.sourceId);
+        if (account?.refused) f.error = GITHUB_REFUSES;
+        else if (account?.otherOwner) f.error = `GitHub shows this token is for ${account.otherOwner}, not ${account.owner}. Replace it in Settings.`;
+      }
     }
     return c.json({ synced });
   });

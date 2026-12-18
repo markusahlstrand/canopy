@@ -76,6 +76,10 @@ async function ownSource(ctx: OperationContext, sourceId: string): Promise<Sourc
  * holds, when that other copy comes first. An active source comes before a disconnected one, a repo
  * still read before one that was lost, then the source connected first. The order does not depend on
  * what landed last, so a thread does not move between accounts with every sync.
+ *
+ * A thread that holds a message the other copy never had is shown too. Connected sources are brought
+ * level ({@link catchUp}), so that is only a copy not level yet, or one kept after a disconnect; what
+ * only it holds must not be hidden.
  */
 const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
   SELECT 1 FROM drive_message_sources mine
@@ -84,7 +88,10 @@ const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
     JOIN drive_message_threads ot ON ot.channel_id = oc.id AND ot.external_id = t.external_id
    WHERE mine.id = c.source_id AND other.erased_at IS NULL AND oc.state = 'active' AND ot.deleted_at IS NULL
      AND (c.state = 'revoked' OR (other.state = 'active') > (mine.state = 'active')
-       OR ((other.state = 'active') = (mine.state = 'active') AND (other.connected_at, other.id) < (mine.connected_at, mine.id)))))`;
+       OR ((other.state = 'active') = (mine.state = 'active') AND (other.connected_at, other.id) < (mine.connected_at, mine.id)))
+     AND NOT EXISTS (SELECT 1 FROM drive_messages only_here WHERE only_here.thread_id = t.id AND only_here.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM drive_messages theirs WHERE theirs.source_id = other.id AND theirs.external_id = only_here.external_id)
+       AND NOT EXISTS (SELECT 1 FROM drive_message_deletions gone WHERE gone.source_id = other.id AND gone.kind = 'message' AND gone.channel_external_id = '' AND gone.external_id = only_here.external_id))))`;
 
 function sourceView(ctx: OperationContext, source: Source) {
   const { owner: _owner, ...rest } = source;
@@ -144,6 +151,17 @@ function tombstoneMessages(ctx: OperationContext, where: string, params: string[
   ).changes;
 }
 
+/**
+ * Erase messages the source itself deleted, and remember them by id. Losing access blanks messages too,
+ * so only a remembered one counts as deleted for another copy, or once access is given back.
+ */
+function deleteMessages(ctx: OperationContext, where: string, params: string[], at: string): number {
+  ctx.sql.exec(
+    `INSERT OR IGNORE INTO drive_message_deletions (source_id, kind, channel_external_id, external_id, deleted_at)
+      SELECT source_id, 'message', '', external_id, ? FROM drive_messages WHERE deleted_at IS NULL AND ${where}`, [at, ...params]);
+  return tombstoneMessages(ctx, where, params, at);
+}
+
 function channelOf(ctx: OperationContext, source: Source, externalId: string): Channel {
   const channel = ctx.sql.query<Channel>('SELECT id, source_id, external_id, state FROM drive_message_channels WHERE source_id = ? AND external_id = ?', [source.id, externalId])[0];
   if (!channel) throw substratError('validation_failed', 'A message change names a channel that has not landed.');
@@ -183,49 +201,73 @@ function siblingsOf(ctx: OperationContext, source: Source, repoId: string): Sour
   );
 }
 
+/** Erase a thread the source deleted, keeping that it was there. */
+function tombstoneThread(ctx: OperationContext, threadId: string, at: string): void {
+  ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, deleted_at = ? WHERE id = ?', [at, threadId]);
+  tombstoneMessages(ctx, 'thread_id = ?', [threadId], at);
+}
+
 /**
- * Copies to `to` the threads and messages of one repo that `from` holds and it does not: what it read
- * further back, or before the two overlapped. What was deleted in the source stays deleted.
+ * Brings `to` level with what `from` holds of one repo: the threads and messages it lacks, the newer
+ * text of those both hold, and the deletes it has not seen. Nothing `to` alone holds is touched, and
+ * what either saw deleted in the source stays deleted. Only what differs is written.
+ *
+ * `away` says `to` was not reading meanwhile, so a thread's title and state are `from`'s; a thread
+ * carries no time of its own to tell the newer by.
  */
-function handOver(ctx: OperationContext, from: Source, to: Source, repoId: string): void {
+function handOver(ctx: OperationContext, from: Source, to: Source, repoId: string, away = false): void {
   const held = channelOf(ctx, from, repoId), target = channelOf(ctx, to, repoId);
   if (held.state !== 'active' || target.state !== 'active') return;
-  type Row = { id: string; external_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string };
-  for (const t of ctx.sql.query<Row>('SELECT id, external_id, kind, title, url, state, last_message_at FROM drive_message_threads WHERE channel_id = ? AND deleted_at IS NULL', [held.id])) {
-    const there = threadOf(ctx, target, t.external_id);
-    if (there?.deleted_at || (!there && deletedEarly(ctx, to, 'thread', t.external_id, repoId))) continue;
-    const threadId = there?.id ?? ulid();
-    if (!there) {
+  const now = ctx.now();
+
+  type Row = { external_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; deleted_at: string | null; there: string | null };
+  const threads = ctx.sql.query<Row>(
+    `SELECT f.external_id, f.kind, f.title, f.url, f.state, f.last_message_at, f.deleted_at, o.id AS there
+       FROM drive_message_threads f LEFT JOIN drive_message_threads o ON o.channel_id = ? AND o.external_id = f.external_id
+      WHERE f.channel_id = ? AND o.deleted_at IS NULL AND CASE WHEN o.id IS NULL THEN f.deleted_at IS NULL
+        ELSE f.deleted_at IS NOT NULL OR (? = 1 AND (f.title IS NOT o.title OR f.url IS NOT o.url OR f.state IS NOT o.state)) END`,
+    [target.id, held.id, away ? 1 : 0]);
+  for (const t of threads) {
+    if (t.there && t.deleted_at) tombstoneThread(ctx, t.there, now);
+    else if (t.there) ctx.sql.exec('UPDATE drive_message_threads SET title = ?, url = ?, state = ? WHERE id = ?', [t.title, t.url, t.state, t.there]);
+    else if (!deletedEarly(ctx, to, 'thread', t.external_id, repoId)) {
+      const id = ulid();
       ctx.sql.exec(`INSERT INTO drive_message_threads (id, channel_id, external_id, kind, title, url, state, last_message_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [threadId, target.id, t.external_id, t.kind, t.title, t.url, t.state, t.last_message_at]);
-      ctx.link(ref('message_thread', threadId), ref('message_channel', target.id));
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [id, target.id, t.external_id, t.kind, t.title, t.url, t.state, t.last_message_at]);
+      ctx.link(ref('message_thread', id), ref('message_channel', target.id));
     }
-    const lacking = ctx.sql.query<{ id: string; external_id: string }>(
-      `SELECT m.id, m.external_id FROM drive_messages m WHERE m.thread_id = ? AND m.deleted_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM drive_messages o WHERE o.source_id = ? AND o.external_id = m.external_id)`, [t.id, to.id]);
-    for (const m of lacking) {
-      if (deletedEarly(ctx, to, 'message', m.external_id)) continue;
+  }
+  // Deletes by id, never by a blank row alone: a blank may be what losing the repo once left.
+  for (const { id } of ctx.sql.query<{ id: string }>(
+    `SELECT o.id FROM drive_message_threads o JOIN drive_message_deletions d ON d.source_id = ? AND d.kind = 'thread' AND d.channel_external_id = ? AND d.external_id = o.external_id
+      WHERE o.channel_id = ? AND o.deleted_at IS NULL`, [from.id, repoId, target.id])) tombstoneThread(ctx, id, now);
+  deleteMessages(ctx, `thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ?)
+    AND external_id IN (SELECT external_id FROM drive_message_deletions WHERE source_id = ? AND kind = 'message' AND channel_external_id = '')`, [target.id, from.id], now);
+
+  const messages = ctx.sql.query<{ id: string; external_id: string; sent_at: string; thread_id: string; there: string | null }>(
+    `SELECT m.id, m.external_id, m.sent_at, t.id AS thread_id, o.id AS there
+       FROM drive_message_threads f
+       JOIN drive_message_threads t ON t.channel_id = ? AND t.external_id = f.external_id AND t.deleted_at IS NULL
+       JOIN drive_messages m ON m.thread_id = f.id AND m.deleted_at IS NULL
+       LEFT JOIN drive_messages o ON o.source_id = ? AND o.external_id = m.external_id
+      WHERE f.channel_id = ? AND f.deleted_at IS NULL
+        AND (o.id IS NULL OR (o.deleted_at IS NULL AND m.source_updated_at > COALESCE(o.source_updated_at, '')))`,
+    [target.id, to.id, held.id]);
+  for (const m of messages) {
+    if (m.there) {
+      ctx.sql.exec(`UPDATE drive_messages SET (body, body_format, sender_name, url, source_updated_at, edited_at) =
+        (SELECT body, body_format, sender_name, url, source_updated_at, edited_at FROM drive_messages WHERE id = ?) WHERE id = ?`, [m.id, m.there]);
+    } else if (!deletedEarly(ctx, to, 'message', m.external_id)) {
       const id = ulid();
       ctx.sql.exec(`INSERT INTO drive_messages (id, thread_id, source_id, external_id, kind, sender_ref, sender_name, from_receiver,
           body, body_format, url, sent_at, source_updated_at, edited_at, deleted_at, landed_at, landed_by)
         SELECT ?, ?, ?, external_id, kind, sender_ref, sender_name, COALESCE(sender_ref = ?, 0),
           body, body_format, url, sent_at, source_updated_at, edited_at, NULL, landed_at, landed_by FROM drive_messages WHERE id = ?`,
-      [id, threadId, to.id, to.receiver_ref, m.id]);
-      ctx.link(ref('message', id), ref('message_thread', threadId));
+      [id, m.thread_id, to.id, to.receiver_ref, m.id]);
+      ctx.link(ref('message', id), ref('message_thread', m.thread_id));
+      ctx.sql.exec('UPDATE drive_message_threads SET last_message_at = ? WHERE id = ? AND last_message_at < ?', [m.sent_at, m.thread_id, m.sent_at]);
     }
-    if (there && lacking.length && t.last_message_at > there.last_message_at) ctx.sql.exec('UPDATE drive_message_threads SET last_message_at = ? WHERE id = ?', [t.last_message_at, there.id]);
   }
-}
-
-/**
- * Remembers by id the messages of a channel that the source itself deleted, up to `at`. Losing access
- * blanks messages the same way, so this is what tells the two apart once access is given back.
- */
-function rememberDeletedIn(ctx: OperationContext, source: Source, channelId: string, at: string, upTo: '<' | '<='): void {
-  ctx.sql.exec(
-    `INSERT OR IGNORE INTO drive_message_deletions (source_id, kind, channel_external_id, external_id, deleted_at)
-      SELECT m.source_id, 'message', '', m.external_id, m.deleted_at FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id
-       WHERE m.source_id = ? AND t.channel_id = ? AND m.deleted_at ${upTo} ?`, [source.id, channelId, at]);
 }
 
 /**
@@ -234,15 +276,21 @@ function rememberDeletedIn(ctx: OperationContext, source: Source, channelId: str
  * tombstone, a message is remembered by id.
  */
 function startOver(ctx: OperationContext, source: Source, channelId: string, revokedAt: string): void {
-  // A revocation remembers these itself; one from before it did left only the time to go by.
-  rememberDeletedIn(ctx, source, channelId, revokedAt, '<');
+  // Deletes are remembered as they land; those from before they were are the ones older than the loss.
+  ctx.sql.exec(
+    `INSERT OR IGNORE INTO drive_message_deletions (source_id, kind, channel_external_id, external_id, deleted_at)
+      SELECT m.source_id, 'message', '', m.external_id, m.deleted_at FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id
+       WHERE m.source_id = ? AND t.channel_id = ? AND m.deleted_at < ?`, [source.id, channelId, revokedAt]);
   ctx.sql.exec('DELETE FROM drive_messages WHERE thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ? AND deleted_at IS NULL)', [channelId]);
   ctx.sql.exec('DELETE FROM drive_message_threads WHERE channel_id = ? AND deleted_at IS NULL', [channelId]);
 }
 
-/** What the person's other connected sources hold of a repo this one now reads. */
-function catchUp(ctx: OperationContext, source: Source, repoId: string): void {
-  for (const sibling of siblingsOf(ctx, source, repoId)) handOver(ctx, sibling, source, repoId);
+/**
+ * Brings a source level with the person's other connected ones that read this repo. Done whenever the
+ * connector lists a repo, not only a new one: copies made before they were kept level differ.
+ */
+function catchUp(ctx: OperationContext, source: Source, repoId: string, away = false): void {
+  for (const sibling of siblingsOf(ctx, source, repoId)) handOver(ctx, sibling, source, repoId, away);
 }
 
 /** Every repo `source` reads, handed to the sibling that goes on reading it. */
@@ -256,12 +304,29 @@ const activeRepos = (ctx: OperationContext, source: Source): string[] =>
   ctx.sql.query<{ external_id: string }>(`SELECT external_id FROM drive_message_channels WHERE source_id = ? AND kind = 'repo' AND state = 'active'`, [source.id]).map((c) => c.external_id);
 
 /**
+ * The repo a message is in, for a delete that names only the message: from whichever of the person's
+ * copies holds it, and only a repo `source` reads itself.
+ */
+function repoOf(ctx: OperationContext, source: Source, messageId: string): string | undefined {
+  return ctx.sql.query<{ external_id: string }>(
+    `SELECT c.external_id FROM drive_message_sources s
+       JOIN drive_messages m ON m.source_id = s.id AND m.external_id = ?
+       JOIN drive_message_threads t ON t.id = m.thread_id
+       JOIN drive_message_channels c ON c.id = t.channel_id AND c.kind = 'repo' AND c.state = 'active'
+       JOIN drive_message_channels mine ON mine.source_id = ? AND mine.external_id = c.external_id AND mine.state = 'active'
+      WHERE s.owner = ? AND s.provider = ? LIMIT 1`, [messageId, source.id, source.owner, source.provider])[0]?.external_id;
+}
+
+/**
  * What `source` landed about a repo, landed in the copies of the person's other sources that read it
  * too. A sibling that cannot take it (a thread it has not read yet) reads it itself in time.
  */
 function landInSiblings(ctx: OperationContext, source: Source, change: MessageChange, siblings: (repoId: string) => Source[]): void {
-  if (change.change !== 'thread' && change.change !== 'thread-deleted' && change.change !== 'message' && change.change !== 'thread-snapshot') return;
-  for (const sibling of siblings(change.channel)) {
+  let repoId: string | undefined;
+  if (change.change === 'message-deleted') repoId = repoOf(ctx, source, change.externalId);
+  else if (change.change === 'thread' || change.change === 'thread-deleted' || change.change === 'message' || change.change === 'thread-snapshot') repoId = change.channel;
+  if (repoId === undefined) return;
+  for (const sibling of siblings(repoId)) {
     try { applyChange(ctx, sibling, change); } catch { /* Refused before anything was written: the sibling's own read settles it. */ }
   }
 }
@@ -296,14 +361,17 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
         return true;
       }
       if (held.kind !== change.kind) throw substratError('conflict', 'A channel changed kind.');
-      if (held.name === change.name && held.url === url && held.visibility === change.visibility && held.audience === change.audience && held.state === 'active') return false;
+      if (held.name === change.name && held.url === url && held.visibility === change.visibility && held.audience === change.audience && held.state === 'active') {
+        if (held.kind === 'repo') catchUp(ctx, source, change.externalId);
+        return false;
+      }
       // A channel the source let this connection read again comes back. A repo starts over, with what
       // another of the person's connections holds of it; elsewhere, what was erased stays erased.
       const regained = held.kind === 'repo' && held.state === 'revoked';
       if (regained) startOver(ctx, source, held.id, held.updated_at);
       ctx.sql.exec(`UPDATE drive_message_channels SET name = ?, url = ?, visibility = ?, audience = ?, state = 'active', updated_at = ? WHERE id = ?`,
         [change.name, url, change.visibility, change.audience, now, held.id]);
-      if (regained) catchUp(ctx, source, change.externalId);
+      if (held.kind === 'repo') catchUp(ctx, source, change.externalId);
       return true;
     }
     case 'channel-revoked': {
@@ -312,7 +380,6 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       // Another of the person's connections may still read this repo: it keeps the conversations.
       const sibling = siblingsOf(ctx, source, change.externalId)[0];
       if (sibling) handOver(ctx, source, sibling, change.externalId);
-      rememberDeletedIn(ctx, source, held.id, now, '<=');
       ctx.sql.exec(`UPDATE drive_message_channels SET state = 'revoked', url = NULL, updated_at = ? WHERE id = ?`, [now, held.id]);
       ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id = ?', [held.id]);
       tombstoneMessages(ctx, 'thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ?)', [held.id], now);
@@ -345,8 +412,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const held = threadOf(ctx, channel, change.externalId);
       if (!held) return rememberDeleted(ctx, source, 'thread', change.externalId, change.channel);
       if (held.deleted_at) return false;
-      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, deleted_at = ? WHERE id = ?', [now, held.id]);
-      tombstoneMessages(ctx, 'thread_id = ?', [held.id], now);
+      tombstoneThread(ctx, held.id, now);
       return true;
     }
     case 'message': {
@@ -390,7 +456,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const held = ctx.sql.query<Message>('SELECT id, thread_id, source_updated_at, deleted_at FROM drive_messages WHERE source_id = ? AND external_id = ?', [source.id, change.externalId])[0];
       if (!held) return rememberDeleted(ctx, source, 'message', change.externalId);
       if (held.deleted_at) return false;
-      tombstoneMessages(ctx, 'id = ?', [held.id], now);
+      deleteMessages(ctx, 'id = ?', [held.id], now);
       return true;
     }
     case 'thread-snapshot': {
@@ -399,7 +465,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const thread = threadOf(ctx, channel, change.thread);
       if (!thread) return deletedEarly(ctx, source, 'thread', change.thread, change.channel) ? false : 'missing';
       if (thread.deleted_at) return false;
-      return tombstoneMessages(ctx,
+      return deleteMessages(ctx,
         'thread_id = ? AND kind IN (SELECT value FROM json_each(?)) AND external_id NOT IN (SELECT value FROM json_each(?))',
         [thread.id, JSON.stringify(change.kinds), JSON.stringify(change.present)], now) > 0;
     }
@@ -463,7 +529,7 @@ export const messageHandlers = {
       }
       ctx.sql.exec(`UPDATE drive_message_sources SET state = 'active', disconnected_at = NULL WHERE id = ?`, [held.id]);
       // While it was away, another connection may have read the same repos: it catches up from there.
-      for (const repoId of activeRepos(ctx, held)) catchUp(ctx, held, repoId);
+      for (const repoId of activeRepos(ctx, held)) catchUp(ctx, held, repoId, true);
       return sourceView(ctx, { ...held, state: 'active', disconnected_at: null });
     }
     const id = ulid();

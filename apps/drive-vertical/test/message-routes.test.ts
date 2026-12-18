@@ -460,6 +460,32 @@ describe('one GitHub token per owner', () => {
     expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-garden', refused: false }]);
   });
 
+  it('does not make an earlier connection a second one for an owner that has one', async () => {
+    const w = await world();
+    ACCOUNTS[GARDEN_TOKEN] = maya([], { refused: true });
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-garden/private-beds']);
+    ACCOUNTS[GARDEN_RENEWED] = maya(['example-garden/private-beds']);
+    const before = await w.earlier(GARDEN_TOKEN);
+    const added = await (await w.as('maya').connect({ token: CLUB_TOKEN, separate: true })).json() as MessageSource;
+    const stored = upserts(w).length;
+    const res = await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: before.id, confirmed: true });
+    expect(res.status).toBe(422);
+    expect(JSON.stringify(await said(res))).toContain('already connected for example-garden');
+    expect(upserts(w)).toHaveLength(stored);
+    // On the one that has the owner, it is a renewal.
+    expect(await (await w.as('maya').connect({ token: GARDEN_RENEWED, replaces: added.id })).json()).toMatchObject({ id: added.id });
+  });
+
+  it('says whose a token is when a failed read turns out to be another owner\'s token', async () => {
+    const w = await world();
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/open']);
+    const wrong = await (await w.as('maya').connect({ token: CLUB_TOKEN, owner: 'example-home' })).json() as MessageSource;
+    ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
+    w.relay.down = true;
+    expect(await (await w.as('maya').sync()).json()).toEqual({ synced: [{ sourceId: wrong.id, outcome: 'failed', error: 'GitHub shows this token is for example-club, not example-home. Replace it in Settings.' }] });
+    expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-home', otherOwner: 'example-club', refused: false }]);
+  });
+
   it('adds it beside the earlier one when the person says it is another', async () => {
     const w = await world();
     ACCOUNTS[GARDEN_TOKEN] = maya([], { refused: true });

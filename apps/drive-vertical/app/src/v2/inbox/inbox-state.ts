@@ -87,7 +87,7 @@ export function useMessageInbox(active: boolean) {
 
 /**
  * What each connected GitHub token is for and how it fares, by source id. Read again when an account
- * changes. GitHub is asked about one that does not say its owner, or whose last read failed, once a
+ * changes, and when it is `wanted` again: the Inbox may have found out meanwhile that one is refused. GitHub is asked about one that does not say its owner, or whose last read failed, once a
  * visit: the app does not hold the token, so only the platform can ask.
  */
 export function useGithubAccounts(space: Space, wanted: boolean): Map<string, GithubAccount> {

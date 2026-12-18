@@ -418,6 +418,8 @@ test('when GitHub does not say the owner, the person is asked, and nothing is re
   await shot(page, 'which-owner');
   await form.getByRole('button', { name: 'Connect GitHub' }).click();
   await expect(form.getByText('in place of the one @ada-example · example-garden has now?')).toBeVisible();
+  // It goes on from where the old one stopped: no window to choose.
+  await expect(form.getByLabel('Start from')).toHaveCount(0);
   expect(await fits(page)).toBeTruthy();
   await form.getByRole('button', { name: 'Replace its token' }).click();
   await expect(form).toHaveCount(0);
@@ -452,4 +454,36 @@ test('an account whose repositories another one shows says where its conversatio
   await expect(block(page).getByRole('button', { name: /Watering schedule drifts/ })).toHaveCount(1);
   await go(page, 'Settings');
   await expect(connection(page, 'GitHub').getByText('1 more shown under another connection')).toBeVisible();
+});
+
+test('disconnecting an account while its token is being replaced closes that form', async ({ page }) => {
+  const mine = structuredClone(owned);
+  await world(page, { slug: INBOX, ready: true }, mine, threads, [account('s-home', { owner: 'ada-example' }), account('s-work')]);
+  await page.route('**/api/messages/sources/s-work*', (r) => {
+    mine[1]!.state = 'disconnected';
+    return r.fulfill({ json: mine[1] });
+  });
+  await page.goto('/v2/settings');
+  const panel = connection(page, 'GitHub');
+  const row = panel.locator('.account').filter({ hasText: 'example-garden' });
+  await row.getByRole('button', { name: 'Replace token' }).click();
+  await expect(panel.getByRole('form', { name: 'Replace token' })).toBeVisible();
+  await row.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await page.getByRole('button', { name: 'Disconnect but keep what was copied' }).click();
+  await expect(row.getByText('Disconnected')).toBeVisible();
+  await expect(panel.getByRole('form', { name: 'Replace token' })).toHaveCount(0);
+});
+
+test('a token found refused while the Inbox was open is said on coming back to Settings', async ({ page }) => {
+  const github = [account('s-home', { owner: 'ada-example' }), account('s-work')];
+  await world(page, { slug: INBOX, ready: true }, owned, threads, github);
+  await page.goto('/v2/settings');
+  const panel = connection(page, 'GitHub');
+  await expect(panel.getByText(/Owner example-garden/)).toBeVisible();
+  await expect(panel.getByRole('alert')).toHaveCount(0);
+  await go(page, 'Inbox');
+  await expect(block(page)).toBeVisible();
+  github[1] = account('s-work', { refused: true });
+  await go(page, 'Settings');
+  await expect(panel.getByRole('alert').getByText('GitHub refuses this token')).toBeVisible();
 });

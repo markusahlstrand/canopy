@@ -30,13 +30,19 @@ export interface GithubTokenFacts {
 export type GithubTokenAnswer = { ok: true; facts: GithubTokenFacts } | { ok: false; refused: boolean; error: string };
 
 /** Pages of a hundred repositories read to tell the owner. */
-const LIST_PAGES = 3;
+export const LIST_PAGES = 3;
 const isFineGrained = (token: string) => token.startsWith('github_pat_');
 
 export const sameCoverage = (a: GithubCoverage, b: GithubCoverage) =>
   a !== null && b !== null && (a === 'all' || b === 'all' ? a === b : a.id === b.id);
 
 export const ownerOf = (repo: GithubRepo): GithubOwner | null => (repo.owner ? { id: String(repo.owner.id), login: repo.owner.login } : null);
+
+/** The one owner a fine-grained token's private repositories belong to; null when they do not say. */
+export function provenOwner(repos: GithubRepo[]): GithubOwner | null {
+  const owners = new Map(repos.filter((r) => r.private && !r.archived).map(ownerOf).filter((o): o is GithubOwner => !!o).map((o) => [o.id, o]));
+  return owners.size === 1 ? [...owners.values()][0]! : null;
+}
 
 /** GitHub refused the token itself: a 401, or a 403 that is not a rate limit. An outage is not. */
 export const refusesToken = (e: unknown) => e instanceof GithubError && (e.status === 401 || (e.status === 403 && !e.rateLimited));
@@ -48,8 +54,10 @@ export async function describeGithubToken(raw: string, options: { fetch: FetchLi
     const gh = createGithubClient({ token, ...options, budget: 1 + LIST_PAGES });
     const user = await gh.user();
     const owners = new Map<string, GithubTokenFacts['owners'][number]>();
+    const listed: GithubRepo[] = [];
     for (let page = 1; page <= LIST_PAGES; page++) {
       const repos = await gh.repos(page);
+      listed.push(...repos);
       for (const repo of repos) {
         const owner = ownerOf(repo);
         if (!owner || repo.archived) continue;
@@ -60,13 +68,12 @@ export async function describeGithubToken(raw: string, options: { fetch: FetchLi
       }
       if (repos.length < 100) break;
     }
-    const proven = [...owners.values()].filter((o) => o.private > 0);
     return {
       ok: true,
       facts: {
         user: { id: String(user.id), login: user.login },
         expiresAt: gh.tokenExpiresAt,
-        coverage: !isFineGrained(token) ? 'all' : proven.length === 1 ? { id: proven[0]!.id, login: proven[0]!.login } : null,
+        coverage: !isFineGrained(token) ? 'all' : provenOwner(listed),
         owners: [...owners.values()],
       },
     };

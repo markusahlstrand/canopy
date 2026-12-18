@@ -278,9 +278,14 @@ organisation. GitHub has no endpoint that says which, so the connector works it 
 is shown once: every list, search and count takes the copy of one active source, in a fixed order.
 Only the same person's sources of the same provider count, and only repos, by the repo's node id.
 When one source is disconnected or loses the repo, the messages only it had are first handed to the
-source that still reads the repo. Nothing is handed to a source that does not. A source that gains a
-repo, or reads one again that it had lost, first takes what the person's other sources hold of it, so
-the copy shown is never the shorter one.
+source that still reads the repo. Nothing is handed to a source that does not.
+
+The copies are kept level. What one source lands about a repo is landed in the others too. And each
+time a source lists a repo (daily, and when it gains one, reads one again that it had lost, or is
+connected again) it takes what the others hold: missing messages, newer edits, and deletes. Deletes are
+remembered by id as they land, and only those count: a message blanked because access was lost is not a
+delete. Until two copies are level, one with a message the other never had is shown as well, so nothing
+is hidden that only it holds. The same goes for a copy kept after a disconnect.
 
 **What lands:** for each repo the token can read and the person picks, its issues, pull requests
 and discussions, each with its body (`description`), comments, reviews and review comments. A repo's

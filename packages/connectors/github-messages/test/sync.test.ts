@@ -609,6 +609,40 @@ describe('one token per owner', () => {
     Object.assign(garden.ctx, { fetch });
   });
 
+  it('reads nothing with a token GitHub shows is another owner\'s, not even a public repo of the owner named', async () => {
+    const w = await owners();
+    const wrong = await w.connect(GARDEN, { backfillDays: 30, ...owner('example-club'), coverageBy: 'person' });
+    expect(wrong.ctx.scope.options).toMatchObject({ otherOwner: 'example-garden' });
+    await expect(wrong.sweep()).resolves.toMatchObject({ more: false });
+    expect(await w.source(wrong.sourceId)).toMatchObject({ channels: 0, threads: 0 });
+    expect((await w.source(wrong.sourceId)).account_label).toContain('@maya-example');
+    // The right token in its place is read.
+    await wrong.bind({ tokenAt: '2026-12-10T12:30:00Z' }, { token: CLUB });
+    await wrong.sweep();
+    expect(await w.titles(wrong.sourceId)).toEqual(['Minutes of the meeting', 'Open question']);
+  });
+
+  it('stops reading when an approval shows the token is another owner\'s, and binding again says whose', async () => {
+    const w = await owners();
+    w.gh.tokens.set(GARDEN, { owner: 'example-garden', pending: true });
+    const wrong = await w.connect(GARDEN, { backfillDays: 30, ...owner('example-club'), coverageBy: 'person' });
+    expect(wrong.ctx.scope.options).not.toHaveProperty('otherOwner');
+    await wrong.sweep();
+    const before = await w.titles(wrong.sourceId);
+    w.gh.tokens.set(GARDEN, { owner: 'example-garden' });
+    w.gh.issue(w.repos.open, { at: '2026-12-12T09:00:00Z', title: 'Asked after the approval' });
+    w.clock.now = new Date('2026-12-12T12:00:00Z'); // past the daily relist
+    await expect(wrong.sweep()).rejects.toThrow('another owner');
+    await expect(wrong.sweep()).rejects.toThrow('another owner');
+    expect(await w.titles(wrong.sourceId)).toEqual(before);
+    expect(await wrong.bind()).toMatchObject({ coverage: { login: 'example-club' }, otherOwner: 'example-garden' });
+    await expect(wrong.sweep()).resolves.toMatchObject({ landed: 0, more: false });
+    // One the person named rightly goes on as before.
+    const right = await w.connect(CLUB, { backfillDays: 30, ...owner('example-club'), coverageBy: 'person' });
+    await right.sweep();
+    expect(await w.titles(right.sourceId)).toContain('Minutes of the meeting');
+  });
+
   it('asks a renewed token at once what it reads, without reading anything from the start', async () => {
     const w = await owners();
     const club = await w.connect(CLUB, { backfillFrom: '2026-11-10T12:00:00Z', ...owner('example-club'), tokenAt: '2026-12-10T12:00:00Z' });

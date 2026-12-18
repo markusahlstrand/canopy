@@ -38,19 +38,19 @@ export function MessageAccounts({ provider, active }: { provider: MessageProvide
       ) : inbox && !inbox.ready ? (
         <Empty>Setting up your inbox…</Empty>
       ) : inbox ? (
-        <Accounts slug={inbox.slug} provider={provider} />
+        <Accounts slug={inbox.slug} provider={provider} active={active} />
       ) : null}
     </div>
   );
 }
 
-function Accounts({ slug, provider }: { slug: string; provider: MessageProvider }) {
+function Accounts({ slug, provider, active }: { slug: string; provider: MessageProvider; active: boolean }) {
   const space = useInboxSpace(slug);
   const sources = useRead(space, reads.messageSources({}));
   const list = (sources.data?.sources ?? []).filter(
     (s) => s.provider === PROVIDER_ID[provider] && (s.state === 'active' || (s.messages > 0 && !s.erased_at)),
   );
-  const github = useGithubAccounts(space, provider === 'github' && list.some((s) => s.state === 'active'));
+  const github = useGithubAccounts(space, active && provider === 'github' && list.some((s) => s.state === 'active'));
   return (
     <>
       <ReadError space={space} name="Accounts" error={sources.error} />
@@ -74,6 +74,7 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
     setAsking(false);
     try {
       await disconnectMessageSource(source.id, keep);
+      setReplacing(false);
       space.saved();
       space.refresh();
     } catch (e) {
@@ -115,7 +116,7 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
           </wa-button>
         </div>
       )}
-      {replacing && (
+      {tokened && replacing && (
         <GithubForm
           space={space}
           replaces={source.id}

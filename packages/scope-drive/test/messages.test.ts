@@ -5,6 +5,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
@@ -48,7 +49,9 @@ async function world() {
     principalId: who, permission: DRIVE_PERM.readMessages, node: { tenantId: t, scopeId: inbox }, entity: { entityType, entityId }, grantedBy: maya,
   });
   const grantLand = (who: PrincipalId) => host.admin.grant(staff, { principalId: who, permission: DRIVE_PERM.landMessages, node: { tenantId: t, scopeId: inbox }, grantedBy: who });
-  return { host, inbox, newScope, maya, connection, as, role, grantOn, grantLand };
+  /** The inbox's own tables, for a test of what an earlier version left in them. */
+  const database = () => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, inbox);
+  return { host, database, inbox, newScope, maya, connection, as, role, grantOn, grantLand };
 }
 
 const CONN = 'conn-github-maya';
@@ -448,6 +451,66 @@ describe('one repo through two of a person\'s connections', () => {
     expect(await w.bodies()).toEqual([said('c1'), said('c2')]);
     await w.mine.invoke('drive/remove-message-source', { sourceId: w.other.id });
     expect(await w.bodies()).toEqual([said('c1'), said('c2')]);
+  });
+
+  it('brings level copies that differ from before they were, and hides no message until then', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1), later('c2', 2), later('c3', 3)]);
+    // As two accounts left them before one was landed in the other: the first never had c2, c1 is old there.
+    w.database().prepare(`DELETE FROM drive_messages WHERE source_id = ? AND external_id IN ('c2', 'c3')`).run(w.source.id);
+    w.database().prepare(`UPDATE drive_messages SET body = 'Older synthetic wording', source_updated_at = '2026-11-30T00:00:00.000Z' WHERE source_id = ? AND external_id = 'c1'`).run(w.source.id);
+    expect((await w.find('tomatoes')).map((h) => h.excerpt)).toEqual(expect.arrayContaining([said('c2'), said('c3')]));
+    expect(await w.threads()).toHaveLength(2);
+    // The next time the repo is listed, though nothing about it changed.
+    expect(await w.land([repo()])).toMatchObject({ applied: 0 });
+    expect(await w.threads()).toHaveLength(1);
+    expect(await w.threads(w.source.id)).toHaveLength(1);
+    expect(await w.bodies()).toEqual([said('c1'), said('c2'), said('c3')]);
+  });
+
+  it('does not take a blank left by access lost under an earlier version for a delete', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1)]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1)]);
+    // Then, a repo lost and read again kept its blanks, with nothing to say why they are blank.
+    w.database().prepare('UPDATE drive_messages SET body = NULL, sender_name = NULL, deleted_at = ? WHERE source_id = ?').run('2026-12-03T00:00:00.000Z', w.source.id);
+    await w.land([repo()]);
+    await w.landTwo([repo()]);
+    const { body } = w.database().prepare('SELECT body FROM drive_messages WHERE source_id = ?').get(w.other.id) as { body: string | null };
+    expect(body).toBe(said('c1'));
+  });
+
+  it('takes a delete that names only the message out of every copy, and only where the source reads the repo', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1)]);
+    await w.landTwo([{ change: 'message-deleted', externalId: 'c1' }]);
+    expect(await w.bodies()).toEqual([null, said('c2')]);
+    expect(await w.find('c1')).toEqual([]);
+    // The second does not read the shed: its word on a message there counts for nothing.
+    await w.land([repo({ externalId: 'repo-2', name: 'example-org/shed' }), issue({ channel: 'repo-2' }), later('s1', 3)].map((c) => c.change === 'message' ? { ...c, channel: 'repo-2' } : c));
+    await w.landTwo([{ change: 'message-deleted', externalId: 's1' }]);
+    expect(await w.find('s1')).toHaveLength(1);
+  });
+
+  it('takes over edits, deletes and what became of a thread while it was disconnected, keeping what only it has', async () => {
+    const w = await both();
+    const away = issue({ externalId: 'issue:8', title: 'Deleted while away' });
+    await w.land([ghSource, repo(), issue(), away, later('c0', 1), later('c1', 1), later('c2', 2)]);
+    await w.landTwo([ghSource, repo(), issue(), away, later('c1', 1), later('c2', 2)]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.source.id, keep: true });
+    w.database().prepare(`DELETE FROM drive_messages WHERE source_id = ? AND external_id = 'c0'`).run(w.other.id);
+    await w.landTwo([
+      issue({ title: 'Watering is fixed', state: 'closed' }), { change: 'thread-deleted', channel: 'repo-1', externalId: 'issue:8' },
+      comment('c1', { body: 'Corrected synthetic wording', sentAt: '2026-12-01T10:00:00Z', sourceUpdatedAt: '2026-12-05T10:00:00Z' }),
+      { change: 'message-deleted', externalId: 'c2' },
+    ]);
+    await w.mine.invoke('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' });
+    expect(await w.threads()).toMatchObject([{ title: 'Watering is fixed', state: 'closed' }]);
+    expect(await w.threads(w.source.id)).toHaveLength(1);
+    expect((await w.bodies()).sort()).toEqual(['Corrected synthetic wording', said('c0'), null].sort());
+    expect(await w.find('c2')).toEqual([]);
   });
 
   it('keeps a kept copy apart from the live one, and catches it up when it is connected again', async () => {

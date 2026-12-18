@@ -130,6 +130,11 @@ export async function planGithubConnect(
   if (replaced?.coverage && !sameCoverage(replaced.coverage, coverage)) {
     return { refuse: `This token is for ${nameOf(coverage)}, and this connection is for ${nameOf(replaced.coverage)}. Nothing was changed. Connect it as a new token instead.`, status: 422 };
   }
+  // A connection that does not say its owner must not become a second one for an owner that has one.
+  const taken = replaced && !replaced.coverage ? mine.find((h) => h !== replaced && sameCoverage(h.coverage, coverage)) : undefined;
+  if (taken) {
+    return { refuse: `${label(taken)} is already connected for ${nameOf(coverage)}. Nothing was changed. Replace the token there, and disconnect this connection if you no longer need it.`, status: 422 };
+  }
   // Choosing Replace on a connection and naming its owner says yes to both; anything less is asked.
   const unproven = !!renews && (renews.coverage === null || (by === 'person' && !replaced));
   if (renews && unproven && !answer.confirmed) return { ask: 'replace', sourceId: renews.source.id, label: label(renews), owner: nameOf(coverage) };

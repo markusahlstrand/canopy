@@ -214,7 +214,8 @@ export function GithubForm({ space, replaces, owner, onClose }: { space: Space; 
           </div>
         </div>
       )}
-      {!replaces && (
+      {/* A renewal goes on from where the old token stopped, so there is nothing to choose. */}
+      {!replaces && choosing?.ask !== 'replace' && (
         <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>
           <wa-option value="30">The last month</wa-option>
           <wa-option value="90">The last three months</wa-option>
