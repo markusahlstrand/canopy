@@ -1869,7 +1869,7 @@ describe('employment across sources', () => {
       expect((await current('jobTitle')).employer?.id).toBe(entityId);
     });
 
-  it.each(['import','correct and undo','reject','replace','assign','merge'] as const)(
+  it.each(['import','correct and undo','reject','replace','assign','merge','restore person'] as const)(
     'allows %s with two existing current titles when no conflict grows', async action => {
       const w = await world();
       const f = await w.upload('programme.txt');
@@ -1887,7 +1887,13 @@ describe('employment across sources', () => {
       const current = async () => (await w.human.invoke<{claims:GraphClaim[]}>('drive/graph-entity',
         {entityId:id(job.subject),profile:true})).claims.filter(c=>c.predicate==='jobTitle' && c.status==='accepted');
       expect(await current()).toHaveLength(2);
-      if (action === 'correct and undo') {
+      if (action === 'restore person') {
+        const entityId = id(job.subject);
+        const view = await w.human.invoke<{removalToken:string}>('drive/graph-entity',{entityId,profile:true});
+        const receipt = await w.human.invoke<{undoId:string}>('drive/remove-graph-entity',{entityId,expected:view.removalToken});
+        await w.human.invoke('drive/remove-graph-entity',{entityId,expected:receipt.undoId,undo:true});
+        expect((await current()).every(c=>!c.employer)).toBe(true);
+      } else if (action === 'correct and undo') {
         await expect(correct({action:'add',versionId:f.versionId,fact:{
           subject:{kind:'existing',id:id(job.subject)},predicate:'jobTitle',
           object:{kind:'value',value:'Director'},validTime:null,
@@ -1952,5 +1958,42 @@ describe('employment across sources', () => {
     expect(added.find(c=>c.predicate==='worksFor')?.status).toBe('suggested');
     expect(added.find(c=>c.predicate==='email')?.status).toBe('suggested');
     expect((await w.claims(file.id)).find(c=>c.id===w.job.id)?.employer).toBeUndefined();
+  });
+
+  it('keeps a removed person private during employer merge and restores both titles for correction', async () => {
+    const w = await setup();
+    const id = (n: GraphClaim['subject']) => n.kind === 'entity' ? n.entity.id : '';
+    const entityId = id(w.job.subject);
+    const keep = w.job.employer!.id;
+    const second = await w.upload('office.txt');
+    await w.record(second, title('Alba Fern', 'Director', 'Juniper Works'));
+    await w.decide(second.id, (await w.claims(second.id)).map(c => c.id), 'accept');
+    const rows = await w.claims(second.id);
+    const director = rows.find(c => c.predicate === 'jobTitle')!;
+    const link = rows.find(c => c.predicate === 'worksFor')!;
+    await w.human.invoke('drive/correct-graph-fact', {fileId:second.id, edit:{
+      action:'employer',claimId:director.id,expected:director.editToken,evidence:link.id,
+    }});
+    // Both companies remain independently readable while their employee is hidden.
+    const book = await w.upload('directory.txt');
+    await w.record(book, {
+      entities:[{ref:'a',type:'Organization',name:'Fern Studio'},{ref:'b',type:'Organization',name:'Juniper Works'}],
+      claims:['a','b'].map(subject => ({subject,predicate:'email',object:{value:subject+'@example.org'}})),
+    });
+    await w.decide(book.id,(await w.claims(book.id)).map(c=>c.id),'accept');
+    const profile = () => w.human.invoke<{removalToken:string;claims:GraphClaim[]}>('drive/graph-entity',{entityId,profile:true});
+    const {undoId} = await w.human.invoke<{undoId:string}>('drive/remove-graph-entity',{entityId,expected:(await profile()).removalToken});
+    await w.human.invoke('drive/merge-graph-entities',{entityId:keep,mergeIds:[id(link.object)]});
+    await expect(profile()).rejects.toMatchObject({code:'not_found'});
+    await w.human.invoke('drive/remove-graph-entity',{entityId,expected:undoId,undo:true});
+    const titles = async () => (await profile()).claims.filter(c => c.predicate === 'jobTitle' && c.status === 'accepted');
+    const restored = await titles();
+    expect(restored.map(c => c.employer?.id)).toEqual([keep,keep]);
+    const old = restored.find(c=>c.id===w.job.id)!;
+    await w.human.invoke('drive/correct-graph-fact',{fileId:old.fileId,edit:{
+      action:'employer',claimId:old.id,expected:old.editToken,evidence:null,
+    }});
+    expect((await titles()).find(c=>c.id===old.id)?.employer).toBeUndefined();
+    expect((await titles()).find(c=>c.id===director.id)?.employer?.id).toBe(keep);
   });
 });

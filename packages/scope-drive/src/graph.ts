@@ -1260,7 +1260,6 @@ export const graphHandlers = {
 
   'drive/remove-graph-entity': async (ctx, { entityId, expected, undo }) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write));
-    const checkTitles = titleGuard(ctx,[],[entityId]);
     if (undo) {
       const row = ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ? AND removal_id = ? AND actor_id = ?',
         [entityId, expected, ctx.principal])[0];
@@ -1270,8 +1269,10 @@ export const graphHandlers = {
         "SELECT * FROM graph_claims WHERE object_entity_id = ? AND status = 'accepted'", [entityId])) {
         if (replacements(ctx, { ...claim, status: 'suggested' }).length) throw editConflict();
       }
+      // A hidden person must not block an employer merge and reveal their existence.
+      // Always restore people and employers with their titles intact. Any conflicts
+      // become visible on the profile, where the person can resolve them.
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
-      checkTitles();
       return {};
     }
     const readable = readability(ctx);
@@ -1284,6 +1285,7 @@ export const graphHandlers = {
         ORDER BY predicate, ingest_time DESC, id`, [entityId, entityId])) if (await readable(c.file_id)) claims.push(c);
     if (expected !== await removalToken(entity, claims)) throw editConflict();
     const undoId = ulid();
+    const checkTitles = titleGuard(ctx,[],[entityId]);
     ctx.sql.exec('INSERT INTO graph_removals (entity_id,removal_id,actor_id) VALUES (?,?,?)', [entityId, undoId, ctx.principal]);
     checkTitles();
     return { undoId };
