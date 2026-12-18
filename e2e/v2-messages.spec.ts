@@ -309,7 +309,12 @@ const owned = [
   { ...sources[1]!, account_label: '@ada-example · example-garden' },
 ];
 const shot = async (page: Page, name: string) => {
-  if (process.env.V2_SHOTS) await connection(page, 'GitHub').screenshot({ path: process.env.V2_SHOTS + '/github-' + name + '-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
+  if (!process.env.V2_SHOTS) return;
+  // Tall enough to need no scrolling, so the sticky header covers nothing.
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width, height: 2600 });
+  await connection(page, 'GitHub').screenshot({ path: process.env.V2_SHOTS + '/github-' + name + '-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
+  await page.setViewportSize(size);
 };
 const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 
