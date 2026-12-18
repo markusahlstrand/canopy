@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, Plug, ArrowLeft } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { SearchButton } from './palette/search-button';
 import { navigate, useLocation } from './route';
 
-/** The sections in the sidebar, in order. Settings is reached from the account menu. */
+/** The sections in the sidebar, in order: the daily ones, then where things come from. Settings is in the account menu. */
 const links = [
   ['my-day', 'My Day', Sun],
   ['inbox', 'Inbox', Inbox],
@@ -13,6 +13,7 @@ const links = [
   ['tasks', 'Tasks', ListChecks],
   ['documents', 'Documents', Files],
   ['memory', 'Memory', Brain],
+  ['connections', 'Connections', Plug],
 ] as const;
 /** Every section's title by its place in the address. */
 export const titles = new Map<string, string>([...links.map(([path, label]) => [path, label] as const), ['settings', 'Settings']]);
@@ -27,11 +28,13 @@ type Props = {
   onFilter?: (filter: string) => void;
   onSearch?: () => void;
   sort?: ReactNode;
+  /** How many spaces need a new sign-in, shown beside Connections. */
+  attention?: number;
   account: ReactNode;
   children: ReactNode;
 };
 /** The sidebar and top bar around the page, the same while Canopy opens as once it has. */
-export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, account, children }: Props) {
+export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, attention = 0, account, children }: Props) {
   const brand = (
     <>
       <img src="/favicon.svg" width="32" height="32" alt="" />
@@ -75,6 +78,7 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, ac
         {links.map(([path, label, Icon]) => (
           <a
             key={path}
+            className={path === 'connections' ? 'apart' : undefined}
             href={left?.(path) ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
             aria-current={page === path ? 'page' : undefined}
             onClick={(e) => {
@@ -85,6 +89,13 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, ac
           >
             <Icon size={19} aria-hidden />
             {label}
+            {path === 'connections' && attention > 0 && (
+              <span className="attention" title="Needs a new sign-in">
+                <span className="wa-visually-hidden">
+                  , {attention} {attention === 1 ? 'needs' : 'need'} a new sign-in
+                </span>
+              </span>
+            )}
           </a>
         ))}
       </div>

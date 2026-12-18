@@ -1,22 +1,27 @@
-import { useEffect, useId } from 'react';
-import { Check, Database, ExternalLink, Plug, UserRound } from 'lucide-react';
-import { reads, useActive, useReads, type SectionProps } from '../data';
-import { Loading, ReadError } from '../ui';
+import { useId } from 'react';
+import { Check, Plug, UserRound } from 'lucide-react';
+import type { SectionProps } from '../data';
+import { SectionLink } from '../ui';
 import { useAppearanceControl, type Density, type Mode } from '../appearance';
 import { THEMES, isDarkOnly, type ThemeId } from '../themes';
-import { spaceLink } from '../../space-navigation';
-import { CONNECTIONS } from './connections';
 import './style.css';
 
 /**
- * Settings: how Canopy looks, where each space's files come from, and who is signed in.
+ * Settings: how Canopy looks and who is signed in. What Canopy is connected to has its own page.
  * Only settings that exist elsewhere already are here; language and start page are not yet.
  */
-export default function Settings({ visible, name, email }: SectionProps) {
+export default function Settings({ name, email }: SectionProps) {
   return (
     <div className="settings-page">
       <Appearance />
-      <DataSources visible={visible} />
+      <section aria-labelledby="settings-connections" className="settings-group">
+        <h2 id="settings-connections">
+          <Plug size={19} aria-hidden /> Connections
+        </h2>
+        <p className="muted">
+          GitHub, Slack and the sources of your spaces have their own page. <SectionLink href="/v2/connections">Open Connections</SectionLink>
+        </p>
+      </section>
       <section aria-labelledby="settings-account" className="settings-group">
         <h2 id="settings-account">
           <UserRound size={19} aria-hidden /> Account
@@ -149,82 +154,5 @@ function Choice<T extends string>(props: {
       </div>
       {note && <small>{note}</small>}
     </fieldset>
-  );
-}
-
-const PROVIDERS: Record<string, string> = {
-  'canopy.a3doc': 'a3doc',
-  'canopy.qonto': 'Qonto',
-  'canopy.s3': 'S3 storage',
-  'canopy.synology': 'Synology NAS',
-  'canopy.github': 'GitHub repository',
-};
-const providerName = (id: string) => PROVIDERS[id] ?? id.replace(/^canopy\./, '');
-
-function DataSources({ visible }: { visible: SectionProps['visible'] }) {
-  const active = useActive();
-  const sources = useReads(visible, reads.getSource());
-  // Opened at one connection (the Inbox links to `#connection-github`): show it.
-  useEffect(() => {
-    if (!active || !location.hash.startsWith('#connection-')) return;
-    const frame = requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'start' }));
-    return () => cancelAnimationFrame(frame);
-  }, [active]);
-  return (
-    <section aria-labelledby="settings-sources" className="settings-group">
-      <h2 id="settings-sources">
-        <Database size={19} aria-hidden /> Data sources
-      </h2>
-      <h3>Spaces</h3>
-      <p className="muted">Where each space's files come from. Connect or change a source in the space's settings.</p>
-      <div className="panel">
-        {sources.map(({ space, data, error, loading }) => {
-          // Optional until the generated client has it everywhere (as in Inbox).
-          const status = data as (typeof data & { signIn?: { reason: string } }) | undefined;
-          const source = status?.source;
-          return (
-            <div className="row" key={space.site.slug}>
-              <span className="grow">
-                {space.site.name}
-                <small>
-                  {error
-                    ? null
-                    : loading && !data
-                      ? <Loading as="text">Loading sources…</Loading>
-                      : source
-                        ? [providerName(source.provider), source.account, source.folder].filter(Boolean).join(' · ')
-                        : 'Stored in Canopy'}
-                </small>
-                {status?.signIn && <small className="warning">Needs a new sign-in.</small>}
-                <ReadError space={space} name="Source" error={error} />
-              </span>
-              <a href={spaceLink(space.site.slug)} target="_blank" rel="noopener">
-                Manage in v1 <ExternalLink size={14} aria-hidden />
-                <span className="wa-visually-hidden"> ({space.site.name}, opens a new tab)</span>
-              </a>
-            </div>
-          );
-        })}
-        {!visible.length && <div className="row muted">No spaces in this view.</div>}
-      </div>
-      <h3>
-        <Plug size={17} aria-hidden /> Your connections
-      </h3>
-      {CONNECTIONS.length ? (
-        CONNECTIONS.map(({ id, name, about, Panel }) => (
-          <section key={id} id={'connection-' + id} aria-label={name} className="panel connection">
-            <div className="row">
-              <span className="grow">
-                {name}
-                <small>{about}</small>
-              </span>
-            </div>
-            <Panel active={active} />
-          </section>
-        ))
-      ) : (
-        <p className="muted">Accounts you connect for yourself, such as GitHub and Slack, will be listed here.</p>
-      )}
-    </section>
   );
 }

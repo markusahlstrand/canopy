@@ -10,7 +10,7 @@ import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
 import { Active, Space, type SectionProps } from './data';
-import { navigate, readLocation, useLocation, RouteContext } from './route';
+import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
 import { Unavailable } from './ui';
@@ -28,10 +28,15 @@ const sections = {
   tasks: () => import('./tasks'),
   documents: () => import('./documents'),
   memory: () => import('./memory'),
+  connections: () => import('./connections'),
   settings: () => import('./settings'),
 };
 const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(load)] as const);
-const places = Array.from(titles, ([path, label]) => ({ path, label }));
+// What people look for when they mean Connections.
+const ALSO: Record<string, string[]> = {
+  connections: ['Connect', 'Data sources', 'GitHub', 'Slack', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS'],
+};
+const places = Array.from(titles, ([path, label]) => ({ path, label, also: ALSO[path] }));
 type Login = Awaited<ReturnType<typeof whoami>>;
 
 function App({ login, spaces }: { login: Login; spaces: Space[] }) {
@@ -92,6 +97,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       filter={filter}
       onFilter={setFilter}
       onSearch={() => palette.setOpen(true)}
+      attention={visible.filter((s) => s.needsSignIn).length}
       sort={<SortSpaces spaces={spaces} groupsForViewer={groups} open={sorting} onToggle={() => setSorting(!sorting)} />}
       account={
           <sub-user-menu
@@ -157,7 +163,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
                   <Suspense fallback={<SectionLoading section={name} />}>
-                    <Section visible={visible} day={day} name={session.display} email={session.email ?? undefined} />
+                    <Section visible={visible} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
                   </Suspense>
                 </RouteContext.Provider>
               </Active.Provider>
@@ -179,6 +185,9 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   );
 }
 document.documentElement.classList.add('canopy');
+followMoved();
+// Listens before the page does, so the page never sees the old address.
+addEventListener('popstate', followMoved);
 // The last appearance chosen in this browser, until sign-in says whose it is.
 applyAppearance(readAppearance());
 // The page comes with a still copy of the frame. If its skeleton has faded in, ours takes over at once.

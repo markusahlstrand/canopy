@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CircleCheck, Sunrise, ChevronRight } from 'lucide-react';
 import { addDays, formatLongDay, formatTime, localDateOf, touches } from '../../schedule-dates';
 import { flowDeliveries, type DeliveryView } from '../../api';
-import { useReads, reads, useActive, type SectionProps, type Space } from '../data';
+import { useReads, useSources, reads, useActive, type SectionProps, type Space } from '../data';
 import { ReadError, Empty, Pending } from '../ui';
 import { accent } from '../space-color';
 import TaskSection from '../tasks';
@@ -19,6 +19,8 @@ const Decisions = import.meta.glob<{ Decisions: React.ComponentType<Pick<Section
 
 type Agenda = ReturnType<typeof useAgenda>;
 function useAgenda(visible: Space[], day: string) {
+  // For the sign beside Connections; asked together with the day, so it costs no request of its own.
+  useSources(visible);
   const rows = useReads(visible, reads.calendar({ from: addDays(day, -1), to: addDays(day, 2) }));
   const events = rows
     .flatMap(({ space: s, data }) => (data?.events ?? []).filter((e) => touches(e, day)).map((e) => ({ e, s })))

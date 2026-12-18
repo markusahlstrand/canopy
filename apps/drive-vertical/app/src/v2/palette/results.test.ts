@@ -84,6 +84,13 @@ describe('grouping results', () => {
     expect(groups.find((g) => g.key === 'memory')).toMatchObject({ total: 8, items: { length: PER_GROUP } });
   });
 
+  it('finds a page by what is on it, from two letters', () => {
+    const pages = [{ path: 'connections', label: 'Connections', also: ['GitHub', 'a3doc'] }];
+    expect(find('git', {}, pages)[0]!.items.map((i) => i.href)).toEqual(['/v2/connections']);
+    expect(find('A3', {}, pages)[0]!.items).toHaveLength(1);
+    expect(find('g', {}, pages)).toEqual([]);
+    expect(find('hub', {}, pages)).toEqual([]);
+  });
   it('offers the pages before anything is typed, and searches nothing for a single letter', () => {
     const pages = [{ path: 'my-day', label: 'My Day' }, { path: 'calendar', label: 'Calendar' }];
     expect(find('', {}, pages)[0]!.items.map((i) => i.href)).toEqual(['/v2', '/v2/calendar']);

@@ -205,6 +205,7 @@ const whoamiWithoutStaleSpace = async (): ReturnType<typeof whoami> => {
     url.searchParams.delete('folder');
     url.searchParams.delete('file');
     url.searchParams.delete('view');
+    url.searchParams.delete('settings');
     window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
     return me;
   } catch (retry: unknown) {

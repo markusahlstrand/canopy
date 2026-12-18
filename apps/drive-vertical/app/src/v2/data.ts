@@ -1,11 +1,11 @@
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { connect, type ReadOf } from '@substrat-run/app-client';
-import { ApiError, createClient, type DriveClient } from './api.generated';
+import { ApiError, createClient, reads, type DriveClient } from './api.generated';
 import type { Site } from '../api';
-export { reads } from './api.generated';
+export { reads };
 
-// `name` is the signed-in person's display name, for greetings only.
-export type SectionProps = { visible: Space[]; day: string; name?: string; email?: string };
+// `name` is the signed-in person's display name, for greetings only. `current` is the space v1 has open, whatever the sidebar shows.
+export type SectionProps = { visible: Space[]; day: string; name?: string; email?: string; current?: Space };
 export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
@@ -30,6 +30,8 @@ export class Space {
   private listeners = new Set<() => void>();
   private queues = new Map<string, { pending: ReadonlyMap<string, Change> }>();
   viewer?: string;
+  /** Its file source needs a person to sign in again, as last read by any section. */
+  needsSignIn = false;
   get unsaved() {
     return [...this.queues.values()].some((q) => q.pending.size);
   }
@@ -175,6 +177,23 @@ export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
 }
 export function useRead<T>(space: Space, query: ReadOf<T>, pages = 1) {
   return useReads([space], query, pages)[0]!;
+}
+
+/** Each space's file source. Whoever reads it also keeps the sign beside Connections up to date. */
+export function useSources(spaces: Space[]) {
+  const active = useActive();
+  const rows = useReads(spaces, reads.getSource());
+  useEffect(() => {
+    // A section kept behind another holds an older answer, which must not win over the one on screen.
+    if (!active) return;
+    for (const { space, data, denied } of rows) {
+      const needs = !!(data?.source && data.signIn);
+      if ((!data && !denied) || space.needsSignIn === needs) continue;
+      space.needsSignIn = needs;
+      space.emit();
+    }
+  });
+  return rows;
 }
 
 export class Queue<C extends Change> {

@@ -3,7 +3,7 @@ import { syncMessages } from '../../api';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useActive, useRead } from '../data';
 import { navigate, useRoute } from '../route';
-import { Empty, Loading, ReadError, SidePanel } from '../ui';
+import { Empty, Loading, ReadError, SectionLink, SidePanel } from '../ui';
 import { reason } from './approvals';
 import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
@@ -26,30 +26,15 @@ const nextOf = (data: unknown): string | null =>
 const PAGE = 20;
 const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull request', discussion: 'Discussion', thread: 'Thread' };
 
-/**
- * A link to Settings → Your connections, where GitHub and Slack accounts are connected and
- * disconnected. The Inbox only shows what they brought in.
- */
-function ConnectionsLink({ provider = 'github', children }: { provider?: string; children: ReactNode }) {
-  return (
-    <a
-      href={'/v2/settings#connection-' + provider}
-      onClick={(e) => {
-        // A click with a modifier opens Settings where the browser would (a new tab, a window).
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        e.preventDefault();
-        navigate(e.currentTarget.href);
-      }}
-    >
-      {children}
-    </a>
-  );
-}
+/** A link to Connections, where GitHub and Slack accounts are connected and disconnected. */
+const ConnectionsLink = ({ provider = 'github', children }: { provider?: string; children: ReactNode }) => (
+  <SectionLink href={'/v2/connections#connection-' + provider}>{children}</SectionLink>
+);
 
 /**
  * The person's own conversations from GitHub and Slack, kept in their inbox: a space only they read.
  * Each account is shown apart, with who it reads as, and nothing here is ever shared: a private
- * repo's or channel's thread carries a lock. Accounts are connected in Settings.
+ * repo's or channel's thread carries a lock. Accounts are connected in Connections.
  */
 export function Messages() {
   const active = useActive();
@@ -63,7 +48,7 @@ export function Messages() {
       ) : inbox === null ? (
         <p>
           Bring your GitHub issues, pull requests and discussions and your Slack conversations here. They stay yours:
-          nobody else in Canopy can read them. <ConnectionsLink>Connect GitHub or Slack in Settings</ConnectionsLink>
+          nobody else in Canopy can read them. <ConnectionsLink>Connect GitHub or Slack in Connections</ConnectionsLink>
         </p>
       ) : inbox && !inbox.ready ? (
         <Empty>Setting up your inbox…</Empty>
@@ -128,10 +113,10 @@ function Conversations({ slug }: { slug: string }) {
       ) : (
         <p className="connections-link">
           {list.length || !sources.data ? (
-            <ConnectionsLink>Connect or disconnect accounts in Settings</ConnectionsLink>
+            <ConnectionsLink>Connect or disconnect accounts in Connections</ConnectionsLink>
           ) : (
             <>
-              No account connected yet. <ConnectionsLink>Connect GitHub or Slack in Settings</ConnectionsLink>
+              No account connected yet. <ConnectionsLink>Connect GitHub or Slack in Connections</ConnectionsLink>
             </>
           )}
         </p>

@@ -1,8 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../api';
 import { spaceLink } from '../../space-navigation';
-import { reads, useActive, useReads, type Space } from '../data';
-import { Loading, ReadError, SpaceLabel } from '../ui';
+import { reads, useActive, useReads, useSources, type Space } from '../data';
+import { Loading, ReadError, SectionLink, SpaceLabel } from '../ui';
 import { outcome, reason, subscribe } from './approvals';
 
 function OpenSpace({ space }: { space: Space }) {
@@ -121,7 +121,7 @@ function Address({ space }: { space: Space }) {
 }
 
 export function Attention({ visible }: { visible: Space[] }) {
-  const sources = useReads(visible, reads.getSource());
+  const sources = useSources(visible);
   const { revision } = useSyncExternalStore(subscribe, outcome);
   const failures = useLookup(
     () => flowDeliveries({ state: 'failed', limit: 200 }),
@@ -135,23 +135,21 @@ export function Attention({ visible }: { visible: Space[] }) {
         <div className="panel">
           {sources.map(({ space, data, error }) => {
             if (error) return <ReadError key={space.site.slug} space={space} name="Connected source" error={error} />;
-            // Optional until #455 updates the generated client.
-            const status = data as (typeof data & { signIn?: { reason: string }; waiting?: number }) | undefined;
-            if (!status?.source || !status.signIn) return null;
+            if (!data?.source || !data.signIn) return null;
             return (
               <div className="row" key={space.site.slug}>
                 <div className="grow">
                   <SpaceLabel space={space} />
                   <div>
-                    {status.source.account} needs a new sign-in.{' '}
-                    {!!status.waiting && (
+                    {data.source.account} needs a new sign-in.{' '}
+                    {!!data.waiting && (
                       <>
                         {' '}
-                        {status.waiting} {status.waiting === 1 ? 'send' : 'sends'} waiting.
+                        {data.waiting} {data.waiting === 1 ? 'send' : 'sends'} waiting.
                       </>
                     )}
                   </div>
-                  <OpenSpace space={space} /> and sign in again in Space settings.
+                  <SectionLink href={'/v2/connections#source-' + space.site.slug}>See it in Connections</SectionLink>
                 </div>
               </div>
             );
