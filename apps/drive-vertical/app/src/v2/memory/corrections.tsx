@@ -72,7 +72,7 @@ export function Corrections({ children, missing }: { children: ReactNode; missin
 }
 
 type Edit = Parameters<DriveClient['correctGraphFact']>[0]['edit'];
-function useCorrection(space: Space, fileId: string) {
+export function useCorrection(space: Space, fileId: string) {
   const remember = useContext(Receipts);
   const { run, busy, status } = useWrite(space);
   function save(edit: Edit, message: string, close: () => void) {
