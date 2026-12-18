@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { v2Menu } from './support';
+import { signIn, upload, v2Menu } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 // Invented spaces, files, people, events and messages.
@@ -302,6 +302,26 @@ test('it keeps still for someone who asked for less motion', async ({ page }) =>
   await page.goto('/v2');
   await opener(page).click();
   expect(await dialog(page).evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
+});
+
+test('the real worker finds a document, a task and an event, and says when it cannot answer', async ({ page }, info) => {
+  const word = 'Quince' + Date.now().toString(36) + info.project.name;
+  await signIn(page);
+  await upload(page, word + '-notes.txt', 'Synthetic notes');
+  const post = async (path: string, data: object) =>
+    expect((await page.request.post('/api' + path, { data, headers: { origin: new URL(page.url()).origin } })).ok()).toBe(true);
+  await post('/tasks', { title: 'Prune the ' + word });
+  const start = new Date(Date.now() + 86_400_000);
+  await post('/events', { title: word + ' tasting', allDay: false, start: start.toISOString(), end: new Date(+start + 3_600_000).toISOString(), timeZone: 'UTC' });
+  await page.goto('/v2');
+  await opener(page).click();
+  await box(page).fill(word);
+  for (const name of [word + '-notes.txt', 'Prune the ' + word, word + ' tasting'])
+    await expect(page.getByRole('option', { name: new RegExp('^' + name) })).toBeVisible();
+  await expect(dialog(page).getByRole('alert')).toBeHidden();
+  // This install has no model. The refusal is the route's own, word for word.
+  await page.getByRole('option', { name: /Ask Canopy/ }).click();
+  await expect(asking(page).getByText('The assistant is not available on this install.').first()).toBeVisible();
 });
 
 const themes = process.env.V2_SHOTS ? ['canopy', 'paper', 'crisp', 'night', 'meadow'] : [];

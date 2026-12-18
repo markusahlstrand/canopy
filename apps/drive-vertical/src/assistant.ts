@@ -329,8 +329,11 @@ export interface AssistantSession {
   model: AssistantModel;
 }
 
-/** Often enough that a closed connection is noticed within seconds, and a run in silence is not cut off. */
-const HEARTBEAT_MS = 5_000;
+/**
+ * The runtime finds out that a connection has closed by writing to it, on the second write. A
+ * second between them ends a stopped run within about two, and keeps a long silence from being cut off.
+ */
+const HEARTBEAT_MS = 1_000;
 
 /**
  * A run as server-sent events, each one an `AssistantStreamEvent`. The steps and the sources are
