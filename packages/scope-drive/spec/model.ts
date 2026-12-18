@@ -34,7 +34,7 @@ export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './graph.js';
 export * from './names.js';
-import { factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
+import { documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {
   calendarEvent, calendarWindow, createEventInput, createTaskInput, createTaskListInput, listSuggestions, task, taskList, taskSettings, updatedTask,
@@ -1259,7 +1259,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Read the graph claims read from a file',
     permission: { key: 'drive:read', entity: 'file', idFrom: 'fileId' },
     input: z.object({ fileId: z.string() }),
-    output: z.object({ claims: z.array(graphClaim), canWrite: z.boolean() }),
+    output: z.object({ claims: z.array(graphClaim), readings: z.array(documentReading), canWrite: z.boolean() }),
     http: { method: 'GET', path: '/files/{fileId}/graph' },
   },
   /** Accept or reject suggestions read from a file. Accepting makes them facts; rejecting keeps them from being asked again. */

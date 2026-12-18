@@ -1,3 +1,4 @@
+import { DocumentReadings } from '../../document-readings';
 import { Access } from './access';
 import { SourceNote } from './source';
 import { Actions } from './actions';
@@ -248,7 +249,6 @@ function Comments({ space, file }: Props) {
 function Related({ space, file, canWrite }: Props) {
   const fileId = file.id;
   const links = useRead(space, reads.fileTasks({ fileId }));
-  const graph = useRead(space, reads.fileGraph({ fileId }));
   const { run, status, busy } = useWrite(space);
   const [choose, set] = useState(false);
   const writable = canWrite && links.data?.canWrite;
@@ -293,26 +293,6 @@ function Related({ space, file, canWrite }: Props) {
         )}
         {status}
       </details>
-      <details className="panel">
-        <summary>Graph evidence</summary>
-        <ReadError space={space} name="Graph" error={graph.error} />
-        {graph.data && !graph.data.claims.length && <p>No claims for this file</p>}
-        {graph.data?.claims.map((claim) => {
-          const label = (node: typeof claim.subject) =>
-            node.kind === 'entity' ? node.entity.name : node.kind === 'document' ? node.name : node.display;
-          return (
-            <div className="editor" key={claim.id}>
-              <strong>
-                {label(claim.subject)} · {claim.predicate} · {label(claim.object)}
-              </strong>
-              {claim.quote && <q>{claim.quote}</q>}
-              <small>
-                {claim.status} · Version {claim.versionId} · {timestamp(claim.ingestTime)}
-              </small>
-            </div>
-          );
-        })}
-      </details>
     </>
   );
 }
@@ -348,6 +328,7 @@ function TaskPicker({
 export function FileView(props: Props) {
   const { space, file, version, canWrite } = props;
   const fileId = file.id;
+  const graph = useRead(space, reads.fileGraph({ fileId }));
   const details = useRead(space, reads.fileDetails({ fileId }));
   const source = useRead(space, reads.getSource());
   const { run, busy, status } = useWrite(space);
@@ -369,6 +350,12 @@ export function FileView(props: Props) {
       <ReadError name="Source" space={space} error={source.error} />
       {canWrite && !source.error && source.data?.source === null && <Actions item={file} space={space} />}
       {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
+      {!graph.error && version && (
+        <DocumentReadings
+          className="panel editor"
+          readings={graph.data?.readings?.filter((r) => r.versionId === version.id) ?? []}
+        />
+      )}
       <ReadError space={space} name="Details" error={details.error} />
       <details className="panel">
         <summary>Details</summary>
@@ -422,6 +409,26 @@ export function FileView(props: Props) {
       <Access inherited space={space} id={file.folder_id} />
       <Comments {...props} />
       <Related {...props} />
+      <details className="panel">
+        <summary>Graph evidence</summary>
+        <ReadError space={space} name="Graph" error={graph.error} />
+        {graph.data && !graph.data.claims.length && <p>No claims for this file</p>}
+        {graph.data?.claims.map((claim) => {
+          const label = (node: typeof claim.subject) =>
+            node.kind === 'entity' ? node.entity.name : node.kind === 'document' ? node.name : node.display;
+          return (
+            <div className="editor" key={claim.id}>
+              <strong>
+                {label(claim.subject)} · {claim.predicate} · {label(claim.object)}
+              </strong>
+              {claim.quote && <q>{claim.quote}</q>}
+              <small>
+                {claim.status} · Version {claim.versionId} · {timestamp(claim.ingestTime)}
+              </small>
+            </div>
+          );
+        })}
+      </details>
     </>
   );
 }
