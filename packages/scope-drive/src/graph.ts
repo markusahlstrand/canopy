@@ -28,7 +28,7 @@ import { assertAllowed, ulid, type OperationContext, type OperationHandler } fro
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -192,6 +192,10 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const head = heads.get(row.file_id);
     const editable = head && (row.status === 'accepted' || (row.version_id === head &&
       (row.status === 'suggested' || row.decided_by === 'earlier:' + ctx.principal)));
+    const matchUndoId = editable && row.version_id === head && row.decided_by === 'auto:matched'
+      ? ctx.sql.query<{ group_id: string }>(
+        "SELECT group_id FROM graph_edits WHERE file_id=? AND claim_id=? AND actor=? AND action='match' AND undone_at IS NULL",
+        [row.file_id, row.id, ctx.principal])[0]?.group_id : undefined;
     const prior = mode === 'profile' ? [] : replacements(ctx, row);
     const visible: ClaimRow[] = [];
     for (const other of prior) if (await readable(other.file_id)) visible.push(other);
@@ -202,6 +206,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
+      ...(matchUndoId ? { matchUndoId } : {}),
       ...(editable ? { editToken: await reviewToken(row, [], head), currentVersionId: head } : {}),
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
@@ -213,6 +218,48 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
 }
 
 /** A file's claims worth showing: this version's open ones, and everything decided. */
+// A locality is a display decision, never an entity mutation. Keep ambiguous
+// places, manual entries and venues with independent evidence. Fail open on
+// very large profiles rather than hiding a venue on partial evidence.
+function reviewPolicy(ctx: OperationContext, readable = readability(ctx)) {
+  const known = new Map<string, boolean>();
+  async function locality(place: EntityRow) {
+    const rows = ctx.sql.query<ClaimRow>(
+      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
+        AND ${visibleClaim}`, [place.id, place.id]);
+    let evidence = 0;
+    let geographic = looksLikeStreet(place.name);
+    for (const c of rows) {
+      if (!await readable(c.file_id)) continue;
+      if (++evidence > 100 || c.subject_id === place.id || c.extracted_by?.startsWith('manual:') ||
+          !['location', 'mentions'].includes(c.predicate)) return false;
+      if (geographic || localityEvidence(place.name, c.quote ?? '')) {
+        geographic = true;
+        continue;
+      }
+      if (c.predicate !== 'location') continue;
+      const addresses = ctx.sql.query<ClaimRow>(
+        `SELECT * FROM graph_claims WHERE file_id = ? AND version_id = ? AND subject_id = ?
+          AND predicate = 'address' AND ${visibleClaim}`, [c.file_id, c.version_id, c.subject_id]);
+      geographic = addresses.some(a => localityEvidence(place.name, '', a.object_value ?? ''));
+    }
+    return geographic;
+  }
+  async function geographic(id: string) {
+    if (!known.has(id)) {
+      const place = canonicalEntity(ctx, id);
+      known.set(id, !!place && place.type === 'Place' && await locality(place));
+    }
+    return known.get(id)!;
+  }
+  async function skip(c: ClaimRow) {
+    return c.status === 'suggested' && (
+      (c.predicate === 'jobTitle' && documentRole(c.object_value ?? '')) ||
+      (c.predicate === 'location' && !!c.object_entity_id && await geographic(c.object_entity_id)));
+  }
+  return { geographic, skip };
+}
+
 async function fileClaims(ctx: OperationContext, fileId: string, currentVersion: string) {
   const rows = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE file_id = ? AND ${retained()} AND (status <> 'superseded' OR ${historyClaim} OR decided_by LIKE 'source:%')
@@ -224,7 +271,9 @@ async function fileClaims(ctx: OperationContext, fileId: string, currentVersion:
   // even between a new upload and the next extraction. Never issue review tokens for them.
   const readings: DocumentReading[] = [];
   const claims: ClaimRow[] = [];
+  const policy = reviewPolicy(ctx);
   for (const row of rows) {
+    if (await policy.skip(row)) continue;
     if (row.status !== 'suggested' || !isDocumentField(row.predicate)) {
       claims.push(row);
     } else if (row.version_id === currentVersion && row.object_value != null) {
@@ -344,7 +393,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     const after: ClaimRow = JSON.parse(snapshot.after_json);
     // Merges move endpoints in place. Undoing an earlier decision restores only
     // decision fields and must keep the new canonical endpoints.
-    if (after.decided_by === 'earlier:' + ctx.principal) {
+    if (after.decided_by === 'earlier:' + ctx.principal || after.decided_by === 'auto:matched') {
       if (current.status !== after.status || current.decided_by !== after.decided_by ||
           current.decided_at !== after.decided_at || current.version_id !== after.version_id) {
         if (optional) continue;
@@ -414,6 +463,7 @@ export const graphHandlers = {
     // that normalise. Anything else is the model guessing, and a guess is dropped.
     type Valid = { subject: string; predicate: string; object: { ref: string } | { kind: ValueKind; value: string }; quote: string | null; confidence: number | null };
     const valid: Valid[] = [];
+    const streets: (Valid & { object: { kind: 'text'; value: string } })[] = [];
     for (const c of input.claims) {
       const subjectType: SubjectType | undefined = c.subject === DOCUMENT ? 'Document' : extracted.get(c.subject)?.type;
       if (!subjectType) { dropped++; continue; }
@@ -422,6 +472,10 @@ export const graphHandlers = {
       if ('ref' in c.object) {
         const target = extracted.get(c.object.ref);
         if (!target || c.object.ref === c.subject || !factObject(subjectType, c.predicate, { entity: target.type })) { dropped++; continue; }
+        if (c.predicate === 'location' && looksLikeStreet(target.name)) {
+          streets.push({ subject: c.subject, predicate: 'address', object: { kind: 'text', value: target.name }, quote, confidence });
+          continue;
+        }
         valid.push({ subject: c.subject, predicate: c.predicate, object: { ref: c.object.ref }, quote, confidence });
       } else {
         const object = factObject(subjectType, c.predicate, c.object);
@@ -464,6 +518,28 @@ export const graphHandlers = {
       if (!removed(ctx, id)) resolved.set(ref, id);
     }
 
+    // A street-shaped location is a fallback. Resolve identity first so
+    // order and duplicate refs cannot manufacture a competing address.
+    const canRead = readability(ctx);
+    for (const street of streets) {
+      const id = resolved.get(street.subject);
+      if (!id) continue;
+      const matches = (value: string) => compareAddresses(street.object.value, value).match !== 'different';
+      if (valid.some(c => c.predicate === 'address' && resolved.get(c.subject) === id &&
+          'value' in c.object && matches(c.object.value))) continue;
+      let covered = false;
+      for (const existing of ctx.sql.query<ClaimRow>(
+        `SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate='address'
+          AND status='accepted' AND ${retained()}`, [id])) {
+        if (existing.object_value && existing.object_value !== street.object.value &&
+            matches(existing.object_value) && await canRead(existing.file_id)) {
+          covered = true;
+          break;
+        }
+      }
+      if (!covered) valid.push(street);
+    }
+
     // Every entity the document names is at least mentioned by it — the edge that says which
     // documents a person or company appears in — unless a claim already ties the two.
     const tied = new Set(valid.filter((c) => c.subject === DOCUMENT && 'ref' in c.object).map((c) => (c.object as { ref: string }).ref));
@@ -475,6 +551,7 @@ export const graphHandlers = {
 
     const validTime = input.validTime && normalizeValue('date', input.validTime)?.value || null;
     let suggested = 0, corroborated = 0;
+    const locations: string[] = [];
     const seen = new Set<string>();
     for (const c of valid) {
       if ((c.subject !== DOCUMENT && !resolved.has(c.subject)) || ('ref' in c.object && !resolved.has(c.object.ref))) continue;
@@ -510,10 +587,15 @@ export const graphHandlers = {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [ulid(), subjectType, subjectId, c.predicate, objectEntity, objectKind, objectValue,
         input.fileId, input.versionId, c.quote, c.confidence, input.extractedBy, validTime, now, status, decidedBy, decidedBy ? now : null]);
-      if (status === 'suggested' && needsReview(c.predicate)) suggested++;
+      if (status === 'suggested' && needsReview(c.predicate)) {
+        if (c.predicate === 'location' && objectEntity) locations.push(objectEntity);
+        else if (c.predicate !== 'jobTitle' || !documentRole(objectValue ?? '')) suggested++;
+      }
       if (status === 'accepted') corroborated++;
     }
     pruneEntities(ctx);
+    const policy = reviewPolicy(ctx);
+    for (const id of locations) if (!await policy.geographic(id)) suggested++;
     return { suggested, corroborated, dropped, entities: created };
   },
 
@@ -666,6 +748,22 @@ export const graphHandlers = {
         [ctx.principal, now, row.subject_type, row.subject_id, row.predicate, claimId, row.object_entity_id, row.object_value]);
       }
     }
+    if (decision === 'accept' && changed) {
+      // Only exact, current entity statements. One bounded batch across the
+      // whole request, with independent receipts for other writable sources.
+      const candidates = ctx.sql.query<ClaimRow>(
+        `SELECT DISTINCT c.* FROM graph_claims a JOIN graph_claims c
+          ON c.subject_type = a.subject_type AND c.subject_id = a.subject_id AND c.predicate = a.predicate
+          AND c.object_entity_id IS a.object_entity_id AND c.object_value IS a.object_value
+          JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id
+          WHERE a.id IN (SELECT value FROM json_each(?)) AND a.subject_type = 'entity' AND a.status = 'accepted'
+            AND c.status = 'suggested' AND f.state = 'live' LIMIT 100`, [JSON.stringify([...selection.keys()])]);
+      for (const c of candidates) {
+        if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+        ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+        journal(ctx, 'match', new Map([[c.id, c]]));
+      }
+    }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
@@ -680,6 +778,7 @@ export const graphHandlers = {
     const limit = input.limit ?? 50;
     const readable = readability(ctx);
     const out: ClaimRow[] = [];
+    const policy = reviewPolicy(ctx, readable);
     // Bounded, like search: a reader who can see none of it does O(1) work, not a walk of the space.
     const page = 200;
     for (let offset = 0; offset < 1000 && out.length < limit; offset += page) {
@@ -707,7 +806,7 @@ export const graphHandlers = {
       );
       for (const row of rows) {
         if (out.length === limit) break;
-        if (await readable(row.file_id)) out.push(row);
+        if (await readable(row.file_id) && !await policy.skip(row)) out.push(row);
       }
       if (rows.length < page) break;
     }
@@ -792,7 +891,10 @@ export const graphHandlers = {
       .filter((c): c is NonNullable<typeof c> => !!c)
       .sort((a, b) => a.depth - b.depth || a.entity.name.localeCompare(b.entity.name));
 
-    return { entity: entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, claims) } : {}), claims: await viewClaims(ctx, claims, input.profile ? 'profile' : undefined),
+    const policy = reviewPolicy(ctx, readable);
+    const shown: ClaimRow[] = [];
+    for (const c of claims) if (!await policy.skip(c)) shown.push(c);
+    return { entity: entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, claims) } : {}), claims: await viewClaims(ctx, shown, input.profile ? 'profile' : undefined),
       appearances: await viewClaims(ctx, appearances, 'profile'), connections };
   },
 
@@ -819,7 +921,13 @@ export const graphHandlers = {
       if (seen) seen.files.add(r.file_id);
       else found.set(r.id, { row: r, files: new Set([r.file_id]) });
     }
-    const selected = [...found.values()].slice(0, input.limit ?? 200);
+    const policy = reviewPolicy(ctx, readable);
+    const selected = [];
+    for (const item of found.values()) {
+      if (item.row.type === 'Place' && await policy.geographic(item.row.id)) continue;
+      selected.push(item);
+      if (selected.length >= (input.limit ?? 200)) break;
+    }
     // Count automatic appearances only after readable evidence qualifies the entity.
     const mentions = ctx.sql.query<{ entity_id: string; file_id: string }>(
       `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
