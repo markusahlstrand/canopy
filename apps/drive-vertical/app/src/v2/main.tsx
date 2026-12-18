@@ -19,6 +19,9 @@ import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
+import { DocPanelProvider } from './document-panel/context';
+import { PanelLayout } from './document-panel/layout';
+import { withTarget } from './document-panel/address';
 import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
 // The code of each section, fetched when it is first opened.
 const sections = {
@@ -93,7 +96,11 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     <AppearanceContext.Provider value={appearance}>
     <Frame
       page={page}
-      left={(section) => visited.get(section)?.href}
+      // A section is returned to as it was, but without a document open beside it.
+      left={(section) => {
+        const href = visited.get(section)?.href;
+        return href && withTarget(href, null);
+      }}
       filter={filter}
       onFilter={setFilter}
       onSearch={() => palette.setOpen(true)}
@@ -142,6 +149,8 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           </sub-user-menu>
       }
     >
+      <DocPanelProvider spaces={spaces}>
+      <PanelLayout>
       <div className="page" id="page" tabIndex={-1}>
         <PageHead page={page} />
         {(sorting || unsaved || !titles.has(page)) && (
@@ -171,6 +180,8 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           );
         })}
       </div>
+      </PanelLayout>
+      </DocPanelProvider>
     </Frame>
     <Palette
       open={palette.open}

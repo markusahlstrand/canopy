@@ -7,9 +7,29 @@ import { editableTextMime, isLockedName } from '../../../../src/editable-text';
 import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../ui';
 import { useActive, type Space } from '../data';
+import { findQuote } from './quote';
 registerImageViewer();
-type Props = { file: File; version: FileVersion; space: Space };
-function TextBody({ file, version, space }: Props) {
+type Props = { file: File; version: FileVersion; space: Space; /** Text to find and mark in a text document: the quote a fact rests on. */ mark?: string };
+/** The text with the first place `quote` occurs marked. Else as it is. */
+function Marked({ text, quote }: { text: string; quote?: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const found = findQuote(text, quote);
+  // Scrolls only the box the text is in, never the page behind it.
+  useEffect(() => {
+    const mark = ref.current;
+    const box = mark?.closest<HTMLElement>('.doc-body') ?? mark?.closest<HTMLElement>('pre');
+    if (mark && box) box.scrollTop += mark.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 3;
+  }, [found?.[0]]);
+  if (!found) return <>{text}</>;
+  return (
+    <>
+      {text.slice(0, found[0])}
+      <mark ref={ref}>{text.slice(found[0], found[1])}</mark>
+      {text.slice(found[1])}
+    </>
+  );
+}
+function TextBody({ file, version, space, mark }: Props) {
   const active = useActive();
   const [body, set] = useState<{ text: string; truncated: boolean }>();
   const [error, fail] = useState('');
@@ -44,7 +64,9 @@ function TextBody({ file, version, space }: Props) {
       {/\.csv$/i.test(file.name) || version.mime.startsWith('text/csv') ? (
         <CsvTable text={body.text} />
       ) : (
-        <pre>{body.text}</pre>
+        <pre>
+          <Marked text={body.text} quote={mark} />
+        </pre>
       )}
     </>
   );
@@ -88,7 +110,11 @@ export function Preview(props: Props) {
         <ImageBody {...props} />
       ) : mime === 'application/pdf' ? (
         <object className="viewer" data={src} type="application/pdf" aria-label={file.name}>
-          Download to view this PDF.
+          This browser will not show the PDF here.{' '}
+          <a href={src} target="_blank" rel="noreferrer">
+            Open it in a new tab
+          </a>{' '}
+          or download it.
         </object>
       ) : mime.startsWith('audio/') ? (
         <audio controls preload="metadata" src={src} />

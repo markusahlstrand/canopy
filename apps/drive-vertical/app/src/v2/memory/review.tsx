@@ -13,7 +13,7 @@ import { EntityLink, Evidence, label, dateLabel, fieldLabel, matches, searchable
 import { changes, reviewedClaims, type useMemoryReview } from './model';
 import { newest, useCurrentEvidence } from './current-evidence';
 import { Spellings, variantQuestions } from './spellings';
-import { fileLink } from '../../file-links';
+import { claimSource, DocLink } from '../document-panel/context';
 
 const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Date unknown');
 function ComparisonValue({ space, claims }: Group) {
@@ -22,7 +22,9 @@ function ComparisonValue({ space, claims }: Group) {
   const evidence = claims.map((item) => (
     <div key={item.id} className="proof">
       {item.quote && !predicateById(item.predicate)?.sensitive && <q>{item.quote}</q>}
-      <a href={fileLink(item.fileId, space.site.slug)}>{item.fileName ?? 'Open document'}</a>
+      <DocLink space={space} source={claimSource(item)} sources={claims.map(claimSource)}>
+        {item.fileName ?? 'Open document'}
+      </DocLink>
       {claims.length > 1 && (
         <small>
           {documentDate(item)}
@@ -136,9 +138,9 @@ function Proposal({
         </>
       ) : (
         <>
-          <Evidence space={space} claim={proposal} />
+          <Evidence space={space} claim={proposal} among={[proposal, ...(sources?.slice(1) ?? [])]} />
           {sources?.slice(1).map((item) => (
-            <Evidence key={item.id} space={space} claim={item} sourceOnly />
+            <Evidence key={item.id} space={space} claim={item} sourceOnly among={[proposal, ...sources.slice(1)]} />
           ))}
         </>
       )}

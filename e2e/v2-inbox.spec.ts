@@ -294,7 +294,7 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   failed = true;
   await page.clock.fastForward(61000);
   await expect(page.getByText(/Delivery failed.*Folder removed/)).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Letter.pdf' })).toHaveAttribute('href', '/?site=studio&file=letter');
+  await expect(page.getByRole('link', { name: 'Letter.pdf' })).toHaveAttribute('href', '/v2/documents?space=studio&file=letter');
   const addresses = page.locator('.inbox-addresses');
   await expect(addresses).toContainText('letters@example.com');
   await expect(addresses).toContainText('@maple.example');
@@ -450,6 +450,17 @@ test('Inbox links address spellings across writable sources and keeps Undo after
   await field.blur();
   await expect(row.getByRole('button', { name: 'Replace current' })).toBeHidden();
   await capture('form');
+  // A document opened beside the form, and closed again, leaves the form as it was.
+  const evidence = page.getByRole('link', { name: 'Letter.pdf' }).first();
+  await evidence.click();
+  const panel = page.getByRole('complementary', { name: 'Document' });
+  await expect(panel).toBeVisible();
+  await expect(field).toHaveValue(preferred);
+  await expect(confirm).toBeEnabled();
+  await panel.getByRole('button', { name: 'Close' }).click();
+  await expect(panel).toHaveCount(0);
+  await expect(field).toHaveValue(preferred);
+  await expect(row.getByRole('checkbox', { checked: true })).toHaveCount(2);
   await confirm.click();
   await expect(row.getByText(/Suggestion · Could not refresh/)).toBeVisible();
   await expect(row.getByText(/Current evidence · Could not refresh/)).toBeVisible();

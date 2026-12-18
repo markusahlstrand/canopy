@@ -12,7 +12,7 @@ import {
 import { Employer } from './employer';
 import { Spellings } from './spellings';
 import { EditFact, SourceActions } from './corrections';
-import { fileLink } from '../../file-links';
+import { claimSource, DocLink } from '../document-panel/context';
 import { reads, useRead, type Space } from '../data';
 import { Loading, ReadError, Empty } from '../ui';
 import { dateLabel, displayName, EntityLink, fieldLabel, label, matches, searchable } from './evidence';
@@ -31,15 +31,19 @@ function byKey<T>(items: T[], key: (item: T) => string) {
 const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Document date unknown');
 const latest = (g: FactGroup) => g.claims[0]!;
 const status = { accepted: 'Verified', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
-function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
-  return <a href={fileLink(claim.fileId, space.site.slug)}>{claim.fileName ?? 'Open document'}</a>;
+function Source({ space, claim, among }: { space: Space; claim: GraphClaim; among?: GraphClaim[] }) {
+  return (
+    <DocLink space={space} source={claimSource(claim)} sources={among?.map(claimSource)}>
+      {claim.fileName ?? 'Open document'}
+    </DocLink>
+  );
 }
 
 function Proof({ space, claim: c, group }: { space: Space; claim: GraphClaim; group: FactGroup }) {
   const profile = useContext(ProfileContext);
   return (
     <div className="proof">
-      <Source space={space} claim={c} />
+      <Source space={space} claim={c} among={group.claims} />
       {c.quote && !predicateById(c.predicate)?.sensitive && <p>“{c.quote}”</p>}
       <small>
         Applied {c.validTime ? dateLabel(c.validTime) : 'date unknown'} · Recorded {dateLabel(c.ingestTime)}
@@ -243,7 +247,7 @@ export function Profile({
             ([c]) =>
               c && (
                 <div key={c.fileId} className="row">
-                  <Source space={space} claim={c} />
+                  <Source space={space} claim={c} among={sources.flatMap(([first]) => first ?? [])} />
                   <small>{documentDate(c)}</small>
                   {c.editToken && c.currentVersionId && (
                     <wa-button className="add-fact" size="small" appearance="outlined" onClick={() => add(c)}>
