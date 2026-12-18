@@ -148,6 +148,12 @@ function assignment(ctx: OperationContext, id: string) {
   return ctx.sql.query<Assignment>(`SELECT employer_entity_id,evidence_claim_id,actor,recorded_at
     FROM graph_job_context WHERE claim_id=?`, [id])[0] ?? null;
 }
+// Keep a dormant link for a later employment undo, without treating it as
+// an active employer when undoing this title edit.
+function titleSnapshot(ctx: OperationContext, row: ClaimRow) {
+  return { ...row, assignment: assignment(ctx,row.id), assignmentActive: !!employerId(ctx,row) };
+}
+
 function setAssignment(ctx: OperationContext, id: string, value: Assignment | null) {
   if (!value) ctx.sql.exec('DELETE FROM graph_job_context WHERE claim_id=?', [id]);
   else ctx.sql.exec(`INSERT OR REPLACE INTO graph_job_context
@@ -499,14 +505,16 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
         throw editConflict();
       }
     } else if (JSON.stringify(actual) !== JSON.stringify(after)) throw editConflict();
-    const before: (ClaimRow & { assignment?: Assignment | null }) | null = snapshot.before_json && JSON.parse(snapshot.before_json);
+    const before: (ClaimRow & { assignment?: Assignment | null; assignmentActive?: boolean }) | null = snapshot.before_json && JSON.parse(snapshot.before_json);
     if (before?.status === 'suggested' && !currentVersion(ctx, before)) {
       if (optional) continue;
       throw editConflict();
     }
     const equivalents = before?.predicate === 'address' && before.object_value
       ? (await addressBook(ctx, readable).group(before.object_value)).spellings : [];
-    if (before?.assignment) {
+    if (before?.assignment && before.assignmentActive === false &&
+        !claimById(ctx,before.assignment.evidence_claim_id)) throw editConflict();
+    if (before?.assignment && before.assignmentActive !== false) {
       const link = ctx.sql.query<{id:string}>(`SELECT id FROM graph_claims WHERE file_id=? AND subject_id=?
         AND predicate='worksFor' AND object_entity_id=? AND status='accepted' AND ${retained()}
         ORDER BY id=? DESC, id LIMIT 1`,
@@ -919,10 +927,7 @@ export const graphHandlers = {
           if (!(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
               expected.get(c.id) !== await reviewToken(ctx, c, [], headVersion(ctx,c.file_id))) throw editConflict();
         }
-        const before = new Map<string, ClaimRow & { assignment: Assignment | null }>(
-          prior.map(c => [c.id,{ ...c, assignment: assignment(ctx,c.id) }]));
-        const snapshot = { ...row, assignment: assignment(ctx,row.id) };
-        before.set(row.id, snapshot);
+        const before = new Map([row, ...prior].map(c => [c.id, titleSnapshot(ctx,c)]));
         for (const c of prior) ctx.sql.exec(
           "UPDATE graph_claims SET status='superseded', decided_by=?, decided_at=? WHERE id=?",
           [ctx.principal,ctx.now(),c.id]);
