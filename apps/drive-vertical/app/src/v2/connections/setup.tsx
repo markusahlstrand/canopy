@@ -3,6 +3,7 @@ import { ExternalLink } from 'lucide-react';
 import { ApiError, connectSource, isSourceMfa, type SourceMfa } from '../../api';
 import { emptyLogin, emptyQontoLogin, loginPayload, loginReady, qontoLoginReady } from '../../source-login';
 import { spaceSourceLink } from '../../space-navigation';
+import { ApiError as ReadRefused } from '../api.generated';
 import type { Space } from '../data';
 import { Confirm } from '../ui';
 import { useLeaveWarning } from '../unsaved';
@@ -10,7 +11,8 @@ import { placeOf, replacing, type SourceRead, type Target, type Warning } from '
 
 /** What went wrong, for the person who can do something about it. */
 export function problem(error: unknown): string {
-  if (!(error instanceof ApiError)) return 'Could not reach Canopy. Try again.';
+  // The reads before a change go through the generated client, which has an error class of its own.
+  if (!(error instanceof ApiError || error instanceof ReadRefused)) return 'Could not reach Canopy. Try again.';
   if (error.status === 401) return 'You are signed out of Canopy. Sign in again in another tab, then try again here.';
   if (error.status === 403) return 'Only someone who manages this space can change where its files come from.';
   return error.message || 'Something went wrong. Try again.';

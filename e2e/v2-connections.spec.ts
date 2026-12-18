@@ -399,6 +399,49 @@ test('syncs on request, and disconnects only after saying what stays', async ({ 
   expect(sent.map((s) => s.method + ' ' + s.path + ' ' + s.site)).toEqual(['POST /api/source/sync photos', 'POST /api/source/sync photos', 'DELETE /api/source photos', 'DELETE /api/source photos']);
 });
 
+test('a Canopy session that ended is said as such, and what was typed survives signing in again', async ({ page }) => {
+  const now = { ...connected };
+  await world(page, { sources: now, inbox: true });
+  const sent = await server(page, now, [
+    { json: {} },
+    () => {
+      delete now.photos;
+      return { status: 204 };
+    },
+  ]);
+  // Refuses the read that comes before each change, which the generated client makes.
+  let refusal = 401;
+  await page.route('**/api/source', (r) => (refusal && r.request().method() === 'GET' ? r.fulfill({ status: refusal, json: { detail: 'refused' } }) : r.fallback()));
+  const ended = 'You are signed out of Canopy. Sign in again in another tab, then try again here.';
+  await page.goto('/v2/connections');
+  const books = region(page, 'Birch Books');
+  await button(page, 'Birch Books', 'Sign in again').click();
+  await books.getByLabel('Password').fill('invented');
+  const signInNow = books.getByRole('button', { name: 'Sign in', exact: true });
+  await signInNow.click();
+  await expect(books.getByRole('alert')).toHaveText(ended);
+  refusal = 403;
+  await signInNow.click();
+  await expect(books.getByRole('alert')).toHaveText('Only someone who manages this space can change where its files come from.');
+  expect(sent).toHaveLength(0);
+  refusal = 0;
+  await signInNow.click();
+  await expect(books.locator('p[role=status]')).toContainText('Signed in.');
+
+  const photos = region(page, 'Photo archive');
+  const disconnect = async () => {
+    await button(page, 'Photo archive', 'Disconnect').click();
+    await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
+  };
+  refusal = 401;
+  await disconnect();
+  await expect(photos.getByRole('alert')).toHaveText(ended);
+  expect(sent).toHaveLength(1);
+  refusal = 0;
+  await disconnect();
+  await expect(photos.locator('p[role=status]')).toHaveText('Disconnected from a3doc. Every file stays here.');
+});
+
 test('a failed sync says why, and a source set up in v1 leads there', async ({ page }) => {
   const s3 = { source: source('canopy.s3', 'nas.example/photos', 'Photos') };
   const failed = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: '2026-12-17T07:30:00Z', lastError: { at, message: 'a3doc did not answer.' } } };
