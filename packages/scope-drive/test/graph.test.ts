@@ -2168,6 +2168,42 @@ describe('identifier holders', () => {
     return { ...w, add, vat, named, a, b, move };
   }
 
+  it.each(['unclaimed', 'matching', 'conflicting'])(
+    'checks every exclusive key with an organization number (%s) in either order',
+    async (kind) => {
+      const w = await setup();
+      const vat = await w.vat((await w.add('Lilac Press')).id);
+      await w.decide(vat.fileId, [vat.id], 'accept');
+      const org = { subject: 'a', predicate: 'se:orgnr', object: { value: '0020000006' } };
+      if (kind !== 'unclaimed') {
+        const file = await w.upload(ulid() + '.txt', 'x', ROOT_FOLDER_ID);
+        const data = reading(kind === 'matching' ? 'Copper Workshop' : 'Lilac Press', false);
+        await w.record(file, { ...data, claims: [org] });
+        const claim = (await w.claims(file.id)).find((c) => c.predicate === org.predicate)!;
+        await w.decide(file.id, [claim.id], 'accept');
+      }
+      for (const first of [true, false]) {
+        const file = await w.upload(ulid() + '.txt', 'x', w.shared.id);
+        const data = reading('Copper Workshop');
+        if (first) data.claims.unshift(org);
+        else data.claims.push(org);
+        await w.record(file, data);
+        const rows = await w.claims(file.id);
+        expect(rows.every((c) => id(c) === w.a)).toBe(true);
+        const number = rows.find((c) => c.predicate === org.predicate)!;
+        expect(number.status).toBe(kind === 'matching' ? 'accepted' : 'suggested');
+        if (kind === 'conflicting') expect(number.identifier?.state).toBe('check');
+        const held = await w.vat(file.id);
+        expect(held.status).toBe('suggested');
+        expect(held.identifier).toMatchObject({ state: 'check', holders: [{ id: w.b }] });
+        const shared = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: file.id });
+        const masked = shared.claims.find((c) => c.predicate === 'vatID')!;
+        expect(masked.status).toBe('suggested');
+        expect(masked.identifier).toEqual({ state: 'check', holders: [], canReopen: false });
+      }
+    },
+  );
+
   it('settles only with human proof and keeps a reopened document open through re-extraction and a new version', async () => {
     const w = await setup();
     const holder = await w.add('Lilac Press');

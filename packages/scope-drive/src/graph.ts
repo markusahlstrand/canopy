@@ -728,30 +728,33 @@ export const graphHandlers = {
       // Do not let an earlier email in the extraction bypass an identifier/name disagreement.
       const keys = valid.filter(c => c.subject === ref && predicateById(c.predicate)?.matchKey)
         .sort((a,b) => Number(holderIdentifier(b.predicate)) - Number(holderIdentifier(a.predicate)));
+      // Profile selection can stop at the first match. Review state belongs to
+      // each claim, so check every exclusive key before making that choice.
+      const identities = new Map<typeof valid[number], string | undefined>();
+      for (const c of keys) {
+        if ('ref' in c.object || !holderIdentifier(c.predicate)) continue;
+        const { ids, holder, proof } = ownership(ctx,{subject_id:'',predicate:c.predicate,object_value:c.object.value});
+        if (ids.size > 1) {
+          disagreements.add(c);
+          identities.set(c, exact);
+        } else if (holder) {
+          const owner = canonicalEntity(ctx,holder);
+          let visible = false;
+          for (const evidence of proof) if (await canRead(evidence.file_id)) { visible = true; break; }
+          if (!visible || owner?.type !== e.type || (names.length && !names.some(n => n.id === holder))) {
+            disagreements.add(c);
+            identities.set(c, exact);
+          } else if (e.type === 'Person' && !names.length && distinctPeople(e.key,owner.name_key)) {
+            // No matching profile. Keep the newly named person separate.
+            identities.set(c, undefined);
+          } else identities.set(c, holder);
+        } else if (exact) identities.set(c, exact);
+      }
       for (const c of keys) {
         if ('ref' in c.object) continue;
-        if (holderIdentifier(c.predicate)) {
-          const { ids, holder, proof } = ownership(ctx,{subject_id:'',predicate:c.predicate,object_value:c.object.value});
-          if (ids.size > 1) {
-            disagreements.add(c);
-            id = exact;
-            break;
-          }
-          if (holder) {
-            const owner = canonicalEntity(ctx,holder);
-            let visible = false;
-            for (const evidence of proof) if (await canRead(evidence.file_id)) { visible = true; break; }
-            if (!visible || owner?.type !== e.type || (exact && exact !== holder) ||
-                (names.length && !names.some(n => n.id === holder))) {
-              disagreements.add(c);
-              id = exact;
-            } else if (e.type === 'Person' && !names.length && distinctPeople(e.key,owner.name_key)) {
-              // No matching profile. Keep the newly named person separate.
-              id = undefined;
-            } else id = holder;
-            break;
-          }
-          if (exact) { id = exact; break; }
+        if (identities.has(c)) {
+          id = identities.get(c);
+          break;
         }
         const candidate = ctx.sql.query<{ id: string }>(
           `SELECT e.id FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
