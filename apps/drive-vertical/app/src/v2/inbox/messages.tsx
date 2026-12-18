@@ -3,7 +3,7 @@ import { syncMessages } from '../../api';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useActive, useRead } from '../data';
 import { navigate, useRoute } from '../route';
-import { Empty, ReadError, SidePanel } from '../ui';
+import { Empty, Loading, ReadError, SidePanel } from '../ui';
 import { reason } from './approvals';
 import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
@@ -58,7 +58,9 @@ export function Messages() {
     <section className="inbox-messages" aria-label="Messages">
       <h2>Conversations</h2>
       {error && <p role="alert">{error}</p>}
-      {inbox === undefined && !error ? null : inbox === null ? (
+      {inbox === undefined && !error ? (
+        <Loading as="rows" rows={2}>Loading conversations…</Loading>
+      ) : inbox === null ? (
         <p>
           Bring your GitHub issues, pull requests and discussions and your Slack conversations here. They stay yours:
           nobody else in Canopy can read them. <ConnectionsLink>Connect GitHub or Slack in Settings</ConnectionsLink>
@@ -121,15 +123,19 @@ function Conversations({ slug }: { slug: string }) {
       {list.map((source) => (
         <Account key={source.id} space={space} source={source} failed={failed[source.id]} onRetry={again} onOpen={setOpen} />
       ))}
-      <p className="connections-link">
-        {list.length ? (
-          <ConnectionsLink>Connect or disconnect accounts in Settings</ConnectionsLink>
-        ) : (
-          <>
-            No account connected yet. <ConnectionsLink>Connect GitHub or Slack in Settings</ConnectionsLink>
-          </>
-        )}
-      </p>
+      {sources.loading ? (
+        <Loading as="rows" rows={2}>Loading conversations…</Loading>
+      ) : (
+        <p className="connections-link">
+          {list.length || !sources.data ? (
+            <ConnectionsLink>Connect or disconnect accounts in Settings</ConnectionsLink>
+          ) : (
+            <>
+              No account connected yet. <ConnectionsLink>Connect GitHub or Slack in Settings</ConnectionsLink>
+            </>
+          )}
+        </p>
+      )}
       {!!list.length && <Search space={space} changed={`${space.saveVersion}:${synced}`} onOpen={setOpen} />}
       {open && (
         <ThreadPanel
@@ -211,6 +217,8 @@ function Threads({ space, sourceId, active, after, onOpen }: { space: Space; sou
             </li>
           ))}
         </ul>
+      ) : read.loading ? (
+        <Loading as={after ? 'line' : 'rows'} rows={3}>Loading conversations…</Loading>
       ) : (
         !after && active && read.data && <Empty>Nothing here yet. The first read can take a few minutes.</Empty>
       )}
@@ -235,18 +243,22 @@ function Search({ space, changed, onOpen }: { space: Space; changed: string; onO
   const [term, setTerm] = useState('');
   const [hits, setHits] = useState<Hit[] | null>(null);
   const [error, setError] = useState('');
+  const [looking, setLooking] = useState(false);
   const asked = useRef(0);
   const searched = useRef('');
   async function search(text = term.trim()) {
     const current = ++asked.current;
     searched.current = text;
     setError('');
+    setLooking(text.length >= 2);
     if (text.length < 2) return setHits(null);
     try {
       const { hits } = await space.client().searchMessages({ term: text });
       if (current === asked.current) setHits(hits);
     } catch (e) {
       if (current === asked.current) setError(reason(e));
+    } finally {
+      if (current === asked.current) setLooking(false);
     }
   }
   useEffect(() => {
@@ -266,7 +278,8 @@ function Search({ space, changed, onOpen }: { space: Space; changed: string; onO
         <wa-input type="search" label="Search your conversations" value={term} onInput={(e) => setTerm(value(e))} />
       </form>
       {error && <p role="alert">{error}</p>}
-      {hits && !hits.length && <Empty>No conversation mentions that.</Empty>}
+      {looking && <Loading as="line">Searching…</Loading>}
+      {hits && !hits.length && !looking && <Empty>No conversation mentions that.</Empty>}
       {hits?.map((hit) => (
         <button key={hit.message_id} type="button" className="thread" onClick={() => onOpen(hit.thread_id)}>
           <strong>{hit.thread_title ?? '(removed)'}</strong>
@@ -285,6 +298,7 @@ function ThreadPanel({ space, threadId, onClose }: { space: Space; threadId: str
   return (
     <SidePanel title={t?.title ?? 'Conversation'} onClose={onClose}>
       <ReadError space={space} name="Conversation" error={thread.error} />
+      {thread.loading && <Loading as="rows" rows={3}>Loading conversation…</Loading>}
       {t && (
         <div className="inbox-thread">
           <p>

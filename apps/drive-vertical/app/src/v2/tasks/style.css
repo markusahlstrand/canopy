@@ -35,14 +35,15 @@
     border-top: 1px solid var(--wa-color-surface-border);
   }
   @media (max-width: 48rem) {
-    .add wa-input {
+    .add wa-input,
+    .add > .grow {
       flex-basis: 100%;
     }
-    .add wa-select {
+    .add :is(wa-select, .pick) {
       flex: 1;
     }
   }
-  .add wa-select {
+  .add :is(wa-select, .pick) {
     width: 11rem;
   }
 }

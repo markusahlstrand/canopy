@@ -140,6 +140,20 @@ h2 {
   font-size: 0.9rem;
   font-weight: 530;
 }
+/* While sign-in answers: as high as the menu that comes. */
+.account-opening {
+  padding: 9px;
+}
+
+/* Instead of the frame, when nobody is signed in or Canopy cannot be reached. */
+.stopped {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--wa-space-l);
+  min-height: 100dvh;
+  text-align: center;
+}
 
 /* The page: white canvas, content at most 1170px wide. */
 .wrap {

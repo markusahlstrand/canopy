@@ -25,7 +25,7 @@ function identifiers(entity: GraphEntity, claims: GraphClaim[]) {
 }
 function Candidate({ space, entity, keys }: Item & { keys: Map<string, string> }) {
   const { data, error, loading } = useRead(space, reads.graphEntity({ entityId: entity.id, depth: 1 }));
-  if (loading) return <Loading />;
+  if (loading) return <Loading as="line" />;
   if (error) return <ReadError name="Identifier check" error={error} space={space} />;
   if (!data || data.entity.id !== entity.id) return null;
   const common = Array.from(identifiers(data.entity, data.claims)).find(([key]) => keys.has(key));

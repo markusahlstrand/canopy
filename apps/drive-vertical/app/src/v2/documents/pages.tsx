@@ -23,7 +23,7 @@ export function Pages<T>({
       <ReadError space={space} name={label} error={error} />
       {rows?.map(children)}
       {loading && !paging ? (
-        <Loading />
+        <Loading as="rows" rows={3}>{`Loading ${label}…`}</Loading>
       ) : paging || (hasMore && !error) ? (
         // Web Awesome blocks activation while loading. Native disabled would drop focus.
         <wa-button

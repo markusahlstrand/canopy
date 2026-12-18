@@ -10,7 +10,7 @@ import { FileView } from './file';
 import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
-import { Empty, Loading, ReadError } from '../ui';
+import { Empty, Loading, Pending, ReadError } from '../ui';
 import { Pages } from './pages';
 import { Actions } from './actions';
 import { Upload, Uploads } from './uploads';
@@ -79,7 +79,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
   const { data, error, loading } = snapshot;
   const [sort, set] = useState('name-asc');
   const order = sort.endsWith('asc') ? 'asc' : 'desc';
-  if (!data) return loading ? <Loading /> : <ReadError space={space} name="Folder" error={error} />;
+  if (!data) return loading ? <Loading as="rows">Loading folder…</Loading> : <ReadError space={space} name="Folder" error={error} />;
   return (
     <>
       <div className="tools">
@@ -149,7 +149,7 @@ function Open({ space, id }: { space: Space; id: string }) {
   const { data, error, loading } = useRead(space, reads.getFile({ fileId: id }));
   return (
     <>
-      {loading && <Loading />}
+      {loading && <Loading as="detail">Loading document…</Loading>}
       <ReadError space={space} error={error} name="File" />
       {data && (
         <>
@@ -208,16 +208,17 @@ function Start(props: SectionProps) {
           {results.map((r) => (
             <ReadError key={r.space.site.slug} space={r.space} name="Search" error={r.error} />
           ))}
-          {results.some((r) => r.loading) ? (
-            <Loading />
-          ) : (
-            !hits.length && results.some((r) => r.data && !r.error) && <Empty>No matching documents</Empty>
+          {!hits.length && !results.some((r) => r.loading) && results.some((r) => r.data && !r.error) && (
+            <Empty>No matching documents</Empty>
           )}
           <div className="panel">
             {hits.map(({ file, space }) => (
               <Row key={url(space, 'file', file.id)} space={space} file={file} />
             ))}
           </div>
+          <Pending of={results} empty={!hits.length} as="rows">
+            Searching documents…
+          </Pending>
         </>
       )}
     </>

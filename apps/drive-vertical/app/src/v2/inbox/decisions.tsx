@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { predicateById, reviewGroups, reviewSelection } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
 import { reads, useActive, useRead, useReads, type Space } from '../data';
-import { Confirm, Empty, ReadError, SpaceLabel } from '../ui';
+import { Confirm, Empty, Loading, ReadError, SpaceLabel } from '../ui';
 import {
   decide,
   outcome,
@@ -90,7 +90,7 @@ function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
           </wa-button>
         </div>
       ) : (
-        <small>{access.loading ? 'Checking access…' : 'Read only'}</small>
+        <small>{access.loading ? <Loading as="line">Checking access…</Loading> : 'Read only'}</small>
       )}
     </div>
   );
@@ -271,8 +271,12 @@ function List({ visible, limit }: Props) {
         {claims.map((r) => (
           <Suggestion key={r.space.site.slug + ':' + r.group[0]!.id} {...r} />
         ))}
-        {!rows.length && !claims.length && (
-          <Empty>{!page || suggestions.some((s) => s.loading) ? 'Loading decisions…' : 'No decisions to show.'}</Empty>
+        {!page || suggestions.some((s) => s.loading) ? (
+          <Loading as={rows.length || claims.length ? 'line' : 'rows'} rows={1}>
+            Loading decisions…
+          </Loading>
+        ) : (
+          !rows.length && !claims.length && <Empty>No decisions to show.</Empty>
         )}
       </div>
       {ask && (

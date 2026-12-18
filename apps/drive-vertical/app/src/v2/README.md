@@ -22,6 +22,18 @@ Import hooks, reads, Queue and Change from ../data. Pass a page count as the thi
 required inputs. Reads stop on hide. Render ReadError per result, even if other
 spaces succeeded. For a custom model, space.watch(query, land) returns cleanup.
 
+While a read is on its way use Pending, and Loading where there is one thing to wait for.
+Both draw the shape of what is coming (rows, table, section, agenda, detail, bar), wait a
+moment before they show, and say their label once to a screen reader:
+
+    <Pending of={rows} empty={!items.length} as="rows">Loading folders…</Pending>
+    {!items.length && !rows.some((r) => r.loading) && <Empty>No folders yet.</Empty>}
+
+With something on screen Pending is one line that names the spaces still to answer. Use the
+spinner (the default) only where nobody knows the shape or the area is small. Never clear what
+is shown to load it again. A section's shape while its code loads is in OPENING in loading.tsx.
+index.html draws the frame before any script runs, with colours copied from the themes.
+
     type Rename = Change & { input: Parameters<DriveClient['updateTask']>[0] }
     const queue = space.queue('example.rename', () =>
       new Queue<Rename>(space, async (api, change) => {
@@ -52,7 +64,7 @@ Cmd+K in an editor of your own: call preventDefault and the palette stays closed
 Use Elements, free Web Awesome and --wa-* tokens. No Tailwind, shadcn or
 @canopy/ui. Leave v1 intact and share its pure logic. Use the generated
 client wherever covered, never duplicate its fetch calls. Shared components
-in ../v2/ui.tsx include Empty, Loading, ReadError, SpaceLabel, WriteStatus,
+in ../v2/ui.tsx include Empty, Loading, Pending, ReadError, SpaceLabel, WriteStatus,
 Confirm and SidePanel. Mount dialogs only while open.
 
 Build @canopy/scope-drive and @canopy/drive-vertical, then run

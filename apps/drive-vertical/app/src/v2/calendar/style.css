@@ -230,6 +230,16 @@
       max-width: 100%;
     }
   }
+  /* Where an event may come, while the calendar loads. */
+  .ghost {
+    position: absolute;
+    inset-inline: 2px;
+    height: calc(var(--hour) * 1.5);
+    pointer-events: none;
+  }
+  .day .ghost {
+    width: 40%;
+  }
   .day .column .event {
     flex-direction: row;
     gap: var(--wa-space-s);
@@ -245,8 +255,20 @@
     gap: var(--wa-space-s);
   }
   .mini {
+    position: relative;
     padding: var(--wa-space-s);
     font-size: var(--wa-font-size-s);
+  }
+  .mini .loading {
+    position: absolute;
+    top: var(--wa-space-s);
+    right: var(--wa-space-s);
+    wa-spinner {
+      font-size: 1rem;
+    }
+    .bones {
+      min-height: 0;
+    }
   }
   .mini > button {
     font-weight: 650;

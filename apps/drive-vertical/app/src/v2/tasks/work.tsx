@@ -233,7 +233,7 @@ export function Log({ s, after, previous = [] }: { s: TaskSpace; after?: string;
   return (
     <>
       <ReadError space={s.space} name="Activity" error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as="rows">Loading activity…</Loading>}
       {data?.hasMore && data.cursor ? (
         <Log s={s} after={data.cursor} previous={entries} />
       ) : (
@@ -262,7 +262,7 @@ function TaskLog({
   return (
     <>
       <ReadError space={s.space} name="Task log" error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as="rows" rows={2}>Loading activity…</Loading>}
       {data?.hasMoreActivity && data.activityCursor ? (
         <TaskLog s={s} task={task} after={data.activityCursor} previous={entries} />
       ) : (

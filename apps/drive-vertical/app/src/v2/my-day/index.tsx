@@ -4,7 +4,7 @@ import { CircleCheck, Sunrise, ChevronRight } from 'lucide-react';
 import { addDays, formatLongDay, formatTime, localDateOf, touches } from '../../schedule-dates';
 import { flowDeliveries, type DeliveryView } from '../../api';
 import { useReads, reads, useActive, type SectionProps, type Space } from '../data';
-import { ReadError, Empty } from '../ui';
+import { ReadError, Empty, Pending } from '../ui';
 import { accent } from '../space-color';
 import TaskSection from '../tasks';
 import type { TaskSpace } from '../tasks/model';
@@ -34,7 +34,7 @@ export default function MyDay(props: SectionProps) {
       <div className="wrap">
         <TaskSection
           {...props}
-          agenda={(ready) => ({ main: <ForYou ready={ready} />, side: <AgendaList day={props.day} agenda={agenda} /> })}
+          agenda={(spaces) => ({ main: <ForYou spaces={spaces} />, side: <AgendaList day={props.day} agenda={agenda} /> })}
         />
       </div>
     </>
@@ -90,7 +90,7 @@ function Masthead({ day, name, agenda }: { day: string; name?: string; agenda: A
 }
 
 function AgendaList({ day, agenda }: { day: string; agenda: Agenda }) {
-  const { rows, events, loading } = agenda;
+  const { rows, events, loading, failed } = agenda;
   return (
     <section className="agenda" aria-labelledby="agenda-title">
       {rows.map((r) => (
@@ -116,7 +116,10 @@ function AgendaList({ day, agenda }: { day: string; agenda: Agenda }) {
           </span>
         </button>
       ))}
-      {!events.length && <Empty>{loading ? 'Loading…' : 'No events to show today.'}</Empty>}
+      <Pending of={rows} empty={!events.length} as="agenda" rows={3}>
+        Loading your agenda…
+      </Pending>
+      {!events.length && !loading && !failed && <Empty>No events to show today.</Empty>}
       <a
         className="more-link"
         href={'/v2/calendar/day/' + day}
@@ -133,7 +136,7 @@ function AgendaList({ day, agenda }: { day: string; agenda: Agenda }) {
   );
 }
 
-function ForYou({ ready }: { ready: TaskSpace[] }) {
+function ForYou({ spaces }: { spaces: TaskSpace[] }) {
   const active = useActive();
   const [approvals, setApprovals] = useState<DeliveryView[]>();
   const [failed, setFailed] = useState(false);
@@ -167,10 +170,10 @@ function ForYou({ ready }: { ready: TaskSpace[] }) {
       document.removeEventListener('visibilitychange', refresh);
     };
   }, [active]);
-  const waiting = approvals?.filter((d) => ready.some((s) => s.site.slug === d.space));
+  const waiting = approvals?.filter((d) => spaces.some((s) => s.site.slug === d.space));
   return (
     <>
-      {Decisions && <Decisions visible={ready.map((s) => s.space)} />}
+      {Decisions && <Decisions visible={spaces.map((s) => s.space)} />}
       {!!waiting?.length && (
         <>
           <h2>
@@ -183,7 +186,7 @@ function ForYou({ ready }: { ready: TaskSpace[] }) {
                 <div className="grow">
                   {d.fileName} · {d.flowName}
                 </div>
-                <small>{ready.find((s) => s.site.slug === d.space)?.site.name}</small>
+                <small>{spaces.find((s) => s.site.slug === d.space)?.site.name}</small>
                 <a href="/">Review in v1</a>
               </div>
             ))}

@@ -18,11 +18,12 @@ export function navigate(href: string, replace = false) {
   dispatchEvent(new Event(changed));
   window.scrollTo(0, 0);
 }
-export function useLocation() {
-  const href = useSyncExternalStore(subscribe, url);
+/** Where the address points: a section, then the path inside it. */
+export function readLocation(href = url()) {
   const { pathname, search } = new URL(href, location.origin);
   const [section, ...path] = pathname.replace(/\/$/, '').split('/').slice(2);
   return { href, section: section || 'my-day', path, query: new URLSearchParams(search) };
 }
+export const useLocation = () => readLocation(useSyncExternalStore(subscribe, url));
 export const RouteContext = createContext<ReturnType<typeof useLocation> | null>(null);
 export const useRoute = () => useContext(RouteContext)!;

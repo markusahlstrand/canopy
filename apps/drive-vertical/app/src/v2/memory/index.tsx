@@ -4,7 +4,7 @@ import { nameKey, type GraphEntity } from '@canopy/scope-drive/spec/model';
 import { reads, useReads, type Result, type SectionProps, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
 import { navigate, useRoute } from '../route';
-import { Empty, Loading, ReadError, SpaceLabel, WriteStatus } from '../ui';
+import { Empty, Loading, Pending, ReadError, SpaceLabel, WriteStatus } from '../ui';
 import { displayName, EntityLink, matches } from './evidence';
 import { Facts, Profile } from './facts';
 import { IdentifierMatches } from './matches';
@@ -41,7 +41,7 @@ function Directory({ items }: { items: Entry[] }) {
 type DetailResult = Result<Awaited<ReturnType<DriveClient['graphEntity']>>>;
 function Detail({ result, items, canMerge }: { result: DetailResult; items: Entry[]; canMerge: boolean }) {
   const { space, data, loading, error } = result;
-  if (!data) return loading ? <Loading /> : <ReadError space={space} name="Entity" error={error} />;
+  if (!data) return loading ? <Loading as="detail" /> : <ReadError space={space} name="Entity" error={error} />;
   const { entity, connections, claims } = data;
   const key = nameKey(entity.type, entity.name);
   const others = items.filter((i) => i.space !== space && entity.type === i.entity.type);
@@ -226,7 +226,6 @@ export default function Memory({ visible }: SectionProps) {
       {results.map((r) => (
         <ReadError key={r.space.site.slug} space={r.space} name="Directory" error={r.error} />
       ))}
-      {busy && <Loading />}
       {results
         .filter((r) => r.data?.entities.length === 500)
         .map((r) => (
@@ -266,6 +265,11 @@ export default function Memory({ visible }: SectionProps) {
           list && !busy && <Empty>No matching {list} in the visible spaces.</Empty>
         )}
       </div>
+      {!detail && (
+        <Pending of={results} empty={!filtered.length} as="rows" rows={5}>
+          Loading Memory…
+        </Pending>
+      )}
       <p className="muted">
         For document extraction and backfill, open <a href="/">Canopy v1</a>.
       </p>

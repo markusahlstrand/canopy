@@ -254,7 +254,7 @@ function Page({ space, query, facts, afterFacts, carried = [] }: PageProps) {
       {!!current.length && <Subjects groups={current} space={space} />}
       <History groups={groups} space={space} />
       <ReadError name="Facts" space={space} error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as="rows" />}
       {!loading && !error && !groups.length && <Empty>No matching facts in {space.site.name} on this page.</Empty>}
       {(data?.scanLimited || (carried.length > 0 && (loading || error))) && (
         <p className="muted">Partial results. More evidence may change the document counts.</p>

@@ -48,6 +48,10 @@ section.documents {
   text-decoration: none;
   font-size: var(--wa-font-size-s);
 }
+/* As high as the links that come. */
+.documents .top-folders .loading {
+  padding-block: calc((2rem - 1lh) / 2);
+}
 .documents .top-folders a:hover {
   text-decoration: underline;
 }
