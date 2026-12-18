@@ -28,7 +28,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
   const group = anchor.addressGroup!;
   const relink = grouped && anchor.status === 'accepted';
   const [preferred, set] = useState(group.preferred);
-  const [excluded, toggle] = useState<string[]>(() => relink ? proposals.slice(2).map(c => c.id) : []);
+  const [excluded, toggle] = useState<string[]>(() => relink && proposals.length > 2 ? proposals.map((c) => c.id) : []);
   const [confirmed, confirm] = useState('');
   const { run, busy, status } = useWrite(space);
   const remember = useContext(Receipts);
@@ -36,7 +36,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
   const chosen = proposals.filter((c) => c.canWrite !== false && !excluded.includes(c.id));
   const root = grouped ? chosen[0] : anchor;
   const differences = [
-    ...new Set([...chosen.map(raw), preferred].flatMap((v) => compareAddresses(raw(anchor), v).differences)),
+    ...new Set([...chosen.map(raw), preferred].flatMap((v) => compareAddresses(raw(root ?? anchor), v).differences)),
   ];
   const signature = JSON.stringify([preferred, chosen.map((c) => c.id)]);
   const numbers = (s: string) => JSON.stringify(s.match(/\d+[a-z]?/gi) ?? []);

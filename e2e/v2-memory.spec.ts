@@ -951,9 +951,10 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   const values = ['Calle del Álbar 18, 12345 Monteclaro', 'CL Albar 18 12345 Monteclaro', 'C/ Albar 18'];
   const preferred = 'Calle Álbar 18, 12345 Monteclaro';
   let saved = false;
+  let split = false;
   const claims = () =>
     values.map((value, i) => {
-      const linked = saved && i < 2;
+      const linked = saved && !split && i < 2;
       return {
         id: 'row' + i,
         fileId: 'file' + i,
@@ -962,18 +963,19 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
         subject: { kind: 'entity', entity },
         predicate: 'address',
         object: { kind: 'value', valueKind: 'text', value, display: value },
-        status: linked ? 'accepted' : 'suggested',
+        status: saved && i < 2 ? 'accepted' : 'suggested',
         validTime: '2025-02-1' + i,
         ingestTime: '2026-03-1' + i,
         addressGroup: {
           preferred: linked ? preferred : value,
           spellings: linked ? values.slice(0, 2) : [value],
-          revision: 'r' + i,
+          revision: linked ? 'linked' : 'r' + i,
           canManage: true,
         },
         canWrite: true,
         reviewToken: 'review' + i,
-        replaces: [],
+        editToken: 'edit' + i,
+        replaces: saved && i === 2 ? values.slice(0, 2) : [],
         quote: 'Address on file: ' + value,
       };
     });
@@ -999,7 +1001,8 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
             id,
             result:
               operation === 'drive/graph-entities'
-                ? { entities: [{ entity, documents: 3 }], canMerge: true }
+                ? { entities: [{ entity, documents: 3 }], canMerge: true,
+                    groups: saved && !split ? [{ claims: claims().slice(0, 2), documents: 2 }] : [] }
                 : operation === 'drive/graph-entity'
                   ? { entity, claims: claims(), appearances: [], connections: [] }
                   : {
@@ -1014,9 +1017,18 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   );
   await page.route('**/api/graph/addresses', (r) => {
     const { edit } = r.request().postDataJSON();
+    if (edit.action === 'unlink') {
+      expect(edit.revision).toBe('linked');
+      split = true;
+      return r.fulfill({ json: { revision: 'split', changeId: 'unlink' } });
+    }
     expect(edit.action).toBe('link');
     expect(edit.preferred).toBe(preferred);
-    expect(edit.sources.map((s: { id: string }) => s.id)).toEqual(['row0', 'row1']);
+    expect(edit.sources.map((s: { id: string }) => s.id).sort()).toEqual(['row0', 'row1']);
+    if (split) {
+      expect(edit.sources).toContainEqual({ id: 'row1', expected: 'review1', revision: 'r1' });
+      split = false;
+    }
     saved = true;
     return r.fulfill({ json: { revision: 'linked', changeId: 'group' } });
   });
@@ -1038,6 +1050,30 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await page.getByRole('button', { name: 'Manage spellings' }).click();
   await expect(page.getByRole('button', { name: 'Unlink' })).toHaveCount(2);
   await capture('spellings');
+  await page.getByRole('button', { name: 'Unlink', exact: true }).last().click();
+  await page.getByRole('button', { name: 'Dismiss' }).click();
+  await expect(page.getByText('Conflicting values')).toBeVisible();
+  await page.goto('/v2/memory/review');
+  await expect(page.getByRole('button', { name: 'Replace current' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Same address', exact: true })).toHaveCount(0);
+  await page.goto('/v2/memory/entity?space=library&id=p');
+  await page.getByRole('button', { name: 'Link spellings' }).click();
+  await page.getByLabel('Preferred spelling').fill(preferred);
+  await page.getByLabel('Preferred spelling').blur();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await capture('relink');
+  await page.getByRole('button', { name: 'Confirm same address' }).click();
+  await expect(current).toContainText('2 documents');
+  await current.click();
+  await page.locator('.proof').filter({ hasText: 'Garden club.pdf' }).getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(page.getByText('Reject only “' + values[1] + '”', { exact: false })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await capture('reject-spelling');
+  await page.goto('/v2/memory/facts');
+  await page.getByRole('searchbox', { name: 'Search Memory' }).fill(preferred);
+  await expect(current).toContainText('2 documents');
+  await page.goto('/v2/memory/review');
+  await expect(page.getByRole('button', { name: 'Same address', exact: true })).toBeVisible();
 });
 
 test('Review compares a proposed title only with titles at the same employer', async ({ page }) => {
@@ -1113,6 +1149,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
   const next = title('Director', '2025-01-01');
   const job = { ...next, id: 'link', predicate: 'worksFor', object: { kind: 'entity', entity: employer } };
   let saved = false;
+  let unavailable = true;
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Studio', icon: 'home' }] }));
   await page.route('**/api/reads', (r) =>
@@ -1129,7 +1166,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
                 : operation === 'drive/graph-entity'
                   ? {
                       entity,
-                      claims: saved ? [{ ...next, employer }, { ...old, status: 'superseded' }, job] : [old, next, job],
+                      claims: saved ? [{ ...next, employer }, { ...old, status: 'superseded' }, job] : unavailable ? [next, job] : [old, next, job],
                       connections: [],
                       appearances: [],
                     }
@@ -1139,6 +1176,11 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
     }),
   );
   await page.route('**/api/files/Director/graph/correct', (r) => {
+    if (unavailable) {
+      return r.fulfill({ status: 409, json: {
+        detail: 'A competing title has evidence you cannot read or that is no longer available. This assignment cannot be saved.',
+      } });
+    }
     if (r.request().postDataJSON().edit.action === 'undo') {
       expect(r.request().postDataJSON().edit.groupId).toBe('promotion');
       saved = false;
@@ -1153,6 +1195,18 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
     saved = true;
     return r.fulfill({ json: { undoId: 'promotion' } });
   });
+  await page.goto('/v2/memory/entity?space=home&id=p');
+  await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
+  await page.getByLabel('Employer').selectOption('link');
+  await page.getByRole('button', { name: 'Save employer' }).click();
+  await expect(page.getByRole('alert')).toContainText('A competing title has evidence you cannot read');
+  await expect(page.getByText(/Curator/)).toHaveCount(0);
+  if (process.env.MEMORY_SHOTS)
+    await page.screenshot({
+      path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-unavailable.png',
+      scale: 'css', animations: 'disabled', fullPage: true,
+    });
+  unavailable = false;
   // A partial Facts page must still check the complete profile before replacing a title.
   await page.goto('/v2/memory/facts');
   const search = page.getByRole('searchbox', {name:'Search Memory'});
