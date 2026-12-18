@@ -244,6 +244,29 @@ describe('correcting Memory', () => {
     expect(claims.filter(c => c.status === 'accepted').map(triple)).toEqual(['Sage Reed worksFor Fir Lab']);
   });
 
+  it.each(['source', 'change'])('retires all corroborating versions of one address on %s and restores them on undo', async action => {
+    const w = await world();
+    const data = { entities: reading().entities, claims: [{ subject: 'p', predicate: 'address', object: { value: 'Elm Lane 1' } }] };
+    const first = await w.upload('home.txt');
+    await w.record(first, data);
+    await w.decide(first.id, [(await w.claims(first.id))[0]!.id], 'accept');
+    const next = await w.upload('home.txt', 'revised');
+    await w.record(next, data);
+    const all = await w.claims(first.id);
+    expect(all.map(c => c.status)).toEqual(['accepted', 'accepted']);
+    const latest = all.find(c => c.versionId === next.versionId)!;
+    const input = edit(latest, action);
+    const result = await w.human.invoke<{ undoId: string }>(operation, action === 'source' ? input : {
+      ...input, edit: { ...input.edit, versionId: next.versionId, fact: {
+        subject: { kind: 'existing', id: entity(latest) }, predicate: 'address', object: { kind: 'value', value: 'Fir Way 2' }, validTime: null,
+      } },
+    });
+    const active = (await w.claims(first.id)).filter(c => c.status === 'accepted');
+    expect(active.map(triple)).toEqual(action === 'source' ? [] : ['Ena Brook address Fir Way 2']);
+    await w.human.invoke(operation, undo(first.id, result.undoId));
+    expect(await w.claims(first.id)).toEqual(all);
+  });
+
   it('skips outdated suggestions when rejecting a group and can immediately undo', async () => {
     const w = await world();
     const a = await w.upload('a.txt'), b = await w.upload('b.txt');
@@ -300,6 +323,26 @@ describe('correcting Memory', () => {
       await w.record(file, reading(name));
       expect(entity((await w.claims(file.id))[0]!)).toBe(live);
     }
+  });
+
+  it('ignores a hidden newer parent while merging two organizations', async () => {
+    const w = await world();
+    async function firm(name: string, parent: string, validTime: string) {
+      const file = await w.upload(name + '.txt');
+      await w.record(file, { validTime, entities: [name, parent].map(ref => ({ ref, type: 'Organization', name: ref })),
+        claims: [{ subject: name, predicate: 'parentOrganization', object: { ref: parent } },
+          { subject: name, predicate: 'telephone', object: { value: '12345678' } }] });
+      const claims = await w.claims(file.id);
+      await w.decide(file.id, claims.map(c => c.id), 'accept');
+      return claims.find(c => c.predicate === 'parentOrganization')!;
+    }
+    const a = await firm('Fir', 'Oak', '2025-01-01');
+    const b = await firm('Pine', 'Elm', '2024-01-01');
+    const id = a.object.kind === 'entity' ? a.object.entity.id : '';
+    const view = await w.human.invoke<{ removalToken: string }>('drive/graph-entity', profile(id));
+    await w.human.invoke('drive/remove-graph-entity', { entityId: id, expected: view.removalToken });
+    await w.human.invoke('drive/merge-graph-entities', { entityId: entity(a), mergeIds: [entity(b)] });
+    expect((await w.claims(b.fileId)).find(c => c.id === b.id)?.status).toBe('accepted');
   });
 
   it('restores incoming accepted relations and open evidence after a hidden profile was re-read', async () => {
@@ -584,6 +627,21 @@ describe('time-aware review', () => {
     await expect(
       w.human.invoke('drive/decide-graph-claims', { ...selection, decision: 'reject' }),
     ).resolves.toMatchObject({ changed: 2 });
+  });
+
+  it.each(['revised', 'trashed'])('reopens the selected earlier claim when a sibling is %s', async state => {
+    const w = await setup();
+    const a = await w.add('a.txt', 'Birch', '2022-01-01');
+    const b = await w.add('b.txt', 'Birch', '2023-01-01');
+    await w.human.invoke('drive/decide-graph-claims', {
+      ...guarded(a.fileId, [a, b]), sourceFiles: [a.fileId, b.fileId], decision: 'earlier',
+    });
+    if (state === 'revised') await w.upload('b.txt', 'revised');
+    else await w.human.invoke('drive/trash-file', { fileId: b.fileId });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: a.fileId,
+      edit: { action: 'undoEarlier', claimId: a.id, expected: (await w.claims(a.fileId))[0]!.editToken } });
+    expect((await w.claims(a.fileId))[0]?.status).toBe('suggested');
+    if (state === 'revised') expect((await w.claims(b.fileId))[0]?.status).toBe('superseded');
   });
 
   it('validates every source before keeping repeated earlier job titles', async () => {

@@ -248,7 +248,7 @@ function pruneEntities(ctx: OperationContext): void {
     AND merged_into IS NULL`);
 }
 
-async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact, original?: ClaimRow) {
+async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact, replacing: string[] = []) {
   const readable = readability(ctx);
   if (!await readable(fileId)) throw substratError('permission_denied', 'Cannot read this document.');
   const invalid = () => substratError('validation_failed', 'Check the subject, relation, value and document date.');
@@ -279,12 +279,12 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
   const single = predicateById(fact.predicate)?.cardinality === 'single';
   const conflict = ctx.sql.query<{ found: number }>(
-    `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id <> ? AND ${retained()}
+    `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${retained()}
       AND ((file_id = ? AND version_id = ? AND status IN ('suggested', 'accepted')
             AND object_entity_id IS ? AND object_value IS ?)
         OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)))
       LIMIT 1`,
-    [kind, id, fact.predicate, original?.id ?? '', fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
+    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
   );
   if (conflict.length) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
   const now = ctx.now();
@@ -320,40 +320,54 @@ function journal(ctx: OperationContext, action: string, before: Map<string, Clai
   return group;
 }
 
-async function undoEdit(ctx: OperationContext, fileId: string, group: string) {
+async function undoEdit(ctx: OperationContext, fileId: string, group: string, earlierId?: string) {
   const rows = ctx.sql.query<{ file_id: string; claim_id: string; group_size: number }>(
     'SELECT file_id,claim_id,group_size FROM graph_edits WHERE group_id = ? AND actor = ? AND undone_at IS NULL',
     [group, ctx.principal]);
-  if (!rows.some(r => r.file_id === fileId) || rows.length !== rows[0]?.group_size) throw editConflict();
+  if (!rows.some(r => r.file_id === fileId) || (!earlierId && rows.length !== rows[0]?.group_size)) throw editConflict();
   const readable = readability(ctx);
-  for (const row of rows) {
-    if (!await readable(row.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed) throw editConflict();
-  }
   const restore = new Map<string, ClaimRow | null>();
   for (const row of rows) {
+    // Earlier decisions can be reopened independently. Other edits stay atomic.
+    const optional = earlierId && row.claim_id !== earlierId;
+    if (!await readable(row.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed) {
+      if (optional) continue;
+      throw editConflict();
+    }
     const snapshot = ctx.sql.query<{ before_json: string | null; after_json: string }>(
       'SELECT before_json,after_json FROM graph_edits WHERE group_id = ? AND claim_id = ?', [group, row.claim_id])[0]!;
     const current = claimById(ctx, row.claim_id);
-    if (!current || removedClaim(ctx, current)) throw editConflict();
+    if (!current || removedClaim(ctx, current)) {
+      if (optional) continue;
+      throw editConflict();
+    }
     const after: ClaimRow = JSON.parse(snapshot.after_json);
     // Merges move endpoints in place. Undoing an earlier decision restores only
     // decision fields and must keep the new canonical endpoints.
     if (after.decided_by === 'earlier:' + ctx.principal) {
       if (current.status !== after.status || current.decided_by !== after.decided_by ||
-          current.decided_at !== after.decided_at || current.version_id !== after.version_id) throw editConflict();
+          current.decided_at !== after.decided_at || current.version_id !== after.version_id) {
+        if (optional) continue;
+        throw editConflict();
+      }
     } else if (JSON.stringify(current) !== snapshot.after_json) throw editConflict();
     const before: ClaimRow | null = snapshot.before_json && JSON.parse(snapshot.before_json);
-    if (before?.status === 'suggested' && !currentVersion(ctx, before)) throw editConflict();
+    if (before?.status === 'suggested' && !currentVersion(ctx, before)) {
+      if (optional) continue;
+      throw editConflict();
+    }
     if (before?.status === 'accepted' && replacements(ctx, { ...before, status: 'suggested' }).some(c =>
       !rows.some(r => r.claim_id === c.id))) throw editConflict();
     restore.set(row.claim_id, before);
   }
+  if (earlierId && !restore.has(earlierId)) throw editConflict();
   for (const [id, before] of restore) {
     if (!before) ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [id]);
     else ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
       [before.status, before.decided_by, before.decided_at, id]);
   }
-  ctx.sql.exec('UPDATE graph_edits SET undone_at = ?, undone_by = ? WHERE group_id = ?', [ctx.now(), ctx.principal, group]);
+  ctx.sql.exec('UPDATE graph_edits SET undone_at = ?, undone_by = ? WHERE group_id = ? AND claim_id IN (SELECT value FROM json_each(?))',
+    [ctx.now(), ctx.principal, group, JSON.stringify([...restore.keys()])]);
 }
 
 function headVersion(ctx: OperationContext, fileId: string) {
@@ -532,7 +546,7 @@ export const graphHandlers = {
           "SELECT group_id FROM graph_edits WHERE file_id = ? AND claim_id = ? AND action = 'earlier' AND undone_at IS NULL",
           [fileId, row.id])[0];
         if (previous) {
-          await undoEdit(ctx, fileId, previous.group_id);
+          await undoEdit(ctx, fileId, previous.group_id, row.id);
           return {};
         }
         // Earlier decisions predating the journal can only be undone per source.
@@ -553,9 +567,18 @@ export const graphHandlers = {
             before.set(other.id, other);
         }
       }
+      // A file can corroborate itself across versions. Retire every accepted
+      // occurrence of this exact statement in this file, preserving other sources.
+      if (edit.action === 'source' || edit.action === 'change') {
+        for (const prior of ctx.sql.query<ClaimRow>(
+          `SELECT * FROM graph_claims WHERE file_id = ? AND status = 'accepted' AND subject_type = ?
+            AND subject_id = ? AND predicate = ? AND object_entity_id IS ? AND object_value IS ?`,
+          [fileId, row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]))
+          before.set(prior.id, prior);
+      }
       if (edit.action === 'change') {
         if (row.version_id !== edit.versionId) throw editConflict();
-        before.set(await addFact(ctx, fileId, edit.versionId, edit.fact, row), null);
+        before.set(await addFact(ctx, fileId, edit.versionId, edit.fact, [...before.keys()]), null);
       }
       for (const [id, old] of before) if (old) ctx.sql.exec(
         'UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
@@ -903,7 +926,7 @@ export const graphHandlers = {
       if (status === 'superseded') superseded++;
     };
     const claims = ctx.sql.query<ClaimRow>(
-      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?) AND status <> 'superseded'
+      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?) AND status <> 'superseded' AND ${retained()}
         ORDER BY ingest_time, id`, [keep.id, keep.id],
     );
     const live = () => claims.filter((c) => c.status !== 'superseded');
