@@ -6,21 +6,24 @@ import { useWrite } from '../documents/write';
 import { useLeaveWarning } from '../unsaved';
 import { Receipts } from './corrections';
 import { dateLabel, label } from './evidence';
+import { ReadError } from '../ui';
 import { fileLink } from '../../file-links';
 
 const raw = (c: GraphClaim) => (c.object.kind === 'value' ? c.object.value : '');
 type Edit = Parameters<DriveClient['manageAddressAliases']>[0]['edit'];
 type Props = { space: Space; anchor: GraphClaim; proposals?: GraphClaim[]; grouped?: boolean };
 
-export function Spellings(props: Props) {
+// A missing live anchor prevents opening a new form. An open editor retains
+// its reviewed snapshot, draft and retry key across transient read failures.
+export function Spellings(props: Omit<Props, 'anchor'> & { anchor?: GraphClaim }) {
   const [snapshot, open] = useState<Props>();
   const { anchor, proposals, grouped } = props;
   if (!snapshot)
-    return (
-      <wa-button size="small" onClick={() => open(props)}>
+    return anchor ? (
+      <wa-button size="small" onClick={() => open({ ...props, anchor })}>
         {grouped && anchor.status === 'accepted' ? 'Link spellings' : grouped ? 'Review spellings' : proposals ? 'Same address' : 'Manage spellings'}
       </wa-button>
-    );
+    ) : null;
   return <Editor {...snapshot} close={() => open(undefined)} />;
 }
 
@@ -125,6 +128,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
           <div>
             <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a> ·{' '}
             {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'}
+            {c.canWrite === false && ' · Read only'}
           </div>
           {c.quote && <q>{c.quote}</q>}{' '}
           <wa-button size="small" appearance="plain" disabled={relink && !chosen.includes(c)} onClick={() => set(raw(c))}>
@@ -170,7 +174,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
   );
 }
 
-function CurrentAddress({ space, proposals }: { space: Space; proposals: GraphClaim[] }) {
+function CurrentAddress({ space, proposals, stale }: { space: Space; proposals: GraphClaim[]; stale: boolean }) {
   const first = proposals[0]!;
   const entityId = first.subject.kind === 'entity' ? first.subject.entity.id : '';
   const [entity] = useReads(entityId ? [space] : [], reads.graphEntity({ entityId, profile: true, depth: 1 }));
@@ -186,7 +190,6 @@ function CurrentAddress({ space, proposals }: { space: Space; proposals: GraphCl
   if (
     !anchor?.addressGroup?.canManage ||
     !anchor.editToken ||
-    entity?.error ||
     entity?.loading ||
     current.some((c) => c.addressGroup?.revision !== anchor.addressGroup?.revision) ||
     first.replaces.some((v) => !current.some((c) => label(c.object) === v))
@@ -195,12 +198,13 @@ function CurrentAddress({ space, proposals }: { space: Space; proposals: GraphCl
   return (
     <div>
       <p>Current · {anchor.addressGroup.preferred}</p>
-      <Spellings space={space} anchor={anchor} proposals={proposals} />
+      <ReadError name="Current evidence" space={space} error={entity?.error} />
+      <Spellings space={space} anchor={stale || entity?.error ? undefined : anchor} proposals={proposals} />
     </div>
   );
 }
 
-export function variantQuestions(space: Space, claims: GraphClaim[], individual: (rows: GraphClaim[]) => ReactNode) {
+export function variantQuestions(space: Space, claims: GraphClaim[], individual: (rows: GraphClaim[]) => ReactNode, stale = false) {
   const pending = claims.filter(
     (c) => c.addressGroup?.canManage && c.canWrite && c.reviewToken && !c.replacementUnavailable,
   );
@@ -223,8 +227,8 @@ export function variantQuestions(space: Space, claims: GraphClaim[], individual:
       <section className="panel editor" key={anchor.id}>
         <strong>{person.name} · Are these the same address?</strong>
         <p>{[...new Set(proposals.map(raw))].join(' · ')}</p>
-        {!!anchor.replaces.length && <CurrentAddress space={space} proposals={proposals} />}
-        <Spellings space={space} anchor={anchor} proposals={proposals} grouped />
+        {!!anchor.replaces.length && <CurrentAddress space={space} proposals={proposals} stale={stale} />}
+        <Spellings space={space} anchor={stale ? undefined : anchor} proposals={proposals} grouped />
         <details>
           <summary>Review individually</summary>
           {individual(proposals)}

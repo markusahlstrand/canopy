@@ -308,3 +308,205 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   await expect(addresses).not.toContainText('@maple.example');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });
+
+test('Inbox links address spellings across writable sources and keeps Undo after refresh', async ({ page }, info) => {
+  const sites = [{ slug: 'studio', name: 'Birch Studio' }];
+  const current = 'Rose Lane 17, 12345 Oakford';
+  const proposed = 'Rose Ln. 17, 12345 Oakford';
+  const preferred = '17 Rose Lane, 12345 Oakford';
+  let linked = false;
+  let refuse = true;
+  let offline = false;
+  const keys: string[] = [];
+  let saves = 0;
+  let mode: 'group' | 'single' | 'denied' | 'changed' | 'multiple' | 'readonly' | 'plain' = 'group';
+  const profiles: string[] = [];
+  const claim = (id: string, value: string, person = 'p') => ({
+    id,
+    fileId: id,
+    fileName: id + '.pdf',
+    versionId: 'v1',
+    predicate: 'address',
+    subject: {
+      kind: 'entity',
+      entity: { id: person, name: person === 'p' ? 'Rina Moss' : 'Tess Vale', type: 'Person' },
+    },
+    object: { kind: 'value', valueKind: 'text', value, display: value },
+    status: 'suggested',
+    validTime: '2025-03-12',
+    currentValidTime: '2025-03-12',
+    replaces: mode === 'plain' ? [] : mode === 'multiple' ? [current, 'Pine Court 6'] : [current],
+    currentDocuments: mode === 'multiple' ? 2 : 1,
+    canWrite: id !== 'Notice' && mode !== 'readonly',
+    reviewToken: 'token-' + id,
+    editToken: 'edit-' + id,
+    addressGroup: { preferred: value, spellings: [value], revision: value, canManage: mode !== 'denied' },
+  });
+  const queue = () => {
+    const single = claim('Lease', proposed);
+    if (mode !== 'group') return linked ? [] : [single];
+    const notice = claim('Notice', proposed);
+    return linked ? [notice] : [notice, single, claim('Invoice', proposed), claim('Letter', proposed, 'q')];
+  };
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Ash Lake' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/flows', (r) => r.fulfill({ json: { flows: [], spaces: sites } }));
+  await page.route('**/api/mail', (r) => r.fulfill({ json: { connected: false } }));
+  await page.route('**/api/reads', (r) => {
+    if (offline) return r.abort('internetdisconnected');
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(
+        ({ id, operation, input }: { id: string; operation: string; input: { fileId: string; entityId: string } }) => {
+          if (operation === 'drive/graph-entities') return { id, result: { entities: [] } };
+          if (operation === 'drive/graph-entity') {
+            profiles.push(input.entityId);
+            const addresses =
+              mode === 'multiple' ? [current, 'Pine Court 6'] : [mode === 'changed' ? 'New Road 1' : current];
+            return {
+              id,
+              result: {
+                claims: addresses.map((value, i) => ({
+                  ...claim('Record' + i, value, input.entityId),
+                  status: 'accepted',
+                  replaces: [],
+                })),
+              },
+            };
+          }
+          const claims = operation === 'drive/file-graph' ? queue().filter((c) => c.fileId === input.fileId) : queue();
+          return { id, result: { claims, canWrite: !!claims[0]?.canWrite, sources: [] } };
+        },
+      );
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/graph/addresses', (r) => {
+    const { edit } = r.request().postDataJSON();
+    if (edit.action === 'undo') {
+      expect(edit).toMatchObject({ changeId: 'receipt', revision: 'joined' });
+      linked = false;
+    } else {
+      expect(edit).toMatchObject({ action: 'link', anchor: 'Record0', revision: current, preferred });
+      expect(edit.sources).toEqual(
+        (mode === 'group' ? ['Lease', 'Invoice'] : ['Lease']).map((id) => ({
+          id,
+          expected: 'token-' + id,
+          revision: proposed,
+        })),
+      );
+      keys.push(r.request().headers()['idempotency-key']!);
+      if (refuse) {
+        offline = true;
+        refuse = false;
+        return r.abort('internetdisconnected');
+      }
+      saves++;
+      linked = true;
+    }
+    return r.fulfill({ json: { changeId: 'receipt', revision: 'joined' } });
+  });
+  const section = page.getByRole('region', { name: 'Decisions' });
+  const row = section.locator('.row').filter({ hasText: 'Rina Moss' });
+  const same = row.getByRole('button', { name: 'Same address' });
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    if (!process.env.INBOX_SHOTS) return;
+    const options = {
+      path: process.env.INBOX_SHOTS + '/' + info.project.name + '-' + name + '.png',
+      scale: 'css',
+      animations: 'disabled',
+    } as const;
+    await page.evaluate(() => window.scrollTo(0, 0));
+    const clip = await section.boundingBox();
+    if (clip) await page.screenshot({ ...options, fullPage: true, clip });
+  };
+  const checkPhoneGrid = async (count: number) => {
+    if (info.project.name !== 'mobile') return;
+    for (const colorScheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme });
+      const buttons = row.locator('.address-decisions > wa-button');
+      await expect(buttons).toHaveCount(count);
+      const boxes = await buttons.evaluateAll((items) => items.map((item) => item.getBoundingClientRect()));
+      expect(Math.max(...boxes.map((b) => b.width)) - Math.min(...boxes.map((b) => b.width))).toBeLessThan(1);
+      expect(boxes[0]!.x).toBe(boxes[2]!.x);
+      expect(boxes[1]!.x).toBeGreaterThan(boxes[0]!.x);
+      if (count === 4) expect(boxes[1]!.x).toBe(boxes[3]!.x);
+    }
+  };
+  await page.goto('/v2/inbox');
+  await expect(row.getByRole('button', { name: 'Replace current' })).toBeVisible();
+  await expect(section.getByText('Letter.pdf')).toBeVisible();
+  await expect(same).toBeVisible();
+  await expect(section.getByText('· 2 suggested facts')).toBeVisible();
+  await checkPhoneGrid(4);
+  await capture('after');
+  await same.click();
+  await expect(row.getByRole('checkbox').first()).toBeDisabled();
+  await expect(row.getByRole('checkbox', { checked: true })).toHaveCount(2);
+  const field = row.getByLabel('Preferred spelling');
+  const confirm = row.getByRole('button', { name: 'Confirm same address' });
+  await field.fill(preferred);
+  await field.blur();
+  await expect(row.getByRole('button', { name: 'Replace current' })).toBeHidden();
+  await capture('form');
+  await confirm.click();
+  await expect(row.getByText(/Suggestion · Could not refresh/)).toBeVisible();
+  await expect(row.getByText(/Current evidence · Could not refresh/)).toBeVisible();
+  await expect(row.getByRole('alert')).toContainText(/fetch|network/i);
+  await expect(field).toHaveValue(preferred);
+  await expect(row.getByRole('checkbox', { checked: true })).toHaveCount(2);
+  offline = false;
+  await confirm.click();
+  await expect(section.getByText('· 1 suggested fact')).toBeVisible();
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(saves).toBe(1);
+  await expect(section.getByText('Letter.pdf')).toHaveCount(0);
+  await expect(row.getByText('Notice.pdf')).toBeVisible();
+  await expect(same).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(section.getByText('· 2 suggested facts')).toBeVisible();
+  await expect(same).toBeVisible();
+
+  for (const scenario of ['denied', 'readonly', 'multiple', 'changed', 'plain'] as const) {
+    mode = scenario;
+    profiles.length = 0;
+    await page.goto('/v2/inbox');
+    await expect(row.getByText('Lease.pdf')).toBeVisible();
+    if (mode === 'multiple' || mode === 'changed') await expect.poll(() => profiles.length).toBeGreaterThan(0);
+    if (mode === 'denied') await checkPhoneGrid(3);
+    if (mode === 'plain') {
+      await expect(row.getByRole('button', { name: 'Accept' })).toBeVisible();
+      expect(profiles).toHaveLength(0);
+    }
+    await expect(same).toHaveCount(0);
+  }
+  mode = 'single';
+  await page.goto('/v2/inbox');
+  await same.click();
+  await field.fill(preferred);
+  await confirm.click();
+  await expect(section.getByText('No decisions to show.')).toBeVisible();
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(same).toBeVisible();
+
+  // Memory shares the editor, but the queue and document reads have distinct error boundaries.
+  refuse = true;
+  keys.length = 0;
+  await page.goto('/v2/memory/review');
+  await page.getByRole('button', { name: 'Same address' }).click();
+  await page.getByLabel('Preferred spelling').fill(preferred);
+  const retry = page.getByRole('button', { name: 'Confirm same address' });
+  await retry.click();
+  await expect(page.getByText(/Document evidence · Could not refresh/)).toBeVisible();
+  await expect(page.getByText(/Current evidence · Could not refresh/)).toBeVisible();
+  await expect(page.getByLabel('Preferred spelling')).toHaveValue(preferred);
+  await expect(page.locator('.editor').getByRole('alert')).toContainText(/fetch|network/i);
+  offline = false;
+  await retry.click();
+  await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
+  expect(keys[0]).toBeTruthy();
+  expect(keys).toEqual([keys[0], keys[0]]);
+  expect(saves).toBe(3);
+});
