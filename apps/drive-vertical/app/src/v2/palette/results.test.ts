@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeRow, ASK, groupResults, moved, PER_GROUP, type Found } from './results';
+import { accepted, activeRow, ASK, groupResults, leftOut, moved, PER_GROUP, type Found } from './results';
 
 // Invented spaces, files, people and events.
 const day = '2026-06-16';
@@ -90,6 +90,22 @@ describe('grouping results', () => {
     const one = find('c', { documents: [in_('home', [file('f', 'c')])] }, pages);
     expect(one.map((g) => g.label)).toEqual(['Go to']);
     expect(find('zzz', {}, pages)).toEqual([]);
+  });
+});
+
+describe('what a search by term takes', () => {
+  it('needs a word of two characters, whatever is around it', () => {
+    for (const term of ['TV', 'my TV', 'år', 'A4', 'R&D 42']) expect(accepted(term)).toEqual({ documents: true, conversations: true });
+    for (const term of ['R&D', 'a b', '--', 'C++']) expect(accepted(term)).toEqual({ documents: false, conversations: false });
+    expect(leftOut('TV', true)).toBe('');
+    expect(leftOut('R&D', false)).toBe('Documents need a word of at least 2 letters or digits.');
+    expect(leftOut('R&D', true)).toContain('Documents and conversations');
+  });
+  it('asks messages for at most 200 characters, and says so only to someone who has an inbox', () => {
+    expect(accepted('w'.repeat(200)).conversations).toBe(true);
+    expect(accepted('w'.repeat(201))).toEqual({ documents: true, conversations: false });
+    expect(leftOut('w'.repeat(201), true)).toBe('This is too long to search conversations for.');
+    expect(leftOut('w'.repeat(201), false)).toBe('');
   });
 });
 

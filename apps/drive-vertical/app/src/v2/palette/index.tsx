@@ -10,7 +10,7 @@ import { reads, REFUSED, useReads, type Result, type Space } from '../data';
 import { useInboxSpace, useMessageInbox } from '../inbox/inbox-state';
 import { navigate } from '../route';
 import { Loading } from '../ui';
-import { ASK, activeRow, groupResults, moved, SHORTEST, type Found, type Item, type Kind, type Page } from './results';
+import { accepted, ASK, activeRow, groupResults, leftOut, moved, SHORTEST, type Found, type Item, type Kind, type Page } from './results';
 import { isApple, opensPalette, shortcutOf } from './shortcut';
 import './style.css';
 
@@ -214,9 +214,9 @@ function useFound(term: string, spaces: Space[], day: string) {
   const asked = useSettled(term);
   const mail = useMessageInbox(searching);
   const inbox = useInboxSpace(searching && mail.inbox?.ready ? mail.inbox.slug : null);
-  const settled = searching && asked.length >= SHORTEST;
-  const documents = useReads(settled ? spaces : [], reads.search({ term: asked, limit: 20 }));
-  const messages = useReads(settled && inbox ? [inbox] : [], reads.searchMessages({ term: asked, limit: 20 }));
+  const takes = accepted(asked);
+  const documents = useReads(searching && takes.documents ? spaces : [], reads.search({ term: asked, limit: 20 }));
+  const messages = useReads(searching && takes.conversations && inbox ? [inbox] : [], reads.searchMessages({ term: asked, limit: 20 }));
   const tasks = useReads(within, reads.listTasks({}));
   const entities = useReads(within, reads.graphEntities({ limit: 500 }));
   const calendar = [
@@ -248,6 +248,7 @@ function useFound(term: string, spaces: Space[], day: string) {
   return {
     found,
     failed: [...new Set(failed)],
+    unsearched: searching ? leftOut(term, !!inbox) : '',
     retry: () => [...spaces, ...(inbox ? [inbox] : [])].forEach((s) => s.refresh()),
     busy: searching && (!current || all.some(([, rows]) => rows.some((r) => r.loading))),
   };
@@ -279,7 +280,7 @@ function Finder({ spaces, pages, day, last, onItem, onAsk, onClose }: FinderProp
   const [text, setText] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
   const term = text.trim();
-  const { found, failed, busy, retry } = useFound(term, spaces, day);
+  const { found, failed, unsearched, busy, retry } = useFound(term, spaces, day);
   const groups = groupResults(term, found, pages, day);
   const items = new Map(groups.flatMap((g) => g.items.map((i) => [i.id, i] as const)));
   const ids = [...items.keys(), ASK];
@@ -292,12 +293,11 @@ function Finder({ spaces, pages, day, last, onItem, onAsk, onClose }: FinderProp
   useEffect(() => {
     if (picked && byKey.current) list.current?.querySelector('#' + CSS.escape('palette-' + picked))?.scrollIntoView({ block: 'nearest' });
   }, [picked]);
+  const nothing = term.length >= SHORTEST && !busy && !count && !failed.length;
   const note =
-    term.length >= SHORTEST && !busy && !count && !failed.length
-      ? `Nothing found for “${term}”.`
-      : term && term.length < SHORTEST
-        ? `Type at least ${SHORTEST} letters to search.`
-        : '';
+    term && term.length < SHORTEST
+      ? `Type at least ${SHORTEST} letters to search.`
+      : [nothing && `Nothing found for “${term}”.`, unsearched].filter(Boolean).join(' ');
   const choose = (id: string | null) => {
     const item = id && items.get(id);
     if (item) onItem(item);
@@ -416,7 +416,7 @@ function Finder({ spaces, pages, day, last, onItem, onAsk, onClose }: FinderProp
         </div>
       )}
       <p className="wa-visually-hidden" role="status">
-        {note || (term.length < SHORTEST ? '' : busy ? 'Searching…' : count === 1 ? '1 result' : count + ' results')}
+        {term.length < SHORTEST || nothing ? note : [busy ? 'Searching…' : count === 1 ? '1 result' : count + ' results', note].filter(Boolean).join('. ')}
       </p>
       {busy && <span className="palette-busy" aria-hidden />}
     </div>

@@ -394,6 +394,26 @@ it('keeps a content hit beyond the snippet scan window without materializing its
   expect(got.hits.find(hit => hit.id === file.id)).toMatchObject({ via: 'content', snippet: null });
 });
 
+it('answers a two-letter term from names and contents, which the metadata index is too coarse for', async () => {
+  const writer = await as(ada);
+  const named = await fileWithVersion(writer, ROOT_FOLDER_ID, 'TV stand.pdf');
+  const inside = await writeText(ROOT_FOLDER_ID, 'living-room.txt', 'My new TV is on the wall');
+  for (const term of ['TV', 'my TV']) {
+    const { hits } = await writer.invoke<Hits>('drive/search', { term });
+    expect(hits.map((h) => [h.id, h.via])).toContainEqual([inside.id, 'content']);
+    if (term === 'TV') expect(hits.map((h) => [h.id, h.via])).toContainEqual([named.id, 'name']);
+  }
+  // Asked for the metadata alone there is nothing else to answer from, so the refusal stands.
+  await expect(writer.invoke('drive/search', { term: 'TV', via: 'metadata' })).rejects.toThrow(/shorter than 3/);
+  // No word at all for any of the indexes.
+  await expect(writer.invoke('drive/search', { term: 'R&D' })).rejects.toThrow(/shorter than 2/);
+});
+
+it('answers a term as long as a question may be', async () => {
+  const term = 'where is the lease for the garden '.repeat(120).slice(0, 4000);
+  expect((await (await as(ada)).invoke<Hits>('drive/search', { term })).hits).toEqual([]);
+});
+
 it('searches the selected match field before filling the result limit', async () => {
   const writer = await as(ada);
   for (let i = 0; i < 5; i++) await fileWithVersion(writer, ROOT_FOLDER_ID, `filterprobe-${i}.txt`);

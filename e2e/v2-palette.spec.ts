@@ -38,6 +38,11 @@ async function mock(page: Page, down: string[] = []) {
     const space = world[slug as keyof typeof world];
     const { reads } = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: Record<string, string> }[] };
     if (reads.some((read) => down.includes(read.operation))) return r.fulfill({ status: 500, json: {} });
+    // What the real handlers refuse. The palette should not be sending it.
+    const refused = ({ operation, input }: (typeof reads)[number]) =>
+      ['drive/search', 'drive/search-messages'].includes(operation) &&
+      (!/[\p{L}\p{N}_]{2}/u.test(input!.term!) || (operation === 'drive/search-messages' && input!.term!.length > 200));
+    if (reads.some(refused)) return r.fulfill({ status: 400, json: {} });
     const result = (operation: string, input: Record<string, string> = {}): unknown => {
       const term = (input.term ?? '').toLowerCase();
       if (slug === INBOX)
@@ -226,6 +231,25 @@ test('a search that went wrong is said, beside what was found', async ({ page })
   await expect(chosen(page)).toContainText('Ask Canopy');
 });
 
+test('a term a search would refuse is left out and said, not reported as a failure', async ({ page }) => {
+  await mock(page);
+  await page.goto('/v2');
+  await opener(page).click();
+  const status = dialog(page).getByRole('status');
+  const alert = dialog(page).getByRole('alert');
+  await box(page).fill('26');
+  await expect(page.getByRole('option', { name: /Garden lease 2026/ })).toBeVisible();
+  await expect(alert).toBeHidden();
+  await box(page).fill('R&D');
+  await expect(status).toHaveText('Nothing found for “R&D”. Documents and conversations need a word of at least 2 letters or digits.');
+  await expect(alert).toBeHidden();
+  const question = 'What does the garden lease say about repairs? '.repeat(6).trim();
+  await box(page).fill(question);
+  await expect(status).toHaveText(`Nothing found for “${question}”. This is too long to search conversations for.`);
+  await expect(alert).toBeHidden();
+  await expect(chosen(page)).toContainText('Ask Canopy');
+});
+
 test('asking answers in the same dialog, links what it read, and takes a follow-up', async ({ page }) => {
   await mock(page);
   const asked: { role: string; content: string }[][] = [];
@@ -319,6 +343,13 @@ test('the real worker finds a document, a task and an event, and says when it ca
   for (const name of [word + '-notes.txt', 'Prune the ' + word, word + ' tasting'])
     await expect(page.getByRole('option', { name: new RegExp('^' + name) })).toBeVisible();
   await expect(dialog(page).getByRole('alert')).toBeHidden();
+  // Two letters are enough for a name, though the index of descriptions needs three.
+  await box(page).fill(word.slice(0, 2));
+  await expect(page.getByRole('option', { name: /^Quince/ }).first()).toBeVisible();
+  await expect(page.locator('#palette-group-document')).toBeVisible();
+  await expect(dialog(page).getByRole('status')).toContainText('result');
+  await expect(dialog(page).getByRole('alert')).toBeHidden();
+  await box(page).fill(word);
   // This install has no model. The refusal is the route's own, word for word.
   await page.getByRole('option', { name: /Ask Canopy/ }).click();
   await expect(asking(page).getByText('The assistant is not available on this install.').first()).toBeVisible();

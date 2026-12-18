@@ -169,8 +169,9 @@ export const messageThreadView = messageThreadSummary.omit({ latest: true }).ext
   messages_in_order: z.array(messageView),
 });
 
+export const MESSAGE_TERM_MAX = 200;
 export const searchMessagesInput = z.object({
-  term: z.string().trim().min(2).max(200),
+  term: z.string().trim().min(2).max(MESSAGE_TERM_MAX),
   limit: z.number().int().min(1).max(50).optional(),
 });
 export const messageSearchHit = z.object({

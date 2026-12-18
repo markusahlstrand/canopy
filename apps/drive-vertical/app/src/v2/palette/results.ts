@@ -1,4 +1,4 @@
-import { listedOnItsOwn, type GraphEntity } from '@canopy/scope-drive/spec/model';
+import { listedOnItsOwn, MESSAGE_TERM_MAX, type GraphEntity } from '@canopy/scope-drive/spec/model';
 import { betterName } from '../../names';
 import { dueLabel, formatDay, formatTime, localDateOf } from '../../schedule-dates';
 import { matches } from '../../task-labels';
@@ -35,6 +35,20 @@ export type Group = { key: string; label: string; items: Item[]; total: number |
 export const PER_GROUP = 5;
 /** Fewer letters than this match nearly everything. */
 export const SHORTEST = 2;
+/**
+ * Which of the two searches by term take this one. Both refuse a term with no word of two characters,
+ * as in `R&D`, and messages a long one, which a question can be. A refusal is not a failure to report.
+ */
+export function accepted(term: string) {
+  const word = /[\p{L}\p{N}_]{2}/u.test(term);
+  return { documents: word, conversations: word && term.length <= MESSAGE_TERM_MAX };
+}
+/** What was not searched and why, so that an empty list does not claim more than it knows. */
+export function leftOut(term: string, inbox: boolean): string {
+  const { documents, conversations } = accepted(term);
+  if (!documents) return `Documents${inbox ? ' and conversations' : ''} need a word of at least ${SHORTEST} letters or digits.`;
+  return inbox && !conversations ? 'This is too long to search conversations for.' : '';
+}
 
 const link = (path: string, query: Record<string, string>) => '/v2/' + path + '?' + new URLSearchParams(query);
 const folded = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
