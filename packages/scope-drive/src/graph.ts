@@ -333,13 +333,18 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   const value = object.kind === 'entity' ? null : object.value;
   // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
   const single = predicateById(fact.predicate)?.cardinality === 'single';
+  // Keep the same-version duplicate guard literal. Only confirmed spellings
+  // supported by evidence readable to this caller share a current value.
+  const equivalents = fact.predicate === 'address' && value
+    ? (await addressBook(ctx, readable).group(value)).spellings : [];
   const conflict = ctx.sql.query<{ found: number }>(
     `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${retained()}
       AND ((file_id = ? AND version_id = ? AND status IN ('suggested', 'accepted')
             AND object_entity_id IS ? AND object_value IS ?)
-        OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)))
+        OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)
+          AND COALESCE(object_value,'') NOT IN (SELECT value FROM json_each(?))))
       LIMIT 1`,
-    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value],
+    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value, JSON.stringify(equivalents)],
   );
   if (conflict.length) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
   const now = ctx.now();

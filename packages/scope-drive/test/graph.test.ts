@@ -1424,6 +1424,37 @@ describe('address spellings', () => {
     const run = (input:unknown) => w.human.invoke<{changeId:string;revision:string}>(operation,input);
     return {...w,add,accepted,a,b,link,run};
   }
+  it('corrects and adds linked spellings with undo but rejects an unrelated address', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const original = (await w.claims(w.b.fileId))[0]!;
+    const subject = { kind: 'existing', id: original.subject.kind === 'entity' ? original.subject.entity.id : '' };
+    const fact = (value: string) => ({
+      subject, predicate: 'address', object: { kind: 'value', value }, validTime: '2024-03-15',
+    });
+    const correct = (fileId: string, edit: unknown) =>
+      w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId, edit });
+    const change = { action: 'change', claimId: original.id, versionId: original.versionId, expected: original.editToken };
+    const unrelated = fact('Juniper Road 72');
+    await expect(correct(original.fileId, { ...change, fact: unrelated })).rejects.toMatchObject({ code: 'conflict' });
+    const changed = await correct(original.fileId, { ...change, fact: fact(second) });
+    const current = async () => (await w.claims(original.fileId)).find(c => c.status === 'accepted');
+    expect(await current()).toMatchObject({ validTime: '2024-03-15', addressGroup: { preferred } });
+    await correct(original.fileId, { action: 'undo', groupId: changed.undoId });
+    expect(await current()).toMatchObject({ id: original.id, validTime: original.validTime, addressGroup: { preferred } });
+
+    const third = await w.upload('third.txt');
+    const add = { action: 'add', versionId: third.versionId };
+    await expect(correct(third.id, { ...add, fact: unrelated })).rejects.toMatchObject({ code: 'conflict' });
+    for (const spelling of [first, second]) {
+      const result = await correct(third.id, { ...add, fact: fact(spelling) });
+      expect(await w.claims(third.id)).toMatchObject([{ status: 'accepted', addressGroup: { preferred } }]);
+      await correct(third.id, { action: 'undo', groupId: result.undoId });
+      expect(await w.claims(third.id)).toEqual([]);
+    }
+    expect(await current()).toMatchObject({ id: original.id, addressGroup: { preferred } });
+  });
+
   it('uses any surviving readable spelling, across people and after trash and physical deletion',async()=>{
     const w = await setup();
     const other = await w.accepted(await w.add('Jun Brook',first));
