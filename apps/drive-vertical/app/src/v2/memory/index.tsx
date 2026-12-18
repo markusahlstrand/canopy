@@ -21,7 +21,7 @@ function Directory({ items }: { items: Entry[] }) {
   return (
     <div className="panel">
       {items.map(({ space, entity, documents }) => (
-        <div className="row" key={JSON.stringify([space.site.slug, entity.id])}>
+        <div className="row" key={JSON.stringify(['merge', space.site.slug, entity.id])}>
           <span className={'avatar ' + entity.type.toLowerCase()} aria-hidden>
             {initialsOf(entity.name)}
           </span>
@@ -59,7 +59,7 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
       </small>
       {canMerge && !error && (
         <Merge
-          key={JSON.stringify([space.site.slug, entity.id])}
+          key={JSON.stringify(['profile', space.site.slug, entity.id])}
           space={space}
           entity={entity}
           items={items.filter((i) => i.space === space)}
@@ -69,7 +69,7 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
         <RemoveEntity key={entity.id} space={space} entity={entity} claims={claims} token={data.removalToken} />
       )}
       <Profile
-        key={JSON.stringify([space.site.slug, entity.id])}
+        key={JSON.stringify(['matches', space.site.slug, entity.id])}
         space={space}
         entity={entity}
         claims={claims}

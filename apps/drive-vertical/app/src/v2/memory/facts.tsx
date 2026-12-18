@@ -9,6 +9,7 @@ import {
   type GraphClaim,
   type GraphEntity,
 } from '@canopy/scope-drive/spec/model';
+import { Employer } from './employer';
 import { Spellings } from './spellings';
 import { EditFact, SourceActions } from './corrections';
 import { fileLink } from '../../file-links';
@@ -27,7 +28,7 @@ function byKey<T>(items: T[], key: (item: T) => string) {
   }
   return result;
 }
-const documentDate = (c: GraphClaim) => c.validTime ? dateLabel(c.validTime) : 'Document date unknown';
+const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Document date unknown');
 const latest = (g: FactGroup) => g.claims[0]!;
 const status = { accepted: 'Verified', suggested: 'Suggested', superseded: 'Superseded', rejected: 'Rejected' };
 function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
@@ -35,6 +36,7 @@ function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
 }
 
 function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
+  const profile = useContext(ProfileContext);
   return (
     <div className="proof">
       <Source space={space} claim={c} />
@@ -49,6 +51,9 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
         · {space.site.name}
       </small>
       {c.addressGroup && c.object.kind === 'value' && <small>As written · {c.object.value}</small>}
+      {c.predicate === 'jobTitle' && c.editToken && c.status === 'accepted' && (
+        <Employer space={space} claim={c} profileClaims={profile?.claims} />
+      )}
       <details className="source-details">
         <summary>Source details</summary>
         <small>Version {c.versionId}</small>
@@ -58,17 +63,20 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
   );
 }
 
-const ProfileId = createContext<string | undefined>(undefined);
+const ProfileContext = createContext<{ id: string; claims: GraphClaim[] } | undefined>(undefined);
 
 function Value({ space, group }: { space: Space; group: FactGroup }) {
   const [open, setOpen] = useState(false);
   const c = latest(group);
-  const self = useContext(ProfileId);
+  const self = useContext(ProfileContext)?.id;
   const active = c.status === 'suggested' || c.status === 'accepted';
   return (
     <details className="fact-value" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>
-        <strong>{c.object.kind === 'entity' ? displayName(c.object.entity) : (c.addressGroup?.preferred ?? label(c.object))}</strong>
+        <strong>
+          {c.object.kind === 'entity' ? displayName(c.object.entity) : (c.addressGroup?.preferred ?? label(c.object))}
+          {c.employer && ' · ' + displayName(c.employer)}
+        </strong>
         <small title="Sources and latest document date">
           {group.documents} {group.documents === 1 ? 'document' : 'documents'} · {documentDate(c)}
         </small>
@@ -95,6 +103,7 @@ function Attributes({ space, groups }: Groups) {
       {Array.from(fields, ([id, values]) => {
         const conflict =
           values.length > 1 &&
+          (id !== 'jobTitle' || new Set(values.map((g) => latest(g).employer?.id)).size < values.length) &&
           predicateById(id)?.cardinality === 'single' &&
           latest(values[0]!).status !== 'superseded' &&
           latest(values[0]!).status !== 'rejected';
@@ -105,9 +114,11 @@ function Attributes({ space, groups }: Groups) {
               {conflict && <small>Conflicting values</small>}
             </div>
             <div className={conflict ? 'comparison' : ''}>
-              {values.sort((a, b) => newestDocumentFirst(latest(a), latest(b))).map((g) => (
-                <Value key={latest(g).id} space={space} group={g} />
-              ))}
+              {values
+                .sort((a, b) => newestDocumentFirst(latest(a), latest(b)))
+                .map((g) => (
+                  <Value key={latest(g).id} space={space} group={g} />
+                ))}
             </div>
           </div>
         );
@@ -194,7 +205,7 @@ export function Profile({
   const [all, setAll] = useState(false);
   const [adding, add] = useState<GraphClaim>();
   return (
-    <ProfileId value={entity.id}>
+    <ProfileContext value={{ id: entity.id, claims }}>
       {(['accepted', 'suggested'] as const).map((s) => {
         const rows = live.filter((g) => latest(g).status === s);
         const fields = rows.filter(own);
@@ -262,7 +273,7 @@ export function Profile({
           </details>
         )}
       </section>
-    </ProfileId>
+    </ProfileContext>
   );
 }
 

@@ -1300,6 +1300,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({
       fileId: z.string(),
       edit: z.discriminatedUnion('action', [
+        z.object({ action: z.literal('employer'), claimId: z.string(), expected: z.string(), evidence: z.string().nullable(),
+          replaceTitles: z.array(z.object({id: z.string(), expected: z.string()})).min(1).optional() }),
         z.object({ action: z.literal('add'), versionId: z.string(), fact: manualFact }),
         z.object({ action: z.literal('change'), versionId: z.string(), claimId: z.string(), expected: z.string(), fact: manualFact }),
         z.object({ action: z.enum(['source', 'false', 'undoEarlier']), claimId: z.string(), expected: z.string() }),

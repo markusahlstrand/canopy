@@ -1039,3 +1039,163 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await expect(page.getByRole('button', { name: 'Unlink' })).toHaveCount(2);
   await capture('spellings');
 });
+
+test('Review compares a proposed title only with titles at the same employer', async ({ page }) => {
+  const entity = { id: 'p', type: 'Person', name: 'Alba Fern', status: 'accepted' };
+  const employer = { id: 'o', type: 'Organization', name: 'Fern Studio', status: 'accepted' };
+  const title = (value: string) => ({
+    id: value,
+    fileId: value,
+    fileName: value + '.pdf',
+    versionId: 'v1',
+    subject: { kind: 'entity', entity },
+    predicate: 'jobTitle',
+    object: { kind: 'value', valueKind: 'text', value, display: value },
+    status: 'accepted',
+    validTime: '2025-01-01',
+    ingestTime: '2026-03-01',
+    replaces: [],
+  });
+  const proposed = {
+    ...title('Director'),
+    status: 'suggested',
+    validTime: '2026-01-01',
+    currentValidTime: '2025-01-01',
+    currentDocuments: 1,
+    replaces: ['Designer'],
+    canWrite: true,
+    reviewToken: 'a'.repeat(64),
+  };
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Studio', icon: 'folder' }] }));
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+            id,
+            result:
+              operation === 'drive/graph-entity'
+                ? { entity, claims: [title('Designer'), { ...title('Curator'), employer }], connections: [] }
+                : { canWrite: true, claims: [proposed] },
+          })),
+      },
+    }),
+  );
+  await page.goto('/v2/memory/review');
+  const card = page.locator('.memory article');
+  await expect(card.getByRole('button', { name: 'Replace current' })).toBeEnabled();
+  await expect(card.getByRole('button', { name: 'Was true earlier' })).toBeEnabled();
+  await expect(card).toContainText('Designer');
+  await expect(card).not.toContainText('Curator');
+});
+
+test('Assigning a promotion requires explicit replacement of the reviewed title', async ({ page }, info) => {
+  const entity = { id: 'p', type: 'Person', name: 'Alba Fern', status: 'accepted' };
+  const employer = { id: 'o', type: 'Organization', name: 'Fern Studio', status: 'accepted' };
+  const title = (value: string, date: string) => ({
+    id: value,
+    fileId: value,
+    fileName: value + '.pdf',
+    versionId: 'v1',
+    subject: { kind: 'entity', entity },
+    predicate: 'jobTitle',
+    object: { kind: 'value', valueKind: 'text', value, display: value },
+    status: 'accepted',
+    validTime: date,
+    ingestTime: '2026-03-01',
+    editToken: value + '-token',
+    replaces: [],
+  });
+  const old = { ...title('Curator', '2023-01-01'), employer };
+  const next = title('Director', '2025-01-01');
+  const job = { ...next, id: 'link', predicate: 'worksFor', object: { kind: 'entity', entity: employer } };
+  let saved = false;
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Studio', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+            id,
+            result:
+              operation === 'drive/graph-entities'
+                ? { entities: [{ entity, documents: 2 }], groups: [next,old].map(c => ({ claims: [c], documents: 1 })) }
+                : operation === 'drive/graph-entity'
+                  ? {
+                      entity,
+                      claims: saved ? [{ ...next, employer }, { ...old, status: 'superseded' }, job] : [old, next, job],
+                      connections: [],
+                      appearances: [],
+                    }
+                  : { canWrite: true, claims: operation === 'drive/file-graph' ? [job, next] : [] },
+          })),
+      },
+    }),
+  );
+  await page.route('**/api/files/Director/graph/correct', (r) => {
+    if (r.request().postDataJSON().edit.action === 'undo') {
+      expect(r.request().postDataJSON().edit.groupId).toBe('promotion');
+      saved = false;
+      return r.fulfill({ json: {} });
+    }
+    expect(r.request().postDataJSON().edit).toMatchObject({
+      action: 'employer',
+      claimId: 'Director',
+      evidence: 'link',
+      replaceTitles: [{ id: 'Curator', expected: 'Curator-token' }],
+    });
+    saved = true;
+    return r.fulfill({ json: { undoId: 'promotion' } });
+  });
+  // A partial Facts page must still check the complete profile before replacing a title.
+  await page.goto('/v2/memory/facts');
+  const search = page.getByRole('searchbox', {name:'Search Memory'});
+  await search.fill('Fern Studio');
+  await expect(page.getByText('Curator · Fern Studio')).toBeVisible();
+  await expect(page.getByText('Director', {exact:true})).toHaveCount(0);
+  await search.fill('Director');
+  await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
+  await page.getByLabel('Employer').selectOption('link');
+  await expect(page.getByRole('button', { name: 'Replace current title' })).toBeEnabled();
+  await page.goto('/v2/memory/entity?space=home&id=p');
+  await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
+  await page.getByLabel('Employer').selectOption('link');
+  await expect(page.getByText('Replacing the current title', { exact: false })).toBeVisible();
+  expect(saved).toBe(false);
+  await expect(page.locator('.proof').getByRole('link', { name: 'Curator.pdf' })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  if (process.env.MEMORY_SHOTS)
+    await page.screenshot({
+      path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-promotion.png',
+      scale: 'css',
+      animations: 'disabled',
+      fullPage: true,
+    });
+  await page.getByRole('button', { name: 'Replace current title' }).click();
+  await expect(page.getByText('Director · Fern Studio')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Verified facts' })).toHaveCount(1);
+  if (process.env.MEMORY_SHOTS)
+    await page.screenshot({
+      path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-assigned.png',
+      scale: 'css',
+      animations: 'disabled',
+      fullPage: true,
+    });
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Verified facts' })).toHaveCount(1);
+  await expect(page.getByText('Curator · Fern Studio')).toBeVisible();
+  await expect(page.getByText('Director · Fern Studio')).toHaveCount(0);
+  const proof = page.locator('.proof').filter({ hasText: 'Director.pdf' });
+  await proof.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(proof).toContainText('Reject only unassigned copies of this title');
+  await page.locator('.fact-value summary').filter({ hasText: 'Curator' }).click();
+  const prior = page.locator('.proof').filter({ hasText: 'Curator.pdf' });
+  await prior.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(prior).toContainText('Reject this title only at Fern Studio');
+});
