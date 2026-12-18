@@ -140,7 +140,7 @@ function Proposal({
               <small>Current</small>
               <ReadError name="Current evidence" space={space} error={entity?.error} />
               {entity?.loading ? (
-                <Loading />
+                <Loading as="line" />
               ) : old.length ? (
                 Array.from(current, ([key, rows]) => <ComparisonValue key={key} space={space} claims={rows} />)
               ) : (
@@ -233,7 +233,7 @@ function Repeated({ space, claims }: Group) {
 function FileReview({ space, claims, query }: Group & { query: string }) {
   const fileId = claims[0]!.fileId;
   const { data, error, loading } = useRead(space, reads.fileGraph({ fileId }));
-  if (!data || error) return loading ? <Loading /> : <ReadError name="Review" space={space} error={error} />;
+  if (!data || error) return loading ? <Loading as="rows" rows={2} /> : <ReadError name="Review" space={space} error={error} />;
   const ids = new Set(claims.map((c) => c.id));
   const open = data.claims
     .filter((c) => c.status === 'suggested' && ids.has(c.id))
@@ -332,7 +332,7 @@ export function Review({ results, query }: { results: ReturnType<typeof useMemor
         return (
           <div key={space.site.slug}>
             <ReadError name="Review" space={space} error={error} />
-            {loading && <Loading />}
+            {loading && <Loading as="rows" rows={3} />}
             {atLimit && <small>Showing the first 100 suggestions in {space.site.name}.</small>}
             {data && !error && !sections.length && (
               <Empty>No matching suggestions in {space.site.name} within this scan.</Empty>

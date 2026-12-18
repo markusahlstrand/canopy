@@ -17,7 +17,7 @@ import { placeInDay, firstHour, HOUR_PX } from '../../calendar-model';
 import { accent } from '../space-color';
 import { useRoute, navigate } from '../route';
 import { reads, useReads, useActive, type SectionProps, type Space } from '../data';
-import { PageActions, ReadError, WriteStatus, Empty, Loading } from '../ui';
+import { PageActions, ReadError, WriteStatus, Empty, Loading, Pending } from '../ui';
 import { calendarDate, shift, events, confirmed, overlay, modes, daysIn, type Mode } from './model';
 import { useLeaveWarning } from '../unsaved';
 import { Editor, type Draft } from './editor';
@@ -60,7 +60,7 @@ function Quarter({ spaces, start, today }: { spaces: Space[]; start: string; tod
                 );
               })}
             </div>
-            {rows.some((r) => r.loading) && <Loading />}
+            {rows.some((r) => r.loading) && <Loading>Loading year…</Loading>}
           </section>
         );
       })}
@@ -178,6 +178,8 @@ export default function Calendar({ visible, day: today }: SectionProps) {
           ? formatLongDay(day)
           : formatDays(days[0]!, days[6]!);
   const loading = rows.some((r) => r.loading);
+  // Nothing has come yet: the days are drawn, with shapes where events go.
+  const bare = loading && !items.length && !tasks.length;
   const timeGrid = mode === 'day' || mode === 'week';
   return (
     <>
@@ -233,6 +235,9 @@ export default function Calendar({ visible, day: today }: SectionProps) {
             <span>{s.name}</span>
           </wa-checkbox>
         ))}
+        <Pending of={rows} empty={bare} as="said">
+          Loading calendar…
+        </Pending>
       </div>
       {!spaces.length && <Empty>{visible.length ? 'Select a calendar to show.' : 'No spaces in this view.'}</Empty>}
       {rows.map(({ space, data, error }) => (
@@ -271,7 +276,6 @@ export default function Calendar({ visible, day: today }: SectionProps) {
             </wa-button>
           ),
       )}
-      {loading && <Loading />}
       {id && !loading && !pending && !editing && <Empty>Event unavailable in this view.</Empty>}
       {editing &&
         !(editing.original && events(editing.space).pending.has(editing.original.id)) &&
@@ -300,7 +304,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                   {labels.map((label) => (
                     <small key={label}>{label}</small>
                   ))}
-                  {days.map((date) => {
+                  {days.map((date, i) => {
                     const list = entries(date);
                     return (
                       <div key={date} className={monthOf(date) === monthOf(day) ? 'cell' : 'cell outside'}>
@@ -311,6 +315,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                         >
                           {Number(date.slice(-2))}
                         </button>
+                        {bare && i % 5 === 2 && <Loading quiet as="bar" />}
                         {list.slice(0, 3)}
                         {list.length > 3 && <button onClick={() => go('day', date)}>+{list.length - 3} more</button>}
                       </div>
@@ -336,8 +341,13 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                         <small key={hour}>{hour}</small>
                       ))}
                     </div>
-                    {days.map((date) => (
+                    {days.map((date, i) => (
                       <div className="column" key={date}>
+                        {bare && (
+                          <div className="ghost" style={{ top: (firstHour(days, new Date()) + 1 + ((i * 2) % 5)) * HOUR_PX }}>
+                            <Loading quiet as="fill" />
+                          </div>
+                        )}
                         {hours.map((hour) => (
                           <button
                             key={hour}
@@ -371,10 +381,11 @@ export default function Calendar({ visible, day: today }: SectionProps) {
                       <button aria-current={today === date ? 'date' : undefined} onClick={() => go('day', date)}>
                         {formatLongDay(date)}
                       </button>
-                      {list.length ? list : <Empty>No entries</Empty>}
+                      {list.length ? list : bare ? <Loading quiet as="agenda" /> : !loading && <Empty>No entries</Empty>}
                     </section>
                   );
                 })}
+              {bare && mode !== 'day' && <Loading quiet as="agenda" rows={5} />}
               {!loading && mode === 'week' && !days.some((d) => entries(d).length) && (
                 <Empty>No entries this week.</Empty>
               )}

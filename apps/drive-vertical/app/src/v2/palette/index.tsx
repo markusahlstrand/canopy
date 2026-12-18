@@ -11,13 +11,12 @@ import { useInboxSpace, useMessageInbox } from '../inbox/inbox-state';
 import { navigate } from '../route';
 import { Loading } from '../ui';
 import { accepted, ASK, activeRow, groupResults, leftOut, moved, SHORTEST, type Found, type Item, type Kind, type Page } from './results';
-import { isApple, opensPalette, shortcutOf } from './shortcut';
+import { apple } from './search-button';
+import { opensPalette, shortcutOf } from './shortcut';
 import './style.css';
 
 // Only someone who asks downloads the assistant.
 const AskPanel = lazy(() => import('./ask-panel'));
-const apple = isApple();
-const shortcut = shortcutOf(apple);
 const askKeys = shortcutOf(apple, '↵');
 const icons: Record<Kind, typeof Search> = {
   page: PanelsTopLeft, document: FileText, task: CircleCheck, event: CalendarDays, person: User, organization: Building2, place: MapPin, conversation: MessagesSquare,
@@ -37,29 +36,6 @@ export function usePalette() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
   return { open, setOpen };
-}
-
-/** The way in for a mouse, a thumb, and whoever has not learned the keys yet. */
-export function SearchButton({ onOpen, compact, slot }: { onOpen: () => void; compact?: boolean; slot: string }) {
-  return (
-    <button
-      type="button"
-      slot={slot}
-      className={compact ? 'open-palette compact' : 'open-palette'}
-      aria-label="Search or ask"
-      aria-keyshortcuts={shortcut.aria}
-      aria-haspopup="dialog"
-      onClick={onOpen}
-    >
-      <Search size={compact ? 20 : 16} aria-hidden />
-      {!compact && (
-        <>
-          <span>Search or ask</span>
-          <kbd aria-hidden>{shortcut.label}</kbd>
-        </>
-      )}
-    </button>
-  );
 }
 
 type Props = {

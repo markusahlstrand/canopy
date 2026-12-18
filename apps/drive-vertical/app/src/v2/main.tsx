@@ -1,37 +1,37 @@
 import { createRoot } from 'react-dom/client';
-import { useEffect, useState, useSyncExternalStore, useMemo, useRef, lazy, Suspense } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, ArrowLeft, Settings as SettingsIcon } from 'lucide-react';
+import { useEffect, useState, useSyncExternalStore, useMemo, useRef, lazy, Suspense, type ComponentType } from 'react';
 import type {} from '@substrat-run/elements/jsx';
 import '@substrat-run/elements/controls';
 import '@substrat-run/elements/user-menu';
 import '@substrat-run/elements/themes/base.css';
-import './elements/app-shell';
 import './canopy-theme.css';
 import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
-import { Active, Space } from './data';
-import { navigate, useLocation, RouteContext } from './route';
-import { Loading, Unavailable } from './ui';
+import { Active, Space, type SectionProps } from './data';
+import { navigate, readLocation, useLocation, RouteContext } from './route';
+import { Frame, Opening, PageHead, titles } from './frame';
+import { handOver, SectionLoading } from './loading';
+import { Unavailable } from './ui';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
-import { Palette, SearchButton, usePalette } from './palette';
+import { Palette, usePalette } from './palette';
 import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
-const pages = [
-  ['my-day', 'My Day', Sun, lazy(() => import('./my-day'))],
-  ['inbox', 'Inbox', Inbox, lazy(() => import('./inbox'))],
-  ['calendar', 'Calendar', CalendarDays, lazy(() => import('./calendar'))],
-  ['tasks', 'Tasks', ListChecks, lazy(() => import('./tasks'))],
-  ['documents', 'Documents', Files, lazy(() => import('./documents'))],
-  ['memory', 'Memory', Brain, lazy(() => import('./memory'))],
-] as const;
-// Reached from the account menu rather than the sidebar.
-const routes = [...pages, ['settings', 'Settings', SettingsIcon, lazy(() => import('./settings'))]] as const;
-const places = routes.map(([path, label]) => ({ path, label }));
-const filters = ['All', 'Personal', 'Work'];
+// The code of each section, fetched when it is first opened.
+const sections = {
+  'my-day': () => import('./my-day'),
+  inbox: () => import('./inbox'),
+  calendar: () => import('./calendar'),
+  tasks: () => import('./tasks'),
+  documents: () => import('./documents'),
+  memory: () => import('./memory'),
+  settings: () => import('./settings'),
+};
+const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(load)] as const);
+const places = Array.from(titles, ([path, label]) => ({ path, label }));
 type Login = Awaited<ReturnType<typeof whoami>>;
 
 function App({ login, spaces }: { login: Login; spaces: Space[] }) {
@@ -84,75 +84,16 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const groups = useGroups();
   const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
-  const heading = routes.find(([path]) => path === page)?.[1];
-  const brand = (
-    <>
-      <img src="/favicon.svg" width="32" height="32" alt="" />
-      Canopy
-    </>
-  );
   return (
     <AppearanceContext.Provider value={appearance}>
-    <canopy-app-shell>
-      <a
-        slot="brand"
-        className="brand"
-        href="/v2"
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-          e.preventDefault();
-          navigate('/v2');
-        }}
-      >
-        {brand}
-      </a>
-      <span slot="topbar" className="brand compact">
-        {brand}
-      </span>
-      <SearchButton slot="topbar-end" compact onOpen={() => palette.setOpen(true)} />
-      <SearchButton slot="scope" onOpen={() => palette.setOpen(true)} />
-      <div slot="scope" className="scopebar" role="group" aria-label="Show spaces">
-        {filters.map((f) => (
-          <button
-            type="button"
-            key={f}
-            data-closes-menu
-            aria-pressed={filter === f ? 'true' : 'false'}
-            onClick={() => setFilter(f)}
-          >
-            {f}
-          </button>
-        ))}
-      </div>
-      <div slot="navigation" className="links">
-        {pages.map(([path, label, Icon]) => (
-          <a
-            key={path}
-            href={visited.get(path)?.href ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
-            aria-current={page === path ? 'page' : undefined}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-              e.preventDefault();
-              navigate(e.currentTarget.href);
-            }}
-          >
-            <Icon size={19} aria-hidden />
-            {label}
-          </a>
-        ))}
-      </div>
-      <div slot="footer" className="sidebar-footer">
-        <SortSpaces
-          spaces={spaces}
-          groupsForViewer={groups}
-          open={sorting}
-          onToggle={() => setSorting(!sorting)}
-        />
-        <a className="quiet" href="/">
-          <ArrowLeft size={16} aria-hidden />
-          Back to v1
-        </a>
-        <div className="account">
+    <Frame
+      page={page}
+      left={(section) => visited.get(section)?.href}
+      filter={filter}
+      onFilter={setFilter}
+      onSearch={() => palette.setOpen(true)}
+      sort={<SortSpaces spaces={spaces} groupsForViewer={groups} open={sorting} onToggle={() => setSorting(!sorting)} />}
+      account={
           <sub-user-menu
             session-url=""
             session={session}
@@ -193,16 +134,11 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               Dark mode
             </wa-dropdown-item>
           </sub-user-menu>
-        </div>
-      </div>
+      }
+    >
       <div className="page" id="page" tabIndex={-1}>
-        {page !== 'my-day' && (
-          <header className="page-head wrap">
-            <h1>{heading ?? 'Page unavailable'}</h1>
-            <div id="page-actions" className="page-actions" />
-          </header>
-        )}
-        {(sorting || unsaved || !heading) && (
+        <PageHead page={page} />
+        {(sorting || unsaved || !titles.has(page)) && (
           <div className="wrap notices">
             {sorting && <SpaceGroups spaces={spaces} groupsForViewer={groups} />}
             {unsaved && (
@@ -210,17 +146,17 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                 Leaving now will lose unsaved changes.
               </p>
             )}
-            {!heading && <Unavailable />}
+            {!titles.has(page) && <Unavailable />}
           </div>
         )}
-        {routes.map(([name, , , Section]) => {
+        {routes.map(([name, Section]) => {
           const saved = visited.get(name);
           if (!saved) return null;
           return (
             <div key={name} className={name === 'my-day' ? name : name + ' wrap'} hidden={page !== name}>
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
-                  <Suspense fallback={<Loading />}>
+                  <Suspense fallback={<SectionLoading section={name} />}>
                     <Section visible={visible} day={day} name={session.display} email={session.email ?? undefined} />
                   </Suspense>
                 </RouteContext.Provider>
@@ -229,7 +165,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           );
         })}
       </div>
-    </canopy-app-shell>
+    </Frame>
     <Palette
       open={palette.open}
       onClose={() => palette.setOpen(false)}
@@ -245,8 +181,14 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
 document.documentElement.classList.add('canopy');
 // The last appearance chosen in this browser, until sign-in says whose it is.
 applyAppearance(readAppearance());
+// The page comes with a still copy of the frame. If its skeleton has faded in, ours takes over at once.
+const still = document.querySelector('#root .boot-bones');
+if (still && getComputedStyle(still).opacity !== '0') handOver();
 const root = createRoot(document.getElementById('root')!);
-root.render(<p>Opening Canopy…</p>);
+root.render(<Opening />);
+// The section is wanted whoever signs in, so its code need not wait for that.
+const { section } = readLocation();
+if (titles.has(section)) sections[section as keyof typeof sections]().catch(() => {});
 whoami(null)
   .then(async (login) => {
     const sites = await listSites();
@@ -254,12 +196,17 @@ whoami(null)
   })
   .catch((error) =>
     root.render(
-      error.status === 401 ? (
-        <a href={LOGIN_URL}>Sign in to Canopy</a>
-      ) : (
-        <p>
-          Could not open Canopy. <a href="">Retry</a>
-        </p>
-      ),
+      <main className="stopped">
+        <img src="/favicon.svg" width="48" height="48" alt="" />
+        {error.status === 401 ? (
+          <wa-button variant="brand" href={LOGIN_URL}>
+            Sign in to Canopy
+          </wa-button>
+        ) : (
+          <p role="alert">
+            Could not open Canopy. <a href="">Retry</a>
+          </p>
+        )}
+      </main>,
     ),
   );

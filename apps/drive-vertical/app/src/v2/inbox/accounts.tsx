@@ -3,7 +3,7 @@ import { connectGithub, connectSlack, disconnectMessageSource } from '../../api'
 import { slackAppManifest } from '@canopy/connector-slack-messages/manifest';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useRead } from '../data';
-import { Confirm, Empty, ReadError } from '../ui';
+import { Confirm, Empty, Loading, ReadError } from '../ui';
 import { reason } from './approvals';
 import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
@@ -25,7 +25,9 @@ export function MessageAccounts({ provider, active }: { provider: MessageProvide
   return (
     <div className="message-accounts">
       {error && <p role="alert">{error}</p>}
-      {inbox === undefined && !error ? null : inbox === null ? (
+      {inbox === undefined && !error ? (
+        <Loading as="rows" rows={1}>Checking your connections…</Loading>
+      ) : inbox === null ? (
         <div className="row">
           <div className="grow">What you connect lands in your own inbox, which nobody else in Canopy can read.</div>
           <wa-button variant="brand" size="small" disabled={making} onClick={make}>
@@ -53,7 +55,11 @@ function Accounts({ slug, provider }: { slug: string; provider: MessageProvider 
       {list.map((source) => (
         <Account key={source.id} space={space} source={source} />
       ))}
-      <Connect space={space} provider={provider} first={!list.length} />
+      {sources.loading ? (
+        <Loading as="rows" rows={1}>Checking your connections…</Loading>
+      ) : (
+        <Connect space={space} provider={provider} first={!list.length} />
+      )}
     </>
   );
 }

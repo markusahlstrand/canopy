@@ -1,7 +1,7 @@
 import { useEffect, useId } from 'react';
 import { Check, Database, ExternalLink, Plug, UserRound } from 'lucide-react';
 import { reads, useActive, useReads, type SectionProps } from '../data';
-import { ReadError } from '../ui';
+import { Loading, ReadError } from '../ui';
 import { useAppearanceControl, type Density, type Mode } from '../appearance';
 import { THEMES, isDarkOnly, type ThemeId } from '../themes';
 import { spaceLink } from '../../space-navigation';
@@ -163,7 +163,7 @@ const providerName = (id: string) => PROVIDERS[id] ?? id.replace(/^canopy\./, ''
 
 function DataSources({ visible }: { visible: SectionProps['visible'] }) {
   const active = useActive();
-  const sources = useReads(active ? visible : [], reads.getSource());
+  const sources = useReads(visible, reads.getSource());
   // Opened at one connection (the Inbox links to `#connection-github`): show it.
   useEffect(() => {
     if (!active || !location.hash.startsWith('#connection-')) return;
@@ -190,7 +190,7 @@ function DataSources({ visible }: { visible: SectionProps['visible'] }) {
                   {error
                     ? null
                     : loading && !data
-                      ? 'Loading…'
+                      ? <Loading as="text">Loading sources…</Loading>
                       : source
                         ? [providerName(source.provider), source.account, source.folder].filter(Boolean).join(' · ')
                         : 'Stored in Canopy'}

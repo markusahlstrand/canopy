@@ -20,7 +20,7 @@ import { hasQuickReference, parseQuickAdd } from '../../quick-add';
 import { useRead, useReads, reads } from '../data';
 import { useRoute, navigate } from '../route';
 import { useLeaveWarning } from '../unsaved';
-import { ReadError, Loading, Empty } from '../ui';
+import { ReadError, Loading, Pending, Empty } from '../ui';
 import { Defaults, Manage, Select, typeOptions, run, value } from './actions';
 import { type TaskEditor } from './index';
 import { TaskTable, type TaskColumn } from './table';
@@ -57,7 +57,8 @@ export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; edit
   const id = query.get('id'),
     slug = query.get('space'),
     mode = path[0]!;
-  const spaces = visible.filter((s) => !slug || s.site.slug === slug);
+  const all = visible.filter((s) => !slug || s.site.slug === slug);
+  const spaces = all.filter((s) => s.settings);
   return (
     <>
       {slug && (
@@ -65,7 +66,7 @@ export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; edit
           ← All {mode}
         </wa-button>
       )}
-      {!spaces.length && <Empty>No spaces in this view.</Empty>}
+      {!all.length && <Empty>No spaces in this view.</Empty>}
       {spaces.map((s) => {
         const context = { s, editor, day };
         const list = s.lists.find((l) => l.id === id);
@@ -117,6 +118,9 @@ export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; edit
           </section>
         );
       })}
+      <Pending of={all} empty={!spaces.length} as="section" rows={3}>
+        Loading tasks…
+      </Pending>
     </>
   );
 }
@@ -204,7 +208,7 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
   return (
     <>
       <ReadError name="Tasks" space={s.space} error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as={board ? 'rows' : 'table'} />}
       {data && (
         <>
           {project && (
@@ -316,7 +320,7 @@ function ShoppingAdd({ s, listId, day, open, project }: Context & { listId: stri
       <ReadError name="Suggestions" space={s.space} error={error} />
       {needsStores && <ReadError name="Stores" space={s.space} error={stores.error} />}
       {needsProjects && <ReadError name="Projects" space={s.space} error={projects.error} />}
-      {waiting && <Loading>Looking up shopping references…</Loading>}
+      {waiting && <Loading as="line">Looking up shopping references…</Loading>}
       <div className="tools task-add">
         <wa-input
           className="grow"
@@ -375,7 +379,7 @@ function Shopping(props: Context & { after?: string }) {
   return (
     <>
       <ReadError space={s.space} name="Shopping" error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as="section" />}
       {data && (
         <>
           {!after && <Manage s={s} source={{ kind: 'list', shopping: true }} />}
@@ -413,7 +417,7 @@ function Projects(props: Context & { id: string | null }) {
   return (
     <>
       <ReadError name="Projects" space={s.space} error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as={id ? 'detail' : 'rows'} />}
       {data &&
         (id ? (
           project ? (
@@ -471,6 +475,7 @@ function Research({ project, s }: { project: Project; s: TaskSpace }) {
             Open project folder in v1
           </a>
           <ReadError name="Project documents" space={s.space} error={rows?.error} />
+          {rows?.loading && <Loading as="line">Loading project documents…</Loading>}
           {rows?.data?.map((f) => (
             <p key={f.id}>
               <a href={fileLink(f.id, s.site.slug)} target="_blank" rel="noreferrer">
@@ -526,7 +531,7 @@ function Stores(props: Context & { id: string | null }) {
   return (
     <>
       <ReadError name="Stores" space={s.space} error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as={id ? 'detail' : 'rows'} />}
       {data &&
         (id ? (
           <AtStore {...props} id={id} />
@@ -569,7 +574,7 @@ function AtStore(props: Context & { id: string }) {
   return (
     <>
       <ReadError name="At the store" space={s.space} error={error} />
-      {loading && <Loading />}
+      {loading && <Loading as="section" />}
       {data && (
         <>
           <div className="tools">

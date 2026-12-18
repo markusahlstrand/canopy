@@ -16,7 +16,7 @@ import { hasQuickReference, parseQuickAdd } from '../../quick-add';
 import { formatDay, timedSpan, viewerTimeZone } from '../../schedule-dates';
 import { tasks, type Change, type TaskSpace as Space, type Task } from './model';
 import { useReads, reads, useActive, type SectionProps } from '../data';
-import { ReadError, WriteStatus, Empty, Loading } from '../ui';
+import { ReadError, WriteStatus, Empty, Loading, Pending } from '../ui';
 import './style.css';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
@@ -429,13 +429,11 @@ export function Tasks({
   visible,
   day,
   myDay,
-  loading,
 }: {
   editor: TaskEditor;
   visible: Space[];
   day: string;
   myDay: boolean;
-  loading: boolean;
 }) {
   const [later, setLater] = useState(false);
   const [query, setQuery] = useState('');
@@ -468,6 +466,7 @@ export function Tasks({
         .map((t) => ({ t, s, steps: steps.get(t.id) ?? [], section: taskSection(t, day, s.settings) }));
     })
     .sort((a, b) => (a.t.due ?? '').localeCompare(b.t.due ?? ''));
+  const shown = tasks.some((r) => !myDay || ['today', 'overdue'].includes(r.section));
   // Columns no task here fills stay out, the same for every section so they line up.
   const quiet = [
     ...(tasks.some(({ t }) => t.listId || t.projectId) ? [] : (['where'] as const)),
@@ -531,14 +530,13 @@ export function Tasks({
           </section>
         ) : null;
       })}
-      {loading ? (
-        <Loading>Loading tasks…</Loading>
-      ) : (
-        !tasks.some((r) => !myDay || ['today', 'overdue'].includes(r.section)) && (
-          <Empty>
-            {search ? 'No matching tasks.' : visible.length ? 'No tasks to show.' : 'No spaces in this view.'}
-          </Empty>
-        )
+      <Pending of={visible} empty={!shown} as="section" rows={myDay ? 3 : 5}>
+        Loading tasks…
+      </Pending>
+      {!shown && !visible.some((s) => s.loading) && (!!ready.length || !visible.length) && (
+        <Empty>
+          {search ? 'No matching tasks.' : visible.length ? 'No tasks to show.' : 'No spaces in this view.'}
+        </Empty>
       )}
     </>
   );
@@ -590,7 +588,7 @@ export default function TaskSection({
   visible: spaces,
   day,
   agenda,
-}: { agenda?: (ready: Space[]) => { main: React.ReactNode; side: React.ReactNode } } & SectionProps) {
+}: { agenda?: (spaces: Space[]) => { main: React.ReactNode; side: React.ReactNode } } & SectionProps) {
   const active = useActive();
   const visible = spaces.map(tasks);
   const { path } = useRoute();
@@ -602,6 +600,7 @@ export default function TaskSection({
     return () => stop.forEach((f) => f());
   }, [key, active]);
   const editor = useTaskEditor();
+  const writable = visible.filter((s) => s.writable);
   return (
     <div className="task-section">
       {visible.map((s) => (
@@ -620,17 +619,27 @@ export default function TaskSection({
       {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
       {!agenda && <Tabs />}
       <Additions>
-        {subview && <Workspace visible={visible.filter((s) => s.settings)} editor={editor} day={day} />}
+        {subview && <Workspace visible={visible} editor={editor} day={day} />}
       </Additions>
       {agenda ? (
-        <MyDayColumns parts={agenda(visible.filter((s) => s.settings))}>
-          <Tasks editor={editor} visible={visible} day={day} myDay loading={visible.some((s) => s.loading)} />
+        <MyDayColumns parts={agenda(visible.filter((s) => s.settings || s.loading))}>
+          <Tasks editor={editor} visible={visible} day={day} myDay />
         </MyDayColumns>
       ) : (
         <div hidden={subview}>
-          <QuickAdd spaces={visible.filter((s) => s.writable)} day={day} />
+          {!writable.length && visible.some((s) => s.loading) && (
+            <div className="add tools">
+              <div className="grow">
+                <Loading as="bar">Loading tasks…</Loading>
+              </div>
+              <div className="pick">
+                <Loading quiet as="bar" />
+              </div>
+            </div>
+          )}
+          <QuickAdd spaces={writable} day={day} />
           {!subview && (
-            <Tasks editor={editor} visible={visible} day={day} myDay={false} loading={visible.some((s) => s.loading)} />
+            <Tasks editor={editor} visible={visible} day={day} myDay={false} />
           )}
         </div>
       )}
