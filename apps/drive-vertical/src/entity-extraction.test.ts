@@ -22,6 +22,20 @@ describe('parseExtraction', () => {
     expect(EXTRACT_SYSTEM).not.toContain('- mentions:');
     expect(EXTRACT_SYSTEM).toContain('- worksFor:');
   });
+  it('requires quoted employment connecting both parties, not a role or an invented quote', () => {
+    const extract = (quote: string, text = quote, predicate = 'worksFor') => parseExtraction(JSON.stringify({
+      entities: [{ ref: 'a', type: 'Person', name: 'Ena Brook' }, { ref: 'b', type: 'Organization', name: 'Reed Lab' }],
+      claims: [{ subject: 'a', predicate, object: { ref: 'b' }, quote, confidence: 1 }],
+    }), text)!.claims;
+    for (const link of ['works at', 'is employed by', 'trabaja en', 'arbetar på'])
+      expect(extract('Ena Brook ' + link + ' Reed Lab')).toHaveLength(1);
+    for (const link of ['represents', 'is not employed by', 'signed for', 'is a patient at', 'is a developer for', 'met Jo who works at'])
+      expect(extract('Ena Brook ' + link + ' Reed Lab')).toHaveLength(0);
+    expect(extract('Ena Brook works at a lab')).toHaveLength(0);
+    expect(extract('Ena Brook works at Reed Lab', 'Ena Brook visited Reed Lab')).toHaveLength(0);
+    expect(extract('Membership renewed', undefined, 'memberOf')[0]?.confidence).toBe(0.5);
+  });
+
   it('keeps quotes the document contains, and drops — and doubts — ones it does not', () => {
     const parsed = parseExtraction(`Here you go:\n${REPLY}\nThanks`, TEXT)!;
     expect(parsed.validTime).toBe('2026-10-01');

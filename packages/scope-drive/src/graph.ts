@@ -28,7 +28,7 @@ import { assertAllowed, ulid, type OperationContext, type OperationHandler } fro
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, allowsObjectEntity, allowsSubject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -188,7 +188,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
-      ...(mode === 'review' && row.status === 'suggested' ? { reviewToken: await reviewToken(row, prior) } : {}),
+      ...(mode === 'review' && (row.status === 'suggested' || row.status === 'accepted') ? { reviewToken: await reviewToken(row, prior) } : {}),
     });
   }
   return out;
@@ -262,20 +262,18 @@ export const graphHandlers = {
     type Valid = { subject: string; predicate: string; object: { ref: string } | { kind: ValueKind; value: string }; quote: string | null; confidence: number | null };
     const valid: Valid[] = [];
     for (const c of input.claims) {
-      const predicate = predicateById(c.predicate);
       const subjectType: SubjectType | undefined = c.subject === DOCUMENT ? 'Document' : extracted.get(c.subject)?.type;
-      if (!predicate || !subjectType || !allowsSubject(predicate, subjectType)) { dropped++; continue; }
+      if (!subjectType) { dropped++; continue; }
       const quote = c.quote ? c.quote.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 400) || null : null;
       const confidence = typeof c.confidence === 'number' ? Math.min(1, Math.max(0, c.confidence)) : null;
       if ('ref' in c.object) {
         const target = extracted.get(c.object.ref);
-        if (!target || c.object.ref === c.subject || !allowsObjectEntity(predicate, target.type)) { dropped++; continue; }
-        valid.push({ subject: c.subject, predicate: predicate.id, object: { ref: c.object.ref }, quote, confidence });
+        if (!target || c.object.ref === c.subject || !factObject(subjectType, c.predicate, { entity: target.type })) { dropped++; continue; }
+        valid.push({ subject: c.subject, predicate: c.predicate, object: { ref: c.object.ref }, quote, confidence });
       } else {
-        const kind = 'value' in predicate.range ? predicate.range.value : null;
-        const normal = kind ? normalizeValue(kind, c.object.value) : null;
-        if (!kind || !normal) { dropped++; continue; }
-        valid.push({ subject: c.subject, predicate: predicate.id, object: { kind, value: normal.value }, quote, confidence });
+        const object = factObject(subjectType, c.predicate, c.object);
+        if (!object || object.kind === 'entity') { dropped++; continue; }
+        valid.push({ subject: c.subject, predicate: c.predicate, object, quote, confidence });
       }
     }
 

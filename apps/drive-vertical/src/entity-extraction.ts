@@ -101,6 +101,24 @@ export function parseExtraction(raw: string, text: string): Omit<GraphExtraction
     let quote = str(x.quote, LIMITS.quote).trim();
     // A quote that is not in the document is the model's own words: no evidence, and less sure.
     if (quote && !haystack.includes(squash(quote))) { quote = ''; confidence = Math.min(confidence, 0.5); }
+    if ('ref' in object) {
+      const person = entities.find(e => e.ref === subject)?.name;
+      const target = entities.find(e => e.ref === object.ref)?.name;
+      const words = (s: string) => ' ' + squash(s).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() + ' ';
+      const evidence = words(quote);
+      const names = (name?: string) => !!name && evidence.includes(words(name));
+      if (predicate === 'worksFor') {
+        // Require a direct statement connecting these parties. Co-occurrence in a list of
+        // participants or an employment clause about a third party is insufficient.
+        if (!person || !target || !names(person) || !names(target)) return [];
+        const start = evidence.indexOf(words(person)) + words(person).length - 1;
+        const end = evidence.indexOf(words(target), start);
+        const relation = evidence.slice(start, end).trim();
+        if (end < 0 || !/^(?:(?:is |was )?(?:employed by|an employee of)|works? (?:at|for)|worked (?:at|for)|trabaj(?:a|ó) (?:en|para)|(?:es )?emplead[oa] de|arbetar (?:på|för)|är anställd (?:hos|av)|travaille (?:chez|pour)|arbeitet bei)$/u.test(relation)) return [];
+      } else if (person && !names(person) && !names(target)) {
+        confidence = Math.min(confidence, 0.5);
+      }
+    }
     return [{ subject, predicate, object, confidence, ...(quote ? { quote } : {}) }];
   });
   const date = typeof obj.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(obj.date) ? obj.date : null;

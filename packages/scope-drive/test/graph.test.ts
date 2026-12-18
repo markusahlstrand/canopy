@@ -100,6 +100,15 @@ describe('time-aware review', () => {
     await w.decide(first.fileId, [first.id], 'accept');
     return { ...w, add, first };
   }
+  it('issues a fresh document token when a proposed fact becomes accepted', async () => {
+    const w = await setup();
+    const [accepted] = await w.claims(w.first.fileId);
+    expect(accepted?.status).toBe('accepted');
+    expect(accepted?.reviewToken).toHaveLength(64);
+    expect(accepted?.reviewToken).not.toBe(w.first.reviewToken);
+    expect((await w.claims(w.first.fileId))[0]?.reviewToken).toBe(accepted?.reviewToken);
+  });
+
   it.each([
     ['2025-06-09', '2025-06-10', true, false],
     ['2025-06-11', '2025-06-10', false, true],

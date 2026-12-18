@@ -1,4 +1,5 @@
-import { keptEarlier } from '@canopy/scope-drive/spec/model';
+import { dateLabel, label } from '../memory/evidence';
+import { keptEarlier, predicateById } from '@canopy/scope-drive/spec/model';
 import { DocumentReadings } from '../../document-readings';
 import { Access } from './access';
 import { SourceNote } from './source';
@@ -411,21 +412,25 @@ export function FileView(props: Props) {
       <Comments {...props} />
       <Related {...props} />
       <details className="panel">
-        <summary>Graph evidence</summary>
+        <summary>Facts from this document</summary>
         <ReadError space={space} name="Graph" error={graph.error} />
-        {graph.data && !graph.data.claims.length && <p>No claims for this file</p>}
+        {graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
         {graph.data?.claims.map((claim) => {
-          const label = (node: typeof claim.subject) =>
-            node.kind === 'entity' ? node.entity.name : node.kind === 'document' ? node.name : node.display;
           return (
             <div className="editor" key={claim.id}>
               <strong>
-                {label(claim.subject)} · {claim.predicate} · {label(claim.object)}
+                {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
               </strong>
-              {claim.quote && <q>{claim.quote}</q>}
+              <details>
+                <summary>Source details</summary>
+                {claim.quote && <q>{claim.quote}</q>}
+                <small>
+                  Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
+                </small>
+              </details>
               <small>
-                {keptEarlier(claim) ? 'Was true earlier' : claim.status} · Version {claim.versionId} ·{' '}
-                {timestamp(claim.ingestTime)}
+                {keptEarlier(claim) ? 'Was true earlier' : claim.status} ·{' '}
+                {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
               </small>
             </div>
           );
