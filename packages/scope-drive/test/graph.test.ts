@@ -1515,3 +1515,36 @@ it.each(['Person','Organization'])('keeps job assignments when the losing %s has
   expect(retained.filter(c=>c.predicate==='worksFor')).toHaveLength(1);
   expect(retained.filter(c=>c.predicate==='jobTitle').map(c=>c.employer?.id)).toEqual([id(links[0]!.object)]);
 });
+
+it('preserves assigned titles on correction and on employment date changes, including undo', async () => {
+  const w = await world();
+  const file = await w.upload('staff.txt');
+  const entities = [{ref:'p',type:'Person',name:'Alba Fern'}, {ref:'o',type:'Organization',name:'Fern Studio'}];
+  await w.record(file,{entities,claims:[
+    {subject:'p',predicate:'jobTitle',object:{value:'Curater'}},
+    {subject:'p',predicate:'worksFor',object:{ref:'o'}}]});
+  await w.decide(file.id,(await w.claims(file.id)).map(c=>c.id),'accept');
+  const current = async (predicate:string) =>
+    (await w.claims(file.id)).find(c=>c.predicate===predicate && c.status==='accepted')!;
+  const job = await current('jobTitle'), employment = await current('worksFor');
+  const operation = 'drive/correct-graph-fact';
+  await w.human.invoke(operation,{fileId:file.id,edit:{action:'employer',claimId:job.id,
+    expected:job.editToken,evidence:employment.id}});
+  const other = await w.upload('independent.txt');
+  await w.record(other,{entities,claims:[{subject:'p',predicate:'jobTitle',object:{value:'Designer'}}]});
+  await w.decide(other.id,[(await w.claims(other.id))[0]!.id],'accept');
+  const existing = (node:GraphClaim['subject'])=>({kind:'existing',id:node.kind==='entity'?node.entity.id:''});
+  for (const predicate of ['jobTitle','worksFor']) {
+    const row = await current(predicate);
+    const result = await w.human.invoke<{undoId:string}>(operation,{fileId:file.id,edit:{
+      action:'change',claimId:row.id,versionId:row.versionId,expected:row.editToken,
+      fact:{subject:existing(row.subject),predicate,validTime:'2025-03-01',
+        object:predicate==='jobTitle'?{kind:'value',value:'Curator'}:existing(row.object)}}});
+    expect((await current('jobTitle')).employer?.name).toBe('Fern Studio');
+    expect((await current(predicate)).id).not.toBe(row.id);
+    await w.human.invoke(operation,{fileId:file.id,edit:{action:'undo',groupId:result.undoId}});
+    expect(await current('jobTitle')).toMatchObject({id:job.id,employer:{name:'Fern Studio'}});
+    expect((await current('worksFor')).id).toBe(employment.id);
+  }
+  expect((await w.claims(other.id))[0]).toMatchObject({status:'accepted',object:{value:'Designer'}});
+});

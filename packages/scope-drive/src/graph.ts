@@ -265,7 +265,7 @@ function pruneEntities(ctx: OperationContext): void {
     AND merged_into IS NULL`);
 }
 
-async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact, replacing: string[] = []) {
+async function addFact(ctx: OperationContext, fileId: string, versionId: string, fact: ManualFact, replacing: string[] = [], original?: ClaimRow) {
   const readable = readability(ctx);
   if (!await readable(fileId)) throw substratError('permission_denied', 'Cannot read this document.');
   const invalid = () => substratError('validation_failed', 'Check the subject, relation, value and document date.');
@@ -297,17 +297,18 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   const single = predicateById(fact.predicate)?.cardinality === 'single';
   const equivalents = fact.predicate === 'address' && value
     ? (await addressBook(ctx, readable).group(value)).spellings : [];
-  const conflict = ctx.sql.query<{ found: number }>(
-    `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${retained()}
+  const samePerson = original?.subject_type === kind && original.subject_id === id;
+  const employer = samePerson && fact.predicate === 'jobTitle' ? employerId(ctx, original!) : undefined;
+  const conflict = ctx.sql.query<ClaimRow>(
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND id NOT IN (SELECT value FROM json_each(?)) AND ${retained()}
       AND ((file_id = ? AND version_id = ? AND status IN ('suggested', 'accepted')
             AND object_entity_id IS ? AND object_value IS ?)
         OR (? = 1 AND status = 'accepted' AND (object_entity_id IS NOT ? OR object_value IS NOT ?)
-          AND COALESCE(object_value,'') NOT IN (SELECT value FROM json_each(?))
-          AND (predicate <> 'jobTitle' OR NOT EXISTS (SELECT 1 FROM graph_job_context j WHERE j.claim_id=graph_claims.id))))
-      LIMIT 1`,
-    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value, JSON.stringify(equivalents)],
+          AND COALESCE(object_value,'') NOT IN (SELECT value FROM json_each(?))))
+      LIMIT CASE WHEN ?='jobTitle' THEN -1 ELSE 1 END`,
+    [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value, JSON.stringify(equivalents), fact.predicate],
   );
-  if (conflict.length) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
+  if (conflict.some(c => employerId(ctx,c) === employer)) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
   const now = ctx.now();
   for (const row of pending) ctx.sql.exec(
     `INSERT INTO graph_entities (id, type, name, name_key, status, created_at, created_by)
@@ -320,6 +321,15 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'accepted', ?, ?)`,
     [claimId, kind, id, fact.predicate, target?.id ?? null, object.kind, value, fileId, versionId,
       'manual:' + ctx.principal, fact.validTime, now, ctx.principal, now]);
+  // Keep the original title's context for undo. A correction that changes
+  // the person or relation must never inherit an unrelated assignment.
+  if (employer) ctx.sql.exec(`INSERT INTO graph_job_context
+    (claim_id,employer_entity_id,evidence_claim_id,actor,recorded_at)
+    SELECT ?,employer_entity_id,evidence_claim_id,actor,recorded_at FROM graph_job_context WHERE claim_id=?`,
+    [claimId,original!.id]);
+  if (samePerson && original?.predicate === 'worksFor' && fact.predicate === 'worksFor' &&
+      original.object_entity_id === target?.id)
+    ctx.sql.exec('UPDATE graph_job_context SET evidence_claim_id=? WHERE evidence_claim_id=?', [claimId,original.id]);
   return claimId;
 }
 
@@ -384,7 +394,17 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
   }
   if (earlierId && !restore.has(earlierId)) throw editConflict();
   for (const [id, before] of restore) {
-    if (!before) ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [id]);
+    if (!before) {
+      // Redirect a date-only employment correction before the FK cascade.
+      const added = claimById(ctx,id)!;
+      if (added.predicate === 'worksFor') {
+        const previous = [...restore.values()].find(c => c && c.status === 'accepted' &&
+          c.version_id === added.version_id && tripleKey(c) === tripleKey(added));
+        if (previous) ctx.sql.exec('UPDATE graph_job_context SET evidence_claim_id=? WHERE evidence_claim_id=?',
+          [previous.id,id]);
+      }
+      ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [id]);
+    }
     else ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
       [before.status, before.decided_by, before.decided_at, id]);
   }
@@ -770,11 +790,12 @@ export const graphHandlers = {
           `SELECT * FROM graph_claims WHERE file_id = ? AND status = 'accepted' AND subject_type = ?
             AND subject_id = ? AND predicate = ? AND object_entity_id IS ? AND object_value IS ?`,
           [fileId, row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]))
-          before.set(prior.id, prior);
+          if (row.predicate !== 'jobTitle' || employerId(ctx,prior) === employerId(ctx,row))
+            before.set(prior.id, prior);
       }
       if (edit.action === 'change') {
         if (row.version_id !== edit.versionId) throw editConflict();
-        before.set(await addFact(ctx, fileId, edit.versionId, edit.fact, [...before.keys()]), null);
+        before.set(await addFact(ctx, fileId, edit.versionId, edit.fact, [...before.keys()], row), null);
       }
       for (const [id, old] of before) if (old) ctx.sql.exec(
         'UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
