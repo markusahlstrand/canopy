@@ -482,7 +482,7 @@ describe('one GitHub token per owner', () => {
     const wrong = await (await w.as('maya').connect({ token: CLUB_TOKEN, owner: 'example-home' })).json() as MessageSource;
     ACCOUNTS[CLUB_TOKEN] = maya(['example-club/private-notes']);
     w.relay.down = true;
-    expect(await (await w.as('maya').sync()).json()).toEqual({ synced: [{ sourceId: wrong.id, outcome: 'failed', error: 'GitHub shows this token is for example-club, not example-home. Replace it in Settings.' }] });
+    expect(await (await w.as('maya').sync()).json()).toEqual({ synced: [{ sourceId: wrong.id, outcome: 'failed', error: 'GitHub shows this token is for example-club, not example-home. Replace it in Connections.' }] });
     expect(await w.as('maya').github()).toMatchObject([{ owner: 'example-home', otherOwner: 'example-club', refused: false }]);
   });
 
@@ -507,7 +507,7 @@ describe('one GitHub token per owner', () => {
     w.relay.down = false;
     ACCOUNTS[GARDEN_TOKEN]!.refused = true;
     const binds = () => w.calls.filter((c) => c.path === '/internal/connections/bind').length;
-    expect((await (await w.as('maya').sync()).json() as { synced: { error: string }[] }).synced[0]!.error).toContain('Replace it in Settings');
+    expect((await (await w.as('maya').sync()).json() as { synced: { error: string }[] }).synced[0]!.error).toContain('Replace it in Connections');
     expect(await w.as('maya').github()).toEqual([expect.objectContaining({ owner: 'example-garden', refused: true, expiresAt: '2026-12-20T10:00:00.000Z' })]);
     // Known now: the next failed read does not ask again.
     const asked = binds();
