@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
 import { connectSource, disconnectSource, getSourceStatus, isSourceMfa, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus, type SourceSyncOutcome, type SourceSyncReport } from './api';
 import { useUnsavedDraft } from './drafts';
+import { signInNote, sourceLabel, sourceSyncNote, when } from './source-notes';
+export { fullReadSummary, sourceLabel, sourceSyncNote } from './source-notes';
 
 export const emptyLogin: SourceLogin = { companyCode: '', user: '', password: '', customerId: '', folder: '' };
 const empty = emptyLogin;
@@ -50,8 +52,6 @@ export type LoginForm = SourceLogin | QontoLogin | S3LoginForm;
 export const loginFormReady = (login: LoginForm) => isQontoLogin(login) ? qontoLoginReady(login) : isS3Login(login) ? s3LoginReady(login) : loginReady(login);
 export const loginFormPayload = (login: LoginForm): SourceLogin | QontoLogin | S3Login => isQontoLogin(login) ? login : isS3Login(login) ? s3LoginPayload(login) : loginPayload(login);
 export const loginFormName = (login: LoginForm) => isQontoLogin(login) ? 'Qonto' : isS3Login(login) ? 'S3' : 'a3doc';
-/** What a source is called to the person connecting it. */
-export const sourceLabel = (provider: string | undefined) => provider === 'canopy.qonto' ? 'Qonto' : provider === 'canopy.s3' ? 'S3' : 'a3doc';
 
 /** What a **Sync now** did, in a sentence. */
 export function syncOutcomeNote(o: SourceSyncOutcome, label = 'a3doc'): { failed: boolean; text: string } {
@@ -184,60 +184,12 @@ export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] 
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message || 'Could not reach the source.' : String(error);
-const when = (iso: string) => new Date(iso).toLocaleString();
-const documents = (count: number) => `${count} ${count === 1 ? 'document' : 'documents'}`;
-
-/**
- * What a full read found, said so the numbers add up. `files` counts what the source holds HERE,
- * one file per placement: a3doc files one document in several folders (its categories), and each
- * placement is its own file, so a space usually holds more files than a3doc has documents. Files only
- * in Canopy (a flow's copies, uploads still on their way) are not in either number.
- */
-export function fullReadSummary(report: Pick<SourceSyncReport, 'total' | 'read' | 'skipped' | 'files'>): string {
-  const read = report.read === report.total ? `all ${documents(report.total)} read` : `${report.read} of ${documents(report.total)} read`;
-  const landed = report.read - report.skipped;
-  const files = `${report.files} ${report.files === 1 ? 'file' : 'files'} here`;
-  // A likely reason, not a proven one: a held document can also outlive a read that missed it.
-  if (report.files > landed) return `${read}, ${files}: a document can sit in more than one a3doc folder, and shows in each`;
-  if (report.files === landed) return `${read}, one file here for each`;
-  return `${read}, ${files}`;
-}
-
-/** Why a3doc wants a person, and what that means for the space. */
-export function signInNote({ reason, since }: SourceSignIn, provider?: string, waiting = 0): string {
-  const label = sourceLabel(provider);
-  const why = reason === 'mfa' ? `${label} now asks for a code when this user signs in.`
-    : reason === 'refused' ? `${label} refused the saved login.` : `The ${label} sign-in has ended.`;
-  const held = waiting === 1 ? ' 1 file waits to be sent, and goes by itself after a sign-in.' : waiting ? ` ${waiting} files wait to be sent, and go by themselves after a sign-in.` : '';
-  return `${why} Nothing has synced since ${when(since)}.${held}`;
-}
-
 /** In the space itself: files here are no longer kept up to date, and who can fix that. */
 export function SourceSignInBanner({ signIn, provider, waiting, onSignIn }: { signIn: SourceSignIn; provider: string; waiting?: number; onSignIn?: () => void }) {
   return <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
     <p className="min-w-0 flex-1 basis-60">{signInNote(signIn, provider, waiting)}{onSignIn ? '' : ' Ask someone who manages this space to sign in again.'}</p>
     {onSignIn ? <Button type="button" size="sm" onClick={onSignIn}>Sign in again</Button> : null}
   </div>;
-}
-
-/**
- * Why a connected space holds what it holds, in the order worth reading: a failure, then what the
- * last full read found. Shared by space settings and the empty folder, where the question comes up.
- */
-export function sourceSyncNote({ source, binding, report, signIn, waiting }: SourceStatus): { failed: boolean; text: string } | null {
-  if (!source) return null;
-  // First: every failure after it only repeats that nobody has signed in.
-  if (signIn) return { failed: true, text: signInNote(signIn, source.provider, waiting) };
-  if (binding?.lastError && (!binding.lastSyncedAt || binding.lastError.at > binding.lastSyncedAt)) return { failed: true, text: `Last sync failed ${when(binding.lastError.at)}: ${binding.lastError.message}` };
-  if (binding && binding.status !== 'active') return { failed: true, text: `The ${sourceLabel(source.provider)} login needs attention (${binding.status}). Connect again with current details.` };
-  if (!report) return { failed: false, text: binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'The first sync is under way. Folders and documents appear here as it lands them.' };
-  if (report.total === 0) return { failed: true, text: `a3doc listed no documents in this folder for this login (checked ${when(report.at)}). Check the folder, and that this user can see it in a3doc.` };
-  if (report.skipped > 0) {
-    const ids = report.skippedContainers.length ? ` They name a3doc folder ${report.skippedContainers.join(', ')}.` : ' a3doc gave no folder for them.';
-    return { failed: true, text: `${report.skipped} of ${documents(report.read)} read were skipped because a3doc files them outside this folder.${ids}` };
-  }
-  if (!report.complete) return { failed: false, text: `Syncing: read ${report.read} of ${documents(report.total)} so far.` };
-  return { failed: false, text: `Last full read ${when(report.at)}: ${fullReadSummary(report)}.` };
 }
 
 /**
@@ -311,9 +263,16 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
     openForm(again());
   }, [startSignIn, signIn]);
   const formOpen = !!form;
+  // Nobody to sign in: a link to this space's source, so start at the section.
+  const section = useRef<HTMLElement>(null), atSource = startSignIn && !!status && !signIn;
+  useEffect(() => {
+    if (!atSource) return;
+    section.current?.scrollIntoView?.({ block: 'start' });
+    section.current?.focus({ preventScroll: true });
+  }, [atSource]);
   useEffect(() => { if (startSignIn && formOpen) formBox.current?.scrollIntoView?.({ block: 'start' }); }, [startSignIn, formOpen, !!mfa]);
   const alert = error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
-  return <section aria-labelledby="settings-source" className="space-y-2"><h3 id="settings-source" className="text-xs font-medium text-muted-foreground">Source</h3>
+  return <section ref={section} tabIndex={-1} aria-labelledby="settings-source" className="space-y-2 outline-none"><h3 id="settings-source" className="text-xs font-medium text-muted-foreground">Source</h3>
     {form ? null : alert}
     {!status ? <p role="status" className="text-sm text-muted-foreground">Loading source…</p> : source ? (
       <div className="space-y-2 rounded-lg border px-3 py-2.5">

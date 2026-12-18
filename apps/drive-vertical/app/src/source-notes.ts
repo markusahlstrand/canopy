@@ -1,0 +1,54 @@
+/** What a space's source is doing, in words. Shared by space settings (v1) and Connections (v2). */
+import type { SourceSignIn, SourceStatus, SourceSyncReport } from './api';
+
+/** What a source is called to the person connecting it. */
+const labels: Record<string, string> = { 'canopy.qonto': 'Qonto', 'canopy.s3': 'S3', 'canopy.synology': 'Synology NAS', 'canopy.github': 'GitHub repository' };
+export const sourceLabel = (provider: string | undefined) => labels[provider ?? ''] ?? 'a3doc';
+
+export const when = (iso: string) => new Date(iso).toLocaleString();
+const documents = (count: number) => `${count} ${count === 1 ? 'document' : 'documents'}`;
+
+/**
+ * What a full read found, said so the numbers add up. `files` counts what the source holds HERE,
+ * one file per placement: a3doc files one document in several folders (its categories), and each
+ * placement is its own file, so a space usually holds more files than a3doc has documents. Files only
+ * in Canopy (a flow's copies, uploads still on their way) are not in either number.
+ */
+export function fullReadSummary(report: Pick<SourceSyncReport, 'total' | 'read' | 'skipped' | 'files'>): string {
+  const read = report.read === report.total ? `all ${documents(report.total)} read` : `${report.read} of ${documents(report.total)} read`;
+  const landed = report.read - report.skipped;
+  const files = `${report.files} ${report.files === 1 ? 'file' : 'files'} here`;
+  // A likely reason, not a proven one: a held document can also outlive a read that missed it.
+  if (report.files > landed) return `${read}, ${files}: a document can sit in more than one a3doc folder, and shows in each`;
+  if (report.files === landed) return `${read}, one file here for each`;
+  return `${read}, ${files}`;
+}
+
+/** Why a3doc wants a person, and what that means for the space. */
+export function signInNote({ reason, since }: SourceSignIn, provider?: string, waiting = 0): string {
+  const label = sourceLabel(provider);
+  const why = reason === 'mfa' ? `${label} now asks for a code when this user signs in.`
+    : reason === 'refused' ? `${label} refused the saved login.` : `The ${label} sign-in has ended.`;
+  const held = waiting === 1 ? ' 1 file waits to be sent, and goes by itself after a sign-in.' : waiting ? ` ${waiting} files wait to be sent, and go by themselves after a sign-in.` : '';
+  return `${why} Nothing has synced since ${when(since)}.${held}`;
+}
+
+/**
+ * Why a connected space holds what it holds, in the order worth reading: a failure, then what the
+ * last full read found. Shared by space settings and the empty folder, where the question comes up.
+ */
+export function sourceSyncNote({ source, binding, report, signIn, waiting }: SourceStatus): { failed: boolean; text: string } | null {
+  if (!source) return null;
+  // First: every failure after it only repeats that nobody has signed in.
+  if (signIn) return { failed: true, text: signInNote(signIn, source.provider, waiting) };
+  if (binding?.lastError && (!binding.lastSyncedAt || binding.lastError.at > binding.lastSyncedAt)) return { failed: true, text: `Last sync failed ${when(binding.lastError.at)}: ${binding.lastError.message}` };
+  if (binding && binding.status !== 'active') return { failed: true, text: `The ${sourceLabel(source.provider)} login needs attention (${binding.status}). Connect again with current details.` };
+  if (!report) return { failed: false, text: binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'The first sync is under way. Folders and documents appear here as it lands them.' };
+  if (report.total === 0) return { failed: true, text: `a3doc listed no documents in this folder for this login (checked ${when(report.at)}). Check the folder, and that this user can see it in a3doc.` };
+  if (report.skipped > 0) {
+    const ids = report.skippedContainers.length ? ` They name a3doc folder ${report.skippedContainers.join(', ')}.` : ' a3doc gave no folder for them.';
+    return { failed: true, text: `${report.skipped} of ${documents(report.read)} read were skipped because a3doc files them outside this folder.${ids}` };
+  }
+  if (!report.complete) return { failed: false, text: `Syncing: read ${report.read} of ${documents(report.total)} so far.` };
+  return { failed: false, text: `Last full read ${when(report.at)}: ${fullReadSummary(report)}.` };
+}

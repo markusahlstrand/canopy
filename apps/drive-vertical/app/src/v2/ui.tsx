@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { navigate } from './route';
 import { useActive, type Change, type Queue, type Space } from './data';
 export { Loading, Pending } from './loading';
 
@@ -18,6 +19,21 @@ export function Unavailable() {
     <p className="row">
       This section isn’t available in v2 yet. <a href="/">Open Canopy v1</a>
     </p>
+  );
+}
+/** A link to another place in v2. A click with a modifier opens it where the browser would. */
+export function SectionLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        e.preventDefault();
+        navigate(e.currentTarget.href);
+      }}
+    >
+      {children}
+    </a>
   );
 }
 export function SpaceLabel({ space }: { space: Space }) {

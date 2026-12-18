@@ -2,36 +2,17 @@
   display: grid;
   gap: 38px;
   max-width: 62rem;
-  /* A wide child (the Slack app manifest) scrolls in its own box, not the page. */
-  > * {
-    min-width: 0;
-  }
-  .settings-group > h2,
-  .settings-group > h3 {
+  .settings-group > h2 {
     display: flex;
     align-items: center;
     gap: 8px;
   }
-  h3 {
-    margin: 22px 0 4px;
-    font-size: 1rem;
-  }
   .muted {
     margin: 0 0 12px;
   }
-  .row .grow small,
-  .connection small {
+  .row .grow small {
     display: block;
     color: var(--wa-color-text-quiet);
-  }
-  .row .warning {
-    color: var(--wa-color-warning-on-quiet);
-  }
-  .row a {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
   }
   fieldset {
     border: 0;

@@ -57,18 +57,15 @@ async function world(page: Page, inbox: { slug: string; ready: boolean } | null,
 }
 
 const block = (page: Page) => page.getByRole('region', { name: 'Messages' });
-/** One provider's panel in Settings → Your connections. */
+/** One provider's panel in Connections. */
 const connection = (page: Page, name: 'GitHub' | 'Slack') => page.getByRole('region', { name, exact: true });
 /** Go to a section through the navigation, as a person would (the drawer on a phone). */
 async function go(page: Page, name: string) {
   await v2Menu(page);
-  if (name === 'Settings') {
-    await page.locator('sub-user-menu').getByRole('button').first().click();
-    await page.getByRole('menuitem', { name: 'Settings' }).click();
-  } else await page.getByRole('link', { name }).first().click();
+  await page.getByRole('link', { name }).first().click();
 }
 
-test('with no inbox yet, the Inbox points to Settings, where it is set up', async ({ page }) => {
+test('with no inbox yet, the Inbox points to Connections, where it is set up', async ({ page }) => {
   await world(page, null);
   let made = false;
   await page.route('**/api/messages/inbox', (r) =>
@@ -78,21 +75,21 @@ test('with no inbox yet, the Inbox points to Settings, where it is set up', asyn
   );
   await page.goto('/v2/inbox');
   await expect(block(page).getByText('nobody else in Canopy can read them')).toBeVisible();
-  await block(page).getByRole('link', { name: 'Connect GitHub or Slack in Settings' }).click();
-  await expect(page).toHaveURL(/\/v2\/settings#connection-github$/);
+  await block(page).getByRole('link', { name: 'Connect GitHub or Slack in Connections' }).click();
+  await expect(page).toHaveURL(/\/v2\/connections#connection-github$/);
   await connection(page, 'GitHub').getByRole('button', { name: 'Set up' }).click();
   await expect(connection(page, 'GitHub').getByText('Setting up your inbox')).toBeVisible();
   expect(made).toBe(true);
 });
 
-test('connecting GitHub in Settings sends the token and the window, and nothing else', async ({ page }) => {
+test('connecting GitHub in Connections sends the token and the window, and nothing else', async ({ page }) => {
   await world(page, { slug: INBOX, ready: true }, []);
   let sent: unknown;
   await page.route('**/api/messages/github', (r) => {
     sent = r.request().postDataJSON();
     return r.fulfill({ json: { id: 's-home' } });
   });
-  await page.goto('/v2/settings');
+  await page.goto('/v2/connections');
   const github = connection(page, 'GitHub');
   await github.getByRole('button', { name: 'Connect GitHub' }).click();
   await github.getByLabel('GitHub token').fill(TOKEN);
@@ -100,14 +97,14 @@ test('connecting GitHub in Settings sends the token and the window, and nothing 
   await expect.poll(() => sent).toEqual({ token: TOKEN, backfillDays: 90 });
 });
 
-test('connecting Slack in Settings shows the read-only app to make, and sends both tokens and the window', async ({ page }) => {
+test('connecting Slack in Connections shows the read-only app to make, and sends both tokens and the window', async ({ page }) => {
   await world(page, { slug: INBOX, ready: true }, []);
   let sent: unknown;
   await page.route('**/api/messages/slack', (r) => {
     sent = r.request().postDataJSON();
     return r.fulfill({ json: { id: 's-slack' } });
   });
-  await page.goto('/v2/settings');
+  await page.goto('/v2/connections');
   const slack = connection(page, 'Slack');
   await slack.getByRole('button', { name: 'Connect Slack' }).click();
   await expect(slack.locator('pre.manifest')).toContainText('channels:history');
@@ -117,17 +114,17 @@ test('connecting Slack in Settings shows the read-only app to make, and sends bo
   // The manifest scrolls in its own box; the page does not grow sideways.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (process.env.V2_SHOTS)
-    await slack.screenshot({ path: process.env.V2_SHOTS + '/settings-slack-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
+    await slack.screenshot({ path: process.env.V2_SHOTS + '/connections-slack-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
   await slack.getByRole('button', { name: 'Connect Slack' }).click();
   await expect.poll(() => sent).toEqual({ botToken: 'xoxb-synthetic-bot-for-e2e', userToken: 'xoxp-synthetic-user-for-e2e', backfillDays: 90 });
 });
 
-test('Settings lists each provider\'s accounts apart, and the Inbox only links there', async ({ page }, info) => {
+test('Connections lists each provider\'s accounts apart, and the Inbox only links there', async ({ page }, info) => {
   await world(page, { slug: INBOX, ready: true });
   await page.goto('/v2/inbox');
   await expect(block(page).getByText('@ada-example')).toBeVisible();
   await expect(block(page).getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
-  await block(page).getByRole('link', { name: 'Connect or disconnect accounts in Settings' }).click();
+  await block(page).getByRole('link', { name: 'Connect or disconnect accounts in Connections' }).click();
   const github = connection(page, 'GitHub');
   await expect(github.getByText('@ada-example')).toBeVisible();
   await expect(github.getByText('@ada-at-work')).toBeVisible();
@@ -139,7 +136,7 @@ test('Settings lists each provider\'s accounts apart, and the Inbox only links t
   await expect(connection(page, 'Slack').getByRole('button', { name: 'Connect Slack' })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (process.env.V2_SHOTS)
-    await page.screenshot({ path: process.env.V2_SHOTS + '/settings-connections-' + info.project.name + '.png', fullPage: true, animations: 'disabled', scale: 'css' });
+    await page.screenshot({ path: process.env.V2_SHOTS + '/connections-accounts-' + info.project.name + '.png', fullPage: true, animations: 'disabled', scale: 'css' });
 });
 
 test('each account is shown apart, a private repo carries a lock, and a thread opens beside', async ({ page }, info) => {
@@ -226,8 +223,8 @@ test('an account erased on disconnect leaves no search hits behind', async ({ pa
   await messages.getByLabel('Search your conversations').press('Enter');
   const hits = messages.locator('.search').getByRole('button', { name: /Synthetic reply about tomatoes/ });
   await expect(hits).toBeVisible();
-  // Disconnected in Settings, while the Inbox keeps its search open.
-  await go(page, 'Settings');
+  // Disconnected in Connections, while the Inbox keeps its search open.
+  await go(page, 'Connections');
   await connection(page, 'GitHub').getByRole('button', { name: 'Disconnect' }).first().click();
   await page.getByRole('button', { name: 'Disconnect and erase' }).click();
   await go(page, 'Inbox');
@@ -259,7 +256,7 @@ test('setting up from one connection readies the other, with no second request',
       ? ((posted++, made = true), r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } }))
       : r.fulfill({ json: { inbox: made ? { slug: INBOX, ready: true } : null } }),
   );
-  await page.goto('/v2/settings');
+  await page.goto('/v2/connections');
   await expect(connection(page, 'Slack').getByRole('button', { name: 'Set up' })).toBeVisible();
   await connection(page, 'GitHub').getByRole('button', { name: 'Set up' }).click();
   await expect(connection(page, 'Slack').getByRole('button', { name: 'Connect Slack' })).toBeVisible();
@@ -277,7 +274,7 @@ test('a lookup that failed stops saying so once the next one answers', async ({ 
         ? r.fulfill({ status: 503, json: { error: 'Try again in a moment' } })
         : r.fulfill({ json: { inbox: { slug: INBOX, ready: true } } }),
   );
-  await page.goto('/v2/settings');
+  await page.goto('/v2/connections');
   // The first lookups fail: both panels say so, look again, and stop saying so once one answers.
   const alerts = page.locator('.message-accounts [role=alert]');
   await expect(alerts.first()).toBeVisible();
@@ -285,11 +282,11 @@ test('a lookup that failed stops saying so once the next one answers', async ({ 
   await expect(alerts).toHaveCount(0);
 });
 
-test('a modified click on the Settings link leaves the Inbox where it is', async ({ page, context }) => {
+test('a modified click on the Connections link leaves the Inbox where it is', async ({ page, context }) => {
   await world(page, { slug: INBOX, ready: true });
   await page.goto('/v2/inbox');
-  const link = block(page).getByRole('link', { name: 'Connect or disconnect accounts in Settings' });
-  await expect(link).toHaveAttribute('href', '/v2/settings#connection-github');
+  const link = block(page).getByRole('link', { name: 'Connect or disconnect accounts in Connections' });
+  await expect(link).toHaveAttribute('href', '/v2/connections#connection-github');
   const opened = context.waitForEvent('page');
   await link.click({ modifiers: ['ControlOrMeta'] });
   await opened;

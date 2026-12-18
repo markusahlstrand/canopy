@@ -53,7 +53,7 @@ import { Sidebar, useSites, type NavId } from './sidebar';
 import { CreateSpaceDialog } from './create-space-dialog';
 import { sourceLabel, SourceSignInBanner, sourceSyncNote } from './source-settings';
 import { FolderFreshness, useFolderFreshness } from './folder-freshness';
-import { followSpace, openSpace, openSpaceFolder, spaceLabel } from './space-navigation';
+import { followSpace, forgetSourceLink, linkedToSource, openSpace, openSpaceFolder, spaceLabel } from './space-navigation';
 import { SpacesDialog } from './spaces-dialog';
 import { PluginManagement } from './plugin-management';
 import { AppPasswordsDialog } from './app-passwords-dialog';
@@ -1001,8 +1001,16 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   useEffect(() => {
     // A failure is an answer here: no menu item. It is not worth the shell's banner —
     // nothing the person was trying to do has failed.
+    const toSource = linkedToSource();
+    forgetSourceLink();
     peopleAccess()
-      .then(({ canManage }) => setCanManagePeople(canManage))
+      .then(({ canManage }) => {
+        setCanManagePeople(canManage);
+        // A link from Connections in v2: settings, at this space's source.
+        if (!canManage || !toSource) return;
+        setSettingsSignIn(true);
+        setSpaceSettingsOpen(true);
+      })
       .catch(() => setCanManagePeople(false));
   }, []);
 
