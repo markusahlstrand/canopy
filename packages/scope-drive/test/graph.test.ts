@@ -249,6 +249,27 @@ describe('time-aware review', () => {
     ).rejects.toMatchObject({ code: 'conflict' });
   });
 
+  it('rejects repeated proposals on either side of an unreadable current date', async () => {
+    const w = await setup('2025-01-01');
+    await w.add('past.txt', 'Birch', '2024-01-01');
+    await w.add('future.txt', 'Birch', '2026-01-01');
+    await w.human.invoke('drive/trash-file', { fileId: w.first.fileId });
+    const { claims } = await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {});
+    const groups = reviewGroups(claims);
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toHaveLength(2);
+    expect(claims.every((c) => c.replacementUnavailable && !c.replaces.length && !c.currentValidTime)).toBe(true);
+    const selection = reviewSelection(groups[0]!)!;
+    for (const decision of ['accept', 'earlier']) {
+      await expect(
+        w.human.invoke('drive/decide-graph-claims', { ...selection, decision, replaceCurrent: true }),
+      ).rejects.toMatchObject({ code: 'conflict' });
+    }
+    await expect(
+      w.human.invoke('drive/decide-graph-claims', { ...selection, decision: 'reject' }),
+    ).resolves.toMatchObject({ changed: 2 });
+  });
+
   it('validates every source before keeping repeated earlier job titles', async () => {
     const w = await setup('2026-01-01', 'jobTitle');
     const a = await w.add('a.txt', 'Writer', '2022-01-01', w.shared.id);

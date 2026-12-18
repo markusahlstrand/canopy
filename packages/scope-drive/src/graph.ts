@@ -407,7 +407,8 @@ export const graphHandlers = {
       const prior = replacements(ctx, { ...row, status: 'suggested' });
       if (expected && (row.status !== 'suggested' || row.version_id !== version ||
           expected[i] !== await reviewToken(row, prior) || selection.has(id))) throw conflict();
-      const order = dateOrder(row.valid_time, newestDate(prior));
+      // Reject leaves the current value alone, even when its date is hidden from the reviewer.
+      const order = decision === 'reject' ? null : dateOrder(row.valid_time, newestDate(prior));
       if (decision === 'earlier' && (!changeable(row.predicate) || !prior.length)) throw conflict();
       if (decision !== 'reject' && prior.length) {
         for (const old of prior) if (!(await readable(old.file_id))) throw conflict();
