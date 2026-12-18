@@ -1,9 +1,56 @@
 import type { KeyboardEvent } from 'react';
-import { reviewSections, reviewSelection, predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
+import {
+  reviewSections,
+  reviewSelection,
+  predicateById,
+  reviewOptions,
+  type GraphDecision,
+  type GraphClaim,
+} from '@canopy/scope-drive/spec/model';
 import { reads, useRead, useReads, type Space } from '../data';
 import { Empty, Loading, ReadError } from '../ui';
-import { Evidence, label, matches, searchable } from './evidence';
+import { EntityLink, Evidence, label, dateLabel, fieldLabel, matches, searchable } from './evidence';
 import { changes, replacementSet, reviewedClaims, type useMemoryReview } from './model';
+import { fileLink } from '../../file-links';
+
+const documentDate = (c: GraphClaim) => (c.validTime ? dateLabel(c.validTime) : 'Date unknown');
+const newest = (rows: GraphClaim[]) => rows.reduce((a, b) => ((a.validTime ?? '') >= (b.validTime ?? '') ? a : b));
+function ComparisonValue({ space, claims }: Group) {
+  const c = newest(claims);
+  const documents = new Set(claims.map((item) => item.fileId)).size;
+  const evidence = claims.map((item) => (
+    <div key={item.id} className="proof">
+      {item.quote && !predicateById(item.predicate)?.sensitive && <q>{item.quote}</q>}
+      <a href={fileLink(item.fileId, space.site.slug)}>{item.fileName ?? 'Open document'}</a>
+      {claims.length > 1 && (
+        <small>
+          {documentDate(item)}
+          {item.canWrite === false && ' · Read only'}
+        </small>
+      )}
+    </div>
+  ));
+  return (
+    <div className="comparison-value">
+      <strong>
+        {c.object.kind === 'entity' ? <EntityLink space={space} entity={c.object.entity} /> : label(c.object)}
+      </strong>
+      <small>
+        {claims.length > 1 ? 'Latest document' : 'Document date'} · {documentDate(c)}
+      </small>
+      {claims.length > 1 ? (
+        <details>
+          <summary>
+            {documents} {documents === 1 ? 'document' : 'documents'}
+          </summary>
+          {evidence}
+        </details>
+      ) : (
+        evidence
+      )}
+    </div>
+  );
+}
 
 function sameNode(a: GraphClaim['subject'], b: GraphClaim['subject']) {
   if (a.kind === 'entity') return b.kind === 'entity' && a.entity.id === b.entity.id;
@@ -24,11 +71,14 @@ function Proposal({
   sources?: GraphClaim[];
   disabled: boolean;
   canWrite: boolean;
-  decide: (decision: 'accept' | 'reject', selection: GraphClaim[]) => void;
+  decide: (decision: GraphDecision, selection: GraphClaim[]) => void;
 }) {
   const entityId =
     proposal.replaces.length && proposal.subject.kind === 'entity' ? proposal.subject.entity.id : undefined;
-  const [entity] = useReads(entityId ? [space] : [], reads.graphEntity({ entityId: entityId ?? '', depth: 1 }));
+  const [entity] = useReads(
+    entityId ? [space] : [],
+    reads.graphEntity({ entityId: entityId ?? '', depth: 1, profile: true }),
+  );
   const evidence = entityId ? (entity?.error ? [] : (entity?.data?.claims ?? [])) : claims;
   const old = evidence.filter(
     (item) =>
@@ -38,50 +88,93 @@ function Proposal({
       !sameNode(item.object, proposal.object),
   );
 
+  const current = new Map<string, GraphClaim[]>();
+  for (const item of old) {
+    const key = item.object.kind === 'entity' ? item.object.entity.id : label(item.object);
+    current.set(key, [...(current.get(key) ?? []), item]);
+  }
+  const { conflict, earlier, recommendEarlier, recommendAccept } = reviewOptions(proposal);
   const ready =
-    !proposal.replaces.length ||
-    (!entity?.loading && replacementSet(old.map((item) => label(item.object))) === replacementSet(proposal.replaces));
+    !proposal.replacementUnavailable &&
+    (!conflict ||
+      (!entity?.loading &&
+        replacementSet(old.map((item) => label(item.object))) === replacementSet(proposal.replaces) &&
+        (proposal.currentDocuments === undefined ||
+          proposal.currentDocuments === new Set(old.map((c) => c.fileId)).size) &&
+        (proposal.currentValidTime === undefined ||
+          (old.length > 0 && newest(old).validTime === proposal.currentValidTime))));
+  const buttons = [
+    <wa-button
+      key="accept"
+      variant={recommendAccept ? 'brand' : 'neutral'}
+      disabled={disabled || !ready}
+      onClick={() => decide('accept', [proposal])}
+    >
+      {conflict ? 'Replace current' : 'Accept'}
+    </wa-button>,
+    earlier && (
+      <wa-button
+        key="earlier"
+        variant={recommendEarlier ? 'brand' : 'neutral'}
+        disabled={disabled || !ready}
+        onClick={() => decide('earlier', [proposal])}
+      >
+        Was true earlier
+      </wa-button>
+    ),
+  ];
   return (
     <article className="editor">
-      <div className="comparison">
-        {!!proposal.replaces.length && (
-          <div>
-            <strong>Current</strong>
-            <ReadError name="Current evidence" space={space} error={entity?.error} />
-            {entity?.loading ? (
-              <Loading />
-            ) : old.length ? (
-              old.map((item) => <Evidence key={item.id} claim={item} space={space} />)
+      {conflict ? (
+        <>
+          <strong>
+            {proposal.subject.kind === 'entity' ? (
+              <EntityLink space={space} entity={proposal.subject.entity} />
             ) : (
-              <small>Current evidence unavailable.</small>
-            )}
-            {!ready && old.length > 0 && <small>Current evidence has changed. Refresh before accepting.</small>}
+              label(proposal.subject)
+            )}{' '}
+            · {fieldLabel(proposal.predicate)}
+          </strong>
+          <div className="comparison review-values">
+            <div>
+              <small>Current</small>
+              <ReadError name="Current evidence" space={space} error={entity?.error} />
+              {entity?.loading ? (
+                <Loading />
+              ) : old.length ? (
+                Array.from(current, ([key, rows]) => <ComparisonValue key={key} space={space} claims={rows} />)
+              ) : (
+                <small>Current evidence unavailable.</small>
+              )}
+              {!ready && old.length > 0 && <small>Current evidence has changed. Refresh before deciding.</small>}
+            </div>
+            <div>
+              <small>Proposed</small>
+              <ComparisonValue space={space} claims={sources ?? [proposal]} />
+            </div>
           </div>
-        )}
-        <div>
-          <strong>Proposed</strong>
+          {earlier && (
+            <small>
+              {recommendEarlier && ready && 'The proposal is from an older document. '}“Was true earlier” keeps the
+              proposal in history and leaves the current value unchanged.
+            </small>
+          )}
+        </>
+      ) : (
+        <>
           <Evidence space={space} claim={proposal} />
           {sources?.slice(1).map((item) => (
             <Evidence key={item.id} space={space} claim={item} sourceOnly />
           ))}
-        </div>
-      </div>
-      {!!proposal.replaces.length && (
-        <small>Accepting supersedes the current value. The server keeps the previous record.</small>
+        </>
       )}
       {proposal.replacementUnavailable && (
         <small>Current evidence unavailable. Acceptance requires readable evidence.</small>
       )}
       {canWrite && (
         <div className="actions">
-          <wa-button
-            variant="brand"
-            disabled={disabled || !ready || !!proposal.replacementUnavailable}
-            onClick={() => decide('accept', [proposal])}
-          >
-            Accept
-          </wa-button>
-          <wa-button disabled={disabled} onClick={() => decide('reject', [proposal])}>
+          {recommendEarlier ? buttons.reverse() : buttons}
+          <wa-button appearance="plain" disabled={disabled} onClick={() => decide('reject', [proposal])}>
             Reject
           </wa-button>
         </div>
@@ -92,14 +185,23 @@ function Proposal({
 function Repeated({ space, claims }: Group) {
   const selection = reviewSelection(claims);
   const queue = changes(space);
-  const decide = (decision: 'accept' | 'reject') => {
+  const decide = (decision: GraphDecision) => {
     if (!selection) return;
     void queue.send({
       id: selection.fileId,
       key: crypto.randomUUID(),
-      title: decision === 'accept' ? 'Accept repeated statement' : 'Reject repeated statement',
+      title:
+        decision === 'earlier'
+          ? 'Keep earlier value'
+          : decision === 'accept'
+            ? 'Accept repeated statement'
+            : 'Reject repeated statement',
       reviewed: reviewedClaims(claims),
-      input: { ...selection, decision },
+      input: {
+        ...selection,
+        decision,
+        ...(decision === 'accept' && claims[0]!.replaces.length ? { replaceCurrent: true } : {}),
+      },
     });
   };
   return (
@@ -140,13 +242,25 @@ function FileReview({ space, claims, query }: Group & { query: string }) {
   if (!rows.length) return null;
   const queue = changes(space);
   const disabled = queue.pending.size > 0;
-  const decide = (decision: 'accept' | 'reject', selection: GraphClaim[]) => {
+  const decide = (decision: GraphDecision, selection: GraphClaim[]) => {
     void queue.send({
       id: fileId,
-      title: decision === 'accept' ? 'Accept suggestion' : 'Reject suggestion',
+      title:
+        decision === 'earlier'
+          ? 'Keep earlier value'
+          : decision === 'accept'
+            ? 'Accept suggestion'
+            : 'Reject suggestion',
       key: crypto.randomUUID(),
       reviewed: reviewedClaims(selection),
-      input: { decision, fileId, claimIds: selection.map((c) => c.id) },
+      input: {
+        decision,
+        fileId,
+        ...(decision === 'accept' && selection.length === 1 && selection[0]!.replaces.length
+          ? { replaceCurrent: true }
+          : {}),
+        claimIds: selection.map((c) => c.id),
+      },
     });
   };
   const bulk =
@@ -189,11 +303,12 @@ function moveBetweenSuggestions(event: KeyboardEvent<HTMLDivElement>) {
   if (!['ArrowDown', 'ArrowUp'].includes(event.key) || event.altKey || event.metaKey || event.ctrlKey) return;
   const target = event.target as HTMLElement;
   if (!target.matches('.actions wa-button')) return;
-  const position = target.matches(':first-child') ? 'first' : 'last';
+  const position = target.matches(':last-child') ? 'last' : 'first';
   const controls = Array.from(
     event.currentTarget.querySelectorAll<HTMLElement>(`.actions wa-button:${position}-child:not([disabled])`),
   );
-  const next = controls[controls.indexOf(target) + (event.key === 'ArrowDown' ? 1 : -1)];
+  const anchor = target.parentElement?.querySelector<HTMLElement>('wa-button:' + position + '-child') ?? target;
+  const next = controls[controls.indexOf(anchor) + (event.key === 'ArrowDown' ? 1 : -1)];
   if (next) {
     event.preventDefault();
     next.focus();

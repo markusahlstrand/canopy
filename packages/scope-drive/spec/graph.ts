@@ -3,7 +3,7 @@
  * the worker hands the scope. The vocabulary they are checked against is `ontology.ts`.
  */
 import { z } from '@substrat-run/contracts';
-import { ENTITY_TYPES, VALUE_KINDS, normalizeValue } from './ontology.js';
+import { ENTITY_TYPES, VALUE_KINDS, normalizeValue, predicateById } from './ontology.js';
 
 export const claimStatus = z.enum(['suggested', 'accepted', 'rejected', 'superseded']);
 export type ClaimStatus = z.infer<typeof claimStatus>;
@@ -47,6 +47,9 @@ export const graphClaim = z.object({
   status: claimStatus, decidedBy: z.string().nullable(), decidedAt: z.string().nullable(),
   /** For a one-value predicate: the accepted value(s) accepting this one would replace. */
   replaces: z.array(z.string()),
+  /** Latest dated evidence among readable replacements. Never the extraction date. */
+  currentValidTime: z.string().nullable().optional(),
+  currentDocuments: z.number().int().optional(),
   replacementUnavailable: z.boolean().optional(),
   /** Opaque precondition for file and queue decisions. */
   reviewToken: z.string().optional(),
@@ -55,6 +58,30 @@ export const graphClaim = z.object({
 });
 export type GraphClaim = z.infer<typeof graphClaim>;
 
+export type GraphDecision = 'accept' | 'reject' | 'earlier';
+
+export function changeable(predicate: string) {
+  const definition = predicateById(predicate);
+  return definition?.cardinality === 'single' && definition.temporality === 'interval';
+}
+
+export function keptEarlier(c: Pick<GraphClaim, 'status' | 'decidedBy'>) {
+  return c.status === 'superseded' && (c.decidedBy === 'auto:earlier' || !!c.decidedBy?.startsWith('earlier:'));
+}
+
+export function dateOrder(proposed?: string | null, current?: string | null) {
+  if (!proposed || !current || proposed === current) return 'unknown';
+  return proposed < current ? 'older' : 'newer';
+}
+
+export function reviewOptions(c: GraphClaim) {
+  const conflict = !!c.replaces.length;
+  const earlier = conflict && changeable(c.predicate);
+  const order = dateOrder(c.validTime, c.currentValidTime);
+  return { conflict, earlier, recommendEarlier: earlier && order === 'older',
+    recommendAccept: !conflict || order === 'newer' };
+}
+
 // Call once per space. Unlike display grouping, decisions require exact stored values:
 // two differently cased strings can still supersede one another in the graph.
 export function reviewGroups(claims: GraphClaim[]) {
@@ -62,7 +89,9 @@ export function reviewGroups(claims: GraphClaim[]) {
   for (const c of claims) {
     if (c.status !== 'suggested' || !needsReview(c.predicate)) continue;
     const object = c.object.kind === 'value' ? [c.object.valueKind, c.object.value] : nodeKey(c.object);
-    const key = JSON.stringify([nodeKey(c.subject), c.predicate, object]);
+    // Never decide a move back together with evidence from before the move.
+    const order = c.replaces.length ? dateOrder(c.validTime, c.currentValidTime) : undefined;
+    const key = JSON.stringify([nodeKey(c.subject), c.predicate, object, order]);
     const group = groups.get(key) ?? [];
     group.push(c);
     groups.set(key, group);
@@ -108,7 +137,7 @@ export function nodeKey(node: GraphNode) {
 export function groupFacts(claims: GraphClaim[]): FactGroup[] {
   const groups = new Map<string, GraphClaim[]>();
   for (const c of claims) {
-    const key = JSON.stringify([nodeKey(c.subject), c.predicate, nodeKey(c.object), c.status]);
+    const key = JSON.stringify([nodeKey(c.subject), c.predicate, nodeKey(c.object), c.status, keptEarlier(c)]);
     const rows = groups.get(key) ?? [];
     rows.push(c);
     groups.set(key, rows);

@@ -48,9 +48,30 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
   gap: var(--wa-space-m);
 }
+.memory .review-values > div {
+  padding: var(--wa-space-m);
+  background: var(--wa-color-surface-lowered);
+  border-radius: var(--wa-border-radius-m);
+  min-width: 0;
+}
+.memory .comparison-value {
+  display: grid;
+  gap: var(--wa-space-xs);
+  margin-top: var(--wa-space-xs);
+}
+.memory .comparison-value .proof {
+  display: grid;
+  gap: var(--wa-space-xs);
+}
 .memory .actions {
   display: flex;
-  gap: var(--wa-space-s);
+  flex-wrap: wrap;
+  gap: var(--wa-space-xs);
+}
+@media (max-width: 32rem) {
+  .memory .actions wa-button::part(base) {
+    padding-inline: var(--wa-space-xs);
+  }
 }
 .memory .editor:first-child {
   border-top: none;

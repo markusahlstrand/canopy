@@ -1,3 +1,4 @@
+import { keptEarlier } from '@canopy/scope-drive/spec/model';
 import { DocumentReadings } from '../../document-readings';
 import { Access } from './access';
 import { SourceNote } from './source';
@@ -423,7 +424,8 @@ export function FileView(props: Props) {
               </strong>
               {claim.quote && <q>{claim.quote}</q>}
               <small>
-                {claim.status} · Version {claim.versionId} · {timestamp(claim.ingestTime)}
+                {keptEarlier(claim) ? 'Was true earlier' : claim.status} · Version {claim.versionId} ·{' '}
+                {timestamp(claim.ingestTime)}
               </small>
             </div>
           );
