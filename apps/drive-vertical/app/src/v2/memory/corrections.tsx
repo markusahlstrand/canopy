@@ -145,12 +145,16 @@ export function EditFact({
   );
 }
 
-export function SourceActions({ space, claim }: { space: Space; claim: GraphClaim }) {
+export function SourceActions({ space, claim, evidence = [] }: { space: Space; claim: GraphClaim; evidence?: readonly GraphClaim[] }) {
   const [editing, set] = useState<{ mode: 'remove' | 'change'; snapshot: GraphClaim }>();
   const { save, busy, status } = useCorrection(space, claim.fileId);
   const close = () => set(undefined);
   if (!claim.editToken) return null;
   const snapshot = editing?.snapshot ?? claim;
+  const spelling = snapshot.object.kind === 'value' ? snapshot.object.value : undefined;
+  const otherAccepted = snapshot.addressGroup && evidence.some((c) =>
+    c.status === 'accepted' && c.object.kind === 'value' && c.object.value !== spelling &&
+    c.addressGroup?.revision === snapshot.addressGroup?.revision);
   const identity = { claimId: snapshot.id, expected: snapshot.editToken! };
   if (editing?.mode === 'change')
     return (
@@ -197,7 +201,9 @@ export function SourceActions({ space, claim }: { space: Space; claim: GraphClai
                   ? snapshot.employer
                     ? `Reject this title only at ${displayName(snapshot.employer)} in documents you can read and edit in ${space.site.name}.`
                     : `Reject only unassigned copies of this title in documents you can read and edit in ${space.site.name}.`
-                  : `Reject this statement on every document you can read and edit in ${space.site.name}. Future matches normally stay rejected.`}
+                  : snapshot.addressGroup && snapshot.addressGroup.spellings.length > 1 && snapshot.object.kind === 'value'
+                    ? `Reject only “${snapshot.object.value}” in documents you can read and edit in ${space.site.name}.${otherAccepted ? ' Other accepted spellings keep the address on this profile.' : ''}`
+                    : `Reject this statement on every document you can read and edit in ${space.site.name}. Future matches normally stay rejected.`}
               </p>
               <wa-button
                 size="small"

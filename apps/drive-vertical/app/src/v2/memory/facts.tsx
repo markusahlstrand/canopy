@@ -35,7 +35,7 @@ function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
   return <a href={fileLink(claim.fileId, space.site.slug)}>{claim.fileName ?? 'Open document'}</a>;
 }
 
-function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
+function Proof({ space, claim: c, group }: { space: Space; claim: GraphClaim; group: FactGroup }) {
   const profile = useContext(ProfileContext);
   return (
     <div className="proof">
@@ -58,7 +58,7 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
         <summary>Source details</summary>
         <small>Version {c.versionId}</small>
       </details>
-      <SourceActions space={space} claim={c} />
+      <SourceActions space={space} claim={c} evidence={group.claims} />
     </div>
   );
 }
@@ -88,7 +88,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
           )}
           {c.addressGroup?.canManage && c.status === 'accepted' && <Spellings space={space} anchor={c} />}
           {group.claims.map((item) => (
-            <Proof key={item.id} claim={item} space={space} />
+            <Proof group={group} key={item.id} claim={item} space={space} />
           ))}
         </>
       )}
@@ -101,6 +101,9 @@ function Attributes({ space, groups }: Groups) {
   return (
     <div className="panel attributes">
       {Array.from(fields, ([id, values]) => {
+        const addresses = id === 'address'
+          ? values.flatMap(g => g.claims.find(c => c.status === 'accepted' && c.addressGroup?.canManage && c.reviewToken) ?? [])
+          : [];
         const conflict =
           values.length > 1 &&
           (id !== 'jobTitle' || new Set(values.map((g) => latest(g).employer?.id)).size < values.length) &&
@@ -120,6 +123,11 @@ function Attributes({ space, groups }: Groups) {
                   <Value key={latest(g).id} space={space} group={g} />
                 ))}
             </div>
+            {addresses.length > 1 && (
+              <div style={{ gridColumn: '-2 / -1' }}>
+                <Spellings space={space} anchor={addresses[0]!} proposals={addresses} grouped />
+              </div>
+            )}
           </div>
         );
       })}

@@ -43,6 +43,7 @@ export function searchable(c: GraphClaim) {
     c.predicate,
     label(c.object),
     c.employer?.name,
+    c.addressGroup?.preferred,
     c.fileName,
     c.validTime,
     c.ingestTime,

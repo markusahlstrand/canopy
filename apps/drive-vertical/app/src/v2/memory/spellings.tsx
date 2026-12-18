@@ -18,7 +18,7 @@ export function Spellings(props: Props) {
   if (!snapshot)
     return (
       <wa-button size="small" onClick={() => open(props)}>
-        {grouped ? 'Review spellings' : proposals ? 'Same address' : 'Manage spellings'}
+        {grouped && anchor.status === 'accepted' ? 'Link spellings' : grouped ? 'Review spellings' : proposals ? 'Same address' : 'Manage spellings'}
       </wa-button>
     );
   return <Editor {...snapshot} close={() => open(undefined)} />;
@@ -26,23 +26,29 @@ export function Spellings(props: Props) {
 
 function Editor({ space, anchor, proposals = [], grouped, close }: Props & { close: () => void }) {
   const group = anchor.addressGroup!;
-  const [preferred, set] = useState(group.preferred);
-  const [excluded, toggle] = useState<string[]>([]);
+  const relink = grouped && anchor.status === 'accepted';
+  const [custom, set] = useState<string>();
+  const [excluded, toggle] = useState<string[]>(() => relink && proposals.length > 2 ? proposals.map((c) => c.id) : []);
   const [confirmed, confirm] = useState('');
   const { run, busy, status } = useWrite(space);
   const remember = useContext(Receipts);
   useLeaveWarning(true);
   const chosen = proposals.filter((c) => c.canWrite !== false && !excluded.includes(c.id));
   const root = grouped ? chosen[0] : anchor;
+  const preferred = relink && !root ? '' : custom ?? (relink ? root!.addressGroup!.preferred : group.preferred);
   const differences = [
-    ...new Set([...chosen.map(raw), preferred].flatMap((v) => compareAddresses(raw(anchor), v).differences)),
+    ...new Set([...chosen.map(raw), preferred].flatMap((v) => compareAddresses(raw(root ?? anchor), v).differences)),
   ];
   const signature = JSON.stringify([preferred, chosen.map((c) => c.id)]);
   const numbers = (s: string) => JSON.stringify(s.match(/\d+[a-z]?/gi) ?? []);
   const check = [...chosen.map(raw), preferred].some((v) => numbers(v) !== numbers(raw(root ?? anchor)));
+  const matchesLabel = (c: GraphClaim) =>
+    relink
+      ? c.addressGroup!.preferred === preferred.trim() || c.addressGroup!.spellings.includes(preferred.trim())
+      : raw(c) === preferred.trim();
   const excludedLabel =
-    proposals.some((c) => !chosen.includes(c) && raw(c) === preferred.trim()) &&
-    !chosen.some((c) => raw(c) === preferred.trim()) &&
+    proposals.some((c) => !chosen.includes(c) && matchesLabel(c)) &&
+    !chosen.some(matchesLabel) &&
     (grouped || !group.spellings.includes(preferred.trim()));
   const disabled =
     excludedLabel ||
@@ -50,6 +56,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
     !preferred.trim() ||
     !root ||
     (proposals.length > 0 && !chosen.length) ||
+    (relink && (chosen.length < 2 || chosen.length > 100)) ||
     (check && confirmed !== signature);
   function save(action: 'link' | 'label' | 'unlink', spelling?: string, earlier = false) {
     if (!root) return;
@@ -84,6 +91,8 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
         {grouped ? 'Choose sources' : proposals.length ? 'Are these the same address?' : 'Address spellings'} ·{' '}
         {space.site.name}
       </strong>
+      {relink && <p>Choose the accepted spellings to link. Each keeps its sources.</p>}
+      {relink && chosen.length > 100 && <small>Choose at most 100 spellings at a time.</small>}
       <p>Applies to everyone at this address in this space. Documents keep their own wording.</p>
       {!grouped &&
         group.spellings.map((s) => (
@@ -111,14 +120,14 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
               checked={chosen.includes(c)}
               onChange={(e) => toggle(e.target.checked ? excluded.filter((id) => id !== c.id) : [...excluded, c.id])}
             />
-            {raw(c)}
+            {relink ? c.addressGroup!.spellings.join(' · ') : raw(c)}
           </label>{' '}
           <div>
             <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a> ·{' '}
             {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'}
           </div>
           {c.quote && <q>{c.quote}</q>}{' '}
-          <wa-button size="small" appearance="plain" onClick={() => set(raw(c))}>
+          <wa-button size="small" appearance="plain" disabled={relink && !chosen.includes(c)} onClick={() => set(raw(c))}>
             Use spelling
           </wa-button>
         </div>
@@ -126,7 +135,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
       <fieldset className="fact-form" disabled={busy}>
         <label>
           Preferred spelling
-          <input value={preferred} maxLength={400} onChange={(e) => set(e.target.value)} />
+          <input disabled={relink && !root} value={preferred} maxLength={400} onChange={(e) => set(e.target.value)} />
         </label>
       </fieldset>
       <small>Anyone who can read a document containing “{raw(root ?? anchor)}” can see a typed label.</small>

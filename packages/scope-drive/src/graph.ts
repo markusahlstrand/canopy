@@ -291,7 +291,9 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
-      ...((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted') ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
+      ...(((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted')) ||
+        (mode === 'profile' && editable && row.status === 'accepted' && addressGroup?.canManage)
+        ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
     });
   }
   return out;
@@ -834,11 +836,13 @@ export const graphHandlers = {
       }
     } else {
       if (!input.preferred) throw editConflict();
+      const selected = new Set(anchor.group.spellings);
       const links = new Map<string,string>();
       if (input.action === 'link') {
         if (!input.sources.length) throw editConflict();
         for (const item of input.sources) {
           const {row,key,group} = await source(item.id,item.revision);
+          for (const spelling of group.spellings) selected.add(spelling);
           const prior = replacements(ctx,row,group.spellings);
           if (before.has(row.id) || !item.expected || await reviewToken(ctx, row,prior) !== item.expected) throw editConflict();
           if (row.status === 'suggested') {
@@ -855,6 +859,8 @@ export const graphHandlers = {
       const numbers = (s:string) => JSON.stringify(s.match(/\d+[a-z]?/gi) ?? []);
       if (!input.confirmDifferences && [...links.keys(),input.preferred].some(k => numbers(k) !== numbers(anchor.key)))
         throw substratError('conflict','Check the different numbers and confirm explicitly.');
+      const existing = await book.labelAnchor(input.preferred, selected);
+      if (existing === null) throw substratError('conflict','Choose a selected spelling or type a new one.');
       for (const [key,id] of links) {
         ctx.sql.exec(`INSERT INTO graph_address_aliases
           (id,left_key,right_key,left_claim_id,right_claim_id,actor,created_at,change_id) VALUES (?,?,?,?,?,?,?,?)`,
@@ -862,8 +868,7 @@ export const graphHandlers = {
       }
       // A chosen source spelling must not be copied onto a more public
       // anchor. Only a genuinely typed label inherits the anchor's audience.
-      const joined = (await addressBook(ctx, readable).group(anchor.key)).spellings;
-      const labelKey = joined.includes(input.preferred) ? input.preferred : anchor.key;
+      const labelKey = existing ?? anchor.key;
       ctx.sql.exec('INSERT INTO graph_address_labels VALUES (?,?,?,?,?,?,NULL,?)',
         [ulid(),labelKey,input.preferred,links.get(labelKey) ?? anchor.row.id,ctx.principal,now,changeId]);
       for (const [id,c] of before) {
@@ -916,10 +921,13 @@ export const graphHandlers = {
             evidence.subject_id !== row.subject_id || !evidence.object_entity_id)) throw editConflict();
         const target = evidence?.object_entity_id ?? undefined;
         const prior = replacements(ctx, { ...row, status: 'suggested' }, [], { employer: target });
+        // An unavailable source cannot appear in the form's replacement list.
+        for (const c of prior) if (!await readable(c.file_id))
+          throw substratError('conflict', 'A competing title has evidence you cannot read or that is no longer available. This assignment cannot be saved.');
         const expected = new Map(edit.replaceTitles?.map(c => [c.id, c.expected]));
         if (prior.length !== expected.size || prior.length !== (edit.replaceTitles?.length ?? 0)) throw editConflict();
         for (const c of prior) {
-          if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
+          if (!(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
               expected.get(c.id) !== await reviewToken(ctx, c, [], headVersion(ctx,c.file_id))) throw editConflict();
         }
         const before = new Map([row, ...prior].map(c => [c.id, titleSnapshot(ctx,c)]));
