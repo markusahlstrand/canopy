@@ -73,7 +73,7 @@ function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefin
 async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
   const files = ctx.sql.query<{ file_id: string }>(
     `SELECT DISTINCT file_id FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-      AND status IN ('suggested', 'accepted')`, [id, id],
+      AND predicate <> 'mentions' AND status IN ('suggested', 'accepted')`, [id, id],
   );
   for (const f of files) if (await readable(f.file_id)) return true;
   return false;
@@ -160,6 +160,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const row = entity(id);
     return row ? { kind: 'entity', entity: entityOf(row) } : null;
   };
+  const readable = readability(ctx);
   const out: GraphClaim[] = [];
   for (const row of rows) {
     const subject = node(row.subject_type, row.subject_id);
@@ -168,13 +169,16 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       : { kind: 'value', valueKind: row.object_kind as ValueKind, value: row.object_value!, display: display(row.object_kind, row.object_value!) };
     if (!subject || !object) continue;
     const prior = mode === 'profile' ? [] : replacements(ctx, row);
-    const replaces = prior.map(other => other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)).filter(Boolean);
+    const visible: ClaimRow[] = [];
+    for (const other of prior) if (await readable(other.file_id)) visible.push(other);
+    const replaces = visible.map(other => other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)).filter(Boolean);
     out.push({
       id: row.id, subject, predicate: row.predicate, object,
       fileId: row.file_id, fileName: fileName(row.file_id), versionId: row.version_id,
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces,
+      ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'review' && row.status === 'suggested' ? { reviewToken: await reviewToken(row, prior) } : {}),
     });
   }
@@ -185,6 +189,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
 function fileClaims(ctx: OperationContext, fileId: string, forReview = false) {
   const rows = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE file_id = ? AND status <> 'superseded'
+        AND NOT (predicate = 'mentions' AND status = 'suggested')
       ORDER BY CASE status WHEN 'suggested' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, subject_type, subject_id, predicate, id`,
     [fileId],
   );
@@ -291,9 +296,8 @@ export const graphHandlers = {
     const tied = new Set(valid.filter((c) => c.subject === DOCUMENT && 'ref' in c.object).map((c) => (c.object as { ref: string }).ref));
     for (const ref of resolved.keys()) {
       if (tied.has(ref)) continue;
-      const about = valid.filter((c) => c.subject === ref || ('ref' in c.object && c.object.ref === ref));
-      const confidence = about.reduce<number | null>((m, c) => (c.confidence == null ? m : Math.max(m ?? 0, c.confidence)), null);
-      valid.push({ subject: DOCUMENT, predicate: 'mentions', object: { ref }, quote: null, confidence });
+      // Retain the undecided row for extraction/version cleanup, never promote it to a fact.
+      valid.push({ subject: DOCUMENT, predicate: 'mentions', object: { ref }, quote: null, confidence: null });
     }
 
     const validTime = input.validTime && normalizeValue('date', input.validTime)?.value || null;
@@ -324,7 +328,7 @@ export const graphHandlers = {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [ulid(), subjectType, subjectId, c.predicate, objectEntity, objectKind, objectValue,
         input.fileId, input.versionId, c.quote, c.confidence, input.extractedBy, validTime, now, status, decidedBy, decidedBy ? now : null]);
-      if (status === 'suggested') suggested++;
+      if (status === 'suggested' && c.predicate !== 'mentions') suggested++;
       if (status === 'accepted') corroborated++;
     }
     pruneEntities(ctx);
@@ -343,17 +347,36 @@ export const graphHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
-    // Scope writes are serialized transactions. Validate the entire batch before its first update.
+    // Validate the entire selection before writing anything, including every extra file.
+    const sources = new Map<string, string>();
+    const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
+    if (input.sourceFiles && (!input.expected || input.sourceFiles.length !== input.claimIds.length ||
+        input.sourceFiles[0] !== input.fileId)) throw conflict();
     if (input.expected) {
-      const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
       if (input.expected.length !== input.claimIds.length) throw conflict();
       const singles = new Set<string>();
+      let statement: string | undefined;
       for (const [i, id] of input.claimIds.entries()) {
-        const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [id, input.fileId])[0];
-        if (!row || row.status !== 'suggested' || row.version_id !== file.current_version_id ||
+        const source = input.sourceFiles?.[i] ?? input.fileId;
+        let version = file.current_version_id;
+        if (input.sourceFiles) {
+          assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(source)));
+          assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(source)));
+          const current = ctx.sql.query<{ current_version_id: string }>(
+            "SELECT current_version_id FROM drive_files WHERE id = ? AND state = 'live'", [source],
+          )[0];
+          if (!current) throw conflict();
+          version = current.current_version_id;
+        }
+        const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [id, source])[0];
+        if (!row || row.status !== 'suggested' || row.predicate === 'mentions' || row.version_id !== version ||
             input.expected[i] !== await reviewToken(row, replacements(ctx, row))) throw conflict();
-        // Two accepts in one batch must not silently replace each other.
-        if (input.decision === 'accept' && predicateById(row.predicate)?.cardinality === 'single') {
+        if (input.sourceFiles) {
+          const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_kind, row.object_value]);
+          statement ??= key;
+          if (key !== statement || sources.has(id)) throw conflict();
+          sources.set(id, source);
+        } else if (input.decision === 'accept' && predicateById(row.predicate)?.cardinality === 'single') {
           const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate]);
           if (singles.has(key)) throw conflict();
           singles.add(key);
@@ -363,9 +386,9 @@ export const graphHandlers = {
     const now = ctx.now();
     let changed = 0;
     for (const claimId of new Set(input.claimIds)) {
-      const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [claimId, input.fileId])[0];
+      const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [claimId, sources.get(claimId) ?? input.fileId])[0];
       // A claim about a replaced version is history, not a question; one from another file is not this file's to decide.
-      if (!row || row.status === 'superseded') continue;
+      if (!row || row.status === 'superseded' || row.predicate === 'mentions') continue;
       const target = input.decision === 'accept' ? 'accepted' : 'rejected';
       if (row.status === target) continue;
       ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [target, ctx.principal, now, claimId]);
@@ -382,6 +405,10 @@ export const graphHandlers = {
         [ctx.principal, now, row.subject_type, row.subject_id, row.predicate, claimId, row.object_entity_id, row.object_value]);
       }
     }
+    if (input.sourceFiles) {
+      const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
+      return { changed, claims: await viewClaims(ctx, rows) };
+    }
     return { changed, claims: await fileClaims(ctx, input.fileId) };
   },
 
@@ -396,9 +423,19 @@ export const graphHandlers = {
     for (let offset = 0; offset < 1000 && out.length < limit; offset += page) {
       const rows = ctx.sql.query<ClaimRow>(
         `SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
-          WHERE c.status = 'suggested' AND f.state = 'live' AND f.current_version_id = c.version_id
-          ORDER BY c.confidence IS NULL, c.confidence DESC, c.ingest_time DESC, c.id LIMIT ? OFFSET ?`,
-        [page, offset],
+          WHERE c.status = 'suggested' AND c.predicate <> 'mentions' AND f.state = 'live' AND f.current_version_id = c.version_id
+          ORDER BY CASE
+            WHEN c.predicate IN (SELECT value FROM json_each(?)) AND EXISTS (
+              SELECT 1 FROM graph_claims p WHERE p.subject_type = c.subject_type AND p.subject_id = c.subject_id
+                AND p.predicate = c.predicate AND p.status = 'accepted'
+                AND (p.object_entity_id IS NOT c.object_entity_id OR p.object_value IS NOT c.object_value)
+            ) THEN -1
+            WHEN c.predicate IN ('vatID','iban','es:nif','se:orgnr','se:personnummer') THEN 0
+            WHEN c.predicate IN ('email','telephone','address','url') THEN 1
+            WHEN c.object_entity_id IS NOT NULL THEN 2
+            WHEN c.subject_type = 'entity' THEN 3 ELSE 4 END,
+            c.ingest_time DESC, c.id LIMIT ? OFFSET ?`,
+        [JSON.stringify(PREDICATES.filter(p => p.cardinality === 'single').map(p => p.id)), page, offset],
       );
       for (const row of rows) {
         if (out.length === limit) break;
@@ -406,7 +443,13 @@ export const graphHandlers = {
       }
       if (rows.length < page) break;
     }
-    return { claims: await viewClaims(ctx, out) };
+    const claims = await viewClaims(ctx, out, 'review');
+    const writable = new Map<string, boolean>();
+    for (const c of claims) {
+      if (!writable.has(c.fileId)) writable.set(c.fileId, (await ctx.check(DRIVE_PERM.write, fileRef(c.fileId))).allowed);
+      c.canWrite = writable.get(c.fileId)!;
+    }
+    return { claims };
   },
 
   'drive/graph-entity': async (ctx, input) => {
@@ -421,18 +464,29 @@ export const graphHandlers = {
     // What is said about it, or points at it, from documents the caller can read.
     const touching = (entityId: string, statuses: readonly string[]) => ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND status IN (${statuses.map(() => '?').join(', ')}) ORDER BY predicate, ingest_time DESC, id LIMIT 500`,
+        AND predicate <> 'mentions' AND status IN (${statuses.map(() => '?').join(', ')}) ORDER BY predicate, ingest_time DESC, id LIMIT 500`,
       [entityId, entityId, ...statuses],
     );
     const claims: ClaimRow[] = [];
     // Profile values and their evidence must not be truncated at the connection walk's edge limit.
     const rows = input.profile ? ctx.sql.query<ClaimRow>(
-      `SELECT * FROM graph_claims WHERE (subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?
+      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
+        AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [id, id],
     ) : touching(id, ['suggested', 'accepted']);
     for (const c of rows) if (await readable(c.file_id)) claims.push(c);
     // History alone does not grant visibility.
-    if (!claims.some(c => c.status === 'suggested' || c.status === 'accepted')) throw notFound();
+    if (!claims.some(c => c.predicate !== 'mentions' && (c.status === 'suggested' || c.status === 'accepted'))) throw notFound();
+
+    // Old and new undecided mentions are document appearances. They cannot establish
+    // visibility, become suggestions or contribute an accepted connection.
+    const appearances: ClaimRow[] = [];
+    for (const c of ctx.sql.query<ClaimRow>(
+      `SELECT c.* FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
+        WHERE c.object_entity_id = ? AND c.predicate = 'mentions' AND f.state = 'live'
+          AND (c.status = 'accepted' OR (c.status = 'suggested' AND f.current_version_id = c.version_id))
+        ORDER BY c.ingest_time DESC`, [id],
+    )) if (await readable(c.file_id)) appearances.push(c);
 
     // Connections over accepted claims only, documents counted as a hop — "issued by X, addressed to
     // Y" ties X to Y through the invoice. Walked here rather than in one recursive query because
@@ -446,7 +500,7 @@ export const graphHandlers = {
       for (const node of frontier) {
         const edges = node.kind === 'entity'
           ? touching(node.id, ['accepted'])
-          : ctx.sql.query<ClaimRow>("SELECT * FROM graph_claims WHERE subject_type = 'document' AND subject_id = ? AND object_entity_id IS NOT NULL AND status = 'accepted'", [node.id]);
+          : ctx.sql.query<ClaimRow>("SELECT * FROM graph_claims WHERE subject_type = 'document' AND subject_id = ? AND object_entity_id IS NOT NULL AND predicate <> 'mentions' AND status = 'accepted'", [node.id]);
         for (const e of edges) {
           if (!(await readable(e.file_id))) continue;
           const candidates: { kind: 'entity' | 'document'; id: string }[] = [];
@@ -478,7 +532,8 @@ export const graphHandlers = {
       .filter((c): c is NonNullable<typeof c> => !!c)
       .sort((a, b) => a.depth - b.depth || a.entity.name.localeCompare(b.entity.name));
 
-    return { entity: entityOf(row), claims: await viewClaims(ctx, claims, input.profile ? 'profile' : undefined), connections };
+    return { entity: entityOf(row), claims: await viewClaims(ctx, claims, input.profile ? 'profile' : undefined),
+      appearances: await viewClaims(ctx, appearances, 'profile'), connections };
   },
 
   'drive/graph-entities': async (ctx, input) => {
@@ -493,18 +548,27 @@ export const graphHandlers = {
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(
       `SELECT e.*, x.file_id FROM graph_entities e JOIN (
           SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND status IN ('suggested', 'accepted')
-          UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND status IN ('suggested', 'accepted')
+          UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND predicate <> 'mentions' AND status IN ('suggested', 'accepted')
         ) x ON x.entity_id = e.id
         WHERE e.merged_into IS NULL ORDER BY e.type, e.name_key, e.id LIMIT 5000`,
     );
-    const found = new Map<string, { row: EntityRow; documents: number }>();
+    const found = new Map<string, { row: EntityRow; files: Set<string> }>();
     for (const r of rows) {
       if (!(await readable(r.file_id))) continue;
       const seen = found.get(r.id);
-      if (seen) seen.documents++;
-      else found.set(r.id, { row: r, documents: 1 });
+      if (seen) seen.files.add(r.file_id);
+      else found.set(r.id, { row: r, files: new Set([r.file_id]) });
     }
-    const entities = [...found.values()].slice(0, input.limit ?? 200).map(({ row, documents }) => ({ entity: entityOf(row), documents }));
+    const selected = [...found.values()].slice(0, input.limit ?? 200);
+    // Only count appearances after independent, readable evidence qualifies the entity.
+    const mentions = ctx.sql.query<{ entity_id: string; file_id: string }>(
+      `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
+        WHERE c.object_entity_id IN (SELECT value FROM json_each(?)) AND c.predicate = 'mentions'
+          AND (c.status = 'accepted' OR (c.status = 'suggested' AND f.current_version_id = c.version_id))
+          AND f.state = 'live' LIMIT 5000`, [JSON.stringify(selected.map(({ row }) => row.id))],
+    );
+    for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
+    const entities = selected.map(({ row, files }) => ({ entity: entityOf(row), documents: files.size }));
     return { entities, canMerge };
   },
 

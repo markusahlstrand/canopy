@@ -9,7 +9,7 @@ import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/c
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
-import { groupFacts, type FactGroup, type GraphClaim, type GraphExtraction } from '../spec/model.js';
+import { reviewGroups, reviewSelection, groupFacts, type FactGroup, type GraphClaim, type GraphExtraction } from '../spec/model.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -50,7 +50,9 @@ async function world() {
   const claims = async (fileId: string) => (await human.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims;
   const decide = (fileId: string, claimIds: string[], decision: 'accept' | 'reject') =>
     human.invoke<{ changed: number; claims: GraphClaim[] }>('drive/decide-graph-claims', { fileId, claimIds, decision });
-  return { human, reader, shared, upload, record, claims, decide, secondWriter };
+  const allowWrite = (id: string) => host.admin.grant(staff, { principalId: narrow, permission: DRIVE_PERM.write,
+    node: { tenantId: t, scopeId: s }, entity: { entityType: 'file', entityId: id }, grantedBy: owner });
+  return { human, reader, shared, upload, record, claims, decide, secondWriter, allowWrite };
 }
 
 const triple = (c: GraphClaim) => {
@@ -140,7 +142,8 @@ describe('grouped facts', () => {
     const files = [await w.upload('a.pdf'), await w.upload('b.pdf'), await w.upload('c.pdf')];
     for (const [i, file] of files.entries()) {
       await w.record(file, { entities: [{ ref: 'p', type: 'Person', name: i === 2 ? 'Jules Lake' : 'Jun Field' }],
-        claims: [{ subject: 'p', predicate: 'email', object: { value: i === 2 ? 'lake@example.org' : 'jun@example.org' } }] });
+        claims: [{ subject: 'document', predicate: 'dateIssued', object: { value: '2025-03-19' } },
+          { subject: 'p', predicate: 'email', object: { value: i === 2 ? 'lake@example.org' : 'jun@example.org' } }] });
       await w.decide(file.id, (await w.claims(file.id)).map(c => c.id), 'accept');
     }
     const page = (afterFacts?: string, facts = 'entity') =>
@@ -161,6 +164,129 @@ describe('grouped facts', () => {
 });
 
 describe('graph suggestions', () => {
+  it('preserves accepted and rejected mention history while hiding an existing open row', async () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote);
+        CREATE TABLE drive_files (id, name, state);
+        CREATE TABLE graph_entities (id, type, name, status);
+        INSERT INTO drive_files VALUES ('doc', 'Guide.pdf', 'live');
+        INSERT INTO graph_entities VALUES ('a','Place','Fir Park','accepted'), ('b','Place','Elm Park','suggested'),
+          ('c','Place','Oak Park','suggested');
+        INSERT INTO graph_claims VALUES ('1','document','doc','doc','mentions','a','accepted','Fir Park'),
+          ('2','document','doc','doc','mentions','b','rejected','Elm Park'),
+          ('3','document','doc','doc','mentions','c','suggested','Oak Park');`);
+      const read = graphHandlers['drive/file-graph'];
+      const ctx = {
+        sql: { query: (sql: string, args: string[]) => db.prepare(sql).all(...args) },
+        check: async () => ({ allowed: true }),
+      } as unknown as Parameters<typeof read>[0];
+      const result = await read(ctx, { fileId: 'doc' });
+      expect(result.claims.map(c => [c.status, c.quote])).toEqual([['accepted', 'Fir Park'], ['rejected', 'Elm Park']]);
+      expect(db.prepare('SELECT * FROM graph_claims').all()).toHaveLength(3);
+    } finally { db.close(); }
+  });
+
+  it('keeps old open mentions as readable documents, never decisions or standalone directory entries', async () => {
+    const w = await world();
+    const entities = [{ ref: 'p', type: 'Place', name: 'Birch Bay' }];
+    const a = await w.upload('map.txt');
+    const b = await w.upload('guide.txt');
+    const list = async () =>
+      (await w.human.invoke<{ entities: { entity: { id: string; status: string } }[] }>('drive/graph-entities', {})).entities;
+    const queue = async () => (await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {})).claims;
+    expect(
+      await w.record(a, { entities, claims: [{ subject: 'document', predicate: 'mentions', object: { ref: 'p' }, confidence: 1 }] }),
+    ).toMatchObject({ suggested: 0 });
+    expect(await list()).toEqual([]);
+    expect(await w.claims(a.id)).toEqual([]);
+    expect(await queue()).toEqual([]);
+    await w.record(b, { entities, claims: [{ subject: 'p', predicate: 'address', object: { value: '4 Fir Lane' } }] });
+    const [item] = await list();
+    expect(item).toMatchObject({ documents: 2 });
+    expect(item!.entity.status).toBe('suggested');
+    const profile = () =>
+      w.human.invoke<{ claims: GraphClaim[]; appearances: GraphClaim[] }>('drive/graph-entity', {
+        entityId: item!.entity.id,
+        profile: true,
+      });
+    const view = await profile();
+    expect(view.claims.map((c) => c.predicate)).toEqual(['address']);
+    expect(view.appearances.map((c) => c.fileId).sort()).toEqual([a.id, b.id].sort());
+    const old = view.appearances.find((c) => c.fileId === a.id)!;
+    expect((await w.decide(a.id, [old.id], 'accept')).changed).toBe(0);
+    expect((await queue()).map((c) => c.predicate)).toEqual(['address']);
+    await w.human.invoke('drive/trash-file', { fileId: a.id });
+    expect((await profile()).appearances.map((c) => c.fileId)).toEqual([b.id]);
+  });
+
+  it('keeps replacement labels from private sources out of a shared file', async () => {
+    const w = await world();
+    const old = await w.upload('private.txt'),
+      fresh = await w.upload('shared.txt', 'x', w.shared.id);
+    const proposal = (value: string) => ({
+      entities: [{ ref: 'p', type: 'Person', name: 'Jun Field' }],
+      claims: [{ subject: 'p', predicate: 'address', object: { value } }],
+    });
+    await w.record(old, proposal('1 Private Road'));
+    await w.decide(
+      old.id,
+      (await w.claims(old.id)).map((c) => c.id),
+      'accept',
+    );
+    await w.record(fresh, proposal('2 Public Road'));
+    const view = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: fresh.id });
+    expect(view.claims[0]).toMatchObject({ replaces: [], replacementUnavailable: true });
+    expect(JSON.stringify(view)).not.toContain('1 Private Road');
+    expect((await w.claims(fresh.id))[0]?.replaces).toEqual(['1 Private Road']);
+  });
+
+  it('refuses a grouped decision before changing the first file if the second is read-only', async () => {
+    const w = await world();
+    const files = [await w.upload('one.txt', 'x', w.shared.id), await w.upload('two.txt', 'x', w.shared.id)];
+    const rows: GraphClaim[] = [];
+    for (const f of files) {
+      await w.record(f, {
+        entities: [{ ref: 'p', type: 'Person', name: 'Jun Field' }],
+        claims: [{ subject: 'p', predicate: 'email', object: { value: 'jun@example.org' } }],
+      });
+      rows.push(...(await w.claims(f.id)));
+    }
+    await w.allowWrite(files[0]!.id);
+    const selection = reviewSelection(rows.map((c) => ({ ...c, canWrite: true })))!;
+    await expect(w.reader.invoke('drive/decide-graph-claims', { ...selection, decision: 'reject' })).rejects.toMatchObject({
+      code: 'permission_denied',
+    });
+    for (const f of files) expect((await w.claims(f.id))[0]?.status).toBe('suggested');
+  });
+
+  it.each(['accept', 'reject'])('can %s identical statements together, failing atomically on a stale source', async (decision) => {
+    const w = await world();
+    const proposal = {
+      entities: [{ ref: 'p', type: 'Person', name: 'Jun Field' }],
+      claims: [{ subject: 'p', predicate: 'address', object: { value: '3 Lime Walk' } }],
+    };
+    const a = await w.upload('first.txt'),
+      b = await w.upload('second.txt');
+    await w.record(a, proposal);
+    await w.record(b, proposal);
+    const selection = async () => {
+      const { claims } = await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {});
+      const groups = reviewGroups(claims);
+      expect(groups).toHaveLength(1);
+      expect(groups[0]).toHaveLength(2);
+      return { ...reviewSelection(groups[0]!)!, decision };
+    };
+    const stale = await selection();
+    const replaced = stale.sourceFiles[1] === a.id ? 'first.txt' : 'second.txt';
+    const newer = await w.upload(replaced, 'changed');
+    await expect(w.human.invoke('drive/decide-graph-claims', stale)).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(stale.fileId))[0]!.status).toBe('suggested');
+    await w.record(newer, proposal);
+    await expect(w.human.invoke('drive/decide-graph-claims', await selection())).resolves.toMatchObject({ changed: 2 });
+    for (const f of [a, b]) expect((await w.claims(f.id))[0]!.status).toBe(decision === 'accept' ? 'accepted' : 'rejected');
+  });
+
   it('refuses the whole reviewed batch if another writer changed what it would replace', async () => {
     const w = await world();
     const other = await w.secondWriter();
@@ -174,6 +300,8 @@ describe('graph suggestions', () => {
     const proposed = address('2 Pine Road');
     proposed.claims.push({ subject: 'p', predicate: 'email', object: { value: 'ana@example.org' } });
     await w.record(next, proposed);
+    const top = await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', { limit: 1 });
+    expect(top.claims.map(c => c.predicate)).toEqual(['address']);
     const review = await w.claims(next.id);
     const email = review.find(c => c.predicate === 'email')!;
     const move = review.find(c => c.predicate === 'address')!;
@@ -247,9 +375,11 @@ describe('graph suggestions', () => {
       entities: [{ ref: 'p', type: 'Person', name: 'Ana López' }, { ref: 'o', type: 'Organization', name: 'Acme' }],
       claims: [{ subject: 'p', predicate: 'worksFor', object: { ref: 'o' }, confidence: 0.7 }],
     });
-    expect((await w.claims(file.id)).map(triple).sort()).toEqual([
-      'Ana López worksFor Acme', 'doc mentions Acme', 'doc mentions Ana López',
-    ]);
+    const claims = await w.claims(file.id);
+    expect(claims.map(triple)).toEqual(['Ana López worksFor Acme']);
+    const entityId = claims[0]!.subject.kind === 'entity' && claims[0]!.subject.entity.id;
+    const profile = await w.human.invoke<{ appearances: GraphClaim[] }>('drive/graph-entity', { entityId, profile: true });
+    expect(profile.appearances.map(triple)).toEqual(['doc mentions Ana López']);
   });
 
   it('accepting makes facts and real entities; the same statement elsewhere is corroboration, not a question', async () => {
@@ -307,11 +437,11 @@ describe('graph suggestions', () => {
     const v2 = await w.upload('a.pdf', 'v2');
     await w.record(v2, { entities: [{ ref: 'e', type: 'Person', name: 'Bo' }], claims: [] });
     const now = await w.claims(v1.id);
-    expect(now.filter((c) => c.status === 'suggested').map(triple)).toEqual(['doc mentions Bo']);
+    expect(now.filter((c) => c.status === 'suggested').map(triple)).toEqual([]);
     expect(now.find((c) => c.id === provider.id)?.status).toBe('accepted');
   });
 
-  it('lists open suggestions surest first, only from live files; a folder guest cannot ask', async () => {
+  it('lists open suggestions by review priority, only from live files; a folder guest cannot ask', async () => {
     const w = await world();
     const gone = await w.upload('gone.pdf');
     const open = await w.upload('open.pdf', 'x', w.shared.id);
@@ -321,7 +451,7 @@ describe('graph suggestions', () => {
       claims: [{ subject: 'document', predicate: 'provider', object: { ref: 'b' }, confidence: 0.6 }, { subject: 'b', predicate: 'email', object: { value: 'hi@visible.co' }, confidence: 0.8 }],
     });
     const list = async () => (await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {})).claims;
-    expect((await list()).map((c) => c.confidence)).toEqual([0.99, 0.8, 0.6]);
+    expect((await list())[0]?.predicate).toBe('email');
     await w.human.invoke('drive/trash-file', { fileId: gone.id });
     expect((await list()).map(triple)).toEqual(['Visible Co email hi@visible.co', 'doc provider Visible Co']);
     // Like search: asking across the space takes membership, not one shared folder.
@@ -427,7 +557,7 @@ describe('merging entities', () => {
     expect(result).toMatchObject({ entity: { id: acme, name: 'Acme, S.L.', status: 'accepted' }, merged: 1, moved: 2, superseded: 0 });
 
     expect((await w.list()).entities.map((e) => e.entity.name)).toEqual(['Acme, S.L.', 'Canopy AB', 'Ana López']);
-    expect((await w.claims(b.id)).map(triple).sort()).toEqual(['Ana López worksFor Acme, S.L.', 'doc customer Acme, S.L.', 'doc mentions Ana López']);
+    expect((await w.claims(b.id)).map(triple).sort()).toEqual(['Ana López worksFor Acme, S.L.', 'doc customer Acme, S.L.']);
     // An old link lands on the one kept.
     expect((await w.view(servicios)).entity.id).toBe(acme);
 
@@ -455,7 +585,7 @@ describe('merging entities', () => {
     // "Acme is part of Acme", and b's two mentions now name one entity.
     expect(result.superseded).toBe(2);
     const now = await w.claims(b.id);
-    expect(now.map(triple).sort()).toEqual(['Acme telephone +34600123456', 'doc mentions Acme']);
+    expect(now.map(triple).sort()).toEqual(['Acme telephone +34600123456']);
     // The same phone was already accepted from a: corroboration, not a question.
     expect(now.find((c) => c.predicate === 'telephone')).toMatchObject({ status: 'accepted', decidedBy: 'auto:corroborates' });
   });
@@ -475,7 +605,7 @@ describe('merging entities', () => {
   it('refuses two accepted VAT numbers, two kinds, nothing to merge, and a caller who cannot write the space', async () => {
     const w = await setup();
     const a = await w.upload('a.pdf'), b = await w.upload('b.pdf', 'x', w.shared.id);
-    await w.record(a, { entities: [org('o', 'Acme'), { ref: 'p', type: 'Person', name: 'Ana López' }], claims: [{ subject: 'o', predicate: 'vatID', object: { value: 'ESB58818501' } }] });
+    await w.record(a, { entities: [org('o', 'Acme'), { ref: 'p', type: 'Person', name: 'Ana López' }], claims: [{ subject: 'o', predicate: 'vatID', object: { value: 'ESB58818501' } }, { subject: 'p', predicate: 'worksFor', object: { ref: 'o' } }] });
     await w.record(b, { entities: [org('o', 'Acme Iberia')], claims: [{ subject: 'o', predicate: 'vatID', object: { value: 'ESA58818501' } }] });
     const acme = await w.idOf('Acme'), iberia = await w.idOf('Acme Iberia'), ana = await w.idOf('Ana López');
 

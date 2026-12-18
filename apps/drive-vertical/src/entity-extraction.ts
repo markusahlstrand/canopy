@@ -42,7 +42,7 @@ const LIMITS = { entities: 60, claims: 200, name: 300, value: 600, quote: 400 } 
 
 /** The vocabulary as the model reads it: one line per predicate, subject → object, and when to use it. */
 function vocabularyLines(): string {
-  return PREDICATES.map((p) => {
+  return PREDICATES.filter(p => p.id !== 'mentions').map((p) => {
     const object = 'entity' in p.range ? p.range.entity.join('|') : `"${p.range.value}" value`;
     return `- ${p.id}: ${p.domain.join('|')} → ${object}. ${p.hint}.`;
   }).join('\n');

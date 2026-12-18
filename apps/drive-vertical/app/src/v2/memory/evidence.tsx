@@ -66,17 +66,28 @@ export function fieldLabel(id: string) {
   const text = fields[id] ?? predicateById(id)?.label.replace(/^has /, '') ?? id;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
-export function Evidence({ space, claim: c }: { space: Space; claim: GraphClaim }) {
+export function Evidence({
+  space,
+  claim: c,
+  sourceOnly = false,
+}: {
+  space: Space;
+  claim: GraphClaim;
+  sourceOnly?: boolean;
+}) {
   const predicate = predicateById(c.predicate);
   const node = (n: GraphClaim['subject']) =>
     n.kind === 'entity' ? <EntityLink space={space} entity={n.entity} /> : label(n);
   return (
     <div className="evidence">
-      <p>
-        {node(c.subject)} {predicate?.label ?? c.predicate} <strong>{node(c.object)}</strong>
-      </p>
+      {!sourceOnly && (
+        <p>
+          {node(c.subject)} {predicate?.label ?? c.predicate} <strong>{node(c.object)}</strong>
+        </p>
+      )}
       {c.quote && !predicate?.sensitive && <p className="muted">“{c.quote}”</p>}
       <small>
+        {c.canWrite === false && 'Read only · '}
         {space.site.name} · <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName ?? 'Open document'}</a> · Version{' '}
         {c.versionId}
       </small>
@@ -88,7 +99,9 @@ export function Evidence({ space, claim: c }: { space: Space; claim: GraphClaim 
           {c.status === 'rejected' ? 'Rejected' : 'Accepted'} {dateLabel(c.decidedAt)}
         </small>
       )}
-      {c.status === 'suggested' && c.confidence !== null && <small>{Math.round(c.confidence * 100)}% confidence</small>}
+      {c.status === 'suggested' && c.confidence !== null && (
+        <small>{Math.round(c.confidence * 100)}% extraction confidence</small>
+      )}
     </div>
   );
 }
