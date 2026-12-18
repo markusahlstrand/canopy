@@ -1270,11 +1270,13 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject']),
       /** One file-graph token per claim, in claimIds order. All must still match. */
       expected: z.array(z.string().length(64)).max(100).optional(),
+      /** One exact statement in several files. Requires a token and access for every source. */
+      sourceFiles: z.array(z.string()).min(1).max(100).optional(),
     }),
     output: z.object({ changed: z.number().int(), claims: z.array(graphClaim) }),
     http: { method: 'POST', path: '/files/{fileId}/graph/decisions' },
   },
-  /** The space's review queue: open suggestions from files the caller can read, surest first. */
+  /** The space's review queue: open statements from readable files, prioritized for review. */
   'drive/graph-suggestions': {
     summary: 'List open graph suggestions',
     permission: 'drive:read',
@@ -1287,7 +1289,10 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Read one graph entity with its claims and connections',
     permission: 'drive:read',
     input: z.object({ entityId: z.string(), depth: z.number().int().min(1).max(4).optional(), profile: z.boolean().optional() }),
-    output: z.object({ entity: graphEntity, claims: z.array(graphClaim), connections: z.array(graphConnection) }),
+    output: z.object({
+      entity: graphEntity, claims: z.array(graphClaim), connections: z.array(graphConnection),
+      appearances: z.array(graphClaim).optional(),
+    }),
     http: { method: 'GET', path: '/graph/entities/{entityId}' },
   },
   /** The people, companies and places the caller's readable documents name, for finding the ones that are the same. */

@@ -64,7 +64,13 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
           items={items.filter((i) => i.space === space)}
         />
       )}
-      <Profile key={JSON.stringify([space.site.slug, entity.id])} space={space} entity={entity} claims={claims} />
+      <Profile
+        key={JSON.stringify([space.site.slug, entity.id])}
+        space={space}
+        entity={entity}
+        claims={claims}
+        appearances={data.appearances}
+      />
       {!!connections.length && (
         <>
           <h2>Related in {space.site.name}</h2>

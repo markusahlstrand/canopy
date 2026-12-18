@@ -18,6 +18,10 @@ const REPLY = JSON.stringify({
 });
 
 describe('parseExtraction', () => {
+  it('asks for named entities without asking the model for automatic mention edges', () => {
+    expect(EXTRACT_SYSTEM).not.toContain('- mentions:');
+    expect(EXTRACT_SYSTEM).toContain('- worksFor:');
+  });
   it('keeps quotes the document contains, and drops — and doubts — ones it does not', () => {
     const parsed = parseExtraction(`Here you go:\n${REPLY}\nThanks`, TEXT)!;
     expect(parsed.validTime).toBe('2026-10-01');

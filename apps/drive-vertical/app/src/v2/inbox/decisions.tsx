@@ -1,6 +1,6 @@
 import { localDateOf, shortDate } from '../../schedule-dates';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { predicateById } from '@canopy/scope-drive/spec/model';
+import { predicateById, reviewGroups, reviewSelection } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
 import { reads, useActive, useRead, useReads, type Space } from '../data';
 import { Confirm, Empty, ReadError, SpaceLabel } from '../ui';
@@ -23,22 +23,29 @@ const evidence = (site: string, file: string) => '/?' + new URLSearchParams({ si
 const label = (n: Claim['subject']) =>
   n.kind === 'entity' ? n.entity.name : n.kind === 'document' ? n.name : n.display;
 
-function Suggestion({ space, claim }: { space: Space; claim: Claim }) {
+function Suggestion({ space, group }: { space: Space; group: Claim[] }) {
+  const claim = group[0]!;
+  const repeated = group.length > 1;
+  const selection = reviewSelection(group);
   const { fileId, id } = claim;
   const access = useRead(space, reads.fileGraph({ fileId }));
   const busy = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   async function submit(decision: 'accept' | 'reject') {
-    if (busy.current || !access.data?.canWrite) return;
+    if (busy.current || !(repeated ? selection : access.data?.canWrite)) return;
     busy.current = true;
     setSaving(true);
+    setError('');
     try {
-      await space.client(crypto.randomUUID()).decideGraphClaims({ fileId, claimIds: [id], decision });
+      await space
+        .client(crypto.randomUUID())
+        .decideGraphClaims({ ...(selection ?? { fileId, claimIds: [id] }), decision });
       space.saved();
       space.refresh();
     } catch (e) {
       setError(reason(e));
+    } finally {
       busy.current = false;
       setSaving(false);
     }
@@ -48,21 +55,34 @@ function Suggestion({ space, claim }: { space: Space; claim: Claim }) {
   return (
     <div className="row">
       <div className="grow">
-        <SpaceLabel space={space} />{' '}
-        <small>· Suggested fact {claim.confidence != null && '· ' + Math.round(100 * claim.confidence) + '%'}</small>
+        <SpaceLabel space={space} /> <small>· Suggested fact {repeated && '· ' + group.length + ' documents'}</small>
         <div>
           {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
         </div>
+        {claim.replacementUnavailable && <small>Current evidence unavailable.</small>}
         {!!claim.replaces?.length && <div>Accepting replaces {claim.replaces.join(', ')}.</div>}
-        {claim.quote && <small>“{claim.quote}” </small>}
-        <a target="_blank" rel="noopener" href={evidence(space.site.slug, fileId)}>
-          {claim.fileName || 'Open evidence'}
-        </a>
+        {group.map((source) => (
+          <div key={source.id}>
+            {source.quote && !predicateById(source.predicate)?.sensitive && <small>“{source.quote}” </small>}
+            <a target="_blank" rel="noopener" href={evidence(space.site.slug, source.fileId)}>
+              {source.fileName || 'Open evidence'}
+            </a>
+            {source.canWrite === false && <small> · Read only</small>}
+          </div>
+        ))}
+        {repeated && selection && selection.claimIds.length < group.length && (
+          <small>Only writable documents will change.</small>
+        )}
         {error && <p role="alert">{error}</p>}
       </div>
-      {access.data?.canWrite ? (
+      {(repeated ? !!selection && !!access.data : access.data?.canWrite) ? (
         <div className="tools">
-          <wa-button variant="brand" size="small" disabled={saving} onClick={() => submit('accept')}>
+          <wa-button
+            variant="brand"
+            size="small"
+            disabled={saving || !!claim.replacementUnavailable}
+            onClick={() => submit('accept')}
+          >
             Accept
           </wa-button>
           <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit('reject')}>
@@ -115,7 +135,7 @@ function List({ visible, limit }: Props) {
   const [page, setPage] = useState<Page>();
   const [selected, setSelected] = useState<string[]>([]);
   const [ask, setAsk] = useState<{ rows: Proposal[]; decision: Decision }>();
-  const suggestions = useReads(visible, reads.graphSuggestions({ limit: 50 }));
+  const suggestions = useReads(visible, reads.graphSuggestions({ limit: 100 }));
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     let stopped = false,
@@ -148,7 +168,7 @@ function List({ visible, limit }: Props) {
   const batch = chosen.length ? chosen : rows;
   const space = (r: Proposal) => visible.find((s) => s.site.slug === r.delivery.space)!;
   const claims = suggestions
-    .flatMap((r) => (r.data?.claims ?? []).map((claim) => ({ claim, space: r.space })))
+    .flatMap((r) => reviewGroups(r.data?.claims ?? []).map((group) => ({ group, space: r.space })))
     .slice(0, limit === undefined ? undefined : limit - rows.length);
   const busy = status.running;
   const scope = chosen.length ? 'selected' : 'all';
@@ -249,7 +269,7 @@ function List({ visible, limit }: Props) {
           </div>
         ))}
         {claims.map((r) => (
-          <Suggestion key={r.space.site.slug + ':' + r.claim.id} {...r} />
+          <Suggestion key={r.space.site.slug + ':' + r.group[0]!.id} {...r} />
         ))}
         {!rows.length && !claims.length && (
           <Empty>{!page || suggestions.some((s) => s.loading) ? 'Loading decisions…' : 'No decisions to show.'}</Empty>

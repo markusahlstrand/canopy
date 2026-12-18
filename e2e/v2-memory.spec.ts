@@ -243,7 +243,12 @@ test('Review compares readable sources, retries safely and merges only within th
         const claims = home ? open() : [phone];
         if (attempts === 2 && home && operation === 'drive/graph-suggestions') return { id, problem: { status: 503 } };
         if (capped && home && operation === 'drive/graph-suggestions')
-          return { id, result: { claims: Array.from({ length: 100 }, (_, i) => ({ ...phone, id: String(i) })) } };
+          return {
+            id,
+            result: {
+              claims: Array.from({ length: 100 }, (_, i) => ({ ...phone, id: String(i), object: address(String(i)) })),
+            },
+          };
         if (operation === 'drive/graph-entities')
           return {
             id,
@@ -501,7 +506,12 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
                 }
               : operation === 'drive/graph-suggestions'
                 ? { claims: [suggestion] }
-                : { entity, claims, connections: [] },
+                : {
+                    entity,
+                    claims,
+                    connections: [],
+                    appearances: [{ ...mention, status: 'suggested', fileId: 'extra', fileName: 'Gazette.pdf' }],
+                  },
         }),
       );
     return r.fulfill({ json: { answers } });
@@ -555,6 +565,90 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await expect(page.getByText('7 River Lane')).toBeVisible();
   await page.getByText('Original name').click();
   await expect(page.getByText(entity.name, { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Show all 6 documents' }).click();
-  await expect(page.locator('.memory > section .row a')).toHaveCount(6);
+  await page.getByRole('button', { name: 'Show all 7 documents' }).click();
+  await expect(page.locator('.memory > section .row a')).toHaveCount(7);
+  await expect(page.getByRole('link', { name: 'Gazette.pdf' })).toBeVisible();
+});
+
+test('Review counts one statement and decides only its writable sources', async ({ page }) => {
+  const entity = { id: 'p', type: 'Person', name: 'Jun Field', status: 'suggested' };
+  const rows = ['first', 'second', 'third'].map((id) => ({
+    id,
+    fileId: id,
+    fileName: id + '.pdf',
+    versionId: 'v1',
+    reviewToken: 'token-' + id,
+    canWrite: id !== 'third',
+    subject: { kind: 'entity', entity },
+    predicate: 'email',
+    object: { kind: 'value', valueKind: 'email', value: 'jun@example.org', display: 'jun@example.org' },
+    status: 'suggested',
+    validTime: null,
+    ingestTime: '2026-03-16',
+    confidence: 0.92,
+    replaces: [],
+  }));
+  const mention = {
+    ...rows[0],
+    id: 'legacy',
+    subject: { kind: 'document', fileId: 'first', name: 'first.pdf' },
+    predicate: 'mentions',
+    object: { kind: 'entity', entity },
+    confidence: 1,
+  };
+  let saved = false;
+  let inbox = true;
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Editor' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) => {
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+        id,
+        result:
+          operation === 'drive/graph-entities'
+            ? { entities: [], canMerge: false }
+            : operation === 'drive/graph-suggestions' || operation === 'drive/file-graph'
+              ? {
+                  claims: [mention, ...(saved ? [{ ...rows[2], canWrite: inbox }] : [rows[2], rows[0], rows[1]])],
+                  canWrite: inbox || !saved,
+                }
+              : { tasks: [], me: 'editor', events: [], settings: {}, steps: [], canWrite: true },
+      }));
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/files/first/graph/decisions', (r) => {
+    expect(r.request().postDataJSON()).toMatchObject({
+      claimIds: ['first', 'second'],
+      sourceFiles: ['first', 'second'],
+      expected: ['token-first', 'token-second'],
+      decision: 'accept',
+    });
+    saved = true;
+    return r.fulfill({ json: { changed: 2, claims: rows.slice(0, 2).map((c) => ({ ...c, status: 'accepted' })) } });
+  });
+  await page.route('**/api/flow-deliveries*', (r) => r.fulfill({ json: { deliveries: [] } }));
+  for (const path of ['/v2/inbox', '/v2']) {
+    await page.goto(path);
+    const decisions = page.getByRole('region', { name: 'Decisions' });
+    await expect(decisions.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(1);
+    await expect(decisions.getByRole('link', { name: 'second.pdf' })).toBeVisible();
+    await expect(decisions.getByText(/mentions/)).toHaveCount(0);
+    if (inbox) {
+      await decisions.getByRole('button', { name: 'Accept', exact: true }).click();
+      await expect(decisions.getByRole('link', { name: 'second.pdf' })).toHaveCount(0);
+      await expect(decisions.getByRole('button', { name: 'Accept', exact: true })).toBeEnabled();
+      inbox = false;
+      saved = false;
+    }
+  }
+  await page.goto('/v2/memory/review');
+  await expect(page.getByRole('button', { name: 'Review 1' })).toBeVisible();
+  for (const row of rows) await expect(page.getByRole('link', { name: row.fileName })).toBeVisible();
+  await expect(page.getByText('Applies to 2 writable documents only.')).toBeVisible();
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(page.getByRole('link', { name: 'first.pdf' })).toHaveCount(0);
+  await expect(page.getByRole('link', { name: 'third.pdf' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(0);
 });

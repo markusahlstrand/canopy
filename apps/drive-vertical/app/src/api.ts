@@ -902,13 +902,13 @@ export interface GraphConnection { entity: GraphEntity; depth: number; via: stri
 /** What was read from a file: open suggestions and what has been decided. */
 export const fileGraph = (fileId: string) => call<{ claims: GraphClaim[]; canWrite: boolean }>(`/files/${encodeURIComponent(fileId)}/graph`);
 /** Accept or reject suggestions read from one file; answers with the file's claims after. */
-export const decideGraphClaims = (fileId: string, claimIds: string[], decision: 'accept' | 'reject') =>
-  call<{ changed: number; claims: GraphClaim[] }>(`/files/${encodeURIComponent(fileId)}/graph/decisions`, { method: 'POST', body: JSON.stringify({ claimIds, decision }) });
-/** The space's open suggestions, surest first. */
+export const decideGraphClaims = (fileId: string, claimIds: string[], decision: 'accept' | 'reject', guard?: {sourceFiles: string[]; expected: string[]}) =>
+  call<{ changed: number; claims: GraphClaim[] }>(`/files/${encodeURIComponent(fileId)}/graph/decisions`, { method: 'POST', body: JSON.stringify({ claimIds, decision, ...guard }) });
+/** The space's open suggestions in review order. */
 export const graphSuggestions = (limit = 50) => call<{ claims: GraphClaim[] }>(`/graph/suggestions?limit=${limit}`);
 /** One entity, what is said about it, and who or what it connects to. */
 export const graphEntity = (entityId: string) =>
-  call<{ entity: GraphEntity; claims: GraphClaim[]; connections: GraphConnection[] }>(`/graph/entities/${encodeURIComponent(entityId)}`);
+  call<{ entity: GraphEntity; claims: GraphClaim[]; appearances?: GraphClaim[]; connections: GraphConnection[] }>(`/graph/entities/${encodeURIComponent(entityId)}`);
 /** An entity as the merge list shows it: how many of your readable documents name it. */
 export interface GraphEntitySummary { entity: GraphEntity; documents: number }
 /** The people, companies and places this space's documents name, and whether you may merge them. */

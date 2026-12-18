@@ -4,7 +4,7 @@
  * from; a person accepts it (a fact) or rejects it (never asked again).
  *
  * Three places: a file's Details tab (what was read from this file), the space's Suggestions
- * (every open one, surest first, grouped by file; and the people and companies, where two found
+ * (one decision per statement; and the people and companies, where two found
  * to be one are merged), and an entity's card (what is known about it and who or what it
  * connects to).
  */
@@ -12,7 +12,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState } 
 import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, Input, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@canopy/ui';
-import { nameKey, predicateById } from '@canopy/scope-drive/spec/model';
+import { nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
 import {
   decideGraphClaims, extractEntities, fileGraph, graphEntities, graphEntity, graphSuggestions, mergeGraphEntities,
   type GraphClaim, type GraphConnection, type GraphEntity, type GraphEntitySummary,
@@ -55,7 +55,8 @@ export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: Grap
       {claim.quote ? <p className="truncate text-xs italic text-muted-foreground" title={claim.quote}>“{claim.quote}”</p> : null}
       <p className="text-xs text-muted-foreground">
         {[
-          claim.confidence !== null && claim.status === 'suggested' ? `${Math.round(claim.confidence * 100)}% sure` : null,
+          claim.predicate !== 'mentions' && claim.confidence !== null && claim.status === 'suggested' ? `${Math.round(claim.confidence * 100)}% extraction confidence` : null,
+          claim.replacementUnavailable ? 'Current evidence unavailable' : null,
           claim.replaces.length ? `replaces ${claim.replaces.join(', ')}` : null,
           claim.decidedBy === 'auto:corroborates' ? 'also in another document' : null,
           showFile && claim.fileName ? `in ${claim.fileName}` : null,
@@ -65,10 +66,10 @@ export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: Grap
   );
 }
 
-function DecideButtons({ disabled, onAccept, onReject }: { disabled: boolean; onAccept: () => void; onReject: () => void }) {
+function DecideButtons({ disabled, blocked, onAccept, onReject }: { disabled: boolean; blocked?: boolean | undefined; onAccept: () => void; onReject: () => void }) {
   return (
     <div className="flex shrink-0 gap-1">
-      <Button type="button" size="sm" variant="outline" disabled={disabled} aria-label="Accept" onClick={onAccept}>Accept</Button>
+      <Button type="button" size="sm" variant="outline" disabled={disabled || blocked} aria-label="Accept" onClick={onAccept}>Accept</Button>
       <Button type="button" size="sm" variant="ghost" disabled={disabled} aria-label="Reject" onClick={onReject}>Reject</Button>
     </div>
   );
@@ -105,7 +106,7 @@ export function FileGraphPanel({ fileId }: { fileId: string }) {
     try { await extractEntities({ fileId }); setNotice('Reading this document. Suggestions appear here in a minute or two.'); } catch (e) { setError(message(e, 'Could not start reading.')); } finally { setBusy(false); }
   };
 
-  const open = claims?.filter((c) => c.status === 'suggested') ?? [];
+  const open = claims?.filter((c) => c.status === 'suggested' && c.predicate !== 'mentions') ?? [];
   const known = claims?.filter((c) => c.status === 'accepted') ?? [];
   if (!extraction && claims !== null && !claims.length && !error) return null;
 
@@ -129,14 +130,14 @@ export function FileGraphPanel({ fileId }: { fileId: string }) {
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-medium">Suggested ({open.length})</p>
               {canWrite && open.length > 1 ? (
-                <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide(open.map((c) => c.id), 'accept')}>Accept all</Button>
+                <Button type="button" size="sm" variant="outline" disabled={busy || open.some(c => c.replacementUnavailable)} onClick={() => void decide(open.map((c) => c.id), 'accept')}>Accept all</Button>
               ) : null}
             </div>
             <ul className="space-y-2">
               {open.map((c) => (
                 <li key={c.id} className="flex items-start justify-between gap-2 rounded border px-2 py-1.5">
                   <ClaimLine claim={c} selfFileId={fileId} />
-                  {canWrite ? <DecideButtons disabled={busy} onAccept={() => void decide([c.id], 'accept')} onReject={() => void decide([c.id], 'reject')} /> : null}
+                  {canWrite ? <DecideButtons blocked={c.replacementUnavailable} disabled={busy} onAccept={() => void decide([c.id], 'accept')} onReject={() => void decide([c.id], 'reject')} /> : null}
                 </li>
               ))}
             </ul>
@@ -165,7 +166,7 @@ export function EntityCardHost({ children }: { children: React.ReactNode }) {
 }
 
 function EntityCard({ entityId, onOpen, onClose }: { entityId: string | null; onOpen: (id: string) => void; onClose: () => void }) {
-  const [view, setView] = useState<{ entity: GraphEntity; claims: GraphClaim[]; connections: GraphConnection[] } | null>(null);
+  const [view, setView] = useState<{ entity: GraphEntity; claims: GraphClaim[]; appearances?: GraphClaim[]; connections: GraphConnection[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!entityId) return;
@@ -176,8 +177,9 @@ function EntityCard({ entityId, onOpen, onClose }: { entityId: string | null; on
   }, [entityId]);
 
   const facts = view?.claims.filter((c) => c.status === 'accepted' && c.subject.kind === 'entity' && c.subject.entity.id === view.entity.id) ?? [];
-  const documents = view?.claims.filter((c) => c.subject.kind === 'document') ?? [];
-  const pending = view?.claims.filter((c) => c.status === 'suggested' && c.subject.kind === 'entity') ?? [];
+  const documents = [...new Map([...(view?.appearances ?? []), ...(view?.claims ?? [])]
+    .map(c => [c.fileId, c.fileName ?? 'Document'] as const))];
+  const pending = reviewGroups(view?.claims.filter((c) => c.subject.kind === 'entity') ?? []);
 
   return (
     <Dialog open={!!entityId} onOpenChange={(next) => { if (!next) onClose(); }}>
@@ -201,7 +203,7 @@ function EntityCard({ entityId, onOpen, onClose }: { entityId: string | null; on
                 </section>
                 <section className="space-y-1.5">
                   <h3 className="text-xs font-medium text-muted-foreground">In documents</h3>
-                  {documents.length ? <ul className="space-y-1.5">{documents.map((c) => <li key={c.id}><ClaimLine claim={c} /></li>)}</ul>
+                  {documents.length ? <ul className="space-y-1.5">{documents.map(([id, name]) => <li key={id}>{name}</li>)}</ul>
                     : <p className="text-xs text-muted-foreground">No documents you can open.</p>}
                 </section>
                 <section className="space-y-1.5">
@@ -237,17 +239,13 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
   }, []);
   useEffect(() => { if (open) { setClaims(null); setTab('statements'); void load(); } }, [open, load]);
 
-  // Grouped by file, files in the order their surest suggestion ranks.
-  const groups = useMemo(() => {
-    const byFile = new Map<string, GraphClaim[]>();
-    for (const c of claims ?? []) byFile.set(c.fileId, [...(byFile.get(c.fileId) ?? []), c]);
-    return [...byFile.entries()];
-  }, [claims]);
+  const statements = useMemo(() => reviewGroups(claims ?? []), [claims]);
+  const groups = reviewSections(statements);
 
-  const decide = async (fileId: string, ids: string[], decision: 'accept' | 'reject') => {
+  const decide = async (fileId: string, ids: string[], decision: 'accept' | 'reject', guard?: {sourceFiles:string[];expected:string[]}) => {
     setBusy(true); setError(null);
     try {
-      await decideGraphClaims(fileId, ids, decision);
+      await decideGraphClaims(fileId, ids, decision, guard);
       setClaims((now) => now?.filter((c) => !ids.includes(c.id)) ?? null);
     } catch (e) { setError(message(e, 'That did not work.')); } finally { setBusy(false); }
   };
@@ -262,15 +260,33 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
         <EntityCardHost>
           <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)} className="flex min-h-0 flex-1 flex-col gap-0">
             <TabsList className="mx-5 mt-3">
-              <TabsTrigger value="statements">Statements{claims?.length ? ` (${claims.length})` : ''}</TabsTrigger>
+              <TabsTrigger value="statements">Statements{statements.length ? ` (${statements.length})` : ''}</TabsTrigger>
               <TabsTrigger value="entities">People and companies</TabsTrigger>
             </TabsList>
             <TabsContent value="statements" className="min-h-0 space-y-4 overflow-y-auto px-5 py-4 text-sm">
               {error ? <p role="alert" className="text-destructive">{error}</p> : null}
               {claims === null && !error ? <p role="status" className="text-xs text-muted-foreground">Loading…</p> : null}
-              {claims?.length === 0 ? <p className="text-muted-foreground">Nothing waiting. New documents are read as they arrive, when “Suggest people and companies” is on in space settings.</p> : null}
-              {groups.map(([fileId, list]) => (
-                <section key={fileId} aria-label={list[0]!.fileName ?? 'Document'} className="space-y-2">
+              {claims && !statements.length ? <p className="text-muted-foreground">Nothing waiting. New documents are read as they arrive, when “Suggest people and companies” is on in space settings.</p> : null}
+              {groups.map(({ rows: list, repeated }) => {
+                const first = list[0]!;
+                const fileId = first.fileId;
+                if (repeated) {
+                  const selected = reviewSelection(list);
+                  const submit = (decision: 'accept' | 'reject') => selected && decide(selected.fileId, selected.claimIds, decision,
+                    { sourceFiles: selected.sourceFiles, expected: selected.expected });
+                  return <section key={first.id} className="space-y-2">
+                    <ClaimLine claim={first} />
+                    {list.map(c => <div key={c.id}>
+                      {onOpenFile ? <button type="button" onClick={() => onOpenFile(c.fileId)}>{c.fileName ?? 'Document'}</button> : c.fileName}
+                      {c.canWrite === false && ' · Read only'}
+                      {c.id !== first.id && c.quote && !predicateById(c.predicate)?.sensitive && <p>“{c.quote}”</p>}
+                    </div>)}
+                    {selected ? <><small>Applies to {selected.claimIds.length} writable documents.</small>
+                      <DecideButtons blocked={first.replacementUnavailable} disabled={busy} onAccept={() => void submit('accept')} onReject={() => void submit('reject')} /></> : <small>Read only</small>}
+                  </section>;
+                }
+                return (
+                <section key={first.id} aria-label={list[0]!.fileName ?? 'Document'} className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     {onOpenFile ? (
                       <button type="button" title="Open the document to check what was read"
@@ -280,18 +296,18 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
                         <span className="truncate">{list[0]!.fileName ?? 'Document'}</span>
                       </button>
                     ) : <span className="truncate text-xs font-medium">{list[0]!.fileName ?? 'Document'}</span>}
-                    {list.length > 1 ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept')}>Accept all {list.length}</Button> : null}
+                    {list.length > 1 ? <Button type="button" size="sm" variant="outline" disabled={busy || list.some(c => c.canWrite === false || c.replacementUnavailable)} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept')}>Accept all {list.length}</Button> : null}
                   </div>
                   <ul className="space-y-2">
                     {list.map((c) => (
                       <li key={c.id} className="flex items-start justify-between gap-2 rounded border px-2 py-1.5">
                         <ClaimLine claim={c} selfFileId={fileId} />
-                        <DecideButtons disabled={busy} onAccept={() => void decide(fileId, [c.id], 'accept')} onReject={() => void decide(fileId, [c.id], 'reject')} />
+                        <DecideButtons blocked={c.replacementUnavailable} disabled={busy || c.canWrite === false} onAccept={() => void decide(fileId, [c.id], 'accept')} onReject={() => void decide(fileId, [c.id], 'reject')} />
                       </li>
                     ))}
                   </ul>
                 </section>
-              ))}
+              );})}
             </TabsContent>
             <TabsContent value="entities" className="flex min-h-0 flex-col text-sm">
               {/* Statements name entities: after a merge they read the kept name. */}
