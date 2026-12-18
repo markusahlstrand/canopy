@@ -31,14 +31,19 @@ const evidence = (site: string, file: string) => '/?' + new URLSearchParams({ si
 const label = (n: Claim['subject']) =>
   n.kind === 'entity' ? n.entity.name : n.kind === 'document' ? n.name : n.display;
 
-type SuggestionProps = { space: Space; group: Claim[]; addressReview?: boolean };
+type SuggestionProps = { space: Space; group: Claim[]; addressReview?: boolean; stale?: boolean };
 
-function AddressChoice({ space, group }: SuggestionProps) {
-  const { address } = useCurrentEvidence(space, group[0]!, group);
-  return address ? <Spellings space={space} anchor={address} proposals={group} /> : null;
+function AddressChoice({ space, group, stale }: SuggestionProps) {
+  const { address, entity } = useCurrentEvidence(space, group[0]!, group);
+  return (
+    <>
+      <ReadError name="Current evidence" space={space} error={entity?.error} />
+      {!entity?.denied && <Spellings space={space} anchor={stale ? undefined : address} proposals={group} />}
+    </>
+  );
 }
 
-function Suggestion({ space, group, addressReview }: SuggestionProps) {
+function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
   const claim = group[0]!;
   const options = reviewOptions(claim);
   const address = addressReview && claim.predicate === 'address' && options.conflict;
@@ -46,11 +51,12 @@ function Suggestion({ space, group, addressReview }: SuggestionProps) {
   const selection = reviewSelection(group);
   const { fileId, id } = claim;
   const access = useRead(space, reads.fileGraph({ fileId }));
+  const blocked = !!access.error || !!stale;
   const busy = useRef(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   async function submit(decision: GraphDecision) {
-    if (busy.current || !(repeated ? selection : access.data?.canWrite)) return;
+    if (blocked || busy.current || !(repeated ? selection : access.data?.canWrite)) return;
     busy.current = true;
     setSaving(true);
     setError('');
@@ -73,7 +79,7 @@ function Suggestion({ space, group, addressReview }: SuggestionProps) {
     <wa-button
       size="small"
       variant={options.recommendEarlier ? 'brand' : 'neutral'}
-      disabled={saving || !!claim.replacementUnavailable || !selection}
+      disabled={blocked || saving || !!claim.replacementUnavailable || !selection}
       onClick={() => submit('earlier')}
     >
       Was true earlier
@@ -84,13 +90,14 @@ function Suggestion({ space, group, addressReview }: SuggestionProps) {
     <wa-button
       variant={options.recommendAccept ? 'brand' : 'neutral'}
       size="small"
-      disabled={saving || !!claim.replacementUnavailable || (options.earlier && !selection)}
+      disabled={blocked || saving || !!claim.replacementUnavailable || (options.earlier && !selection)}
       onClick={() => submit('accept')}
     >
       {options.conflict && selection ? 'Replace current' : 'Accept'}
     </wa-button>
   );
-  if (access.error) return <ReadError name="Suggestion" space={space} error={access.error} />;
+  if (access.error && (!access.data || !address))
+    return <ReadError name="Suggestion" space={space} error={access.error} />;
   if (access.data && !access.data.claims.some((c) => c.id === id && c.status === 'suggested')) return null;
   return (
     <div className="row">
@@ -133,16 +140,17 @@ function Suggestion({ space, group, addressReview }: SuggestionProps) {
         {repeated && selection && selection.claimIds.length < group.length && (
           <small>Only writable documents will change.</small>
         )}
+        <ReadError name="Suggestion" space={space} error={access.error} />
         {error && <p role="alert">{error}</p>}
       </div>
       {(repeated ? !!selection && !!access.data : access.data?.canWrite) ? (
-        <div className="tools">
+        <div className={address ? 'tools address-decisions' : 'tools'}>
           {acceptFirst ? accept : earlier}
           {acceptFirst ? earlier : accept}
           {address && selection && !saving && claim.addressGroup?.canManage && !claim.replacementUnavailable && (
-            <AddressChoice space={space} group={group} />
+            <AddressChoice space={space} group={group} stale={blocked} />
           )}
-          <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit('reject')}>
+          <wa-button appearance="outlined" size="small" disabled={blocked || saving} onClick={() => submit('reject')}>
             Reject
           </wa-button>
         </div>
@@ -225,7 +233,7 @@ function List({ visible, limit, addressReview }: Props) {
   const batch = chosen.length ? chosen : rows;
   const space = (r: Proposal) => visible.find((s) => s.site.slug === r.delivery.space)!;
   const claims = suggestions
-    .flatMap((r) => reviewGroups(r.data?.claims ?? []).map((group) => ({ group, space: r.space })))
+    .flatMap((r) => reviewGroups(r.data?.claims ?? []).map((group) => ({ group, space: r.space, stale: !!r.error })))
     .slice(0, limit === undefined ? undefined : limit - rows.length);
   const busy = status.running;
   const scope = chosen.length ? 'selected' : 'all';

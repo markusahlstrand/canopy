@@ -57,7 +57,7 @@ function ComparisonValue({ space, claims }: Group) {
   );
 }
 
-type Group = { space: Space; claims: GraphClaim[] };
+type Group = { space: Space; claims: GraphClaim[]; stale?: boolean };
 function Proposal({
   space,
   claims,
@@ -114,7 +114,9 @@ function Proposal({
               {entity?.loading ? (
                 <Loading as="line" />
               ) : old.length ? (
-                Array.from(current, ([key, rows]) => <ComparisonValue key={key} space={space} claims={rows} />)
+                Array.from(current, ([key, rows]) => (
+                  <ComparisonValue key={key} space={space} claims={rows} />
+                ))
               ) : (
                 <small>Current evidence unavailable.</small>
               )}
@@ -146,8 +148,8 @@ function Proposal({
       {canWrite && (
         <div className="actions">
           {recommendEarlier ? buttons.reverse() : buttons}
-          {!disabled && address && (
-            <Spellings space={space} anchor={address} proposals={sources ?? [proposal]} />
+          {!entity?.denied && proposal.addressGroup && (
+            <Spellings space={space} anchor={disabled ? undefined : address} proposals={sources ?? [proposal]} />
           )}
           <wa-button appearance="plain" disabled={disabled} onClick={() => decide('reject', [proposal])}>
             Reject
@@ -157,7 +159,7 @@ function Proposal({
     </article>
   );
 }
-function Repeated({ space, claims }: Group) {
+function Repeated({ space, claims, stale }: Group) {
   const selection = reviewSelection(claims);
   const queue = changes(space);
   const decide = (decision: GraphDecision) => {
@@ -198,18 +200,17 @@ function Repeated({ space, claims }: Group) {
           space={space}
           claims={claims}
           canWrite={!!selection}
-          disabled={queue.pending.size > 0}
+          disabled={!!stale || queue.pending.size > 0}
           decide={decide}
         />
       </div>
     </section>
   );
 }
-function FileReview({ space, claims, query }: Group & { query: string }) {
+function FileReview({ space, claims, query, stale }: Group & { query: string }) {
   const fileId = claims[0]!.fileId;
   const { data, error, loading } = useRead(space, reads.fileGraph({ fileId }));
-  if (!data || error)
-    return loading ? <Loading as="rows" rows={2} /> : <ReadError name="Review" space={space} error={error} />;
+  if (!data) return loading ? <Loading as="rows" rows={2} /> : <ReadError name="Review" space={space} error={error} />;
   const ids = new Set(claims.map((c) => c.id));
   const open = data.claims
     .filter((c) => c.status === 'suggested' && ids.has(c.id))
@@ -217,7 +218,7 @@ function FileReview({ space, claims, query }: Group & { query: string }) {
   const rows = open.filter((c) => matches(searchable(c), query));
   if (!rows.length) return null;
   const queue = changes(space);
-  const disabled = queue.pending.size > 0;
+  const disabled = !!stale || !!error || queue.pending.size > 0;
   const decide = (decision: GraphDecision, selection: GraphClaim[]) => {
     void queue.send({
       id: fileId,
@@ -250,6 +251,7 @@ function FileReview({ space, claims, query }: Group & { query: string }) {
       <h2>
         {rows[0]!.fileName ?? 'Document'} · {space.site.name}
       </h2>
+      <ReadError name="Document evidence" space={space} error={error} />
       {!data.canWrite ? (
         <small>Read only</small>
       ) : (
@@ -305,8 +307,11 @@ export function Review({ results, query }: { results: ReturnType<typeof useMemor
       )}
       {results.map(({ space, data, groups, loading, error, atLimit }) => {
         const visible = groups.filter((group) => group.some((c) => matches(searchable(c), query)));
-        const { questions, seen } = variantQuestions(space, visible.flat(), (rows) =>
-          rows.map((c) => <FileReview key={c.id} space={space} claims={[c]} query={query} />),
+        const { questions, seen } = variantQuestions(
+          space,
+          visible.flat(),
+          (rows) => rows.map((c) => <FileReview key={c.id} space={space} claims={[c]} query={query} stale={!!error} />),
+          !!error,
         );
         const sections = reviewSections(
           visible.map((group) => group.filter((c) => !seen.has(c.id))).filter((g) => g.length),
@@ -319,15 +324,14 @@ export function Review({ results, query }: { results: ReturnType<typeof useMemor
             {data && !error && !sections.length && !seen.size && (
               <Empty>No matching suggestions in {space.site.name} within this scan.</Empty>
             )}
-            {!error && questions}
-            {!error &&
-              sections.map(({ repeated, rows }) =>
-                repeated ? (
-                  <Repeated key={rows[0]!.id} space={space} claims={rows} />
-                ) : (
-                  <FileReview key={rows[0]!.id} space={space} claims={rows} query={query} />
-                ),
-              )}
+            {questions}
+            {sections.map(({ repeated, rows }) =>
+              repeated ? (
+                <Repeated key={rows[0]!.id} space={space} claims={rows} stale={!!error} />
+              ) : (
+                <FileReview key={rows[0]!.id} space={space} claims={rows} query={query} stale={!!error} />
+              ),
+            )}
           </div>
         );
       })}
