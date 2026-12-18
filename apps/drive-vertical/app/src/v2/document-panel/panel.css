@@ -130,7 +130,7 @@
   height: auto;
   min-height: 60vh;
 }
-.doc-body pre {
+.doc-panel .doc-body pre {
   max-height: none;
   overflow: visible;
 }

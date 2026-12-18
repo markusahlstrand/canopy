@@ -70,7 +70,7 @@ async function mock(page: Page, opts: { secret?: boolean } = {}) {
     const answers = r
       .request()
       .postDataJSON()
-      .reads.map(({ operation, id, input }: { operation: string; id: string; input?: { fileId?: string } }) => {
+      .reads.map(({ operation, id, input }: { operation: string; id: string; input?: { fileId?: string; versionId?: string } }) => {
         if (operation === 'drive/get-file') {
           if (input?.fileId === 'receipt' && opts.secret) return { id, problem: { status: 403 } };
           if (input?.fileId === 'scan')
@@ -87,14 +87,19 @@ async function mock(page: Page, opts: { secret?: boolean } = {}) {
               input?.fileId === 'invoice' ? file('invoice', 'New invoice.txt', 'v5') : file('receipt', 'Receipt.txt', 'v1'),
           };
         }
-        if (operation === 'drive/file-versions')
-          return {
-            id,
-            result: [
-              { id: 'v5', mime: 'text/plain', size: 10, source: 'blob', created_at: '2026-04-20T10:00:00Z' },
-              { id: 'v4', mime: 'text/plain', size: 10, source: 'blob', created_at: '2026-04-12T10:00:00Z' },
-            ],
-          };
+        // Asked for by id: the panel never lists versions, so one far back in the history is found too.
+        if (operation === 'drive/get-version')
+          return input?.versionId === 'v4'
+            ? {
+                id,
+                result: {
+                  file: file('invoice', 'New invoice.txt', 'v4').file,
+                  version: { ...file('invoice', 'New invoice.txt', 'v4').version, created_at: '2026-04-12T10:00:00Z' },
+                },
+              }
+            : { id, problem: { status: 404 } };
+        // The Documents page lists versions; the panel does not.
+        if (operation === 'drive/file-versions') return { id, result: [] };
         if (operation === 'drive/file-details') return { id, result: { labels: [], description: '', revision: 0 } };
         if (operation === 'drive/file-tasks') return { id, result: { tasks: [] } };
         if (operation === 'drive/get-source') return { id, result: { source: null } };
@@ -151,6 +156,8 @@ test('a document opens beside Review, keeps the list as it was, and closes every
   // The fact came from an earlier version: said, with the way to the newer one.
   await expect(panel(page)).toContainText('A newer version of this document exists');
   await expect(panel(page).locator('mark')).toHaveText('Office at 7 Tree Walk');
+  // The text is not boxed in a shorter scroller of its own, or a mark far down could not be seen.
+  await expect(panel(page).locator('pre')).toHaveCSS('max-height', 'none');
   await expect(panel(page).getByRole('link', { name: 'Open in Documents' })).toHaveAttribute('href', /\/v2\/documents\?space=home&file=invoice/);
   await expect(search).toHaveValue('Willow');
   expect(await page.evaluate(() => scrollY)).toBe(before);
@@ -159,9 +166,12 @@ test('a document opens beside Review, keeps the list as it was, and closes every
     expect(box.x).toBe(0);
     expect(box.width).toBe(page.viewportSize()!.width);
     await expect(page.locator('#page')).toHaveJSProperty('inert', true);
+    // The shell's own menu button is behind the panel, so it cannot be reached either.
+    expect(await page.evaluate(() => document.querySelector('canopy-app-shell')!.shadowRoot!.querySelector('.topbar')!.hasAttribute('inert'))).toBe(true);
   } else {
     expect((await page.locator('#page').boundingBox())!.width).toBeLessThan(pageWidth);
     await expect(page.locator('#page')).toHaveJSProperty('inert', false);
+    expect(await page.evaluate(() => document.querySelector('canopy-app-shell')!.shadowRoot!.querySelector('.topbar')!.hasAttribute('inert'))).toBe(false);
   }
   const background = () => panel(page).evaluate((e) => getComputedStyle(e).backgroundColor);
   let light = '';
@@ -323,4 +333,11 @@ test('a scanned PDF is shown in the panel, with the way to open it on its own', 
   await expect(pane.getByRole('link', { name: 'Download' })).toBeVisible();
   await page.waitForTimeout(500);
   if (process.env.V2_SHOTS) await shot(page, 'pdf', info);
+});
+
+test('a version that is gone says so and shows the newest', async ({ page }) => {
+  await mock(page);
+  await page.goto('/v2/memory/review?doc=invoice&in=home&v=gone');
+  await expect(panel(page)).toContainText('The version this came from isn’t available');
+  await expect(panel(page)).toContainText('Office at 9 Elm Lane');
 });

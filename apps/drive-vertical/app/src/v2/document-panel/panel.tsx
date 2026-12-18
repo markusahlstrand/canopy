@@ -95,9 +95,10 @@ function Earlier({
   newer: () => void;
 }) {
   const current = loaded.version!;
-  const versions = useRead(space, reads.fileVersions({ fileId: loaded.file.id, limit: 50, order: 'desc' }));
-  const found = versions.data?.find((v) => v.id === wanted);
-  if (!found && versions.loading) return <Loading as="detail">Loading version…</Loading>;
+  // Asked for by id, so a version far back in the history is found as well as a recent one.
+  const asked = useRead(space, reads.getVersion({ fileId: loaded.file.id, versionId: wanted }));
+  const found = asked.data?.version;
+  if (!found && asked.loading) return <Loading as="detail">Loading version…</Loading>;
   if (!found)
     return (
       <>

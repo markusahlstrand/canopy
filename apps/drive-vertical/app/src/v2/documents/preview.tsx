@@ -7,27 +7,13 @@ import { editableTextMime, isLockedName } from '../../../../src/editable-text';
 import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../ui';
 import { useActive, type Space } from '../data';
+import { findQuote } from './quote';
 registerImageViewer();
 type Props = { file: File; version: FileVersion; space: Space; /** Text to find and mark in a text document: the quote a fact rests on. */ mark?: string };
-const squash = (text: string) => text.replace(/\s+/g, ' ');
-/** The text with the first place `quote` occurs marked, ignoring case and how the lines are broken. Else as it is. */
+/** The text with the first place `quote` occurs marked. Else as it is. */
 function Marked({ text, quote }: { text: string; quote?: string }) {
   const ref = useRef<HTMLElement>(null);
-  const found = (() => {
-    const want = quote ? squash(quote).trim().toLowerCase() : '';
-    if (want.length < 3) return null;
-    // Each character of the squashed text remembers where it came from, so the mark lands on the original.
-    let flat = '';
-    const at: number[] = [];
-    for (let i = 0; i < text.length; i++) {
-      const space = /\s/.test(text[i]!);
-      if (space && flat.endsWith(' ')) continue;
-      flat += space ? ' ' : text[i]!.toLowerCase();
-      at.push(i);
-    }
-    const start = flat.indexOf(want);
-    return start < 0 ? null : ([at[start]!, at[start + want.length - 1]! + 1] as const);
-  })();
+  const found = findQuote(text, quote);
   // Scrolls only the box the text is in, never the page behind it.
   useEffect(() => {
     const mark = ref.current;

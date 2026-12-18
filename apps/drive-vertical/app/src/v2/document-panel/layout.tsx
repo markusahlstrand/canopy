@@ -31,7 +31,11 @@ export function PanelLayout({ children }: { children: ReactNode }) {
       ...Array.from(document.querySelectorAll('canopy-app-shell > :not(.split)')),
     ];
     for (const element of behind) if (element) (element as HTMLElement).inert = covering;
+    // The shell's own menu button is in its shadow DOM, which the loop above cannot reach.
+    const shell = document.querySelector<HTMLElement & { covered: boolean }>('canopy-app-shell');
+    if (shell) shell.covered = covering;
     return () => {
+      if (shell) shell.covered = false;
       document.documentElement.classList.remove('doc-cover');
       for (const element of behind) if (element) (element as HTMLElement).inert = false;
     };
