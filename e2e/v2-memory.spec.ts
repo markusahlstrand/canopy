@@ -1013,3 +1013,55 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await expect(page.getByRole('button', { name: 'Unlink' })).toHaveCount(2);
   await capture('spellings');
 });
+
+test('Review compares a proposed title only with titles at the same employer', async ({ page }) => {
+  const entity = { id: 'p', type: 'Person', name: 'Alba Fern', status: 'accepted' };
+  const employer = { id: 'o', type: 'Organization', name: 'Fern Studio', status: 'accepted' };
+  const title = (value: string) => ({
+    id: value,
+    fileId: value,
+    fileName: value + '.pdf',
+    versionId: 'v1',
+    subject: { kind: 'entity', entity },
+    predicate: 'jobTitle',
+    object: { kind: 'value', valueKind: 'text', value, display: value },
+    status: 'accepted',
+    validTime: '2025-01-01',
+    ingestTime: '2026-03-01',
+    replaces: [],
+  });
+  const proposed = {
+    ...title('Director'),
+    status: 'suggested',
+    validTime: '2026-01-01',
+    currentValidTime: '2025-01-01',
+    currentDocuments: 1,
+    replaces: ['Designer'],
+    canWrite: true,
+    reviewToken: 'a'.repeat(64),
+  };
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Studio', icon: 'folder' }] }));
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+            id,
+            result:
+              operation === 'drive/graph-entity'
+                ? { entity, claims: [title('Designer'), { ...title('Curator'), employer }], connections: [] }
+                : { canWrite: true, claims: [proposed] },
+          })),
+      },
+    }),
+  );
+  await page.goto('/v2/memory/review');
+  const card = page.locator('.memory article');
+  await expect(card.getByRole('button', { name: 'Replace current' })).toBeEnabled();
+  await expect(card.getByRole('button', { name: 'Was true earlier' })).toBeEnabled();
+  await expect(card).toContainText('Designer');
+  await expect(card).not.toContainText('Curator');
+});

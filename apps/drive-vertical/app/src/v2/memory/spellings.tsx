@@ -81,7 +81,8 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
   return (
     <div className="panel editor">
       <strong>
-        {grouped ? 'Choose sources' : proposals.length ? 'Are these the same address?' : 'Address spellings'} · {space.site.name}
+        {grouped ? 'Choose sources' : proposals.length ? 'Are these the same address?' : 'Address spellings'} ·{' '}
+        {space.site.name}
       </strong>
       <p>Applies to everyone at this address in this space. Documents keep their own wording.</p>
       {!grouped &&
@@ -238,6 +239,50 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
         claim.subject.kind === 'entity' &&
         c.subject.entity.id === claim.subject.entity.id,
     ) ?? [];
+  const [selected, select] = useState<string>();
+  const entityId = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
+  const [profile] = useReads(
+    selected !== undefined && entityId ? [space] : [],
+    reads.graphEntity({ entityId, profile: true, depth: 1 }),
+  );
+  const current = jobs.find((j) => j.object.kind === 'entity' && j.object.entity.id === claim.employer?.id)?.id ?? '';
+  const evidence = jobs.find((j) => j.id === selected);
+  const target = evidence?.object.kind === 'entity' ? evidence.object.entity.id : undefined;
+  const prior =
+    profile?.data?.claims.filter(
+      (c) =>
+        c.status === 'accepted' &&
+        c.predicate === 'jobTitle' &&
+        c.subject.kind === 'entity' &&
+        c.subject.entity.id === entityId &&
+        c.employer?.id === target &&
+        raw(c) !== raw(claim),
+    ) ?? [];
+  const blocked =
+    busy ||
+    !profile?.data ||
+    !!profile.error ||
+    profile.loading ||
+    (!!selected && !evidence) ||
+    prior.some((c) => !c.editToken);
+  function save() {
+    if (blocked || selected === undefined) return;
+    const input = {
+      fileId: claim.fileId,
+      edit: {
+        action: 'employer' as const,
+        claimId: claim.id,
+        expected: claim.editToken!,
+        evidence: selected || null,
+        ...(prior.length ? { replaceTitles: prior.map((c) => ({ id: c.id, expected: c.editToken! })) } : {}),
+      },
+    };
+    void run(
+      input,
+      (client) => client.correctGraphFact(input),
+      () => select(undefined),
+    );
+  }
   if (!jobs.length && !claim.employer) return <small>Unassigned · Confirm employment in this document first.</small>;
   return (
     <div>
@@ -245,19 +290,8 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
         Employer
         <select
           disabled={busy}
-          value={jobs.find((j) => j.object.kind === 'entity' && j.object.entity.id === claim.employer?.id)?.id ?? ''}
-          onChange={(e) => {
-            const input = {
-              fileId: claim.fileId,
-              edit: {
-                action: 'employer' as const,
-                claimId: claim.id,
-                expected: claim.editToken!,
-                evidence: e.target.value || null,
-              },
-            };
-            void run(input, (client) => client.correctGraphFact(input));
-          }}
+          value={selected ?? current}
+          onChange={(e) => select(e.target.value === current ? undefined : e.target.value)}
         >
           <option value="">Unassigned</option>
           {jobs.map((c) => (
@@ -267,6 +301,30 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
           ))}
         </select>
       </label>
+      {selected !== undefined && (
+        <>
+          {profile?.loading && <small>Checking current titles…</small>}
+          {profile?.error && <small>Could not check current titles. Refresh and try again.</small>}
+          {prior.length > 0 && (
+            <div>
+              <p>Replacing the current title with {raw(claim)} keeps the following evidence in history.</p>
+              {prior.map((c) => (
+                <p key={c.id}>
+                  {raw(c)} · {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'} ·{' '}
+                  <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a>
+                </p>
+              ))}
+              {prior.some((c) => !c.editToken) && <small>Write access is required on each source.</small>}
+            </div>
+          )}
+          <wa-button size="small" disabled={blocked} onClick={save}>
+            {prior.length ? 'Replace current title' : 'Save employer'}
+          </wa-button>
+          <wa-button size="small" disabled={busy} onClick={() => select(undefined)}>
+            Cancel
+          </wa-button>
+        </>
+      )}
       {status}
     </div>
   );

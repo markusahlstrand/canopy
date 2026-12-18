@@ -1465,11 +1465,11 @@ it('refuses a second current job title when assigning or clearing the employer',
     await w.human.invoke('drive/decide-graph-claims', guarded(file.id,pending));
     return file.id;
   }
-  async function assign(fileId: string, clear = false) {
+  async function assign(fileId: string, clear = false, replaceTitles?: {id:string;expected:string}[]) {
     const rows = await w.claims(fileId);
     const title = rows.find(c => c.predicate === 'jobTitle')!;
     return w.human.invoke('drive/correct-graph-fact', {fileId, edit: {action:'employer',claimId:title.id,
-      expected:title.editToken,evidence:clear ? null : rows.find(c => c.predicate === 'worksFor')!.id}});
+      expected:title.editToken,replaceTitles,evidence:clear ? null : rows.find(c => c.predicate === 'worksFor')!.id}});
   }
   const first = await create('Curator');
   await assign(first);
@@ -1478,4 +1478,40 @@ it('refuses a second current job title when assigning or clearing the employer',
   await expect(assign(first,true)).rejects.toMatchObject({code:'conflict'});
   expect((await w.claims(first)).find(c => c.predicate === 'jobTitle')?.employer?.name).toBe('Fern Studio');
   expect((await w.claims(next)).find(c => c.predicate === 'jobTitle')?.employer).toBeUndefined();
+  const prior = (await w.claims(first)).find(c => c.predicate === 'jobTitle')!;
+  await expect(assign(next,false,[{id:prior.id,expected:'stale'}])).rejects.toMatchObject({code:'conflict'});
+  await assign(next,false,[{id:prior.id,expected:prior.editToken!}]);
+  expect(w.database().prepare('SELECT status FROM graph_claims WHERE id=?').get(prior.id)).toMatchObject({status:'superseded'});
+  expect((await w.claims(next)).find(c => c.predicate === 'jobTitle')?.employer?.name).toBe('Fern Studio');
+});
+
+it.each(['Person','Organization'])('keeps job assignments when the losing %s has duplicate evidence', async type => {
+  const w = await world();
+  const f = await w.upload('staff.txt');
+  const person = type === 'Person';
+  await w.record(f, {entities:[
+    {ref:'p',type:'Person',name:'Alba Fern'}, {ref:'o',type:'Organization',name:'Fern Studio'},
+    {ref:'copy',type,name:person?'A. Fern':'Fern Studios'}],
+    claims:[
+      {subject:'p',predicate:'worksFor',object:{ref:'o'}},
+      {subject:person?'copy':'p',predicate:'worksFor',object:{ref:person?'o':'copy'}},
+      {subject:'p',predicate:'jobTitle',object:{value:'Curator'}},
+      ...(person?[{subject:'copy',predicate:'jobTitle',object:{value:'Curator'}}]:[]),
+    ]});
+  await w.decide(f.id,(await w.claims(f.id)).map(c=>c.id),'accept');
+  const rows = await w.claims(f.id);
+  const links = rows.filter(c=>c.predicate==='worksFor').sort((a,b)=>a.id.localeCompare(b.id));
+  const evidence = links[1]!;
+  const id = (n: GraphClaim['subject'])=>n.kind==='entity'?n.entity.id:'';
+  const job = rows.find(c=>c.predicate==='jobTitle' && id(c.subject)===id(evidence.subject))!;
+  await w.human.invoke('drive/correct-graph-fact',{fileId:f.id,edit:{action:'employer',
+    claimId:job.id,expected:job.editToken,evidence:evidence.id}});
+  // Force the assigned title and its employment evidence to lose both duplicate ties.
+  w.database().prepare("UPDATE graph_claims SET ingest_time='2021-01-01' WHERE id IN (?,?)").run(job.id,evidence.id);
+  w.database().prepare("UPDATE graph_claims SET ingest_time='2020-01-01' WHERE id NOT IN (?,?)").run(job.id,evidence.id);
+  const endpoint = (c:GraphClaim)=>id(person?c.subject:c.object);
+  await w.human.invoke('drive/merge-graph-entities',{entityId:endpoint(links[0]!),mergeIds:[endpoint(evidence)]});
+  const retained = (await w.claims(f.id)).filter(c=>c.status==='accepted');
+  expect(retained.filter(c=>c.predicate==='worksFor')).toHaveLength(1);
+  expect(retained.filter(c=>c.predicate==='jobTitle').map(c=>c.employer?.id)).toEqual([id(links[0]!.object)]);
 });

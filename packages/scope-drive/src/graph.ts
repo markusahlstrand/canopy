@@ -716,8 +716,16 @@ export const graphHandlers = {
         const titles = ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity'
           AND subject_id=? AND predicate='jobTitle' AND status='accepted' AND object_value<>? AND ${retained()}`,
           [row.subject_id,row.object_value]);
-        if (titles.some(c => employerId(ctx,c) === target))
-          throw substratError('conflict','Cannot assign this title. Check current titles for this employer first.');
+        const prior = titles.filter(c => employerId(ctx,c) === target);
+        const replacements = new Map(edit.replaceTitles?.map(c => [c.id, c.expected]));
+        if (prior.length !== replacements.size || prior.length !== (edit.replaceTitles?.length ?? 0)) throw editConflict();
+        for (const c of prior) {
+          if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
+              replacements.get(c.id) !== await reviewToken(c, [], headVersion(ctx,c.file_id))) throw editConflict();
+        }
+        for (const c of prior) ctx.sql.exec(
+          "UPDATE graph_claims SET status='superseded', decided_by=?, decided_at=? WHERE id=?",
+          [ctx.principal,ctx.now(),c.id]);
         if (!evidence) {
           ctx.sql.exec('DELETE FROM graph_job_context WHERE claim_id=?', [row.id]);
         } else {
@@ -1106,6 +1114,8 @@ export const graphHandlers = {
       const subjectId = row.subject_type === 'entity' && merging.has(row.subject_id) ? keep.id : row.subject_id;
       const objectId = row.object_entity_id && merging.has(row.object_entity_id) ? keep.id : row.object_entity_id;
       ctx.sql.exec('UPDATE graph_claims SET subject_id = ?, object_entity_id = ? WHERE id = ?', [subjectId, objectId, row.id]);
+      if (row.predicate === 'worksFor' && objectId !== row.object_entity_id)
+        ctx.sql.exec('UPDATE graph_job_context SET employer_entity_id=? WHERE evidence_claim_id=?', [objectId,row.id]);
     }
 
     // Settle what the move made odd, by rule rather than by asking: the same statement twice,
@@ -1136,7 +1146,24 @@ export const graphHandlers = {
     for (const group of byVersion.values()) {
       if (group.length < 2) continue;
       const ranked = [...group].sort((a, b) => RANK[a.status] - RANK[b.status] || a.ingest_time.localeCompare(b.ingest_time) || a.id.localeCompare(b.id));
-      for (const c of ranked.slice(1)) settle(c, 'superseded', 'merge:duplicate');
+      const winner = ranked[0]!;
+      for (const c of ranked.slice(1)) {
+        if (c.predicate === 'worksFor' && winner.status === 'accepted') {
+          ctx.sql.exec('UPDATE graph_job_context SET evidence_claim_id=?, employer_entity_id=? WHERE evidence_claim_id=?',
+            [winner.id,winner.object_entity_id,c.id]);
+        }
+        if (c.predicate === 'jobTitle' && c.status === 'accepted') {
+          const employer = employerId(ctx,c);
+          const retainedEmployer = employerId(ctx,winner);
+          // Identical titles at two different employers are separate facts.
+          if (employer && retainedEmployer && employer !== retainedEmployer) continue;
+          if (employer && !retainedEmployer) {
+            ctx.sql.exec('DELETE FROM graph_job_context WHERE claim_id=?', [winner.id]);
+            ctx.sql.exec('UPDATE graph_job_context SET claim_id=? WHERE claim_id=?', [winner.id,c.id]);
+          }
+        }
+        settle(c, 'superseded', 'merge:duplicate');
+      }
     }
     for (const c of live()) {
       if (c.subject_type !== 'document' || c.predicate !== 'mentions' || c.status === 'accepted') continue;
