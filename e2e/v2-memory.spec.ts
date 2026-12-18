@@ -952,9 +952,10 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   const preferred = 'Calle Álbar 18, 12345 Monteclaro';
   let saved = false;
   let split = false;
+  let extra = false;
   const claims = () =>
-    values.map((value, i) => {
-      const linked = saved && !split && i < 2;
+    (extra ? [...values.slice(0, 1), 'Birch Row 18 12345', 'Beech Row 18 12345'] : values).map((value, i) => {
+      const linked = saved && !split && (extra ? i === 0 : i < 2);
       return {
         id: 'row' + i,
         fileId: 'file' + i,
@@ -963,7 +964,7 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
         subject: { kind: 'entity', entity },
         predicate: 'address',
         object: { kind: 'value', valueKind: 'text', value, display: value },
-        status: saved && i < 2 ? 'accepted' : 'suggested',
+        status: extra || (saved && i < 2) ? 'accepted' : 'suggested',
         validTime: '2025-02-1' + i,
         ingestTime: '2026-03-1' + i,
         addressGroup: {
@@ -975,7 +976,7 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
         canWrite: true,
         reviewToken: 'review' + i,
         editToken: 'edit' + i,
-        replaces: saved && i === 2 ? values.slice(0, 2) : [],
+        replaces: !extra && saved && i === 2 ? values.slice(0, 2) : [],
         quote: 'Address on file: ' + value,
       };
     });
@@ -1068,12 +1069,48 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await page.locator('.proof').filter({ hasText: 'Garden club.pdf' }).getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.getByText('Reject only “' + values[1] + '”', { exact: false })).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page.getByText(/Other accepted spellings keep/)).toBeVisible();
   await capture('reject-spelling');
   await page.goto('/v2/memory/facts');
   await page.getByRole('searchbox', { name: 'Search Memory' }).fill(preferred);
   await expect(current).toContainText('2 documents');
   await page.goto('/v2/memory/review');
   await expect(page.getByRole('button', { name: 'Same address', exact: true })).toBeVisible();
+
+  // Only one of the linked spellings belongs to this person. Leave that group out.
+  extra = true;
+  await page.goto('/v2/memory/entity?space=library&id=p');
+  await current.click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect(page.getByText(/Reject only/)).toBeVisible();
+  await expect(page.getByText(/Other accepted spellings keep/)).toHaveCount(0);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Link spellings' }).click();
+  const field = page.getByLabel('Preferred spelling');
+  const confirm = page.getByRole('button', { name: 'Confirm same address' });
+  const a = page.getByRole('checkbox', { name: values[0] });
+  const b = page.getByRole('checkbox', { name: /Birch Row/ });
+  const c = page.getByRole('checkbox', { name: /Beech Row/ });
+  await expect(field).toHaveValue('');
+  await expect(confirm).toBeDisabled();
+  await a.check();
+  await expect(field).toHaveValue(preferred);
+  await a.uncheck();
+  await b.check();
+  await expect(field).toHaveValue('Birch Row 18 12345');
+  await c.check();
+  await expect(confirm).toBeEnabled();
+  for (const label of [preferred, values[1]!]) {
+    await field.fill(label);
+    await expect(confirm).toBeDisabled();
+    await a.check();
+    await expect(confirm).toBeEnabled();
+    await a.uncheck();
+    await expect(field).toHaveValue(label);
+    await expect(confirm).toBeDisabled();
+  }
+  await field.fill('Beech Lane 18 12345');
+  await expect(confirm).toBeEnabled();
 });
 
 test('Review compares a proposed title only with titles at the same employer', async ({ page }) => {

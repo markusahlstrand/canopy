@@ -27,7 +27,7 @@ export function Spellings(props: Props) {
 function Editor({ space, anchor, proposals = [], grouped, close }: Props & { close: () => void }) {
   const group = anchor.addressGroup!;
   const relink = grouped && anchor.status === 'accepted';
-  const [preferred, set] = useState(group.preferred);
+  const [custom, set] = useState<string>();
   const [excluded, toggle] = useState<string[]>(() => relink && proposals.length > 2 ? proposals.map((c) => c.id) : []);
   const [confirmed, confirm] = useState('');
   const { run, busy, status } = useWrite(space);
@@ -35,15 +35,20 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
   useLeaveWarning(true);
   const chosen = proposals.filter((c) => c.canWrite !== false && !excluded.includes(c.id));
   const root = grouped ? chosen[0] : anchor;
+  const preferred = relink && !root ? '' : custom ?? (relink ? root!.addressGroup!.preferred : group.preferred);
   const differences = [
     ...new Set([...chosen.map(raw), preferred].flatMap((v) => compareAddresses(raw(root ?? anchor), v).differences)),
   ];
   const signature = JSON.stringify([preferred, chosen.map((c) => c.id)]);
   const numbers = (s: string) => JSON.stringify(s.match(/\d+[a-z]?/gi) ?? []);
   const check = [...chosen.map(raw), preferred].some((v) => numbers(v) !== numbers(raw(root ?? anchor)));
+  const matchesLabel = (c: GraphClaim) =>
+    relink
+      ? c.addressGroup!.preferred === preferred.trim() || c.addressGroup!.spellings.includes(preferred.trim())
+      : raw(c) === preferred.trim();
   const excludedLabel =
-    proposals.some((c) => !chosen.includes(c) && raw(c) === preferred.trim()) &&
-    !chosen.some((c) => raw(c) === preferred.trim()) &&
+    proposals.some((c) => !chosen.includes(c) && matchesLabel(c)) &&
+    !chosen.some(matchesLabel) &&
     (grouped || !group.spellings.includes(preferred.trim()));
   const disabled =
     excludedLabel ||
@@ -122,7 +127,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
             {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'}
           </div>
           {c.quote && <q>{c.quote}</q>}{' '}
-          <wa-button size="small" appearance="plain" onClick={() => set(raw(c))}>
+          <wa-button size="small" appearance="plain" disabled={relink && !chosen.includes(c)} onClick={() => set(raw(c))}>
             Use spelling
           </wa-button>
         </div>
@@ -130,7 +135,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
       <fieldset className="fact-form" disabled={busy}>
         <label>
           Preferred spelling
-          <input value={preferred} maxLength={400} onChange={(e) => set(e.target.value)} />
+          <input disabled={relink && !root} value={preferred} maxLength={400} onChange={(e) => set(e.target.value)} />
         </label>
       </fieldset>
       <small>Anyone who can read a document containing “{raw(root ?? anchor)}” can see a typed label.</small>

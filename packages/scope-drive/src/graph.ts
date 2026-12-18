@@ -836,11 +836,13 @@ export const graphHandlers = {
       }
     } else {
       if (!input.preferred) throw editConflict();
+      const selected = new Set(anchor.group.spellings);
       const links = new Map<string,string>();
       if (input.action === 'link') {
         if (!input.sources.length) throw editConflict();
         for (const item of input.sources) {
           const {row,key,group} = await source(item.id,item.revision);
+          for (const spelling of group.spellings) selected.add(spelling);
           const prior = replacements(ctx,row,group.spellings);
           if (before.has(row.id) || !item.expected || await reviewToken(ctx, row,prior) !== item.expected) throw editConflict();
           if (row.status === 'suggested') {
@@ -857,6 +859,8 @@ export const graphHandlers = {
       const numbers = (s:string) => JSON.stringify(s.match(/\d+[a-z]?/gi) ?? []);
       if (!input.confirmDifferences && [...links.keys(),input.preferred].some(k => numbers(k) !== numbers(anchor.key)))
         throw substratError('conflict','Check the different numbers and confirm explicitly.');
+      const existing = await book.labelAnchor(input.preferred, selected);
+      if (existing === null) throw substratError('conflict','Choose a selected spelling or type a new one.');
       for (const [key,id] of links) {
         ctx.sql.exec(`INSERT INTO graph_address_aliases
           (id,left_key,right_key,left_claim_id,right_claim_id,actor,created_at,change_id) VALUES (?,?,?,?,?,?,?,?)`,
@@ -864,8 +868,7 @@ export const graphHandlers = {
       }
       // A chosen source spelling must not be copied onto a more public
       // anchor. Only a genuinely typed label inherits the anchor's audience.
-      const joined = (await addressBook(ctx, readable).group(anchor.key)).spellings;
-      const labelKey = joined.includes(input.preferred) ? input.preferred : anchor.key;
+      const labelKey = existing ?? anchor.key;
       ctx.sql.exec('INSERT INTO graph_address_labels VALUES (?,?,?,?,?,?,NULL,?)',
         [ulid(),labelKey,input.preferred,links.get(labelKey) ?? anchor.row.id,ctx.principal,now,changeId]);
       for (const [id,c] of before) {

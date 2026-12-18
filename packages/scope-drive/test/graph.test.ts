@@ -1557,6 +1557,24 @@ describe('address spellings', () => {
     await w.human.invoke('drive/merge-graph-entities',{entityId:id(w.a),mergeIds:[id(duplicate)]});
     for (const c of [w.a,w.b,duplicate]) expect((await w.claims(c.fileId))[0]?.status).toBe('accepted');
   });
+  it('blocks readable outside spellings and labels before linking, ignoring unavailable sources', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const b = await w.accepted(await w.add('Sky Shore', 'Lane Birch 18 12345'));
+    const c = await w.add('Sky Shore', 'Birch Lane 18 12345');
+    const link = (label: string) => w.run({ edit: {
+      action: 'link', anchor: b.id, revision: b.addressGroup!.revision, preferred: label,
+      sources: [{ id: c.id, expected: c.reviewToken, revision: c.addressGroup!.revision }],
+    } });
+    for (const label of [first, second, preferred]) {
+      await expect(link(label)).rejects.toMatchObject({ code: 'conflict' });
+      expect((await w.claims(c.fileId))[0]).toMatchObject({ status: 'suggested', addressGroup: c.addressGroup });
+    }
+    await w.human.invoke('drive/trash-file', { fileId: w.a.fileId });
+    await link(preferred);
+    expect((await w.claims(c.fileId))[0]).toMatchObject({ status: 'accepted', addressGroup: { preferred } });
+  });
+
   it('links separated accepted spellings again with fresh profile credentials', async () => {
     const w = await setup();
     await w.run(w.link);

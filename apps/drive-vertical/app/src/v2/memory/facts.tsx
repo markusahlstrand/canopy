@@ -35,7 +35,7 @@ function Source({ space, claim }: { space: Space; claim: GraphClaim }) {
   return <a href={fileLink(claim.fileId, space.site.slug)}>{claim.fileName ?? 'Open document'}</a>;
 }
 
-function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
+function Proof({ space, claim: c, group }: { space: Space; claim: GraphClaim; group: FactGroup }) {
   const profile = useContext(ProfileContext);
   return (
     <div className="proof">
@@ -58,7 +58,7 @@ function Proof({ space, claim: c }: { space: Space; claim: GraphClaim }) {
         <summary>Source details</summary>
         <small>Version {c.versionId}</small>
       </details>
-      <SourceActions space={space} claim={c} />
+      <SourceActions space={space} claim={c} evidence={group.claims} />
     </div>
   );
 }
@@ -88,7 +88,7 @@ function Value({ space, group }: { space: Space; group: FactGroup }) {
           )}
           {c.addressGroup?.canManage && c.status === 'accepted' && <Spellings space={space} anchor={c} />}
           {group.claims.map((item) => (
-            <Proof key={item.id} claim={item} space={space} />
+            <Proof group={group} key={item.id} claim={item} space={space} />
           ))}
         </>
       )}
