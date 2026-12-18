@@ -1,7 +1,7 @@
 import { useState, useContext, type ReactNode } from 'react';
 import { compareAddresses, dateOrder, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
-import { reads, useRead, useReads, type Space } from '../data';
+import { reads, useReads, type Space } from '../data';
 import { useWrite } from '../documents/write';
 import { useLeaveWarning } from '../unsaved';
 import { Receipts } from './corrections';
@@ -226,31 +226,40 @@ export function variantQuestions(space: Space, claims: GraphClaim[], individual:
   return { questions, seen };
 }
 
-export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) {
-  const { data } = useRead(space, reads.fileGraph({ fileId: claim.fileId }));
+export function Employer({
+  space,
+  claim,
+  profileClaims,
+}: {
+  space: Space;
+  claim: GraphClaim;
+  profileClaims?: GraphClaim[];
+}) {
   const { run, busy, status } = useWrite(space);
+  const [selected, select] = useState<string>();
+  const entityId = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
+  // Use one snapshot for the employment evidence and the titles it could replace.
+  const [profile] = useReads(
+    !profileClaims && entityId ? [space] : [],
+    reads.graphEntity({ entityId, profile: true, depth: 1 }),
+  );
+  const claims = profileClaims ?? profile?.data?.claims;
   const jobs =
-    data?.claims.filter(
+    claims?.filter(
       (c) =>
+        c.fileId === claim.fileId &&
         c.predicate === 'worksFor' &&
         c.status === 'accepted' &&
         (c.versionId === claim.versionId ||
           (c.object.kind === 'entity' && c.object.entity.id === claim.employer?.id)) &&
         c.subject.kind === 'entity' &&
-        claim.subject.kind === 'entity' &&
-        c.subject.entity.id === claim.subject.entity.id,
+        c.subject.entity.id === entityId,
     ) ?? [];
-  const [selected, select] = useState<string>();
-  const entityId = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
-  const [profile] = useReads(
-    selected !== undefined && entityId ? [space] : [],
-    reads.graphEntity({ entityId, profile: true, depth: 1 }),
-  );
   const current = jobs.find((j) => j.object.kind === 'entity' && j.object.entity.id === claim.employer?.id)?.id ?? '';
   const evidence = jobs.find((j) => j.id === selected);
   const target = evidence?.object.kind === 'entity' ? evidence.object.entity.id : undefined;
   const prior =
-    profile?.data?.claims.filter(
+    claims?.filter(
       (c) =>
         c.status === 'accepted' &&
         c.predicate === 'jobTitle' &&
@@ -261,9 +270,9 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
     ) ?? [];
   const blocked =
     busy ||
-    !profile?.data ||
-    !!profile.error ||
-    profile.loading ||
+    !claims ||
+    !!profile?.error ||
+    profile?.loading ||
     (!!selected && !evidence) ||
     prior.some((c) => !c.editToken);
   function save() {
@@ -284,6 +293,8 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
       () => select(undefined),
     );
   }
+  if (profile?.error) return <small>Could not check current titles. Refresh and try again.</small>;
+  if (!claims) return <small>Checking current titles…</small>;
   if (!jobs.length && !claim.employer) return <small>Unassigned · Confirm employment in this document first.</small>;
   return (
     <div>
@@ -295,17 +306,17 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
           onChange={(e) => select(e.target.value === current ? undefined : e.target.value)}
         >
           <option value="">Unassigned</option>
-          {jobs.filter((c) => c.versionId === claim.versionId || c.id === current).map((c) => (
-            <option key={c.id} value={c.id}>
-              {label(c.object)}
-            </option>
-          ))}
+          {jobs
+            .filter((c) => c.versionId === claim.versionId || c.id === current)
+            .map((c) => (
+              <option key={c.id} value={c.id}>
+                {label(c.object)}
+              </option>
+            ))}
         </select>
       </label>
       {selected !== undefined && (
         <>
-          {profile?.loading && <small>Checking current titles…</small>}
-          {profile?.error && <small>Could not check current titles. Refresh and try again.</small>}
           {prior.length > 0 && (
             <div>
               <p>Replacing the current title with {raw(claim)} keeps the following evidence in history.</p>

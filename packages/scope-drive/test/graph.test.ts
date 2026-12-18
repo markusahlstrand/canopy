@@ -188,6 +188,8 @@ describe('correcting Memory', () => {
     await w.record(b, reading());
     const [proposal] = await w.claims(a.id);
     await w.decide(a.id, [proposal!.id], 'accept');
+    // Reopen the automatic match to exercise mixed pending and accepted sources.
+    await w.human.invoke(operation, undo(b.id, (await w.claims(b.id))[0]!.matchUndoId!));
     await expect(w.human.invoke(operation, edit(proposal!, action))).rejects.toMatchObject({ code: 'conflict' });
     const [current] = await w.claims(a.id);
     const { undoId } = await w.human.invoke<{ undoId: string }>(operation, edit(current!, action));
@@ -674,6 +676,106 @@ describe('time-aware review', () => {
   });
 });
 
+it('matches only current writable exact evidence and lets the reviewer reopen each source', async () => {
+  const w = await world();
+  const files = [];
+  for (const name of ['primary', 'extra', 'read-only', 'stale', 'private']) {
+    const file = await w.upload(name + '.txt', 'x', name === 'private' ? ROOT_FOLDER_ID : w.shared.id);
+    await w.record(file, { entities: [{ ref: 'p', type: 'Person', name: 'Alba Fern' }],
+      claims: [{ subject: 'p', predicate: 'address', object: { value: '14 Dawn Lane' } }] });
+    if (name !== 'read-only' && name !== 'private') await w.allowWrite(file.id);
+    files.push(file.id);
+  }
+  await w.upload('stale.txt', 'revised', w.shared.id);
+  const a = (await w.claims(files[0]!))[0]!;
+  await w.reader.invoke('drive/decide-graph-claims', guarded(a.fileId, [a]));
+  const fileId = files[1]!;
+  const extra = (await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims[0]!;
+  expect(extra).toMatchObject({ status: 'accepted', decidedBy: 'auto:matched', matchUndoId: expect.any(String) });
+  expect((await w.claims(fileId))[0]?.matchUndoId).toBeUndefined();
+  for (const id of files.slice(2)) expect((await w.claims(id))[0]?.status).toBe('suggested');
+  await w.reader.invoke('drive/correct-graph-fact', { fileId, edit: { action: 'undo', groupId: extra.matchUndoId } });
+  expect((await w.claims(fileId))[0]?.status).toBe('suggested');
+  expect((await w.claims(a.fileId))[0]?.status).toBe('accepted');
+});
+
+describe('geography and document roles', () => {
+  const entities = [{ ref: 'p', type: 'Person', name: 'Alba Fern' }, { ref: 't', type: 'Place', name: 'Monteclaro' }];
+  const location = { subject: 'p', predicate: 'location', object: { ref: 't' } };
+  it('filters pending geography and non-jobs without deleting evidence or hiding a venue with facts', async () => {
+    const w = await world();
+    const f = await w.upload('form.txt');
+    const result = await w.record(f, { entities, claims: [location,
+      { subject: 'p', predicate: 'address', object: { value: 'Calle del Albar 18 12345 Monteclaro' } },
+      { subject: 'p', predicate: 'jobTitle', object: { value: 'Patient' } }] });
+    expect(result.suggested).toBe(1);
+    expect((await w.claims(f.id)).map(c => c.predicate)).toEqual(['address']);
+    const list = () => w.human.invoke('drive/graph-entities', {});
+    expect(JSON.stringify(await list())).not.toContain('Monteclaro');
+    const queue = await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {});
+    expect(queue.claims.map(c => c.predicate)).toEqual(['address']);
+    expect(w.database().prepare("SELECT id FROM graph_claims WHERE predicate IN ('jobTitle','location') AND status='suggested'").all()).toHaveLength(2);
+    await w.record(await w.upload('venue.txt'), { entities, claims: [
+      { subject: 't', predicate: 'address', object: { value: '14 Dawn Lane' } }] });
+    expect(JSON.stringify(await list())).toContain('Monteclaro');
+    expect((await w.claims(f.id)).map(c => c.predicate)).toContain('location');
+  });
+  it('keeps accepted town mentions in history and ignores unreadable evidence when classifying', async () => {
+    const w = await world();
+    const shared = await w.upload('public.txt', 'x', w.shared.id);
+    await w.record(shared, { entities, claims: [location] });
+    const f = await w.upload('private.txt');
+    await w.record(f, { entities, claims: [{ subject: 'document', predicate: 'mentions', object: { ref: 't' }, quote: 'City of Monteclaro' }] });
+    w.database().prepare("UPDATE graph_claims SET status='accepted' WHERE file_id=? AND quote IS NOT NULL").run(f.id);
+    expect(JSON.stringify(await w.human.invoke('drive/graph-entities', {}))).not.toContain('Monteclaro');
+    expect((await w.claims(f.id))[0]).toMatchObject({ status: 'accepted', predicate: 'mentions' });
+    const reader = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: shared.id });
+    expect(reader.claims.map(c => c.predicate)).toEqual(['location']);
+  });
+  it('keeps a venue inside a postal address in Places and Review', async () => {
+    const w = await world();
+    const f = await w.upload('exhibition.txt');
+    await w.record(f, { entities: [entities[0]!, { ...entities[1]!, name: 'Fern Gallery' }],
+      claims: [{ ...location, quote: 'In 2024 Fern Gallery' },
+        { subject: 'p', predicate: 'address', object: { value: 'Calle del Albar 18, Fern Gallery, 12345 Monteclaro' } }] });
+    expect((await w.claims(f.id)).map(c => c.predicate)).toContain('location');
+    expect(JSON.stringify(await w.human.invoke('drive/graph-entities', {}))).toContain('Fern Gallery');
+    expect(JSON.stringify(await w.human.invoke('drive/graph-suggestions', {}))).toContain('Fern Gallery');
+  });
+  it.each([true, false])('prefers an explicit address before a partial location (street first: %s)', async first => {
+    const w = await world();
+    const f = await w.upload('complete.txt');
+    const address = { subject: 'p', predicate: 'address', object: { value: 'Calle del Albar 18, 12345 Monteclaro' } };
+    const people = [entities[0]!, { ...entities[1]!, name: 'Calle del Albar 18' }];
+    await w.record(f, { entities: people, claims: first ? [location, address] : [address, location] });
+    const claims = await w.claims(f.id);
+    expect(claims.map(triple)).toEqual(['Alba Fern address ' + address.object.value]);
+    await w.decide(f.id, [claims[0]!.id], 'accept');
+    const later = await w.upload('short.txt');
+    expect(await w.record(later, { entities: people, claims: [location] })).toMatchObject({ suggested: 0 });
+    expect(await w.claims(later.id)).toEqual([]);
+    expect((await w.claims(f.id))[0]?.status).toBe('accepted');
+  });
+  it('corroborates exact street locations from a second document and a new version', async () => {
+    const w = await world();
+    const data = { entities: [entities[0]!, { ...entities[1]!, name: 'Calle del Albar 18' }], claims: [location] };
+    const f = await w.upload('site.txt');
+    await w.record(f, data);
+    await w.decide(f.id, [(await w.claims(f.id))[0]!.id], 'accept');
+    for (const extra of [await w.upload('copy.txt'), await w.upload('site.txt', 'revised')]) {
+      expect(await w.record(extra, data)).toMatchObject({ corroborated: 1, suggested: 0 });
+      expect((await w.claims(extra.id)).find(c => c.versionId === extra.versionId))
+        .toMatchObject({ predicate: 'address', status: 'accepted', decidedBy: 'auto:corroborates' });
+    }
+  });
+  it('reads an extracted street as a party address instead of a separate location', async () => {
+    const w = await world();
+    const f = await w.upload('street.txt');
+    await w.record(f, { entities: [entities[0]!, { ...entities[1]!, name: 'Calle del Albar 18' }], claims: [location] });
+    expect((await w.claims(f.id)).map(triple)).toEqual(['Alba Fern address Calle del Albar 18']);
+  });
+});
+
 describe('grouped facts', () => {
   const subject = { kind: 'entity' as const, entity: { id: 'one', name: 'Jun Field', type: 'Person' as const, status: 'accepted' as const } };
   const claim: GraphClaim = {
@@ -681,6 +783,11 @@ describe('grouped facts', () => {
     fileId: 'f', fileName: 'one.pdf', versionId: 'v1', status: 'accepted', validTime: null,
     ingestTime: '2026-03-01', decidedAt: null, decidedBy: null, confidence: null, quote: null, extractedBy: 'test', replaces: [],
   };
+  it('orders evidence by document date even when imported in reverse order', () => {
+    const older = { ...claim, id: 'old', validTime: '2021-01-01' };
+    const recent = { ...claim, id: 'new', validTime: '2024-01-01', ingestTime: '2025-01-01' };
+    expect(groupFacts([claim, older, recent])[0]!.claims).toEqual([recent, older, claim]);
+  });
   it('counts documents once, keeps every version, and orders normalized values by newest evidence', () => {
     const rows = Array.from({ length: 510 }, (_, i) => ({ ...claim, id: String(i), fileId: String(i) }));
     const newest = { ...claim, id: 'new', versionId: 'v2', fileId: '1', ingestTime: '2026-03-02',

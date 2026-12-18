@@ -1,0 +1,68 @@
+.connections-page {
+  display: grid;
+  gap: 12px;
+  max-width: 62rem;
+  /* A wide child (the Slack app manifest) scrolls in its own box, not the page. */
+  > * {
+    min-width: 0;
+  }
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  .muted {
+    max-width: 44rem;
+    margin: 0 0 14px;
+  }
+  wa-callout p + p {
+    margin-top: 6px;
+  }
+  wa-callout + .connection,
+  .connection + .connection {
+    margin-top: 18px;
+  }
+  .grow small {
+    display: block;
+    color: var(--wa-color-text-quiet);
+  }
+  .grow .warning {
+    margin-top: 6px;
+    font-size: 0.93rem;
+    color: var(--wa-color-warning-on-quiet);
+  }
+  .source {
+    align-items: flex-start;
+  }
+  .source > a {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+  }
+  .source > * {
+    flex-shrink: 0;
+  }
+  .source > .grow {
+    flex-shrink: 1;
+  }
+  /* Where a link landed. The top bar stays over the page on a phone. */
+  [tabindex='-1'] {
+    scroll-margin-top: 5rem;
+  }
+  [tabindex='-1']:focus {
+    border-radius: var(--wa-border-radius-m);
+    outline: 2px solid var(--wa-color-focus);
+    outline-offset: 4px;
+  }
+  @media (max-width: 690px) {
+    .source {
+      flex-wrap: wrap;
+    }
+    .source > .grow {
+      flex-basis: 100%;
+    }
+    .source > a {
+      min-height: var(--canopy-touch);
+    }
+  }
+}

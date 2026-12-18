@@ -464,7 +464,7 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   const email = sourceNames.map((_, i) => fact('email', 'leona@example.org', i));
   const address = [fact('address', '42 Clover Lane', 0), fact('address', '42 Clover Lane', 2)];
   const alternate = fact('address', '9 Cedar Court', 3);
-  const phone = fact('telephone', '+12025550129', 4);
+  const phone = { ...fact('telephone', '+12025550129', 4), validTime: null };
   const mention = {
     ...fact('mentions', '', 0),
     subject: { kind: 'document', fileId: 'file0', name: 'Library registration.pdf' },
@@ -474,6 +474,9 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   suggestion.id = 'pending';
   const previous = fact('address', '7 River Lane', 1, 'superseded');
   const claims = [...email, ...address, alternate, phone, mention, suggestion, previous];
+  let includeLocalities = true;
+  const venues = ['Dawn Studio', 'Fern Hall', 'Willow School'];
+  const localities = ['Monteclaro', 'Mistford', 'Brightwater'];
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'library', name: 'Library', icon: 'folder' }] }));
   await page.route('**/api/reads', (r) => {
@@ -494,7 +497,13 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
           result:
             operation === 'drive/graph-entities'
               ? {
-                  entities: [{ entity, documents: 6 }],
+                  entities: [
+                    { entity, documents: 6 },
+                    ...[...venues, ...(includeLocalities ? localities : [])].map((name, i) => ({
+                      entity: { id: 'place' + i, name, type: 'Place', status: 'accepted' },
+                      documents: i + 1,
+                    })),
+                  ],
                   canMerge: false,
                   ...(input.facts === 'entity' && !input.afterFacts ? { scanLimited: true, nextFacts: 'next' } : {}),
                   groups: (input.facts === 'document'
@@ -533,6 +542,10 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await expect(page.getByText(/Partial results/)).toBeVisible();
   await page.getByRole('button', { name: 'Search more in Library' }).click();
   await expect(value).toContainText('6 documents');
+  await expect(value).toContainText('15 Feb');
+  await expect(page.locator('.fact-value summary').filter({ hasText: '+12025550129' })).toContainText(
+    'Document date unknown',
+  );
   await expect(page.getByText(/Partial results/)).toHaveCount(0);
   await expect(page.getByText('Conflicting values')).toBeVisible();
   await expect(page.getByText('Mentions', { exact: true })).toHaveCount(0);
@@ -568,6 +581,14 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await page.getByRole('button', { name: 'Show all 7 documents' }).click();
   await expect(page.locator('.memory > section .row a')).toHaveCount(7);
   await expect(page.getByRole('link', { name: 'Gazette.pdf' })).toBeVisible();
+  await page.goto('/v2/memory/places');
+  await expect(page.getByRole('link', { name: 'Monteclaro' })).toBeVisible();
+  await capture('places-before');
+  includeLocalities = false;
+  await page.reload();
+  await expect(page.getByRole('link', { name: 'Fern Hall' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Monteclaro' })).toHaveCount(0);
+  await capture('places-after');
 });
 
 test('Review counts one statement and decides only its writable sources', async ({ page }) => {
@@ -1064,4 +1085,83 @@ test('Review compares a proposed title only with titles at the same employer', a
   await expect(card.getByRole('button', { name: 'Was true earlier' })).toBeEnabled();
   await expect(card).toContainText('Designer');
   await expect(card).not.toContainText('Curator');
+});
+
+test('Assigning a promotion requires explicit replacement of the reviewed title', async ({ page }, info) => {
+  const entity = { id: 'p', type: 'Person', name: 'Alba Fern', status: 'accepted' };
+  const employer = { id: 'o', type: 'Organization', name: 'Fern Studio', status: 'accepted' };
+  const title = (value: string, date: string) => ({
+    id: value,
+    fileId: value,
+    fileName: value + '.pdf',
+    versionId: 'v1',
+    subject: { kind: 'entity', entity },
+    predicate: 'jobTitle',
+    object: { kind: 'value', valueKind: 'text', value, display: value },
+    status: 'accepted',
+    validTime: date,
+    ingestTime: '2026-03-01',
+    editToken: value + '-token',
+    replaces: [],
+  });
+  const old = { ...title('Curator', '2023-01-01'), employer };
+  const next = title('Director', '2025-01-01');
+  const job = { ...next, id: 'link', predicate: 'worksFor', object: { kind: 'entity', entity: employer } };
+  let saved = false;
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Studio', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+            id,
+            result:
+              operation === 'drive/graph-entities'
+                ? { entities: [{ entity, documents: 2 }], groups: [{ claims: [next], documents: 1 }] }
+                : operation === 'drive/graph-entity'
+                  ? {
+                      entity,
+                      claims: saved ? [{ ...next, employer }, { ...old, status: 'superseded' }, job] : [old, next, job],
+                      connections: [],
+                      appearances: [],
+                    }
+                  : { canWrite: true, claims: operation === 'drive/file-graph' ? [job, next] : [] },
+          })),
+      },
+    }),
+  );
+  await page.route('**/api/files/Director/graph/correct', (r) => {
+    expect(r.request().postDataJSON().edit).toMatchObject({
+      action: 'employer',
+      claimId: 'Director',
+      evidence: 'link',
+      replaceTitles: [{ id: 'Curator', expected: 'Curator-token' }],
+    });
+    saved = true;
+    return r.fulfill({ json: {} });
+  });
+  // A partial Facts page must still check the complete profile before replacing a title.
+  await page.goto('/v2/memory/facts');
+  await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
+  await page.getByLabel('Employer').selectOption('link');
+  await expect(page.getByRole('button', { name: 'Replace current title' })).toBeEnabled();
+  await page.goto('/v2/memory/entity?space=home&id=p');
+  await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
+  await page.getByLabel('Employer').selectOption('link');
+  await expect(page.getByText('Replacing the current title', { exact: false })).toBeVisible();
+  expect(saved).toBe(false);
+  await expect(page.locator('.proof').getByRole('link', { name: 'Curator.pdf' })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  if (process.env.MEMORY_SHOTS)
+    await page.screenshot({
+      path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-promotion.png',
+      scale: 'css',
+      animations: 'disabled',
+      fullPage: true,
+    });
+  await page.getByRole('button', { name: 'Replace current title' }).click();
+  await expect(page.getByText('Director · Fern Studio')).toBeVisible();
 });

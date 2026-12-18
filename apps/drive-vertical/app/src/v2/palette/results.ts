@@ -15,7 +15,7 @@ export type Found = {
   /** From the person's own inbox, which is not a space they share. */
   conversations: Answer<'searchMessages'>['hits'];
 };
-export type Page = { path: string; label: string };
+export type Page = { path: string; label: string; also?: string[] };
 
 export type Kind = 'page' | 'document' | 'task' | 'event' | 'person' | 'organization' | 'place' | 'conversation';
 export type Item = {
@@ -163,7 +163,12 @@ function conversations(found: Found): Item[] {
 export function groupResults(term: string, found: Found, pages: Page[], day: string): Group[] {
   const words = term.trim();
   const sections: Item[] = pages
-    .filter((p) => !words || folded(p.label).startsWith(folded(words)))
+    .filter(
+      (p) =>
+        !words ||
+        folded(p.label).startsWith(folded(words)) ||
+        (words.length >= SHORTEST && p.also?.some((name) => folded(name).startsWith(folded(words)))),
+    )
     .map((p) => ({ id: 'page-' + p.path, kind: 'page', title: p.label, detail: '', href: p.path === 'my-day' ? '/v2' : '/v2/' + p.path }));
   const all: [string, string, Item[]][] = [['page', 'Go to', sections]];
   if (words.length >= SHORTEST)

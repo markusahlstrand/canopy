@@ -9,9 +9,24 @@ export function spaceLink(slug: string): string {
   url.searchParams.set('site', slug);
   return url.toString();
 }
+/** A space's settings at its source, for whoever manages it. Anyone else lands in the space. */
+export function spaceSourceLink(slug: string): string {
+  const url = new URL(spaceLink(slug));
+  url.searchParams.set('settings', 'source');
+  return url.toString();
+}
+/** Whether the address asks for {@link spaceSourceLink}'s settings. */
+export const linkedToSource = () => new URL(window.location.href).searchParams.get('settings') === 'source';
+/** Settings open once: a reload, or a link copied later, must not open them again. */
+export function forgetSourceLink() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has('settings')) return;
+  url.searchParams.delete('settings');
+  window.history.replaceState(window.history.state, '', url);
+}
 /** Drop the destinations and invitations that belong to the space being left. */
 function clearPreviousSpaceLink(url: URL) {
-  for (const key of ['path', 'folder', 'file', 'view', 'claim', 'invite']) url.searchParams.delete(key);
+  for (const key of ['path', 'folder', 'file', 'view', 'claim', 'invite', 'settings']) url.searchParams.delete(key);
   url.hash = '';
 }
 /**

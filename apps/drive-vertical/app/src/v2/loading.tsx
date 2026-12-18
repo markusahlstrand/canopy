@@ -207,6 +207,7 @@ const OPENING: Record<string, [bars: number, shape: Shape, rows?: number]> = {
   tasks: [2, 'section', 5],
   documents: [1, 'rows', 4],
   memory: [2, 'rows', 5],
+  connections: [0, 'rows', 4],
   settings: [0, 'rows', 4],
 };
 /** A section whose code, or whose reader, is not here yet. */

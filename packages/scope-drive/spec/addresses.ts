@@ -77,10 +77,20 @@ export function localityEvidence(name: string, quote: string, address?: string) 
   const text = ' ' + addressWords(quote) + ' ';
   const pos = text.indexOf(' ' + place + ' ');
   if (pos >= 0 && (/\b(?:city|town|municipality|region|province|country|ciudad|localidad|municipio|provincia|pais)(?: of| de)?$/.test(text.slice(0, pos))
-    || /\b\d{4,6}$/.test(text.slice(0, pos)))) return true;
-  if (!address) return false;
-  const { type, house, detail } = parts(address);
-  return !!type && !!house && (' ' + detail + ' ').includes(' ' + place + ' ');
+    || /\b\d{5,6}$/.test(text.slice(0, pos)) && text.trimEnd().endsWith(' ' + place))) return true;
+  if (!address || !looksLikeStreet(address)) return false;
+  // Between the house and postal code there may be a building or venue.
+  // Match a whole postal locality, never a substring of the address tail.
+  const segments = address.split(/[,;\n]/).map(addressWords).filter(Boolean);
+  return segments.some((segment, i) => {
+    const postal = /(?:^| )\d{5,6}(?: |$)/.exec(segment);
+    if (!postal) return false;
+    const after = segment.slice(postal.index + postal[0].length);
+    if (after) return after === place;
+    const before = segment.slice(0, postal.index);
+    if (before) return before === place;
+    return (segments[i + 1] ?? segments[i - 1]) === place;
+  });
 }
 
 export function documentRole(title: string) {

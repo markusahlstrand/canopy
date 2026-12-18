@@ -68,6 +68,7 @@ export const graphClaim = z.object({
     spellings: z.array(z.string()), preferred: z.string(), revision: z.string(), canManage: z.boolean(),
   }).optional(),
   employer: graphEntity.optional(),
+  matchUndoId: z.string().optional(),
   currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */
   canWrite: z.boolean().optional(),
@@ -149,6 +150,11 @@ export function nodeKey(node: GraphNode) {
   return [node.valueKind, node.valueKind === 'text' ? value.normalize('NFC').toLowerCase() : value];
 }
 
+// An import time says when the fact was learned, never when the document was written.
+export function newestDocumentFirst(a: GraphClaim, b: GraphClaim) {
+  return (b.validTime ?? '').localeCompare(a.validTime ?? '') || b.ingestTime.localeCompare(a.ingestTime) || a.id.localeCompare(b.id);
+}
+
 // One space per call. Group after source authorization, and retain every version of each document.
 export function groupFacts(claims: GraphClaim[]): FactGroup[] {
   const groups = new Map<string, GraphClaim[]>();
@@ -160,7 +166,7 @@ export function groupFacts(claims: GraphClaim[]): FactGroup[] {
   }
   return Array.from(groups.values(), rows => ({
     documents: new Set(rows.map(c => c.fileId)).size,
-    claims: rows.sort((a, b) => b.ingestTime.localeCompare(a.ingestTime) || a.id.localeCompare(b.id)),
+    claims: rows.sort(newestDocumentFirst),
   }));
 }
 

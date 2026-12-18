@@ -32,8 +32,8 @@ import { categoryId, deliveryState, flowDelivery, legacyFlow } from './flows.js'
 export * from './flows.js';
 export * from './flow-graph.js';
 export * from './ontology.js';
-export * from './graph.js';
 export * from './addresses.js';
+export * from './graph.js';
 export * from './names.js';
 import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';

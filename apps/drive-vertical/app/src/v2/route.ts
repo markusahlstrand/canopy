@@ -10,8 +10,18 @@ const subscribe = (notify: () => void) => {
     removeEventListener(changed, notify);
   };
 };
+/** GitHub and Slack were connected in Settings before Connections had its own page: old links lead there. */
+const moved = (url: URL) => {
+  if (/^\/v2\/settings\/?$/.test(url.pathname) && url.hash.startsWith('#connection-')) url.pathname = '/v2/connections';
+  return url;
+};
+/** The same for an address opened or gone back to. Runs before anything reads it. */
+export function followMoved() {
+  const here = moved(new URL(location.href));
+  if (here.href !== location.href) history.replaceState(history.state, '', here);
+}
 export function navigate(href: string, replace = false) {
-  const target = new URL(href, location.href);
+  const target = moved(new URL(href, location.href));
   if (target.origin !== location.origin || !/^\/v2(\/|$)/.test(target.pathname)) throw new Error('Expected a v2 route');
   if (replace) history.replaceState(null, '', target);
   else history.pushState(null, '', target);
@@ -25,5 +35,7 @@ export function readLocation(href = url()) {
   return { href, section: section || 'my-day', path, query: new URLSearchParams(search) };
 }
 export const useLocation = () => readLocation(useSyncExternalStore(subscribe, url));
+/** The place inside the page the address names, `#connection-github`. */
+export const useHash = () => useSyncExternalStore(subscribe, () => location.hash);
 export const RouteContext = createContext<ReturnType<typeof useLocation> | null>(null);
 export const useRoute = () => useContext(RouteContext)!;

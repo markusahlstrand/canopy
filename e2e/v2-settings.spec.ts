@@ -58,7 +58,7 @@ async function mock(page: Page) {
   });
 }
 
-test('Settings keeps a theme, light or dark and density, and lists data sources', async ({ page }) => {
+test('Settings keeps a theme, light or dark and density, and leads to Connections', async ({ page }) => {
   await mock(page);
   await page.goto('/v2');
   await v2Menu(page);
@@ -94,14 +94,11 @@ test('Settings keeps a theme, light or dark and density, and lists data sources'
     await expect(page.getByRole('group', { name: 'Light or dark' }).getByRole('radio', { name: mode, exact: true })).toBeDisabled();
   await expect(page.getByText('Night is always dark.')).toBeVisible();
 
-  const home = page.locator('.row').filter({ hasText: 'Home' }).filter({ hasText: 'Stored in Canopy' });
-  await expect(home).toBeVisible();
-  await expect(page.getByText('S3 storage · studio-nas · Prints')).toBeVisible();
-  await expect(page.getByRole('link', { name: /Manage in v1 \(Studio/ })).toHaveAttribute('href', /site=studio/);
-  // A person's own connections: GitHub and Slack, each with its own panel.
-  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: 'Slack', exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toHaveCount(0);
+  await page.getByRole('link', { name: 'Open Connections' }).click();
+  await expect(page).toHaveURL(/\/v2\/connections$/);
+  await expect(page.getByRole('heading', { name: 'Connections', level: 1 })).toBeVisible();
 });
 
 // Screenshots of every theme for the PR, only when asked for.
@@ -138,7 +135,6 @@ test('every theme on My Day, Tasks and Calendar', async ({ page }, info) => {
     }, JSON.stringify({ theme, mode: 'light', density: 'comfortable' }));
     await page.goto('/v2/settings');
     await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
-    await expect(page.getByText('S3 storage · studio-nas · Prints')).toBeVisible();
     await page.screenshot({ path: `${process.env.V2_SHOTS}/${info.project.name}-settings-${theme}.png`, fullPage: true });
   }
 });
