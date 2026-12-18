@@ -531,7 +531,8 @@ export const graphHandlers = {
       for (const existing of ctx.sql.query<ClaimRow>(
         `SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate='address'
           AND status='accepted' AND ${retained()}`, [id])) {
-        if (existing.object_value && matches(existing.object_value) && await canRead(existing.file_id)) {
+        if (existing.object_value && existing.object_value !== street.object.value &&
+            matches(existing.object_value) && await canRead(existing.file_id)) {
           covered = true;
           break;
         }

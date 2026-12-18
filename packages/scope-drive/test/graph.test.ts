@@ -756,6 +756,18 @@ describe('geography and document roles', () => {
     expect(await w.claims(later.id)).toEqual([]);
     expect((await w.claims(f.id))[0]?.status).toBe('accepted');
   });
+  it('corroborates exact street locations from a second document and a new version', async () => {
+    const w = await world();
+    const data = { entities: [entities[0]!, { ...entities[1]!, name: 'Calle del Albar 18' }], claims: [location] };
+    const f = await w.upload('site.txt');
+    await w.record(f, data);
+    await w.decide(f.id, [(await w.claims(f.id))[0]!.id], 'accept');
+    for (const extra of [await w.upload('copy.txt'), await w.upload('site.txt', 'revised')]) {
+      expect(await w.record(extra, data)).toMatchObject({ corroborated: 1, suggested: 0 });
+      expect((await w.claims(extra.id)).find(c => c.versionId === extra.versionId))
+        .toMatchObject({ predicate: 'address', status: 'accepted', decidedBy: 'auto:corroborates' });
+    }
+  });
   it('reads an extracted street as a party address instead of a separate location', async () => {
     const w = await world();
     const f = await w.upload('street.txt');
