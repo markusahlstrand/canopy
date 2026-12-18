@@ -27,23 +27,90 @@ fieldset.fact-form {
 
 .fact-form :is(select, input) {
   display: block;
-  padding: var(--wa-space-s);
+  min-height: var(--canopy-touch);
+  padding: var(--wa-space-xs) var(--wa-space-s);
   font: inherit;
   color: inherit;
   border: 1px solid var(--wa-color-surface-border);
   border-radius: var(--wa-border-radius-m);
   background: var(--wa-color-surface-default);
 }
+/* Every action on a fact: a row of equal buttons, in line with the text above it. */
+.fact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wa-space-xs);
+}
 .source-actions {
-  margin-block: var(--wa-space-s);
   min-width: 0;
+  margin-top: var(--wa-space-s);
 }
-.source-actions p {
-  margin: var(--wa-space-s) 0;
+/* Where a fact is added, changed or removed: one box, wherever it opens. */
+.fact-editor {
+  display: grid;
+  gap: var(--wa-space-m);
+  min-width: 0;
+  margin-block: var(--wa-space-s);
+  padding: var(--wa-space-m);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  background: var(--wa-color-surface-lowered);
 }
-.source-actions wa-button {
+/* Two answers of equal weight, each with what it does. */
+.remove-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--wa-space-s);
+}
+.remove-choices > div {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  justify-content: space-between;
+  gap: var(--wa-space-s);
+  padding: var(--wa-space-m);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+}
+.remove-choices wa-button {
   max-width: 100%;
 }
-.source-actions wa-button::part(label) {
+.remove-choices wa-button::part(label) {
   white-space: normal;
+}
+.document-fact {
+  display: grid;
+  gap: var(--wa-space-xs);
+  padding-block: var(--wa-space-m);
+}
+.fact-actions + .document-fact,
+.document-fact + .document-fact {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.fact-actions + .document-fact {
+  margin-top: var(--wa-space-m);
+}
+/* For whoever needs to trace a fact: there, but out of the way. Past the document page's own panels. */
+:is(.documents, .memory) :is(.document-fact, .proof) > .source-details {
+  padding: 0;
+  overflow: visible;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+  > summary {
+    width: fit-content;
+    margin: 0;
+    color: inherit;
+    font-weight: 400;
+  }
+  > :not(summary) {
+    display: block;
+    margin-top: var(--wa-space-2xs);
+  }
+}
+.row > .add-fact {
+  margin-inline-start: auto;
+}
+.undo {
+  flex-wrap: wrap;
 }

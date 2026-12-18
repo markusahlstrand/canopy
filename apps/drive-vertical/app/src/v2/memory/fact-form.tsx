@@ -190,8 +190,9 @@ export function FactForm({
         <input type="date" value={date} onChange={(event) => setDate(event.target.value)} />
       </label>
       {object?.kind === 'value' && object.value && !valid && <small>Check the value for this relation.</small>}
-      <div>
+      <div className="fact-actions">
         <wa-button
+          size="small"
           variant="brand"
           disabled={busy || stale || !valid}
           onClick={() => {
@@ -199,8 +200,8 @@ export function FactForm({
           }}
         >
           {claim ? 'Save change' : 'Add fact'}
-        </wa-button>{' '}
-        <wa-button disabled={busy} onClick={cancel}>
+        </wa-button>
+        <wa-button size="small" appearance="outlined" disabled={busy} onClick={cancel}>
           Cancel
         </wa-button>
       </div>
