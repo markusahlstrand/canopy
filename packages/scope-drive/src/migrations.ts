@@ -671,4 +671,17 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     deleted_at TEXT NOT NULL,
     PRIMARY KEY (source_id, kind, channel_external_id, external_id)
   );` },
+  // Source-local snapshots only. No change to existing facts or entity identities.
+  { version: '0033', sql: `CREATE TABLE graph_edits (
+    group_id TEXT NOT NULL, file_id TEXT NOT NULL REFERENCES drive_files(id) ON DELETE CASCADE,
+    claim_id TEXT NOT NULL, action TEXT NOT NULL, actor TEXT NOT NULL, edited_at TEXT NOT NULL,
+    before_json TEXT, after_json TEXT NOT NULL, group_size INTEGER NOT NULL,
+    undone_by TEXT, undone_at TEXT,
+    PRIMARY KEY (group_id, claim_id)
+  );
+  CREATE INDEX graph_edits_file ON graph_edits (file_id, claim_id);
+  CREATE TABLE graph_removals (
+    entity_id TEXT PRIMARY KEY NOT NULL REFERENCES graph_entities(id),
+    removal_id TEXT NOT NULL UNIQUE, actor_id TEXT NOT NULL
+  );` },
 ];

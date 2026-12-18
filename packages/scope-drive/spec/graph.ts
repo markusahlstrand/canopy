@@ -21,6 +21,16 @@ export const graphNode = z.discriminatedUnion('kind', [
 ]);
 export type GraphNode = z.infer<typeof graphNode>;
 
+const existingParty = z.object({ kind: z.literal('existing'), id: z.string().min(1) });
+const newParty = z.object({ kind: z.literal('new'), type: z.enum(ENTITY_TYPES), name: z.string().min(1).max(200) });
+export const manualFact = z.object({
+  subject: z.discriminatedUnion('kind', [existingParty, newParty, z.object({ kind: z.literal('document') })]),
+  predicate: z.string().min(1).max(60),
+  object: z.discriminatedUnion('kind', [existingParty, newParty, z.object({ kind: z.literal('value'), value: z.string().min(1).max(300) })]),
+  validTime: z.string().nullable(),
+});
+export type ManualFact = z.infer<typeof manualFact>;
+
 export const documentFields = {
   dateIssued: 'Document date',
   identifier: 'Document number',
@@ -53,6 +63,8 @@ export const graphClaim = z.object({
   replacementUnavailable: z.boolean().optional(),
   /** Opaque precondition for file and queue decisions. */
   reviewToken: z.string().optional(),
+  editToken: z.string().optional(),
+  currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */
   canWrite: z.boolean().optional(),
 });

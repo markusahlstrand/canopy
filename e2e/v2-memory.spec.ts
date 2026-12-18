@@ -804,3 +804,118 @@ test('An older proposal can be kept as history without replacing the current val
   await expect(page.getByText(/No matching suggestions in Studio/)).toBeVisible();
   expect(saved).toBe(true);
 });
+
+test('add a fact from a document and keep the draft after refusal', async ({ page }, info) => {
+  await signIn(page);
+  const name = 'Studio-note-' + info.project.name + '.txt';
+  const uploaded = await page.request.post('/api/folders/root/content?create=only&name=' + name, {
+    data: 'Ena Brook works at Reed Lab. 3 January 2024.',
+    headers: { 'content-type': 'text/plain' },
+  });
+  expect(uploaded.ok()).toBeTruthy();
+  const file = await uploaded.json();
+  expect(file.name).toBe(name);
+  try {
+    await page.goto('/v2/documents');
+    await page.locator('.places').getByText('Acceptance Drive').click();
+    await page.getByRole('link', { name: new RegExp(name) }).click();
+    const heading = page.getByText('Facts from this document', { exact: true });
+    const panel = page.locator('details').filter({ has: heading });
+    await heading.click();
+    await panel.getByText('Add a fact', { exact: true }).click();
+    await panel.getByLabel('About').selectOption('+Person');
+    await panel.getByLabel('Person name').fill('Ena Brook');
+    await panel.getByLabel('Relation').selectOption('worksFor');
+    await panel.getByLabel('Related to').selectOption('+Organization');
+    await panel.getByLabel('Organization name').fill('Reed Lab');
+    await panel.getByLabel('Document date').fill('2024-01-03');
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (process.env.CORRECTION_SHOTS)
+      await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/add-' + info.project.name + '.png' });
+    await page.route(
+      '**/api/files/*/graph/correct',
+      (r) => r.fulfill({ status: 503, json: { detail: 'Storage busy' } }),
+      { times: 1 },
+    );
+    await panel.getByText('Add fact', { exact: true }).click();
+    await expect(panel.getByRole('alert')).toContainText('Storage busy');
+    await expect(panel.getByLabel('Organization name')).toHaveValue('Reed Lab');
+    await panel.getByText('Add fact', { exact: true }).click();
+    await expect(panel.getByText('Ena Brook works for Reed Lab')).toBeVisible();
+    await page.reload();
+    await heading.click();
+    await expect(panel.getByText('Ena Brook works for Reed Lab')).toBeVisible();
+    await expect(panel.getByText(/Added by a person.*3 Jan 2024/)).toBeVisible();
+    if (process.env.CORRECTION_SHOTS)
+      await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/document-' + info.project.name + '.png' });
+    const shot = async (target: typeof panel, stage: string) => {
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (process.env.CORRECTION_SHOTS)
+        await target.screenshot({
+          path: process.env.CORRECTION_SHOTS + '/' + stage + '-' + info.project.name + '.png',
+        });
+    };
+    const click = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).click();
+    await click('Change');
+    await panel.getByLabel('Relation').selectOption('email');
+    await panel.getByLabel('Value').fill('ena@example.org');
+    await shot(panel, 'change');
+    await click('Save change');
+    await expect(panel.getByText('Ena Brook has email ena@example.org')).toBeVisible();
+    await click('Undo');
+    await expect(panel.getByText('Ena Brook has email ena@example.org')).toHaveCount(0);
+    await click('Remove');
+    await shot(panel, 'remove');
+    await click('The document does not say this');
+    await expect(panel.getByText(/Source removed/)).toBeVisible();
+    await click('Undo');
+    await expect(panel.getByText('Change', { exact: true })).toBeVisible();
+    const updated = await page.request.post('/api/folders/root/content?name=' + name, {
+      data: 'Ena Brook works at Reed Lab. 3 January 2024. Contact ena@example.org.',
+      headers: { 'content-type': 'text/plain' },
+    });
+    expect(updated.ok()).toBeTruthy();
+    const head = await updated.json();
+    expect(head.current_version_id).not.toBe(file.current_version_id);
+    await page.goto('/v2/memory');
+    await page.getByRole('link', { name: 'Ena Brook' }).click();
+    const memory = page.locator('.memory');
+    await memory.locator('summary').filter({ hasText: 'Reed Lab' }).click();
+    await expect(memory.getByText('Change', { exact: true })).toBeVisible();
+    await shot(memory, 'person');
+    await click('Add a fact');
+    await memory.getByLabel('Relation').selectOption('email');
+    await memory.getByLabel('Value').fill('ena@example.org');
+    const sent = page.waitForRequest('**/api/files/*/graph/correct');
+    await click('Add fact');
+    expect((await sent).postDataJSON().edit.versionId).toBe(head.current_version_id);
+    await expect(memory.getByText('ena@example.org', { exact: true })).toBeVisible();
+    await click('Undo');
+    await expect(memory.getByText('ena@example.org', { exact: true })).toHaveCount(0);
+    await click('Remove');
+    await click('This is not true');
+    await expect(memory.getByText(/Statement rejected/)).toBeVisible();
+    await click('Undo');
+    await expect(memory.locator('h1')).toHaveText('Ena Brook');
+    await click('Remove from Memory');
+    await expect(memory.getByText(/Documents stay untouched/)).toBeVisible();
+    await shot(memory, 'entity');
+    await click('Remove from Memory');
+    await expect(memory.getByText(/Removed from Memory/)).toBeVisible();
+    await expect(memory.locator('h1')).toHaveCount(0);
+    await expect(memory.getByText(/Access refused/)).toHaveCount(0);
+    await shot(memory, 'undo');
+    await click('Undo');
+    await expect(memory.locator('h1')).toHaveText('Ena Brook');
+    await page.getByRole('button', { name: 'Facts', exact: true }).click();
+    await memory.locator('summary').filter({ hasText: 'Reed Lab' }).click();
+    await click('Remove');
+    await click('The document does not say this');
+    await expect(memory.getByText(/Source removed/)).toBeVisible();
+    await click('Undo');
+    await expect(memory.locator('.fact-value strong').filter({ hasText: 'Reed Lab' })).toBeVisible();
+  } finally {
+    // Both Chromium projects share one disposable worker and expect an empty directory.
+    expect((await page.request.delete('/api/files/' + encodeURIComponent(file.id))).ok()).toBeTruthy();
+  }
+});

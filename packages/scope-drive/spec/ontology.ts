@@ -64,7 +64,7 @@ export const PREDICATES: readonly PredicateDef[] = [
   { id: 'address', label: 'is located at', pack: 'core', domain: ['Person', 'Organization', 'Place'], range: { value: 'text' }, cardinality: 'single', temporality: 'interval', hint: 'a postal address, as one line' },
   { id: 'vatID', label: 'has VAT number', pack: 'core', domain: PARTY, range: { value: 'vatID' }, cardinality: 'single', temporality: 'immutable', matchKey: true, hint: 'an EU VAT number with its country prefix, e.g. ESB12345678' },
   { id: 'iban', label: 'has bank account', pack: 'core', domain: PARTY, range: { value: 'iban' }, cardinality: 'multi', temporality: 'interval', matchKey: true, hint: 'an IBAN the party receives payments on' },
-  { id: 'worksFor', label: 'works for', pack: 'core', domain: ['Person'], range: { entity: ['Organization'] }, cardinality: 'multi', temporality: 'interval', hint: 'a person employed by or acting for an organisation' },
+  { id: 'worksFor', label: 'works for', pack: 'core', domain: ['Person'], range: { entity: ['Organization'] }, cardinality: 'multi', temporality: 'interval', hint: 'only explicit employment or working at the organisation. Quote both names and the employment statement. Never infer employment from representation, promotion, development, customer or patient status, or a signature' },
   { id: 'jobTitle', label: 'has job title', pack: 'core', domain: ['Person'], range: { value: 'text' }, cardinality: 'single', temporality: 'interval', hint: 'a role, e.g. "Finance manager"' },
   { id: 'memberOf', label: 'is a member of', pack: 'core', domain: PARTY, range: { entity: ['Organization'] }, cardinality: 'multi', temporality: 'interval', hint: 'membership of an association, board or group' },
   { id: 'parentOrganization', label: 'is part of', pack: 'core', domain: ['Organization'], range: { entity: ['Organization'] }, cardinality: 'single', temporality: 'interval', hint: 'the group or parent company of an organisation' },
@@ -243,3 +243,14 @@ export const allowsSubject = (predicate: PredicateDef, subject: SubjectType) => 
 /** Whether `predicate` can point at an entity of this type. */
 export const allowsObjectEntity = (predicate: PredicateDef, type: EntityType) =>
   'entity' in predicate.range && predicate.range.entity.includes(type);
+
+/** Check both ends of a fact using resolved types. The caller resolves entity IDs in the source space. */
+export function factObject(subject: SubjectType, predicate: string, object: { entity: EntityType } | { value: string }) {
+  const definition = predicateById(predicate);
+  if (!definition || !allowsSubject(definition, subject)) return null;
+  if ('entity' in object) return allowsObjectEntity(definition, object.entity) ? { kind: 'entity' as const } : null;
+  if (!('value' in definition.range)) return null;
+  const kind = definition.range.value;
+  const normal = normalizeValue(kind, object.value);
+  return normal ? { kind, value: normal.value } : null;
+}
