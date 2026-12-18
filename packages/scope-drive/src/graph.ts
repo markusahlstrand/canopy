@@ -136,9 +136,17 @@ const tripleKey = (c: ClaimRow) => `${c.subject_type}|${c.subject_id}|${c.predic
 function employerId(ctx: OperationContext, row: ClaimRow) {
   if (row.predicate !== 'jobTitle') return undefined;
   return ctx.sql.query<{id: string}>(`SELECT e.object_entity_id AS id FROM graph_job_context j
-    JOIN graph_claims e ON e.id=j.evidence_claim_id WHERE j.claim_id=? AND e.status='accepted'
+    JOIN graph_claims e ON e.object_entity_id=j.employer_entity_id WHERE j.claim_id=? AND e.status='accepted'
     AND e.subject_id=? AND e.file_id=? AND e.predicate='worksFor' AND ${retained('e.')}`,
     [row.id, row.subject_id, row.file_id])[0]?.id;
+}
+
+// A newly extracted title is unassigned. An equal title at a named
+// employer is not evidence that a different unassigned title ended.
+function conflictsWithUnassigned(ctx: OperationContext, subject: string, value: string | null) {
+  return ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=?
+    AND predicate='jobTitle' AND status='accepted' AND object_value<>? AND ${retained()}`,
+    [subject,value]).some(c => !employerId(ctx,c));
 }
 
 function replacements(ctx: OperationContext, row: ClaimRow, equivalents: string[] = []): ClaimRow[] {
@@ -555,8 +563,8 @@ export const graphHandlers = {
       const key = `${subjectType}|${subjectId}|${c.predicate}|${objectEntity ?? ''}|${objectValue ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const same = ctx.sql.query<{ status: string; file_id: string; version_id: string; decided_by: string | null }>(
-        `SELECT status, file_id, version_id, decided_by FROM graph_claims
+      const same = ctx.sql.query<ClaimRow>(
+        `SELECT * FROM graph_claims
           WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND COALESCE(object_entity_id, '') = ? AND COALESCE(object_value, '') = ?
             AND (status IN ('accepted', 'rejected') OR ${historyClaim} OR decided_by LIKE 'source:%')`,
         [subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? ''],
@@ -569,8 +577,11 @@ export const graphHandlers = {
         `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
           AND status = 'accepted' AND valid_time > ? LIMIT 1`, [subjectType, subjectId, c.predicate, validTime],
       ).length > 0;
-      const status = same.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
-        : same.some(s => s.status === 'rejected' && s.decided_by !== 'auto:rejected-before') && !historical ? 'rejected' : 'suggested';
+      const corroborates = same.some(s => s.status === 'accepted');
+      const status = corroborates
+        ? c.predicate === 'jobTitle' && conflictsWithUnassigned(ctx,subjectId,objectValue) ? 'suggested' : 'accepted'
+        : earlier ? 'superseded'
+        : same.some(s => s.status === 'rejected' && !employerId(ctx,s) && s.decided_by !== 'auto:rejected-before') && !historical ? 'rejected' : 'suggested';
       const decidedBy = status === 'accepted' ? 'auto:corroborates' : status === 'superseded' ? 'auto:earlier'
         : status === 'rejected' ? 'auto:rejected-before' : null;
       const claimId = ulid();
@@ -777,7 +788,10 @@ export const graphHandlers = {
           `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
             AND object_entity_id IS ? AND object_value IS ? AND status IN ('suggested','accepted')`,
           [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]);
+        const employer = employerId(ctx,row);
         for (const other of matches) {
+          const otherEmployer = employerId(ctx,other);
+          if (otherEmployer && otherEmployer !== employer) continue;
           if (other.status === 'suggested' && !currentVersion(ctx, other)) continue;
           if (await readable(other.file_id) && (await ctx.check(DRIVE_PERM.write, fileRef(other.file_id))).allowed)
             before.set(other.id, other);
@@ -1204,9 +1218,11 @@ export const graphHandlers = {
     for (const c of live()) byTriple.set(tripleKey(c), [...(byTriple.get(tripleKey(c)) ?? []), c]);
     for (const group of byTriple.values()) {
       const accepted = group.some((c) => c.status === 'accepted');
-      const rejected = !historical.has(tripleKey(group[0]!)) && group.some((c) => c.status === 'rejected');
+      const rejected = !historical.has(tripleKey(group[0]!)) && group.some((c) => c.status === 'rejected' && !employerId(ctx,c));
       if (!accepted && !rejected) continue;
       for (const c of group) {
+        if (c.status === 'suggested' && accepted && c.predicate === 'jobTitle' &&
+            conflictsWithUnassigned(ctx,c.subject_id,c.object_value)) continue;
         if (c.status === 'suggested') settle(c, accepted ? 'accepted' : 'rejected', accepted ? 'auto:corroborates' : 'auto:rejected-before');
       }
     }

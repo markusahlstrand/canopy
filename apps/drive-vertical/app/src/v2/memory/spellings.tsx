@@ -234,7 +234,8 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
       (c) =>
         c.predicate === 'worksFor' &&
         c.status === 'accepted' &&
-        c.versionId === claim.versionId &&
+        (c.versionId === claim.versionId ||
+          (c.object.kind === 'entity' && c.object.entity.id === claim.employer?.id)) &&
         c.subject.kind === 'entity' &&
         claim.subject.kind === 'entity' &&
         c.subject.entity.id === claim.subject.entity.id,
@@ -294,7 +295,7 @@ export function Employer({ space, claim }: { space: Space; claim: GraphClaim }) 
           onChange={(e) => select(e.target.value === current ? undefined : e.target.value)}
         >
           <option value="">Unassigned</option>
-          {jobs.map((c) => (
+          {jobs.filter((c) => c.versionId === claim.versionId || c.id === current).map((c) => (
             <option key={c.id} value={c.id}>
               {label(c.object)}
             </option>
