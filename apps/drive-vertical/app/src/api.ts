@@ -1030,7 +1030,7 @@ export const getSource = () => call<{ source: DriveSource | null; signIn?: Sourc
 export interface SourceSyncReport { at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }
 /** `backup`: an S3 space's backup folders (see `SourceBackup`); `null` copies everything, or the source has none. */
 export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null; signIn?: SourceSignIn | null; waiting?: number; backup?: string[] | null }
-export const getSourceStatus = () => call<SourceStatus>('/source/status');
+export const getSourceStatus = (selectedSite = currentSite()) => call<SourceStatus>('/source/status', undefined, selectedSite);
 /** `mfaAddress`: the address a3doc's MFA page ended on, sent with the login and its `attempt` to finish a sign-in. */
 export interface SourceLogin { companyCode: string; user: string; password: string; customerId?: string; folder: string; mfaAddress?: string; attempt?: string }
 /** a3doc wants a code first: nothing was connected, and the login is sent again with `mfaAddress`. */
@@ -1043,7 +1043,7 @@ export interface S3Login { provider: 'canopy.s3'; bucket: string; accessKeyId: s
 export const connectSource = (login: SourceLogin | QontoLogin | S3Login, selectedSite = currentSite()) => call<DriveSource | SourceMfa>('/source', { method: 'PUT', body: JSON.stringify(login) }, selectedSite);
 /** Sets an S3 space's backup folders: only their files are copied into Canopy's storage. */
 export const setSourceBackup = (backup: string[]) => call<{ backup: string[] | null }>('/source/backup', { method: 'PUT', body: JSON.stringify({ backup }) });
-export const disconnectSource = () => call<void>('/source', { method: 'DELETE' });
+export const disconnectSource = (selectedSite = currentSite()) => call<void>('/source', { method: 'DELETE' }, selectedSite);
 
 /** The space's mail address (#357), as the platform keeps it, beside what this drive has filed. */
 export interface SpaceMail {
@@ -1057,7 +1057,7 @@ export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?
   call<SpaceMail>('/mail', { method: 'POST', body: JSON.stringify(body) });
 export type SourceSyncOutcome = import('../../src/source-routes').SourceSyncOutcome;
 /** **Sync now**: poll the space's a3doc binding at once; the platform allows one a minute. */
-export const syncSource = () => call<SourceSyncOutcome>('/source/sync', { method: 'POST' });
+export const syncSource = (selectedSite = currentSite()) => call<SourceSyncOutcome>('/source/sync', { method: 'POST' }, selectedSite);
 export type FolderRefresh = import('../../src/source-routes').FolderRefresh;
 export type FolderRefreshAnswer = import('../../src/source-routes').FolderRefreshAnswer;
 /**

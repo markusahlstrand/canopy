@@ -1,6 +1,7 @@
 import { providers, timestamp } from './display';
 import type { DriveClient } from '../api.generated';
 import type { Space } from '../data';
+import { SectionLink } from '../ui';
 import { useWrite } from './write';
 type Source = Awaited<ReturnType<DriveClient['getSource']>> & { signIn?: unknown; waiting?: number };
 type Send = { state: string; error: string | null; attempts: number };
@@ -58,7 +59,7 @@ export function SourceNote({
         </div>
       )}
       {status}
-      <a href={'/?site=' + encodeURIComponent(space.site.slug)}>Open {space.site.name} in v1 → Space settings</a>
+      <SectionLink href={'/v2/connections#source-' + space.site.slug}>See {space.site.name} in Connections</SectionLink>
     </div>
   );
 }

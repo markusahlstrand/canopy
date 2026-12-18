@@ -579,7 +579,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'The file source this space is connected to', permission: 'drive:read',
     output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional(), signIn: sourceSignIn.optional(),
       /** Files held until someone signs in again; absent when there are none. */
-      waiting: z.number().int().optional() }),
+      waiting: z.number().int().optional(),
+      /** Folders holding files the last sync could not update, each with the connector's words; at most 50, absent when there are none. */
+      refused: z.array(z.object({ folderId: z.string(), path: z.string(), notice: z.string() })).optional() }),
     http: { method: 'GET', path: '/source' },
   },
   /**

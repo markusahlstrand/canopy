@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Route } from '@playwright/test';
 import { signIn, v2Menu } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
@@ -9,13 +9,17 @@ const spaces = [
   { name: 'Birch Books', slug: 'books' },
   { name: 'Photo archive', slug: 'photos' },
 ];
-const source = (provider: string, account: string, folder: string) => ({ provider, account, folder, connectionId: 'c-' + account, canUpload: true, boundAt: '2026-05-01T08:00:00Z' });
+const source = (provider: string, account: string, folder: string) => ({ provider, account, folder, ...(account === 'birch-books' ? { user: 'ada@birch.example' } : {}), connectionId: 'c-' + account, canUpload: true, boundAt: '2026-05-01T08:00:00Z' });
 const at = '2026-12-18T07:30:00Z';
+const refused = [
+  { folderId: 'f-receipts', path: 'Receipts/2026', notice: '1 item was not updated. taxi-0412.pdf: a person changed this file here.' },
+];
 const connected: Record<string, object> = {
-  studio: { source: source('canopy.qonto', 'Maple Studio SL', 'Main account') },
+  studio: { source: source('canopy.qonto', 'maple-studio-sl', '') },
   books: { source: source('canopy.a3doc', 'birch-books', 'Invoices'), signIn: { reason: 'mfa', since: '2026-12-17T16:00:00Z' }, waiting: 2 },
   photos: {
     source: source('canopy.a3doc', 'maple-archive', 'Photos'),
+    refused,
     report: { connectionId: 'c', folder: '1', at, complete: true, total: 412, read: 412, skipped: 0, skippedContainers: [], files: 412 },
   },
 };
@@ -44,8 +48,36 @@ async function world(page: Page, { sources = {}, inbox = false, accounts = [], m
       : { tasks: [], steps: [], lists: [], claims: [], entries: [], next: null, settings: { showDaysBefore: 7 }, canWrite: true };
     return r.fulfill({ json: { answers: reads.map(({ id, operation }) => ({ id, result: answer(operation) })) } });
   });
+  await page.route('**/api/source', (r) => {
+    if (r.request().method() !== 'GET') return r.fulfill({ status: 500, json: { detail: 'not mocked' } });
+    return r.fulfill({ json: { source: null, ...sources[r.request().headers()['x-site'] ?? ''] } });
+  });
+  await page.route('**/api/source/status', (r) => {
+    const held = sources[r.request().headers()['x-site'] ?? ''] as { source?: object; binding?: object } | undefined;
+    return r.fulfill({ json: { report: null, signIn: null, ...held, source: held?.source ?? null, binding: held?.source ? { status: 'active', lastSyncedAt: at, lastError: null, ...held.binding } : null } });
+  });
   return asked;
 }
+
+type Answer = { status?: number; json?: object };
+/** A pretend server for one space's source: what each change was sent, and what it answers in turn. */
+async function server(page: Page, sources: Record<string, object>, answers: (Answer | (() => Answer))[]) {
+  const sent: { method: string; path: string; site: string; body: Record<string, string> | null }[] = [];
+  const take = async (r: Route) => {
+    const q = r.request();
+    if (q.method() === 'GET') return r.fallback();
+    sent.push({ method: q.method(), path: new URL(q.url()).pathname, site: q.headers()['x-site'] ?? '', body: q.postDataJSON() });
+    const next = answers.shift() ?? { status: 500, json: { detail: 'Nothing left to answer.' } };
+    const { status = 200, json } = typeof next === 'function' ? next() : next;
+    return r.fulfill(json ? { status, json } : { status });
+  };
+  await page.route('**/api/source', take);
+  await page.route('**/api/source/sync', take);
+  return sent;
+}
+const button = (page: Page, space: string, name: string) => region(page, space).getByRole('button', { name: `${name} (${space})`, exact: true });
+const mfa = (n: number): Answer => ({ status: 202, json: { mfa: { url: `https://mfa.example/${n}`, attempt: `attempt-${n}` } } });
+const LAST_PAGE = 'https://a3doc.wolterskluwer.es/mfa/success?mfaCompletionId=invented-1';
 const region = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
 const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
 const shot = async (page: Page, name: string, fullPage = true) => {
@@ -73,7 +105,7 @@ test('the sidebar leads to Connections, and with nothing connected it says what 
   const shared = region(page, 'Your spaces');
   await expect(shared).toContainText('Shared with everyone in the space');
   await expect(region(page, 'Home')).toContainText('Files are kept in Canopy');
-  await expect(region(page, 'Home').getByRole('link', { name: /Connect in v1 \(Home, opens a new tab\)/ })).toHaveAttribute('href', /\/\?site=home&settings=source$/);
+  await expect(button(page, 'Home', 'Connect a source')).toBeVisible();
   expect(await fits(page)).toBeTruthy();
   await shot(page, 'connections-empty');
 });
@@ -99,10 +131,16 @@ test('what needs a new sign-in stands first, in the page and in the sidebar', as
   await expect(rows.nth(0)).toContainText('Birch Books');
   await expect(rows.nth(0)).toContainText('a3doc now asks for a code when this user signs in.');
   await expect(rows.nth(0)).toContainText('2 files wait to be sent');
-  await expect(rows.nth(0).getByRole('link', { name: /Sign in again in v1 \(Birch Books/ })).toHaveAttribute('href', /\/\?site=books&settings=source$/);
-  await expect(region(page, 'Maple Studio')).toContainText('Qonto · Maple Studio SL · Main account');
-  await expect(region(page, 'Maple Studio')).toContainText('Connected since 1 May 2026.');
-  await expect(region(page, 'Photo archive')).toContainText('all 412 documents read, one file here for each');
+  await expect(button(page, 'Birch Books', 'Sign in again')).toBeVisible();
+  // Nothing syncs until then, so there is nothing to ask for.
+  await expect(button(page, 'Birch Books', 'Sync now')).toHaveCount(0);
+  await expect(region(page, 'Maple Studio')).toContainText('Qonto · maple-studio-sl');
+  await expect(region(page, 'Maple Studio')).toContainText('Last synced 18/12/2026, 07:30:00.');
+  const photos = region(page, 'Photo archive');
+  await expect(photos).toContainText('all 412 documents read, one file here for each');
+  await photos.getByText('Files not updated in 1 folder').click();
+  await expect(photos).toContainText('taxi-0412.pdf: a person changed this file here.');
+  await expect(photos.getByRole('link', { name: 'Receipts/2026' })).toHaveAttribute('href', '/v2/documents?space=photos&folder=f-receipts');
   await expect(rows.last()).toContainText('Home');
   await expect(region(page, 'GitHub')).toContainText('@ada-example');
   await expect(region(page, 'Slack')).toContainText('9 conversations');
@@ -116,7 +154,7 @@ test('what needs a new sign-in stands first, in the page and in the sidebar', as
   await expect(region(page, 'Birch Books')).toBeInViewport();
   if (info.project.name === 'desktop') {
     await page.keyboard.press('Tab');
-    await expect(rows.nth(0).getByRole('link', { name: /Sign in again/ })).toBeFocused();
+    await expect(rows.nth(0).locator('wa-button', { hasText: 'Sign in again' })).toBeFocused();
   }
 });
 
@@ -129,7 +167,7 @@ test('the sign goes once the sign-in is done, also while My Day still holds the 
   await expect(sign).toBeVisible();
   now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices') };
   await page.getByRole('link', { name: /^Connections/ }).click();
-  await expect(region(page, 'Birch Books')).toContainText('Connected since');
+  await expect(region(page, 'Birch Books')).toContainText('Last synced');
   await expect(page.locator('.connections-page > wa-callout')).toHaveCount(0);
   await v2Menu(page);
   await expect(sign).toHaveCount(0);
@@ -147,8 +185,229 @@ test('someone who may not connect is told why, and is offered nothing that fails
   await expect(page.getByRole('button', { name: 'Set up' })).toHaveCount(0);
   await expect(region(page, 'Birch Books')).toContainText('Only someone who manages this space can change this.');
   await expect(region(page, 'Birch Books').getByRole('link')).toHaveAttribute('href', /\/\?site=books$/);
-  await expect(region(page, 'Maple Studio').getByRole('link', { name: /Change in v1/ })).toHaveAttribute('href', /settings=source$/);
+  await expect(region(page, 'Birch Books').getByRole('button')).toHaveCount(0);
+  await expect(region(page, 'Home')).toContainText('Only someone who manages this space can connect it.');
+  await expect(button(page, 'Maple Studio', 'Sync now')).toBeVisible();
   await shot(page, 'connections-refused');
+});
+
+test('connects a space to a3doc through its code page, and forgets what was typed', async ({ page }) => {
+  const now: Record<string, object> = {};
+  await world(page, { sources: now, inbox: true });
+  const sent = await server(page, now, [
+    mfa(1),
+    { status: 422, json: { detail: 'That is not the address of a3doc’s last page.' } },
+    { status: 422, json: { detail: 'This sign-in is over: it was finished, replaced, or open for more than 15 minutes. Start again.' } },
+    mfa(2),
+    () => {
+      now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: null } };
+      return { json: source('canopy.a3doc', 'birch-books', 'Invoices') };
+    },
+  ]);
+  await page.goto('/v2/connections');
+  await button(page, 'Birch Books', 'Connect a source').click();
+  const row = region(page, 'Birch Books');
+  await expect(row.getByRole('heading', { name: 'Where do the files in Birch Books come from?' })).toBeFocused();
+  await expect(row.getByRole('link', { name: /Connect in v1/ })).toHaveAttribute('href', /\/\?site=books&settings=source$/);
+  await shot(page, 'setup-choose');
+  await row.getByRole('button', { name: 'Connect a3doc' }).click();
+  await expect(row.getByRole('heading', { name: 'Connect Birch Books to a3doc' })).toBeFocused();
+  const connect = row.getByRole('button', { name: 'Connect a3doc' });
+  await expect(connect).toBeDisabled();
+  await row.getByLabel('Company code').fill('birch-books');
+  await row.getByLabel('User').fill('ada@birch.example');
+  await row.getByLabel('Password').fill('not-a-real-password');
+  await row.getByRole('textbox', { name: 'a3doc folder' }).fill('Invoices');
+  await expect(row.getByLabel('Password')).toHaveAttribute('type', 'password');
+  expect(await fits(page)).toBeTruthy();
+  await shot(page, 'setup-a3doc');
+  await row.getByRole('textbox', { name: 'a3doc folder' }).press('Enter');
+
+  // a3doc wants a code. Its page is opened without a way back to this one, or it would close before its address can be copied.
+  await expect(row.getByRole('heading', { name: 'Confirm the sign-in to a3doc for Birch Books' })).toBeFocused();
+  const theirs = row.getByRole('link', { name: /Open a3doc’s page/ });
+  await expect(theirs).toHaveAttribute('href', 'https://mfa.example/1');
+  await expect(theirs).toHaveAttribute('target', '_blank');
+  await expect(theirs).toHaveAttribute('rel', /noopener/);
+  const finish = row.getByRole('button', { name: 'Finish signing in' });
+  await expect(finish).toBeDisabled();
+  const address = row.getByLabel('Address of a3doc’s last page');
+  await shot(page, 'setup-code');
+  // A wrong paste can be corrected.
+  await address.fill('https://example.com/');
+  await finish.click();
+  await expect(row.getByRole('alert')).toHaveText('That is not the address of a3doc’s last page.');
+  await expect(row.getByRole('alert')).toBeFocused();
+  await address.fill(LAST_PAGE);
+  await finish.click();
+  await expect(row.getByRole('alert')).toContainText('open for more than 15 minutes. Start again.');
+  await shot(page, 'setup-code-expired');
+  await row.getByRole('button', { name: 'Start again with a new code' }).click();
+  await expect(theirs).toHaveAttribute('href', 'https://mfa.example/2');
+  await expect(address).toHaveValue('');
+  await address.fill(LAST_PAGE);
+  await finish.click();
+
+  await expect(row.locator('p[role=status]')).toHaveText('Connected. The first files arrive in a moment.');
+  await expect(row).toBeFocused();
+  await expect(row).toContainText('a3doc · birch-books · Invoices');
+  await expect(row).toContainText('The first sync is under way.');
+  const login = { companyCode: 'birch-books', user: 'ada@birch.example', password: 'not-a-real-password', folder: 'Invoices' };
+  expect(sent.map((s) => s.body)).toEqual([
+    login,
+    { ...login, mfaAddress: 'https://example.com/', attempt: 'attempt-1' },
+    { ...login, mfaAddress: LAST_PAGE, attempt: 'attempt-1' },
+    login,
+    { ...login, mfaAddress: LAST_PAGE, attempt: 'attempt-2' },
+  ]);
+  expect(sent.every((s) => s.site === 'books' && s.method === 'PUT')).toBe(true);
+  // Nothing typed stays in the page, its address or the browser's storage.
+  const kept = await page.evaluate(() => location.href + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.body.innerHTML);
+  for (const secret of ['not-a-real-password', 'invented-1', 'attempt-']) expect(kept).not.toContain(secret);
+  await button(page, 'Birch Books', 'Sign in again').click();
+  await expect(row.getByLabel('Password')).toHaveValue('');
+});
+
+test('signs in again to the same place without a warning, and the sign goes', async ({ page }) => {
+  const now = { ...connected };
+  await world(page, { sources: now, inbox: true });
+  const sent = await server(page, now, [
+    { status: 422, json: { detail: 'a3doc refused this user or password.' } },
+    () => {
+      now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices') };
+      return { json: {} };
+    },
+  ]);
+  await page.goto('/v2/connections');
+  await button(page, 'Birch Books', 'Sign in again').click();
+  const row = region(page, 'Birch Books');
+  // Where it signs in to is said, not asked, so that nothing is replaced by accident.
+  await expect(row).toContainText('Company birch-books, folder Invoices.');
+  await expect(row.getByLabel('Company code')).toHaveCount(0);
+  await expect(row.getByLabel('User')).toHaveValue('ada@birch.example');
+  await expect(row).toContainText('Files waiting to be sent stop if it differs.');
+  await row.getByLabel('Password').fill('wrong');
+  await row.getByLabel('Password').press('Enter');
+  await expect(row.getByRole('alert')).toHaveText('a3doc refused this user or password.');
+  await expect(row.getByLabel('Password')).toHaveValue('wrong');
+  await shot(page, 'sign-in-again');
+  await row.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(row.locator('p[role=status]')).toContainText('Signed in.');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.connections-page > wa-callout')).toHaveCount(0);
+  expect(sent).toHaveLength(2);
+});
+
+test('another folder or account is warned about first, also when someone else just changed it', async ({ page }) => {
+  const now = { ...connected };
+  await world(page, { sources: now, inbox: true });
+  const sent = await server(page, now, [{ status: 409, json: { detail: "no a3doc folder at 'Tax'" } }, { json: {} }]);
+  await page.goto('/v2/connections');
+  await button(page, 'Photo archive', 'Change folder or account').click();
+  const row = region(page, 'Photo archive');
+  await expect(row.getByLabel('Company code')).toHaveValue('maple-archive');
+  // Connected before the user was kept, so that is asked for too.
+  await expect(row.getByLabel('User')).toHaveValue('');
+  await row.getByLabel('User').fill('ada@maple.example');
+  await row.getByRole('textbox', { name: 'a3doc folder' }).fill('Tax');
+  await row.getByLabel('Password').fill('invented');
+  await row.getByRole('button', { name: 'Save' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Change the a3doc folder of Photo archive' });
+  await expect(dialog).toContainText('reads the folder “Tax” instead of the folder “Photos”');
+  await expect(dialog).toContainText('Every file already here stays.');
+  await shot(page, 'warn-folder', false);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(sent).toHaveLength(0);
+  // What was typed is still there.
+  await row.getByRole('button', { name: 'Save' }).click();
+  await dialog.getByRole('button', { name: 'Change folder' }).click();
+  await expect(row.getByRole('alert')).toHaveText("no a3doc folder at 'Tax'");
+  expect(sent).toHaveLength(1);
+
+  // Agreed once, so trying again doesn't ask again. But the space has moved on meanwhile, so it does.
+  now.photos = { source: source('canopy.a3doc', 'someone-else', 'Photos') };
+  await row.getByRole('button', { name: 'Save' }).click();
+  const replace = page.getByRole('dialog', { name: 'Replace where Photo archive gets its files' });
+  await expect(replace).toContainText('reads a3doc · maple-archive instead of a3doc · someone-else');
+  await shot(page, 'warn-replace', false);
+  await replace.getByRole('button', { name: 'Replace' }).click();
+  await expect(row.locator('p[role=status]')).toContainText('Connected.');
+  expect(sent).toHaveLength(2);
+});
+
+test('connects Qonto with its key, and gives it a new one', async ({ page }) => {
+  const now: Record<string, object> = {};
+  await world(page, { sources: now, inbox: true });
+  const connect = () => {
+    now.studio = { source: { ...source('canopy.qonto', 'maple-studio-sl', ''), canUpload: false } };
+    return { json: {} };
+  };
+  const sent = await server(page, now, [connect, connect]);
+  await page.goto('/v2/connections');
+  await button(page, 'Maple Studio', 'Connect a source').click();
+  const row = region(page, 'Maple Studio');
+  await row.getByRole('button', { name: 'Connect Qonto' }).click();
+  await row.getByLabel('Login').fill('maple-studio-sl');
+  await row.getByLabel('Secret key').fill('invented-key');
+  await expect(row.getByLabel('Secret key')).toHaveAttribute('type', 'password');
+  await shot(page, 'setup-qonto');
+  await row.getByRole('button', { name: 'Connect Qonto' }).click();
+  await expect(row).toContainText('Qonto · maple-studio-sl');
+  await button(page, 'Maple Studio', 'Enter a new key').click();
+  await expect(row.getByLabel('Login')).toHaveCount(0);
+  await row.getByLabel('Secret key').fill('invented-key-2');
+  await row.getByRole('button', { name: 'Save' }).click();
+  await expect(row.locator('p[role=status]')).toContainText('Signed in.');
+  expect(sent.map((s) => s.body)).toEqual([
+    { provider: 'canopy.qonto', login: 'maple-studio-sl', secretKey: 'invented-key' },
+    { provider: 'canopy.qonto', login: 'maple-studio-sl', secretKey: 'invented-key-2' },
+  ]);
+});
+
+test('syncs on request, and disconnects only after saying what stays', async ({ page }) => {
+  const now = { ...connected };
+  await world(page, { sources: now, inbox: true });
+  const sent = await server(page, now, [
+    { json: { outcome: 'landed', at, pending: false } },
+    { status: 429, json: { detail: 'A sync started less than a minute ago. Try again in a minute.' } },
+    { status: 502, json: { detail: 'Could not reach the source through the platform.' } },
+    () => {
+      delete now.photos;
+      return { status: 204 };
+    },
+  ]);
+  await page.goto('/v2/connections');
+  const row = region(page, 'Photo archive');
+  await button(page, 'Photo archive', 'Sync now').click();
+  await expect(row.locator('p[role=status]')).toHaveText('Synced: new or changed documents arrived.');
+  await button(page, 'Photo archive', 'Sync now').click();
+  await expect(row.getByRole('alert')).toHaveText('A sync started less than a minute ago. Try again in a minute.');
+  await button(page, 'Photo archive', 'Disconnect').click();
+  const dialog = page.getByRole('dialog', { name: 'Disconnect Photo archive from a3doc' });
+  await expect(dialog).toContainText('Every file and folder stays in Photo archive.');
+  await expect(dialog).toContainText('Nothing changes in a3doc.');
+  await shot(page, 'warn-disconnect', false);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(sent.filter((s) => s.method === 'DELETE')).toHaveLength(0);
+  await button(page, 'Photo archive', 'Disconnect').click();
+  await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect(row.getByRole('alert')).toHaveText('Could not reach the source through the platform.');
+  await button(page, 'Photo archive', 'Disconnect').click();
+  await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect(row.locator('p[role=status]')).toHaveText('Disconnected from a3doc. Every file stays here.');
+  await expect(row).toContainText('Files are kept in Canopy');
+  expect(sent.map((s) => s.method + ' ' + s.path + ' ' + s.site)).toEqual(['POST /api/source/sync photos', 'POST /api/source/sync photos', 'DELETE /api/source photos', 'DELETE /api/source photos']);
+});
+
+test('a failed sync says why, and a source set up in v1 leads there', async ({ page }) => {
+  const s3 = { source: source('canopy.s3', 'nas.example/photos', 'Photos') };
+  const failed = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: '2026-12-17T07:30:00Z', lastError: { at, message: 'a3doc did not answer.' } } };
+  await world(page, { sources: { photos: s3, books: failed }, inbox: true });
+  await page.goto('/v2/connections');
+  await expect(region(page, 'Birch Books')).toContainText('Last synced 17/12/2026, 07:30:00.');
+  await expect(region(page, 'Birch Books')).toContainText('Last sync failed 18/12/2026, 07:30:00: a3doc did not answer.');
+  await expect(region(page, 'Photo archive').getByRole('link', { name: /Change in v1/ })).toHaveAttribute('href', /\/\?site=photos&settings=source$/);
+  await expect(region(page, 'Photo archive').getByRole('button')).toHaveCount(0);
 });
 
 test('once there is an inbox, anyone may connect to it', async ({ page }) => {
