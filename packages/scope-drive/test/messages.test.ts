@@ -475,10 +475,30 @@ describe('one repo through two of a person\'s connections', () => {
     await w.landTwo([ghSource, repo(), issue(), later('c1', 1)]);
     // Then, a repo lost and read again kept its blanks, with nothing to say why they are blank.
     w.database().prepare('UPDATE drive_messages SET body = NULL, sender_name = NULL, deleted_at = ? WHERE source_id = ?').run('2026-12-03T00:00:00.000Z', w.source.id);
-    await w.land([repo()]);
+    w.database().prepare('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)').run(w.source.id);
+    // The whole copy is shown, not hidden behind the blank one.
+    expect((await w.find('tomatoes')).map((h) => h.excerpt)).toEqual([said('c1')]);
+    expect((await w.threads(w.other.id)).map((t) => t.messages)).toEqual([1]);
     await w.landTwo([repo()]);
+    await w.land([repo()]);
+    expect(await w.threads()).toMatchObject([{ title: 'Watering schedule drifts in spring', messages: 1 }]);
+    expect(await w.bodies()).toEqual([said('c1')]);
+    expect(await w.find('tomatoes')).toHaveLength(1);
     const { body } = w.database().prepare('SELECT body FROM drive_messages WHERE source_id = ?').get(w.other.id) as { body: string | null };
     expect(body).toBe(said('c1'));
+  });
+
+  it('takes a delete from under an earlier version for one where an older message is still there', async () => {
+    const w = await both();
+    await w.land([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    await w.landTwo([ghSource, repo(), issue(), later('c1', 1), later('c2', 2)]);
+    await w.mine.invoke('drive/remove-message-source', { sourceId: w.source.id, keep: true });
+    // Then, a delete left a blank and no word of its own. Losing the repo would have blanked c1 as well.
+    w.database().prepare(`UPDATE drive_messages SET body = NULL, sender_name = NULL, deleted_at = ? WHERE source_id = ? AND external_id = 'c2'`).run(new Date(Date.now() + 1000).toISOString(), w.other.id);
+    await w.mine.invoke('drive/add-message-source', { connectionId: CONN, provider: 'canopy.github' });
+    expect(await w.threads()).toHaveLength(1);
+    expect(await w.bodies()).toEqual([said('c1'), null]);
+    expect(await w.find('c2')).toEqual([]);
   });
 
   it('takes a delete that names only the message out of every copy, and only where the source reads the repo', async () => {

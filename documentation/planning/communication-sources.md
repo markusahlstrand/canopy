@@ -284,7 +284,8 @@ The copies are kept level. What one source lands about a repo is landed in the o
 time a source lists a repo (daily, and when it gains one, reads one again that it had lost, or is
 connected again) it takes what the others hold: missing messages, newer edits, and deletes. Deletes are
 remembered by id as they land, and only those count: a message blanked because access was lost is not a
-delete. Until two copies are level, one with a message the other never had is shown as well, so nothing
+delete, and is filled again from the other copy. (Before deletes were remembered both left the same
+blank. Losing a repo blanks all of it at once, so a blank younger than a message still there is a delete.) Until two copies are level, one with a message the other never had is shown as well, so nothing
 is hidden that only it holds. The same goes for a copy kept after a disconnect.
 
 **What lands:** for each repo the token can read and the person picks, its issues, pull requests

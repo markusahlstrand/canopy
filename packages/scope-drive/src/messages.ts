@@ -77,7 +77,7 @@ async function ownSource(ctx: OperationContext, sourceId: string): Promise<Sourc
  * still read before one that was lost, then the source connected first. The order does not depend on
  * what landed last, so a thread does not move between accounts with every sync.
  *
- * A thread that holds a message the other copy never had is shown too. Connected sources are brought
+ * A thread that holds a message the other copy lacks, and does not know to be deleted, is shown too. Connected sources are brought
  * level ({@link catchUp}), so that is only a copy not level yet, or one kept after a disconnect; what
  * only it holds must not be hidden.
  */
@@ -90,7 +90,7 @@ const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
      AND (c.state = 'revoked' OR (other.state = 'active') > (mine.state = 'active')
        OR ((other.state = 'active') = (mine.state = 'active') AND (other.connected_at, other.id) < (mine.connected_at, mine.id)))
      AND NOT EXISTS (SELECT 1 FROM drive_messages only_here WHERE only_here.thread_id = t.id AND only_here.deleted_at IS NULL
-       AND NOT EXISTS (SELECT 1 FROM drive_messages theirs WHERE theirs.source_id = other.id AND theirs.external_id = only_here.external_id)
+       AND NOT EXISTS (SELECT 1 FROM drive_messages theirs WHERE theirs.source_id = other.id AND theirs.external_id = only_here.external_id AND theirs.deleted_at IS NULL)
        AND NOT EXISTS (SELECT 1 FROM drive_message_deletions gone WHERE gone.source_id = other.id AND gone.kind = 'message' AND gone.channel_external_id = '' AND gone.external_id = only_here.external_id))))`;
 
 function sourceView(ctx: OperationContext, source: Source) {
@@ -208,8 +208,21 @@ function tombstoneThread(ctx: OperationContext, threadId: string, at: string): v
 }
 
 /**
+ * Remembers the deletes that landed before deletes were remembered, where the rows prove them. Losing a
+ * repo blanks every message it has at once, so a blank younger than a message still there is a delete.
+ * Any other blank may be lost access, and is not taken for one.
+ */
+function rememberProvenDeletes(ctx: OperationContext, channelId: string): void {
+  ctx.sql.exec(
+    `INSERT OR IGNORE INTO drive_message_deletions (source_id, kind, channel_external_id, external_id, deleted_at)
+      SELECT m.source_id, 'message', '', m.external_id, m.deleted_at FROM drive_messages m JOIN drive_message_threads t ON t.id = m.thread_id
+       WHERE t.channel_id = ? AND m.deleted_at > (SELECT MIN(live.landed_at) FROM drive_messages live
+         JOIN drive_message_threads lt ON lt.id = live.thread_id WHERE lt.channel_id = ? AND live.deleted_at IS NULL)`, [channelId, channelId]);
+}
+
+/**
  * Brings `to` level with what `from` holds of one repo: the threads and messages it lacks, the newer
- * text of those both hold, and the deletes it has not seen. Nothing `to` alone holds is touched, and
+ * text of those both hold, what losing the repo once blanked, and the deletes it has not seen. Nothing `to` alone holds is touched, and
  * what either saw deleted in the source stays deleted. Only what differs is written.
  *
  * `away` says `to` was not reading meanwhile, so a thread's title and state are `from`'s; a thread
@@ -219,13 +232,15 @@ function handOver(ctx: OperationContext, from: Source, to: Source, repoId: strin
   const held = channelOf(ctx, from, repoId), target = channelOf(ctx, to, repoId);
   if (held.state !== 'active' || target.state !== 'active') return;
   const now = ctx.now();
+  rememberProvenDeletes(ctx, held.id);
+  rememberProvenDeletes(ctx, target.id);
 
   type Row = { external_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; deleted_at: string | null; there: string | null };
   const threads = ctx.sql.query<Row>(
     `SELECT f.external_id, f.kind, f.title, f.url, f.state, f.last_message_at, f.deleted_at, o.id AS there
        FROM drive_message_threads f LEFT JOIN drive_message_threads o ON o.channel_id = ? AND o.external_id = f.external_id
       WHERE f.channel_id = ? AND o.deleted_at IS NULL AND CASE WHEN o.id IS NULL THEN f.deleted_at IS NULL
-        ELSE f.deleted_at IS NOT NULL OR (? = 1 AND (f.title IS NOT o.title OR f.url IS NOT o.url OR f.state IS NOT o.state)) END`,
+        ELSE f.deleted_at IS NOT NULL OR ((? = 1 OR (o.title IS NULL AND f.title IS NOT NULL)) AND (f.title IS NOT o.title OR f.url IS NOT o.url OR f.state IS NOT o.state)) END`,
     [target.id, held.id, away ? 1 : 0]);
   for (const t of threads) {
     if (t.there && t.deleted_at) tombstoneThread(ctx, t.there, now);
@@ -251,19 +266,22 @@ function handOver(ctx: OperationContext, from: Source, to: Source, repoId: strin
        JOIN drive_messages m ON m.thread_id = f.id AND m.deleted_at IS NULL
        LEFT JOIN drive_messages o ON o.source_id = ? AND o.external_id = m.external_id
       WHERE f.channel_id = ? AND f.deleted_at IS NULL
-        AND (o.id IS NULL OR (o.deleted_at IS NULL AND m.source_updated_at > COALESCE(o.source_updated_at, '')))`,
+        AND (o.id IS NULL OR o.deleted_at IS NOT NULL OR m.source_updated_at > COALESCE(o.source_updated_at, ''))`,
     [target.id, to.id, held.id]);
   for (const m of messages) {
+    if (deletedEarly(ctx, to, 'message', m.external_id)) continue;
     if (m.there) {
+      // `landed_at` is when the text came to this copy: a blank filled again is new here.
       ctx.sql.exec(`UPDATE drive_messages SET (body, body_format, sender_name, url, source_updated_at, edited_at) =
-        (SELECT body, body_format, sender_name, url, source_updated_at, edited_at FROM drive_messages WHERE id = ?) WHERE id = ?`, [m.id, m.there]);
-    } else if (!deletedEarly(ctx, to, 'message', m.external_id)) {
+        (SELECT body, body_format, sender_name, url, source_updated_at, edited_at FROM drive_messages WHERE id = ?),
+        landed_at = CASE WHEN deleted_at IS NULL THEN landed_at ELSE ? END, deleted_at = NULL WHERE id = ?`, [m.id, now, m.there]);
+    } else {
       const id = ulid();
       ctx.sql.exec(`INSERT INTO drive_messages (id, thread_id, source_id, external_id, kind, sender_ref, sender_name, from_receiver,
           body, body_format, url, sent_at, source_updated_at, edited_at, deleted_at, landed_at, landed_by)
         SELECT ?, ?, ?, external_id, kind, sender_ref, sender_name, COALESCE(sender_ref = ?, 0),
-          body, body_format, url, sent_at, source_updated_at, edited_at, NULL, landed_at, landed_by FROM drive_messages WHERE id = ?`,
-      [id, m.thread_id, to.id, to.receiver_ref, m.id]);
+          body, body_format, url, sent_at, source_updated_at, edited_at, NULL, ?, landed_by FROM drive_messages WHERE id = ?`,
+      [id, m.thread_id, to.id, to.receiver_ref, now, m.id]);
       ctx.link(ref('message', id), ref('message_thread', m.thread_id));
       ctx.sql.exec('UPDATE drive_message_threads SET last_message_at = ? WHERE id = ? AND last_message_at < ?', [m.sent_at, m.thread_id, m.sent_at]);
     }
