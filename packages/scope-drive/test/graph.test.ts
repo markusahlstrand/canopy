@@ -2241,6 +2241,75 @@ describe('identifier holders', () => {
     await expect(w.decide(next.id, [fresh.id], 'accept')).rejects.toMatchObject({ code: 'conflict' });
   });
 
+  it.each(['accept', 'reject'] as const)(
+    'respects a later human %s after reopening and uploading twice',
+    async (decision) => {
+      const w = await setup();
+      const name = ulid() + '.txt';
+      const first = await w.upload(name);
+      await w.record(first, reading('Copper Workshop'));
+      const holder = await w.vat((await w.add('Lilac Press')).id);
+      await w.decide(holder.fileId, [holder.id], 'accept');
+      const history = await w.vat(first.id);
+      await w.human.invoke(operation, {
+        fileId: first.id,
+        edit: { action: 'reopenIdentifier', claimId: history.id, expected: history.editToken },
+      });
+      const second = await w.upload(name, 'second');
+      await w.record(second, reading('Copper Workshop'));
+      const open = await w.vat(second.id);
+      expect(open.status).toBe('suggested');
+      if (decision === 'accept') {
+        const current = await w.vat(holder.fileId);
+        await w.human.invoke(operation, {
+          fileId: current.fileId,
+          edit: { action: 'source', claimId: current.id, expected: current.editToken },
+        });
+      }
+      await w.decide(second.id, [open.id], decision);
+      const third = await w.upload(name, 'third');
+      await w.record(third, reading('Copper Workshop'));
+      const repeated = (await w.claims(third.id)).find(
+        (c) => c.versionId === third.versionId && c.predicate === 'vatID',
+      )!;
+      expect(repeated.status).toBe(decision === 'accept' ? 'accepted' : 'rejected');
+      expect(repeated.identifier).toBeUndefined();
+    },
+  );
+
+  it.each(['move', 'reject'])('does not flag resolved rows after a %s', async (action) => {
+    const w = await setup();
+    const holder = await w.vat((await w.add('Lilac Press')).id);
+    await w.decide(holder.fileId, [holder.id], 'accept');
+    const row = await w.vat((await w.add('Copper Workshop')).id);
+    expect(row.identifier?.state).toBe('check');
+    if (action === 'move') await w.human.invoke(operation, w.move([row]));
+    else await w.decide(row.fileId, [row.id], 'reject');
+    const original = (await w.claims(row.fileId)).find((c) => c.id === row.id)!;
+    expect(original.status).toBe(action === 'move' ? 'superseded' : 'rejected');
+    expect(original.identifier).toBeUndefined();
+  });
+
+  it('corroborates automatic history after a duplicate holder merge and keeps one copy per version', async () => {
+    const w = await setup();
+    const separate = await w.vat((await w.add('Copper Workshop')).id);
+    const shared = await w.upload(ulid() + '.txt');
+    const data = reading('Copper Workshop');
+    data.entities.push({ ref: 'b', type: 'Organization', name: 'Lilac Press' });
+    data.claims.push({ subject: 'b', predicate: 'vatID', object: { value } });
+    await w.record(shared, data);
+    const holder = (await w.claims(shared.id)).find((c) => c.predicate === 'vatID' && id(c) === w.b)!;
+    await w.decide(shared.id, [holder.id], 'accept');
+    expect((await w.vat(separate.fileId)).identifier?.state).toBe('belongs');
+    await w.human.invoke('drive/merge-graph-entities', { entityId: w.b, mergeIds: [w.a] });
+    const copy = await w.vat(separate.fileId);
+    expect(copy.status).toBe('accepted');
+    expect(copy.decidedBy).toBe('auto:corroborates');
+    expect(copy.identifier).toBeUndefined();
+    const sharedRows = (await w.claims(shared.id)).filter((c) => c.predicate === 'vatID');
+    expect(sharedRows.map((c) => c.id)).toEqual([holder.id]);
+  });
+
   it('keeps new facts on the named entity, supports a merged holder and ignores a removed holder', async () => {
     const w = await setup();
     const file = await w.add('Lilac Press');

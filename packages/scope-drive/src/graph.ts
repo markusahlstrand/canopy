@@ -852,14 +852,20 @@ export const graphHandlers = {
       let status = peers.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
         : peers.some(s => s.status === 'rejected' && s.decided_by !== 'auto:rejected-before') && !historical ? 'rejected' : 'suggested';
       const identifier = holderIdentifier(c.predicate) && objectValue;
-      const reopened = identifier && ctx.sql.query<{decided_by:string;version_id:string}>(
+      // An older version's reopen marker expires when a person settles this
+      // document and value. Automatic decisions cannot override that choice.
+      const last = identifier ? ctx.sql.query<{decided_by:string;version_id:string}>(
         `SELECT decided_by,version_id FROM graph_claims WHERE file_id=? AND predicate=? AND object_value=?
-          AND decided_by LIKE 'reopened:%' ORDER BY ingest_time DESC LIMIT 1`,
-        [input.fileId,c.predicate,objectValue])[0];
+          AND decided_by NOT LIKE 'auto:%' AND decided_by NOT LIKE 'merge:%' AND decided_by <> 'check:name'
+          ORDER BY decided_at DESC, rowid DESC LIMIT 1`,
+        [input.fileId,c.predicate,objectValue])[0] : undefined;
+      const reopened = last?.decided_by.startsWith('reopened:') ? last : undefined;
       if (reopened && reopened.version_id === input.versionId) continue;
       const held = identifier ? ownership(ctx,{subject_id:subjectId,predicate:c.predicate,object_value:objectValue}) : undefined;
-      const check = disagreements.has(c) || (held && held.ids.size > 1);
-      const elsewhere = held?.holder && held.holder !== subjectId;
+      const rejectedHere = status === 'rejected' && peers.some(s => s.file_id === input.fileId &&
+        s.status === 'rejected' && s.decided_by !== 'auto:rejected-before');
+      const check = !rejectedHere && (disagreements.has(c) || (held && held.ids.size > 1));
+      const elsewhere = !rejectedHere && held?.holder && held.holder !== subjectId;
       if (reopened || check) status = 'suggested';
       else if (elsewhere) status = 'superseded';
       const decidedBy = reopened ? reopened.decided_by : check ? 'check:name' : elsewhere ? 'auto:holder'
@@ -1523,9 +1529,16 @@ export const graphHandlers = {
       if (status === 'superseded') superseded++;
     };
     const claims = ctx.sql.query<ClaimRow>(
-      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?) AND status <> 'superseded' AND ${retained()}
+      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
+        AND (status <> 'superseded' OR decided_by = 'auto:holder') AND ${retained()}
         ORDER BY ingest_time, id`, [keep.id, keep.id],
     );
+    // A copy withheld only because it belonged to the other profile can now
+    // corroborate the holder. Rank it as open so same-version decisions win.
+    for (const c of claims) {
+      if (c.decided_by === 'auto:holder' && ownership(ctx,c).holder === keep.id)
+        settle(c, 'suggested', 'auto:holder');
+    }
     const live = () => claims.filter((c) => c.status !== 'superseded');
 
     // "Ana works for Ana": two ends of one relationship turned out to be one entity.

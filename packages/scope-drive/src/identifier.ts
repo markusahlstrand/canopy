@@ -46,6 +46,7 @@ export async function identifierInfo(
 ): Promise<GraphClaim['identifier']> {
   if (!holderIdentifier(row.predicate)) return;
   const auto = row.decided_by === 'auto:holder';
+  if (!auto && row.status !== 'suggested' && row.status !== 'accepted') return;
   const { ids, accepted, proof, holder } = ownership(ctx, row);
   const conflict = ids.size > 1;
   const other = holder && holder !== row.subject_id;
