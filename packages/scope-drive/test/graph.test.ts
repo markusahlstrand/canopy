@@ -9,7 +9,7 @@ import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/c
 import { ulid } from '@substrat-run/kernel';
 import { driveManifest, driveModule, DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
-import { reviewGroups, reviewSelection, groupFacts, type FactGroup, type DocumentReading, type GraphClaim, type GraphExtraction } from '../spec/model.js';
+import { reviewOptions, reviewGroups, reviewSelection, groupFacts, type FactGroup, type DocumentReading, type GraphClaim, type GraphExtraction } from '../spec/model.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -81,6 +81,186 @@ const invoice = {
 
 const guarded = (fileId: string, claims: GraphClaim[]) => ({
   fileId, decision: 'accept', claimIds: claims.map(c => c.id), expected: claims.map(c => c.reviewToken!),
+});
+
+describe('time-aware review', () => {
+  const reading = (value: string, validTime: string | null, predicate = 'address', name = 'Jun Field') => ({
+    validTime,
+    entities: [{ ref: 'p', type: 'Person', name }],
+    claims: [{ subject: 'p', predicate, object: { value }, quote: 'Source: ' + value }],
+  });
+  async function setup(current: string | null = '2025-06-10', predicate = 'address') {
+    const w = await world();
+    const add = async (name: string, value: string, date: string | null, folder?: string) => {
+      const file = await w.upload(name, name, folder);
+      await w.record(file, reading(value, date, predicate));
+      return (await w.claims(file.id)).find((c) => c.versionId === file.versionId)!;
+    };
+    const first = await add('current.txt', 'Pine', current, w.shared.id);
+    await w.decide(first.fileId, [first.id], 'accept');
+    return { ...w, add, first };
+  }
+  it.each([
+    ['2025-06-09', '2025-06-10', true, false],
+    ['2025-06-11', '2025-06-10', false, true],
+    ['2025-06-10', '2025-06-10', false, false],
+    [null, '2025-06-10', false, false],
+    ['2025-06-10', null, false, false],
+  ] as const)('compares document date %s against %s', async (date, current, recommendEarlier, recommendAccept) => {
+    const w = await setup(current);
+    const proposal = await w.add('proposal.txt', 'Birch', date);
+    expect(reviewOptions(proposal)).toMatchObject({ earlier: true, recommendEarlier, recommendAccept });
+    const input = guarded(proposal.fileId, [proposal]);
+    if (recommendEarlier) {
+      await expect(w.human.invoke('drive/decide-graph-claims', input)).rejects.toMatchObject({ code: 'conflict' });
+      await expect(w.decide(proposal.fileId, [proposal.id], 'accept')).rejects.toMatchObject({ code: 'conflict' });
+    }
+    await w.human.invoke('drive/decide-graph-claims', { ...input, replaceCurrent: true });
+    expect((await w.claims(proposal.fileId))[0]?.status).toBe('accepted');
+  });
+
+  it('keeps earlier evidence across re-runs and versions, and asks again for a possible return', async () => {
+    const w = await setup('2024-01-01');
+    const second = await w.add('second.txt', 'Pine', '2026-03-01');
+    const old = await w.add('old.txt', 'Birch', '2025-01-01');
+    expect(old).toMatchObject({ replaces: ['Pine'], currentValidTime: '2026-03-01', currentDocuments: 2 });
+    const input = { ...guarded(old.fileId, [old]), decision: 'earlier' };
+    const third = await w.add('third.txt', 'Pine', '2025-02-01');
+    await expect(w.human.invoke('drive/decide-graph-claims', input)).rejects.toMatchObject({ code: 'conflict' });
+    const fresh = await w.claims(old.fileId);
+    expect(fresh[0]?.replaces).toEqual(['Pine']);
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(old.fileId, fresh), decision: 'earlier' });
+    await w.record({ id: old.fileId, versionId: old.versionId }, reading('Birch', '2025-01-01'));
+    expect(await w.claims(old.fileId)).toMatchObject([
+      {
+        id: old.id,
+        status: 'superseded',
+        decidedBy: expect.stringMatching(/^earlier:/),
+        decidedAt: expect.any(String),
+        quote: 'Source: Birch',
+        validTime: '2025-01-01',
+      },
+    ]);
+    expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
+    expect(await w.add('copy.txt', 'Birch', '2024-01-01')).toMatchObject({ status: 'superseded', decidedBy: 'auto:earlier' });
+    expect(await w.add('old.txt', 'Birch', '2027-01-01')).toMatchObject({ status: 'suggested' });
+    expect(await w.add('undated.txt', 'Birch', null)).toMatchObject({ status: 'suggested' });
+    expect(await w.add('same.txt', 'Birch', '2026-03-01')).toMatchObject({ status: 'suggested' });
+    // A legacy reversal of the current claim leaves no basis for inferring history.
+    for (const current of [w.first, second, third]) await w.decide(current.fileId, [current.id], 'reject');
+    expect(await w.add('after.txt', 'Birch', '2024-01-01')).toMatchObject({ status: 'suggested' });
+  });
+
+  it('keeps the previous parent visible as history without creating a live connection', async () => {
+    const w = await world();
+    const parent = async (name: string, validTime: string) => {
+      const file = await w.upload(name + '.txt');
+      await w.record(file, {
+        validTime,
+        entities: [
+          { ref: 'a', name: 'Birch', type: 'Organization' },
+          { ref: 'b', name, type: 'Organization' },
+        ],
+        claims: [{ subject: 'a', predicate: 'parentOrganization', object: { ref: 'b' } }],
+      });
+      return (await w.claims(file.id))[0]!;
+    };
+    const now = await parent('Maple', '2026-03-01');
+    await w.decide(now.fileId, [now.id], 'accept');
+    const old = await parent('Aspen', '2023-02-01');
+    if (old.object.kind !== 'entity') throw new Error('Missing previous parent');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(old.fileId, [old]), decision: 'earlier' });
+    const profile = await w.human.invoke('drive/graph-entity', { entityId: old.object.entity.id, profile: true });
+    expect(profile).toMatchObject({
+      entity: { status: 'accepted' },
+      connections: [],
+      claims: [{ id: old.id, status: 'superseded', decidedBy: expect.stringMatching(/^earlier:/) }],
+    });
+    expect((await w.claims(now.fileId))[0]?.status).toBe('accepted');
+  });
+
+  it('blocks bulk acceptance of an older replacement before changing any other claim', async () => {
+    const w = await setup();
+    const file = await w.upload('bulk.txt');
+    const batch = reading('Birch', '2022-01-01');
+    batch.claims.push({ subject: 'p', predicate: 'email', object: { value: 'jun@example.org' }, quote: 'Contact' });
+    await w.record(file, batch);
+    const rows = await w.claims(file.id);
+    await expect(w.decide(file.id, rows.map((c) => c.id).reverse(), 'accept')).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(file.id)).every((c) => c.status === 'suggested')).toBe(true);
+    expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
+  });
+
+  it('moves earlier decisions with a merged entity and settles only older matching suggestions', async () => {
+    const w = await setup();
+    const old = await w.add('former.txt', 'Birch', '2022-05-01');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(old.fileId, [old]), decision: 'earlier' });
+    const copy = await w.upload('alias.txt'),
+      later = await w.upload('return.txt');
+    await w.record(copy, reading('Birch', '2021-01-01', 'address', 'Jun Vale'));
+    await w.record(later, reading('Birch', '2027-01-01', 'address', 'Jun Vale'));
+    const alias = (await w.claims(copy.id))[0]!.subject;
+    if (alias.kind !== 'entity' || old.subject.kind !== 'entity') throw new Error('Missing person');
+    await w.human.invoke('drive/merge-graph-entities', { entityId: alias.entity.id, mergeIds: [old.subject.entity.id] });
+    expect((await w.claims(old.fileId))[0]).toMatchObject({
+      subject: { entity: { id: alias.entity.id } },
+      decidedBy: expect.stringMatching(/^earlier:/),
+    });
+    expect((await w.claims(copy.id))[0]?.decidedBy).toBe('auto:earlier');
+    expect((await w.claims(later.id))[0]?.status).toBe('suggested');
+    expect(await w.add('more.txt', 'Birch', '2022-01-01')).toMatchObject({ decidedBy: 'auto:earlier' });
+  });
+
+  it('requires a current value, an interval predicate and a reviewed token', async () => {
+    const w = await setup();
+    const job = await w.upload('job.txt');
+    await w.record(job, reading('Designer', '2021-01-01', 'jobTitle'));
+    const unopposed = await w.claims(job.id);
+    await expect(
+      w.human.invoke('drive/decide-graph-claims', { ...guarded(job.id, unopposed), decision: 'earlier' }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    const proposal = await w.add('old.txt', 'Elm', '2022-01-01');
+    await expect(
+      w.human.invoke('drive/decide-graph-claims', { fileId: proposal.fileId, claimIds: [proposal.id], decision: 'earlier' }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    const invoice = await w.upload('order.txt');
+    await w.record(invoice, {
+      entities: ['Fir', 'Pine'].map((ref) => ({ ref, type: 'Organization', name: ref })),
+      claims: ['Fir', 'Pine'].map((ref) => ({ subject: 'document', predicate: 'provider', object: { ref } })),
+    });
+    await w.decide(invoice.id, [(await w.claims(invoice.id))[0]!.id], 'accept');
+    const provider = (await w.claims(invoice.id)).find((c) => c.status === 'suggested')!;
+    expect(reviewOptions(provider).earlier).toBe(false);
+    await expect(
+      w.human.invoke('drive/decide-graph-claims', { ...guarded(invoice.id, [provider]), decision: 'earlier' }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('validates every source before keeping repeated earlier job titles', async () => {
+    const w = await setup('2026-01-01', 'jobTitle');
+    const a = await w.add('a.txt', 'Writer', '2022-01-01', w.shared.id);
+    const b = await w.add('b.txt', 'Writer', '2024-01-01', w.shared.id);
+    const later = await w.add('later.txt', 'Writer', '2027-01-01');
+    expect(reviewGroups([a, b, later]).map((group) => group.length)).toEqual([2, 1]);
+    const input = { ...guarded(a.fileId, [a, b]), sourceFiles: [a.fileId, b.fileId], decision: 'earlier' };
+    await w.allowWrite(a.fileId);
+    await expect(w.reader.invoke('drive/decide-graph-claims', input)).rejects.toMatchObject({ code: 'permission_denied' });
+    await expect(w.human.invoke('drive/decide-graph-claims', { ...input, decision: 'accept' })).rejects.toMatchObject({
+      code: 'conflict',
+    });
+    await expect(
+      w.human.invoke('drive/decide-graph-claims', {
+        ...input,
+        ...guarded(a.fileId, [a, later]),
+        decision: 'earlier',
+        sourceFiles: [a.fileId, later.fileId],
+      }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(a.fileId))[0]?.status).toBe('suggested');
+    await expect(w.human.invoke('drive/decide-graph-claims', input)).resolves.toMatchObject({ changed: 2 });
+    for (const row of [a, b]) expect((await w.claims(row.fileId))[0]?.decidedBy).toMatch(/^earlier:/);
+    expect((await w.claims(w.first.fileId))[0]?.status).toBe('accepted');
+  });
 });
 
 describe('grouped facts', () => {
@@ -167,14 +347,14 @@ describe('graph suggestions', () => {
   it('counts all readable appearances of a qualified entity across a large directory', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, object_entity_id, file_id, predicate, status, version_id);
+      db.exec(`CREATE TABLE graph_claims (subject_type, subject_id, object_entity_id, file_id, predicate, status, version_id, decided_by);
         CREATE TABLE drive_files (id PRIMARY KEY, state, current_version_id);
         CREATE TABLE graph_entities (id, type, name, name_key, status, merged_into);
         INSERT INTO graph_entities VALUES ('a','Place','Fir Park','fir park','accepted',NULL);
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 5003)
         INSERT INTO drive_files SELECT 'f' || i, 'live', 'v' FROM n;
-        INSERT INTO graph_claims VALUES ('entity','a',NULL,'f1','address','accepted','v');
-        INSERT INTO graph_claims SELECT 'document',id,'a',id,'mentions','suggested','v' FROM drive_files;`);
+        INSERT INTO graph_claims VALUES ('entity','a',NULL,'f1','address','accepted','v',NULL);
+        INSERT INTO graph_claims SELECT 'document',id,'a',id,'mentions','suggested','v',NULL FROM drive_files;`);
       const list = graphHandlers['drive/graph-entities'];
       const ctx = {
         sql: { query: (sql: string, args: string[] = []) => db.prepare(sql).all(...args) },
@@ -187,7 +367,7 @@ describe('graph suggestions', () => {
   it('preserves accepted and rejected mention history while hiding an existing open row', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote,
+      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote, decided_by,
           version_id DEFAULT 'v', ingest_time DEFAULT '2026-03-19');
         CREATE TABLE drive_files (id, name, state, current_version_id DEFAULT 'v');
         CREATE TABLE graph_entities (id, type, name, status, merged_into, name_key);
@@ -393,12 +573,12 @@ describe('graph suggestions', () => {
   it('separates existing open metadata from earlier decisions without rewriting evidence', async () => {
     const db = new DatabaseSync(':memory:');
     try {
-      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_kind, object_value, status, quote, version_id);
+      db.exec(`CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_kind, object_value, status, quote, version_id, decided_by);
         CREATE TABLE drive_files (id, name, state, current_version_id);
         INSERT INTO drive_files VALUES ('doc','Receipt.pdf','live','v2');
-        INSERT INTO graph_claims VALUES ('a','document','doc','doc','identifier','text','A','accepted','Number A','v1'),
-          ('b','document','doc','doc','identifier','text','B','rejected','Number B','v1'),
-          ('c','document','doc','doc','identifier','text','C','suggested','Number C','v2');`);
+        INSERT INTO graph_claims VALUES ('a','document','doc','doc','identifier','text','A','accepted','Number A','v1',NULL),
+          ('b','document','doc','doc','identifier','text','B','rejected','Number B','v1',NULL),
+          ('c','document','doc','doc','identifier','text','C','suggested','Number C','v2',NULL);`);
       const read = graphHandlers['drive/file-graph'];
       const ctx = {
         sql: { query: (sql: string, args: string[] = []) => db.prepare(sql).all(...args) },

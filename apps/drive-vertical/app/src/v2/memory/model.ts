@@ -1,4 +1,4 @@
-import { reviewGroups } from '@canopy/scope-drive/spec/model';
+import { keptEarlier, reviewGroups } from '@canopy/scope-drive/spec/model';
 import { ApiError, type DriveClient } from '../api.generated';
 import { Queue, reads, useReads, type Change, type Space } from '../data';
 
@@ -50,9 +50,12 @@ async function decide(read: DriveClient, write: DriveClient, { input: decision, 
   const [graph, head] = await Promise.all([read.fileGraph({ fileId }), read.getFile({ fileId })]);
   if (!graph.canWrite || !head.canWrite) throw new ApiError(403, 'This document is now read only.', null);
   const selected = input.claimIds.map((id) => graph.claims.find((c) => c.id === id));
-  const target = input.decision === 'accept' ? 'accepted' : 'rejected';
+  const applied = (c: Claim) =>
+    input.decision === 'earlier'
+      ? keptEarlier(c) && c.decidedBy !== 'auto:earlier'
+      : c.status === (input.decision === 'accept' ? 'accepted' : 'rejected');
   // A lost response can leave the entire decision already applied.
-  if (selected.every((c) => c?.status === target)) return;
+  if (selected.every((c) => c && applied(c))) return;
   for (const claim of selected) {
     if (!claim || claim.status !== 'suggested')
       throw new ApiError(409, 'These suggestions have changed. Review the current evidence.', null);
@@ -69,7 +72,7 @@ async function decide(read: DriveClient, write: DriveClient, { input: decision, 
     input.expected.push(snapshot.reviewToken);
   }
   const result = await write.decideGraphClaims(input);
-  if (!input.claimIds.every((id) => result.claims.some((c) => c.id === id && c.status === target)))
+  if (!input.claimIds.every((id) => result.claims.some((c) => c.id === id && applied(c))))
     throw new ApiError(409, 'Some suggestions were no longer open.', null);
 }
 

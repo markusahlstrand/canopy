@@ -42,7 +42,7 @@ describe('a file’s people and companies', () => {
     expect(await screen.findByText('“Acme S.L. — Factura 42”')).toBeTruthy();
     expect(screen.getAllByText('This document')).toHaveLength(2);
     expect(screen.getByText('was issued by')).toBeTruthy();
-    expect(screen.getByText('92% extraction confidence')).toBeTruthy();
+    expect(screen.getByText(/92% extraction confidence · Document date 2026-10-01/)).toBeTruthy();
     fireEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!);
     await waitFor(() => expect(fetch).toHaveBeenCalledWith('/api/files/f1/graph/decisions', expect.objectContaining({ method: 'POST', body: JSON.stringify({ claimIds: ['c1'], decision: 'accept' }) })));
     expect(await screen.findByText('Known')).toBeTruthy();

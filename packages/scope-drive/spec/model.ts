@@ -1262,12 +1262,14 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ claims: z.array(graphClaim), readings: z.array(documentReading), canWrite: z.boolean() }),
     http: { method: 'GET', path: '/files/{fileId}/graph' },
   },
-  /** Accept or reject suggestions read from a file. Accepting makes them facts; rejecting keeps them from being asked again. */
+  /** Keep an earlier value as history, accept a current fact, or reject a suggestion. */
   'drive/decide-graph-claims': {
-    summary: 'Accept or reject graph claims read from a file',
+    summary: 'Accept, reject or keep earlier graph claims',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
-      fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject']),
+      fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject', 'earlier']),
+      /** Explicit, guarded replacement of the current value, never a bulk default. */
+      replaceCurrent: z.boolean().optional(),
       /** One file-graph token per claim, in claimIds order. All must still match. */
       expected: z.array(z.string().length(64)).max(100).optional(),
       /** One exact statement in several files. Requires a token and access for every source. */

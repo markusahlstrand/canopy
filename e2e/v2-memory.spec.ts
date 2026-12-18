@@ -318,26 +318,26 @@ test('Review compares readable sources, retries safely and merges only within th
   await expect(page.getByText('Read only')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Receipt.pdf' })).toBeVisible();
   await expect(page.getByText('Unverified raw value')).toHaveCount(0);
-  await expect(button('Accept')).toHaveCount(2);
-  await expect(button('Accept').first()).toBeDisabled();
+  await expect(button('Accept')).toHaveCount(1);
+  await expect(button('Replace current')).toBeDisabled();
   await expect(button('Reject').first()).toBeEnabled();
   proposal.replaces = ['4 Pine Road'];
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
-  await expect(button('Accept').first()).toBeEnabled();
-  await button('Accept').first().press('ArrowDown');
+  await expect(button('Replace current')).toBeEnabled();
+  await button('Replace current').press('ArrowDown');
   await expect(button('Accept').last()).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(button('Accept').first()).toBeFocused();
-  await button('Accept').first().press('Enter');
+  await expect(button('Replace current')).toBeFocused();
+  await button('Replace current').press('Enter');
   await expect(page.getByText(/now read only/)).toBeVisible();
   expect(keys).toHaveLength(0);
   writable = true;
   await button('Discard').click();
-  await button('Accept').first().press('Enter');
+  await button('Replace current').press('Enter');
   await expect(page.getByText(/current facts changed/)).toBeVisible();
   await expect(button('Retry')).toHaveCount(0);
   await button('Discard').click();
-  await button('Accept').first().press('Enter');
+  await button('Replace current').press('Enter');
   await expect(page.getByText(/Storage is busy/)).toBeVisible();
   await button('Retry').press('Enter');
   await expect(button('Review 2')).toBeVisible();
@@ -711,4 +711,96 @@ test('Document readings show evidence for the displayed version and stay out of 
   await page.goto('/v2/memory/review');
   await expect(page.getByText(/No matching suggestions in Home/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review', exact: true })).toBeVisible();
+});
+
+test('An older proposal can be kept as history without replacing the current value', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-09-10T12:00:00Z'));
+  const entity = { id: 'elm', name: 'Elm & Reed Studio', type: 'Organization', status: 'accepted' };
+  const address = (value: string) => ({ kind: 'value', valueKind: 'text', value, display: value });
+  const proposal = {
+    id: 'old',
+    fileId: 'lease',
+    fileName: 'Studio lease.pdf',
+    versionId: 'v1',
+    status: 'suggested',
+    predicate: 'address',
+    subject: { kind: 'entity', entity },
+    object: address('18 Willow Lane, Bristol'),
+    quote: 'Registered office: 18 Willow Lane, Bristol.',
+    validTime: '2023-02-12',
+    ingestTime: '2026-09-09',
+    confidence: 0.97,
+    reviewToken: 'a'.repeat(64),
+    currentValidTime: '2025-08-20',
+    currentDocuments: 3,
+    replaces: ['6 Orchard Road, Bristol'],
+  };
+  const current = ['2024-01-01', '2025-08-20', '2025-06-02'].map((validTime, i) => ({
+    ...proposal,
+    fileId: 'current' + i,
+    id: 'current' + i,
+    fileName: ['Office move.pdf', 'Renewal.pdf', 'Receipt.pdf'][i],
+    validTime,
+    object: address('6 Orchard Road, Bristol'),
+    quote: 'Office at 6 Orchard Road',
+    status: 'accepted',
+    replaces: [],
+  }));
+  let saved = false;
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Editor' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Studio', icon: 'home' }] }));
+  const graph = () => ({
+    claims: [{ ...proposal, ...(saved ? { status: 'superseded', decidedBy: 'earlier:editor' } : {}) }],
+    canWrite: true,
+  });
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(({ operation, id }: { operation: string; id: string }) => ({
+            id,
+            result: operation === 'drive/graph-entity' ? { entity, claims: current, connections: [] } : graph(),
+          })),
+      },
+    }),
+  );
+  await page.route('**/api/files/lease', (r) =>
+    r.fulfill({ json: { file: { current_version_id: 'v1' }, canWrite: true } }),
+  );
+  await page.route('**/api/files/lease/graph', (r) => r.fulfill({ json: graph() }));
+  await page.route('**/api/files/lease/graph/decisions', (r) => {
+    expect(r.request().postDataJSON()).toEqual({
+      claimIds: ['old'],
+      expected: [proposal.reviewToken],
+      decision: 'earlier',
+    });
+    saved = true;
+    return r.fulfill({ json: { ...graph(), changed: 1 } });
+  });
+  await page.goto('/v2/memory/review');
+  const card = page.locator('.memory article');
+  const earlier = card.getByRole('button', { name: 'Was true earlier' });
+  await expect(earlier).toBeEnabled();
+  await expect(card.locator('wa-button[variant=brand]')).toHaveText('Was true earlier');
+  await expect(card.getByRole('button', { name: 'Replace current' })).toBeEnabled();
+  await expect(card.getByText('6 Orchard Road, Bristol', { exact: true })).toHaveCount(1);
+  await expect(card).toContainText('20 Aug 2025');
+  await expect(card).toContainText('12 Feb 2023');
+  await expect(card.getByText('3 documents')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  if (process.env.EARLIER_SHOTS) {
+    await page.evaluate(() => document.fonts.ready);
+    await card.screenshot({
+      path: process.env.EARLIER_SHOTS + '/' + info.project.name + '.png',
+      scale: 'css',
+      animations: 'disabled',
+    });
+  }
+  await card.getByText('3 documents').click();
+  for (const item of current) await expect(card.getByRole('link', { name: item.fileName! })).toBeVisible();
+  await earlier.press('Enter');
+  await expect(page.getByText(/No matching suggestions in Studio/)).toBeVisible();
+  expect(saved).toBe(true);
 });

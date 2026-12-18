@@ -14,7 +14,7 @@
  *    match-key value (VAT id, NIF, email, IBAN, …) first, then by its normalised name. Match
  *    keys are claims themselves, so there is no second table that can drift from them.
  *  - **Decided once.** A statement already accepted elsewhere is recorded as corroboration, not
- *    asked again; one already rejected is not suggested again.
+ *    asked again. A value kept as history only carries forward to documents older than the current value.
  *  - **Two found to be one.** A person merges entities; every claim about them moves to the one
  *    kept, the merged rows stay as pointers to it, and their names keep finding it. The merge is
  *    logged with each claim as it was, so it is never a change that leaves no trace.
@@ -28,7 +28,7 @@ import { assertAllowed, ulid, type OperationContext, type OperationHandler } fro
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, allowsObjectEntity, allowsSubject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, allowsObjectEntity, allowsSubject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -70,7 +70,8 @@ function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefin
 }
 
 // A previously accepted mention is a human decision. An automatic appearance alone never qualifies.
-const visibleClaim = "(status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))";
+const historyClaim = "(status = 'superseded' AND (decided_by LIKE 'earlier:%' OR decided_by = 'auto:earlier'))";
+const visibleClaim = `(${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
 
 /** Whether anything still said about an entity comes from a live file the caller can read. */
 async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
@@ -134,10 +135,14 @@ function replacements(ctx: OperationContext, row: ClaimRow): ClaimRow[] {
   );
 }
 
+function newestDate(rows: readonly ClaimRow[]) {
+  return rows.reduce<string | null>((date, c) => c.valid_time && (!date || c.valid_time > date) ? c.valid_time : date, null);
+}
+
 // IDs distinguish even equal display values from different evidence. Keep other files' IDs off the wire.
 function reviewToken(row: ClaimRow, prior: ClaimRow[]) {
   const state = (c: ClaimRow) => [c.id, c.version_id, c.subject_type, c.subject_id, c.predicate,
-    c.object_entity_id, c.object_kind, c.object_value, c.status, c.decided_at];
+    c.object_entity_id, c.object_kind, c.object_value, c.status, c.valid_time, c.decided_at];
   return sha256(JSON.stringify([state(row), prior.map(state)]));
 }
 
@@ -180,7 +185,8 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       fileId: row.file_id, fileName: fileName(row.file_id), versionId: row.version_id,
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
-      status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces,
+      status: row.status, decidedBy: row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
+      ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'review' && row.status === 'suggested' ? { reviewToken: await reviewToken(row, prior) } : {}),
     });
@@ -191,7 +197,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
 /** A file's claims worth showing: this version's open ones, and everything decided. */
 async function fileClaims(ctx: OperationContext, fileId: string, currentVersion?: string) {
   const rows = ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE file_id = ? AND status <> 'superseded'
+    `SELECT * FROM graph_claims WHERE file_id = ? AND (status <> 'superseded' OR ${historyClaim})
         AND NOT (predicate = 'mentions' AND status = 'suggested')
       ORDER BY CASE status WHEN 'suggested' THEN 0 WHEN 'accepted' THEN 1 ELSE 2 END, subject_type, subject_id, predicate, id`,
     [fileId],
@@ -328,16 +334,24 @@ export const graphHandlers = {
       const key = `${subjectType}|${subjectId}|${c.predicate}|${objectEntity ?? ''}|${objectValue ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const same = ctx.sql.query<{ status: string; file_id: string; version_id: string }>(
-        `SELECT status, file_id, version_id FROM graph_claims
+      const same = ctx.sql.query<{ status: string; file_id: string; version_id: string; decided_by: string | null }>(
+        `SELECT status, file_id, version_id, decided_by FROM graph_claims
           WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND COALESCE(object_entity_id, '') = ? AND COALESCE(object_value, '') = ?
-            AND status IN ('accepted', 'rejected')`,
+            AND (status IN ('accepted', 'rejected') OR ${historyClaim})`,
         [subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? ''],
       );
       // This version, already decided: a re-run asks nothing new.
       if (same.some((s) => s.file_id === input.fileId && s.version_id === input.versionId)) continue;
-      const status = same.some((s) => s.status === 'accepted') ? 'accepted' : same.length ? 'rejected' : 'suggested';
-      const decidedBy = status === 'accepted' ? 'auto:corroborates' : status === 'rejected' ? 'auto:rejected-before' : null;
+      // A person kept this value as history. Only older evidence inherits that choice.
+      const historical = changeable(c.predicate) && same.some(s => s.decided_by?.startsWith('earlier:'));
+      const earlier = historical && validTime && ctx.sql.query<{ found: number }>(
+        `SELECT 1 AS found FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
+          AND status = 'accepted' AND valid_time > ? LIMIT 1`, [subjectType, subjectId, c.predicate, validTime],
+      ).length > 0;
+      const status = same.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
+        : same.some(s => s.status === 'rejected') && !historical ? 'rejected' : 'suggested';
+      const decidedBy = status === 'accepted' ? 'auto:corroborates' : status === 'superseded' ? 'auto:earlier'
+        : status === 'rejected' ? 'auto:rejected-before' : null;
       ctx.sql.exec(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_entity_id, object_kind, object_value,
           file_id, version_id, quote, confidence, extracted_by, valid_time, ingest_time, status, decided_by, decided_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -363,55 +377,68 @@ export const graphHandlers = {
     const file = ctx.sql.query<{ state: string; current_version_id: string }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
     // Validate the entire selection before writing anything, including every extra file.
-    const sources = new Map<string, string>();
     const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
-    if (input.sourceFiles && (!input.expected || input.sourceFiles.length !== input.claimIds.length ||
-        input.sourceFiles[0] !== input.fileId)) throw conflict();
-    if (input.expected) {
-      if (input.expected.length !== input.claimIds.length) throw conflict();
-      const singles = new Set<string>();
-      let statement: string | undefined;
-      for (const [i, id] of input.claimIds.entries()) {
-        const source = input.sourceFiles?.[i] ?? input.fileId;
-        let version = file.current_version_id;
-        if (input.sourceFiles) {
-          assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(source)));
-          assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(source)));
-          const current = ctx.sql.query<{ current_version_id: string }>(
-            "SELECT current_version_id FROM drive_files WHERE id = ? AND state = 'live'", [source],
-          )[0];
-          if (!current) throw conflict();
-          version = current.current_version_id;
-        }
-        const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [id, source])[0];
-        if (!row || row.status !== 'suggested' || !needsReview(row.predicate) || row.version_id !== version ||
-            input.expected[i] !== await reviewToken(row, replacements(ctx, row))) throw conflict();
-        if (input.sourceFiles) {
-          const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_kind, row.object_value]);
-          statement ??= key;
-          if (key !== statement || sources.has(id)) throw conflict();
-          sources.set(id, source);
-        } else if (input.decision === 'accept' && predicateById(row.predicate)?.cardinality === 'single') {
-          const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate]);
-          if (singles.has(key)) throw conflict();
-          singles.add(key);
-        }
+    const { expected, sourceFiles, claimIds, decision } = input;
+    if ((decision === 'earlier' || input.replaceCurrent || sourceFiles) && !expected) throw conflict();
+    if (sourceFiles && (sourceFiles.length !== claimIds.length || sourceFiles[0] !== input.fileId)) throw conflict();
+    if (expected && expected.length !== claimIds.length) throw conflict();
+    const readable = readability(ctx);
+    const selection = new Map<string, ClaimRow>();
+    const singles = new Set<string>();
+    let statement: string | undefined;
+    for (const [i, id] of claimIds.entries()) {
+      const source = sourceFiles?.[i] ?? input.fileId;
+      let version = file.current_version_id;
+      if (sourceFiles) {
+        assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(source)));
+        assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(source)));
+        const current = ctx.sql.query<{ current_version_id: string }>(
+          "SELECT current_version_id FROM drive_files WHERE id = ? AND state = 'live'", [source],
+        )[0];
+        if (!current) throw conflict();
+        version = current.current_version_id;
       }
+      const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [id, source])[0];
+      if (!row || row.status === 'superseded' || !needsReview(row.predicate)) {
+        if (expected) throw conflict();
+        continue;
+      }
+      // A legacy reversal of a rejection can replace a current fact too.
+      const prior = replacements(ctx, { ...row, status: 'suggested' });
+      if (expected && (row.status !== 'suggested' || row.version_id !== version ||
+          expected[i] !== await reviewToken(row, prior) || selection.has(id))) throw conflict();
+      const order = dateOrder(row.valid_time, newestDate(prior));
+      if (decision === 'earlier' && (!changeable(row.predicate) || !prior.length)) throw conflict();
+      if (decision !== 'reject' && prior.length) {
+        for (const old of prior) if (!(await readable(old.file_id))) throw conflict();
+        if (decision === 'accept' && !input.replaceCurrent && (order === 'older' || (sourceFiles && claimIds.length > 1)))
+          throw substratError('conflict', 'Review the document dates and explicitly choose whether to replace the current value.');
+      }
+      if (sourceFiles) {
+        const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate, row.object_entity_id,
+          row.object_kind, row.object_value, prior.length ? order : null]);
+        statement ??= key;
+        if (key !== statement) throw conflict();
+      } else if (decision === 'accept' && predicateById(row.predicate)?.cardinality === 'single') {
+        const key = JSON.stringify([row.subject_type, row.subject_id, row.predicate]);
+        if (singles.has(key) && !selection.has(id)) throw conflict();
+        singles.add(key);
+      }
+      selection.set(id, row);
     }
     const now = ctx.now();
     let changed = 0;
-    for (const claimId of new Set(input.claimIds)) {
-      const row = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ? AND file_id = ?', [claimId, sources.get(claimId) ?? input.fileId])[0];
-      // A claim about a replaced version is history, not a question; one from another file is not this file's to decide.
-      if (!row || row.status === 'superseded' || !needsReview(row.predicate)) continue;
-      const target = input.decision === 'accept' ? 'accepted' : 'rejected';
+    for (const [claimId, row] of selection) {
+      const target = decision === 'earlier' ? 'superseded' : decision === 'accept' ? 'accepted' : 'rejected';
+      const reviewer = decision === 'earlier' ? 'earlier:' + ctx.principal : ctx.principal;
       if (row.status === target) continue;
-      ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [target, ctx.principal, now, claimId]);
+      ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [target, reviewer, now, claimId]);
       changed++;
-      if (target !== 'accepted') continue;
+      if (target === 'rejected') continue;
       // A statement accepted about an entity makes the entity real.
       const ids = [row.subject_type === 'entity' ? row.subject_id : null, row.object_entity_id].filter((id): id is string => !!id);
       for (const id of ids) ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [id]);
+      if (decision === 'earlier') continue;
       // One value at a time: the accepted value it differs from becomes history.
       if (predicateById(row.predicate)?.cardinality === 'single') {
         ctx.sql.exec(`UPDATE graph_claims SET status = 'superseded', decided_by = ?, decided_at = ?
@@ -686,11 +713,16 @@ export const graphHandlers = {
 
     // An open suggestion whose statement someone already decided, in any document: decided, as
     // recording it fresh would have done.
+    // Earlier decisions move with either endpoint, but never participate in settling current facts.
+    const historical = new Set(ctx.sql.query<ClaimRow>(
+      `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
+        AND status = 'superseded' AND decided_by LIKE 'earlier:%'`, [keep.id, keep.id],
+    ).map(tripleKey));
     const byTriple = new Map<string, ClaimRow[]>();
     for (const c of live()) byTriple.set(tripleKey(c), [...(byTriple.get(tripleKey(c)) ?? []), c]);
     for (const group of byTriple.values()) {
       const accepted = group.some((c) => c.status === 'accepted');
-      const rejected = group.some((c) => c.status === 'rejected');
+      const rejected = !historical.has(tripleKey(group[0]!)) && group.some((c) => c.status === 'rejected');
       if (!accepted && !rejected) continue;
       for (const c of group) {
         if (c.status === 'suggested') settle(c, accepted ? 'accepted' : 'rejected', accepted ? 'auto:corroborates' : 'auto:rejected-before');
@@ -710,6 +742,11 @@ export const graphHandlers = {
       if (new Set(group.map(value)).size < 2) continue;
       const latest = [...group].sort((a, b) => (b.valid_time ?? '').localeCompare(a.valid_time ?? '') || b.ingest_time.localeCompare(a.ingest_time) || b.id.localeCompare(a.id))[0]!;
       for (const c of group) if (value(c) !== value(latest)) settle(c, 'superseded', 'merge:older');
+    }
+
+    for (const c of live()) {
+      if (c.status !== 'suggested' || !historical.has(tripleKey(c)) || !changeable(c.predicate)) continue;
+      if (dateOrder(c.valid_time, newestDate(replacements(ctx, c))) === 'older') settle(c, 'superseded', 'auto:earlier');
     }
 
     // The merged rows point at the one kept, and so does anything that was merged into them.

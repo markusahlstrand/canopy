@@ -13,9 +13,9 @@ import {
   Button, Checkbox, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, Input, Tabs, TabsContent, TabsList, TabsTrigger,
 } from '@canopy/ui';
 import { DocumentReadings } from './document-readings';
-import { type DocumentReading, needsReview, nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
+import { type GraphDecision, keptEarlier, reviewOptions, type DocumentReading, needsReview, nameKey, predicateById, reviewGroups, reviewSections, reviewSelection } from '@canopy/scope-drive/spec/model';
 import {
-  decideGraphClaims, extractEntities, fileGraph, graphEntities, graphEntity, graphSuggestions, mergeGraphEntities,
+  currentSite, decideGraphClaims, extractEntities, fileGraph, graphEntities, graphEntity, graphSuggestions, mergeGraphEntities,
   type GraphClaim, type GraphConnection, type GraphEntity, type GraphEntitySummary,
 } from './api';
 import { EntityExtractionContext } from './ai-label';
@@ -47,6 +47,7 @@ function NodeText({ node, selfFileId }: { node: Node; selfFileId?: string }) {
 
 /** One statement, with the words it was read from and how sure the model was. */
 export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: GraphClaim; selfFileId?: string; showFile?: boolean }) {
+  const site = currentSite();
   return (
     <div className="min-w-0 space-y-0.5">
       <p className="leading-snug">
@@ -58,22 +59,39 @@ export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: Grap
         {[
           claim.predicate !== 'mentions' && claim.confidence !== null && claim.status === 'suggested' ? `${Math.round(claim.confidence * 100)}% extraction confidence` : null,
           claim.replacementUnavailable ? 'Current evidence unavailable' : null,
-          claim.replaces.length ? `replaces ${claim.replaces.join(', ')}` : null,
+          claim.validTime ? 'Document date ' + claim.validTime : claim.replaces.length ? 'Document date unknown' : null,
+          claim.replaces.length ? `Current: ${[...new Set(claim.replaces)].join(', ')} (${claim.currentValidTime ?? 'date unknown'})` : null,
           claim.decidedBy === 'auto:corroborates' ? 'also in another document' : null,
           showFile && claim.fileName ? `in ${claim.fileName}` : null,
         ].filter(Boolean).join(' · ')}
+        {claim.currentDocuments && claim.subject.kind === 'entity' && site && (
+          <> · <a href={'/v2/memory/entity?' + new URLSearchParams({ space: site, id: claim.subject.entity.id })}>
+            {claim.currentDocuments} {claim.currentDocuments === 1 ? 'document' : 'documents'}
+          </a></>
+        )}
       </p>
     </div>
   );
 }
 
-function DecideButtons({ disabled, blocked, onAccept, onReject }: { disabled: boolean; blocked?: boolean | undefined; onAccept: () => void; onReject: () => void }) {
+function DecideButtons({ disabled, claim, onDecide }: { disabled: boolean; claim: GraphClaim; onDecide: (decision: GraphDecision) => void }) {
+  const options = reviewOptions(claim);
+  const blocked = disabled || claim.replacementUnavailable || (options.conflict && !claim.reviewToken);
   return (
-    <div className="flex shrink-0 gap-1">
-      <Button type="button" size="sm" variant="outline" disabled={disabled || blocked} aria-label="Accept" onClick={onAccept}>Accept</Button>
-      <Button type="button" size="sm" variant="ghost" disabled={disabled} aria-label="Reject" onClick={onReject}>Reject</Button>
+    <div className="flex flex-wrap gap-1">
+      {options.earlier && <Button type="button" size="sm" variant={options.recommendEarlier ? 'default' : 'outline'}
+        disabled={blocked} onClick={() => onDecide('earlier')}>Was true earlier</Button>}
+      <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={() => onDecide('accept')}>
+        {options.conflict ? 'Replace current' : 'Accept'}
+      </Button>
+      <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => onDecide('reject')}>Reject</Button>
     </div>
   );
+}
+
+function guardFor(rows: GraphClaim[], decision: GraphDecision) {
+  if (!rows.every(c => c.reviewToken)) return undefined;
+  return { expected: rows.map(c => c.reviewToken!), ...(rows.length === 1 && decision === 'accept' && rows[0]!.replaces.length ? { replaceCurrent: true } : {}) };
 }
 
 const message = (e: unknown, fallback: string) => (e instanceof Error ? e.message || fallback : String(e));
@@ -100,9 +118,9 @@ export function FileGraphPanel({ fileId, versionId }: { fileId: string; versionI
   }, [fileId, versionId]);
   useEffect(() => { setReadings([]); setClaims(null); setNotice(null); void load(); }, [load]);
 
-  const decide = async (ids: string[], decision: 'accept' | 'reject') => {
+  const decide = async (rows: GraphClaim[], decision: GraphDecision) => {
     setBusy(true); setError(null);
-    try { setClaims((await decideGraphClaims(fileId, ids, decision)).claims); } catch (e) { setError(message(e, 'That did not work.')); } finally { setBusy(false); }
+    try { setClaims((await decideGraphClaims(fileId, rows.map(c => c.id), decision, guardFor(rows, decision))).claims); } catch (e) { setError(message(e, 'That did not work.')); } finally { setBusy(false); }
   };
   const find = async () => {
     setBusy(true); setError(null);
@@ -110,6 +128,7 @@ export function FileGraphPanel({ fileId, versionId }: { fileId: string; versionI
   };
 
   const open = claims?.filter((c) => c.status === 'suggested' && needsReview(c.predicate)) ?? [];
+  const earlier = claims?.filter(keptEarlier) ?? [];
   const known = claims?.filter((c) => c.status === 'accepted') ?? [];
   const values = <DocumentReadings readings={readings} className="mt-4 space-y-2 border-t pt-3 text-sm" />;
   if (!extraction && claims !== null && !claims.length && !error) return values;
@@ -134,20 +153,21 @@ export function FileGraphPanel({ fileId, versionId }: { fileId: string; versionI
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-medium">Suggested ({open.length})</p>
-              {canWrite && open.length > 1 ? (
-                <Button type="button" size="sm" variant="outline" disabled={busy || open.some(c => c.replacementUnavailable)} onClick={() => void decide(open.map((c) => c.id), 'accept')}>Accept all</Button>
+              {canWrite && open.length > 1 && !open.some(c => c.replaces.length) ? (
+                <Button type="button" size="sm" variant="outline" disabled={busy || open.some(c => c.replacementUnavailable)} onClick={() => void decide(open, 'accept')}>Accept all</Button>
               ) : null}
             </div>
             <ul className="space-y-2">
               {open.map((c) => (
                 <li key={c.id} className="flex items-start justify-between gap-2 rounded border px-2 py-1.5">
                   <ClaimLine claim={c} selfFileId={fileId} />
-                  {canWrite ? <DecideButtons blocked={c.replacementUnavailable} disabled={busy} onAccept={() => void decide([c.id], 'accept')} onReject={() => void decide([c.id], 'reject')} /> : null}
+                  {canWrite ? <DecideButtons claim={c} disabled={busy} onDecide={decision => void decide([c], decision)} /> : null}
                 </li>
               ))}
             </ul>
           </div>
         ) : null}
+        {earlier.length > 0 && <div><p>Was true earlier</p>{earlier.map(c => <ClaimLine key={c.id} claim={c} selfFileId={fileId} />)}</div>}
         {known.length ? (
           <div className="space-y-1">
             <p className="text-xs font-medium">Known</p>
@@ -247,7 +267,7 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
   const statements = useMemo(() => reviewGroups(claims ?? []), [claims]);
   const groups = reviewSections(statements);
 
-  const decide = async (fileId: string, ids: string[], decision: 'accept' | 'reject', guard?: {sourceFiles:string[];expected:string[]}) => {
+  const decide = async (fileId: string, ids: string[], decision: GraphDecision, guard?: Parameters<typeof decideGraphClaims>[3]) => {
     setBusy(true); setError(null);
     try {
       await decideGraphClaims(fileId, ids, decision, guard);
@@ -277,17 +297,17 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
                 const fileId = first.fileId;
                 if (repeated) {
                   const selected = reviewSelection(list);
-                  const submit = (decision: 'accept' | 'reject') => selected && decide(selected.fileId, selected.claimIds, decision,
-                    { sourceFiles: selected.sourceFiles, expected: selected.expected });
+                  const submit = (decision: GraphDecision) => selected && decide(selected.fileId, selected.claimIds, decision,
+                    { sourceFiles: selected.sourceFiles, expected: selected.expected, ...(decision === 'accept' && first.replaces.length ? { replaceCurrent: true } : {}) });
                   return <section key={first.id} className="space-y-2">
                     <ClaimLine claim={first} />
                     {list.map(c => <div key={c.id}>
                       {onOpenFile ? <button type="button" onClick={() => onOpenFile(c.fileId)}>{c.fileName ?? 'Document'}</button> : c.fileName}
-                      {c.canWrite === false && ' · Read only'}
+                      {c.validTime && ' · ' + c.validTime}{c.canWrite === false && ' · Read only'}
                       {c.id !== first.id && c.quote && !predicateById(c.predicate)?.sensitive && <p>“{c.quote}”</p>}
                     </div>)}
                     {selected ? <><small>Applies to {selected.claimIds.length} writable documents.</small>
-                      <DecideButtons blocked={first.replacementUnavailable} disabled={busy} onAccept={() => void submit('accept')} onReject={() => void submit('reject')} /></> : <small>Read only</small>}
+                      <DecideButtons claim={first} disabled={busy} onDecide={submit} /></> : <small>Read only</small>}
                   </section>;
                 }
                 return (
@@ -301,13 +321,13 @@ export function SuggestionsDialog({ open, onOpenChange, onOpenFile }: { open: bo
                         <span className="truncate">{list[0]!.fileName ?? 'Document'}</span>
                       </button>
                     ) : <span className="truncate text-xs font-medium">{list[0]!.fileName ?? 'Document'}</span>}
-                    {list.length > 1 ? <Button type="button" size="sm" variant="outline" disabled={busy || list.some(c => c.canWrite === false || c.replacementUnavailable)} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept')}>Accept all {list.length}</Button> : null}
+                    {list.length > 1 && !list.some(c => c.replaces.length) ? <Button type="button" size="sm" variant="outline" disabled={busy || list.some(c => c.canWrite === false || c.replacementUnavailable)} onClick={() => void decide(fileId, list.map((c) => c.id), 'accept', guardFor(list, 'accept'))}>Accept all {list.length}</Button> : null}
                   </div>
                   <ul className="space-y-2">
                     {list.map((c) => (
                       <li key={c.id} className="flex items-start justify-between gap-2 rounded border px-2 py-1.5">
                         <ClaimLine claim={c} selfFileId={fileId} />
-                        <DecideButtons blocked={c.replacementUnavailable} disabled={busy || c.canWrite === false} onAccept={() => void decide(fileId, [c.id], 'accept')} onReject={() => void decide(fileId, [c.id], 'reject')} />
+                        <DecideButtons claim={c} disabled={busy || c.canWrite === false} onDecide={decision => void decide(fileId, [c.id], decision, guardFor([c], decision))} />
                       </li>
                     ))}
                   </ul>
