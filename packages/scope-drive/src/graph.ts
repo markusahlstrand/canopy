@@ -358,6 +358,8 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   const value = object.kind === 'entity' ? null : object.value;
   // Adding a source cannot implicitly replace a single value or duplicate this version's evidence.
   const single = predicateById(fact.predicate)?.cardinality === 'single';
+  // Keep the same-version duplicate guard literal. Only confirmed spellings
+  // supported by evidence readable to this caller share a current value.
   const equivalents = fact.predicate === 'address' && value
     ? (await addressBook(ctx, readable).group(value)).spellings : [];
   const samePerson = original?.subject_type === kind && original.subject_id === id;
