@@ -91,7 +91,7 @@ function Proposal({
       <wa-button
         key="earlier"
         variant={recommendEarlier ? 'brand' : 'neutral'}
-        disabled={disabled || !ready}
+        disabled={disabled || !ready || !proposal.reviewToken}
         onClick={() => decide('earlier', [proposal])}
       >
         Was true earlier
@@ -144,6 +144,9 @@ function Proposal({
             <Evidence key={item.id} space={space} claim={item} sourceOnly among={[proposal, ...sources.slice(1)]} />
           ))}
         </>
+      )}
+      {canWrite && earlier && !conflict && !proposal.replacementUnavailable && (
+        <small>“Was true earlier” saves this in history without setting a current value.</small>
       )}
       <Identifier space={space} claim={sources?.find(c => c.canWrite && c.reviewToken) ?? proposal} writable={canWrite && !disabled} />
       {proposal.replacementUnavailable && (
