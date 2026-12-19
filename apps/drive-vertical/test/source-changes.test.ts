@@ -207,7 +207,7 @@ describe('a change that does not go through', () => {
     await expect(w.invoke('create-folder', { parentId: ROOT_FOLDER_ID, name: 'b.txt' })).rejects.toThrow('Pick another name');
     await expect(w.invoke('move-folder', { folderId: box, parentId: inner })).rejects.toThrow('inside itself');
     await expect(w.invoke('rename-folder', { folderId: big, name: 'Bigger' })).rejects.toThrow('holds 41 files and folders. One with more than 40 has to be renamed on the storage itself');
-    expect(await w.invoke('folder-contents', { folderId: big })).toEqual({ files: 41, folders: 0, copies: 41, objects: 41 });
+    expect(await w.invoke('folder-contents', { folderId: big })).toEqual({ files: 41, folders: 0, copies: 41, objects: 41, here: false, seen: expect.any(String) });
     expect((await w.asks()).length).toBe(asked);
 
     await w.invoke('rename-folder', { folderId: box, name: 'Crate' });
@@ -254,7 +254,7 @@ describe('delete', () => {
     const w = await space({ 'Docs/': '', 'Docs/a.txt': 'a', 'Docs/Deep/b.txt': 'b', 'c.txt': 'c' });
     const docs = await w.folderAt('Docs'), copies = [(await w.file('a.txt', 'Docs')).id, (await w.file('b.txt', 'Docs/Deep')).id];
     const { cursor } = await w.scope.invoke<{ cursor: string }>('drive/changes', { limit: 100 });
-    expect(await w.invoke('folder-contents', { folderId: docs })).toEqual({ files: 2, folders: 1, copies: 2, objects: 2 });
+    expect(await w.invoke('folder-contents', { folderId: docs })).toEqual({ files: 2, folders: 1, copies: 2, objects: 2, here: false, seen: expect.any(String) });
     await w.invoke('delete-folder', { folderId: docs });
     await w.deliver();
     expect(await w.changes()).toEqual([]);
@@ -289,7 +289,10 @@ describe('delete', () => {
     expect((await w.changes()).map((c) => [c.state, c.error])).toEqual([['failed', expect.stringContaining('was not deleted')], ['failed', expect.stringContaining('was not deleted')]]);
     expect(await w.trash()).toEqual([]);
     await w.sweep();
-    for (const { id } of await w.changes()) await w.invoke('answer-source-change', { changeId: id, answer: 'retry' });
+    for (const { id, kind, entityId } of await w.changes()) {
+      const seen = kind === 'folder' ? (await w.scope.invoke<{ seen: string }>('drive/folder-contents', { folderId: entityId })).seen : undefined;
+      await w.invoke('answer-source-change', { changeId: id, answer: 'retry', seen });
+    }
     await w.deliver();
     expect(w.keys()).toEqual([]);
   });
@@ -314,8 +317,8 @@ describe('delete', () => {
 it('makes a folder, also one inside another, and only where the name is free', async () => {
   const w = await space({ 'a.txt': 'a' });
   const answer = await w.invoke('create-folder', { parentId: ROOT_FOLDER_ID, name: ' Cafe\u0301 ' });
-  expect(answer).toMatchObject({ name: 'Café', change: { op: 'create-folder', state: 'sending', entityId: null } });
-  expect(await w.paths()).toEqual(['a.txt']);
+  expect(answer).toMatchObject({ name: 'Café', change: { op: 'create-folder', state: 'sending', entityId: answer.id } });
+  expect(await w.paths()).toEqual(['Café/', 'a.txt']);
   await w.deliver();
   expect(await w.paths()).toEqual(['Café/', 'a.txt']);
   await w.invoke('create-folder', { parentId: await w.folderAt('Café'), name: 'In' });

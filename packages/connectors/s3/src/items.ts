@@ -38,7 +38,7 @@ export class NameTaken extends ConnectorRefusal {
   readonly taken = true;
 }
 /** `more`: this delivery did its share and kept what it learned; the same request again does the next. */
-export interface S3DispatchResult { more: boolean }
+export interface S3DispatchResult { more: boolean; /** The folder asked for was there already, holding what Canopy had not read. */ existed?: boolean }
 const DONE: S3DispatchResult = { more: false }, MORE: S3DispatchResult = { more: true };
 
 export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: { journalOperation: string } & S3Options): Promise<S3DispatchResult> {
@@ -48,7 +48,7 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
   const req = s3ItemsPayload.parse(event.payload).request;
   try {
     if (req.op === 'delete') return await deleteItems(io, req.items);
-    if (req.op === 'mkdir') return await makeFolder(io, cleanRel(req.path, 'folder')).then(() => DONE);
+    if (req.op === 'mkdir') return { ...DONE, existed: await makeFolder(io, cleanRel(req.path, 'folder')) };
     const from = cleanRel(req.from, 'source'), to = cleanRel(req.to, 'target');
     return await (req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to));
   } catch (e) {
@@ -205,7 +205,8 @@ async function idFor(io: Io, key: string) {
 
 // ── new folder ───────────────────────────────────────────────────────────────
 
-async function makeFolder(io: Io, path: string): Promise<void> {
+/** Answers whether a folder by that name already held something Canopy has not read. */
+async function makeFolder(io: Io, path: string): Promise<boolean> {
   const key = `${io.prefix}${path}/`;
   if (await objectAt(io, key.slice(0, -1))) throw new NameTaken(`A file called '${path}' already exists in the bucket`);
   try {
@@ -214,9 +215,15 @@ async function makeFolder(io: Io, path: string): Promise<void> {
     // Already there is what was asked for.
     if (!(e instanceof S3Error && e.status === 412)) throw e;
   }
+  const gone = await goneOf(io);
+  let existed = false;
+  for (const o of (await io.client.list({ prefix: key, maxKeys: 10 })).objects) {
+    if (o.key !== key && !isGhost(gone, o.key, o, now(io)) && !(await stateOf(io, o.key))) { existed = true; break; }
+  }
   await noteGone(io, [], [key]);
   const held = await stateOf(io, key);
   await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io) });
+  return existed;
 }
 
 // ── delete ───────────────────────────────────────────────────────────────────
