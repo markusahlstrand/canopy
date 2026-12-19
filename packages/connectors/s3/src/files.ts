@@ -22,6 +22,8 @@
  * - **Deletes land only on an answer about that item.** A held item the pass never presented is
  *   checked on its own: a one-key listing for a folder, and for a file a `HEAD` whose 404 such a
  *   listing confirms, since a 404 alone may be a proxy's. Never the pass's silence.
+ * - **A file the vertical refuses** (another file has its name, say) is kept in {@link Refused} with the
+ *   reason, shown on its folder, and tried again by each pass. The rest of the space goes on.
  * - **Writes.** `s3.files-requested` is the shared `fileSourceWriteRequest`, and all three conflict
  *   modes hold: `fail` and `rename` are create-only PUTs (`If-None-Match: *`), and `replace` writes
  *   over an object only when its content is one Canopy wrote or copied and it has not changed since
@@ -41,12 +43,14 @@ import {
   fileSourceChange,
   fileSourceUpsertAnswer,
   fileSourceWriteRequest,
+  isScopeGateRefusal,
   type DomainEvent,
   type FileSourceChange,
 } from '@substrat-run/contracts';
 import { connectorUploadBody, ConnectorRefusal, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { NotStorageError, S3Error, type S3Client, type S3Head, type S3Object } from './client.js';
 import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
+import { sha256Hex } from './sigv4.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
 
@@ -83,6 +87,8 @@ export const FOLDER_VERIFY_PER_CHECK = 10;
 export const MAX_MOVE_OBJECTS = 40;
 /** Objects one delivery of a folder delete removes; a bigger folder finishes over retries. */
 export const DELETES_PER_CALL = 80;
+/** More items newly refused in one pass than this is not about the items: the sync fails as a whole. */
+export const MAX_REFUSED = 50;
 /** Names `rename` tries before it gives up. */
 const MAX_RENAME = 20;
 /** The metadata header (after `x-amz-meta-`) that says which write made an object. */
@@ -94,6 +100,7 @@ const BINDING = 's3:binding';
 const ITEM = 's3:item:';
 /** Durable (through the journal operation): new key → the item id it carries over. */
 const MOVES = 's3:moves';
+const REFUSED = 's3:refused';
 
 interface Binding {
   prefix: string;
@@ -111,6 +118,26 @@ interface Pass {
   changes: number;
   /** Keys whose path the vertical cannot hold (an empty, `.` or `..` segment). */
   skipped: number;
+  /** Items newly refused in this pass. */
+  refused?: number;
+}
+
+/** What the vertical refused to take, by key, and the warning last sent to each folder. */
+interface Refused {
+  /** The prefix the paths are relative to. */
+  prefix: string;
+  items: Record<string, RefusedItem>;
+  /** By the folder's item id, `''` for the top. Null when a folder check may have changed the warning and a sweep must confirm it. */
+  told: Record<string, string | null>;
+  noticeRevision?: string;
+}
+interface RefusedItem {
+  path: string;
+  error: string;
+  /** When it was last refused: one older than a finished pass is of an object that pass did not find. */
+  at: string;
+  /** The content that was refused, already uploaded: trying it again costs no download. */
+  content?: { version: string; file: string; attachment: AttachmentPick };
 }
 
 type AttachmentPick = { id: string; filename: string; contentType: string; size: number; sha256: string };
@@ -176,6 +203,7 @@ export function normalizePrefix(folder: string): string {
 const validSegment = (s: string) => s.trim().length > 0 && s !== '.' && s !== '..' && !s.includes('\\');
 const validPath = (path: string) => path.split('/').every(validSegment);
 const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
 /** `Report.pdf` + `2` → `Report (2).pdf`. */
@@ -277,6 +305,28 @@ export interface S3FolderCheck {
   missing?: true;
   /** Set when this folder's check failed: the bucket's own words. */
   error?: string;
+  /** What in this folder the vertical refused, for the people who read it. */
+  notice?: string;
+}
+
+/**
+ * The vertical's operation that records how a folder's check went (`{ folderId, changes, notice }`),
+ * and the id of the space's top folder. With it a refused file is shown on its folder and the sync
+ * carries on; without it nobody would see the refusal, so it fails the sync.
+ */
+export interface S3ShowRefused { operation: string; rootFolderId: string; revisionKey?: string }
+/** What a vertical gives the sync. */
+export type S3SyncConfig = { journalOperation: string; showRefused?: S3ShowRefused } & S3Options;
+
+/** A refusal about one item, not the call: the vertical would not take it as it is. */
+const aboutTheItem = (error: unknown) => !isScopeGateRefusal(error) && ['conflict', 'validation_failed'].includes(errorCodeOf(error) ?? '');
+/** The vertical's reason, for the people who read the folder. */
+function refusalText(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error);
+  if (text.includes('stale source content')) return "Canopy has a version that did not come from the storage, so the storage's was not put over it";
+  if (text.includes('source file name is occupied')) return 'another file in Canopy has this name';
+  if (text.includes('source folder path is occupied')) return 'another folder in Canopy has this name, so nothing in this one was updated';
+  return text.slice(0, 200);
 }
 
 /**
@@ -286,14 +336,14 @@ export interface S3FolderCheck {
 export async function checkS3FoldersContext(
   ctx: ScopedConnectionContext,
   paths: string[],
-  config: { journalOperation: string } & S3Options,
+  config: S3SyncConfig,
 ): Promise<S3FolderCheck[]> {
   return (await syncS3Context(ctx, { ...config, folders: paths })).folders ?? [];
 }
 
 export async function syncS3Context(
   ctx: ScopedConnectionContext,
-  config: { journalOperation: string } & S3Options & { pageSize?: number; maxDownloads?: number; maxVerify?: number; folders?: string[] },
+  config: S3SyncConfig & { pageSize?: number; maxDownloads?: number; maxVerify?: number; folders?: string[] },
 ): Promise<S3SyncResult> {
   const prefix = prefixOf(ctx);
   const io: Io = { ctx, client: clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), config), prefix, journalOperation: config.journalOperation, options: config };
@@ -324,34 +374,145 @@ export async function syncS3Context(
     else items.delete(key);
   };
 
-  const ensureFolder = async (path: string): Promise<void> => {
+  // ── refused items ──
+  const storedRefused = (await ctx.state.get(REFUSED)) as Refused | undefined;
+  const refused: Refused = storedRefused?.prefix === prefix ? storedRefused : { prefix, items: {}, told: {} };
+  /** Keep a refusal of this item alone; any other error is the call's, and is thrown again. */
+  const refuse = (key: string, path: string, error: unknown, content?: RefusedItem['content']) => {
+    if (!config.showRefused || !aboutTheItem(error)) throw error;
+    if (!refused.items[key]) pass.refused = (pass.refused ?? 0) + 1;
+    if ((pass.refused ?? 0) > MAX_REFUSED) throw error;
+    refused.items[key] = { path, error: refusalText(error), at: nowOf(config).toISOString(), ...(content ? { content } : {}) };
+  };
+  /** The bucket presented this held item, so the pass must not ask whether it was deleted. */
+  const present = async (key: string) => {
+    const held = items.get(key);
+    if (held && held.seenIn !== pass.id) await put(key, { ...held, seenIn: pass.id });
+  };
+  /** The id of the folder that shows an item's refusal: its own, or the nearest above it that has landed. */
+  const shownOn = (path: string): string => {
+    for (let dir = dirOf(path); dir; dir = dirOf(dir)) {
+      const folder = items.get(`${prefix}${dir}/`);
+      if (folder && !folder.previousPath) return folder.itemId;
+    }
+    return '';
+  };
+  const noticeOf = (folder: string): string | undefined => {
+    const here = Object.values(refused.items).filter((item) => shownOn(item.path) === folder);
+    if (!here.length) return undefined;
+    return `${here.length === 1 ? '1 item was' : `${here.length} items were`} not updated. ${here.map((i) => `${baseName(i.path)}: ${i.error}`).join('; ')}`.slice(0, 500);
+  };
+  const landFolder = (entry: ItemEntry, previousPath: string | null) => land({
+    change: 'upsert', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'folder', path: entry.path, name: entry.name,
+    previousPath, size: null, contentType: null, lastModifiedAt: null, webUrl: null, content: null,
+  });
+  /** Tell each folder what changed about its refused items, and keep them. A folder check answers for `checked` itself. */
+  const settleRefused = async (checked: ReadonlySet<string> = new Set()) => {
+    const show = config.showRefused;
+    const any = () => Object.keys(refused.items).length > 0 || Object.keys(refused.told).length > 0;
+    if (show && any()) {
+      if (show.revisionKey) {
+        // The vertical drops its warnings when the space is connected anew: they are then all told again.
+        const revision = (await readJournal<string>(io, show.revisionKey)) ?? undefined;
+        if (revision !== refused.noticeRevision) {
+          refused.told = {};
+          if (revision) refused.noticeRevision = revision;
+          else delete refused.noticeRevision;
+        }
+      }
+      for (const folder of new Set([...Object.keys(refused.told), ...Object.values(refused.items).map((item) => shownOn(item.path))])) {
+        const notice = noticeOf(folder);
+        if (checked.has(folder) || refused.told[folder] === notice) continue;
+        const entry = folder ? [...items.values()].find((e) => e.kind === 'folder' && e.itemId === folder && !e.previousPath) : undefined;
+        if (!folder || entry) {
+          try {
+            // Landing a folder again changes nothing and answers which one it is.
+            const folderId = entry ? fileSourceUpsertAnswer.parse(await landFolder(entry, null)).entity?.entityId : show.rootFolderId;
+            if (!folderId) continue;
+            await ctx.invoke(show.operation, { folderId, changes: 0, notice: notice ?? null, noticeOnly: true });
+          } catch (error) {
+            if (!aboutTheItem(error)) throw error;
+            continue; // told at the next sync instead
+          }
+        }
+        if (notice) refused.told[folder] = notice;
+        else delete refused.told[folder];
+      }
+    }
+    if (any()) await ctx.state.put(REFUSED, refused);
+    else if (storedRefused) await ctx.state.put(REFUSED, null);
+  };
+
+  /** Folders this call could not land. What they hold has nowhere to go, and waits with them. */
+  const blocked = new Set<string>();
+  /** Land a folder and the ones above it; false when one of them was refused. */
+  const ensureFolder = async (path: string): Promise<boolean> => {
     const key = `${prefix}${path}/`;
     const held = items.get(key);
-    if (held?.seenIn === pass.id && !held.previousPath) return;
-    const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-    if (parent) await ensureFolder(parent);
+    if (held?.seenIn === pass.id && !held.previousPath) return true;
+    const parent = dirOf(path);
+    if (blocked.has(path) || (parent && !(await ensureFolder(parent)))) {
+      await present(key);
+      return false;
+    }
     const entry: ItemEntry = { kind: 'folder', itemId: idOf(key), path, name: baseName(path), attachmentId: null, seenIn: pass.id };
     if (!held || held.previousPath) {
-      await land({ change: 'upsert', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'folder', path, name: entry.name, previousPath: held?.previousPath ?? null, size: null, contentType: null, lastModifiedAt: null, webUrl: null, content: null });
+      try {
+        await landFolder(entry, held?.previousPath ?? null);
+      } catch (error) {
+        refuse(key, path, error);
+        blocked.add(path);
+        await present(key);
+        return false;
+      }
       changes++;
     }
     const { previousPath: _landed, ...rest } = { ...held, ...entry };
     await put(key, rest);
+    delete refused.items[key];
+    return true;
   };
 
   let downloads = 0;
   const maxDownloads = config.maxDownloads ?? (config.folders ? FOLDER_DOWNLOADS_PER_CALL : SYNC_DOWNLOADS_PER_CALL);
   const backup = backupOf(ctx);
+  /** How far {@link tryFile} got with a file the vertical then refused. */
+  interface Attempt { landed?: ItemEntry; content?: RefusedItem['content'] }
   /**
-   * Land one object; false (and nothing done) when its bytes would go over this call's budget.
+   * Land one object and the folder it is in; false (and nothing done) when its bytes would go over
+   * this call's budget. A refusal of this file alone is kept, and the sync carries on.
+   */
+  const landFile = async (obj: S3Object, path: string): Promise<boolean> => {
+    const { key } = obj, dir = dirOf(path), attempt: Attempt = {};
+    if (dir && !(await ensureFolder(dir))) {
+      await present(key);
+      return true;
+    }
+    try {
+      if (!(await tryFile(obj, path, attempt))) return false;
+      delete refused.items[key];
+    } catch (error) {
+      refuse(key, path, error, errorCodeOf(error) === 'conflict' ? attempt.content : undefined);
+      const held = items.get(key);
+      if (attempt.landed) {
+        // The vertical has the file at this path, so a later delete must reach it. Its content is still
+        // what was held, and nothing here may say that the object's own was read: a save would trust that.
+        const { etag: _unread, ...fresh } = attempt.landed;
+        const { previousPath: _landed, ...known } = held ?? fresh;
+        await put(key, { ...known, path, name: baseName(path), seenIn: pass.id });
+      } else await present(key);
+    }
+    return true;
+  };
+  /**
    *
    * Bytes are copied in only for a file a backup folder holds. Any other file lands with
    * `content: null`: the space lists it, and its content stays in the bucket. A copy taken while
    * its folder was backed up stays as long as it is the bucket's current content; once the object
    * changes outside a backup folder, the new content stays in the bucket too.
    */
-  const landFile = async (obj: S3Object, path: string): Promise<boolean> => {
-    const held = items.get(obj.key);
+  const tryFile = async (obj: S3Object, path: string, attempt: Attempt): Promise<boolean> => {
+    const held = items.get(obj.key), before = refused.items[obj.key];
     // A server that lists no ETag still shows an edit by its size and date.
     const version = obj.etag || `${obj.size}@${obj.lastModified}`;
     const tooLarge = obj.size > FILE_SOURCE_MAX_FILE_BYTES;
@@ -374,16 +535,33 @@ export async function syncS3Context(
       await put(obj.key, { ...rest, path, name: baseName(path), seenIn: pass.id });
       return true;
     }
-    const echo = held?.echo && held.etag === version ? held.echo : undefined;
+    let echo = held?.echo && held.etag === version ? held.echo : undefined;
+    let bytes: Uint8Array | null = null;
+    // Without an ETag on both sides only the content tells the vertical's own write from an edit. The
+    // write tag does not: an edit behind S3's back, on the NAS itself, may leave it in place.
+    if (held?.echo && !echo && (!obj.etag || !held.etag) && held.echo.size === obj.size) {
+      if (downloads >= maxDownloads) return false;
+      downloads++;
+      bytes = await io.client.get(obj.key, obj.etag, obj.size, obj.lastModified);
+      if (!bytes) {
+        // Gone or changed since the listing: the next pass asks again.
+        await present(obj.key);
+        return true;
+      }
+      if ((await sha256Hex(bytes)) === held.echo.sha256) echo = held.echo;
+    }
     // The vertical's own write is already in its storage, so it lands as the content wherever it is.
     const atSource = !tooLarge && !echo && !copy;
     const download = !tooLarge && !echo && !atSource;
-    if (download && downloads >= maxDownloads) return false;
+    const again = before?.content?.version === version ? before.content : undefined;
+    if (download && !bytes && !again && downloads >= maxDownloads) return false;
     const name = baseName(path);
     const contentType = contentTypeOf(name);
     const entry: ItemEntry = {
       kind: 'file', itemId: idOf(obj.key), path, name, etag: version, size: obj.size,
-      attachmentId: atSource ? null : held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
+      // Its own write that another content has replaced by now is still what the vertical shows, until
+      // that content lands: the next `content` replaces it.
+      attachmentId: atSource ? null : held?.echo?.id ?? held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
       ...(atSource ? { atSource: true } : {}),
     };
     const answer = await land({
@@ -392,15 +570,20 @@ export async function syncS3Context(
       // `null`: the bytes stay in the bucket, so the copy the space held (if any) is no longer current.
       content: tooLarge ? 'too-large' : atSource ? null : 'follows',
     });
-    changes++;
+    attempt.landed = entry;
+    // Tried again after a refusal, it is a change only once all of it lands.
+    if (!before) changes++;
     let copied = false;
     const target = fileSourceUpsertAnswer.safeParse(answer);
     if (target.success && target.data.entity) entry.file = target.data.entity.entityId;
     if (!tooLarge && !atSource && target.success && target.data.entity) {
-      let attachment: AttachmentPick | null = echo ?? null;
+      const file = target.data.entity.entityId;
+      let attachment: AttachmentPick | null = echo ?? (again?.file === file ? again.attachment : null);
       if (!attachment) {
-        downloads++;
-        const bytes = await io.client.get(obj.key, obj.etag, obj.size);
+        if (!bytes) {
+          downloads++;
+          bytes = await io.client.get(obj.key, obj.etag, obj.size, obj.lastModified);
+        }
         // Gone or changed since the listing: the verify step, or the next pass, answers about it.
         if (bytes) {
           const record = await ctx.attachments.upload({
@@ -410,6 +593,7 @@ export async function syncS3Context(
         }
       }
       if (attachment) {
+        if (!echo) attempt.content = { version, file, attachment };
         // The content that is current at the vertical: its own write when one is pending, else what
         // landed last. A call that failed after landing forgot what it landed, so the vertical's word
         // on that comes first; content it says a person wrote is never named here.
@@ -423,11 +607,13 @@ export async function syncS3Context(
     // Bytes that could not be read were not copied. With the new ETag beside the old attachment the
     // entry would say they were; without it the next sync asks for them again.
     if (download && !copied) delete entry.etag;
+    if (before) changes++;
     await put(obj.key, entry);
     return true;
   };
 
   const save = async (patch: Partial<Binding>) => {
+    await settleRefused();
     Object.assign(binding, patch);
     await ctx.state.put(BINDING, binding);
   };
@@ -443,6 +629,7 @@ export async function syncS3Context(
     if (e.kind === 'file' ? objects.some((o) => o.key === key) : objects.length > 0) return;
     await land({ change: 'delete', connectionId: ctx.connection.id, itemId: e.itemId, kind: e.kind, path: e.path, name: e.name, reason: 'deleted' });
     await put(key, null);
+    delete refused.items[key];
     changes++;
   };
 
@@ -450,7 +637,6 @@ export async function syncS3Context(
   // The pass keeps its cursor: a check lands only what it lists, and is never saved as progress.
   if (config.folders) {
     const checks: S3FolderCheck[] = [];
-    const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
     for (const path of config.folders) {
       const before = changes;
       if (path && !validPath(path)) { checks.push({ path, changes: 0, complete: true, missing: true }); continue; }
@@ -470,7 +656,6 @@ export async function syncS3Context(
             const rel = obj.key.slice(prefix.length);
             // The folder's own marker object (`path/`): the folder itself, not a child of it.
             if (!rel || rel.endsWith('/') || !validPath(rel)) continue;
-            if (path) await ensureFolder(path);
             if (!(await landFile(obj, rel))) { stopped = true; break; }
             presented.add(obj.key);
           }
@@ -485,12 +670,25 @@ export async function syncS3Context(
           const gone = [...items.entries()].filter(([key, e]) => !e.previousPath && dirOf(e.path) === path && e.path !== path && !presented.has(key)).map(([key]) => key);
           for (const key of gone.slice(0, FOLDER_VERIFY_PER_CHECK)) await verifyHeld(key);
           complete = gone.length <= FOLDER_VERIFY_PER_CHECK;
+          // Of one never held there is only the warning to take away.
+          for (const [key, item] of Object.entries(refused.items)) if (dirOf(item.path) === path && !presented.has(key) && !items.has(key)) delete refused.items[key];
         }
         checks.push({ path, changes: changes - before, complete });
       } catch (err) {
         checks.push({ path, changes: changes - before, complete: false, error: err instanceof Error ? err.message : String(err) });
       }
     }
+    const answered = new Set<string>();
+    for (const check of checks) {
+      const folder = check.path ? items.get(`${prefix}${check.path}/`)?.itemId : '';
+      if (folder === undefined || !check.complete) continue;
+      const notice = noticeOf(folder);
+      if (notice) check.notice = notice;
+      // The caller sends the answer after this returns, and it may not arrive: the next sweep confirms it.
+      if (notice || refused.told[folder] !== undefined) refused.told[folder] = null;
+      answered.add(folder);
+    }
+    await settleRefused(answered);
     return { changes, complete: true, folders: checks };
   }
 
@@ -511,15 +709,11 @@ export async function syncS3Context(
         pass.startAfter = obj.key;
         continue;
       }
-      const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
       if (isFolder) await ensureFolder(path);
-      else {
-        if (parent) await ensureFolder(parent);
-        if (!(await landFile(obj, path))) {
-          pass.changes += changes;
-          await save({ pass });
-          return { changes, complete: false };
-        }
+      else if (!(await landFile(obj, path))) {
+        pass.changes += changes;
+        await save({ pass });
+        return { changes, complete: false };
       }
       pass.startAfter = obj.key;
     }
@@ -554,6 +748,8 @@ export async function syncS3Context(
     for (const key of settled) delete moves[key];
     await writeJournal(io, MOVES, moves);
   }
+  // Each object still there was refused again by this pass; what it did not find has nothing to show.
+  for (const [key, item] of Object.entries(refused.items)) if (item.at < pass.startedAt && !items.has(key)) delete refused.items[key];
   delete binding.pass;
   await save({ lastSync: { syncedAt: nowOf(config).toISOString(), changes: pass.changes, skipped: pass.skipped } });
   return { changes, complete: true };
@@ -645,7 +841,7 @@ async function isKnown(io: Io, key: string, head: S3Head, file: string | undefin
   for (const id of new Set([tagged, landed])) {
     const ours = id ? await ownAttachment(io, id) : null;
     if (!ours || ours === 'other' || ours.body.length !== head.size) continue;
-    there ??= await io.client.get(key, head.etag || undefined, head.size);
+    there ??= await io.client.get(key, head.etag || undefined, head.size, head.lastModified);
     if (!there) throw new Error(`'${key}' changed in the bucket while it was being read; trying again`);
     if (sameBytes(ours.body, there)) return true;
   }
