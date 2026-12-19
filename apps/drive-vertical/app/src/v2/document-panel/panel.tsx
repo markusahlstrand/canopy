@@ -188,10 +188,23 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
   const read = useRead(space, reads.getFile({ fileId: target.fileId }));
   const panel = useDocPanel()!;
   const inDocuments = useLocation().section === 'documents';
-  // Another document starts on its preview.
-  const [view, setView] = useState<{ file: string; tab: Tab; seen: Tab[] }>({ file: '', tab: 'Preview', seen: [] });
+  // Another document starts on its preview, and so does another fact of the same one: its quote is there.
   const key = target.space + ' ' + target.fileId;
-  const { tab, seen } = view.file === key ? view : { tab: 'Preview' as Tab, seen: [] as Tab[] };
+  const from = (target.versionId ?? '') + ' ' + (target.claimId ?? '');
+  const [view, setView] = useState<{ file: string; from: string; tab: Tab; seen: Tab[] }>({
+    file: key,
+    from,
+    tab: 'Preview',
+    seen: [],
+  });
+  const now =
+    view.file !== key
+      ? { file: key, from, tab: 'Preview' as Tab, seen: [] }
+      : view.from !== from
+        ? { ...view, from, tab: 'Preview' as Tab }
+        : view;
+  if (now !== view) setView(now);
+  const { tab, seen } = now;
   const { error, loading } = read;
   const data = read.data?.file ? read.data : undefined;
   const file = data?.file;
@@ -277,7 +290,7 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
                 key={t}
                 type="button"
                 aria-pressed={t === tab}
-                onClick={() => setView({ file: key, tab: t, seen: seen.includes(t) ? seen : [...seen, t] })}
+                onClick={() => setView({ ...now, tab: t, seen: seen.includes(t) ? seen : [...seen, t] })}
               >
                 {t}
               </button>

@@ -15,11 +15,25 @@ const Context = createContext<ReturnType<typeof useDraftStore> | null>(null);
 function useDraftStore() {
   const [values, set] = useState<Store>(() => new Map());
   useLeaveWarning(values.size > 0);
-  return { values, set };
+  // Not unsaved text, so leaving is not warned about.
+  const [kept, keep] = useState<Map<string, unknown[]>>(() => new Map());
+  return { values, set, kept, keep };
 }
 export function FileDrafts({ children }: { children: ReactNode }) {
   const store = useDraftStore();
   return <Context.Provider value={store}>{children}</Context.Provider>;
+}
+
+/**
+ * What outlives a file's sections: the ways to undo what was corrected from them. It is changed by function,
+ * so an answer that arrives after its section has gone still lands.
+ */
+export function useKept<T>(space: Space, id: string) {
+  const { kept, keep } = useContext(Context)!;
+  const key = JSON.stringify([space.site.slug, id]);
+  const change = (next: (all: T[]) => T[]) =>
+    keep((previous) => new Map(previous).set(key, next((previous.get(key) ?? []) as T[])));
+  return [(kept.get(key) ?? []) as T[], change] as const;
 }
 
 // Breadcrumbs, history and filters unmount individual file panels. Only

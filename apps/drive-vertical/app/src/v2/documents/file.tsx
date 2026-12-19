@@ -1,5 +1,5 @@
 import { Identifier } from '../memory/identifier';
-import { Corrections, EditFact, SourceActions } from '../memory/corrections';
+import { Corrections, EditFact, SourceActions, type Receipt } from '../memory/corrections';
 import { dateLabel, label } from '../memory/evidence';
 import { keptEarlier, predicateById } from '@canopy/scope-drive/spec/model';
 import { DocumentReadings } from '../../document-readings';
@@ -13,7 +13,7 @@ import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
-import { useFileDraft } from './drafts';
+import { useFileDraft, useKept } from './drafts';
 import { Loading, ReadError } from '../ui';
 import { Pages } from './pages';
 import { Preview } from './preview';
@@ -453,10 +453,11 @@ export function FileFacts({ space, file, version, canWrite }: Props) {
   const graph = useRead(space, reads.fileGraph({ fileId }));
   const [adding, add] = useState<{ fileId: string; versionId: string }>();
   const editable = canWrite && graph.data?.canWrite && !graph.error && version;
+  const receipts = useKept<Receipt>(space, fileId);
   return (
     <details className="panel" open={opened || undefined}>
       <summary>Facts from this document</summary>
-      <Corrections key={fileId}>
+      <Corrections key={fileId} held={receipts}>
         <ReadError space={space} name="Graph" error={graph.error} />
         {adding && adding.fileId === fileId ? (
           <EditFact

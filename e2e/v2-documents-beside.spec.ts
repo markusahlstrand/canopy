@@ -139,6 +139,9 @@ test('details are a tab away, and unsaved text outlives swapping, resizing and c
     await expect(tab(page, 'Preview')).toHaveAttribute('aria-pressed', 'true');
     await tab(page, 'Comments').click();
     await expect(panel(page).getByLabel('New comment')).toHaveValue('');
+    // Going back to the first starts on its preview too.
+    await link(page, 'Budget.xlsx').click();
+    await expect(tab(page, 'Preview')).toHaveAttribute('aria-pressed', 'true');
   }
   await panel(page).getByRole('button', { name: 'Close' }).click();
   await link(page, 'Budget.xlsx').click();
