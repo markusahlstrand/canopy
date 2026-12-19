@@ -617,7 +617,7 @@ export const deleteComment = (fileId: string, commentId: string) => call(`/files
 export interface FileCategory { id: string | null; confidence: number | null; source: 'ai' | 'person'; versionId: string | null }
 /** A send to the space's source still out, and how its last try went. */
 /** `waiting`: held until someone signs the space in to its source again; it then goes by itself. */
-export interface SourceSend { state: 'sending' | 'failed' | 'waiting'; error: string | null; failedAt: string | null; attempts: number; provider?: string; /** The unsent version is in the file's history; restoring it sends it, a retry can't. */ inHistory?: boolean }
+export interface SourceSend { state: 'sending' | 'failed' | 'waiting'; error: string | null; failedAt: string | null; attempts: number; provider?: string; /** The unsent version is in the file's history; restoring it sends it, a retry can't. */ inHistory?: boolean; /** Nothing was heard of it for too long: it may be there. */ unconfirmed?: boolean }
 export interface FileOrigin { flowId: string; sourceScope: string; sourceFileId: string; createdAt: string }
 export interface FileDetails {
   fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean;

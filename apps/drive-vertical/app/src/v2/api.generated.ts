@@ -407,7 +407,7 @@ export interface DriveClient {
    *
    * `POST /source/changes/{changeId}` — `drive/answer-source-change`
    */
-  answerSourceChange(input: { changeId: string; answer: "retry" | "dismiss"; name?: string; confirm?: "delete-for-good" }): Promise<{ change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } | null }>;
+  answerSourceChange(input: { changeId: string; answer: "retry" | "dismiss"; name?: string; confirm?: "delete-for-good" }): Promise<{ change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } | null }>;
 
   /**
    * Read the space's calendar between two dates
@@ -442,7 +442,7 @@ export interface DriveClient {
    *
    * `POST /folders/{parentId}/folders` — `drive/create-folder`
    */
-  createFolder(input: { parentId: string; name: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  createFolder(input: { parentId: string; name: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Start a project in the space
@@ -498,7 +498,7 @@ export interface DriveClient {
    *
    * `DELETE /folders/{folderId}` — `drive/delete-folder`
    */
-  deleteFolder(input: { folderId: string; confirm?: "delete-for-good" }): Promise<{ id: string; change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  deleteFolder(input: { folderId: string; confirm?: "delete-for-good" }): Promise<{ id: string; change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Remove a project, keeping its tasks, list and folder
@@ -554,7 +554,7 @@ export interface DriveClient {
    *
    * `GET /files/{fileId}/details` — `drive/file-details`
    */
-  fileDetails(input: { fileId: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string; inHistory?: boolean } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
+  fileDetails(input: { fileId: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string; inHistory?: boolean; unconfirmed?: boolean } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
 
   /**
    * Read the graph claims read from a file
@@ -832,14 +832,14 @@ export interface DriveClient {
    *
    * `POST /files/{fileId}/move` — `drive/move-file`
    */
-  moveFile(input: { fileId: string; folderId: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  moveFile(input: { fileId: string; folderId: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Move a folder into another folder
    *
    * `POST /folders/{folderId}/move` — `drive/move-folder`
    */
-  moveFolder(input: { folderId: string; parentId: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  moveFolder(input: { folderId: string; parentId: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Whether the caller may manage the people in this space
@@ -888,14 +888,14 @@ export interface DriveClient {
    *
    * `PATCH /files/{fileId}` — `drive/rename-file`
    */
-  renameFile(input: { fileId: string; name: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  renameFile(input: { fileId: string; name: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Rename a folder and re-derive the paths beneath it
    *
    * `PATCH /folders/{folderId}` — `drive/rename-folder`
    */
-  renameFolder(input: { folderId: string; name: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  renameFolder(input: { folderId: string; name: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Reorder a task's steps
@@ -1007,7 +1007,7 @@ export interface DriveClient {
    *
    * `GET /source/changes` — `drive/source-changes`
    */
-  sourceChanges(input: Record<string, never>): Promise<{ changes: ({ id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean })[] }>;
+  sourceChanges(input: Record<string, never>): Promise<{ changes: ({ id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean })[] }>;
 
   /**
    * What to buy in one store
@@ -1035,7 +1035,7 @@ export interface DriveClient {
    *
    * `DELETE /files/{fileId}` — `drive/trash-file`
    */
-  trashFile(input: { fileId: string; confirm?: "delete-for-good" }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  trashFile(input: { fileId: string; confirm?: "delete-for-good" }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean } }>;
 
   /**
    * Take a link off a task
@@ -1063,7 +1063,7 @@ export interface DriveClient {
    *
    * `PATCH /files/{fileId}/details` — `drive/update-file-details`
    */
-  updateFileDetails(input: { fileId: string; description: string; labels: string[]; expectedRevision: number; expectedVersionId?: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string; inHistory?: boolean } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
+  updateFileDetails(input: { fileId: string; description: string; labels: string[]; expectedRevision: number; expectedVersionId?: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string; inHistory?: boolean; unconfirmed?: boolean } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
 
   /**
    * Change a project, or its notes

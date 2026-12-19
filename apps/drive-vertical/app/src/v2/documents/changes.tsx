@@ -34,19 +34,21 @@ async function isMade(space: Space, change: SourceChange) {
 /**
  * The changes asked of a connected space's source: those on their way, the failed ones nobody has answered,
  * and those seen to finish while this page was open. A page asks once and hands the answer down.
+ * `uploading`: the file on this page is on its way there, so ask for that too.
  */
-export function useChanges(space: Space, connected: boolean) {
+export function useChanges(space: Space, connected: boolean, uploading = false) {
   const active = useActive();
   const data = useReads(connected ? [space] : [], reads.sourceChanges({}))[0]?.data;
   const list = data?.changes ?? [];
   const [done, setDone] = useState<SourceChange[]>([]);
   const seen = useRef<SourceChange[]>([]);
   const sending = list.some((change) => change.state === 'sending');
+  const asking = sending || uploading;
   useEffect(() => {
-    if (!sending || !active) return;
+    if (!asking || !active) return;
     const timer = setInterval(() => space.refresh(), ASK_AGAIN_MS);
     return () => clearInterval(timer);
-  }, [space, sending, active]);
+  }, [space, asking, active]);
   useEffect(() => {
     if (!data) return;
     const before = seen.current.filter((change) => change.state === 'sending');
@@ -74,32 +76,38 @@ export function useChanges(space: Space, connected: boolean) {
 }
 export type Changes = ReturnType<typeof useChanges>;
 
-const said: Record<SourceChange['op'], Record<'doing' | 'done' | 'not', (c: SourceChange) => string>> = {
+const said: Record<SourceChange['op'], Record<'doing' | 'done' | 'not' | 'then', (c: SourceChange) => string>> = {
   'create-folder': {
     doing: (c) => `Making the folder “${c.name}”`,
     done: (c) => `Made the folder “${c.name}”`,
     not: (c) => `The folder “${c.name}” was not made`,
+    then: () => 'It is made',
   },
   rename: {
     doing: (c) => `Renaming “${c.name}” to “${c.newName}”`,
     done: (c) => `Renamed “${c.name}” to “${c.newName}”`,
     not: (c) => `“${c.name}” was not renamed to “${c.newName}”`,
+    then: (c) => `It is renamed to “${c.newName}”`,
   },
   move: {
     doing: (c) => `Moving “${c.name}”`,
     done: (c) => `Moved “${c.name}”`,
     not: (c) => `“${c.name}” was not moved`,
+    then: () => 'It is moved',
   },
   delete: {
     doing: (c) => `Deleting “${c.name}”`,
     done: (c) => `Deleted “${c.name}”`,
     not: (c) => `“${c.name}” was not deleted`,
+    then: () => 'It is deleted',
   },
 };
 /** Beside the file or folder in the list. */
 export function changeNote(change?: SourceChange) {
   if (!change) return '';
   if (change.state === 'failed') return change.canRetry ? `${change.op === 'rename' ? 'Rename' : change.op === 'move' ? 'Move' : 'Delete'} failed` : '';
+  if (change.waiting)
+    return `${change.op === 'rename' ? `Rename to ${change.newName}` : change.op === 'move' ? 'Move' : 'Delete'} waits for the upload`;
   return change.op === 'rename' ? `Renaming to ${change.newName}…` : change.op === 'move' ? 'Moving…' : 'Deleting…';
 }
 
@@ -135,6 +143,13 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
             <>
               <strong>{said[change.op].not(change)}.</strong> {change.error}
             </>
+          ) : change.waiting ? (
+            <>
+              <strong>
+                “{change.name}” is still uploading. {said[change.op].then(change)} when the storage has it.
+              </strong>{' '}
+              The upload is being tried again: {change.error}
+            </>
           ) : (
             <>
               <strong>{said[change.op].doing(change)}.</strong> The storage has not done it yet and is being asked again:{' '}
@@ -165,7 +180,7 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
               </wa-button>
             )}
             <wa-button size="small" appearance="plain" disabled={busy} onClick={() => answer('dismiss')}>
-              {failed ? 'Dismiss' : 'Stop trying'}
+              {failed ? 'Dismiss' : change.waiting ? 'Cancel' : 'Stop trying'}
             </wa-button>
           </div>
         )}
@@ -188,11 +203,42 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
   );
 }
 
+/** Changes kept until their files have been uploaded: what will happen, and the way to call it off. */
+function Waiting({ space, list, may }: { space: Space; list: SourceChange[]; may: boolean }) {
+  const { run, busy, status } = useWrite(space);
+  const first = list[0]!;
+  return (
+    <>
+      <span className="row">
+        {list.length === 1
+          ? `“${first.name}” is still uploading. ${said[first.op].then(first)} when the storage has it.`
+          : `${list.length} changes wait for their files to finish uploading.`}
+        {may && (
+          <wa-button
+            size="small"
+            appearance="plain"
+            disabled={busy}
+            onClick={() =>
+              void run(['cancel', ...list.map(({ id }) => id)], async () => {
+                for (const { id } of list) await space.client(crypto.randomUUID()).answerSourceChange({ changeId: id, answer: 'dismiss' });
+              })
+            }
+          >
+            {list.length === 1 ? 'Cancel' : 'Cancel them'}
+          </wa-button>
+        )}
+      </span>
+      {status}
+    </>
+  );
+}
+
 /** What is on its way to the space's storage, what did not work, and what has just been done. */
 export function ChangeStatus({ space, changes, can, only }: { space: Space; changes: Changes; can: Abilities; only?: string }) {
   const about = (change: SourceChange) => !only || change.entityId === only;
   const list = changes.list.filter(about);
-  const going = list.filter((change) => change.state === 'sending' && !change.error);
+  const going = list.filter((change) => change.state === 'sending' && !change.error && !change.waiting);
+  const waiting = list.filter((change) => change.waiting && !change.error);
   const done = changes.done.filter(about);
   return (
     <div className="source-changes">
@@ -207,6 +253,9 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
             <wa-spinner />
             {going.length === 1 ? said[going[0]!.op].doing(going[0]!) : `Making ${going.length} changes`} on the storage…
           </span>
+        )}
+        {waiting.length > 0 && (
+          <Waiting space={space} list={waiting} may={waiting.every(({ op }) => (op === 'delete' ? can.trash : op === 'create-folder' ? can.create : can[op]))} />
         )}
         {done.length > 0 && (
           <span className="row">

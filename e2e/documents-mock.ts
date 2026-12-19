@@ -26,7 +26,7 @@ export type Mock = {
   contents?: Record<string, { files: number; folders: number; copies: number; objects: number }>;
   trash?: { id: string; name: string; current_version_id?: string }[];
   /** The file page's last send to the source. */
-  send?: { state: string; error: string | null; attempts: number };
+  send?: { state: string; error: string | null; attempts: number; unconfirmed?: boolean } | null;
 };
 export type Change = {
   id: string;
@@ -42,6 +42,8 @@ export type Change = {
   error: string | null;
   taken: boolean;
   canRetry: boolean;
+  /** Kept until the file's upload has arrived. */
+  waiting: boolean;
 };
 export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Change => ({
   id: 'c-' + over.op + '-' + over.name,
@@ -55,6 +57,7 @@ export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Cha
   error: null,
   taken: false,
   canRetry: over.state === 'failed',
+  waiting: false,
   ...over,
 });
 export const sampleFiles = [

@@ -8,6 +8,8 @@
  *   A change that fails leaves the space as it was, because nothing was changed.
  * - **Nobody is told it is done before it is.** A change is `sending` until the connector says how it
  *   went. One that failed stays, with the reason, until a person tries again or puts it away.
+ * - **One asked for a file still being uploaded waits for it.** It is checked and kept, and goes to the
+ *   source when the file has arrived ({@link askForArrived}). If the upload fails, so does the change.
  * - **A late delivery does nothing.** A connector asks whether its change still stands before it
  *   starts ({@link readChange}); one that was replaced, put away or given up on does not.
  *
@@ -16,7 +18,7 @@
 import { substratError } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
-import { normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite } from './source-send.js';
+import { normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite, sendBegan, sendStands } from './source-send.js';
 import { DELETE_CONFIRMED, segment, type DriveSource, type SourceChange } from '../spec/model.js';
 
 /** The journal keys a connector reads a change from and answers under: one per change. */
@@ -40,6 +42,8 @@ interface Asked {
   /** Its name when this was asked, and the one it is to get. */
   name: string; newName: string | null;
   at: string; heard: string; state: 'sending' | 'failed'; error: string | null; taken?: true; final?: true;
+  /** The file's upload has not arrived yet, and nothing has been asked of the source. */
+  waits?: true;
 }
 /** What a person asks. `to`: the folder it moves to; `name`: its new name. */
 export type Ask =
@@ -98,8 +102,8 @@ const view = (ctx: OperationContext, change: Asked): SourceChange => ({
   id: change.id, op: change.op, kind: change.kind, entityId: change.entityId, parentId: change.parentId, toParentId: change.toParentId,
   name: change.name, newName: change.newName, at: change.at,
   state: isSending(ctx, change) ? 'sending' : 'failed',
-  error: change.error ?? (isSending(ctx, change) ? null : 'The storage did not answer.'),
-  taken: !!change.taken, canRetry: !change.final && !isSending(ctx, change),
+  error: change.error ?? (isSending(ctx, change) ? null : change.waits ? 'The storage never confirmed its upload.' : 'The storage did not answer.'),
+  taken: !!change.taken, canRetry: !change.final && !isSending(ctx, change), waiting: !!change.waits && isSending(ctx, change),
 });
 
 /** The changes on their way, and the failed ones nobody has answered yet. */
@@ -119,7 +123,8 @@ function tell(ctx: OperationContext, ...folders: (string | null)[]) {
 const beingChanged = (name: string) => substratError('conflict', `'${name}', or something in or around it, is being changed on the storage right now. Try again in a moment.`);
 /** Refuse to write at a path while something is being changed there: the write would go to where it no longer is. */
 export function refuseWhileChanging(ctx: OperationContext, path: string) {
-  const busy = changes(ctx).some((change) => isSending(ctx, change) && [change.from, change.to].some((at) => at !== null && contains(at, path)));
+  // One that waits has moved nothing yet, and a newer version is what it then waits for.
+  const busy = changes(ctx).some((change) => isSending(ctx, change) && !change.waits && [change.from, change.to].some((at) => at !== null && contains(at, path)));
   if (busy) throw beingChanged(path.split('/').pop()!);
 }
 
@@ -155,7 +160,7 @@ export function folderContents(ctx: OperationContext, path: string) {
     copies: files.filter((file) => file.current_version_id).length,
     /** What the source counts: each file, and each empty folder, which is an object of its own there. */
     objects: files.length + folders.filter((folder) => folder.empty).length,
-    onlyHere: files.filter((file) => !file.item).length, sending: files.filter((file) => file.sending).length,
+    onlyHere: files.filter((file) => !file.item).length, sending: files.filter((file) => file.sending && sendStands(ctx, file.id) === 'going').length,
   };
 }
 
@@ -181,9 +186,9 @@ const STILL_SENDING = "is still on its way to the storage. Try again when it has
 /**
  * Ask the space's source to make a change. Everything that can be known to fail is refused here,
  * before anything leaves. Answers the change on its way, or null when the source is not concerned:
- * the caller makes it here.
+ * the caller makes it here. `waited`: the one kept for a file that has now arrived.
  */
-export function askForChange(ctx: OperationContext, source: DriveSource, ask: Ask): SourceChange | null {
+export function askForChange(ctx: OperationContext, source: DriveSource, ask: Ask, waited?: Asked): SourceChange | null {
   const { op } = ask, kind: Kind = ask.op === 'create-folder' ? 'folder' : ask.kind;
   refuseUnlessAble(source, op, kind);
   if (ask.op === 'delete') refuseUnconfirmed(ask.confirm);
@@ -192,13 +197,16 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
   const place = ask.op === 'create-folder' ? null : placeOf(ctx, kind, ask.id);
   if (ask.op !== 'create-folder' && !place) throw substratError('not_found', `${kind} not found: ${ask.id}`);
 
+  /** Since when the file has been on its way, for a change that has to wait for it. */
+  let uploading: string | null = null;
   if (kind === 'file' && ask.op !== 'create-folder') {
-    const pending = ctx.sql.query<{ last_error: string | null }>('SELECT last_error FROM drive_source_pending WHERE file_id = ?', [ask.id])[0];
-    if (pending && !pending.last_error) throw substratError('conflict', `'${place!.name}' ${STILL_SENDING}`);
-    if (!atSource(ctx, ask.id, source.connectionId)) {
+    const stands = sendStands(ctx, ask.id);
+    if (stands === 'going') uploading = sendBegan(ctx, ask.id);
+    else if (!atSource(ctx, ask.id, source.connectionId)) {
+      // One that is not confirmed may be there: the connector looks, and deletes it if it is this file's.
+      if (ask.op !== 'delete') throw substratError('conflict', stands === 'unconfirmed' ? `The storage has not confirmed '${place!.name}'. Retry its upload first, then ${ask.op} it.` : `'${place!.name}' is not on the storage yet. Send it first, then ${ask.op} it.`);
       // It never got there, so there is nothing there to change. Canopy's own file can still be deleted.
-      if (ask.op === 'delete') return null;
-      throw substratError('conflict', `'${place!.name}' is not on the storage yet. Send it first, then ${ask.op} it.`);
+      if (stands !== 'unconfirmed') return null;
     }
   }
 
@@ -246,14 +254,53 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
     if (same || !current.has(old.id) || (!isSending(ctx, old) && old.entityId && !placeOf(ctx, old.kind, old.entityId))) forget(ctx, old.id);
   }
   const change: Asked = {
-    id: ulid(), op, kind, connectionId: source.connectionId, folder: normalFolder(source.folder), entityId: ask.op === 'create-folder' ? null : ask.id,
+    id: waited?.id ?? ulid(), op, kind, connectionId: source.connectionId, folder: normalFolder(source.folder), entityId: ask.op === 'create-folder' ? null : ask.id,
     parentId: place?.parentId ?? parent.id, toParentId: ask.op === 'move' ? parent.id : null,
-    from, to, name: place?.name ?? name, newName: place ? newName : null, at: now, heard: now, state: 'sending', error: null,
+    from, to, name: place?.name ?? name, newName: place ? newName : null, at: waited?.at ?? now, heard: now, state: 'sending', error: null,
+    // Given up on when its upload is, so that the two never tell a person different things.
+    ...(uploading ? { waits: true as const, heard: uploading } : {}),
   };
   keep(ctx, change);
-  send(ctx, change, event);
+  if (!uploading) send(ctx, change, event);
   tell(ctx, change.parentId, change.toParentId);
   return view(ctx, change);
+}
+
+const waitingFor = (ctx: OperationContext, fileId?: string) =>
+  changes(ctx).filter((change) => change.waits && isSending(ctx, change) && (!fileId || change.entityId === fileId));
+
+/**
+ * Ask the source for the changes whose file has arrived. Checked as if asked now, since the name may
+ * be taken or the folder gone by now; one that can't be made any more fails with the reason.
+ */
+export function askForArrived(ctx: OperationContext, source: DriveSource | null) {
+  for (const change of source ? waitingFor(ctx) : []) {
+    const id = change.entityId!;
+    if (sendStands(ctx, id)) continue;
+    forget(ctx, change.id);
+    try {
+      if (!atSource(ctx, id, change.connectionId)) throw substratError('conflict', 'Its upload did not reach the storage.');
+      const to = change.toParentId ? folderById(ctx, change.toParentId) : undefined;
+      if (change.op === 'move' && !to) throw substratError('conflict', 'The folder it was to go to is gone.');
+      askForChange(ctx, source!, change.op === 'move' ? { op: 'move', kind: 'file', id, to: to! }
+        : change.op === 'rename' ? { op: 'rename', kind: 'file', id, name: change.newName! } : { op: 'delete', kind: 'file', id, confirm: DELETE_CONFIRMED }, change);
+    } catch (error) {
+      if (!placeOf(ctx, 'file', id)) continue;
+      const { waits: _over, ...rest } = change;
+      keep(ctx, { ...rest, state: 'failed', error: (error instanceof Error ? error.message : String(error)).slice(0, 500) });
+      tell(ctx, change.parentId, change.toParentId);
+    }
+  }
+}
+
+/** The upload a change waits for failed: for good, and the change is over, or the platform tries it again. */
+export function uploadFailed(ctx: OperationContext, fileId: string, error: string, refused: boolean) {
+  for (const change of waitingFor(ctx, fileId)) {
+    const reason = `Its upload did not reach the storage: ${error}`.slice(0, 500);
+    const { waits: _over, ...rest } = change;
+    keep(ctx, refused ? { ...rest, state: 'failed', error: reason } : { ...change, error: reason });
+    tell(ctx, change.parentId, change.toParentId);
+  }
 }
 
 /** The request as a connector that declares `changes` takes it: paths within the space. A rename is a move within one folder. */
@@ -267,7 +314,7 @@ function send(ctx: OperationContext, change: Asked, event: string) {
 /** What a connector reads before it starts: whether the change still stands, and for which folder at the source. */
 export function readChange(ctx: OperationContext, id: string) {
   const change = changes(ctx).find((c) => c.id === id);
-  return { active: !!change && isSending(ctx, change), folder: normalFolder(readSourceRow(ctx)?.folder ?? '') };
+  return { active: !!change && isSending(ctx, change) && !change.waits, folder: normalFolder(readSourceRow(ctx)?.folder ?? '') };
 }
 
 /**
@@ -362,7 +409,7 @@ export function changeById(ctx: OperationContext, id: string) {
 export function takeChange(ctx: OperationContext, id: string, answer: 'retry' | 'dismiss') {
   const change = changeById(ctx, id);
   const sending = isSending(ctx, change);
-  if (sending && (answer === 'retry' || !change.error)) throw substratError('conflict', 'this change is still on its way');
+  if (sending && (answer === 'retry' || (!change.error && !change.waits))) throw substratError('conflict', 'this change is still on its way');
   if (answer === 'retry' && change.final) throw substratError('conflict', 'this change was made: there is nothing to try again');
   return { change, drop: () => { forget(ctx, id); tell(ctx, change.parentId, change.toParentId); } };
 }

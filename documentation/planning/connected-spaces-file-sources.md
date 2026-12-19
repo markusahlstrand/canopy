@@ -232,7 +232,10 @@ read-write one. Where it differs from a3doc:
   `drive/source-write-journal`, written before the copy.
 - **Reads** list the prefix in key order (`start-after` cursor), compare ETags, and are cut into
   calls by a download budget. Deletes land only after a one-key listing of the item, for a file
-  asked only once a `HEAD` found it gone.
+  asked only once a `HEAD` found it gone. Where a `HEAD` is refused, because something in front of the
+  storage passes it on as a `GET` and so breaks its signature, the same is asked with a `GET` of one byte.
+  A refused check is never an answer about the file: it is neither gone nor unchanged, and the sync goes
+  on with the next one. `Range` and `If-Match` on a read are sent unsigned, as a proxy may drop them.
 - **Writes** cover all three conflict modes (create-only PUTs with `If-None-Match: *`, and an
   `x-amz-meta-canopy-write` tag so a retry recognises its own object) plus delete, move and mkdir
   through a second event, `s3.items-requested`, because `fileSourceWriteRequest` only adds files.
@@ -302,6 +305,16 @@ connected space whose connector declares them (`can`, `changes.event`, `limits`)
   app says so after its dialog. The assistant's endpoint never passes it on, so over MCP every such delete
   is refused. Flows and jobs delete nothing. Canopy's own trash, which can be undone, asks for nothing.
 - **Limits come from the declaration** (S3: 40 objects in a folder move, 20 items in one delete).
+- **An upload is done when the storage confirms the write**, not at the next sync: the connector lands the
+  file as soon as its `PUT` is confirmed. A listing from before that (a cached one, or one already being
+  read) neither takes the file away nor brings earlier content back. The other side of this: a file
+  deleted on the storage right after its upload is shown for up to 10 minutes.
+- **A change asked for during the upload waits for it** (`waiting`). Nothing is asked of the source until the
+  file has arrived; then it is checked again and made. It fails with the upload, and can be cancelled.
+  This is for files. A folder that holds a file still uploading is refused until it has arrived.
+- **No upload is on its way for ever.** After 20 minutes without a word it is `unconfirmed`, with Retry, also
+  one left by an earlier version. Retry finds what an earlier try wrote and makes no second copy. Only for
+  sources that are told which version they are sent (`sendsWithVersion`): another could file it twice.
 - **WebDAV refuses** delete, move and new folder in a connected space: it has no way to say "on its way".
 
 Still open for S3: folders made along the way when a file is sent to a path that is not there yet, and

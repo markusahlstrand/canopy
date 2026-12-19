@@ -35,10 +35,10 @@
  * - **One id, one item.** A file moved from `a.txt` keeps `a.txt` as its id, so a new object at that
  *   key is given another ({@link itemIdFor}); it would otherwise be taken for the file that left.
  * - **A listing may be minutes old.** What Canopy itself just removed is not landed again because a
- *   listing still has it ({@link isGhost}), nor is a folder it just made taken away for being absent.
- * - **No echo.** A file written from the vertical is recorded with the vertical's own attachment, so
- *   the sync adopts it by landing that attachment as its content instead of downloading the bytes
- *   it just wrote.
+ *   listing still has it ({@link isGhost}), nor is what it just made taken away for being absent, or
+ *   put back to what it replaced.
+ * - **A write is landed when the storage has taken it** ({@link landWrite}), with the vertical's own
+ *   attachment. No sync has to see it first; the one that does adopts it without a download.
  */
 import { z } from 'zod';
 import {
@@ -107,7 +107,7 @@ export const ITEM = 's3:item:';
 export const MOVES = 's3:moves';
 /** What Canopy just removed here: key (a folder's covers all under it) → when. */
 export const GONE = 's3:gone';
-export type Gone = Record<string, { at: number; etag?: string }>;
+export type Gone = Record<string, { at: number; etag?: string; modified?: string }>;
 const REFUSED = 's3:refused';
 
 interface Binding {
@@ -170,8 +170,10 @@ export interface ItemEntry {
   echo?: AttachmentPick;
   /** Moved through a write and not landed at its new path yet. */
   previousPath?: string;
-  /** A folder Canopy made or moved here, and when: a listing may not have it yet. */
+  /** A folder Canopy made or moved here, or a file it wrote, and when: a listing may not have it yet. */
   madeAt?: number;
+  /** The ETags written over since a listing last agreed: an old listing may still have one of them. */
+  replaced?: string[];
 }
 
 /** New key → the id it carries. `from`: the key it came from; `of` and `copy`: the ETag that was copied, and the copy's own. */
@@ -222,13 +224,18 @@ export function itemIdFor(key: string, items: ReadonlyMap<string, ItemEntry>, mo
 
 /**
  * Is this what Canopy just removed, in an answer from before that? Another ETag, or a later date,
- * makes it something new. A storage whose clock is behind shows a new one when the note runs out.
+ * makes it something new. The very object that was removed (its ETag and its date) is not new,
+ * even where it was made a moment before, or the storage's clock is ahead. A storage whose clock is
+ * behind shows a new one when the note runs out.
  */
 export function isGhost(gone: Gone, key: string, seen: { etag?: string; lastModified: string | null } | null, now: number): boolean {
-  return Object.entries(gone).some(([removed, { at, etag }]) => now - at < STALE_LISTING_MS
-    && (key === removed || (removed.endsWith('/') && key.startsWith(removed)))
-    && !(etag && seen?.etag && etag !== seen.etag)
-    && !(seen?.lastModified && Date.parse(seen.lastModified) + 1000 > at));
+  return Object.entries(gone).some(([removed, { at, etag, modified }]) => {
+    if (now - at >= STALE_LISTING_MS || (key !== removed && !(removed.endsWith('/') && key.startsWith(removed)))) return false;
+    if (etag && seen?.etag && etag !== seen.etag) return false;
+    if (!seen?.lastModified) return true;
+    if (etag && etag === seen.etag && modified && Math.abs(Date.parse(modified) - Date.parse(seen.lastModified)) < 1000) return true;
+    return Date.parse(seen.lastModified) + 1000 <= at;
+  });
 }
 
 // ── naming ───────────────────────────────────────────────────────────────────
@@ -544,8 +551,13 @@ export async function syncS3Context(
    * this call's budget. A refusal of this file alone is kept, and the sync carries on.
    */
   const landFile = async (obj: S3Object, path: string): Promise<boolean> => {
-    const { key } = obj, dir = dirOf(path), attempt: Attempt = {};
+    const { key } = obj, dir = dirOf(path), attempt: Attempt = {}, written = items.get(key);
     if (ghost(key, obj)) return true;
+    // An old listing, with what Canopy has written over since.
+    if (written?.echo && written.replaced?.includes(obj.etag) && nowOf(config).getTime() - (written.madeAt ?? 0) < STALE_LISTING_MS) {
+      await present(key);
+      return true;
+    }
     // Asking whether its move is over costs a request, so it counts as one.
     if (!items.has(key) && moves[key] && downloads++ >= maxDownloads) return false;
     const itemId = await idOf(key);
@@ -601,7 +613,7 @@ export async function syncS3Context(
       await put(obj.key, { ...rest, path, name: baseName(path), seenIn: pass.id });
       return true;
     }
-    let echo = held?.echo && held.etag === version ? held.echo : undefined;
+    let echo = held?.echo && obj.etag && held.etag === version ? held.echo : undefined;
     let bytes: Uint8Array | null = null;
     // Without an ETag on both sides only the content tells the vertical's own write from an edit. The
     // write tag does not: an edit behind S3's back, on the NAS itself, may leave it in place.
@@ -689,7 +701,16 @@ export async function syncS3Context(
     const e = items.get(key);
     if (!e) return;
     if (e.madeAt !== undefined && nowOf(config).getTime() - e.madeAt < STALE_LISTING_MS) return;
-    if (e.kind === 'file' && (await io.client.head(key)) !== null) return;
+    if (e.kind === 'file') {
+      try {
+        if ((await io.client.head(key)) !== null) return;
+      } catch (error) {
+        // Nothing can tell about this one, so it stays as it is until a later pass. Thrown, it would
+        // stop every pass here, and what is new in the bucket would never be listed.
+        if (!(error instanceof S3Error || error instanceof NotStorageError)) throw error;
+        return;
+      }
+    }
     // A HEAD's 404 has no body to show who answered (a tunnel whose service is down says the same),
     // so the delete lands only on a listing, which is S3's own word. The key itself sorts first.
     const { objects } = await io.client.list({ prefix: key, maxKeys: 1 });
@@ -854,6 +875,15 @@ async function ownOrTaken(io: Io, key: string, tag: string) {
   return null;
 }
 
+/** The object an earlier request for this very attachment made, still with its content: a retry adds no second one. */
+async function sameWrite(io: Io, key: string, attachmentId: string, body: Uint8Array) {
+  const head = await io.client.head(key, [WRITE_TAG]);
+  if (!head || head.meta[WRITE_TAG]?.split(':')[1] !== attachmentId || head.size !== body.length) return null;
+  const there = await io.client.get(key, head.etag || undefined, head.size, head.lastModified);
+  if (!there) throw new Error(`'${key}' changed in the bucket while it was being read; trying again`);
+  return sameBytes(there, body) ? head : null;
+}
+
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 /**
@@ -987,7 +1017,7 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
           break;
         } catch (e) {
           if (!(e instanceof S3Error && e.status === 412)) throw e;
-          const own = await ownOrTaken(io, key, tag);
+          const own = (await ownOrTaken(io, key, tag)) ?? (await sameWrite(io, key, f.attachmentId, opened.body));
           if (own) {
             etag = own.etag;
             break;
@@ -1001,14 +1031,43 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
     const key = `${io.prefix}${join(directory, name)}`;
     const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
     const r = opened.record;
-    await io.ctx.state.put(itemKey(key), {
+    if (!etag) {
+      // A server without ETags: its size and date stand for this version, as in a listing.
+      const made = await io.client.head(key, [WRITE_TAG]);
+      if (made?.meta[WRITE_TAG] === tag && made.lastModified) etag = `${made.size}@${made.lastModified}`;
+    }
+    const entry: ItemEntry = {
       kind: 'file', itemId: held?.itemId ?? itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {}), path: join(directory, name), name, size: f.size,
       attachmentId: held?.attachmentId ?? null,
       ...(event.entity ? { file: event.entity.entityId } : {}),
       ...(etag ? { etag } : {}),
       ...(held?.seenIn ? { seenIn: held.seenIn } : {}),
       echo: { id: r.id, filename: r.filename, contentType: r.contentType, size: r.size, sha256: r.sha256 },
-    } satisfies ItemEntry);
+      madeAt: nowOf(io.options).getTime(),
+      replaced: [...(held?.echo ? held.replaced ?? [] : []), ...(held?.etag && held.etag !== etag ? [held.etag] : [])].slice(-10),
+    };
+    await io.ctx.state.put(itemKey(key), entry);
+    if (event.entity) await landWrite(io, entry, entry.echo!, held);
+  }
+}
+
+/**
+ * Tell the vertical that the storage has this write: its file is there from now on, whatever the next
+ * listing says. The entry keeps its `echo`, so the sync that lists it lands the same again, which
+ * changes nothing. What the vertical can't take yet is left to that sync, which says why.
+ */
+async function landWrite(io: Io, entry: ItemEntry, attachment: AttachmentPick, held: ItemEntry | undefined) {
+  const about = { connectionId: io.ctx.connection.id, itemId: entry.itemId, kind: 'file', path: entry.path, name: entry.name };
+  try {
+    const answer = await io.ctx.land<{ current?: { attachmentId?: string | null; landed?: boolean } | null } | null>(fileSourceChange.parse({
+      ...about, change: 'upsert', previousPath: held?.previousPath ?? null, size: attachment.size, contentType: contentTypeOf(entry.name), lastModifiedAt: null, webUrl: null, content: 'follows',
+    }));
+    const current = answer?.current;
+    await io.ctx.land(fileSourceChange.parse({
+      ...about, change: 'content', attachment, replaces: current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null,
+    }));
+  } catch (error) {
+    if (!aboutTheItem(error)) throw error;
   }
 }
 

@@ -85,13 +85,13 @@ const goneOf = async (io: Io) => ((await io.ctx.state.get(GONE)) ?? {}) as Gone;
 const now = (io: Io) => nowOf(io.options).getTime();
 
 /** Remember what was just removed, for a server that goes on listing it, and forget it for what was just made. */
-async function noteGone(io: Io, removed: { key: string; etag?: string | undefined }[], made: string[] = []) {
+async function noteGone(io: Io, removed: { key: string; etag?: string | undefined; lastModified?: string | null | undefined }[], made: string[] = []) {
   const gone = await goneOf(io), at = now(io);
   for (const [key, note] of Object.entries(gone)) if (at - note.at >= STALE_LISTING_MS || made.includes(key)) delete gone[key];
-  for (const { key, etag } of removed) {
+  for (const { key, etag, lastModified } of removed) {
     // A folder's own note covers what was in it.
     if (key.endsWith('/')) for (const under of Object.keys(gone)) if (under.startsWith(key)) delete gone[under];
-    gone[key] = { at, ...(etag ? { etag } : {}) };
+    gone[key] = { at, ...(etag ? { etag } : {}), ...(lastModified ? { modified: lastModified } : {}) };
   }
   await io.ctx.state.put(GONE, Object.keys(gone).length ? gone : null);
 }
@@ -244,7 +244,7 @@ async function deleteItems(io: Io, list: { path: string; kind: 'file' | 'folder'
   for (const [key, seen] of checked) {
     if (seen) await remove(io, key, seen);
     await landRemoved(io, key);
-    await noteGone(io, [{ key, etag: seen?.etag }]);
+    await noteGone(io, [{ key, ...seen }]);
   }
   await forgetMoves(io, (key) => files.some((path) => key === `${io.prefix}${path}`));
   // One budget for all of them; a folder that is gone already costs one look.
@@ -274,7 +274,7 @@ async function deleteFolder(io: Io, path: string, held: Map<string, ItemEntry>, 
     if (seen) await remove(io, key, seen);
     await landRemoved(io, key);
   }
-  await noteGone(io, batch.map(([key, seen]) => ({ key, etag: seen?.etag })));
+  await noteGone(io, batch.map(([key, seen]) => ({ key, ...seen })));
   budget.left -= batch.length;
   if (files.length > batch.length) return MORE;
   // The folders last, the innermost first: one left over can then be asked for again.
@@ -380,7 +380,7 @@ async function moveFile(io: Io, from: string, to: string): Promise<void> {
   const [there, here] = await Promise.all([objectAt(io, src), targetAt(io, src, dst, to)]);
   const finish = async () => {
     const moved = await moveEntry(io, src, dst, to);
-    await noteGone(io, [{ key: src, etag: there?.etag }], [dst]);
+    await noteGone(io, [{ ...there, key: src }], [dst]);
     if (moved) await landEntry(io, dst, moved);
   };
   if (!there) {

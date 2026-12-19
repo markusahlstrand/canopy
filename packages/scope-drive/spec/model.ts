@@ -454,6 +454,8 @@ export const sourceSend = z.object({
   provider: z.string().optional(),
   /** The unsent version is in the file's history, behind the source's own: restoring it sends it, a retry can't. */
   inHistory: z.boolean().optional(),
+  /** Nothing was heard of it for too long: it may be there. A retry makes no second copy. */
+  unconfirmed: z.boolean().optional(),
 });
 
 /** The file a flow copied this one from. */
@@ -532,6 +534,8 @@ export const sourceChange = z.object({
   /** The name is taken at the source: another one would do. */
   taken: z.boolean(),
   canRetry: z.boolean(),
+  /** Kept until the file's own upload has arrived: the source has not been asked yet. */
+  waiting: z.boolean(),
 });
 export type SourceChange = z.infer<typeof sourceChange>;
 /**

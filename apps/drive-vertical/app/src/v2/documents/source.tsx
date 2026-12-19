@@ -4,7 +4,7 @@ import type { Space } from '../data';
 import { SectionLink } from '../ui';
 import { useWrite } from './write';
 type Source = Awaited<ReturnType<DriveClient['getSource']>> & { signIn?: unknown; waiting?: number };
-type Send = { state: string; error: string | null; attempts: number };
+type Send = { state: string; error: string | null; attempts: number; unconfirmed?: boolean };
 export function SourceNote({
   space,
   info,
@@ -62,7 +62,7 @@ export function SourceNote({
       {send?.state === 'sending' && <p role="status">Sending to source…</p>}
       {send?.state === 'failed' && (
         <div role="alert">
-          Send failed · {send.error || 'The source did not accept the file.'}
+          {send.unconfirmed ? send.error : <>Send failed · {send.error || 'The source did not accept the file.'}</>}
           {writable && fileId && !info?.signIn && source?.canUpload && (
             <wa-button
               disabled={busy}

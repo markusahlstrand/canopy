@@ -220,7 +220,7 @@ describe('a change that does not go through', () => {
     expect((await w.save(inBox, 'edited')).status).toBe(409);
     await w.deliver();
     expect((await w.save(await w.file('a.txt', 'Crate'), 'edited')).status).toBe(201);
-    await expect(w.invoke('rename-file', { fileId: inBox.id, name: 'later.txt' })).rejects.toThrow('still on its way to the storage');
+    await expect(w.invoke('rename-folder', { folderId: box, name: 'Chest' })).rejects.toThrow('still on its way to the storage');
     await w.settle();
     expect(w.s3.text('Crate/a.txt')).toBe('edited');
     await w.invoke('rename-file', { fileId: inBox.id, name: 'later.txt' });

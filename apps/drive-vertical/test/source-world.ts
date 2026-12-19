@@ -4,7 +4,7 @@
  * `connectors.ts` wires it. Only the bucket and the platform's relay are fake.
  */
 import { afterEach, it, vi } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -210,10 +210,16 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
     return version ? new Response((await mine.open(version.blob_ref))!.body as BodyInit).text() : null;
   };
   const folderAt = async (path: string) => (await scope.invoke<{ id: string }>('drive/folder-by-path', { path })).id;
-  const downloads = () => s3.calls.filter((c) => c.method === 'GET' && c.key).length;
+  const downloads = () => s3.calls.filter((c) => c.method === 'GET' && c.key && !c.look).length;
   const puts = () => s3.calls.filter((c) => c.method === 'PUT').length;
   /** Deliver and sync, twice: the second pass must find nothing left to do. */
   const settle = async () => { await deliver(); await sweep(); await deliver(); await sweep(); };
-  return { forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, asks, count, person, dispatch, target, store, between };
+  /** Write to the space's own database: rows as an earlier version of the app left them. */
+  const raw = (sql: string, ...values: string[]) => {
+    const file = readdirSync(dir, { recursive: true, encoding: 'utf8' }).find((name) => name.includes(s) && /\.(db|sqlite)$/.test(name))!;
+    const own = new DatabaseSync(join(dir, file));
+    try { own.prepare(sql).run(...values); } finally { own.close(); }
+  };
+  return { raw, forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, asks, count, person, dispatch, target, store, between };
 }
 

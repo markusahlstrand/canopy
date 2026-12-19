@@ -6,6 +6,11 @@
  * except for a bucket with a dot in its name, which breaks the wildcard certificate and goes
  * path-style. A custom `endpoint` (R2, MinIO, Wasabi, B2) is always path-style
  * (`<endpoint>/<bucket>/<key>`), which every one of them serves.
+ *
+ * A proxy in front of the storage may turn a HEAD into a GET, and drop or change `Range` and
+ * `If-Match` on a read. The signature covers the method and the signed headers, so the storage then
+ * refuses the request. Reads therefore send those two unsigned, which SigV4 allows, and never count
+ * on their being honoured; an object whose HEAD is refused is asked about with a GET.
  */
 import { EGRESS_HEADER } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
@@ -111,7 +116,11 @@ export interface ListResult {
  */
 export interface S3Client {
   list(input: ListInput): Promise<ListResult>;
-  /** `metaKeys`: the `x-amz-meta-*` names to read back (a response's headers can only be asked by name). */
+  /**
+   * `metaKeys`: the `x-amz-meta-*` names to read back (a response's headers can only be asked by name).
+   * A refused HEAD says nothing about the object, so a GET of its first byte is asked instead. `null`
+   * is only ever an answer of "not there"; when neither can tell, this throws.
+   */
   head(key: string, metaKeys?: string[]): Promise<S3Head | null>;
   /**
    * `ifMatch`: only the object with this ETag. Changed since (412) reads as `null`, as gone does: an
@@ -210,13 +219,13 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
   /** The bucket's own path prefix on this origin. */
   const base = `${endpointPath.replace(/\/+$/, '')}${pathStyle ? `/${encodeRfc3986(config.bucket)}` : ''}`;
 
-  async function send(method: string, key: string | null, init: { query?: Record<string, string>; headers?: Record<string, string>; body?: Uint8Array } = {}) {
+  async function send(method: string, key: string | null, init: { query?: Record<string, string>; headers?: Record<string, string>; unsigned?: Record<string, string>; body?: Uint8Array } = {}) {
     const path = key === null ? `${base}/` : `${base}/${encodePath(key)}`;
     const query = init.query ?? {};
     const payloadHash = init.body ? await sha256Hex(init.body) : EMPTY_SHA256;
     const headers = await signRequest({ method, host, path: path || '/', query, headers: init.headers ?? {}, payloadHash, credentials: config, now: now() });
     const qs = Object.keys(query).length ? `?${Object.entries(query).map(([k, v]) => `${encodeRfc3986(k)}=${encodeRfc3986(v)}`).join('&')}` : '';
-    return opts.fetch(`${site}${path || '/'}${qs}`, { method, headers, ...(init.body ? { body: init.body } : {}) });
+    return opts.fetch(`${site}${path || '/'}${qs}`, { method, headers: { ...headers, ...init.unsigned }, ...(init.body ? { body: init.body } : {}) });
   }
 
   type Response = Awaited<ReturnType<FetchLike>>;
@@ -264,6 +273,46 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
   /** The object as S3 itself lists it, in one request: the key sorts before any other it begins. */
   const listed = async (key: string) => (await client.list({ prefix: key, maxKeys: 1 })).objects.find((o) => o.key === key);
 
+  const metaOf = (res: Response, names: string[]) => {
+    const meta: Record<string, string> = {};
+    for (const name of names) {
+      const value = header(res, `x-amz-meta-${name}`);
+      if (value !== null) meta[name] = value;
+    }
+    return meta;
+  };
+  /** Leave a body unread: a proxy that dropped the `Range` sends the whole object. */
+  const drop = (res: Response) => (res as { body?: { cancel?: () => Promise<void> } | null }).body?.cancel?.().catch(() => undefined);
+
+  /** What a HEAD says, from a GET of as little as possible. */
+  async function look(key: string, metaKeys: string[]): Promise<S3Head | null> {
+    let res = await send('GET', key, { unsigned: { range: 'bytes=0-0' } });
+    // An empty object has no first byte.
+    if (res.status === 416) { await drop(res); res = await send('GET', key); }
+    if (!res.ok) {
+      const e = await failure(res, 'GET');
+      if (isGone(e)) return null;
+      throw e;
+    }
+    await drop(res);
+    if (Number(header(res, 'age') ?? 0) > 0) {
+      throw new NotStorageError(res.status, 'Something in front of the storage, such as a proxy, answered with an earlier copy of this file, so Canopy could not check it. Turn caching off there for the storage’s address.');
+    }
+    const etag = unquote(header(res, 'etag') ?? ''), lastModified = isoOrNull(header(res, 'last-modified'));
+    const told = /\/(\d+)$/.exec(header(res, 'content-range') ?? '')?.[1]
+      ?? (res.status === 206 || header(res, 'content-encoding') ? null : header(res, 'content-length'));
+    let size = told === null ? NaN : Number(told);
+    if (Number.isNaN(size)) {
+      // Packed on its way: only the listing has the object's own size, and it must be of this version.
+      const object = await listed(key);
+      if (!object || (etag && object.etag && etag !== object.etag)) throw new NotStorageError(res.status, 'The storage gave two different answers about this file; trying again');
+      size = object.size;
+    }
+    return { size, etag, lastModified, contentType: header(res, 'content-type'), meta: metaOf(res, metaKeys) };
+  }
+  /** Learned from the first refused HEAD, so that the rest cost one request each. */
+  let headRefused = false;
+
   const client: S3Client = {
     async list(input) {
       const query: Record<string, string> = { 'list-type': '2' };
@@ -281,30 +330,40 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
     },
 
     async head(key, metaKeys = []) {
+      if (headRefused) return look(key, metaKeys);
       const res = await send('HEAD', key);
       if (res.status === 404) return null;
-      if (!res.ok) throw await failure(res, 'HEAD');
-      const meta: Record<string, string> = {};
-      for (const name of metaKeys) {
-        const value = header(res, `x-amz-meta-${name}`);
-        if (value !== null) meta[name] = value;
+      if (!res.ok) {
+        const e = await failure(res, 'HEAD');
+        // The platform's own refusal, a busy storage and one that is down are no reason to ask more.
+        if (!(e instanceof S3Error) || e.status >= 500 || e.status === 429) throw e;
+        headRefused = true;
+        return look(key, metaKeys);
       }
       return {
         size: Number(header(res, 'content-length') ?? 0),
         etag: unquote(header(res, 'etag') ?? ''),
         lastModified: isoOrNull(header(res, 'last-modified')),
         contentType: header(res, 'content-type'),
-        meta,
+        meta: metaOf(res, metaKeys),
       };
     },
 
     async get(key, ifMatch, size, lastModified) {
-      const res = await send('GET', key, ifMatch ? { headers: { 'if-match': `"${ifMatch}"` } } : {});
+      const res = await send('GET', key, ifMatch ? { unsigned: { 'if-match': `"${ifMatch}"` } } : {});
       if (res.status === 412) return null;
       if (!res.ok) {
         const e = await failure(res, 'GET');
         if (isGone(e)) return null;
         throw e;
+      }
+      // The condition may never have reached the storage, so the answer's own ETag has the last word.
+      const etag = unquote(header(res, 'etag') ?? '');
+      if (ifMatch && etag && etag !== ifMatch) {
+        await drop(res);
+        // Changed since it was listed, or a login page with an ETag of its own.
+        if (header(res, 'x-amz-request-id') || (await listed(key))?.etag === etag) return null;
+        throw new NotStorageError(res.status);
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
       if (size !== undefined && !isListed(res, bytes.length, { etag: ifMatch, size, lastModified })) throw new NotStorageError(res.status);
