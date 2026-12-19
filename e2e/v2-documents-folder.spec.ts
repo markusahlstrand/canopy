@@ -275,6 +275,15 @@ test.describe('Uploads', () => {
 });
 
 test.describe('Review follow-ups', () => {
+  test('a folder that cannot be read keeps a heading and the way back', async ({ page }) => {
+    await mockDrive(page, { folderRefused: true });
+    await open(page);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
+    await expect(page.getByText(/Access refused/).first()).toBeVisible();
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Documents' }).click();
+    await expect(page.getByRole('heading', { name: 'Spaces' })).toBeVisible();
+  });
+
   test('a drop on an open panel is not a drop on the folder', async ({ page }) => {
     const log = await mockDrive(page);
     await open(page);

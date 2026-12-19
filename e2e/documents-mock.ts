@@ -7,6 +7,8 @@ export type Mock = {
   /** A connected space (the source note, and uploads only where it says so). */
   source?: { provider: string; canUpload?: boolean } | null;
   signIn?: boolean;
+  /** The folder read is refused. */
+  folderRefused?: boolean;
   /** Writes wait for this before they answer. */
   hold?: Promise<void>;
   /** Per folder id. */
@@ -56,6 +58,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
       json: {
         answers: body.reads.map(({ id, operation, input }) => {
           log.reads.push({ operation, input });
+          if (mock.folderRefused && operation === 'drive/get-folder') return { id, problem: { status: 403 } };
           const folder = input?.folderId ?? 'root';
           const meta = (folder === 'root'
             ? { id: 'root', name: 'Root', path: '', parent_id: null }

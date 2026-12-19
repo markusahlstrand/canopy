@@ -118,12 +118,19 @@ function Browse({ space, id }: { space: Space; id: string }) {
   const onFolders = useCallback((n: number | undefined) => countFolders(n), []);
   const onFiles = useCallback((n: number | undefined) => countFiles(n), []);
   if (!data)
-    return loading ? (
-      <div className="docs-head">
-        <Loading as="rows">Loading folder…</Loading>
-      </div>
-    ) : (
-      <ReadError space={space} name="Folder" error={error} />
+    // Without the folder there is still a heading and the way back to the start page.
+    return (
+      <>
+        <header className="docs-head">
+          <div className="crumbs">
+            <nav aria-label="Breadcrumb">
+              <Link href={base}>Documents</Link>
+            </nav>
+            <h1>{space.site.name}</h1>
+          </div>
+        </header>
+        {loading ? <Loading as="rows">Loading folder…</Loading> : <ReadError space={space} name="Folder" error={error} />}
+      </>
     );
   const name = id === root ? space.site.name : data.name;
   const ready = !error && !source.error && !!source.data;
