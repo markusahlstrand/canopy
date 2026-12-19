@@ -14,7 +14,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, domainEvent, errorCodeOf, instant, moduleId, platformActorId, principalId, scopeId, tenantId, type DomainEvent, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
-import { isConnectorRefusal, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { isConnectorRefusal, PermissionDenied, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import type { ModelHost } from '@substrat-run/vertical-host/model';
 import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
@@ -93,7 +93,7 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
       // others. The connection itself holds no grant to read.
       open: async (id: string) => {
         const opened = delivering ? await mine.open(id) : await theirs.open(id);
-        if (delivering && opened && opened.record.entity.entityId !== delivering) throw new Error('attachment of another file');
+        if (delivering && opened && opened.record.entity.entityId !== delivering) throw new PermissionDenied(`attachment ${id} belongs to another file`);
         return opened ? { record: opened.record, contentType: opened.contentType, body: opened.body } : null;
       },
     },
@@ -289,11 +289,9 @@ describe('a write in an S3 space reaches the bucket', () => {
     const w = await world('s3');
     await w.connect(); await w.sweep();
     const { file } = await w.upload('Quick.txt', 'one');
-    const [first] = await w.requests();
-    // The first write reached the bucket, and the second save came in before its outcome was noted.
+    await w.deliver();
+    expect(w.s3.text('Quick.txt')).toBe('one');
     await w.upload('Quick.txt', 'two');
-    await w.ctx.invoke('drive/source-write-journal', { key: `s3:send:${file.id}`, value: { attachmentId: (first!.payload as { files: { attachmentId: string }[] }).files[0]!.attachmentId, error: null } });
-    w.s3.put('Quick.txt', 'one');
     await arrived(w, file.id, 'Quick.txt', 'two', 2);
   });
 
@@ -541,6 +539,108 @@ describe('a send that fails', () => {
     await w.settle();
     expect(w.s3.text('Report.txt')).toBe('mine, knowing theirs');
     expect(await w.send(file.id)).toBeNull();
+  });
+
+  it.each([['a backup folder', undefined], ['a folder outside the backups', ['Other']]])('a send under another name does not make the taken one this file\'s, in %s', async (_where, backup) => {
+    const w = await world('s3', { backup });
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.deliver();
+    await w.scope.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'rename' });
+    await w.deliver();
+    expect(w.s3.text('Report (1).txt')).toBe('mine');
+    await w.upload('Report.txt', 'edited');
+    await w.deliver();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    w.s3.put('Zebra.txt', 'after');
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    expect((await w.list()).map((f) => f.name).sort()).toEqual(['Report (1).txt', 'Report.txt', 'Zebra.txt']);
+  });
+
+  it('a rename send whose name was free is confirmed by the sync, and the next save replaces it', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Free.txt', 'one');
+    await w.scope.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'rename' });
+    await w.settle();
+    expect(await w.send(file.id)).toBeNull();
+    await w.upload('Free.txt', 'two');
+    await w.settle();
+    expect(w.s3.text('Free.txt')).toBe('two');
+  });
+
+  it('a save right after this file\'s own renamed send replaces it', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Free.txt', 'one');
+    await w.scope.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'rename' });
+    await w.deliver();
+    await w.upload('Free.txt', 'two');
+    await w.settle();
+    expect(w.s3.text('Free.txt')).toBe('two');
+    expect(await w.send(file.id)).toBeNull();
+  });
+
+  it.each([['a backup folder', undefined], ['a folder outside the backups', ['Other']]])('never overwrites an edit made in the bucket since the last sync, in %s', async (_where, backup) => {
+    const w = await world('s3', { backup });
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Plan.txt', 'one');
+    await w.settle();
+    w.s3.put('Plan.txt', 'edited there');
+    const [now] = await w.list();
+    if (backup) await w.upload('Plan.txt', 'mine'); else expect((await w.save(now!, 'mine')).status).toBe(201);
+    const [mine] = await w.list();
+    // The drive does not know better and asks to replace: only the connector can stop it.
+    expect((await w.requests()).map((event) => (event.payload as { conflict: string }).conflict)).toEqual(['replace', 'replace']);
+    await w.deliver();
+    expect(w.s3.text('Plan.txt')).toBe('edited there');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+    await w.settle();
+    if (backup) {
+      expect(await w.text(file.id)).toBe('mine');
+      expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
+      // Gone from the bucket, the name is free, and Retry sends it.
+      w.s3.objects.delete('Plan.txt');
+      await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+      await w.settle();
+      expect(w.s3.text('Plan.txt')).toBe('mine');
+    } else {
+      // Both are kept: theirs is shown, and restoring mine sends it.
+      expect(await w.text(file.id)).toBe('edited there');
+      expect(await w.send(file.id)).toMatchObject({ inHistory: true });
+      await w.scope.invoke('drive/restore-version', { fileId: file.id, versionId: mine!.current_version_id });
+      await w.settle();
+      expect(w.s3.text('Plan.txt')).toBe('mine');
+    }
+  });
+
+  it('an object that carries another file\'s write tag is refused, not asked about for ever', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('A.txt', 'same size 1');
+    await w.settle();
+    // Someone copies the object in the bucket, metadata and all.
+    const { body, meta } = w.s3.objects.get('A.txt')!;
+    w.s3.put('B.txt', body, meta);
+    const other = await w.upload('B.txt', 'same size 2');
+    await w.deliver();
+    expect(w.s3.text('B.txt')).toBe('same size 1');
+    expect(await w.send(other.file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+    expect(await w.send(file.id)).toBeNull();
+  });
+
+  it('a file only listed here is not written over by an upload or an explicit replace', async () => {
+    const w = await world('s3', { backup: ['Other'] });
+    w.s3.put('Deed.txt', 'the only copy');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Deed.txt', 'mine');
+    await w.deliver();
+    await w.scope.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'replace' });
+    await w.settle();
+    expect(w.s3.text('Deed.txt')).toBe('the only copy');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
   });
 
   it('an ordinary save replaces a known file again after a create-only send of it was refused', async () => {

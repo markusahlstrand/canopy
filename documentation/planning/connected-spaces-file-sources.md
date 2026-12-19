@@ -242,16 +242,24 @@ read-write one. Where it differs from a3doc:
   the version, so an upload, an online save, a WebDAV write, a flow's copy and a restored version
   all reach the bucket. What each source takes, and how, is one entry per connector in
   `packages/scope-drive/src/source-writes.ts`; a source without an entry is sent nothing.
-- **What a write may replace.** A file the bucket is known to hold is replaced. Any other is written
-  with `fail`, so a file Canopy has not listed yet is never overwritten. What is known of the
-  bucket counts only for the folder the space is bound to: connected again on another folder, the
-  space drops the sends still out and writes create-only until the sync or a send has shown the file
-  there. When that refuses a name,
-  the bucket's file is shown and the person's stays in its version history; outside the backup
-  folders the person's version stays current, marked as not sent. Newer saves of it stay
-  create-only too: the sync ties the two by name, which does not mean anyone saw the bucket's content. A change made in the bucket since
-  the last sync to a file Canopy does hold is **not** detected: the new version replaces it. That
-  needs a conditional PUT (`If-Match` on the held ETag) in the connector.
+- **What a write may replace.** The drive asks for `replace` and the connector decides
+  (`replaceKnown` in `packages/connectors/s3/src/files.ts`), so a wrong guess in the drive cannot
+  destroy a file. A replace never overwrites content Canopy has neither written nor copied, or that
+  changed since Canopy last knew it:
+  - nothing there: create-only (`If-None-Match: *`);
+  - the ETag is the one held for this key, and the held content was copied or written by Canopy:
+    replaced, with `If-Match` on that ETag. One `HEAD` and one `PUT`;
+  - otherwise (the note of an earlier write was lost, or the server gives no ETag) the object is read
+    and compared byte for byte with this file's own attachments. Equal: replaced;
+  - anything else is refused like a taken name. In a backup folder the bucket's file is then shown and
+    the person's stays in its version history; outside, the person's version stays current, marked as
+    not sent.
+
+  A server that rejects `If-Match` is asked again without it, if the object is still the one that was
+  checked. **What is left open:** on a server that ignores `If-Match`, gives no ETag, or rejects the
+  condition, a change made between the check and the `PUT` is overwritten. The comparison by content
+  needs Canopy's own copy; without one the save is refused, never forced.
+  Connected again on another folder, the space drops the sends still out.
 - **How a send went** is kept on the file's pending row, through the `s3:send:<file>` journal key
   (`apps/drive-vertical/src/source-sends.ts`). A late delivery of replaced content writes nothing.
 - **A file whose content is only in the bucket** has no version here and is not an empty file:
@@ -267,7 +275,8 @@ read-write one. Where it differs from a3doc:
 
 Still open for S3: the drive UI (the *Source* section, step 4) and routing the drive's own
 rename / move / trash / create-folder in a bound space through `drive/request-s3-change`.
-A provider that ignores `If-None-Match` (older MinIO, some B2 setups) turns `fail` into overwrite.
+A provider that ignores `If-None-Match` (older MinIO, some B2 setups) turns `fail` into overwrite, and
+leaves the same moment open when a `replace` finds nothing there.
 
 ## 6. Open questions
 

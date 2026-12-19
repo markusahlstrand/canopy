@@ -32,7 +32,7 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; s3Folder?: string; conflict?: string; replaceOwn?: boolean; unseen?: boolean; written?: boolean; refused?: boolean };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; refused?: boolean };
 const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
 
 /** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
@@ -63,53 +63,21 @@ export const normalFolder = (path: string) => path.split('/').map(s => s.trim())
 export const readSourceRow = (ctx: OperationContext) =>
   ctx.sql.query<{ provider: string; connection_id: string; folder: string; bound_at: string }>('SELECT provider, connection_id, folder, bound_at FROM drive_source WHERE id = 1')[0];
 
-const boundFolder = (ctx: OperationContext) => normalFolder(readSourceRow(ctx)?.folder ?? '');
-
-/** The bucket folder this space was last bound to, and whether that connection was ever bound to another. */
-const BOUND_KEY = 's3:bound';
-type Bound = { connectionId: string; folder: string; moved: boolean };
-export const bucketFolderMoved = (ctx: OperationContext) => (readWrite(ctx, BOUND_KEY) as Bound | null)?.moved === true;
-
-/**
- * Note the folder a space is being bound to, before its source row changes. It outlives a disconnect,
- * because the items do: connecting the same bucket again on another folder is a move too. Items whose
- * folder nobody noted count as moved.
- */
-export function noteBucketFolder(ctx: OperationContext, connectionId: string, folder: string) {
-  const row = readSourceRow(ctx), noted = readWrite(ctx, BOUND_KEY) as Bound | null;
-  const before = noted?.connectionId === connectionId ? noted : row?.connection_id === connectionId ? { folder: normalFolder(row.folder), moved: false } : null;
-  const next = normalFolder(folder);
-  const moved = before ? before.moved || before.folder !== next
-    : ctx.sql.query('SELECT item_id FROM drive_source_items WHERE connection_id = ? LIMIT 1', [connectionId]).length > 0;
-  putWrite(ctx, BOUND_KEY, { connectionId, folder: next, moved } satisfies Bound);
-}
-
-/**
- * What is known of a file's sends to the bucket folder the space is bound to. `written`: the bucket
- * took one, so it holds this file even before the sync has said so. `refused`: it refused the newest
- * one for good. `unseen`: the space had not seen the bucket hold this file when it was first sent.
- * A send to another folder of the same bucket wrote another object, so it says nothing.
- */
-export function bucketOutcome(ctx: OperationContext, fileId: string, connectionId: string): { written: boolean; refused: boolean; unseen: boolean } {
-  const { s3ConnectionId, s3Folder, written, refused, unseen } = outcomeOf(ctx, fileId);
-  return s3ConnectionId === connectionId && s3Folder === boundFolder(ctx) ? { written: written === true, refused: refused === true, unseen: unseen === true }
-    : { written: false, refused: false, unseen: false };
-}
-
 /**
  * A new bucket send can land; older a3doc deliveries stay fenced off (`requestId: null`).
- * `replaceOwn`: a create-only write may replace the object an earlier send of this file made meanwhile.
+ *
+ * Nothing is kept here about what the bucket holds. Whether an object may be written over is decided
+ * where it is written, by the connector, from the object itself.
  */
-export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string, { conflict, replaceOwn, unseen }: { conflict: string; replaceOwn: boolean; unseen: boolean }) {
-  const { written } = bucketOutcome(ctx, fileId, connectionId);
-  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, s3Folder: boundFolder(ctx), conflict, replaceOwn, unseen, ...(written ? { written } : {}) } satisfies Outcome);
+export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string) {
+  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId } satisfies Outcome);
 }
 
 /**
  * What content the bucket holds means for a file whose own send is not confirmed yet.
  *
  * `older`: it is an earlier version this space sent, so the newer one on its way stays current.
- * `other`: the bucket refused the send because it had a file by that name, and this is that file.
+ * `other`: the bucket refused the send because it had other content by that name, and this is that.
  * Null: nothing special, the ordinary rules hold.
  */
 export function unconfirmedSend(ctx: OperationContext, fileId: string, connectionId: string, shown: string | null, incoming: string): 'older' | 'other' | null {
@@ -117,7 +85,8 @@ export function unconfirmedSend(ctx: OperationContext, fileId: string, connectio
   if (source?.provider !== 'canopy.s3' || source.connection_id !== connectionId || !shown) return null;
   if (!ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ? AND attachment_id = ?', [fileId, shown]).length) return null;
   if (ctx.sql.query('SELECT id FROM drive_file_versions WHERE file_id = ? AND blob_ref = ?', [fileId, incoming]).length) return 'older';
-  return bucketOutcome(ctx, fileId, connectionId).refused ? 'other' : null;
+  const outcome = outcomeOf(ctx, fileId);
+  return outcome.s3ConnectionId === connectionId && outcome.refused ? 'other' : null;
 }
 
 /**
@@ -126,38 +95,27 @@ export function unconfirmedSend(ctx: OperationContext, fileId: string, connectio
  */
 export function keepInHistory(ctx: OperationContext, fileId: string) {
   ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ? WHERE file_id = ?', [KEPT_IN_HISTORY, ctx.now(), fileId]);
-  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), refused: undefined, unseen: undefined } satisfies Outcome);
+  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), refused: undefined } satisfies Outcome);
 }
 
-/** The sync showed content this space sent before: an earlier send arrived, whatever its delivery reported. */
-export function noteEarlierArrived(ctx: OperationContext, fileId: string) {
-  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), written: true } satisfies Outcome);
-}
-
-/** The send still out: its content, the conflict mode to write it with now, and the folder it is for. What a delivery checks before it writes. */
+/** The send still out: its content, and the folder it is for. What a delivery checks before it writes. */
 export function readBucketSend(ctx: OperationContext, fileId: string) {
-  const source = readSourceRow(ctx), { conflict, replaceOwn } = outcomeOf(ctx, fileId);
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  // Two quick saves: the first has reached the bucket, so the second replaces it instead of being refused by it.
-  const own = conflict === 'fail' && replaceOwn && !!source && bucketOutcome(ctx, fileId, source.connection_id).written;
-  return { attachmentId: pending?.attachment_id ?? null, conflict: own ? 'replace' : conflict ?? null, folder: boundFolder(ctx) };
+  return { attachmentId: pending?.attachment_id ?? null, folder: normalFolder(readSourceRow(ctx)?.folder ?? '') };
 }
 
-/** How one delivery to the bucket went. One for older content only says that the bucket holds the file. */
+/** How one delivery to the bucket went. One for content a newer version has replaced says nothing. */
 export function recordBucketOutcome(ctx: OperationContext, fileId: string, value: unknown) {
   const { error, attachmentId, refused } = (value ?? {}) as { error?: unknown; attachmentId?: unknown; refused?: unknown };
-  const source = readSourceRow(ctx);
-  const outcome = outcomeOf(ctx, fileId);
-  if (!source || outcome.s3ConnectionId !== source.connection_id || outcome.s3Folder !== boundFolder(ctx)) return;
+  const source = readSourceRow(ctx), outcome = outcomeOf(ctx, fileId);
+  if (!source || outcome.s3ConnectionId !== source.connection_id) return;
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  const newest = pending?.attachment_id === attachmentId;
-  if (error === null) {
-    putWrite(ctx, failedKey(fileId), { ...outcome, written: true, ...(newest ? { refused: undefined } : {}) } satisfies Outcome);
-    if (newest) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
-  } else if (typeof error === 'string' && newest) {
+  if (!pending || pending.attachment_id !== attachmentId) return;
+  if (error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
+  else if (typeof error === 'string') {
     ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + 1 WHERE file_id = ?', [error.slice(0, 500), ctx.now(), fileId]);
-    putWrite(ctx, failedKey(fileId), { ...outcome, refused: refused === true ? true : undefined } satisfies Outcome);
-  }
+  } else return;
+  putWrite(ctx, failedKey(fileId), { ...outcome, refused: error !== null && refused === true ? true : undefined } satisfies Outcome);
 }
 
 /**

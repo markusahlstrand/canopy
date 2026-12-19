@@ -3,7 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
-import { canAdoptPendingSend, keepInHistory, noteEarlierArrived, unconfirmedSend } from './source-send.js';
+import { canAdoptPendingSend, keepInHistory, unconfirmedSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
@@ -85,7 +85,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
       "SELECT sha256 FROM _substrat_attachments WHERE id = ? AND entity_type = 'file' AND entity_id = ?", [change.replaces, file.id],
     )[0]?.sha256 === currentBytes.sha256);
     const unconfirmed = replacesCurrent ? null : unconfirmedSend(ctx, file.id, change.connectionId, current?.blob_ref ?? null, change.attachment.id);
-    if (unconfirmed === 'older') { noteEarlierArrived(ctx, file.id); remember(file.id); return { ok: true }; }
+    if (unconfirmed === 'older') { remember(file.id); return { ok: true }; }
     if (!replacesCurrent && !unconfirmed) throw substratError('conflict', 'stale source content: current version changed');
     const id = ulid();
     ctx.sql.exec(`INSERT INTO drive_file_versions (id, file_id, source, blob_ref, mime, size, created_at, created_by)

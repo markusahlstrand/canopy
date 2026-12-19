@@ -41,11 +41,8 @@ const BUCKET_FILES_EVENT = 's3.files-requested';
  *
  *  - Content a newer version has replaced, or that was already confirmed, or that was meant for
  *    another bucket, is not written. Otherwise a redelivery could put old bytes over newer ones.
- *  - It is written the way the drive last asked for, not the way an older event for the same content did,
- *    and only into the folder the drive chose that for: the platform's binding changes a moment before
- *    the drive's record of it.
- *  - For a save that chose no mode itself, that mode may by then be to replace: an earlier one of two
- *    quick saves has reached the bucket, and must not refuse the second.
+ *  - It is written only into the folder the drive asked for: the platform's binding changes a moment
+ *    before the drive's record of it.
  */
 export function withBucketOutcomes(definition: ConnectorDefinition, journalOperation: string): ConnectorDefinition {
   const dispatch = definition.dispatch;
@@ -53,17 +50,17 @@ export function withBucketOutcomes(definition: ConnectorDefinition, journalOpera
   return {
     ...definition,
     dispatch: async (ctx, event) => {
-      const payload = event.payload as { files?: { attachmentId: string }[]; conflict?: string };
+      const payload = event.payload as { files?: { attachmentId: string }[] };
       const attachmentId = payload?.files?.[0]?.attachmentId;
       if (event.type !== BUCKET_FILES_EVENT || !event.entity || !attachmentId) return dispatch(ctx, event);
       const key = `${BUCKET_SEND_PREFIX}${event.entity.entityId}`;
-      const { value: held } = await ctx.invoke<{ value: { attachmentId: string | null; conflict: string | null; folder: string } }>(journalOperation, { key });
+      const { value: held } = await ctx.invoke<{ value: { attachmentId: string | null; folder: string } }>(journalOperation, { key });
       if (held.attachmentId !== attachmentId) return;
       const tell = (value: Record<string, unknown>) => ctx.invoke(journalOperation, { key, value: { attachmentId, ...value } });
       try {
         const bound = ctx.scope.options.folder;
         if (typeof bound === 'string' && normalFolder(bound) !== held.folder) throw new Error('The connected folder is being changed. Trying again.');
-        await dispatch(ctx, { ...event, payload: { ...payload, conflict: held.conflict ?? payload.conflict } });
+        await dispatch(ctx, event);
       } catch (error) {
         const reason = (error instanceof Error ? error.message : String(error)) || 'The storage gave no reason.';
         // Never in the way of the platform's own handling: it decides whether to try again.

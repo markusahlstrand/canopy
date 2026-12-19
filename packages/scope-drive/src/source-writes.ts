@@ -13,7 +13,7 @@
  */
 import { fileSourceWriteRequest, substratError, type FileSourceConflict } from '@substrat-run/contracts';
 import type { OperationContext } from '@substrat-run/kernel';
-import { beginBucketSend, bucketFolderMoved, bucketOutcome, normalFolder, readSourceRow } from './source-send.js';
+import { beginBucketSend, readSourceRow } from './source-send.js';
 
 export interface SourceWrites {
   /** What the source is called in a sentence. */
@@ -85,22 +85,8 @@ export function sourceWrite(ctx: OperationContext, file: SendableFile, conflict:
   return { payload, attachmentId: version.blob_ref };
 }
 
-const itemOf = (ctx: OperationContext, fileId: string, connectionId: string) =>
-  ctx.sql.query<{ item_id: string; status: string }>("SELECT item_id, status FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND connection_id = ?", [fileId, connectionId])[0];
-
-/**
- * Whether the bucket object a write to `path` goes to is the one the sync showed as this file.
- *
- * An item's id is its object key, so normally the two are simply compared. A file moved in the bucket
- * keeps its first key as its id; that one is trusted only while the space has stayed on one folder.
- * After a change of folder, an item can be of the old one, and the same path is another object now.
- */
-function seenAtPath(ctx: OperationContext, fileId: string, connectionId: string, path: string): boolean {
-  const item = itemOf(ctx, fileId, connectionId);
-  if (!item || item.status === 'removed') return false;
-  const folder = normalFolder(readSourceRow(ctx)?.folder ?? ''), prefix = folder ? `${folder}/` : '';
-  return item.item_id === `${prefix}${path}` || (item.item_id.startsWith(prefix) && !bucketFolderMoved(ctx));
-}
+const itemStatus = (ctx: OperationContext, fileId: string, connectionId: string) =>
+  ctx.sql.query<{ status: string }>("SELECT status FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND connection_id = ?", [fileId, connectionId])[0]?.status;
 
 /**
  * The file is listed here but its only content is at the source: too large to copy, outside the
@@ -109,14 +95,14 @@ function seenAtPath(ctx: OperationContext, fileId: string, connectionId: string,
 export function contentAtSource(ctx: OperationContext, file: { id: string; current_version_id: string | null }): boolean {
   if (file.current_version_id) return false;
   const source = readSourceRow(ctx);
-  const status = source && itemOf(ctx, file.id, source.connection_id)?.status;
+  const status = source && itemStatus(ctx, file.id, source.connection_id);
   // `claimed` is this space's own file on its way out, and `removed` is gone.
   return !!status && status !== 'claimed' && status !== 'removed';
 }
 
-/** The file's current bytes as a create-only write, or a refusal when they would land under another name. */
-function bucketWrite(ctx: OperationContext, file: SendableFile) {
-  const write = sourceWrite(ctx, file, 'fail', 'the bucket');
+/** The file's current bytes as a write, or a refusal when they would land under another name. */
+function bucketWrite(ctx: OperationContext, file: SendableFile, conflict: FileSourceConflict) {
+  const write = sourceWrite(ctx, file, conflict, 'the bucket');
   // The connector trims each name on the way, so the bytes would go to another object than this file's.
   if (write.payload.directory.split('/').some((part) => part !== part.trim())) {
     throw substratError('conflict', "Files can't be sent to a folder whose name starts or ends with a space. Rename that folder on your storage first.");
@@ -130,25 +116,15 @@ function bucketWrite(ctx: OperationContext, file: SendableFile) {
 /**
  * Ask for the file's current version to go to the space's bucket.
  *
- * Without a `conflict` named, a file the bucket is known to hold is replaced, and any other is
- * written only if the bucket has nothing by that name (`fail`): something this space has not seen
- * yet is never overwritten. The same goes for trying again after the bucket said the name is taken,
- * and for newer content while the first send is out: the sync may have found another file by that
- * name and tied it to this one, which says whose name it is and not that anyone saw what is in it.
- * Every call asks; the pending row follows the newest bytes.
+ * It always asks to replace: the connector writes over an object only when Canopy wrote or copied
+ * what is in it, and refuses anything else as a taken name. Every call asks; the pending row follows
+ * the newest bytes.
  */
-export function sendToBucket(ctx: OperationContext, file: SendableFile, connectionId: string, conflict?: FileSourceConflict) {
-  const outcome = bucketOutcome(ctx, file.id, connectionId);
-  const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
-  const write = bucketWrite(ctx, file);
-  const path = write.payload.directory ? `${write.payload.directory}/${file.name}` : file.name;
-  const unseen = !outcome.written && ((!!pending && outcome.unseen) || !seenAtPath(ctx, file.id, connectionId, path));
-  const refusedBefore = outcome.refused && pending?.attachment_id === write.attachmentId;
-  const payload = { ...write.payload, conflict: conflict ?? (!unseen && !refusedBefore ? 'replace' as const : 'fail' as const) };
+export function sendToBucket(ctx: OperationContext, file: SendableFile, connectionId: string, conflict: FileSourceConflict = 'replace') {
+  const { payload, attachmentId } = bucketWrite(ctx, file, conflict);
   ctx.sql.exec(`INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id)
-    DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, write.attachmentId]);
-  // A mode someone named, and the caution after a refusal, hold even once the bucket is known to have the file.
-  beginBucketSend(ctx, file.id, connectionId, { conflict: payload.conflict, replaceOwn: conflict === undefined && !refusedBefore, unseen });
+    DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, attachmentId]);
+  beginBucketSend(ctx, file.id, connectionId);
   ctx.emit({ type: 's3.files-requested', schemaVersion: 1, entity: { entityType: 'file', entityId: file.id }, piiClass: 'none', payload });
   return payload;
 }
@@ -158,8 +134,7 @@ const UNSENT_PER_SWEEP = 10;
 
 /**
  * Files written since this space was connected to its bucket and never asked for: uploads from
- * before the drive sent them. Each is asked for once, as a new name, so nothing in the bucket is
- * overwritten. Files from before the connection are not touched: nobody asked for those to go out.
+ * before the drive sent them. Each is asked for once, like any other write. Files from before the connection are not touched: nobody asked for those to go out.
  * One that can't be sent is passed over: it must hold up neither the others nor the sync that asks.
  */
 export function sendUnsent(ctx: OperationContext) {
@@ -174,7 +149,7 @@ export function sendUnsent(ctx: OperationContext) {
   let asked = 0;
   for (const file of files) {
     if (asked === UNSENT_PER_SWEEP) return;
-    try { bucketWrite(ctx, file); } catch { continue; }
+    try { bucketWrite(ctx, file, 'replace'); } catch { continue; }
     sendToBucket(ctx, file, source.connection_id);
     asked++;
   }

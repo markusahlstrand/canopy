@@ -78,6 +78,7 @@ describe('a login page answering 200', () => {
   it('to a replace leaves the old file as the known one, even when it has the new one’s size', async () => {
     const w = world();
     w.s3.put('up.pdf', 'old');
+    await w.sweep();
     w.front((c) => (c.method === 'PUT' ? loginPage() : undefined));
     retried(await w.deliver(w.upload('replace')));
   });

@@ -15,6 +15,10 @@ export class FakeS3 {
   deny = false;
   /** One-shot faults: the first matching request fails as a lost connection. */
   faults: ((method: string, key: string | null) => boolean)[] = [];
+  /** Whether a PUT honours `If-Match`; false ignores it. */
+  ifMatch = true;
+  /** Whether any answer carries an ETag. */
+  etags = true;
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
   private n = 0;
@@ -51,7 +55,7 @@ export class FakeS3 {
     if (method === 'HEAD' || method === 'GET') {
       if (!obj) return new Response(method === 'GET' ? '<Error><Code>NoSuchKey</Code></Error>' : null, { status: 404 });
       if (headers['if-match'] && headers['if-match'] !== `"${obj.etag}"`) return new Response(null, { status: 412 });
-      const h: Record<string, string> = { etag: `"${obj.etag}"`, 'content-length': String(obj.body.length), 'last-modified': new Date(obj.modified).toUTCString(), 'content-type': obj.contentType };
+      const h: Record<string, string> = { ...(this.etags ? { etag: `"${obj.etag}"` } : {}), 'content-length': String(obj.body.length), 'last-modified': new Date(obj.modified).toUTCString(), 'content-type': obj.contentType };
       for (const [k, v] of Object.entries(obj.meta)) h[`x-amz-meta-${k}`] = v;
       return new Response(method === 'GET' ? obj.body : null, { status: 200, headers: h });
     }
@@ -70,10 +74,11 @@ export class FakeS3 {
         return new Response('<CopyObjectResult/>', { status: 200 });
       }
       if (headers['if-none-match'] === '*' && obj) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
+      if (this.ifMatch && headers['if-match'] && headers['if-match'] !== `"${obj?.etag}"`) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
       const meta: Record<string, string> = {};
       for (const [k, v] of Object.entries(headers)) if (k.startsWith('x-amz-meta-')) meta[k.slice(11)] = v;
       this.put(key, new Uint8Array(init.body as Uint8Array), meta);
-      return new Response(null, { status: 200, headers: { etag: `"${this.objects.get(key)!.etag}"` } });
+      return new Response(null, { status: 200, headers: this.etags ? { etag: `"${this.objects.get(key)!.etag}"` } : {} });
     }
     return new Response(null, { status: 405 });
   };
@@ -95,7 +100,7 @@ export class FakeS3 {
     const truncated = keys.length > max;
     const contents = page.filter((k) => !entries.get(k)).map((k) => {
       const o = this.objects.get(k)!;
-      return `<Contents><Key>${xml(k)}</Key><LastModified>${o.modified}</LastModified><ETag>&quot;${o.etag}&quot;</ETag><Size>${o.body.length}</Size></Contents>`;
+      return `<Contents><Key>${xml(k)}</Key><LastModified>${o.modified}</LastModified>${this.etags ? `<ETag>&quot;${o.etag}&quot;</ETag>` : ''}<Size>${o.body.length}</Size></Contents>`;
     });
     const prefixes = page.filter((k) => entries.get(k)).map((k) => `<CommonPrefixes><Prefix>${xml(k)}</Prefix></CommonPrefixes>`);
     const body = `<?xml version="1.0"?><ListBucketResult><IsTruncated>${truncated}</IsTruncated>${contents.join('')}${prefixes.join('')}${truncated ? `<NextContinuationToken>${xml(page.at(-1)!)}</NextContinuationToken>` : ''}</ListBucketResult>`;
