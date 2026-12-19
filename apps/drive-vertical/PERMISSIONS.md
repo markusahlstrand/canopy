@@ -85,7 +85,7 @@ shapes.
 | `drive/add-comment` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/add-message-source` | `drive:read-messages` | the scope | `@canopy/scope-drive` |
 | `drive/add-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
-| `drive/answer-source-change` | `drive:write` | one `folder`, resolved in the handler: the folder the change is in; a retry is checked like the change itself | `@canopy/scope-drive` |
+| `drive/answer-source-change` | `drive:write` | one `folder`, resolved in the handler: the file or folder the change is about; a retry is checked like the change itself | `@canopy/scope-drive` |
 | `drive/archive-space` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-ack` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-claim` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -200,7 +200,7 @@ shapes.
 | `drive/shopping` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/snooze-suggestion` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/source-access` | `drive:manage` | the scope | `@canopy/scope-drive` |
-| `drive/source-changes` | `drive:read` | one `folder`, resolved in the handler: changes in folders the caller can read | `@canopy/scope-drive` |
+| `drive/source-changes` | `drive:read` | one `folder`, resolved in the handler: each change by the file or folder it is about; a reason naming a folder the caller cannot read is left out | `@canopy/scope-drive` |
 | `drive/source-folder-checked` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/source-folder-requests` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/source-sign-in` | `drive:manage` | the scope | `@canopy/scope-drive` |

@@ -115,10 +115,12 @@ function tell(ctx: OperationContext, ...folders: (string | null)[]) {
   }
 }
 
+/** Names what the caller named: the other change may be about something they can't read. */
+const beingChanged = (name: string) => substratError('conflict', `'${name}', or something in or around it, is being changed on the storage right now. Try again in a moment.`);
 /** Refuse to write at a path while something is being changed there: the write would go to where it no longer is. */
 export function refuseWhileChanging(ctx: OperationContext, path: string) {
-  const busy = changes(ctx).find((change) => isSending(ctx, change) && [change.from, change.to].some((at) => at !== null && contains(at, path)));
-  if (busy) throw substratError('conflict', `'${busy.name}' is being changed on the storage right now. Try again in a moment.`);
+  const busy = changes(ctx).some((change) => isSending(ctx, change) && [change.from, change.to].some((at) => at !== null && contains(at, path)));
+  if (busy) throw beingChanged(path.split('/').pop()!);
 }
 
 /** Refuse `op` where the space's source can't carry it out. */
@@ -203,9 +205,9 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
   if (from !== null && from === to) throw substratError('conflict', `'${name}' is already there`);
   if (kind === 'folder' && from !== null && to !== null && contains(from, to)) throw substratError('validation_failed', 'a folder cannot move inside itself');
 
-  const overlapping = changes(ctx).find((change) => isSending(ctx, change)
+  const overlapping = changes(ctx).some((change) => isSending(ctx, change)
     && [change.from, change.to].some((a) => a !== null && [from, to].some((b) => b !== null && (contains(a, b) || contains(b, a)))));
-  if (overlapping) throw substratError('conflict', `'${overlapping.name}' is being changed on the storage right now. Try again in a moment.`);
+  if (overlapping) throw beingChanged(name);
 
   if (to !== null) {
     const forms = [...new Set([name, name.normalize('NFC'), name.normalize('NFD')])];
@@ -338,10 +340,16 @@ function removeFolders(ctx: OperationContext, folderId: string) {
   }
 }
 
-/** A change a person answers: one that failed, or one the storage keeps failing at. */
-export function takeChange(ctx: OperationContext, id: string, answer: 'retry' | 'dismiss') {
+/** Found before it is answered, so that who may answer is settled before anything is said about it. */
+export function changeById(ctx: OperationContext, id: string) {
   const change = changes(ctx).find((c) => c.id === id);
   if (!change) throw substratError('not_found', 'this change is over');
+  return change;
+}
+
+/** A change a person answers: one that failed, or one the storage keeps failing at. */
+export function takeChange(ctx: OperationContext, id: string, answer: 'retry' | 'dismiss') {
+  const change = changeById(ctx, id);
   const sending = isSending(ctx, change);
   if (sending && (answer === 'retry' || !change.error)) throw substratError('conflict', 'this change is still on its way');
   if (answer === 'retry' && change.final) throw substratError('conflict', 'this change was made: there is nothing to try again');

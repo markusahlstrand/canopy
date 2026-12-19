@@ -6,7 +6,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
-import { askForChange, folderContents, listChanges, readChange, recordChange, refuseWhileChanging, SOURCE_CHANGE_PREFIX, takeChange, trashHere } from './source-changes.js';
+import { askForChange, changeById, folderContents, listChanges, readChange, recordChange, refuseWhileChanging, SOURCE_CHANGE_PREFIX, takeChange, trashHere } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
@@ -406,6 +406,10 @@ function listByShownName(
     nextCursor: rows.length > limit && last ? cursorText({ v: 1, names, order, value: last.shown, id: last.id }) : null,
   } as unknown as Page<FileRow>;
 }
+
+/** Who may see or answer a change: whoever may see or change what it is about, or the folder a new one goes in. */
+const changedRef = (change: Pick<SourceChange, 'entityId' | 'kind' | 'parentId'>) =>
+  change.entityId === null ? folderRef(change.parentId) : change.kind === 'file' ? fileRef(change.entityId) : folderRef(change.entityId);
 
 const operations = {
   'drive/send-source-file': async (ctx, input) => {
@@ -1275,13 +1279,20 @@ const operations = {
 
   'drive/source-changes': async (ctx) => {
     const changes: SourceChange[] = [], all = (await ctx.check(DRIVE_PERM.read)).allowed;
-    for (const change of listChanges(ctx)) if (all || (await ctx.check(DRIVE_PERM.read, folderRef(change.parentId))).allowed) changes.push(change);
+    const readable = async (ref: ReturnType<typeof folderRef | typeof fileRef>) => all || (await ctx.check(DRIVE_PERM.read, ref)).allowed;
+    for (const change of listChanges(ctx)) {
+      if (!(await readable(changedRef(change)))) continue;
+      // A reason may name what is in the folder it is in, or in the one it was to go to.
+      const to = !change.toParentId || (await readable(folderRef(change.toParentId)));
+      const told = to && (await readable(folderRef(change.parentId)));
+      changes.push(told ? change : { ...change, toParentId: to ? change.toParentId : null, error: change.error && 'The storage did not make this change.', taken: false });
+    }
     return { changes };
   },
 
   'drive/answer-source-change': async (ctx, input): Promise<{ change: SourceChange | null }> => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write, changedRef(changeById(ctx, input.changeId))));
     const { change, drop } = takeChange(ctx, input.changeId, input.answer);
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(change.parentId)));
     drop();
     if (input.answer === 'dismiss') return { change: null };
     // Asked as if for the first time: the file or folder may have moved, and so may the caller's access.

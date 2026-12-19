@@ -286,8 +286,22 @@ read-write one. Where it differs from a3doc:
   skipped item is never read as deleted, and its content never counts as known to a `replace`. More than
   50 newly refused in one pass fails the sync, as does any error that is not about one item.
 
-Still open for S3: the drive UI (the *Source* section, step 4) and routing the drive's own
-rename / move / trash / create-folder in a bound space through `drive/request-s3-change`.
+**Changes made from Canopy (#510).** Rename, move, delete and new folder are routed to the source in any
+connected space whose connector declares them (`can`, `changes.event`, `limits`) and whose login may write:
+
+- **The space changes when the storage has.** `packages/scope-drive/src/source-changes.ts` records what was
+  asked and emits the connector's own event. The connector carries it out and lands the result, so a file
+  keeps its id, and with it its links, versions, access and Memory. Nothing is copied to R2.
+- **A change is on its way, done, or failed with a reason.** The connector answers in the write journal
+  under `change:<id>`. `more` asks for another delivery, so a big folder takes several. After 20 minutes
+  without an answer it reads as failed, and a later delivery of it does nothing.
+- **Delete is for good on the storage.** What Canopy holds a copy of goes to Canopy's trash, for download
+  only; restoring is refused. Without a copy nothing is kept. The app says which before anything is asked.
+- **Limits come from the declaration** (S3: 40 objects in a folder move, 20 items in one delete).
+- **WebDAV refuses** delete, move and new folder in a connected space: it has no way to say "on its way".
+
+Still open for S3: folders made along the way when a file is sent to a path that is not there yet, and
+emptying Canopy's trash after 30 days, which nothing does today.
 A provider that ignores `If-None-Match` (older MinIO, some B2 setups) turns `fail` into overwrite, and
 leaves the same moment open when a `replace` finds nothing there.
 

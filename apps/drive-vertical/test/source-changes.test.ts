@@ -343,6 +343,91 @@ it('keeps to who may do what: a reader asks nothing, sees only what they can rea
   expect(await seen(reader)).toHaveLength(2);
 });
 
+describe('each operation keeps to the access it states, also for a folder shared on its own', () => {
+  /** `shared` and `editor` have the folder Mine and nothing else; `outsider` has nothing. */
+  const people = async () => {
+    const w = await space({ 'Mine/a.txt': 'a', 'Mine/Sub/c.txt': 'c', 'Other/b.txt': 'b' });
+    const [mine, sub, other] = [await w.folderAt('Mine'), await w.folderAt('Mine/Sub'), await w.folderAt('Other')];
+    const outsider = await w.person(), reader = await w.person('viewer'), shared = await w.person(), editor = await w.person();
+    await shared.grant(DRIVE_PERM.read, 'folder', mine);
+    for (const permission of [DRIVE_PERM.read, DRIVE_PERM.write]) await editor.grant(permission, 'folder', mine);
+    const seen = async (who: typeof outsider) => (await who.scope.invoke<{ changes: SourceChange[] }>('drive/source-changes', {})).changes;
+    return { w, mine, sub, other, outsider, reader, shared, editor, seen };
+  };
+  const denied = (who: { scope: World['scope'] }, op: string, input: unknown) => expect(who.scope.invoke(`drive/${op}`, input)).rejects.toMatchObject({ code: 'permission_denied' });
+
+  it('delete-folder: write on that folder', async () => {
+    const { w, mine, sub, other, outsider, reader, shared, editor } = await people();
+    for (const who of [outsider, reader, shared]) await denied(who, 'delete-folder', { folderId: mine });
+    for (const folderId of [other, ROOT_FOLDER_ID]) await denied(editor, 'delete-folder', { folderId });
+    expect(await w.asks()).toHaveLength(0);
+    await editor.scope.invoke('drive/delete-folder', { folderId: sub });
+    await w.deliver();
+    expect(w.keys()).toEqual(['Mine/a.txt', 'Other/b.txt']);
+  });
+
+  it('folder-contents: read on that folder', async () => {
+    const { mine, other, outsider, reader, shared } = await people();
+    await denied(outsider, 'folder-contents', { folderId: mine });
+    for (const folderId of [other, ROOT_FOLDER_ID]) await denied(shared, 'folder-contents', { folderId });
+    for (const who of [shared, reader]) expect(await who.scope.invoke('drive/folder-contents', { folderId: mine })).toMatchObject({ files: 2, folders: 1 });
+  });
+
+  it('source-changes: names nothing the caller cannot read, in a change or in the reason it failed', async () => {
+    const { w, mine, sub, other, outsider, reader, shared, seen } = await people();
+    const a = await w.file('a.txt', 'Mine'), b = await w.file('b.txt', 'Other');
+    // Taken on the storage by a file nobody here has read yet.
+    w.s3.put('Other/a.txt', 'not ours');
+    await w.invoke('move-file', { fileId: a.id, folderId: other });
+    await w.invoke('rename-file', { fileId: b.id, name: 'secret.txt' });
+    const only = await w.person();
+    await only.grant(DRIVE_PERM.read, 'folder', sub);
+    w.s3.put('Mine/Taken/x.txt', 'x');
+    await w.invoke('rename-folder', { folderId: sub, name: 'Taken' });
+    expect((await seen(shared)).find((c) => c.entityId === a.id)).toMatchObject({ state: 'sending', toParentId: null });
+    await w.deliver();
+    expect((await w.changes()).find((c) => c.entityId === a.id)).toMatchObject({ state: 'failed', toParentId: other, taken: true, error: expect.stringContaining('Other/a.txt') });
+    expect((await seen(reader)).find((c) => c.entityId === a.id)!.error).toContain('Other/a.txt');
+    expect(await seen(outsider)).toEqual([]);
+    const told = await seen(shared);
+    expect(told.map((c) => c.entityId).sort()).toEqual([a.id, sub].sort());
+    expect(told.find((c) => c.entityId === a.id)).toMatchObject({ state: 'failed', toParentId: null, taken: false, error: 'The storage did not make this change.' });
+    expect(JSON.stringify(told)).not.toMatch(/Other|secret|b\.txt/);
+    // A share on the folder itself: its own change, and nothing of what is beside it.
+    expect(await seen(only)).toMatchObject([{ entityId: sub, parentId: mine, state: 'failed', error: 'The storage did not make this change.' }]);
+  });
+
+  it('answer-source-change: write on what the change is about', async () => {
+    const { w, outsider, reader, shared, editor, seen } = await people();
+    const a = await w.file('a.txt', 'Mine'), b = await w.file('b.txt', 'Other');
+    await w.invoke('rename-file', { fileId: a.id, name: 'x.txt' });
+    await w.invoke('rename-file', { fileId: b.id, name: 'y.txt' });
+    w.clock.now += CHANGE_GIVEN_UP_MS + 1;
+    const [ofA, ofB] = [a, b].map((file) => file.id);
+    const all = await w.changes(), idOf = (id?: string) => all.find((c) => c.entityId === id)!.id;
+    for (const answer of ['retry', 'dismiss'] as const) {
+      for (const who of [outsider, reader, shared]) await denied(who, 'answer-source-change', { changeId: idOf(ofA), answer });
+      await denied(editor, 'answer-source-change', { changeId: idOf(ofB), answer });
+    }
+    expect(await w.changes()).toEqual(all);
+    await editor.scope.invoke('drive/answer-source-change', { changeId: idOf(ofA), answer: 'retry' });
+    await w.deliver();
+    expect(w.keys()).toContain('Mine/x.txt');
+    expect(await seen(editor)).toEqual([]);
+  });
+
+  it('a retry is checked like the change itself: write where it moves to as well', async () => {
+    const { w, other, editor } = await people();
+    const a = await w.file('a.txt', 'Mine');
+    await w.invoke('move-file', { fileId: a.id, folderId: other });
+    w.clock.now += CHANGE_GIVEN_UP_MS + 1;
+    const [change] = await w.changes();
+    await denied(editor, 'answer-source-change', { changeId: change!.id, answer: 'retry' });
+    // A refused retry leaves the change to be answered by someone who may.
+    expect(await w.changes()).toEqual([change]);
+  });
+});
+
 it('forgets what was asked of another bucket when the space is connected to one', async () => {
   const w = await space({ 'a.txt': 'a', 'Sub/a.txt': 'b' });
   await w.invoke('trash-file', { fileId: (await w.file('a.txt')).id });

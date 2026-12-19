@@ -1085,7 +1085,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** The changes on their way to the space's source, and the failed ones nobody has answered yet. */
   'drive/source-changes': {
     summary: 'List changes on their way to the space\'s source',
-    permission: { key: 'drive:read', entity: 'folder', resolved: 'changes in folders the caller can read' },
+    permission: { key: 'drive:read', entity: 'folder', resolved: 'each change by the file or folder it is about; a reason naming a folder the caller cannot read is left out' },
     input: z.object({}),
     output: z.object({ changes: z.array(sourceChange) }),
     http: { method: 'GET', path: '/source/changes' },
@@ -1093,7 +1093,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** Try a failed change again, under another name where one is given, or put it away. */
   'drive/answer-source-change': {
     summary: 'Try a failed change again, or put it away',
-    permission: { key: 'drive:write', entity: 'folder', resolved: 'the folder the change is in; a retry is checked like the change itself' },
+    permission: { key: 'drive:write', entity: 'folder', resolved: 'the file or folder the change is about; a retry is checked like the change itself' },
     input: z.object({ changeId: z.string(), answer: z.enum(['retry', 'dismiss']), name: segment.optional() }),
     output: z.object({ change: sourceChange.nullable() }),
     http: { method: 'POST', path: '/source/changes/{changeId}' },
