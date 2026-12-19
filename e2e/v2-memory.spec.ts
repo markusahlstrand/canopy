@@ -1295,6 +1295,7 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
   const entity = { id: 'p', type: 'Person', name: 'Remy Finch', status: 'accepted' };
   const holder = { ...entity, id: 'q', name: 'Wren Finch' };
   let moved = false;
+  let masked = false;
   const claims = () =>
     ['Club roster', 'Library form', 'Studio application', 'Workshop registration']
       .map((fileName, i) => ({
@@ -1308,7 +1309,7 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
         status: 'suggested',
         validTime: '2025-02-10',
         ingestTime: '2026-03-10',
-        identifier: { state: 'check', holders: [holder], canReopen: false },
+        identifier: { state: 'check', holders: masked ? [] : [holder], canReopen: false },
         canWrite: i > 0,
         reviewToken: 'review' + i,
         editToken: i ? 'edit' + i : undefined,
@@ -1335,20 +1336,41 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
         answers: r
           .request()
           .postDataJSON()
-          .reads.map(({ operation, input, id }: { operation: string; input: { fileId: string }; id: string }) => ({
-            id,
-            result:
-              operation === 'drive/graph-entities'
-                ? { entities: [entity, holder].map((entity) => ({ entity, documents: 4 })), canMerge: true }
-                : operation === 'drive/graph-entity'
-                  ? { entity, claims: claims(), appearances: [], connections: [] }
-                  : {
-                      canWrite: true,
-                      claims: claims().filter((c) =>
-                        operation === 'drive/graph-suggestions' ? c.status === 'suggested' : c.fileId === input.fileId,
-                      ),
-                    },
-          })),
+          .reads.map(
+            ({
+              operation,
+              input,
+              id,
+            }: {
+              operation: string;
+              input: { fileId: string; cursor?: string };
+              id: string;
+            }) => ({
+              id,
+              result:
+                operation === 'drive/graph-entities'
+                  ? {
+                      entities: input.cursor
+                        ? [holder, { ...entity, id: 'later', name: 'Lark Stone' }].map((entity) => ({
+                            entity,
+                            documents: 4,
+                          }))
+                        : [],
+                      canMerge: true,
+                      nextCursor: input.cursor ? undefined : 'next',
+                    }
+                  : operation === 'drive/graph-entity'
+                    ? { entity, claims: claims(), appearances: [], connections: [] }
+                    : {
+                        canWrite: true,
+                        claims: claims().filter((c) =>
+                          operation === 'drive/graph-suggestions'
+                            ? c.status === 'suggested'
+                            : c.fileId === input.fileId,
+                        ),
+                      },
+            }),
+          ),
       },
     }),
   );
@@ -1373,7 +1395,15 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
   await expect(page.getByText('Private quote')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Accept', exact: true })).toBeDisabled();
   await capture('check');
+  await expect(page.getByText('Merge a duplicate in Library')).toBeVisible();
   await move.click();
+  const select = page.getByLabel('New holder');
+  await expect(select.locator('option[value="q"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Next profiles' }).click();
+  await expect(select.locator('option[value="later"]')).toHaveCount(1);
+  await expect(select.locator('option[value="q"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Previous profiles' }).click();
+  await expect(select.locator('option[value="later"]')).toHaveCount(0);
   await page.getByLabel('New holder').selectOption('q');
   await expect(page.getByText(/Move evidence from 3 editable documents/)).toBeVisible();
   await expect(page.getByText('Club roster · Read only')).toBeVisible();
@@ -1383,4 +1413,10 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
   await expect(move).toHaveCount(0);
   await page.getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(move).toBeVisible();
+  masked = true;
+  await page.reload();
+  await expect(page.getByText('Needs checking', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reject', exact: true })).toBeEnabled();
+  await expect(move).toHaveCount(0);
+  await expect(page.getByText('Wren Finch')).toHaveCount(0);
 });

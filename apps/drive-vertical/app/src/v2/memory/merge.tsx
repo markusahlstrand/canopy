@@ -5,7 +5,7 @@ import { Confirm } from '../ui';
 import { changes } from './model';
 import { matches } from './evidence';
 
-type Item = { entity: GraphEntity; documents: number };
+type Item = { entity: GraphEntity; documents: number | undefined };
 export function Merge({ space, entity, items }: { space: Space; entity: GraphEntity; items: Item[] }) {
   const [query, setQuery] = useState('');
   const [choice, choose] = useState('');
@@ -39,7 +39,13 @@ export function Merge({ space, entity, items }: { space: Space; entity: GraphEnt
         {filtered.map((i) => (
           <div className="row" key={i.entity.id}>
             <span className="grow">
-              {i.entity.name} · {i.documents} {i.documents === 1 ? 'document' : 'documents'} · {i.entity.status}
+              {i.entity.name} ·{' '}
+              {i.documents !== undefined && (
+                <>
+                  {i.documents} {i.documents === 1 ? 'document' : 'documents'} ·{' '}
+                </>
+              )}
+              {i.entity.status}
             </span>
             <wa-button
               size="small"
@@ -47,7 +53,9 @@ export function Merge({ space, entity, items }: { space: Space; entity: GraphEnt
               onClick={() => {
                 choose(i.entity.id);
                 const preferOther =
-                  entity.status === i.entity.status ? i.documents > self.documents : i.entity.status === 'accepted';
+                  entity.status === i.entity.status
+                    ? i.documents !== undefined && self.documents !== undefined && i.documents > self.documents
+                    : i.entity.status === 'accepted';
                 setKeep(preferOther ? i.entity.id : entity.id);
                 setConfirm(true);
               }}

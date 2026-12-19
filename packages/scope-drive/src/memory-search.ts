@@ -52,7 +52,7 @@ async function aliasReadable(ctx: OperationContext, readable: Readable, alias: E
         AND (json_extract(j.value, '$.status') = 'accepted'
           OR (json_extract(j.value, '$.status') = 'suggested' AND c.predicate <> 'mentions')
           OR (json_extract(j.value, '$.status') = 'superseded'
-            AND (json_extract(j.value, '$.decidedBy') LIKE 'earlier:%' OR json_extract(j.value, '$.decidedBy') = 'auto:earlier')))`,
+            AND (json_extract(j.value, '$.decidedBy') LIKE 'earlier:%' OR json_extract(j.value, '$.decidedBy') IN ('auto:earlier', 'auto:holder'))))`,
     [alias.id, alias.id, alias.id],
   );
   for (const { file_id } of logged) if (await readable(file_id)) return true;

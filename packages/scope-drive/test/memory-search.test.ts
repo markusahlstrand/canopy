@@ -123,6 +123,22 @@ describe('who sees what', () => {
     expect(await w.find('ingrid', [people[1]!.fileId], { cursor: people[1]!.entityId }).catch((e: Error) => e.message)).toBe(wrong);
   });
 
+  it('finds a merged name through readable automatic holder history without treating it as an earlier value', async () => {
+    const w = await world();
+    const vatID = 'ESDEMO8';
+    const kept = await w.says('Wren Finch', { email: 'wren@example.org' });
+    const alias = await w.says('Remy Finch', { vatID }, { accept: false, quote: 'VAT on file' });
+    await w.says('Wren Finch', { vatID });
+    expect((await w.claimsOf(alias.fileId))[0]!.identifier?.state).toBe('belongs');
+    expect((await w.find('Remy')).matches[0]!.earlier).toHaveLength(0);
+    await w.merge(kept.entityId, [alias.entityId]);
+    const match = (await w.find('Remy')).matches[0]!;
+    expect(match.id).toBe(kept.entityId);
+    expect(match.foundAs).toBe('Remy Finch');
+    expect(match.earlier).toHaveLength(0);
+    expect((await w.find('Remy', [alias.fileId])).matches).toHaveLength(0);
+  });
+
   it('matches a merged name only for those who can read a document that gave it', async () => {
     const w = await world();
     const kept = await w.says('Mara Field', { address: 'Oak Road 1, 12345 Fernby' });

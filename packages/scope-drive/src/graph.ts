@@ -25,7 +25,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { distinctPeople, identifierInfo, ownership, settleIdentifiers } from './identifier.js';
+import { distinctPeople, holdersReadable, humanProof, identifierInfo, ownership, settleIdentifiers } from './identifier.js';
 import { addressBook } from './address-book.js';
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
@@ -431,7 +431,8 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
     ? (await addressBook(ctx, readable).group(value)).spellings : [];
   if (holderIdentifier(fact.predicate) && value) {
     const held = ownership(ctx,{subject_id:id,predicate:fact.predicate,object_value:value});
-    if (held.proof.some(c => c.subject_id !== id && !replacing.includes(c.id))) throw editConflict();
+    if (!await holdersReadable(held.proof,readable) ||
+        held.proof.some(c => c.subject_id !== id && !replacing.includes(c.id))) throw editConflict();
   }
   const samePerson = original?.subject_type === kind && original.subject_id === id;
   const employer = samePerson && fact.predicate === 'jobTitle' ? employerId(ctx, original!) : undefined;
@@ -485,8 +486,8 @@ function journal(ctx: OperationContext, action: string, before: Map<string, Clai
 }
 
 async function undoEdit(ctx: OperationContext, fileId: string, group: string, earlierId?: string) {
-  const rows = ctx.sql.query<{ file_id: string; claim_id: string; group_size: number }>(
-    'SELECT file_id,claim_id,group_size FROM graph_edits WHERE group_id = ? AND actor = ? AND undone_at IS NULL',
+  const rows = ctx.sql.query<{ file_id: string; claim_id: string; group_size: number; action: string }>(
+    'SELECT file_id,claim_id,group_size,action FROM graph_edits WHERE group_id = ? AND actor = ? AND undone_at IS NULL',
     [group, ctx.principal]);
   if (!rows.some(r => r.file_id === fileId) || (!earlierId && rows.length !== rows[0]?.group_size)) throw editConflict();
   const readable = readability(ctx);
@@ -546,6 +547,22 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     restore.set(row.claim_id, before);
   }
   if (earlierId && !restore.has(earlierId)) throw editConflict();
+  // Check the projected proof set, not just the destination. An independent
+  // confirmation since a move or withdrawal can make restoring the old holder unsafe.
+  const action = rows[0]!.action;
+  const restored = new Map<string,string>();
+  for (const c of restore.values()) {
+    if (c?.status !== 'accepted' || !holderIdentifier(c.predicate) || !humanProof(c)) continue;
+    const key = JSON.stringify([c.predicate,c.object_value]);
+    if (restored.has(key)) {
+      if (restored.get(key) !== c.subject_id) throw editConflict();
+      continue;
+    }
+    restored.set(key,c.subject_id);
+    const { ids, proof } = ownership(ctx,c);
+    if (!ids.has(c.subject_id) && proof.some(p => p.subject_id !== c.subject_id && !restore.has(p.id)))
+      throw editConflict();
+  }
   const checkTitles = titleGuard(ctx,affected);
   for (const [id, before] of restore) {
     if (before && 'assignment' in before) setAssignment(ctx,id,before.assignment ?? null);
@@ -564,6 +581,12 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       ctx.sql.exec('UPDATE graph_job_context SET evidence_claim_id=? WHERE evidence_claim_id=?',[replacement.id,row.id]);
     }
     ctx.sql.exec('DELETE FROM graph_claims WHERE id = ?', [row.id]);
+  }
+  if (action === 'moveIdentifier:promoted') {
+    const target = affected.find(c => c.status === 'accepted')!.subject_id;
+    ctx.sql.exec(`UPDATE graph_entities SET status='suggested' WHERE id=? AND NOT EXISTS (
+      SELECT 1 FROM graph_claims WHERE ((subject_type='entity' AND subject_id=?) OR object_entity_id=?)
+        AND (status='accepted' OR decided_by LIKE 'earlier:%'))`, [target,target,target]);
   }
   checkTitles();
   ctx.sql.exec('UPDATE graph_edits SET undone_at = ?, undone_by = ? WHERE group_id = ? AND claim_id IN (SELECT value FROM json_each(?))',
@@ -598,7 +621,8 @@ async function moveIdentifier(ctx: OperationContext, fileId: string, edit: Move,
     }
   }
   if (!first || !first.object_value || !factObject(target.type,first.predicate,{value:first.object_value})) throw editConflict();
-  const { ids } = ownership(ctx,first);
+  const { ids, proof } = ownership(ctx,first);
+  if (!await holdersReadable(proof,readable)) throw editConflict();
   if ([...ids].some(id => id !== first!.subject_id && id !== target.id)) throw editConflict();
   if (replacements(ctx,{...first, subject_id:target.id,status:'suggested'}).length) throw editConflict();
 
@@ -632,7 +656,7 @@ async function moveIdentifier(ctx: OperationContext, fileId: string, edit: Move,
     before.set(id,null);
   }
   ctx.sql.exec("UPDATE graph_entities SET status='accepted' WHERE id=?",[target.id]);
-  return { undoId: journal(ctx,'moveIdentifier',before) };
+  return { undoId: journal(ctx,target.status === 'suggested' ? 'moveIdentifier:promoted' : 'moveIdentifier',before) };
 }
 
 function headVersion(ctx: OperationContext, fileId: string) {
@@ -743,16 +767,17 @@ export const graphHandlers = {
       // Profile selection can stop at the first match. Review state belongs to
       // each claim, so check every exclusive key before making that choice.
       const identities = new Map<typeof valid[number], string | undefined>();
+      const confirmed = new Set<string>();
       for (const c of keys) {
         if ('ref' in c.object || !holderIdentifier(c.predicate)) continue;
         const { ids, holder, proof } = ownership(ctx,{subject_id:'',predicate:c.predicate,object_value:c.object.value});
+        for (const subject of ids) confirmed.add(subject);
         if (ids.size > 1) {
           disagreements.add(c);
           identities.set(c, exact);
         } else if (holder) {
           const owner = canonicalEntity(ctx,holder);
-          let visible = false;
-          for (const evidence of proof) if (await canRead(evidence.file_id)) { visible = true; break; }
+          const visible = await holdersReadable(proof,canRead);
           if (!visible || owner?.type !== e.type || (names.length && !names.some(n => n.id === holder))) {
             disagreements.add(c);
             identities.set(c, exact);
@@ -762,7 +787,12 @@ export const graphHandlers = {
           } else identities.set(c, holder);
         } else if (exact) identities.set(c, exact);
       }
-      for (const c of keys) {
+      // Conflicting holders cannot choose a profile by extraction order.
+      // Keep other facts with an exact name, or create a pending profile.
+      if (confirmed.size > 1) {
+        for (const c of identities.keys()) disagreements.add(c);
+        id = exact;
+      } else for (const c of keys) {
         if ('ref' in c.object) continue;
         if (identities.has(c)) {
           id = identities.get(c);
@@ -1185,7 +1215,7 @@ export const graphHandlers = {
       if (row.status === 'accepted' && decision === 'reject') throw conflict();
       if (decision === 'accept' && holderIdentifier(row.predicate)) {
         const { proof, ids } = ownership(ctx,row);
-        if (ids.size > 1 || proof.some(c => c.subject_id !== row.subject_id) ||
+        if (ids.size > 1 || !await holdersReadable(proof,readable) || proof.some(c => c.subject_id !== row.subject_id) ||
             [...selection.values()].some(c => c.predicate === row.predicate &&
               c.object_value === row.object_value && c.subject_id !== row.subject_id)) throw conflict();
       }
@@ -1576,6 +1606,8 @@ export const graphHandlers = {
     // document's bare mention goes too when the same version ties it to the entity more strongly.
     const byVersion = new Map<string, ClaimRow[]>();
     for (const c of live()) {
+      // Preserve a person's explicit question even beside accepted evidence.
+      if (c.decided_by?.startsWith('reopened:')) continue;
       const key = JSON.stringify([tripleKey(c), c.file_id, c.version_id, employerId(ctx,c)]);
       byVersion.set(key, [...(byVersion.get(key) ?? []), c]);
     }

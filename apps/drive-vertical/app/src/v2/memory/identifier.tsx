@@ -18,6 +18,7 @@ function IdentifierActions({ space, claim, writable }: Props) {
   const { save, busy, status } = useCorrection(space, claim.fileId);
   if (claim.subject.kind !== 'entity') return null;
   const info = claim.identifier;
+  const masked = info?.state === 'check' && !info.holders.length;
   const active = claim.status === 'suggested' || claim.status === 'accepted';
   if (!info && (!active || !writable)) return null;
   return (
@@ -63,12 +64,12 @@ function IdentifierActions({ space, claim, writable }: Props) {
           Undo automatic decision
         </wa-button>
       )}
-      {active && writable && !moving && (
+      {active && writable && !masked && !moving && (
         <wa-button size="small" onClick={() => open(claim)}>
           Belongs to someone else
         </wa-button>
       )}
-      {moving && moving.subject.kind === 'entity' && (
+      {!masked && moving && moving.subject.kind === 'entity' && (
         <Move space={space} claim={moving} subject={moving.subject.entity} close={() => open(undefined)} />
       )}
       {info?.holders.some((h) => h.type === (claim.subject.kind === 'entity' ? claim.subject.entity.type : null)) && (
@@ -82,8 +83,11 @@ function IdentifierActions({ space, claim, writable }: Props) {
 function Duplicates({ space, subject, holders }: { space: Space; subject: GraphEntity; holders: GraphEntity[] }) {
   const directory = useRead(space, reads.graphEntities({ limit: 500 }));
   if (directory.error || !directory.data?.canMerge) return null;
-  const ids = new Set([subject.id, ...holders.map((h) => h.id)]);
-  return <Merge space={space} entity={subject} items={directory.data.entities.filter((i) => ids.has(i.entity.id))} />;
+  const items = [subject, ...holders].map((entity) => ({
+    entity,
+    documents: directory.data?.entities.find((i) => i.entity.id === entity.id)?.documents,
+  }));
+  return <Merge space={space} entity={subject} items={items} />;
 }
 
 type Source = { fileId: string; name: string; claims: { id: string; expected: string }[] };
@@ -119,7 +123,8 @@ function Move({
   close: () => void;
 }) {
   const profile = useRead(space, reads.graphEntity({ entityId: subject.id, depth: 1, profile: true }));
-  const directory = useRead(space, reads.graphEntities({ limit: 500 }));
+  const [pages, setPages] = useState<string[]>([]);
+  const directory = useRead(space, reads.graphEntities({ limit: 500, cursor: pages.at(-1) }));
   const [destination, choose] = useState('');
   const [snapshot, freeze] = useState<Source[]>();
   useLeaveWarning(true);
@@ -127,14 +132,15 @@ function Move({
   const listed = documents.slice(0, 100);
   const writable = listed.filter((s) => s.claims.length);
   const { save, busy, status } = useCorrection(space, writable[0]?.fileId ?? claim.fileId);
-  const candidates = (directory.data?.entities ?? []).filter(
-    ({ entity: e }) => e.id !== subject.id && predicateById(claim.predicate)?.domain.includes(e.type),
+  const options = [...(claim.identifier?.holders ?? []), ...(directory.data?.entities.map((i) => i.entity) ?? [])];
+  const candidates = [...new Map(options.map((e) => [e.id, e])).values()].filter(
+    (e) => e.id !== subject.id && predicateById(claim.predicate)?.domain.includes(e.type),
   );
+  const next = directory.data?.nextCursor;
   const changed = !writable.some((s) =>
     s.claims.some((c) => c.id === claim.id && (!claim.editToken || c.expected === claim.editToken)),
   );
-  const blocked =
-    !!profile.error || !!directory.error || changed || !candidates.some((c) => c.entity.id === destination);
+  const blocked = !!profile.error || !!directory.error || changed || !candidates.some((c) => c.id === destination);
   return (
     <div className="panel editor">
       <strong>Move identifier · {space.site.name}</strong>
@@ -158,14 +164,41 @@ function Move({
                 }}
               >
                 <option value="">Choose a holder</option>
-                {candidates.map(({ entity: e }) => (
+                {candidates.map((e) => (
                   <option key={e.id} value={e.id}>
                     {displayName(e)} · {e.type}
                   </option>
                 ))}
               </select>
             </label>
-            {directory.data?.entities.length === 500 && <small>Showing the first 500 profiles in this space.</small>}
+            {(pages.length > 0 || next) && (
+              <div className="fact-actions">
+                {pages.length > 0 && (
+                  <wa-button
+                    size="small"
+                    disabled={busy}
+                    onClick={() => {
+                      choose('');
+                      setPages(pages.slice(0, -1));
+                    }}
+                  >
+                    Previous profiles
+                  </wa-button>
+                )}
+                {next && (
+                  <wa-button
+                    size="small"
+                    disabled={busy}
+                    onClick={() => {
+                      choose('');
+                      setPages([...pages, next]);
+                    }}
+                  >
+                    Next profiles
+                  </wa-button>
+                )}
+              </div>
+            )}
             <p>
               Move evidence from {writable.length} editable {writable.length === 1 ? 'document' : 'documents'}.
               Read-only sources and the documents themselves stay unchanged.

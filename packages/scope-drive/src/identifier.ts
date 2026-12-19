@@ -18,7 +18,7 @@ export function distinctPeople(a: string, b: string) {
   );
 }
 
-const human = (row: Proof) => !!row.decided_by && !/^(auto|merge):/.test(row.decided_by);
+export const humanProof = (row: Proof) => !!row.decided_by && !/^(auto|merge):/.test(row.decided_by);
 const active = `FROM graph_claims c JOIN drive_files f ON c.file_id=f.id
   WHERE c.subject_type='entity' AND c.predicate=? AND c.object_value=? AND f.state='live'
   AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id=c.subject_id)`;
@@ -30,9 +30,19 @@ export function ownership(ctx: OperationContext, row: Evidence) {
     AND c.status='accepted'`,
     [row.predicate, row.object_value],
   );
-  const ids = new Set(accepted.map((c) => c.subject_id));
-  const proof = accepted.filter(human);
+  const proof = accepted.filter(humanProof);
+  const ids = new Set(proof.map((c) => c.subject_id));
   return { ids, accepted, proof, holder: ids.size === 1 ? proof[0]?.subject_id : undefined };
+}
+
+// Knowing a profile through another document does not grant access to this
+// identifier. Each confirmed holder needs at least one readable proof.
+export async function holdersReadable(proof: Proof[], readable: Readable) {
+  const hidden = new Set(proof.map((c) => c.subject_id));
+  for (const c of proof) {
+    if (hidden.has(c.subject_id) && (await readable(c.file_id))) hidden.delete(c.subject_id);
+  }
+  return !hidden.size;
 }
 
 export async function identifierInfo(
@@ -47,26 +57,21 @@ export async function identifierInfo(
   if (!holderIdentifier(row.predicate)) return;
   const auto = row.decided_by === 'auto:holder';
   if (!auto && row.status !== 'suggested' && row.status !== 'accepted') return;
-  const { ids, accepted, proof, holder } = ownership(ctx, row);
+  const { ids, proof, holder } = ownership(ctx, row);
   const conflict = ids.size > 1;
   const other = holder && holder !== row.subject_id;
+  if (!(await holdersReadable(proof, readable))) return { state: 'check', holders: [], canReopen: false };
   if (!conflict && !other && !auto) return;
   const holders: GraphEntity[] = [];
   for (const id of ids) {
     if (id === row.subject_id) continue;
-    for (const c of conflict ? accepted : proof) {
-      if (c.subject_id !== id || !(await readable(c.file_id))) continue;
-      const entity = ctx.sql.query<GraphEntity>('SELECT id,type,name,status FROM graph_entities WHERE id=?', [id])[0];
-      if (entity) holders.push(entity);
-      break;
-    }
+    const entity = ctx.sql.query<GraphEntity>('SELECT id,type,name,status FROM graph_entities WHERE id=?', [id])[0];
+    if (entity) holders.push(entity);
   }
-  // Neither a name, count, reason nor a link to a hidden holder leaves this scope.
-  const complete = holders.length > 0 && holders.length === ids.size - Number(ids.has(row.subject_id));
   return {
-    state: complete && conflict ? 'conflict' : complete && auto ? 'belongs' : 'check',
-    holders: complete ? holders : [],
-    canReopen: auto && editable && ((!other && !conflict) || complete),
+    state: conflict ? 'conflict' : auto && other ? 'belongs' : 'check',
+    holders,
+    canReopen: auto && editable,
   };
 }
 

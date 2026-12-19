@@ -2191,7 +2191,7 @@ describe('identifier holders', () => {
         const rows = await w.claims(file.id);
         expect(rows.every((c) => id(c) === w.a)).toBe(true);
         const number = rows.find((c) => c.predicate === org.predicate)!;
-        expect(number.status).toBe(kind === 'matching' ? 'accepted' : 'suggested');
+        expect(number.status).toBe('suggested');
         if (kind === 'conflicting') expect(number.identifier?.state).toBe('check');
         const held = await w.vat(file.id);
         expect(held.status).toBe('suggested');
@@ -2290,7 +2290,116 @@ describe('identifier holders', () => {
     expect(original.identifier).toBeUndefined();
   });
 
-  it('corroborates automatic history after a duplicate holder merge and keeps one copy per version', async () => {
+  it('counts only human holders after moving one source and refuses undo after an independent confirmation', async () => {
+    const w = await setup();
+    const first = await w.vat((await w.add('Copper Workshop')).id);
+    const copy = await w.vat((await w.add('Copper Workshop')).id);
+    const extra = await w.vat((await w.add('Copper Workshop')).id);
+    await w.decide(first.fileId, [first.id], 'accept');
+    const { undoId } = await w.human.invoke<{ undoId: string }>(
+      operation,
+      w.move([await w.vat(first.fileId), await w.vat(extra.fileId)]),
+    );
+    expect((await w.vat(copy.fileId)).identifier?.state).toBe('check');
+    expect((await w.vat(first.fileId)).identifier).toBeUndefined();
+    const other = await w.add('Lilac Press', false);
+    await w.human.invoke(operation, {
+      fileId: other.id,
+      edit: {
+        action: 'add',
+        versionId: other.versionId,
+        fact: {
+          subject: { kind: 'existing', id: w.b },
+          predicate: 'vatID',
+          object: { kind: 'value', value },
+          validTime: null,
+        },
+      },
+    });
+    await expect(
+      w.human.invoke(operation, { fileId: first.fileId, edit: { action: 'undo', groupId: undoId } }),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    for (const row of [first, extra]) expect(id(await w.vat(row.fileId))).toBe(w.b);
+  });
+
+  it.each(['before', 'after', 'never'])(
+    'undo reverses only the move promotion with another acceptance %s',
+    async (when) => {
+      const w = await setup();
+      const source = await w.vat((await w.add('Copper Workshop')).id);
+      const destination = await w.add('Lilac Press', false);
+      const accept = async () => w.decide(destination.id, [(await w.claims(destination.id))[0]!.id], 'accept');
+      const status = () => w.database().prepare('SELECT status FROM graph_entities WHERE id=?').get(w.b)!.status;
+      if (when === 'before') await accept();
+      const { undoId } = await w.human.invoke<{ undoId: string }>(operation, w.move([source]));
+      expect(status()).toBe('accepted');
+      if (when === 'after') await accept();
+      await w.human.invoke(operation, { fileId: source.fileId, edit: { action: 'undo', groupId: undoId } });
+      expect(status()).toBe(when === 'never' ? 'suggested' : 'accepted');
+    },
+  );
+
+  it('answers every move identically when the proof is hidden even if the holder profile is readable', async () => {
+    const w = await setup();
+    const holder = await w.vat((await w.add('Lilac Press')).id);
+    await w.decide(holder.fileId, [holder.id], 'accept');
+    await w.add('Lilac Press', false, true);
+    const other = id((await w.claims((await w.add('Maple Ink', false, true)).id))[0]!);
+    const file = await w.add('Copper Workshop', true, true);
+    await w.allowWrite(file.id);
+    const read = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: file.id });
+    const row = read.claims.find((c) => c.predicate === 'vatID')!;
+    expect(row.editToken).toBeTruthy();
+    expect(row.identifier).toEqual({ state: 'check', holders: [], canReopen: false });
+    for (const dest of [w.b, other, 'missing']) {
+      await expect(w.reader.invoke(operation, w.move([row], dest))).rejects.toMatchObject({
+        code: 'conflict',
+        message: 'The source or facts changed. Refresh and review the evidence again.',
+      });
+    }
+    for (const destination of [w.b, other]) {
+      const fact = { subject: { kind: 'existing', id: destination }, predicate: 'vatID', object: { kind: 'value', value }, validTime: null };
+      for (const edit of [
+        { action: 'change', claimId: row.id, expected: row.editToken, versionId: file.versionId, fact },
+        { action: 'add', versionId: file.versionId, fact },
+      ]) await expect(w.reader.invoke(operation, { fileId: file.id, edit })).rejects.toMatchObject({
+        code: 'conflict', message: 'The source or facts changed. Refresh and review the evidence again.',
+      });
+    }
+    await w.reader.invoke('drive/decide-graph-claims', { fileId: file.id, claimIds: [row.id], decision: 'reject' });
+    expect((await w.vat(file.id)).status).toBe('rejected');
+  });
+
+  it.each([[true, false], [false, false], [true, true], [false, true]])(
+    'keeps a new organization pending for different confirmed holders (VAT first %s, existing conflict %s)',
+    async (first, legacy) => {
+      const w = await setup();
+      const a = await w.vat((await w.add('Copper Workshop')).id);
+      await w.decide(a.fileId, [a.id], 'accept');
+      const org = { subject: 'a', predicate: 'se:orgnr', object: { value: '0020000006' } };
+      const b = await w.upload(ulid() + '.txt');
+      await w.record(b, { ...reading('Lilac Press'), claims: [org] });
+      await w.decide(b.id, [(await w.claims(b.id))[0]!.id], 'accept');
+      if (legacy) {
+        const second = await w.vat((await w.add('Lilac Press')).id);
+        w.database().prepare("UPDATE graph_claims SET status='accepted',decided_by='reviewer' WHERE id=?").run(second.id);
+      }
+      const file = await w.upload(ulid() + '.txt');
+      const data = reading('Topaz Studio');
+      if (first) data.claims.push(org);
+      else data.claims.unshift(org);
+      await w.record(file, data);
+      const rows = await w.claims(file.id);
+      expect(rows.length).toBe(3);
+      const pending = id(rows[0]!);
+      expect([w.a, w.b]).not.toContain(pending);
+      expect(rows.every((c) => id(c) === pending && c.status === 'suggested')).toBe(true);
+      for (const c of rows.filter((c) => holderIdentifier(c.predicate)))
+        expect(c.identifier?.state).toBe(legacy && c.predicate === 'vatID' ? 'conflict' : 'check');
+    },
+  );
+
+  it.each([true, false])('merges automatic history while preserving explicit reopens (reopened %s)', async (reopen) => {
     const w = await setup();
     const separate = await w.vat((await w.add('Copper Workshop')).id);
     const shared = await w.upload(ulid() + '.txt');
@@ -2301,13 +2410,20 @@ describe('identifier holders', () => {
     const holder = (await w.claims(shared.id)).find((c) => c.predicate === 'vatID' && id(c) === w.b)!;
     await w.decide(shared.id, [holder.id], 'accept');
     expect((await w.vat(separate.fileId)).identifier?.state).toBe('belongs');
+    const duplicate = (await w.claims(shared.id)).find((c) => c.predicate === 'vatID' && id(c) === w.a)!;
+    if (reopen)
+      await w.human.invoke(operation, {
+        fileId: shared.id,
+        edit: { action: 'reopenIdentifier', claimId: duplicate.id, expected: duplicate.editToken },
+      });
     await w.human.invoke('drive/merge-graph-entities', { entityId: w.b, mergeIds: [w.a] });
     const copy = await w.vat(separate.fileId);
     expect(copy.status).toBe('accepted');
     expect(copy.decidedBy).toBe('auto:corroborates');
     expect(copy.identifier).toBeUndefined();
     const sharedRows = (await w.claims(shared.id)).filter((c) => c.predicate === 'vatID');
-    expect(sharedRows.map((c) => c.id)).toEqual([holder.id]);
+    expect(sharedRows.filter((c) => c.status === 'accepted').map((c) => c.id)).toEqual([holder.id]);
+    expect(sharedRows.filter((c) => c.status === 'suggested').map((c) => c.id)).toEqual(reopen ? [duplicate.id] : []);
   });
 
   it('keeps new facts on the named entity, supports a merged holder and ignores a removed holder', async () => {
