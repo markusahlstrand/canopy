@@ -287,7 +287,15 @@ section.documents {
   display: grid;
   align-content: start;
   gap: var(--wa-space-s);
-  min-height: 60vh;
+  /* To the bottom of the window, so the empty area under a short list takes drops too. It reaches into the 96px the page keeps below; the margin takes that back, so nothing scrolls. */
+  min-height: calc(100dvh - 24px);
+  margin-bottom: -72px;
+}
+@media (max-width: 940px) {
+  /* Less the phone's top bar. */
+  .documents .dropzone {
+    min-height: calc(100dvh - 24px - 60px);
+  }
 }
 .documents .drop-notice {
   display: flex;
@@ -299,7 +307,7 @@ section.documents {
 }
 .documents .drop-overlay {
   position: absolute;
-  inset: 0;
+  inset: 4px -10px 0;
   z-index: 4;
   display: flex;
   justify-content: center;

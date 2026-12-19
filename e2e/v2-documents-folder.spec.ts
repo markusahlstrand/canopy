@@ -274,6 +274,36 @@ test.describe('Uploads', () => {
   });
 });
 
+test.describe('The drop target fills the view', () => {
+  const cases = [
+    ['writable', {}, 'docs'],
+    ['read-only', { writable: false }, 'docs'],
+    ['empty', { files: {}, folders: {} }, 'docs'],
+  ] as const;
+  for (const [name, mock, folder] of cases)
+    test(`a file dropped well below the last row lands on it: ${name}`, async ({ page }) => {
+      const log = await mockDrive(page, mock);
+      await open(page, folder);
+      await page.getByRole('heading', { level: 1 }).waitFor();
+      const target = await page.evaluateHandle(() => {
+        const el = document.elementFromPoint(innerWidth / 2 + 100, innerHeight - 120);
+        return el?.closest('.dropzone') ?? null;
+      });
+      expect(await target.evaluate((el) => !!el)).toBe(true);
+      const box = (await page.locator('.dropzone').boundingBox())!;
+      expect(box.y + box.height).toBeGreaterThan(page.viewportSize()!.height - 30);
+      expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
+      const transfer = await files('Plan.txt')(page);
+      await target.asElement()!.dispatchEvent('dragenter', { dataTransfer: transfer });
+      await expect(page.locator('.drop-overlay')).toBeVisible();
+      await target.asElement()!.dispatchEvent('drop', { dataTransfer: transfer });
+      if (name === 'read-only') {
+        await expect(page.getByText('You can only read this folder.').last()).toBeVisible();
+        expect(log.uploads).toEqual([]);
+      } else await expect.poll(() => log.uploads).toEqual(['Plan.txt']);
+    });
+});
+
 test('the start page and search results keep the space name', async ({ page }, info) => {
   await mockDrive(page);
   await page.goto('/v2/documents');
