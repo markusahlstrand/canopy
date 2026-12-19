@@ -55,6 +55,8 @@ function Destination({ space, item, busy, move }: Props & { busy: boolean; move:
     </div>
   );
 }
+/** A dialog does not close while its write is on its way: its answer, good or bad, belongs to it. */
+const noop = () => {};
 type Mode = '' | 'new' | 'rename' | 'move' | 'trash' | 'bin' | 'access';
 /** Which dialog is open, and the button that opened it, so focus can go back there when it closes. */
 function useDialog() {
@@ -106,7 +108,7 @@ function Name({ space, item, mode, close }: Props & { mode: 'new' | 'rename'; cl
     );
   }
   return (
-    <SidePanel title={mode === 'new' ? 'New folder' : file ? 'Rename file' : 'Rename folder'} onClose={close}>
+    <SidePanel title={mode === 'new' ? 'New folder' : file ? 'Rename file' : 'Rename folder'} onClose={busy ? noop : close}>
       <small>
         {space.site.name} / {file ? item.name : item.path}
       </small>
@@ -133,7 +135,7 @@ function Move({ space, item, close }: Props & { close: () => void }) {
   const file = 'folder_id' in item;
   const { run, busy, status } = useWrite(space);
   return (
-    <SidePanel title={file ? 'Move file' : 'Move folder'} onClose={close}>
+    <SidePanel title={file ? 'Move file' : 'Move folder'} onClose={busy ? noop : close}>
       <Destination
         space={space}
         item={item}
@@ -158,7 +160,7 @@ function Trash({ space, item, close }: Props & { close: () => void }) {
     <Confirm
       title="Move to trash"
       confirm="Move to trash"
-      onClose={close}
+      onClose={busy ? noop : close}
       onConfirm={() =>
         !busy &&
         run(
@@ -183,7 +185,7 @@ function Trash({ space, item, close }: Props & { close: () => void }) {
 function Bin({ space, close }: { space: Space; close: () => void }) {
   const { run, busy, status } = useWrite(space);
   return (
-    <SidePanel title="Trash" onClose={close}>
+    <SidePanel title="Trash" onClose={busy ? noop : close}>
       <small>Files moved to trash in {space.site.name}</small>
       <Pages space={space} label="trashed files" query={reads.listTrash({ limit: 30 })}>
         {(f) => (

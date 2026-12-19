@@ -1,10 +1,9 @@
-import { createContext, useContext, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { uploadFile } from '../../api';
 import { useLeaveWarning } from '../unsaved';
 import type { Space } from '../data';
 import { useDocPanel } from '../document-panel/context';
-import { clampPreviewWidth, usePreviewWidth } from '../../preview-resize';
 type Transfer = { file: File; state: string; error?: string };
 export type Connection = Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
 type Target = { space: Space; id: string; path: string; connection: Connection };
@@ -28,7 +27,24 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
   const [busy, working] = useState(false);
   const [collapsed, collapse] = useState(false);
   const open = !!useDocPanel()?.target;
-  const [width] = usePreviewWidth();
+  // The document panel's live width (it is resized elsewhere), so this panel sits beside it.
+  const [docWidth, setDocWidth] = useState(0);
+  useEffect(() => {
+    if (!open) return setDocWidth(0);
+    let watcher: ResizeObserver | undefined;
+    const attach = () => {
+      const panel = document.querySelector('.doc-panel');
+      if (!panel) return false;
+      watcher = new ResizeObserver(() => setDocWidth(panel.getBoundingClientRect().width));
+      watcher.observe(panel);
+      return true;
+    };
+    const wait = attach() ? undefined : setInterval(() => attach() && clearInterval(wait), 100);
+    return () => {
+      watcher?.disconnect();
+      clearInterval(wait);
+    };
+  }, [open]);
   const lock = useRef(false),
     stop = useRef(false);
   useLeaveWarning(busy);
@@ -95,7 +111,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
         <section
           className="upload-panel"
           aria-label="Uploads"
-          style={open ? ({ '--doc-w': clampPreviewWidth(width) + 'px' } as CSSProperties) : undefined}
+          style={open ? ({ '--doc-w': docWidth + 'px' } as CSSProperties) : undefined}
         >
           <div className="upload-head">
             <div className="grow">
@@ -195,6 +211,8 @@ export function dropped(transfer: DataTransfer) {
   }
   return { files, folders };
 }
+/** The folder's dialogs sit inside the zone, so their events bubble to it. */
+const inDialog = (e: DragEvent) => !!(e.target as Element).closest?.('dialog');
 const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
 /**
  * The whole folder view takes dropped files. While files are over it, it says where they would go, or why they cannot.
@@ -227,6 +245,7 @@ export function DropZone({
       onDragEnter={(e) => {
         if (!carriesFiles(e)) return;
         e.preventDefault();
+        if (inDialog(e)) return;
         depth.current++;
         setOver(true);
         say('');
@@ -234,10 +253,10 @@ export function DropZone({
       onDragOver={(e) => {
         if (!carriesFiles(e)) return;
         e.preventDefault();
-        e.dataTransfer.dropEffect = refusal ? 'none' : 'copy';
+        e.dataTransfer.dropEffect = refusal || inDialog(e) ? 'none' : 'copy';
       }}
       onDragLeave={(e) => {
-        if (!carriesFiles(e)) return;
+        if (!carriesFiles(e) || inDialog(e)) return;
         depth.current = Math.max(0, depth.current - 1);
         if (!depth.current) setOver(false);
       }}
@@ -245,6 +264,8 @@ export function DropZone({
         if (!carriesFiles(e)) return;
         e.preventDefault();
         reset();
+        // An open panel is in front of the folder: a drop on it is not a drop on the folder.
+        if (inDialog(e)) return;
         if (refusal) return say(refusal);
         const { files, folders } = dropped(e.dataTransfer);
         if (busy) return say('Wait for the current upload to finish, then drop the files again.');

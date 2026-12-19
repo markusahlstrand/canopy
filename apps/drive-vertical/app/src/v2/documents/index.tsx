@@ -166,14 +166,14 @@ function Browse({ space, id }: { space: Space; id: string }) {
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote compact space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
-      <div className="panel list" role="table" aria-label={'Documents in ' + name} key={sort.key + sort.order}>
+      <div className="panel list" role="table" aria-label={'Documents in ' + name}>
         <div role="rowgroup">
           <div role="row" className="item list-head">
             <Heading label="Name" column="name" sort={sort} set={set} />
             <Heading label="Modified" column="updated_at" sort={sort} set={set} />
           </div>
         </div>
-        <div role="rowgroup">
+        <div role="rowgroup" key={sort.key + sort.order}>
           <Pages
             table
             empty={null}

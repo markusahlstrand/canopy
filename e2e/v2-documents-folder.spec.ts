@@ -274,6 +274,49 @@ test.describe('Uploads', () => {
   });
 });
 
+test.describe('Review follow-ups', () => {
+  test('a drop on an open panel is not a drop on the folder', async ({ page }) => {
+    const log = await mockDrive(page);
+    await open(page);
+    await menu(page, 'Actions for Invoices').click();
+    await page.getByRole('menuitem', { name: 'Who has access?' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Who has access?' });
+    const transfer = await files('Plan.txt')(page);
+    await dialog.dispatchEvent('dragenter', { dataTransfer: transfer });
+    await dialog.dispatchEvent('drop', { dataTransfer: transfer });
+    await expect(page.locator('.drop-overlay')).toHaveCount(0);
+    expect(log.uploads).toEqual([]);
+  });
+
+  test('focus stays on the sort heading', async ({ page }) => {
+    await mockDrive(page);
+    await open(page);
+    const button = page.getByRole('columnheader', { name: 'Modified' }).getByRole('button');
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('columnheader', { name: 'Modified' })).toHaveAttribute('aria-sort', 'descending');
+    await expect(button).toBeFocused();
+  });
+
+  test('a panel does not close while its write is on its way', async ({ page }) => {
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => (release = resolve));
+    const log = await mockDrive(page, { hold });
+    await open(page, 'root');
+    await menu(page, 'New').click();
+    await page.getByRole('menuitem', { name: 'New folder' }).click();
+    const dialog = page.getByRole('dialog', { name: 'New folder' });
+    await dialog.getByLabel('Folder name').fill('Receipts');
+    await dialog.getByRole('button', { name: 'Create folder' }).click();
+    await page.keyboard.press('Escape');
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeVisible();
+    release();
+    await expect(dialog).toBeHidden();
+    expect(log.writes.join('\n')).toContain('Receipts');
+  });
+});
+
 test.describe('The drop target fills the view', () => {
   const cases = [
     ['writable', {}, 'docs'],

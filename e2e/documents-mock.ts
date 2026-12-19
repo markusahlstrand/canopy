@@ -7,6 +7,8 @@ export type Mock = {
   /** A connected space (the source note, and uploads only where it says so). */
   source?: { provider: string; canUpload?: boolean } | null;
   signIn?: boolean;
+  /** Writes wait for this before they answer. */
+  hold?: Promise<void>;
   /** Per folder id. */
   files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
@@ -29,9 +31,10 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     if (file.startsWith('bad')) return r.fulfill({ status: 500, json: { detail: 'The store refused this file' } });
     return r.fulfill({ json: { id: 'new-' + log.uploads.length, name: file, folder_id: 'docs' } });
   });
-  await page.route(/\/api\/(folders|files)\/[^/]+(\/[a-z-]+)?$/, (r) => {
+  await page.route(/\/api\/(folders|files)\/[^/]+(\/[a-z-]+)?$/, async (r) => {
     const m = r.request().method();
     if (m !== 'GET' && !r.request().url().includes('/content')) {
+      await mock.hold;
       log.writes.push(m + ' ' + new URL(r.request().url()).pathname + ' ' + (r.request().postData() ?? ''));
       return r.fulfill({ json: {} });
     }
