@@ -3,6 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
+import { contentOf, copiedAgain, leaveSource } from './source-copies.js';
 import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
@@ -60,6 +61,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
         ctx.emit({ type: 'drive.file-trashed', schemaVersion: 1, entity: ref('file', file.id), piiClass: 'none', payload: { id: file.id, folder_id: file.folder_id } });
       }
     }
+    if (change.kind === 'file') leaveSource(ctx, held.entity_id);
     // A folder's absence says nothing about its children. Keep the container for held items.
     remember(held.entity_id, 'removed');
     return { ok: true };
@@ -68,11 +70,10 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     if (!held || held.kind !== 'file' || held.status === 'removed') throw substratError('conflict', 'source content has no live item');
     const file = ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0];
     if (!file || file.state !== 'live') throw substratError('conflict', 'source file is not live');
-    const attachment = ctx.sql.query<{ entity_id: string; size: number; content_type: string; sha256: string }>(
-      "SELECT entity_id, size, content_type, sha256 FROM _substrat_attachments WHERE id = ? AND entity_type = 'file'", [change.attachment.id],
-    )[0];
-    if (!attachment || attachment.entity_id !== file.id) throw substratError('validation_failed', 'source attachment belongs to another file');
-    const current = file.current_version_id ? ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0] : undefined;
+    // By its hash also once the bytes are gone: a connector whose call failed names a content again.
+    const attachment = contentOf(ctx, change.attachment.id);
+    if (attachment?.entity_type !== 'file' || attachment.entity_id !== file.id) throw substratError('validation_failed', 'source attachment belongs to another file');
+    const current = file.current_version_id ? ctx.sql.query<{ blob_ref: string | null; source: string }>('SELECT blob_ref, source FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0] : undefined;
     // The source listed the very bytes this space sent (the connector lands a sent attachment only
     // for an object whose ETag is the one its write got): the source is now known to hold the file.
     // Only the send of the content shown, or of the bytes that landed, is settled by this. A refused
@@ -86,8 +87,9 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     }
     // A connector call can fail after landing bytes, rolling back its cursor. Retrying identical
     // bytes must also be harmless when the attachment upload produced a new id.
-    const currentBytes = current?.blob_ref ? ctx.sql.query<{ sha256: string }>('SELECT sha256 FROM _substrat_attachments WHERE id = ?', [current.blob_ref])[0] : undefined;
+    const currentBytes = current?.blob_ref ? contentOf(ctx, current.blob_ref) : undefined;
     if (currentBytes?.sha256 === attachment.sha256) {
+      if (current!.source !== 'blob' && attachment.held) copiedAgain(ctx, file.current_version_id!, current!.blob_ref!, change.attachment.id);
       remember(file.id);
       ctx.sql.exec(`DELETE FROM drive_source_pending WHERE ${SETTLED}`, settles);
       return { ok: true };
@@ -95,18 +97,19 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     // `replaces` names the content the connector last knew. The same bytes under another attachment
     // id are that content: a retry that landed nothing (above) left the connector holding the id of
     // its own upload, not the one this file kept.
-    const replacesCurrent = (current?.blob_ref ?? null) === change.replaces || (!!currentBytes && !!change.replaces && ctx.sql.query<{ sha256: string }>(
-      "SELECT sha256 FROM _substrat_attachments WHERE id = ? AND entity_type = 'file' AND entity_id = ?", [change.replaces, file.id],
-    )[0]?.sha256 === currentBytes.sha256);
+    const replaced = currentBytes && change.replaces ? contentOf(ctx, change.replaces) : undefined;
+    const replacesCurrent = (current?.blob_ref ?? null) === change.replaces || (replaced?.entity_id === file.id && replaced.sha256 === currentBytes!.sha256);
     const unconfirmed = replacesCurrent ? null : unconfirmedSend(ctx, file.id, change.connectionId, current?.blob_ref ?? null, change.attachment.id);
     if (unconfirmed === 'older') { remember(file.id); return { ok: true }; }
     if (!replacesCurrent && !unconfirmed) throw substratError('conflict', 'stale source content: current version changed');
+    if (!attachment.held) throw substratError('conflict', 'the bytes of this source content are gone');
     const id = ulid();
     ctx.sql.exec(`INSERT INTO drive_file_versions (id, file_id, source, blob_ref, mime, size, created_at, created_by)
       VALUES (?, ?, 'blob', ?, ?, ?, ?, ?)`, [id, file.id, change.attachment.id, attachment.content_type, attachment.size, now, ctx.principal]);
     ctx.link(ref('file_version', id), ref('file', file.id));
     // Not `updated_at`: the upsert before this set it to when the source last changed the file.
     ctx.sql.exec('UPDATE drive_files SET current_version_id = ? WHERE id = ?', [id, file.id]);
+    leaveSource(ctx, file.id);
     remember(file.id);
     const echoed = !unconfirmed && ctx.sql.query(`SELECT file_id FROM drive_source_pending WHERE ${SETTLED}`, settles).length > 0;
     // Both files are kept, and the person is told where theirs is; a send that came back is done.
@@ -209,6 +212,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
       WHERE p.file_id = ? AND v.id = ?`, [id, prior.current_version_id]).length > 0 : false;
   if (change.content === null && prior?.current_version_id && !outgoing) {
     ctx.sql.exec('UPDATE drive_files SET current_version_id = NULL WHERE id = ?', [id]);
+    leaveSource(ctx, id);
     // Said as a write, so a mirror that reads changes incrementally drops the copy too.
     ctx.emit({ type: 'drive.file-written', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, current_version_id: null } });
   }

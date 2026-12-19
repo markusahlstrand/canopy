@@ -1,3 +1,5 @@
+import { elsewhere, humanSize } from './version-content';
+export { humanSize };
 import { editableTextMime, isLockedName } from '../../src/editable-text';
 import { matchingPlugins, pluginManifest, refreshPlugins, useInstalledPlugins } from './installed-plugins';
 import { SandboxPlugin } from './sandbox-plugin';
@@ -71,20 +73,6 @@ export function shapeOf(mime: string | undefined, name = ''): Shape {
   return 'none';
 }
 
-/** Bytes, as a person reads them. */
-export function humanSize(bytes: number | null | undefined): string {
-  if (bytes == null) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['kB', 'MB', 'GB'];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
 /** What the extraction row means, in the words a person would use. */
 export function textStatusLabel(row: FileTextRow | null): string {
   if (!row) return 'Nobody has looked inside this file yet.';
@@ -118,7 +106,7 @@ export function PreviewPanel({
   mode = 'split',
   onModeChange,
   canRename = false,
-  emptyMessage = 'Nothing has been written to this file yet.',
+  emptyMessage,
 }: {
   fileId: string;
   /** What the file tab says for a file without content; a connected space says where its bytes are. */
@@ -528,12 +516,13 @@ export function PreviewPanel({
       <div className="min-h-0 flex-1 overflow-auto p-3">
         {metaError ? <PreviewFailure message={metaError} retry={() => setRetry(value => value + 1)} /> : tab === 'table' ? (body && !body.truncated ? <CsvTable text={body.text} delimiter={csvSelection?.fileId === fileId ? csvSelection.delimiter : undefined} onDelimiterChange={delimiter => setCsvSelection({ fileId, delimiter })} /> : bodyError && version ? <PreviewFailure message={bodyError} retry={() => readTableBody(version.id)} /> : body ? <Empty>Table preview needs the complete text.</Empty> : <Empty>Loading…</Empty>) : tab === 'comments' ? <CommentsPanel key={fileId} fileId={fileId} /> : tab === 'details' ? <>{file ? <FileNames key={fileId} file={file} canWrite={canWrite} canRename={canRename} onNamed={acceptNamed} onRenamed={(renamed) => { if (renamed.id !== shownFileId.current) return; acceptNamed(renamed); onChanged?.(); }} /> : null}{file ? <FileMetadata file={file} version={version} size={humanSize(version?.size)} canWrite={canWrite} /> : null}<FileDetailsPanel key={fileId} fileId={fileId} /><FileTasksPanel key={`tasks-${fileId}`} fileId={fileId} /><FileGraphPanel key={`graph-${fileId}-${version?.id}`} fileId={fileId} versionId={version?.id} /></> : tab === 'file' ? (
           !file ? <Empty>Loading…</Empty> : !version ? (
-            <Empty>{emptyMessage}</Empty>
+            <Empty>{emptyMessage ?? 'Nothing has been written to this file yet.'}</Empty>
+          ) : elsewhere(version.source) ? (
+            <Empty>{emptyMessage ?? 'This file’s content is in this space’s source. Opening it from there is not possible yet.'}</Empty>
           ) : selectedPlugin && file && version.source === 'blob' ? <SandboxPlugin key={`${selectedPlugin.id}:${pluginVersion.current}`} plugin={selectedPlugin} onSave={canWrite && editableTextMime(version.mime, file.name) ? savePluginText : undefined} file={{id: fileId, versionId: pluginVersion.current ?? version.id, name: file.name, mime: version.mime, size: version.size}} /> : shape === 'image' || shape === 'viewer' ? (
             <ImagePreview fileId={fileId} name={file?.name ?? ''} mime={version.mime} />
           ) : shape === 'audio' || shape === 'video' ? (
-            version.source === 'blob' ? <MediaPreview key={`${fileId}:${version.id}`} fileId={fileId} versionId={version.id} name={file?.name ?? ''} shape={shape} />
-              : <Empty>This version lives in a connected source; connector reads are not available.</Empty>
+            <MediaPreview key={`${fileId}:${version.id}`} fileId={fileId} versionId={version.id} name={file?.name ?? ''} shape={shape} />
           ) : shape === 'pdf' ? (
             // `object` rather than `iframe`: it falls back to its children when the
             // browser has no PDF viewer, instead of rendering an empty frame.
@@ -579,7 +568,7 @@ export function PreviewPanel({
                     <span className="rounded bg-muted px-1.5 text-xs">current</span>
                   ) : null}
                   {v.keep === 1 ? <span className="rounded bg-muted px-1.5 text-xs">kept</span> : null}
-                  {canWrite ? (
+                  {canWrite && (v.source === 'blob' || v.keep === 1) ? (
                     <Button size="sm" variant="ghost" disabled={restoring || loadingMore} onClick={() => void setKeep(v.id, v.keep !== 1)}>
                       {v.keep === 1 ? 'Unkeep' : 'Keep'}
                     </Button>
@@ -608,9 +597,7 @@ export function PreviewPanel({
                   {v.source === 'blob' && v.blob_ref && v.id !== version?.id && version?.source === 'blob' &&
                     shapeOf(v.mime) === 'text' && shapeOf(version.mime) === 'text' ? <Button size="sm" variant="ghost"
                       aria-label={`Compare version from ${new Date(v.created_at).toLocaleString()}`} onClick={() => setComparing({ selectedId: v.id, currentId: version.id })}>Compare text</Button> : null}
-                  {v.source === 'external' ? (
-                    <span className="text-xs text-muted-foreground">in a connected source</span>
-                  ) : null}
+                  {elsewhere(v.source) ? <span className="text-xs text-muted-foreground">{elsewhere(v.source)}</span> : null}
                 </li>
               ))}
             </ul>

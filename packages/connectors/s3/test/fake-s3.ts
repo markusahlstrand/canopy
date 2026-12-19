@@ -23,6 +23,10 @@ export class FakeS3 {
   packed = new Map<string, string>();
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
+  /** Answers instead of the bucket, where it gives an answer: a plain 500, a login page. */
+  answer: ((method: string, key: string | null) => Response | undefined) | undefined;
+  /** What listings, and HEADs, still show while a cache in front of the folder is old. */
+  cached: { list?: Map<string, Obj>; head?: Map<string, Obj> } = {};
   private n = 0;
 
   put(key: string, content: string | Uint8Array, meta: Record<string, string> = {}) {
@@ -48,12 +52,14 @@ export class FakeS3 {
       this.faults.splice(fault, 1);
       throw new Error('connection reset');
     }
+    const instead = this.answer?.(method, key || null);
+    if (instead) return instead;
     if (!headers.authorization?.includes(`Credential=${ACCESS}/`)) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
     if (this.deny) return new Response('<Error><Code>InvalidAccessKeyId</Code><Message>no such key</Message></Error>', { status: 403 });
     if (decodeURIComponent(bucket ?? '') !== BUCKET) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });
 
     if (!key) return this.list(url.searchParams);
-    const obj = this.objects.get(key);
+    const obj = method === 'HEAD' && this.cached.head ? this.cached.head.get(key) : this.objects.get(key);
     if (method === 'HEAD' || method === 'GET') {
       if (!obj) return new Response(method === 'GET' ? '<Error><Code>NoSuchKey</Code></Error>' : null, { status: 404 });
       if (headers['if-match'] && headers['if-match'] !== `"${obj.etag}"`) return new Response(null, { status: 412 });
@@ -87,14 +93,19 @@ export class FakeS3 {
     return new Response(null, { status: 405 });
   };
 
+  /** What was written with each object is forgotten, as by a server that keeps it in memory only and started again. */
+  forgetMeta() {
+    for (const o of this.objects.values()) o.meta = {};
+  }
+
   private list(q: URLSearchParams): Response {
-    const prefix = q.get('prefix') ?? '';
+    const prefix = q.get('prefix') ?? '', objects = this.cached.list ?? this.objects;
     const after = q.get('continuation-token') ?? q.get('start-after') ?? '';
     const max = Number(q.get('max-keys') ?? 1000);
     const delimiter = q.get('delimiter');
     // With a delimiter, everything below the next one collapses into its common prefix, as S3 does.
     const entries = new Map<string, boolean>();
-    for (const k of [...this.objects.keys()].filter((k) => k.startsWith(prefix)).sort()) {
+    for (const k of [...objects.keys()].filter((k) => k.startsWith(prefix)).sort()) {
       const cut = delimiter ? k.indexOf(delimiter, prefix.length) : -1;
       if (cut >= 0) entries.set(k.slice(0, cut + 1), true);
       else entries.set(k, false);
@@ -103,7 +114,7 @@ export class FakeS3 {
     const page = keys.slice(0, max);
     const truncated = keys.length > max;
     const contents = page.filter((k) => !entries.get(k)).map((k) => {
-      const o = this.objects.get(k)!;
+      const o = objects.get(k)!;
       return `<Contents><Key>${xml(k)}</Key><LastModified>${o.modified}</LastModified>${this.etags ? `<ETag>&quot;${o.etag}&quot;</ETag>` : ''}<Size>${o.body.length}</Size></Contents>`;
     });
     const prefixes = page.filter((k) => entries.get(k)).map((k) => `<CommonPrefixes><Prefix>${xml(k)}</Prefix></CommonPrefixes>`);

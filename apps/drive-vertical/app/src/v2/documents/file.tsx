@@ -11,6 +11,7 @@ import { timestamp } from './display';
 import { useRef, useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
+import { elsewhere } from '../../version-content';
 import { reads, useRead, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
 import { useFileDraft } from './drafts';
@@ -382,6 +383,7 @@ export function FileView(props: Props) {
                 <small>
                   {v.created_by} · {v.size} bytes {v.keep ? ' · Kept' : ''}
                 </small>
+                {elsewhere(v.source) && <small>{elsewhere(v.source)}</small>}
               </div>
               {v.source === 'blob' && v.blob_ref && (
                 <>
@@ -401,7 +403,7 @@ export function FileView(props: Props) {
                   )}
                 </>
               )}
-              {canWrite && (
+              {canWrite && (v.source === 'blob' || !!v.keep) && (
                 <wa-button
                   disabled={busy}
                   onClick={() =>

@@ -17,8 +17,8 @@ interface SendableFile { id: string; folder_id: string; name: string; current_ve
 
 /** A live file's current bytes as a write request into its own folder, for any file source. */
 export function sourceWrite(ctx: OperationContext, file: SendableFile, conflict: FileSourceConflict, source: string) {
-  const version = ctx.sql.query<{ blob_ref: string | null; size: number }>('SELECT blob_ref, size FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0];
-  if (!version?.blob_ref) throw substratError('conflict', `upload the file before sending it to ${source}`);
+  const version = ctx.sql.query<{ source: string; blob_ref: string | null; size: number }>('SELECT source, blob_ref, size FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0];
+  if (!version?.blob_ref || version.source !== 'blob') throw substratError('conflict', `upload the file before sending it to ${source}`);
   const folder = ctx.sql.query<{ path: string }>('SELECT path FROM drive_folders WHERE id = ?', [file.folder_id])[0]!;
   const payload = fileSourceWriteRequest.parse({ directory: folder.path, files: [{ attachmentId: version.blob_ref, name: file.name, size: version.size }], conflict });
   return { payload, attachmentId: version.blob_ref };
@@ -29,10 +29,11 @@ const itemStatus = (ctx: OperationContext, fileId: string, connectionId: string)
 
 /**
  * The file is listed here but its only content is at the source: too large to copy, outside the
- * space's backup folders, or listed by a sync that has not fetched it yet. It has no version, and that must never be read as "nothing there yet".
+ * space's backup folders, or listed by a sync that has not fetched it yet. It has no version, and that
+ * must never be read as "nothing there yet". One whose copy was removed still has its version.
  */
 export function contentAtSource(ctx: OperationContext, file: { id: string; current_version_id: string | null }): boolean {
-  if (file.current_version_id) return false;
+  if (file.current_version_id) return ctx.sql.query("SELECT id FROM drive_file_versions WHERE id = ? AND source = 'external'", [file.current_version_id]).length > 0;
   const source = readSourceRow(ctx);
   const status = source && itemStatus(ctx, file.id, source.connection_id);
   // `claimed` is this space's own file on its way out, and `removed` is gone.

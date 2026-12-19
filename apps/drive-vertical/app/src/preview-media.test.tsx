@@ -27,7 +27,7 @@ it('normalizes media MIME parameters', () => {
 it('does not offer playback or download for an external media version', async () => {
   vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ file: { id: 'file', name: 'external clip' }, version: { id: 'v1', mime: 'video/mp4', source: 'external' } })));
   const view = render(<PreviewPanel fileId="file" onClose={() => {}} onError={() => {}} />);
-  await screen.findByText(/This version lives in a connected source/);
+  await screen.findByText(/content is in this space’s source/);
   expect(view.container.querySelector('video')).toBeNull();
   expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
 });

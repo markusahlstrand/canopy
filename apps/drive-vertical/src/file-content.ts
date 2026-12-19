@@ -43,6 +43,7 @@ export function mountFileContent<E extends Env>(
     if (!session) throw new HTTPException(401, { message: 'unauthorized' });
     const { file, version } = await session.getFile(c.req.param('fileId')!, c.req.param('versionId'));
     if (!version) throw new HTTPException(404, { message: 'this file has no content yet' });
+    if (version.source === 'removed') throw new HTTPException(410, { message: 'Canopy no longer has the content of this version' });
     if (version.source !== 'blob' || !version.blob_ref) {
       throw new HTTPException(501, { message: 'this version lives in a connected source, and connector reads are not wired yet' });
     }
