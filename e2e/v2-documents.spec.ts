@@ -137,28 +137,23 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   await page.getByRole('link', { name: 'Spaces', exact: true }).click();
   await page.locator('.places').getByText('Studio', { exact: false }).click();
   await expect(page.getByText('June workshop')).toBeVisible();
-  await expect(page.locator('.documents .item').filter({ hasText: 'June workshop' })).toContainText(/Jun 16|16 Jun/);
+  await expect(page.getByRole('row', { name: /June workshop/ })).toHaveAccessibleName(/Jun 16|16 Jun/);
   await page.getByRole('link', { name: /June workshop/ }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/space=studio&file=0/);
   await expect(page.getByRole('heading', { name: /June workshop/ })).toBeVisible();
   await page.locator('.documents nav').getByText('Studio').click();
-  const more = page.getByRole('button', { name: 'More files' });
-  await more.focus();
-  const top = await more.evaluate((el) => el.getBoundingClientRect().top);
-  await page.keyboard.press('Enter');
+  // Reaching the end reads the next page; the rows that are there stay while it is on its way.
   try {
-    await expect(more).toHaveAttribute('aria-busy', 'true');
-    await expect(page.locator('wa-button', { hasText: 'More files' })).toHaveAttribute('aria-disabled', 'true');
-    await expect(more).toBeFocused();
-    await page.keyboard.press('Enter');
-    await expect(page.getByText('Report 48.csv')).toBeVisible();
+    await expect(page.getByRole('row', { name: /Report 48/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Load more' }).scrollIntoViewIfNeeded();
+    await expect.poll(() => deeperReads.length).toBe(1);
+    await expect(page.getByRole('row', { name: /Report 48/ })).toBeVisible();
     await expect(page.getByText('Print schedule.csv')).toHaveCount(0);
-    expect(await more.evaluate((el) => el.getBoundingClientRect().top)).toBeCloseTo(top, 0);
   } finally {
     release();
   }
-  await expect(page.getByText('Print schedule.csv')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Print schedule.csv' })).toBeVisible();
   expect(deeperReads).toEqual([2]);
   await expect(page.getByText('June workshop')).toBeVisible();
   const sorted = page.waitForRequest(

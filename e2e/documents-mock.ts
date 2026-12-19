@@ -14,14 +14,17 @@ export type Mock = {
   /** Writes wait for this before they answer. */
   hold?: Promise<void>;
   /** Per folder id. */
-  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string }[]>;
+  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
+  /** Writes to these ids are refused. */
+  refuse?: string[];
 };
 export const sampleFiles = [
   { id: 'f1', name: 'Roof estimate.pdf', updated_at: '2026-06-14T12:00:00Z', pinned_name: 'Kitchen roof' },
   { id: 'f2', name: 'Garden sketch.png', updated_at: '2026-06-12T12:00:00Z' },
   { id: 'f3', name: 'Reading list.txt', updated_at: '2026-06-16T12:00:00Z', suggested_name: 'Winter reading' },
-  { id: 'f4', name: 'Budget.xlsx', updated_at: '2026-05-02T12:00:00Z' },
+  // Renamed by a person and not pinned: it has another name, and nothing in front of it.
+  { id: 'f4', name: 'Budget.xlsx', updated_at: '2026-05-02T12:00:00Z', original_name: 'scan-0042.xlsx' },
 ];
 export async function mockDrive(page: Page, mock: Mock = {}) {
   const { name = 'Home', writable = true, source = null, signIn = false } = mock;
@@ -35,15 +38,6 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     if (file.startsWith('bad')) return r.fulfill({ status: 500, json: { detail: 'The store refused this file' } });
     return r.fulfill({ json: { id: 'new-' + log.uploads.length, name: file, folder_id: 'docs' } });
   });
-  await page.route(/\/api\/(folders|files)\/[^/]+(\/[a-z-]+)?$/, async (r) => {
-    const m = r.request().method();
-    if (m !== 'GET' && !r.request().url().includes('/content')) {
-      await mock.hold;
-      log.writes.push(m + ' ' + new URL(r.request().url()).pathname + ' ' + (r.request().postData() ?? ''));
-      return r.fulfill({ json: {} });
-    }
-    return r.fallback();
-  });
   const sourceJson = () => ({
     source: source ? { connectionId: 'c1', account: 'studio@example.com', folder: 'Shared', canUpload: false, ...source } : null,
     ...(signIn ? { signIn: {}, waiting: 2 } : {}),
@@ -54,11 +48,54 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     const id = r.request().url().split('/folders/')[1]!.split('/')[0]!;
     return r.fulfill({ json: { id, canWrite: writable, path: id === 'root' ? '' : 'Invoices' } });
   });
+  const listed = (operation: 'folders' | 'files', folder: string, input: any) => {
+    if (operation === 'folders') {
+      const all = (mock.folders ?? { root: [{ id: 'docs', name: 'Invoices' }, { id: 'trips', name: 'Trips' }] })[folder] ?? [];
+      const rows = all.map((f) => ({ parent_id: folder, path: (folder === 'root' ? '' : 'Invoices/') + f.name, ...f }));
+      return input?.order === 'desc' ? rows.reverse() : rows;
+    }
+    const files = (mock.files ?? { docs: sampleFiles })[folder] ?? [];
+    const key = input?.sort === 'updated_at' ? 'updated_at' : 'name';
+    return [...files]
+      .sort((a, b) => {
+        const x = String(a[key as 'name']),
+          y = String(b[key as 'name']);
+        return (x < y ? -1 : x > y ? 1 : 0) * (input?.order === 'desc' ? -1 : 1);
+      })
+      .map((f) => ({ folder_id: folder, ...f }));
+  };
+  // A folder opened in place is read directly, a page at a time.
+  await page.route(/\/api\/folders\/[^/]+\/(folders|files)(\?.*)?$/, async (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const url = new URL(r.request().url());
+    const [, folder, kind] = url.pathname.match(/folders\/([^/]+)\/(folders|files)/)!;
+    const input = Object.fromEntries(url.searchParams) as { limit?: string; order?: string; sort?: string; from?: string };
+    log.reads.push({ operation: 'http/list-' + kind, input: { folderId: folder, ...input } });
+    const all = listed(kind as 'folders' | 'files', folder!, input);
+    const from = Number(input.from ?? 0);
+    const end = from + Number(input.limit ?? 50);
+    url.searchParams.set('from', String(end));
+    return r.fulfill({
+      json: all.slice(from, end),
+      headers: end < all.length ? { Link: `<${url.pathname}${url.search}>; rel="next"` } : {},
+    });
+  });
+  // Registered after the reads above, so it sees a request first: every write, and nothing else.
+  await page.route(/\/api\/(folders|files)\/[^/]+(\/[a-z-]+)?$/, async (r) => {
+    const m = r.request().method();
+    if (m === 'GET' || r.request().url().includes('/content')) return r.fallback();
+    await mock.hold;
+    const path = new URL(r.request().url()).pathname;
+    if (mock.refuse?.includes(path.split('/')[3]!))
+      return r.fulfill({ status: 403, contentType: 'application/problem+json', json: { detail: 'You may not change this' } });
+    log.writes.push(m + ' ' + path + ' ' + (r.request().postData() ?? ''));
+    return r.fulfill({ json: {} });
+  });
   await page.route('**/api/reads', (r) => {
-    const body = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: any }[] };
+    const body = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: any; pages?: number }[] };
     return r.fulfill({
       json: {
-        answers: body.reads.map(({ id, operation, input }) => {
+        answers: body.reads.map(({ id, operation, input, pages }) => {
           log.reads.push({ operation, input });
           if (mock.sourceRefused && operation === 'drive/get-source') return { id, problem: { status: 403 } };
           if (mock.folderRefused && operation === 'drive/get-folder') return { id, problem: { status: 403 } };
@@ -66,18 +103,9 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
           const meta = (folder === 'root'
             ? { id: 'root', name: 'Root', path: '', parent_id: null }
             : { id: folder, name: 'Invoices', path: 'Invoices', parent_id: 'root' }) as Record<string, unknown>;
-          const files = (mock.files ?? { docs: sampleFiles })[folder] ?? [];
-          const sorted = [...files].sort((a, b) => {
-            const key = input?.sort === 'updated_at' ? 'updated_at' : 'name';
-            const x = String(a[key as 'name']),
-              y = String(b[key as 'name']);
-            return (x < y ? -1 : x > y ? 1 : 0) * (input?.order === 'desc' ? -1 : 1);
-          });
           const results: Record<string, unknown> = {
             'drive/get-folder': { ...meta, canWrite: writable, canManage: writable },
             'drive/get-source': sourceJson(),
-            'drive/list-folders': (mock.folders ?? { root: [{ id: 'docs', name: 'Invoices' }, { id: 'trips', name: 'Trips' }] })[folder] ?? [],
-            'drive/list-folder': sorted,
             'drive/people-access': { canManage: writable },
             'drive/list-people': { people: [] },
             'drive/list-folder-shares': { shares: [] },
@@ -85,6 +113,11 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
             'drive/search': { hits: sampleFiles },
             'drive/list-shared-folders': { folders: [] },
           };
+          if (operation === 'drive/list-folders' || operation === 'drive/list-folder') {
+            const all = listed(operation === 'drive/list-folders' ? 'folders' : 'files', folder, input);
+            const end = (input?.limit ?? 50) * (pages ?? 1);
+            return { id, result: all.slice(0, end), more: end < all.length };
+          }
           return { id, result: results[operation] ?? [] };
         }),
       },

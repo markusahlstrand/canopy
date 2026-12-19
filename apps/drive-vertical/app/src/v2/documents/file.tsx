@@ -6,6 +6,7 @@ import { DocumentReadings } from '../../document-readings';
 import { Access } from './access';
 import { SourceNote } from './source';
 import { Actions } from './actions';
+import { abilities } from './abilities';
 import { timestamp } from './display';
 import { useRef, useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
@@ -354,7 +355,9 @@ export function FileView(props: Props) {
         send={details.data?.send}
       />
       <ReadError name="Source" space={space} error={source.error} />
-      {canWrite && !source.error && source.data?.source === null && <Actions item={file} space={space} />}
+      {abilities({ known: !source.error && !!source.data, canWrite, connection: source.data?.source ?? null }).rename && (
+        <Actions item={file} space={space} />
+      )}
       {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
       {!graph.error && version && (
         <DocumentReadings

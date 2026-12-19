@@ -207,7 +207,85 @@ section.documents {
   font-size: var(--wa-font-size-s);
 }
 
-/* The list: name first, date to the right. The column headings sort it. */
+/* The folder's list: the element draws the grid, these the cells in it. */
+.documents .documents-table {
+  --sub-table-cell-padding-inline: var(--wa-space-s);
+  --sub-table-cell-padding-block: 0;
+  --sub-table-row-height: 2.75rem;
+}
+/* The element's own display would win over the attribute. */
+.documents .documents-table[hidden] {
+  display: none;
+}
+.documents .documents-table [data-sub-cell] > * {
+  min-width: 0;
+}
+.documents .documents-table .item-name {
+  flex: 1;
+}
+.documents .documents-table .item-name a {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  padding-block: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+.documents .documents-table .item-name a:hover strong {
+  text-decoration: underline;
+}
+.documents .documents-table [slot='empty'] {
+  margin: 0;
+}
+.documents .point-menu {
+  position: fixed;
+  z-index: 8;
+}
+.documents .point-menu wa-button {
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+/* On a phone the name needs the room. */
+@media (max-width: 690px) {
+  .documents .documents-table {
+    --sub-table-cell-padding-inline: var(--wa-space-2xs);
+    --sub-table-indent: var(--wa-space-s);
+  }
+  .documents .documents-table [data-sub-cell] wa-button::part(base) {
+    padding-inline: var(--wa-space-2xs);
+  }
+  .documents .documents-table .item-name a {
+    gap: var(--wa-space-xs);
+  }
+  .documents .documents-table .item-when {
+    font-size: var(--wa-font-size-xs);
+  }
+}
+/* Below the list, so it never pushes the rows a person is picking. */
+.documents .selection-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 7;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-self: center;
+  gap: var(--wa-space-xs);
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--wa-space-xs) var(--wa-space-m);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  background: var(--wa-color-surface-default);
+  box-shadow: var(--wa-shadow-l);
+}
+.documents .selection-bar > span:empty {
+  display: none;
+}
+
+/* Search results: name first, date to the right. */
 .documents .item {
   position: relative;
   display: grid;
@@ -216,32 +294,6 @@ section.documents {
   gap: var(--wa-space-s);
   padding: 0 6px;
   border-top: 1px solid var(--wa-color-surface-border);
-}
-.documents .list .list-head {
-  border-top: 0;
-  padding-block: 2px;
-}
-.documents .list-head [role='columnheader']:last-child {
-  text-align: right;
-}
-.documents .list-head button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 2rem;
-  padding: 0 6px;
-  border: 0;
-  border-radius: var(--wa-border-radius-m);
-  background: none;
-  color: var(--wa-color-text-quiet);
-  font: inherit;
-  font-size: var(--wa-font-size-s);
-  font-weight: 600;
-  cursor: pointer;
-}
-.documents .list-head button:hover,
-.documents .list-head [aria-sort]:not([aria-sort='none']) button {
-  color: var(--wa-color-text-normal);
 }
 .documents .item .item-name a {
   display: flex;

@@ -12,21 +12,32 @@ import { Menu, type MenuItem } from './menu';
 import { AccessPanel } from './access';
 import { useUploads, type Connection } from './uploads';
 
-type Item =
-  | { id: string; name: string; parent_id: string; path: string; canWrite: boolean }
+export type Item =
+  | { id: string; name: string; parent_id: string; path: string }
   | { id: string; name: string; folder_id: string };
+export const parentOf = (item: Item) => ('folder_id' in item ? item.folder_id : item.parent_id);
 type Props = { space: Space; item: Item };
-function Destination({ space, item, busy, move }: Props & { busy: boolean; move: (id: string) => void }) {
+function Destination({
+  space,
+  items,
+  busy,
+  move,
+}: {
+  space: Space;
+  items: Item[];
+  busy: boolean;
+  move: (id: string, path: string) => void;
+}) {
   const [id, open] = useState(root);
   const { data, error } = useRead(space, reads.getFolder({ folderId: id }));
-  const parent = 'folder_id' in item ? item.folder_id : item.parent_id;
+  const what = items.length === 1 ? items[0]!.name : `${items.length} items`;
   return (
     <div className="editor">
       <ReadError name="Destination" space={space} error={error} />
       {data && (
         <>
           <strong>
-            Move {item.name} to {space.site.name} / {data.path}
+            Move {what} to {space.site.name} / {data.path}
           </strong>
           {id !== root && (
             <wa-button disabled={busy} onClick={() => open(data.parent_id)}>
@@ -35,7 +46,8 @@ function Destination({ space, item, busy, move }: Props & { busy: boolean; move:
           )}
           <Pages key={id} space={space} label="destinations" query={reads.listFolders({ folderId: id, limit: 30 })}>
             {(f) =>
-              f.id === item.id ? null : (
+              // Nothing goes into itself.
+              items.some((item) => item.id === f.id) ? null : (
                 <wa-button key={f.id} disabled={busy} onClick={() => open(f.id)}>
                   {f.name}
                 </wa-button>
@@ -45,8 +57,8 @@ function Destination({ space, item, busy, move }: Props & { busy: boolean; move:
           <small>Access inherited from the current folder will change to the destination’s access.</small>
           <wa-button
             variant="brand"
-            disabled={busy || id === parent || !data.canWrite || !!error}
-            onClick={() => move(id)}
+            disabled={busy || items.every((item) => parentOf(item) === id) || !data.canWrite || !!error}
+            onClick={() => move(id, data.path)}
           >
             Move here
           </wa-button>
@@ -57,9 +69,9 @@ function Destination({ space, item, busy, move }: Props & { busy: boolean; move:
 }
 /** A dialog does not close while its write is on its way: its answer, good or bad, belongs to it. */
 const noop = () => {};
-type Mode = '' | 'new' | 'rename' | 'move' | 'trash' | 'bin' | 'access';
+export type Mode = '' | 'new' | 'rename' | 'move' | 'trash' | 'bin' | 'access';
 /** Which dialog is open, and the button that opened it, so focus can go back there when it closes. */
-function useDialog() {
+export function useDialog() {
   const [mode, set] = useState<Mode>('');
   const from = useRef<HTMLElement | null>(null);
   const back = useRef<HTMLElement | null>(null);
@@ -138,7 +150,7 @@ function Move({ space, item, close }: Props & { close: () => void }) {
     <SidePanel title={file ? 'Move file' : 'Move folder'} onClose={busy ? noop : close}>
       <Destination
         space={space}
-        item={item}
+        items={[item]}
         busy={busy}
         move={(target) =>
           run(
@@ -182,6 +194,24 @@ function Trash({ space, item, close }: Props & { close: () => void }) {
     </Confirm>
   );
 }
+type Bulk = { space: Space; items: Item[]; close: () => void };
+/** Where to move a selection. The move itself is the list's: it outlives this panel and says how it went. */
+export function MoveMany({ space, items, close, move }: Bulk & { move: (id: string, path: string) => void }) {
+  return (
+    <SidePanel title={`Move ${items.length} items`} onClose={close}>
+      <Destination space={space} items={items} busy={false} move={move} />
+    </SidePanel>
+  );
+}
+export function TrashMany({ space, items, close, trash }: Bulk & { trash: () => void }) {
+  return (
+    <Confirm title="Move to trash" confirm="Move to trash" onClose={close} onConfirm={trash}>
+      <p>
+        Move {items.length} files to trash? They can be restored from View trash in {space.site.name}.
+      </p>
+    </Confirm>
+  );
+}
 function Bin({ space, close }: { space: Space; close: () => void }) {
   const { run, busy, status } = useWrite(space);
   return (
@@ -201,12 +231,14 @@ function Bin({ space, close }: { space: Space; close: () => void }) {
     </SidePanel>
   );
 }
-function Dialogs({ space, item, mode, close }: Props & { mode: Mode; close: () => void }) {
+export function Dialogs({ space, item, mode, close }: Props & { mode: Mode; close: () => void }) {
   if (mode === 'new' || mode === 'rename') return <Name space={space} item={item} mode={mode} close={close} />;
   if (mode === 'move') return <Move space={space} item={item} close={close} />;
   if (mode === 'trash') return <Trash space={space} item={item} close={close} />;
   if (mode === 'bin') return <Bin space={space} close={close} />;
-  if (mode === 'access' && !('folder_id' in item)) return <AccessPanel space={space} id={item.id} onClose={close} />;
+  // A file has its folder's access, so that is what the panel is about.
+  if (mode === 'access')
+    return <AccessPanel space={space} id={'folder_id' in item ? item.folder_id : item.id} onClose={close} />;
   return null;
 }
 const sr = (text: string) => <span className="sr-only">{text}</span>;
@@ -231,7 +263,7 @@ export function Actions({ space, item }: Props) {
     </>
   );
 }
-type Folder = Extract<Item, { path: string }>;
+type Folder = Extract<Item, { path: string }> & { canWrite?: boolean };
 /**
  * Google Drive's pattern: "New" for what goes into the folder, and a menu on the folder itself.
  * Each entry is given only where it can be done today.

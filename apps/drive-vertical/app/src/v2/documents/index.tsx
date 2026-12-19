@@ -1,8 +1,7 @@
 import { FileDrafts } from './drafts';
 import { DocumentIcon, Spaces, displayDate } from './display';
 import { SourceNote } from './source';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { ArrowDown, ArrowUp, Folder } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource, NameModeContext, useNameMode, type NameMode } from '../../names';
 import { readViewPreferences, watchViewPreferences } from '../../view-preferences';
@@ -11,7 +10,8 @@ import { reads, useRead, useReads, type SectionProps, type Space } from '../data
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, Pending, ReadError } from '../ui';
-import { Pages } from './pages';
+import { List } from './list';
+import { abilities } from './abilities';
 import { FolderTools } from './actions';
 import { DropZone, Uploads } from './uploads';
 import './style.css';
@@ -51,38 +51,20 @@ export function Names({ file }: { file: File }) {
     </span>
   );
 }
-/**
- * One document: the name first, the date to the right. Search results across spaces say which space each is in.
- * Inside a folder (`table`) the row is a row of the list's table, so the column headings apply to it.
- */
-export function Row({ space, file, showSpace, table }: { space: Space; file: File; showSpace?: boolean; table?: boolean }) {
+/** A search result: the name first, the date to the right, and which space it is in. */
+export function Row({ space, file }: { space: Space; file: File }) {
   return (
-    <div className="item" role={table ? 'row' : undefined}>
-      <div className="item-name" role={table ? 'cell' : undefined}>
+    <div className="item">
+      <div className="item-name">
         <Link href={url(space, 'file', file.id)}>
           <DocumentIcon name={file.name} />
           <Names file={file} />
         </Link>
       </div>
-      <div className="item-when" role={table ? 'cell' : undefined}>
-        {showSpace && <small>{space.site.name}</small>}
+      <div className="item-when">
+        <small>{space.site.name}</small>
         {displayDate(file.updated_at)}
       </div>
-    </div>
-  );
-}
-function FolderRow({ space, folder }: { space: Space; folder: { id: string; name: string } }) {
-  return (
-    <div className="item" role="row">
-      <div className="item-name" role="cell">
-        <Link href={url(space, 'folder', folder.id)}>
-          <Folder size={19} aria-hidden />
-          <span className="grow">
-            <strong>{folder.name}</strong>
-          </span>
-        </Link>
-      </div>
-      <div className="item-when" role="cell" />
     </div>
   );
 }
@@ -96,33 +78,10 @@ export function Crumbs({ space, id }: { space: Space; id: string }) {
     </>
   );
 }
-type Sort = { key: 'name' | 'updated_at'; order: 'asc' | 'desc' };
-function Heading({ label, column, sort, set }: { label: string; column: Sort['key']; sort: Sort; set: (s: Sort) => void }) {
-  const active = sort.key === column;
-  const Arrow = sort.order === 'asc' ? ArrowUp : ArrowDown;
-  return (
-    <div role="columnheader" aria-sort={active ? (sort.order === 'asc' ? 'ascending' : 'descending') : 'none'}>
-      <button
-        type="button"
-        onClick={() => set({ key: column, order: active ? (sort.order === 'asc' ? 'desc' : 'asc') : column === 'name' ? 'asc' : 'desc' })}
-      >
-        {label}
-        {active && <Arrow size={14} aria-hidden />}
-      </button>
-    </div>
-  );
-}
 function Browse({ space, id }: { space: Space; id: string }) {
   const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
   const { data, error, loading } = snapshot;
-  const [sort, set] = useState<Sort>({ key: 'name', order: 'asc' });
-  // The server orders and pages by the name the person sees, so the order is right across pages.
-  const names = useNameMode();
-  const [folders, countFolders] = useState<number>();
-  const [files, countFiles] = useState<number>();
-  const onFolders = useCallback((n: number | undefined) => countFolders(n), []);
-  const onFiles = useCallback((n: number | undefined) => countFiles(n), []);
   if (!data)
     // Without the folder there is still a heading and the way back to the start page.
     return (
@@ -141,7 +100,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
   const name = id === root ? space.site.name : data.name;
   const ready = !error && !source.error && !!source.data;
   const connection = source.data?.source ?? null;
-  const connected = ready && connection !== null;
+  const can = abilities({ known: ready, canWrite: data.canWrite, connection });
   const mayUpload = ready && data.canWrite && (!connection || connection.canUpload);
   const refusal = !data.canWrite
     ? 'You can only read this folder.'
@@ -152,7 +111,6 @@ function Browse({ space, id }: { space: Space; id: string }) {
         : !source.data
           ? 'Uploads are unavailable until the space has answered.'
           : undefined;
-  const empty = folders === 0 && files === 0;
   return (
     <DropZone target={{ space, id, path: data.path, connection }} name={name} refusal={mayUpload ? undefined : refusal}>
       <header className="docs-head">
@@ -169,57 +127,23 @@ function Browse({ space, id }: { space: Space; id: string }) {
           name={name}
           root={id === root}
           // Who has access? does not wait for the source; what depends on it does.
-          mayFolder={ready && !connected && data.canWrite}
-          mayEdit={ready && !connected && data.canWrite}
-          mayTrash={ready && !connected}
+          mayFolder={can.create}
+          mayEdit={can.rename}
+          // The trash is open to whoever can write somewhere in the space, not only here.
+          mayTrash={ready && !connection}
           upload={mayUpload ? { connection } : undefined}
         />
       </header>
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote compact space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
-      <div className="panel list" role="table" aria-label={'Documents in ' + name}>
-        <div role="rowgroup">
-          <div role="row" className="item list-head">
-            <Heading label="Name" column="name" sort={sort} set={set} />
-            <Heading label="Modified" column="updated_at" sort={sort} set={set} />
-          </div>
-        </div>
-        <div role="rowgroup" key={sort.key + sort.order}>
-          <Pages
-            table
-            empty={null}
-            onCount={onFolders}
-            label="folders"
-            space={space}
-            query={reads.listFolders({
-              folderId: id,
-              limit: 50,
-              sort: 'name',
-              order: sort.key === 'name' ? sort.order : 'asc',
-            })}
-          >
-            {(f) => <FolderRow key={f.id} space={space} folder={f} />}
-          </Pages>
-          <Pages
-            table
-            empty={null}
-            onCount={onFiles}
-            label="files"
-            space={space}
-            query={reads.listFolder({ folderId: id, limit: 50, sort: sort.key, order: sort.order, names })}
-          >
-            {(f) => <Row key={f.id} space={space} file={f} table />}
-          </Pages>
-        </div>
-      </div>
-      {empty && (
-        <Empty>
-          {mayUpload
-            ? 'This folder is empty. Drop files here or add them with New.'
-            : 'This folder is empty.'}
-        </Empty>
-      )}
+      <List
+        space={space}
+        folderId={id}
+        label={'Documents in ' + name}
+        can={can}
+        emptyText={mayUpload ? 'This folder is empty. Drop files here or add them with New.' : 'This folder is empty.'}
+      />
     </DropZone>
   );
 }
@@ -291,7 +215,7 @@ function Start(props: SectionProps) {
           )}
           <div className="panel">
             {hits.map(({ file, space }) => (
-              <Row key={url(space, 'file', file.id)} space={space} file={file} showSpace />
+              <Row key={url(space, 'file', file.id)} space={space} file={file} />
             ))}
           </div>
           <Pending of={results} empty={!hits.length} as="rows">

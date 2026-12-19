@@ -1,0 +1,527 @@
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ExternalLink, Folder, FolderInput, FolderOpen, MoreHorizontal, Pencil, Trash2, Users } from 'lucide-react';
+import '@substrat-run/elements/entity-table';
+import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
+import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
+import { NameModeContext } from '../../names';
+import { reads, type Space } from '../data';
+import { navigate } from '../route';
+import { Loading, ReadError } from '../ui';
+import { usePaged } from './pages';
+import { Menu, PointMenu, type MenuItem } from './menu';
+import { Dialogs, MoveMany, TrashMany, parentOf, useDialog, type Item, type Mode } from './actions';
+import { useBulk } from './bulk';
+import { DocumentIcon, displayDate } from './display';
+import { Link, Names } from './index';
+import { url } from './links';
+import type { Abilities } from './abilities';
+import type { File } from '../api.generated';
+
+type FolderItem = Extract<Item, { path: string }>;
+type Row = FolderItem | File;
+type SortKey = 'name' | 'updated_at';
+type Sort = { key: SortKey; order: 'asc' | 'desc' };
+type Table = SubEntityTable<Row, SortKey>;
+type ColumnKey = 'name' | 'modified' | 'actions';
+
+const SIZE = 50;
+const isFolder = (row: Row): row is FolderItem => !('folder_id' in row);
+/** A folder may not go into itself or anything under it, and nothing moves to where it already is. */
+const takes = (target: Row, dragged: Row[]) =>
+  isFolder(target) &&
+  dragged.every(
+    (row) =>
+      row.id !== target.id &&
+      parentOf(row) !== target.id &&
+      !(isFolder(row) && target.path.startsWith(row.path + '/')),
+  );
+/** Without what another of them already takes along, however far down: that must not be moved on its own. */
+function topmost(rows: Row[], known: ReadonlyMap<string, Row>) {
+  const ids = new Set(rows.map((row) => row.id));
+  return rows.filter((row) => {
+    for (let id = parentOf(row); id; ) {
+      if (ids.has(id)) return false;
+      const up = known.get(id);
+      id = up ? parentOf(up) : '';
+    }
+    return true;
+  });
+}
+const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
+const icon = { size: 16, 'aria-hidden': true } as const;
+
+function useMedia(media: string) {
+  const [matches, set] = useState(() => matchMedia(media).matches);
+  useEffect(() => {
+    const query = matchMedia(media);
+    const change = () => set(query.matches);
+    query.addEventListener('change', change);
+    return () => query.removeEventListener('change', change);
+  }, [media]);
+  return matches;
+}
+
+/** One level as a paged read: the folders first, page by page, then the files. Each is ordered by the server. */
+function levelSource(
+  space: Space,
+  folderId: string,
+  names: 'better' | 'original',
+  // "Load more" is followed on a source that never read, so the order comes with it.
+  initial: Sort,
+): TableSource<Row, SortKey> {
+  const client = space.client();
+  const files = (sort: Sort) =>
+    client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names });
+  let sort = initial;
+  const after = (kind: 'folders' | 'files', next: string | null) => next && `${kind} ${next}`;
+  return {
+    async read(query) {
+      sort = { key: query.sort ?? 'name', order: query.order };
+      const [folders, first] = await Promise.all([
+        client.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
+        files(sort),
+      ]);
+      return folders.next
+        ? { entries: folders.entries, next: after('folders', folders.next), total: null }
+        : { entries: [...folders.entries, ...first.entries], next: after('files', first.next), total: null };
+    },
+    async follow(cursor) {
+      const [kind, next] = [cursor.slice(0, cursor.indexOf(' ')), cursor.slice(cursor.indexOf(' ') + 1)];
+      const page = await client.follow<Row>(next);
+      if (kind === 'files' || page.next)
+        return { entries: page.entries, next: after(kind as 'folders' | 'files', page.next), total: null };
+      const first = await files(sort);
+      return { entries: [...page.entries, ...first.entries], next: after('files', first.next), total: null };
+    },
+  };
+}
+
+/**
+ * A folder's contents in `<sub-entity-table>`: folders before files, folders opening in place, selection,
+ * a row menu, and moving by drag. The element owns the grid, its keyboard and the gestures; what they
+ * mean is here.
+ *
+ * The open folder's rows are the live reads v2 has, and the element is served from them a page at a time.
+ * A folder opened in place is read directly, and read again whenever the list is.
+ */
+export function List({
+  space,
+  folderId,
+  label,
+  can,
+  emptyText,
+}: {
+  space: Space;
+  folderId: string;
+  label: string;
+  can: Abilities;
+  emptyText: string;
+}) {
+  const table = useRef<Table>(null);
+  const names = useContext(NameModeContext);
+  const touch = useMedia('(pointer: coarse)');
+  const narrow = useMedia('(max-width: 690px)');
+  const [sort, setSort] = useState<Sort>({ key: 'name', order: 'asc' });
+  const folders = usePaged(
+    space,
+    reads.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
+  );
+  const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
+  // Files follow the last folder.
+  const rows = useMemo<Row[]>(
+    () => [...(folders.rows ?? []), ...(folders.hasMore ? [] : (files.rows ?? []))],
+    [folders.rows, files.rows, folders.hasMore],
+  );
+  const settled = !folders.loading && !files.loading;
+  const more = folders.hasMore || files.hasMore;
+  const idle = settled && !folders.paging && !files.paging;
+  const tag = sort.key + sort.order + names;
+  const latest = useRef({ rows, settled, more, idle, tag, deeper: () => {} });
+  const waiting = useRef<{ tag: string; ready: () => boolean; done: () => void }[]>([]);
+  // Rows the element is appending as a deeper page, so it does not read the whole list again for them.
+  const served = useRef<Row[]>(undefined);
+  useLayoutEffect(() => {
+    latest.current = { rows, settled, more, idle, tag, deeper: folders.hasMore ? folders.more : files.more };
+    waiting.current = waiting.current.filter((wait) => {
+      // A question nobody asks any more is never answered.
+      if (wait.tag !== tag) return false;
+      if (!wait.ready()) return true;
+      wait.done();
+      return false;
+    });
+  });
+
+  const source = useMemo<TableSource<Row, SortKey>>(() => {
+    const slice = (from: number): Page<Row> => {
+      const { rows, more } = latest.current;
+      const entries = rows.slice(from, from + SIZE);
+      const end = from + entries.length;
+      return { entries, next: end < rows.length || more ? String(end) : null, total: null };
+    };
+    const until = (ready: () => boolean) => new Promise<void>((done) => waiting.current.push({ tag, ready, done }));
+    return {
+      async read(query: TableQuery<SortKey>) {
+        // A header press asks the old source for the new order first; a new source answers that.
+        if (query.sort !== sort.key || query.order !== sort.order) return new Promise<never>(() => {});
+        if (!(latest.current.tag === tag && latest.current.settled)) await until(() => latest.current.settled);
+        return slice(0);
+      },
+      async follow(next) {
+        const from = Number(next);
+        if (from >= latest.current.rows.length && latest.current.more) {
+          latest.current.deeper();
+          await until(() => {
+            const { rows, idle } = latest.current;
+            const landed = rows.length > from || idle;
+            // Noted here, before the effect that would read the list again for the same rows.
+            if (landed) served.current = rows;
+            return landed;
+          });
+        }
+        return slice(from);
+      },
+    };
+  }, [tag]);
+
+  // Shown once the first answer is in, and kept from then on.
+  const [started, start] = useState(false);
+  useEffect(() => {
+    if (settled) start(true);
+  }, [settled]);
+
+  const [cells, setCells] = useState(new Map<string, { cell: HTMLElement; column: ColumnKey; row: Row }>());
+  // Every row that has been on screen: a closed folder's rows can still be selected, and dragged.
+  const known = useRef(new Map<string, Row>());
+  const columns = useMemo<Column<Row, SortKey>[]>(() => {
+    const mount = (column: ColumnKey) => (cell: HTMLElement, row: Row) => {
+      const slot = cell.slot;
+      const set = (row: Row) => {
+        known.current.set(row.id, row);
+        setCells((m) => new Map(m).set(slot, { cell, column, row }));
+      };
+      set(row);
+      return {
+        update: set,
+        unmount: () =>
+          setCells((m) => {
+            const next = new Map(m);
+            next.delete(slot);
+            return next;
+          }),
+      };
+    };
+    return [
+      { key: 'name', label: 'Name', value: (r) => r.name, sort: 'name', priority: 1, mount: mount('name') },
+      {
+        key: 'modified',
+        label: 'Modified',
+        value: (r) => ('updated_at' in r ? r.updated_at : ''),
+        sort: 'updated_at',
+        priority: 1,
+        width: narrow ? '4rem' : '8rem',
+        align: 'end',
+        mount: mount('modified'),
+      },
+      { key: 'actions', label: '', value: () => '', priority: 1, width: narrow ? '2rem' : '2.75rem', mount: mount('actions') },
+    ];
+  }, [narrow]);
+
+  const [selection, setSelection] = useState<string[]>([]);
+  const select = (keys: string[]) => {
+    if (table.current) table.current.selection = keys;
+    setSelection(keys);
+  };
+  const chosen = new Set(selection);
+  // A selected folder takes what is in it along.
+  const selected = topmost(
+    selection.flatMap((id) => known.current.get(id) ?? []),
+    known.current,
+  );
+  const foldersChosen = selected.some(isFolder);
+
+  const bulk = useBulk(space);
+  const moveTo = async (what: Row[], id: string, path: string) => {
+    const moving = what.filter((row) => parentOf(row) !== id);
+    const left = await bulk.run(moving, 'moved', path || space.site.name, (client, item) =>
+      'folder_id' in item
+        ? client.moveFile({ fileId: item.id, folderId: id })
+        : client.moveFolder({ folderId: item.id, parentId: id }),
+    );
+    if (left) select(left);
+  };
+  const trash = async (what: Row[]) => {
+    const left = await bulk.run(what, 'moved to trash', '', (client, item) => client.trashFile({ fileId: item.id }));
+    if (left) select(left);
+  };
+
+  const dialog = useDialog();
+  const [subject, setSubject] = useState<Row>();
+  const [many, setMany] = useState<{ mode: 'move' | 'trash'; items: Row[] }>();
+  const [point, setPoint] = useState<{ row: Row; x: number; y: number; from: HTMLElement }>();
+
+  const several = (row: Row) => can.move && selected.length > 1 && chosen.has(row.id);
+  function menuFor(row: Row): MenuItem[] {
+    if (several(row))
+      return [
+        { value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, disabled: bulk.busy },
+        ...(can.trash && !foldersChosen
+          ? [
+              {
+                value: 'trash-all',
+                label: `Move ${selected.length} items to trash`,
+                icon: <Trash2 {...icon} />,
+                disabled: bulk.busy,
+              },
+            ]
+          : []),
+      ];
+    return [
+      { value: 'open', label: 'Open', icon: <FolderOpen {...icon} /> },
+      { value: 'tab', label: 'Open in new tab', icon: <ExternalLink {...icon} /> },
+      ...(can.rename ? [{ value: 'rename', label: 'Rename', icon: <Pencil {...icon} /> }] : []),
+      ...(can.move ? [{ value: 'move', label: 'Move', icon: <FolderInput {...icon} /> }] : []),
+      // There is no trash for folders.
+      ...(can.trash && !isFolder(row) ? [{ value: 'trash', label: 'Move to trash', icon: <Trash2 {...icon} /> }] : []),
+      { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> },
+    ];
+  }
+  function act(action: string, row: Row, from: HTMLElement | null) {
+    if (action === 'open') navigate(hrefOf(space, row));
+    else if (action === 'tab') window.open(hrefOf(space, row), '_blank', 'noopener');
+    else if (action === 'move-all') setMany({ mode: 'move', items: selected });
+    else if (action === 'trash-all') setMany({ mode: 'trash', items: selected });
+    else {
+      setSubject(row);
+      dialog.open(action as Mode, from);
+    }
+  }
+  const events = useRef({ space, can, moveTo, setSort, sort });
+  events.current = { space, can, moveTo, setSort, sort };
+
+  // The header cycles up, down and off. Here Name starts up, Modified starts newest first, and neither is ever off.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (!started) return;
+    const el = table.current!;
+    const detail = <T,>(event: Event) => (event as CustomEvent<T>).detail;
+    const open = (event: Event) => navigate(hrefOf(events.current.space, detail<{ row: Row }>(event).row));
+    const on: Record<string, (event: Event) => void> = {
+      'sub-selection-change': (e) => setSelection(detail<{ keys: string[] }>(e).keys),
+      'sub-row-open': open,
+      // Only where there is no double click: a tap opens.
+      'sub-row-click': open,
+      'sub-row-contextmenu': (e) => {
+        const { row, x, y, originalEvent } = detail<{ row: Row; x: number; y: number; originalEvent: MouseEvent }>(e);
+        e.preventDefault();
+        setPoint({ row, x, y, from: originalEvent.currentTarget as HTMLElement });
+      },
+      'sub-row-dragstart': (e) => {
+        const { rows, dataTransfer } = detail<{ rows: Row[]; dataTransfer: DataTransfer | null }>(e);
+        // Not "Files", so the drop-to-upload overlay stays away.
+        dataTransfer?.setData('application/x-canopy-file', rows.map((r) => r.id).join(','));
+        if (dataTransfer) dataTransfer.effectAllowed = 'move';
+      },
+      'sub-row-drop': (e) => {
+        const { target, dragged } = detail<{ target: Row; dragged: Row[] }>(e);
+        if (!events.current.can.move || !isFolder(target) || !takes(target, dragged)) return;
+        void events.current.moveTo(topmost(dragged, known.current), target.id, target.path);
+      },
+      'sub-query-change': (e) => {
+        const { query } = detail<{ query: TableQuery<SortKey> }>(e);
+        const now = events.current.sort;
+        const key = query.sort ?? now.key;
+        refocus.current = !!el.shadowRoot?.activeElement?.matches('.sort');
+        events.current.setSort({
+          key,
+          order: key === now.key ? (now.order === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc',
+        });
+      },
+    };
+    for (const [type, handler] of Object.entries(on)) el.addEventListener(type, handler);
+    el.rowRank = (row) => (isFolder(row) ? 0 : 1);
+    el.canExpand = isFolder;
+    el.canDrop = takes;
+    el.dragLabel = (rows) => (rows.length === 1 ? rows[0]!.name : `${rows.length} items`);
+    el.selection = [];
+    return () => {
+      for (const [type, handler] of Object.entries(on)) el.removeEventListener(type, handler);
+    };
+  }, [started]);
+
+  useEffect(() => {
+    if (started) table.current!.columns = columns;
+  }, [started, columns]);
+  useEffect(() => {
+    if (!started) return;
+    const el = table.current!;
+    el.labels = { empty: 'Empty folder' };
+    el.childrenOf = (folder) => levelSource(space, folder.id, names, sort);
+    el.query = { sort: sort.key, order: sort.order };
+    el.source = source;
+    if (!refocus.current) return;
+    refocus.current = false;
+    // The new order draws its headers afresh, so focus goes back to the one that was pressed.
+    void source.read({ sort: sort.key, order: sort.order } as TableQuery<SortKey>).then(async () => {
+      await el.updateComplete;
+      setTimeout(() => {
+        const direction = sort.order === 'asc' ? 'ascending' : 'descending';
+        el.shadowRoot?.querySelector<HTMLElement>(`th[aria-sort="${direction}"] button`)?.focus();
+      });
+    });
+  }, [started, source]);
+
+  // The list was read again, or something here was saved: the element reads again, open folders included.
+  const saves = useRef(space.saveVersion);
+  const first = useRef(true);
+  useEffect(() => {
+    if (!started) return;
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    const saved = saves.current !== space.saveVersion;
+    saves.current = space.saveVersion;
+    if (!saved && served.current === rows) return;
+    const el = table.current;
+    if (el) void el.updateComplete.then(() => el.reload());
+  }, [started, rows, space.saveVersion]);
+
+  const failed = !!(folders.error || files.error);
+  const bar = can.move && selected.length >= (touch ? 1 : 2);
+
+  return (
+    <>
+      <ReadError space={space} name="Folders" error={folders.error} />
+      <ReadError space={space} name="Files" error={files.error} />
+      {!started && (
+        <div className="panel">
+          {folders.loading && <Loading as="rows" rows={3}>Loading folders…</Loading>}
+          {files.loading && <Loading as="rows" rows={3}>Loading files…</Loading>}
+        </div>
+      )}
+      {started && (
+        <sub-entity-table
+          ref={table as never}
+          className="documents-table"
+          hidden={(failed && !rows.length) || undefined}
+          label={label}
+          paging="scroll"
+          selectable={(touch && can.move) || undefined}
+          row-select={!touch || undefined}
+          row-open={!touch || undefined}
+          row-click={touch || undefined}
+          row-draggable={can.move || undefined}
+        >
+          <p slot="empty">{failed ? '' : emptyText}</p>
+        </sub-entity-table>
+      )}
+      {(bar || bulk.status) && (
+        <div className="selection-bar">
+          {bar && !bulk.busy && (
+            <>
+              {!touch && <strong>{selected.length} selected</strong>}
+              <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
+                Move
+              </wa-button>
+              {can.trash && (
+                <wa-button
+                  size="small"
+                  disabled={foldersChosen || undefined}
+                  onClick={() => setMany({ mode: 'trash', items: selected })}
+                >
+                  Move to trash
+                </wa-button>
+              )}
+              {!touch && (
+                <wa-button size="small" appearance="plain" onClick={() => select([])}>
+                  Clear selection
+                </wa-button>
+              )}
+              {can.trash && foldersChosen && <small>Folders cannot be moved to trash.</small>}
+            </>
+          )}
+          <span role="status">{bulk.status}</span>
+          {bulk.status && !bulk.busy && (
+            <wa-button size="small" appearance="plain" onClick={bulk.dismiss}>
+              Dismiss
+            </wa-button>
+          )}
+        </div>
+      )}
+      {[...cells.entries()].map(([slot, { cell, column, row }]) =>
+        createPortal(
+          column === 'name' ? (
+            <div className="item-name" draggable={can.move || undefined}>
+              <Link href={hrefOf(space, row)}>
+                {isFolder(row) ? <Folder size={19} aria-hidden /> : <DocumentIcon name={row.name} />}
+                {isFolder(row) ? (
+                  <span className="grow">
+                    <strong>{row.name}</strong>
+                  </span>
+                ) : (
+                  <Names file={row} />
+                )}
+              </Link>
+            </div>
+          ) : column === 'modified' ? (
+            <span className="item-when" draggable={can.move || undefined}>
+              {'updated_at' in row && !isFolder(row) ? displayDate(row.updated_at) : ''}
+            </span>
+          ) : (
+            <Menu
+              items={menuFor(row)}
+              appearance="plain"
+              onSelect={(action, trigger) => act(action, row, trigger)}
+            >
+              <MoreHorizontal {...icon} />
+              <span className="sr-only">Actions for {row.name}</span>
+            </Menu>
+          ),
+          cell,
+          slot,
+        ),
+      )}
+      {point && (
+        <PointMenu
+          key={`${point.row.id} ${point.x} ${point.y}`}
+          items={menuFor(point.row)}
+          at={point}
+          label={'Actions for ' + point.row.name}
+          onSelect={(action) => act(action, point.row, point.from)}
+          onClose={() => {
+            setPoint(undefined);
+            // Once the menu has left the page, which drops focus: back to the row, unless a choice took it elsewhere.
+            setTimeout(() => {
+              const at = document.activeElement;
+              if (!at || at === document.body || at.closest('.point-menu')) point.from.focus();
+            });
+          }}
+        />
+      )}
+      {subject && <Dialogs space={space} item={subject} mode={dialog.mode} close={dialog.close} />}
+      {many?.mode === 'move' && (
+        <MoveMany
+          space={space}
+          items={many.items}
+          close={() => setMany(undefined)}
+          move={(id, path) => {
+            setMany(undefined);
+            void moveTo(many.items, id, path);
+          }}
+        />
+      )}
+      {many?.mode === 'trash' && (
+        <TrashMany
+          space={space}
+          items={many.items}
+          close={() => setMany(undefined)}
+          trash={() => {
+            setMany(undefined);
+            void trash(many.items);
+          }}
+        />
+      )}
+    </>
+  );
+}
