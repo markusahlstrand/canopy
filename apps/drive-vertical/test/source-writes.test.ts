@@ -307,6 +307,31 @@ describe('a write in an S3 space reaches the bucket', () => {
     await arrived(w, file!.id, 'Invoice.txt', 'copied', 3);
   });
 
+  it.each([['a backup folder', undefined], ['a folder outside the backups', ['Other']]])('uploads a name again after its object was deleted in the bucket, in %s', async (_where, backup) => {
+    const w = await world('s3', { backup });
+    await w.connect(); await w.sweep();
+    const { file: old } = await w.upload('Scan.txt', 'one');
+    await w.settle();
+    w.s3.objects.delete('Scan.txt');
+    await w.sweep();
+    expect(await w.list()).toEqual([]);
+    const { file } = await w.upload('Scan.txt', 'two');
+    expect(file.id).not.toBe(old.id);
+    w.s3.put('Zebra.txt', 'after');
+    await w.settle();
+    // The same key is the new file's now, and what sorts after it still syncs.
+    expect(w.s3.text('Scan.txt')).toBe('two');
+    expect(await w.send(file.id)).toBeNull();
+    expect((await w.list()).map((f) => f.name).sort()).toEqual(['Scan.txt', 'Zebra.txt']);
+    // And it goes on being: a newer version, and then a removal, reach this file and not the old one.
+    await w.upload('Scan.txt', 'three');
+    await w.settle();
+    expect(w.s3.text('Scan.txt')).toBe('three');
+    w.s3.objects.delete('Scan.txt');
+    await w.sweep();
+    expect((await w.list()).map((f) => f.name)).toEqual(['Zebra.txt']);
+  });
+
   it('writes nothing for a delivery that comes late: old bytes never replace newer ones', async () => {
     const w = await world('s3');
     await w.connect(); await w.sweep();

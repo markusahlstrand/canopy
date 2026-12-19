@@ -143,6 +143,10 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   let claimed = held?.status === 'claimed' && usesProvisionalClaims();
   let displacedClaim: Item | undefined;
   if (claimed && prior && (prior.folder_id !== parent.id || prior.name !== change.name)) { prior = undefined; claimed = false; }
+  // A bucket's item is its key, so a name deleted there and written again from here comes back as the
+  // removed item. It is the file being sent now, not the one in the trash.
+  if (held?.status === 'removed' && prior?.state !== 'live' && occupied?.state === 'live' && occupied.id !== prior?.id
+    && !usesProvisionalClaims() && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) prior = undefined;
   if (!prior && occupied?.state === 'live' && canAdoptPendingSend(ctx, occupied.id, change.connectionId)) {
     if (!usesProvisionalClaims()) {
       prior = occupied;
