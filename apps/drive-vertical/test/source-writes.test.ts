@@ -418,12 +418,14 @@ describe('a space moved to another folder of the same bucket', () => {
     const [file] = await w.list();
     await w.save(file!, 'mine');
     const { file: sent } = await w.scope.invoke<{ file: Listed }>('drive/get-file', { fileId: file!.id });
+    await w.save(sent, 'newer');
     await w.connect('b');
     expect(await w.send(file!.id)).toBeNull();
     await w.scope.invoke('drive/restore-version', { fileId: file!.id, versionId: sent.current_version_id });
+    expect(await w.send(file!.id)).toMatchObject({ state: 'sending' });
     await w.deliver();
     expect(w.s3.text('b/Report.txt')).toBe('theirs');
-    expect(w.puts()).toBe(0);
+    expect(await w.send(file!.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
   });
 
   it('holds a delivery while the binding and the drive name different folders', async () => {

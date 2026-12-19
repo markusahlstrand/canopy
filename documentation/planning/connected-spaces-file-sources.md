@@ -243,7 +243,10 @@ read-write one. Where it differs from a3doc:
   all reach the bucket. What each source takes, and how, is one entry per connector in
   `packages/scope-drive/src/source-writes.ts`; a source without an entry is sent nothing.
 - **What a write may replace.** A file the bucket is known to hold is replaced. Any other is written
-  with `fail`, so a file Canopy has not listed yet is never overwritten. When that refuses a name,
+  with `fail`, so a file Canopy has not listed yet is never overwritten. What is known of the
+  bucket counts only for the folder the space is bound to: connected again on another folder, the
+  space drops the sends still out and writes create-only until the sync or a send has shown the file
+  there. When that refuses a name,
   the bucket's file is shown and the person's stays in its version history; outside the backup
   folders the person's version stays current, marked as not sent. A change made in the bucket since
   the last sync to a file Canopy does hold is **not** detected: the new version replaces it. That
