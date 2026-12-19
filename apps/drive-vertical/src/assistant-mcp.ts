@@ -13,6 +13,7 @@
  *    any scope is reached, and inside one they hold exactly the permissions they hold in the app;
  *  - `drive_list-spaces` and `drive_list-space-folders`, to find those slugs and the folder ids a
  *    flow copies into;
+ *  - `drive_search-memory`, which looks a name up in the Memory of one space or of all of them;
  *  - flow tools that call the app's own flow routes (`flow-routes.ts`) in-process, so an assistant
  *    meets exactly the checks the app does: `flowSaveInput`, owning every space a flow names,
  *    being able to add files to each folder it copies into.
@@ -21,10 +22,12 @@
  */
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { z } from '@substrat-run/contracts';
+import { errorCodeOf, z } from '@substrat-run/contracts';
 import { mountMcp } from '@substrat-run/vertical-host';
 import type { ScopeStub } from '@substrat-run/kernel';
-import { deliveryState, segment } from '@canopy/scope-drive/spec/model';
+import {
+  deliveryState, MEMORY_SEARCH_LIMIT, memorySearchInput, segment, type MemoryMatch, type MemorySearchResult,
+} from '@canopy/scope-drive/spec/model';
 import { DECIDE_BATCH_LIMIT, flowSaveInput } from './flow-contract.js';
 import {
   checkedUpload, decodeBase64, MAX_ALSO_IN, MAX_INLINE_UPLOAD_BYTES, mintUploadToken, UPLOAD_TYPES,
@@ -57,6 +60,8 @@ export interface AssistantSite {
 export interface AssistantAccess {
   /** Every space this login is a member of. */
   sites(): Promise<AssistantSite[]>;
+  /** The same spaces, or the one named, with those that do not open now (`scope: null`), so a search can say what it left out. */
+  memberships(slug?: string): Promise<{ slug: string; name: string; scope: SpaceInvoker | null }[]>;
   /** The caller in a space by slug, or null unless it is a space they are a member of. */
   scopeFor(slug: string): Promise<SpaceInvoker | null>;
   /** The app's flow routes (`/api/flows…`), called as this caller. */
@@ -111,6 +116,18 @@ export function assistantAccess(
     return found && scopeId ? { ...found, scopeId } : null;
   };
   return {
+    memberships: async (slug) => {
+      const sites = (await directory.listSites()).filter((site) => slug === undefined || site.slug === slug);
+      const all = await Promise.all(sites.map(async (site) => {
+        const principal = await directory.principalIn(site.scopeId, sub);
+        if (!principal) return null;
+        const [scope, settings] = await Promise.all([
+          directory.scopeAs(principal, site.scopeId).catch(() => null), directory.settings(site.scopeId).catch(() => null),
+        ]);
+        return { slug: site.slug, name: settings?.name ?? site.name, scope };
+      }));
+      return all.filter((site) => site !== null);
+    },
     sites: async () => {
       const all = await Promise.all((await directory.listSites()).map(async (site) => {
         const scope = await asMember(site.scopeId);
@@ -151,6 +168,24 @@ interface Declared {
 const spaceField = z.string().min(1).max(64).describe('The space to act in: a slug from drive_list-spaces.');
 
 const FOLDER_LIMIT_MAX = 2_000;
+
+const searchMemoryInput = memorySearchInput.extend({
+  query: memorySearchInput.shape.query.describe('A name or part of one, e.g. "Ena". Not a whole question.'),
+  space: z.string().min(1).max(64).optional().describe('Only this space: a slug from drive_list-spaces. Left out: every space you are a member of.'),
+  type: memorySearchInput.shape.type.describe('Only this kind.'),
+  limit: memorySearchInput.shape.limit.describe(`How many matches at most, over all spaces (default ${MEMORY_SEARCH_LIMIT}).`),
+  cursor: memorySearchInput.shape.cursor.describe('Continue in one space: `space` and `cursor` from an entry of `more`.'),
+});
+
+/** How the tools are meant to be used together: read by the client once, for the whole session. */
+export const ASSISTANT_INSTRUCTIONS = [
+  'Canopy keeps documents in spaces, and Memory: the people, companies and places named in them, with addresses, contact details and other facts.',
+  'For a question about a person, company, place or address, use drive_search-memory before searching files. It looks in every space at once unless you name one.',
+  'Most other tools need a `space`: call drive_list-spaces first. An answer may be in another space than the first you try.',
+  'Memory facts come in three kinds. `accepted`: confirmed by a person; answer with it. `suggested`: read from a document but not confirmed; say so. `earlier`: no longer current; never give it as today\'s value, only as what it was.',
+  'Name the source document and its date. If several people match, ask which one is meant. If spaces are listed in `notSearched`, say they were not searched.',
+  'Use a tool that changes something only when the person asks for that change.',
+].join('\n');
 
 const listSpaceFoldersInput = z.object({
   space: z.string().min(1).max(64).describe('The space whose folders to list: a slug from drive_list-spaces.'),
@@ -240,6 +275,19 @@ export const assistantOperations = {
       `Every other drive tool acts in one space: pass its slug as \`${SPACE_ARG}\`. One connection reaches all of them, each with the permissions you have in the app.`,
     ].join(' ') },
     http: { method: 'GET', path: '/spaces' },
+  },
+  'drive/search-memory': {
+    summary: 'Find a person, company or place in Memory, with what is known about them',
+    mcp: { description: [
+      'Start here for any question about a person, company or place, such as "What is Ena\'s address?": search for "Ena". It looks up names, not addresses or numbers.',
+      'Memory holds facts read from documents: addresses, email, phone, employer, tax numbers and more. Finds by name, part of a name or a former name, ignoring case and accents, in every space unless you name one.',
+      'Each match says its `space` and has three lists. `accepted`: confirmed, the answer. `suggested`: not confirmed by anyone. `earlier`: no longer current.',
+      'Each fact has its source documents: `documentDate` is the document\'s own date, `recordedAt` only when Memory recorded it.',
+      'Best match first; several people can share a first name, and one person can be in several spaces.',
+      '`notSearched` names spaces that could not be searched; `more` says where further matches are. For more about one match: drive_graph-entity with its `space` and `id`.',
+    ].join(' ') },
+    input: searchMemoryInput,
+    http: { method: 'GET', path: '/memory/search' },
   },
   'drive/list-space-folders': {
     summary: 'List every folder of a space by path',
@@ -396,6 +444,48 @@ async function foldersOf(scope: SpaceInvoker, limit: number) {
   return { folders: folders.sort((a, b) => a.path.localeCompare(b.path)), truncated };
 }
 
+const PARTLY_OPEN = 'You can open only part of this space, so its Memory cannot be searched.';
+
+/**
+ * A name looked up in one space's Memory or in every space's, each as the caller there. A space
+ * that cannot be searched is named with why: "not found" must never stand for "not looked".
+ */
+async function searchMemory(access: AssistantAccess, { space: only, cursor, limit = MEMORY_SEARCH_LIMIT, ...asked }: z.infer<typeof searchMemoryInput>) {
+  if (cursor && !only) throw new HTTPException(400, { message: 'Pass the `space` the cursor came with, from `more`.' });
+  const spaces = await access.memberships(only);
+  if (only && !spaces.length) throw notThere(only);
+  const notSearched: { space: string; name: string; reason: string }[] = [];
+  const answers = await Promise.all(spaces.map(async ({ slug, name, scope }) => {
+    try {
+      if (!scope) throw new Error('not open');
+      const found = await scope.invoke<MemorySearchResult>('drive/find-in-memory', { ...asked, limit, ...(cursor ? { cursor } : {}) });
+      return { space: { slug, name }, ...found };
+    } catch (error) {
+      // Asked for by name, a refusal is the answer, as it is from every other tool.
+      if (only && scope) throw error;
+      const refused = ['forbidden', 'permission_denied'].includes(errorCodeOf(error) ?? '');
+      notSearched.push({ space: slug, name, reason: refused ? PARTLY_OPEN : 'This space could not be opened or searched just now.' });
+      return null;
+    }
+  }));
+  const searched = answers.filter((a) => a !== null);
+  const ranked = searched.flatMap(({ space, matches }) => matches.map(({ rank, ...match }) => ({ space, rank, match })));
+  // Stable, so each space keeps its own order and what it shows is always the first of its matches.
+  ranked.sort((a, b) => a.rank - b.rank);
+  const shown = ranked.slice(0, limit);
+  const matches: ({ space: { slug: string; name: string } } & MemoryMatch)[] = shown.map(({ space, match }) => ({ space, ...match }));
+  const more = searched.flatMap(({ space, matches: found, truncated }) => {
+    const mine = shown.filter((m) => m.space === space);
+    if (!truncated && mine.length === found.length) return [];
+    const last = mine.at(-1)?.match.id ?? cursor;
+    return [{ space: space.slug, ...(last ? { cursor: last } : {}) }];
+  });
+  return {
+    matches, searched: searched.map((a) => a.space.slug),
+    notSearched: notSearched.sort((a, b) => a.space.localeCompare(b.space)), more,
+  };
+}
+
 /** Input checked against its schema, a refusal naming what is wrong. */
 function parsed<T extends z.ZodType>(schema: T, input: unknown): z.infer<T> {
   const result = schema.safeParse(input);
@@ -433,6 +523,8 @@ async function runAssistant(access: AssistantAccess, operation: AssistantOperati
         })),
       };
     }
+    case 'drive/search-memory':
+      return searchMemory(access, parsed(searchMemoryInput, input));
     case 'drive/list-space-folders': {
       const { space, limit } = listSpaceFoldersInput.parse(input);
       const scope = await access.scopeFor(space);
@@ -574,5 +666,5 @@ export function mountAssistantMcp<E extends object>(
     }
     const { access, ids } = await resolve(c as Context<E>, bearerOnly(c.req.raw));
     return assistantStub(access, driveOperations, ids);
-  }, { basePath: options.basePath ?? '/api', serverInfo: { name: 'drive' } });
+  }, { basePath: options.basePath ?? '/api', serverInfo: { name: 'drive' }, instructions: ASSISTANT_INSTRUCTIONS });
 }

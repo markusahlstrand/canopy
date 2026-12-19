@@ -36,8 +36,8 @@ import {
 const fileRef = (id: string) => ({ entityType: 'file', entityId: id }) as const;
 const DOCUMENT = 'document';
 
-type EntityRow = { id: string; type: EntityType; name: string; name_key: string; status: 'suggested' | 'accepted'; merged_into: string | null };
-type ClaimRow = {
+export type EntityRow = { id: string; type: EntityType; name: string; name_key: string; status: 'suggested' | 'accepted'; merged_into: string | null };
+export type ClaimRow = {
   id: string; subject_type: 'document' | 'entity'; subject_id: string; predicate: string;
   object_entity_id: string | null; object_kind: string; object_value: string | null;
   file_id: string; version_id: string; quote: string | null; confidence: number | null; extracted_by: string;
@@ -45,7 +45,7 @@ type ClaimRow = {
 };
 
 /** Whether the caller may read a file, asked once per file per call. */
-function readability(ctx: OperationContext) {
+export function readability(ctx: OperationContext) {
   const known = new Map<string, boolean>();
   return async (fileId: string): Promise<boolean> => {
     let ok = known.get(fileId);
@@ -61,7 +61,7 @@ function readability(ctx: OperationContext) {
 const entityOf = (row: EntityRow): GraphEntity => ({ id: row.id, type: row.type, name: row.name, status: row.status });
 
 /** The entity an id stands for now: itself, or the one it was merged into. */
-function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefined {
+export function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefined {
   let row = ctx.sql.query<EntityRow>('SELECT * FROM graph_entities WHERE id = ?', [id])[0];
   // A merge points straight at the entity kept, so one hop is the rule; the bound only guards a loop.
   for (let hops = 0; row?.merged_into && hops < 5; hops++) {
@@ -73,22 +73,34 @@ function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefin
 // A previously accepted mention is a human decision. An automatic appearance alone never qualifies.
 const historyClaim = "(status = 'superseded' AND (decided_by LIKE 'earlier:%' OR decided_by = 'auto:earlier'))";
 // A removal is a reversible visibility rule. No source or incoming edge is destroyed.
-const retained = (a = '') => `NOT EXISTS (SELECT 1 FROM graph_removals r WHERE
+export const retained = (a = '') => `NOT EXISTS (SELECT 1 FROM graph_removals r WHERE
   r.entity_id = ${a}object_entity_id OR (${a}subject_type = 'entity' AND r.entity_id = ${a}subject_id))`;
 const removed = (ctx: OperationContext, id: string) =>
   !!ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ?', [id]).length;
 const removedClaim = (ctx: OperationContext, row: ClaimRow) =>
   (row.subject_type === 'entity' && removed(ctx, row.subject_id)) || (!!row.object_entity_id && removed(ctx, row.object_entity_id));
-const visibleClaim = `${retained()} AND (${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
+export const visibleClaim = `${retained()} AND (${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
 
 /** Whether anything still said about an entity comes from a live file the caller can read. */
-async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
+export async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
   const files = ctx.sql.query<{ file_id: string }>(
     `SELECT DISTINCT file_id FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
       AND ${visibleClaim}`, [id, id],
   );
   for (const f of files) if (await readable(f.file_id)) return true;
   return false;
+}
+
+// Where a list was cut: the last entity shown to the caller, and how many whole scans since then
+// held nothing they can read. Never a hidden entity's name or ID.
+function entityCursor(cursor?: string): [string, string, string, number] {
+  if (!cursor) return ['', '', '', 0];
+  try {
+    const v: unknown = JSON.parse(cursor);
+    if (Array.isArray(v) && v.length === 4 && v.slice(0, 3).every((part) => typeof part === 'string')
+      && Number.isSafeInteger(v[3]) && v[3] >= 0 && v[3] <= 1_000_000) return v as [string, string, string, number];
+  } catch { /* invalid cursor */ }
+  throw substratError('validation_failed', 'Invalid list cursor');
 }
 
 function factCursor(cursor?: string): [string, string, number] {
@@ -133,7 +145,7 @@ async function factPage(ctx: OperationContext, kind: 'entity' | 'document', curs
 const RANK: Record<GraphClaim['status'], number> = { accepted: 0, rejected: 1, suggested: 2, superseded: 3 };
 const tripleKey = (c: ClaimRow) => `${c.subject_type}|${c.subject_id}|${c.predicate}|${c.object_entity_id ?? ''}|${c.object_value ?? ''}`;
 
-function employerId(ctx: OperationContext, row: ClaimRow) {
+export function employerId(ctx: OperationContext, row: ClaimRow) {
   if (row.predicate !== 'jobTitle') return undefined;
   return ctx.sql.query<{id: string}>(`SELECT e.object_entity_id AS id FROM graph_job_context j
     JOIN graph_claims e ON e.object_entity_id=j.employer_entity_id WHERE j.claim_id=? AND e.status='accepted'
@@ -303,7 +315,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
 // A locality is a display decision, never an entity mutation. Keep ambiguous
 // places, manual entries and venues with independent evidence. Fail open on
 // very large profiles rather than hiding a venue on partial evidence.
-function reviewPolicy(ctx: OperationContext, readable = readability(ctx)) {
+export function reviewPolicy(ctx: OperationContext, readable = readability(ctx)) {
   const known = new Map<string, boolean>();
   async function locality(place: EntityRow) {
     const rows = ctx.sql.query<ClaimRow>(
@@ -1245,13 +1257,25 @@ export const graphHandlers = {
       ...await factPage(ctx, input.facts, input.afterFacts, input.limit ?? 20),
     };
     const readable = readability(ctx);
+    const [type, key, after, skipped] = entityCursor(input.cursor);
+    const scan = 5000;
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(
       `SELECT e.*, x.file_id FROM graph_entities e JOIN (
           SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND ${visibleClaim}
           UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND ${visibleClaim}
         ) x ON x.entity_id = e.id
-        WHERE e.merged_into IS NULL ORDER BY e.type, e.name_key, e.id LIMIT 5000`,
+        WHERE e.merged_into IS NULL AND (e.type, e.name_key, e.id) > (?, ?, ?)
+        ORDER BY e.type, e.name_key, e.id, x.file_id LIMIT ? OFFSET ?`, [type, key, after, scan + 1, skipped * scan],
     );
+    const scanCut = rows.length > scan;
+    if (scanCut) {
+      // Finish the entity the scan stops in: its count is whole, and the next page starts after it.
+      const last = rows[scan - 1]!;
+      rows.length = scan;
+      for (const { file_id } of ctx.sql.query<{ file_id: string }>(
+        `SELECT DISTINCT file_id FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
+          AND ${visibleClaim}`, [last.id, last.id])) rows.push({ ...last, file_id });
+    }
     const found = new Map<string, { row: EntityRow; files: Set<string> }>();
     for (const r of rows) {
       if (!(await readable(r.file_id))) continue;
@@ -1261,11 +1285,15 @@ export const graphHandlers = {
     }
     const policy = reviewPolicy(ctx, readable);
     const selected = [];
+    let limited = false;
     for (const item of found.values()) {
       if (item.row.type === 'Place' && await policy.geographic(item.row.id)) continue;
+      if (selected.length >= (input.limit ?? 200)) { limited = true; break; }
       selected.push(item);
-      if (selected.length >= (input.limit ?? 200)) break;
     }
+    const last = limited ? selected.at(-1)?.row : [...found.values()].at(-1)?.row;
+    const nextCursor = limited || scanCut
+      ? JSON.stringify(last ? [last.type, last.name_key, last.id, 0] : [type, key, after, skipped + 1]) : undefined;
     // Count automatic appearances only after readable evidence qualifies the entity.
     const mentions = ctx.sql.query<{ entity_id: string; file_id: string }>(
       `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
@@ -1275,7 +1303,7 @@ export const graphHandlers = {
     );
     for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
     const entities = selected.map(({ row, files }) => ({ entity: entityOf(row), documents: files.size }));
-    return { entities, canMerge };
+    return { entities, canMerge, truncated: !!nextCursor, ...(nextCursor ? { nextCursor } : {}) };
   },
 
   'drive/remove-graph-entity': async (ctx, { entityId, expected, undo }) => {

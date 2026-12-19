@@ -118,6 +118,7 @@ shapes.
 | `drive/file-text` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-text-excerpt` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-versions` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/find-in-memory` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/flow-candidates` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/flow-deliveries` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/folder-by-path` | `drive:read` | one `folder`, resolved in the handler: addressed by path, not id — the handler resolves the row and checks it | `@canopy/scope-drive` |
