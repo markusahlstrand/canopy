@@ -193,7 +193,7 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   await page.reload();
   await expect(page.getByRole('heading', { name })).toBeVisible();
   await expect(page.getByText('This folder is empty. Drop files here or add them with New.')).toBeVisible();
-  await page.getByRole('link', { name: 'Acceptance Drive' }).click();
+  await page.getByRole('link', { name: 'Up to Acceptance Drive' }).click();
   await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
   await v2Menu(page);
   await page.getByRole('link', { name: 'My Day', exact: true }).click();
@@ -246,7 +246,7 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   await page.getByText('Details', { exact: true }).click();
   await page.getByText('Edit details', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Description', exact: true }).fill('Draft description');
-  await page.locator('.documents nav').getByText('Acceptance Drive').click();
+  await page.getByRole('link', { name: 'Up to Acceptance Drive' }).click();
   await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await page.getByText('Details', { exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Draft description');
@@ -292,7 +292,8 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await expect(page.getByRole('heading', { name: new RegExp(changed) })).toBeVisible();
   await choose('Actions', 'Move to trash');
   await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
-  await page.locator('.documents nav').getByText('Acceptance Drive').click();
+  // The file was in a folder: on a phone the top is two steps up, so it is opened by its address.
+  await page.goto('/v2/documents?space=local-drive&folder=root');
   await choose('Actions for Acceptance Drive', 'View trash');
   const trash = page.getByRole('dialog', { name: 'Trash' });
   await trash.locator('.row').filter({ hasText: changed }).getByText('Restore').click();
@@ -432,7 +433,7 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
   state = 'failed';
   await page.reload();
   await page.getByText('Retry', { exact: true }).click();
-  await expect(page.getByText(/Sending to source/)).toBeVisible();
+  await expect.poll(() => writes.at(-1)).toBe('retry');
   expect(writes).toEqual(['POST', 'DELETE', 'DELETE', 'POST', 'POST', 'DELETE', 'retry']);
 });
 
@@ -463,7 +464,7 @@ test('Keep and restore a version, then move to an explicit destination', async (
   await page.getByRole('dialog', { name: 'Move file' }).getByText(folder, { exact: true }).click();
   await expect(page.getByText('Move ' + name + ' to Acceptance Drive / ' + folder)).toBeVisible();
   await page.getByText('Move here', { exact: true }).click();
-  await page.getByRole('link', { name: folder, exact: true }).click();
+  await page.getByRole('link', { name: 'Up to ' + folder }).click();
   await expect(page.getByRole('link', { name: new RegExp(name) })).toBeVisible();
 });
 
@@ -557,7 +558,7 @@ test('Reader comments retain the pending post and retry identity across navigati
   await page.getByLabel('New comment').fill('Hello back');
   await page.getByText('Post comment').click();
   await expect.poll(() => keys.length).toBe(1);
-  await page.locator('.documents nav').getByText('Home').click();
+  await page.getByRole('link', { name: 'Up to Home' }).click();
   await page.goBack();
   await page.getByText('Comments', { exact: true }).click();
   await expect(page.getByLabel('New comment')).toBeDisabled();

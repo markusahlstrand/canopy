@@ -206,7 +206,8 @@ test('a connected space opens beside the list the same way', async ({ page }) =>
   await link(page, 'Budget.xlsx').click();
   await expect(panel(page)).toContainText('Notes for Budget.xlsx');
   await tab(page, 'Details').click();
-  await expect(panel(page)).toContainText('studio@example.com');
+  // Where the files come from is in Connections, not beside the document.
+  await expect(panel(page)).not.toContainText('studio@example.com');
   await expect(panel(page).getByRole('button', { name: 'Actions', exact: true })).toHaveCount(0);
 });
 

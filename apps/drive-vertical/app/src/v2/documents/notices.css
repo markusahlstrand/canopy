@@ -1,22 +1,22 @@
 /* Above every section, and above the document panel where that covers the page. */
-.undo-notes {
+.corner-notes {
   position: fixed;
+  right: 0;
   bottom: env(safe-area-inset-bottom, 0px);
-  left: 50%;
   z-index: 40;
   display: grid;
   gap: var(--wa-space-xs);
   box-sizing: border-box;
-  width: min(34rem, 100vw);
+  width: min(26rem, 100vw);
   max-height: 50dvh;
   /* Room for the shadows, which scrolling would cut off. It lets clicks through. */
-  padding: 16px 8px;
+  padding: 16px;
   overflow: auto;
   pointer-events: none;
-  transform: translateX(-50%);
 }
-.undo-note {
+.corner-note {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--wa-space-s);
   box-sizing: border-box;
@@ -27,23 +27,33 @@
   box-shadow: var(--wa-shadow-s);
   pointer-events: auto;
 }
-.undo-note[data-error] {
+.corner-note[data-error] {
   border-color: var(--wa-color-danger-border-loud);
 }
-.undo-note > span {
-  flex: 1;
+.corner-note > span {
+  flex: 1 1 10rem;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.undo-note wa-button {
+.corner-note wa-button {
   flex: none;
 }
+.corner-note p {
+  flex-basis: 100%;
+  margin: 0;
+}
 /* These are outside the Documents section, whose own rule does not reach them. */
-.undo-notes .sr-only {
+.corner-notes .sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+@media (max-width: 690px) {
+  .corner-notes {
+    width: 100vw;
+    padding: 8px;
+  }
 }

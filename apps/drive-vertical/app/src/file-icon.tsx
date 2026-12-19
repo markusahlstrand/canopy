@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { FILE_KIND_COLOR, type FileKind } from './items';
 
-const KIND_ICON: Record<FileKind, LucideIcon> = {
+export const KIND_ICON: Record<FileKind, LucideIcon> = {
   folder: Folder,
   pdf: FileText,
   image: ImageIcon,

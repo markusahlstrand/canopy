@@ -23,6 +23,7 @@ import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
 import { DocPanelProvider } from './document-panel/context';
 import { FileDrafts } from './documents/drafts';
+import { Notices } from './documents/notices';
 import { UndoDeletes } from './documents/undo';
 import { PanelLayout } from './document-panel/layout';
 import { withTarget } from './document-panel/address';
@@ -157,6 +158,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       {/* One set of unsaved text for the file page and the panel beside any section. */}
       <FileDrafts>
       <DocPanelProvider spaces={spaces}>
+      <Notices>
       <UndoDeletes>
       <PanelLayout>
       <div className="page" id="page" tabIndex={-1}>
@@ -192,6 +194,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       </div>
       </PanelLayout>
       </UndoDeletes>
+      </Notices>
       </DocPanelProvider>
       </FileDrafts>
     </Frame>

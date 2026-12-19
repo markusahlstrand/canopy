@@ -12,7 +12,7 @@ const menu = (page: Page, name: string) => page.getByRole('button', { name: 'Act
 const choose = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true }).click();
 const dialog = (page: Page) => page.getByRole('dialog');
 const status = (page: Page) => page.locator('.source-changes');
-const notes = (page: Page) => page.locator('.undo-notes');
+const notes = (page: Page) => page.locator('.corner-notes');
 const undo = (page: Page, name = 'Budget.xlsx') => notes(page).getByRole('button', { name: `Undo deleting ${name}` });
 const panel = (page: Page) => page.getByRole('complementary', { name: 'Document' });
 const ASKED = 'DELETE /api/files/f4?confirm=delete-after-undo ';
@@ -92,7 +92,7 @@ test.describe('One file is deleted at once, with Undo', () => {
   test('nor the way back shown in the folder', async ({ page }) => {
     await start(page, { changes: [change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true })] });
     await open(page);
-    await expect(status(page).getByRole('button', { name: 'Undo deleting Budget.xlsx' })).toBeVisible();
+    await expect(undo(page)).toBeVisible();
     await page.waitForLoadState('networkidle');
     const state = await deploy(page);
     await link(page, 'Garden sketch').click();
@@ -129,7 +129,7 @@ test.describe('One file is deleted at once, with Undo', () => {
     mock.gone = ['f4'];
     mock.changes = [];
     await page.clock.runFor(5_000);
-    await expect(status(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
+    await expect(notes(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
     await page.clock.runFor(80_000);
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     expect(log.writes).toEqual([ASKED]);
@@ -182,7 +182,7 @@ test.describe('One file is deleted at once, with Undo', () => {
     await page.reload();
     await expect(row(page, 'Garden sketch')).toHaveCount(1);
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
-    await status(page).getByRole('button', { name: 'Undo deleting Budget.xlsx' }).click();
+    await undo(page).click();
     await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
     expect(log.writes).toEqual([ASKED, DISMISSED]);
   });
@@ -195,7 +195,7 @@ test.describe('One file is deleted at once, with Undo', () => {
     await expect(notes(page).getByRole('alert')).toContainText('“Budget.xlsx” could not be kept. It is too late to undo.');
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     await notes(page).getByRole('button', { name: 'Dismiss' }).click();
-    await expect(notes(page)).toBeEmpty();
+    await expect(notes(page).getByRole('alert')).toHaveCount(0);
   });
 
   test('when Canopy can’t be reached the file is back, and it is said', async ({ page }) => {
