@@ -9,29 +9,38 @@
  * - **Nobody is told it is done before it is.** A change is `sending` until the connector says how it
  *   went. One that failed stays, with the reason, until a person tries again or puts it away.
  * - **A late delivery does nothing.** A connector asks whether its change still stands before it
- *   starts ({@link readChange}); one that was replaced, put away or given up on does not.
+ *   starts ({@link startChange}); one that was replaced, put away or given up on does not.
+ * - **A folder can be here first.** Where the connector declares it, a new folder is an ordinary row
+ *   at once, and the source is asked for an empty one in the background. Until the source has it or
+ *   something in it ({@link isOnlyHere}), it is renamed, moved and deleted here alone.
+ * - **One file's delete can wait for an Undo.** The wait is kept here and not in the browser: the
+ *   connector is told how long is left, and asks the source nothing before it is over.
  *
  * Which changes a source can carry out, and how they reach it, is its connector's own declaration.
  */
 import { substratError } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
-import { normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite } from './source-send.js';
-import { DELETE_CONFIRMED, segment, type DriveSource, type SourceChange } from '../spec/model.js';
+import { insertFolder, moveFolder, renameFolder, type FolderRow as Folder } from './folders.js';
+import { sendToBucket } from './source-writes.js';
+import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite } from './source-send.js';
+import { DELETE_CONFIRMED, DELETE_UNDOABLE, segment, UNDO_MS, type DriveSource, type SourceChange } from '../spec/model.js';
 
 /** The journal keys a connector reads a change from and answers under: one per change. */
 export const SOURCE_CHANGE_PREFIX = 'change:';
 /** How long a change may go without a word from its connector. The platform has stopped trying by then. */
 export const CHANGE_GIVEN_UP_MS = 20 * 60_000;
 
-interface Folder { id: string; parent_id: string; path: string; name: string }
+/** How long a delivery that began to make a folder is taken to be at it, when nothing more is heard. */
+const TRYING_MS = 5 * 60_000;
+
 interface File { id: string; folder_id: string; name: string; state: string; current_version_id: string | null; original_name: string | null }
 type Kind = SourceChange['kind'];
 interface Asked {
   id: string; op: SourceChange['op']; kind: Kind;
   /** The source this is for: another folder of the same one holds other files by the same names. */
   connectionId: string; folder: string;
-  /** The file or folder it is about; null for a folder that is to be made. */
+  /** The file or folder it is about; null for a folder that is to be made at the source first. */
   entityId: string | null;
   /** The folder it is in (or is to be made in), and the one it moves to. */
   parentId: string; toParentId: string | null;
@@ -40,13 +49,19 @@ interface Asked {
   /** Its name when this was asked, and the one it is to get. */
   name: string; newName: string | null;
   at: string; heard: string; state: 'sending' | 'failed'; error: string | null; taken?: true; final?: true;
+  /** A delete asks the source nothing before this. */
+  until?: string;
+  /** When the delivery at it now began, while nothing has been heard of it. */
+  trying?: string;
+  /** The files and folders a folder held when its delete was confirmed. */
+  held?: string[];
 }
 /** What a person asks. `to`: the folder it moves to; `name`: its new name. */
 export type Ask =
   | { op: 'create-folder'; parent: Folder; name: string }
   | { op: 'rename'; kind: Kind; id: string; name: string }
   | { op: 'move'; kind: Kind; id: string; to: Folder }
-  | { op: 'delete'; kind: Kind; id: string; confirm: string | undefined };
+  | { op: 'delete'; kind: Kind; id: string; confirm: string | undefined; seen?: string };
 
 const ABILITY: Record<SourceChange['op'], Ability> = { 'create-folder': 'createFolder', rename: 'rename', move: 'move', delete: 'delete' };
 const WHAT: Record<SourceChange['op'], Record<Kind, string>> = {
@@ -87,29 +102,56 @@ const keep = (ctx: OperationContext, change: Asked) => putWrite(ctx, `${SOURCE_C
 const forget = (ctx: OperationContext, id: string) => ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [`${SOURCE_CHANGE_PREFIX}${id}`]);
 const isSending = (ctx: OperationContext, change: Asked) => change.state === 'sending' && Date.parse(ctx.now()) - Date.parse(change.heard) < CHANGE_GIVEN_UP_MS;
 
+/** A folder that is here already, and that the source is asked to have too. */
+const isMarker = (change: Asked) => change.op === 'create-folder' && change.entityId !== null;
+
+/** Does the source have neither this folder nor anything in it, as far as anyone has told? */
+function isOnlyHere(ctx: OperationContext, path: string): boolean {
+  return !ctx.sql.query(`SELECT i.item_id FROM drive_source_items i WHERE i.status != 'removed' AND (
+      (i.kind = 'folder' AND i.entity_id IN (SELECT d.id FROM drive_folders d WHERE ${WITHIN}))
+      OR (i.kind = 'file' AND i.entity_id IN (SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE ${WITHIN}))) LIMIT 1`,
+    [...within(path), ...within(path)]).length;
+}
+const foldersHereFirst = (ctx: OperationContext) => connectorOf(readSourceRow(ctx)?.provider).changes?.newFolders === 'here-first';
+
+/** Is a delivery at it this moment? One that was never heard of again is not, after a while. */
+const isTrying = (ctx: OperationContext, change: Asked) => !!change.trying && Date.parse(ctx.now()) - Date.parse(change.trying) < TRYING_MS;
+
 /** Is what was asked for what the space shows now? Then a note about it has nothing left to say. */
 function isShown(ctx: OperationContext, change: Asked): boolean {
+  if (isMarker(change)) { const folder = folderById(ctx, change.entityId!); return !!folder && !isOnlyHere(ctx, folder.path); }
   if (change.op === 'create-folder') return ctx.sql.query('SELECT id FROM drive_folders WHERE path = ?', [change.to]).length > 0;
   const place = placeOf(ctx, change.kind, change.entityId!);
   return change.op === 'delete' ? !place : place?.path === change.to;
 }
+
+/** Nothing has been asked of the source yet. */
+const canUndo = (ctx: OperationContext, change: Asked) => !!change.until && !change.trying && !change.error && isSending(ctx, change);
 
 const view = (ctx: OperationContext, change: Asked): SourceChange => ({
   id: change.id, op: change.op, kind: change.kind, entityId: change.entityId, parentId: change.parentId, toParentId: change.toParentId,
   name: change.name, newName: change.newName, at: change.at,
   state: isSending(ctx, change) ? 'sending' : 'failed',
   error: change.error ?? (isSending(ctx, change) ? null : 'The storage did not answer.'),
-  taken: !!change.taken, canRetry: !change.final && !isSending(ctx, change),
+  taken: !!change.taken, canRetry: !change.final && !isSending(ctx, change), made: !!change.final,
+  undo: change.until ? canUndo(ctx, change) : null,
 });
 
 /** The changes on their way, and the failed ones nobody has answered yet. */
 const open = (ctx: OperationContext) => changes(ctx)
   // One whose file or folder is gone has nothing to say or to try again.
-  .filter((change) => isSending(ctx, change) || (change.entityId ? !!placeOf(ctx, change.kind, change.entityId) : !!folderById(ctx, change.parentId)) && !isShown(ctx, change));
+  .filter((change) => {
+    const about = change.entityId ? !!placeOf(ctx, change.kind, change.entityId) : !!folderById(ctx, change.parentId);
+    if (isMarker(change)) return about && (!!change.final || !isShown(ctx, change));
+    return isSending(ctx, change) || (about && !isShown(ctx, change));
+  });
 export const listChanges = (ctx: OperationContext): SourceChange[] => open(ctx).map((change) => view(ctx, change));
-/** Is a file at this path in one of them? For whoever must leave it alone until a person has seen how it went. */
+/**
+ * Is a file at this path in one of them? For whoever must leave it alone until a person has seen how it
+ * went. A folder that is made at the source changes no file in it.
+ */
 export function inAChange(ctx: OperationContext): (path: string) => boolean {
-  const places = open(ctx).flatMap((change) => [change.from, change.to]).filter((at) => at !== null);
+  const places = open(ctx).filter((change) => change.op !== 'create-folder').flatMap((change) => [change.from, change.to]).filter((at) => at !== null);
   return (path) => places.some((at) => contains(at, path));
 }
 
@@ -124,7 +166,8 @@ function tell(ctx: OperationContext, ...folders: (string | null)[]) {
 const beingChanged = (name: string) => substratError('conflict', `'${name}', or something in or around it, is being changed on the storage right now. Try again in a moment.`);
 /** Refuse to write at a path while something is being changed there: the write would go to where it no longer is. */
 export function refuseWhileChanging(ctx: OperationContext, path: string) {
-  const busy = changes(ctx).some((change) => isSending(ctx, change) && [change.from, change.to].some((at) => at !== null && contains(at, path)));
+  // A folder that is here already takes files before the source has it.
+  const busy = changes(ctx).some((change) => isSending(ctx, change) && !isMarker(change) && [change.from, change.to].some((at) => at !== null && contains(at, path)));
   if (busy) throw beingChanged(path.split('/').pop()!);
 }
 
@@ -137,11 +180,16 @@ function refuseUnlessAble(source: DriveSource, op: SourceChange['op'], kind: Kin
  * The one check on a delete that can't be undone: a person has said yes to it. It stands here and not
  * with each caller, so that one who forgets, or has nobody to ask, deletes nothing.
  */
-export function refuseUnconfirmed(confirm: string | undefined) {
-  if (confirm !== DELETE_CONFIRMED) {
+export function refuseUnconfirmed(confirm: string | undefined, undoable = false) {
+  if (confirm !== DELETE_CONFIRMED && !(undoable && confirm === DELETE_UNDOABLE)) {
     throw substratError('forbidden', 'Nothing was deleted. A delete in this space removes it from the storage the space is connected to, for good, so a person has to do it in Canopy.');
   }
 }
+
+/** The folder, and every folder and live file in it. */
+const idsWithin = (ctx: OperationContext, path: string) => ctx.sql.query<{ id: string }>(
+  `SELECT d.id FROM drive_folders d WHERE ${WITHIN} UNION ALL SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN}`,
+  [...within(path), ...within(path)]).map((row) => row.id);
 
 /** What a folder holds, as a person is told before they change it. */
 export function folderContents(ctx: OperationContext, path: string) {
@@ -151,8 +199,8 @@ export function folderContents(ctx: OperationContext, path: string) {
         EXISTS (SELECT 1 FROM drive_source_items i WHERE i.kind = 'file' AND i.entity_id = f.id AND i.connection_id = ? AND i.status NOT IN ('removed', 'claimed')) AS item,
         EXISTS (SELECT 1 FROM drive_source_pending p WHERE p.file_id = f.id AND p.last_error IS NULL) AS sending
        FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN}`, [source?.connection_id ?? '', ...within(path)]);
-  const folders = ctx.sql.query<{ empty: number }>(
-    `SELECT NOT EXISTS (SELECT 1 FROM drive_folders c WHERE c.parent_id = d.id) AND NOT EXISTS (SELECT 1 FROM drive_files f WHERE f.folder_id = d.id AND f.state = 'live') AS empty
+  const folders = ctx.sql.query<{ id: string; empty: number }>(
+    `SELECT d.id, NOT EXISTS (SELECT 1 FROM drive_folders c WHERE c.parent_id = d.id) AND NOT EXISTS (SELECT 1 FROM drive_files f WHERE f.folder_id = d.id AND f.state = 'live') AS empty
        FROM drive_folders d WHERE ${WITHIN}`, within(path));
   return {
     files: files.length, folders: folders.length - 1,
@@ -161,7 +209,21 @@ export function folderContents(ctx: OperationContext, path: string) {
     /** What the source counts: each file, and each empty folder, which is an object of its own there. */
     objects: files.length + folders.filter((folder) => folder.empty).length,
     onlyHere: files.filter((file) => !file.item).length, sending: files.filter((file) => file.sending).length,
+    here: foldersHereFirst(ctx) && isOnlyHere(ctx, path),
+    seen: fingerprint(idsWithin(ctx, path)),
   };
+}
+
+/** Short, and another one as soon as a file or folder comes or goes. Not a secret: it only tells two sets apart. */
+function fingerprint(ids: string[]): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (const char of ids.sort().join(' ')) {
+    const code = char.charCodeAt(0);
+    a = Math.imul(a ^ code, 2654435761); b = Math.imul(b ^ code, 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `${ids.length}-${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`;
 }
 
 const released = (ctx: OperationContext, file: File, folderId: string) => {
@@ -185,13 +247,14 @@ const STILL_SENDING = "is still on its way to the storage. Try again when it has
 
 /**
  * Ask the space's source to make a change. Everything that can be known to fail is refused here,
- * before anything leaves. Answers the change on its way, or null when the source is not concerned:
- * the caller makes it here.
+ * before anything leaves. Answers the change on its way, or null when the source is not concerned: a
+ * folder's change is then made here already, and a file's delete is left to the caller.
  */
 export function askForChange(ctx: OperationContext, source: DriveSource, ask: Ask): SourceChange | null {
   const { op } = ask, kind: Kind = ask.op === 'create-folder' ? 'folder' : ask.kind;
   refuseUnlessAble(source, op, kind);
-  if (ask.op === 'delete') refuseUnconfirmed(ask.confirm);
+  if (ask.op === 'delete') refuseUnconfirmed(ask.confirm, kind === 'file');
+  const undoable = ask.op === 'delete' && ask.confirm === DELETE_UNDOABLE;
   const connector = connectorOf(source.provider), event = connector.changes?.event;
   if (!event) throw substratError('conflict', cannot(source.provider, WHAT[op][kind]));
   const place = ask.op === 'create-folder' ? null : placeOf(ctx, kind, ask.id);
@@ -200,6 +263,9 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
   if (kind === 'file' && ask.op !== 'create-folder') {
     const pending = ctx.sql.query<{ last_error: string | null }>('SELECT last_error FROM drive_source_pending WHERE file_id = ?', [ask.id])[0];
     if (pending && !pending.last_error) throw substratError('conflict', `'${place!.name}' ${STILL_SENDING}`);
+    if (undoable && (pending || !atSource(ctx, ask.id, source.connectionId))) {
+      throw substratError('precondition_failed', `Nothing was deleted. '${place!.name}' has something the storage never got, so its delete has to be confirmed.`);
+    }
     if (!atSource(ctx, ask.id, source.connectionId)) {
       // It never got there, so there is nothing there to change. Canopy's own file can still be deleted.
       if (ask.op === 'delete') return null;
@@ -221,8 +287,12 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
   if (from !== null && from === to) throw substratError('conflict', `'${name}' is already there`);
   if (kind === 'folder' && from !== null && to !== null && contains(from, to)) throw substratError('validation_failed', 'a folder cannot move inside itself');
 
+  const firstHere = connector.changes?.newFolders === 'here-first';
+  const changesHere = firstHere && kind === 'folder' && from !== null && isOnlyHere(ctx, from);
   const overlapping = changes(ctx).some((change) => isSending(ctx, change)
-    && [change.from, change.to].some((a) => a !== null && [from, to].some((b) => b !== null && (contains(a, b) || contains(b, a)))));
+    // A folder still to be made at the source is in the way of nothing but its own path moving there.
+    // One the source has by now in another way is in the way of nothing, unless a delivery is at it.
+    && (isMarker(change) ? !changesHere && from !== null && contains(from, change.to!) && (isTrying(ctx, change) || !isShown(ctx, change)) : [change.from, change.to].some((a) => a !== null && [from, to].some((b) => b !== null && (contains(a, b) || contains(b, a))))));
   if (overlapping) throw beingChanged(name);
 
   if (to !== null) {
@@ -238,10 +308,18 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
     }
   }
   if (kind === 'folder' && from !== null) {
-    const held = folderContents(ctx, from), limit = connector.limits?.moveObjects;
+    const held = folderContents(ctx, from), limit = changesHere ? undefined : connector.limits?.moveObjects;
+    if (ask.op === 'delete' && ask.seen !== undefined && ask.seen !== held.seen) {
+      throw substratError('precondition_failed', `Nothing was deleted. '${place!.name}' holds something else than when you confirmed. Look at it again.`);
+    }
     if (held.sending) throw substratError('conflict', `A file in '${place!.name}' ${STILL_SENDING}`);
     if (op === 'delete' && held.onlyHere) throw substratError('conflict', `'${place!.name}' holds ${held.onlyHere === 1 ? 'a file that is' : `${held.onlyHere} files that are`} only in Canopy. Send or delete ${held.onlyHere === 1 ? 'it' : 'them'} first.`);
     if (op !== 'delete' && limit && held.objects > limit) throw substratError('conflict', `'${place!.name}' holds ${held.objects} files and folders. One with more than ${limit} has to be ${op === 'move' ? 'moved' : 'renamed'} on the storage itself.`);
+  }
+
+  if (changesHere && ask.op !== 'create-folder') {
+    changeHere(ctx, source, folderById(ctx, ask.id)!, ask.op === 'delete' ? null : { parent: folderById(ctx, parent.id)!, name });
+    return null;
   }
 
   // What was asked of it before and failed is replaced; what is for another source, or for something gone, is over.
@@ -250,15 +328,67 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
     const same = old.entityId ? ask.op !== 'create-folder' && old.entityId === ask.id : op === 'create-folder' && old.to === to;
     if (same || !current.has(old.id) || (!isSending(ctx, old) && old.entityId && !placeOf(ctx, old.kind, old.entityId))) forget(ctx, old.id);
   }
+  if (ask.op === 'create-folder' && firstHere) return makeAtSource(ctx, source, insertFolder(ctx, folderById(ctx, parent.id)!, name).id);
+  const until = undoable ? new Date(Date.parse(now) + UNDO_MS).toISOString() : null;
   const change: Asked = {
     id: ulid(), op, kind, connectionId: source.connectionId, folder: normalFolder(source.folder), entityId: ask.op === 'create-folder' ? null : ask.id,
     parentId: place?.parentId ?? parent.id, toParentId: ask.op === 'move' ? parent.id : null,
-    from, to, name: place?.name ?? name, newName: place ? newName : null, at: now, heard: now, state: 'sending', error: null,
+    from, to, name: place?.name ?? name, newName: place ? newName : null, at: now, heard: until ?? now, state: 'sending', error: null,
+    ...(until ? { until } : {}), ...(op === 'delete' && kind === 'folder' ? { held: idsWithin(ctx, from!) } : {}),
   };
   keep(ctx, change);
   send(ctx, change, event);
   tell(ctx, change.parentId, change.toParentId);
   return view(ctx, change);
+}
+
+/** Ask the source for a folder that is here already, so that it shows there while it is empty too. */
+export function makeAtSource(ctx: OperationContext, source: DriveSource, folderId: string): SourceChange | null {
+  const folder = folderById(ctx, folderId), event = connectorOf(source.provider).changes?.event;
+  // What is in it made it already.
+  if (!folder || !event || !isOnlyHere(ctx, folder.path)) return null;
+  const now = ctx.now();
+  const change: Asked = {
+    id: ulid(), op: 'create-folder', kind: 'folder', connectionId: source.connectionId, folder: normalFolder(source.folder), entityId: folder.id,
+    parentId: folder.parent_id, toParentId: null, from: null, to: folder.path, name: folder.name, newName: null, at: now, heard: now, state: 'sending', error: null,
+  };
+  keep(ctx, change);
+  send(ctx, change, event);
+  tell(ctx, change.parentId);
+  return view(ctx, change);
+}
+
+/**
+ * Rename, move or delete (`to: null`) a folder the source has never had, with the folders in it.
+ *
+ * The source may be about to have it: it was asked for it. A request that still waits is withdrawn,
+ * and a late delivery finds that and makes nothing. One that is at it right now can't be called back,
+ * so the person is asked to wait the moment it takes. The same goes for a file on its way into it
+ * (`askForChange`); one that failed to get there is asked for again, at the new place.
+ */
+function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, to: { parent: Folder; name: string } | null) {
+  const ids = ctx.sql.query<{ id: string }>(`SELECT d.id FROM drive_folders d WHERE ${WITHIN}`, within(folder.path)).map((row) => row.id);
+  const asked = changes(ctx).filter((change) => isMarker(change) && ids.includes(change.entityId!));
+  if (asked.some((change) => isSending(ctx, change) && isTrying(ctx, change))) {
+    throw substratError('conflict', `'${folder.name}' is being made on the storage right now. Try again in a moment.`);
+  }
+  for (const change of asked) forget(ctx, change.id);
+  // A folder the source once had, by the old name: were it to come back there, it is not this one.
+  for (const id of ids) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND status = 'removed' AND entity_id = ?", [id]);
+  if (!to) {
+    removeFolders(ctx, folder.id);
+    if (folderById(ctx, folder.id)) throw substratError('conflict', `'${folder.name}' still holds something, so it was not deleted.`);
+    tell(ctx, folder.parent_id);
+    return;
+  }
+  const moved = to.parent.id === folder.parent_id ? renameFolder(ctx, folder, to.parent, to.name) : moveFolder(ctx, folder, to.parent);
+  if (connectorOf(source.provider).uploads?.when === 'with-version') {
+    const unsent = ctx.sql.query<File>(`SELECT f.* FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id JOIN drive_source_pending p ON p.file_id = f.id WHERE f.state = 'live' AND ${WITHIN}`, within(moved.path));
+    // One that can't be sent says so on the file already, and stays where the person can see it.
+    for (const file of unsent) try { sendToBucket(ctx, file, source.connectionId, askedConflict(ctx, file.id)); } catch { continue; }
+  }
+  for (const id of new Set([folder.id, ...asked.map((change) => change.entityId!)])) makeAtSource(ctx, source, id);
+  tell(ctx, folder.parent_id, to.parent.id);
 }
 
 /** The request as a connector that declares `changes` takes it: paths within the space. A rename is a move within one folder. */
@@ -269,21 +399,53 @@ function send(ctx: OperationContext, change: Asked, event: string) {
   ctx.emit({ type: event, schemaVersion: 1, entity: folderRef(change.parentId), piiClass: 'none', payload: { request, changeId: change.id } });
 }
 
-/** What a connector reads before it starts: whether the change still stands, and for which folder at the source. */
+/**
+ * What a connector is told of a change: whether it still stands, for which folder at the source, and
+ * how long it must wait before it asks the source anything.
+ */
 export function readChange(ctx: OperationContext, id: string) {
   const change = changes(ctx).find((c) => c.id === id);
-  return { active: !!change && isSending(ctx, change), folder: normalFolder(readSourceRow(ctx)?.folder ?? '') };
+  return {
+    active: !!change && isSending(ctx, change) && !(isMarker(change) && !folderById(ctx, change.entityId!)), folder: normalFolder(readSourceRow(ctx)?.folder ?? ''),
+    waitMs: change?.until ? Math.max(0, Date.parse(change.until) - Date.parse(ctx.now())) : 0,
+  };
+}
+
+/** The same, read by a delivery that begins as soon as the answer lets it: from then on it can't be called back. */
+export function startChange(ctx: OperationContext, id: string) {
+  const found = readChange(ctx, id);
+  if (!found.active || found.waitMs) return found;
+  const change = changes(ctx).find((c) => c.id === id)!;
+  const folder = isMarker(change) ? folderById(ctx, change.entityId!)! : null;
+  if (folder && folder.path !== change.to) {
+    // It has moved since, which it may only once the source had it. The old place is not to come back.
+    forget(ctx, id);
+    return { ...found, active: false };
+  }
+  if (change.op === 'delete' && change.kind === 'folder') {
+    const path = folderById(ctx, change.entityId!)?.path, confirmed = new Set(change.held);
+    // Nobody here can add to it meanwhile, but a sync can bring in what was put there at the source.
+    // Less than was confirmed is what an earlier delivery leaves. One asked before this was kept has no list.
+    if (path && change.held && idsWithin(ctx, path).some((held) => !confirmed.has(held))) {
+      keep(ctx, { ...change, state: 'failed', error: `Something was added to '${change.name}' on the storage after this was confirmed, so the delete stopped there.` });
+      tell(ctx, change.parentId);
+      return { ...found, active: false };
+    }
+  }
+  if (isMarker(change) || change.op === 'delete') keep(ctx, { ...change, trying: ctx.now() });
+  return found;
 }
 
 /**
  * How one delivery went. `more`: it did its share and is to be asked again. `error: null`: it is
  * done. An error is final when the connector `refused`; otherwise the platform tries again, and the
- * change stays on its way and says why it takes long. `taken`: another name would do.
+ * change stays on its way and says why it takes long. `taken`: another name would do. `existed`: a
+ * folder by that name was there already, holding things of its own.
  */
 export function recordChange(ctx: OperationContext, id: string, value: unknown) {
   const change = changes(ctx).find((c) => c.id === id);
   if (!change || !isSending(ctx, change)) return;
-  const { error, refused, taken, more } = (value ?? {}) as { error?: unknown; refused?: unknown; taken?: unknown; more?: unknown };
+  const { error, refused, taken, more, existed } = (value ?? {}) as { error?: unknown; refused?: unknown; taken?: unknown; more?: unknown; existed?: unknown };
   const heard = ctx.now();
   if (more === true) {
     keep(ctx, { ...change, heard, error: null });
@@ -292,12 +454,14 @@ export function recordChange(ctx: OperationContext, id: string, value: unknown) 
     return;
   }
   if (typeof error === 'string') {
-    const failed = { ...change, error: error.slice(0, 500), ...(taken === true ? { taken: true as const } : {}) };
+    const failed = { ...change, trying: undefined, error: error.slice(0, 500), ...(taken === true ? { taken: true as const } : {}) };
     // `heard` stays: a storage that keeps failing is given up on, like one that never answers.
     keep(ctx, refused === true ? { ...failed, state: 'failed', heard } : failed);
   } else if (error === null) {
     finish(ctx, change);
-    if (isShown(ctx, change)) forget(ctx, id);
+    if (isMarker(change) && existed === true) {
+      keep(ctx, { ...change, state: 'failed', final: true, heard, error: `The storage already had a folder called '${change.name}'. They are one folder now: what it held there shows here too.` });
+    } else if (isMarker(change) || isShown(ctx, change)) forget(ctx, id);
     else {
       keep(ctx, { ...change, state: 'failed', final: true, heard, error: change.op === 'delete'
         ? `Deleted on the storage. '${change.name}' stays here because it still holds files.`
@@ -367,7 +531,9 @@ export function changeById(ctx: OperationContext, id: string) {
 export function takeChange(ctx: OperationContext, id: string, answer: 'retry' | 'dismiss') {
   const change = changeById(ctx, id);
   const sending = isSending(ctx, change);
-  if (sending && (answer === 'retry' || !change.error)) throw substratError('conflict', 'this change is still on its way');
+  // Also when an earlier delivery failed: the one at it now may be deleting already.
+  if (sending && answer === 'dismiss' && change.op === 'delete' && (change.trying || (change.until && !change.error && !canUndo(ctx, change)))) throw substratError('conflict', `It is too late to undo: '${change.name}' is being deleted from the storage.`);
+  if (sending && (answer === 'retry' || (!change.error && !canUndo(ctx, change)))) throw substratError('conflict', 'this change is still on its way');
   if (answer === 'retry' && change.final) throw substratError('conflict', 'this change was made: there is nothing to try again');
   return { change, drop: () => { forget(ctx, id); tell(ctx, change.parentId, change.toParentId); } };
 }

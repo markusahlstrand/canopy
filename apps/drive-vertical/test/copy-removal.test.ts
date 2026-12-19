@@ -21,7 +21,7 @@ import { connectionId, domainEvent, errorCodeOf, FILE_SOURCE_MAX_FILE_BYTES, ins
 import { isConnectorRefusal, PermissionDenied, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { COPY_REMOVAL_JOB, DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
-import { DELETE_CONFIRMED, type OldCopies } from '@canopy/scope-drive/spec/model';
+import { DELETE_CONFIRMED, DELETE_UNDOABLE, type OldCopies } from '@canopy/scope-drive/spec/model';
 import { ACCESS, BUCKET, ENDPOINT, FakeS3, SECRET } from '../../../packages/connectors/s3/test/fake-s3';
 import { declareConnectors } from '@canopy/scope-drive/connectors';
 import { CONNECTORS } from '../src/connector-list';
@@ -389,6 +389,7 @@ describe('everything is asked again at the moment of the removal', () => {
       await w.deliver();
       w.clock.now += 21 * MINUTE;
     }],
+    ['its delete can still be undone', /being changed/, (w, fileId) => w.scope.invoke('drive/trash-file', { fileId, confirm: DELETE_UNDOABLE })],
     ['it is being renamed', /being changed/, (w, fileId) => w.scope.invoke('drive/rename-file', { fileId, name: 'Other.txt' })],
     ['it was moved to another folder', /agreed/, async (w, fileId) => {
       w.s3.put('Docs/', ''); await w.sweep();
@@ -424,6 +425,26 @@ describe('everything is asked again at the moment of the removal', () => {
     expect(answer.kept).toMatch(why);
     expect((w.db.prepare('SELECT source FROM drive_file_versions WHERE blob_ref = ?').all(copy) as { source: string }[]).every((v) => v.source === 'blob')).toBe(true);
     expect(await w.bytes(copy)).toBe('a scanned orangutan');
+  });
+
+  it('goes after its delete was undone', async () => {
+    const w = await world(), { file, copy } = await w.confirmedCopy();
+    const { change } = await w.scope.invoke<{ change: { id: string } }>('drive/trash-file', { fileId: file.id, confirm: DELETE_UNDOABLE });
+    await w.scope.invoke('drive/answer-source-change', { changeId: change.id, answer: 'dismiss' });
+    expect(await w.release(copy)).toEqual({ released: true });
+  });
+
+  it('goes from a new folder the storage was asked to make too, also where it had one by that name', async () => {
+    const w = await world();
+    await w.sweep(); w.clock.now += MINUTE;
+    w.s3.put('Trip/theirs.txt', 'theirs');
+    const { id } = await w.scope.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Trip' });
+    const file = await w.upload('Scan.txt', 'one', id);
+    await w.settle();
+    // What is said about the folder waits for a person, and holds up nothing in it.
+    expect((await w.scope.invoke<{ changes: { made: boolean }[] }>('drive/source-changes', {})).changes).toMatchObject([{ made: true }]);
+    await w.wait();
+    expect(await w.sources(file.id)).toEqual(['external']);
   });
 
   it('is not held up by a run about another file, or a delivery that is done', async () => {

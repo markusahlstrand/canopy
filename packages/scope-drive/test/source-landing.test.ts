@@ -344,13 +344,18 @@ it('bounds an S3 change request by the folder it was made in', async () => {
   const move0 = { op: 'move', kind: 'file', from: 'Box/a.txt', to: 'Box/b.txt' };
   await expect(w.human.invoke('drive/request-s3-change', { folderId: box.id, request: move0 })).rejects.toThrow('not connected to a source');
   await w.connect(true, 'connection', 'canopy.s3');
-  // The drive's own operations go on to the bucket by the same event, and change nothing here yet.
-  const asked = await w.human.invoke<{ change: { state: string } }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Later' });
-  expect(asked.change.state).toBe('sending');
+  // A new folder is here at once, and goes on to the bucket by the same event.
+  const made = await w.human.invoke<{ change: { state: string } }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Later' });
+  expect(made.change.state).toBe('sending');
   expect(await w.lastPayload('s3.items-requested')).toMatchObject({ request: { op: 'mkdir', path: 'Later' } });
-  expect(await w.human.invoke('drive/folder-by-path', { path: 'Later' })).toBeNull();
+  expect(await w.human.invoke('drive/folder-by-path', { path: 'Later' })).not.toBeNull();
+  // The drive's other operations change nothing here until the bucket has.
+  const shelf = (await w.land(w.upsert('Shelf', 'Shelf', 'folder'))).entity;
+  const asked = await w.human.invoke<{ change: { state: string } }>('drive/rename-folder', { folderId: shelf.entityId, name: 'Shelves' });
+  expect(asked.change.state).toBe('sending');
+  expect(await w.human.invoke('drive/folder-by-path', { path: 'Shelves' })).toBeNull();
   // A path something is being changed at is not changed a second way.
-  await expect(w.human.invoke('drive/request-s3-change', { folderId: ROOT_FOLDER_ID, request: { op: 'mkdir', path: 'Later/Sub' } })).rejects.toThrow('being changed');
+  await expect(w.human.invoke('drive/request-s3-change', { folderId: ROOT_FOLDER_ID, request: { op: 'mkdir', path: 'Shelf/Sub' } })).rejects.toThrow('being changed');
   const move = { op: 'move', kind: 'file', from: 'Box/a.txt', to: 'Box/b.txt' };
   expect(await w.human.invoke('drive/request-s3-change', { folderId: box.id, request: move })).toMatchObject({ id: box.id, request: move });
   await expect(w.human.invoke('drive/request-s3-change', { folderId: box.id, request: { ...move, to: 'Elsewhere/b.txt' } })).rejects.toThrow('outside the folder');

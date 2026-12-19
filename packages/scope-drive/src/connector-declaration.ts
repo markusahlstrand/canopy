@@ -51,8 +51,12 @@ export interface ConnectorDeclaration {
    * Its payload is `{ request, changeId }`, with `request` one of `{ op: 'mkdir', path }`,
    * `{ op: 'move', kind, from, to }` (a rename is a move) and `{ op: 'delete', items: [{ path, kind }] }`.
    * Left out by a connector that can do none of them.
+   *
+   * `newFolders: 'here-first'`: a folder at this source is no more than a path its files share, so one
+   * made in Canopy is there at once and the source is told afterwards. Left out, a new folder is made
+   * at the source first and shown here once it is: right where the source gives folders ids of their own.
    */
-  readonly changes?: { readonly event: string };
+  readonly changes?: { readonly event: string; readonly newFolders?: 'here-first' };
   /** How much one change may take, where the source sets a limit: shown before a person starts. */
   readonly limits?: ChangeLimits;
   /**
