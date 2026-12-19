@@ -3,9 +3,10 @@
  * enough, a change asked for too early waits, and nothing is on its way for ever. The drive is the
  * real one, with the connector as `connectors.ts` wires it. Only the bucket and the relay are fake.
  */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ROOT_FOLDER_ID } from '@canopy/scope-drive';
-import { DELETE_CONFIRMED, type SourceChange } from '@canopy/scope-drive/spec/model';
+import { DELETE_CONFIRMED, DELETE_UNDOABLE, UNDO_MS, type SourceChange } from '@canopy/scope-drive/spec/model';
+import { waiting } from '../src/source-changes';
 import { world } from './source-world';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -306,5 +307,260 @@ describe('a proxy that asks the storage with a GET for what it can cache', () =>
     // Once it can be told, it goes.
     w.s3.proxy = null; await w.sweep();
     expect(await w.names()).toEqual(['Docs/c.yaml', 'Docs/x.txt', 'b.txt']);
+  });
+});
+
+type Space = Awaited<ReturnType<typeof space>>;
+const only = async (w: Space) => { const all = await w.changes(); expect(all).toHaveLength(1); return all[0]!; };
+const dismiss = async (w: Space) => w.invoke('answer-source-change', { changeId: (await only(w)).id, answer: 'dismiss' });
+/** Answer some calls to the bucket otherwise; what it returns puts things back. */
+function through(w: Space, answer: (method: string, path: string) => Response | undefined) {
+  const real = w.s3.fetch;
+  Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => answer(init?.method ?? 'GET', decodeURIComponent(new URL(url).pathname)) ?? real(url, init as never) });
+  return () => { Object.assign(w.ctx, { fetch: real }); };
+}
+const refusal = (status: number) => new Response('<Error><Code>No</Code><Message>not now</Message></Error>', { status });
+const deletes = (w: Space) => w.s3.calls.filter((c) => c.method === 'DELETE').length;
+
+describe('a delete with Undo of a file that is still uploading', () => {
+  const real = waiting.sleep;
+  afterEach(() => { waiting.sleep = real; });
+  /** `held`: the storage has an earlier version of it. */
+  const start = async (held = false) => {
+    const w = await space([''], held ? { 'c.yaml': 'old' } : {});
+    const waited: number[] = [], during: { run?: () => Promise<unknown> } = {};
+    waiting.sleep = async (ms) => { waited.push(ms); w.clock.now += ms / 2; await during.run?.(); w.clock.now += ms / 2; };
+    const { file } = await w.upload('c.yaml', 'mine');
+    const remove = () => w.invoke('trash-file', { fileId: file.id, confirm: DELETE_UNDOABLE });
+    const kept = async () => {
+      await w.settle(); w.clock.now += LONG; await w.settle();
+      expect([w.s3.text('c.yaml'), await w.text(file.id), await w.changes(), await w.send(file.id), deletes(w)]).toEqual(['mine', 'mine', [], null, 0]);
+      expect((await w.list()).map((f) => f.id)).toContain(file.id);
+    };
+    return { w, file, waited, during, remove, kept };
+  };
+
+  it.each([['a new file', false], ['a newer version', true]])('Undo before the upload arrived keeps %s', async (_what, held) => {
+    const { w, remove, kept } = await start(held);
+    expect((await remove()).change).toMatchObject({ op: 'delete', state: 'sending', waiting: true, undo: true });
+    await dismiss(w);
+    await kept();
+  });
+
+  it('Undo after it arrived, with time left, keeps the file', async () => {
+    const { w, remove, kept } = await start();
+    await remove();
+    w.clock.now += 3000; await w.deliver();
+    expect(await only(w)).toMatchObject({ waiting: false, undo: true });
+    await dismiss(w);
+    await kept();
+  });
+
+  it('the time runs from the click: what is left of it is waited for after the arrival, and Undo works in it', async () => {
+    const { w, waited, during, remove, kept } = await start();
+    await remove();
+    w.clock.now += 3000; await w.deliver();
+    during.run = () => dismiss(w);
+    await w.deliver();
+    expect(waited).toEqual([UNDO_MS - 3000]);
+    await kept();
+  });
+
+  it('without an Undo it goes, once the file has arrived and the time is over', async () => {
+    const { w, file, waited, remove } = await start();
+    await remove(); w.clock.now += 3000;
+    await w.deliver();
+    expect([w.keys(), deletes(w)]).toEqual([['Docs/x.txt', 'c.yaml'], 0]);
+    await w.settle();
+    expect([w.keys(), waited, await w.changes()]).toEqual([['Docs/x.txt'], [UNDO_MS - 3000], []]);
+    expect((await w.scope.invoke<{ entries: { id: string }[] }>('drive/list-trash', {})).entries.map((f) => f.id)).toEqual([file.id]);
+  });
+
+  it('an upload that takes longer than the time can still be undone, and is deleted on arrival if it was not', async () => {
+    const { w, remove, kept } = await start();
+    await remove(); w.clock.now += 60_000;
+    expect(await only(w)).toMatchObject({ waiting: true, undo: true });
+    await dismiss(w);
+    await kept();
+    const { file } = await w.upload('d.yaml', 'd');
+    await w.invoke('trash-file', { fileId: file.id, confirm: DELETE_UNDOABLE }); w.clock.now += 60_000;
+    await w.settle();
+    expect(w.keys()).toEqual(['Docs/x.txt', 'c.yaml']);
+  });
+
+  it('an upload that is tried again can be undone meanwhile, and goes through as a file', async () => {
+    const { w, remove, kept } = await start();
+    const allow = through(w, (method) => (method === 'PUT' ? refusal(503) : undefined));
+    await remove(); await w.deliver(); allow();
+    expect(await only(w)).toMatchObject({ state: 'sending', waiting: true, undo: true, error: expect.stringContaining('did not reach the storage') });
+    await dismiss(w);
+    await kept();
+  });
+
+  it('an upload that is never heard of keeps the file, and its Retry deletes nothing', async () => {
+    const { w, file, remove } = await start();
+    await remove(); w.clock.now += LONG;
+    expect(await only(w)).toMatchObject({ state: 'failed', undo: false, waiting: false });
+    expect((await w.list()).map((f) => f.id)).toEqual([file.id]);
+    // Not at the storage for sure: deleting it now has to be confirmed.
+    await expect(remove()).rejects.toMatchObject({ code: 'precondition_failed' });
+    await w.retry(file.id); await w.settle();
+    expect([w.s3.text('c.yaml'), (await w.list()).map((f) => f.id), deletes(w)]).toEqual(['mine', [file.id], 0]);
+  });
+
+  it('a file uploaded by that name meanwhile is refused, not taken along', async () => {
+    const { w, remove, kept } = await start();
+    await remove();
+    await expect(w.upload('c.yaml', 'another')).rejects.toThrow('being changed on the storage');
+    await dismiss(w);
+    await kept();
+  });
+});
+
+describe('a file uploading into a folder the storage does not have yet', () => {
+  /** `marker`: whether the storage takes the folder's own empty object. Without it only the file makes the folder there. */
+  const start = async (marker: boolean, backup: string[] = []) => {
+    const w = await space(backup);
+    const allow = through(w, (method, path) => (!marker && method === 'PUT' && path.endsWith('/') ? refusal(403) : undefined));
+    const trip = (await w.invoke('create-folder', { parentId: ROOT_FOLDER_ID, name: 'Trip' })).id;
+    return { w, trip, allow };
+  };
+  const MARKERS = [['', true], [' and never takes empty', false]] as const;
+  const AT = { move: 'Docs/a.jpg', rename: 'Trip/new.yaml', delete: null };
+
+  describe.each(MARKERS)('%s', (_what, marker) => {
+    it.each(['move', 'rename', 'delete'] as const)('takes a %s during the upload, which is made on arrival', async (op) => {
+      const { w, trip } = await start(marker);
+      const { file } = await w.upload('a.jpg', 'one', trip, 'refuse');
+      expect((await w.ask[op](file.id)).change).toMatchObject({ op, waiting: true });
+      await w.settle(); await w.settle();
+      expect(w.keys().filter((key) => !key.endsWith('/'))).toEqual(['Docs/x.txt', ...(AT[op] ? [AT[op]] : [])].sort());
+      if (op !== 'delete') expect((await w.list(op === 'move' ? w.docs : trip)).map((f) => f.id)).toContain(file.id);
+      expect((await w.changes()).filter((c) => c.entityId === file.id)).toEqual([]);
+    });
+
+    it.each(['rename-folder', 'move-folder', 'delete-folder'])('%s goes through as soon as the file has arrived, without a sync, with the file in it', async (op) => {
+      const { w, trip } = await start(marker);
+      const { file } = await w.upload('a.jpg', 'one', trip, 'refuse');
+      const ask = async () => w.invoke(op, { folderId: trip, name: 'Tour', parentId: w.docs, ...(op === 'delete-folder' ? { confirm: DELETE_CONFIRMED, seen: (await w.invoke('folder-contents', { folderId: trip }) as unknown as { seen: string }).seen } : {}) });
+      await expect(ask()).rejects.toThrow('still on its way');
+      await w.deliver();
+      expect((await ask()).change).toMatchObject({ state: 'sending' });
+      await w.deliver();
+      expect((await w.changes()).filter((c) => c.entityId === trip)).toEqual([]);
+      for (let n = 0; n < 2; n++) {
+        const to = op === 'rename-folder' ? 'Tour' : 'Docs/Trip';
+        expect(w.keys().filter((key) => !key.endsWith('/'))).toEqual(['Docs/x.txt', ...(op === 'delete-folder' ? [] : [`${to}/a.jpg`])].sort());
+        if (op !== 'delete-folder') { expect(await w.folderAt(to)).toBe(trip); expect((await w.list(trip)).map((f) => f.id)).toEqual([file.id]); }
+        expect(await w.count("SELECT COUNT(*) FROM drive_folders WHERE id != 'root'")).toBe(op === 'delete-folder' ? 1 : 2);
+        await w.settle();
+      }
+    });
+
+    it('a file moved there takes the folder along too', async () => {
+      const { w, trip } = await start(marker);
+      const { file } = await w.upload('a.jpg', 'one'); await w.deliver();
+      await w.invoke('move-file', { fileId: file.id, folderId: trip }); await w.deliver();
+      await w.invoke('rename-folder', { folderId: trip, name: 'Tour' }); await w.deliver();
+      expect([await w.folderAt('Tour'), (await w.list(trip)).map((f) => f.id)]).toEqual([trip, [file.id]]);
+      await w.settle();
+      expect(w.keys()).toContain('Tour/a.jpg');
+    });
+  });
+
+  it('a folder whose file may be there already is not renamed here alone: that would leave a second copy behind', async () => {
+    const { w, trip, allow } = await start(false);
+    const { file } = await w.upload('a.jpg', 'one', trip, 'refuse');
+    await w.arriveUnheard(); w.clock.now += LONG;
+    expect(await w.send(file.id)).toMatchObject({ unconfirmed: true });
+    const rename = () => w.invoke('rename-folder', { folderId: trip, name: 'Tour' });
+    await expect(rename()).rejects.toThrow("The storage has not confirmed a file in 'Trip'. Retry its upload or delete it first");
+    allow();
+    await w.retry(file.id); await w.deliver();
+    await rename(); await w.settle();
+    expect(w.keys().filter((key) => !key.endsWith('/'))).toEqual(['Docs/x.txt', 'Tour/a.jpg']);
+    expect((await w.list(trip)).map((f) => f.id)).toEqual([file.id]);
+  });
+});
+
+describe('deleting a folder that holds a file the storage has not confirmed', () => {
+  const start = async (unheard: boolean) => {
+    const w = await space(['']);
+    const look = async () => w.invoke('folder-contents', { folderId: w.docs }) as unknown as Promise<{ files: number; seen: string }>;
+    const before = await look();
+    const allow = through(w, (method) => (method === 'DELETE' ? refusal(503) : undefined));
+    const { change } = await w.invoke('delete-folder', { folderId: w.docs, confirm: DELETE_CONFIRMED, seen: before.seen });
+    await w.deliver(); w.clock.now += LONG; allow();
+    expect(await only(w)).toMatchObject({ state: 'failed', canRetry: true });
+    const { file } = await w.upload('late.txt', 'late', w.docs, 'refuse');
+    if (unheard) await w.arriveUnheard();
+    w.clock.now += LONG;
+    expect(await w.send(file.id)).toMatchObject({ unconfirmed: true });
+    const again = async (seen: string) => w.invoke('answer-source-change', { changeId: change!.id, answer: 'retry', confirm: DELETE_CONFIRMED, seen });
+    return { w, look, before, file, again };
+  };
+
+  it.each([['is there', true], ['is not', false]])('counts it again, and takes nothing while nobody knows whether it %s', async (_what, unheard) => {
+    const { w, look, before, file, again } = await start(unheard);
+    expect(await look()).toMatchObject({ files: 2 });
+    await expect(again(before.seen)).rejects.toThrow('holds something else than when you confirmed');
+    await expect(again((await look()).seen)).rejects.toThrow("The storage has not confirmed a file in 'Docs'. Retry its upload or delete it first, then delete the folder.");
+    expect(w.s3.text('Docs/x.txt')).toBe('x');
+    // Confirmed: the same count holds, and all of it goes.
+    const { seen } = await look();
+    await w.retry(file.id); await w.deliver();
+    expect((await look()).seen).toBe(seen);
+    await again(seen); await w.settle();
+    expect([w.keys(), await w.names().catch(() => [])]).toEqual([[], []]);
+  });
+
+  it.each([['is there', true], ['is not', false]])('goes after that file was deleted, whether it %s', async (_what, unheard) => {
+    const { w, look, file, again } = await start(unheard);
+    const { seen } = await look();
+    await w.ask.delete(file.id); await w.deliver();
+    await expect(again(seen)).rejects.toThrow('holds something else than when you confirmed');
+    await again((await look()).seen); await w.settle();
+    expect(w.keys()).toEqual([]);
+  });
+});
+
+describe('a new folder behind a proxy that asks the storage with a GET', () => {
+  const start = async (files: Record<string, string> = {}) => {
+    const w = await space([], files);
+    w.s3.proxy = { files: /./ };
+    const make = async (name: string) => (await w.invoke('create-folder', { parentId: ROOT_FOLDER_ID, name })).id;
+    return { w, make };
+  };
+
+  it('is made, and a file in it is moved with it', async () => {
+    const { w, make } = await start();
+    const id = await make('Trip.jpg'); await w.deliver();
+    expect([w.keys(), await w.changes()]).toEqual([['Docs/x.txt', 'Trip.jpg/'], []]);
+    const { file } = await w.upload('a.jpg', 'one', id, 'refuse'); await w.deliver();
+    await w.invoke('rename-folder', { folderId: id, name: 'Tour' }); await w.settle();
+    expect([w.keys(), (await w.list(id)).map((f) => f.id)]).toEqual([['Docs/x.txt', 'Tour/', 'Tour/a.jpg'], [file.id]]);
+  });
+
+  it('still sees a file by that name, and a folder with things of others in it', async () => {
+    const { w, make } = await start();
+    w.s3.put('Taken.jpg', 'theirs'); w.s3.put('Shared/theirs.txt', 'theirs');
+    const [taken, shared] = [await make('Taken.jpg'), await make('Shared')];
+    await w.deliver();
+    const all = await w.changes();
+    expect(all.find((c) => c.entityId === taken)).toMatchObject({ state: 'failed', taken: true });
+    expect(all.find((c) => c.entityId === shared)).toMatchObject({ made: true, error: expect.stringContaining('already had a folder') });
+    expect([w.s3.text('Taken.jpg'), w.s3.text('Shared/theirs.txt')]).toEqual(['theirs', 'theirs']);
+    expect(w.keys()).not.toContain('Taken.jpg/');
+  });
+
+  it('is not made where no look gets through, and is made once one does', async () => {
+    const { w, make } = await start();
+    w.s3.proxy!.signs = true;
+    const id = await make('Trip.jpg'); await w.deliver();
+    expect(w.keys()).toEqual(['Docs/x.txt']);
+    expect(await only(w)).toMatchObject({ entityId: id, error: expect.any(String) });
+    w.s3.proxy!.signs = undefined;
+    await w.settle();
+    expect([w.keys(), await w.changes()]).toEqual([['Docs/x.txt', 'Trip.jpg/'], []]);
   });
 });

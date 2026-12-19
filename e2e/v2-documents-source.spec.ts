@@ -53,7 +53,7 @@ test('a change stopped elsewhere is not called done', async ({ page }) => {
   await expect(status(page)).not.toContainText('Moved');
 });
 
-test('a new folder is asked of the storage', async ({ page }) => {
+test('a new folder the storage has to make first shows once it has', async ({ page }) => {
   const mock: Mock = { source: storage, changes: [] };
   const log = await mockDrive(page, mock);
   await open(page);
@@ -80,12 +80,13 @@ test('a name that is taken is refused in the dialog, where another can be typed'
 
 test.describe('Deleting says what is lost', () => {
   test('a file Canopy holds a copy of', async ({ page }) => {
-    const mock: Mock = { source: storage, files: { docs: [{ ...sampleFiles[3]!, current_version_id: 'v1' }] }, changes: [] };
+    const mock: Mock = { source: storage, files: { docs: [{ ...sampleFiles[3]!, current_version_id: 'v1' }] }, changes: [], unsent: ['f4'] };
     const log = await mockDrive(page, mock);
     await open(page);
     await menu(page, 'Budget.xlsx');
     await choose(page, 'Delete');
     await expect(dialog(page)).toContainText('from the storage Home is connected to');
+    await expect(dialog(page)).toContainText('It has a version that never reached the storage. That one goes too.');
     await expect(dialog(page)).toContainText('can’t be restored from Canopy’s trash');
     await expect(dialog(page)).toContainText('Canopy’s own copy goes to the trash, where you can download it for at least 30 days.');
     expect(log.writes).toEqual([]);
@@ -100,7 +101,7 @@ test.describe('Deleting says what is lost', () => {
   });
 
   test('a file without a copy, and cancelling', async ({ page }) => {
-    const log = await mockDrive(page, { source: storage });
+    const log = await mockDrive(page, { source: storage, unsent: ['f4'] });
     await open(page);
     await menu(page, 'Budget.xlsx');
     await choose(page, 'Delete');
@@ -121,7 +122,7 @@ test.describe('Deleting says what is lost', () => {
     await expect(dialog(page)).toContainText('Canopy holds a copy of 5 of the 12 files.');
     await expect(dialog(page)).toContainText('Nothing is kept of the rest.');
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect.poll(() => log.writes).toEqual(['DELETE /api/folders/trips?confirm=delete-for-good ']);
+    await expect.poll(() => log.writes).toEqual(['DELETE /api/folders/trips?confirm=delete-for-good&seen=s-trips ']);
   });
 
   test('the folder that is open goes back to the one above it', async ({ page }) => {
@@ -188,8 +189,8 @@ test.describe('A change that did not work', () => {
     await expect(status(page).getByRole('alert')).toContainText('“Budget.xlsx” was not deleted. The storage refused it');
     await expect(link(page, 'Budget.xlsx')).toContainText('Delete failed');
     await status(page).getByRole('button', { name: 'Try again' }).click();
-    await expect.poll(() => log.writes).toEqual(['POST /api/source/changes/c-delete-Budget.xlsx {"answer":"retry","confirm":"delete-for-good"}']);
-    await expect(status(page).getByRole('alert')).toHaveCount(0);
+    // As the first time: at once, with Undo.
+    await expect.poll(() => log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-after-undo ']);
     mock.changes = [failed()];
     await page.reload();
     await status(page).getByRole('button', { name: 'Dismiss' }).click();
@@ -260,11 +261,11 @@ test('a file’s own page has the same actions and says the same', async ({ page
   await dialog(page).getByRole('button', { name: 'Save name' }).click();
   await expect(status(page)).toContainText('Renaming “Budget.xlsx” to “Plan.xlsx” on the storage…');
   mock.changes = [];
+  await expect(status(page)).not.toContainText('Renaming');
   await page.getByRole('button', { name: 'Actions', exact: true }).click();
   await choose(page, 'Delete');
-  await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
   await expect(page).toHaveURL(/folder=docs/);
-  expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}', 'DELETE /api/files/f4?confirm=delete-for-good ']);
+  expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}', 'DELETE /api/files/f4?confirm=delete-after-undo ']);
 });
 
 test('the trash of a connected space gives its copies back as downloads, and restores nothing', async ({ page }) => {
@@ -495,27 +496,8 @@ test.describe('In the panel beside the list', () => {
     await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
   });
 
-  test('a delete asks first, shows on its way, and closes the panel once it is done', async ({ page }) => {
-    const { mock, log } = await start(page);
-    await inPanel(page, 'Delete');
-    await expect(dialog(page)).toContainText('Canopy holds no copy, so nothing is kept.');
-    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
-    expect(log.writes).toEqual([]);
-    await inPanel(page, 'Delete');
-    mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
-    await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect(panel(page).locator('.source-changes')).toContainText('Deleting “Budget.xlsx” on the storage…');
-    expect(log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-for-good ']);
-    mock.files!.docs = sampleFiles.filter((f) => f.id !== 'f4');
-    mock.gone = ['f4'];
-    mock.changes = [];
-    await expect(panel(page)).toHaveCount(0);
-    await expect(page).toHaveURL(/folder=docs$/);
-    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
-  });
-
   test('a delete that failed says so there, and the document stays', async ({ page }) => {
-    const { mock } = await start(page);
+    const { mock } = await start(page, { unsent: ['f4'] });
     await inPanel(page, 'Delete');
     mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4', state: 'failed', error: 'The storage refused it.' })];
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
@@ -528,6 +510,7 @@ test.describe('In the panel beside the list', () => {
     const { mock } = await start(page);
     await comment(page, 'Ask about the second line');
     await inPanel(page, 'Delete');
+    await expect(dialog(page)).toContainText('You have written something about it that is not saved.');
     mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
     await expect(panel(page).locator('.source-changes')).toContainText('Deleting');
@@ -556,29 +539,4 @@ test('the file’s own page also keeps text that was never saved', async ({ page
   mock.gone = ['f4'];
   mock.changes = [];
   await expect(page.getByRole('group', { name: 'Unsaved text' }).getByLabel('Comment')).toHaveValue('Ask about the second line');
-});
-
-test('a photo is uploaded into a new folder as soon as the storage has made it', async ({ page }) => {
-  const mock: Mock = { source: storage, folders: { root: [] }, files: { root: [] }, changes: [] };
-  const log = await mockDrive(page, mock);
-  await open(page, 'root');
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await choose(page, 'New folder');
-  await dialog(page).getByLabel('Folder name').fill('Trip photos');
-  mock.changes = [change({ op: 'create-folder', kind: 'folder', name: 'Trip photos', entityId: null, parentId: 'root' })];
-  await dialog(page).getByRole('button', { name: 'Create folder' }).click();
-  await expect(status(page)).toContainText('Making the folder “Trip photos” on the storage…');
-  // It shows by itself once made, and can be used at once.
-  mock.folders!.root = [{ id: 'trip', name: 'Trip photos' }];
-  mock.changes = [];
-  await link(page, 'Trip photos').click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Trip photos');
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  const chooser = page.waitForEvent('filechooser');
-  await choose(page, 'Upload files');
-  mock.files!.trip = [{ id: 'p1', name: 'IMG_0001.jpg', updated_at: '2026-06-20T10:00:00Z' }];
-  await (await chooser).setFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic') });
-  await expect(page.getByRole('region', { name: 'Uploads' })).toContainText('1 of 1 uploaded');
-  expect(log.uploads).toEqual(['IMG_0001.jpg']);
-  await expect(link(page, 'IMG_0001.jpg')).toBeVisible();
 });

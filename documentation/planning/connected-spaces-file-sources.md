@@ -304,6 +304,20 @@ connected space whose connector declares them (`can`, `changes.event`, `limits`)
   unless the request says it was confirmed (`refuseUnconfirmed`), also when a failed one is tried again. The
   app says so after its dialog. The assistant's endpoint never passes it on, so over MCP every such delete
   is refused. Flows and jobs delete nothing. Canopy's own trash, which can be undone, asks for nothing.
+- **A delete confirms what was counted.** The folder's dialog sends back a mark of what it counted (`seen`),
+  and a retry without the same contents is refused, so the dialog opens again with the new count. The change
+  keeps the list of what was confirmed, so a file or folder that comes in after that stops the delete.
+- **One file is deleted without a dialog, with Undo for 10 seconds** (`delete-after-undo`). The wait is the
+  drive's: the event leaves at once, and the delivery holds it until the time is over before it asks the
+  storage for anything. So a closed page neither hurries the delete nor loses it: it goes through, unless it
+  was undone. Deliveries for the same space wait behind it. A file with a version the storage never got is
+  refused this way and gets the dialog.
+- **A new folder can be here first**, where the connector declares `changes.newFolders: 'here-first'`: storages
+  that know only paths. The row is made at once and used at once; the marker goes after it. Rename, move and
+  delete of an empty folder only Canopy has are done in Canopy. A folder is "only here" while neither it nor
+  anything in it has a link to the source; what is on its way there is waited for. A listing without it never
+  removes it, and a folder that turns up by its path joins the row. Sources with folder ids of their own make
+  the folder first, as before.
 - **Limits come from the declaration** (S3: 40 objects in a folder move, 20 items in one delete).
 - **An upload is done when the storage confirms the write**, not at the next sync: the connector lands the
   file as soon as its `PUT` is confirmed. A listing from before that (a cached one, or one already being
@@ -312,6 +326,11 @@ connected space whose connector declares them (`can`, `changes.event`, `limits`)
 - **A change asked for during the upload waits for it** (`waiting`). Nothing is asked of the source until the
   file has arrived; then it is checked again and made. It fails with the upload, and can be cancelled.
   This is for files. A folder that holds a file still uploading is refused until it has arrived.
+  A delete with Undo waits too: its 10 seconds run from the click, and it can be undone for as long as the
+  upload takes. Until then nothing new can be written to that file, since the delete would take it along.
+- **A file lands with the folders above it**, so a folder that only its first file made at the storage can be
+  renamed, moved or deleted at once. A folder only Canopy has stays where it is while a file in it is
+  `unconfirmed`: the storage may have that file at the old path.
 - **No upload is on its way for ever.** After 20 minutes without a word it is `unconfirmed`, with Retry, also
   one left by an earlier version. Retry finds what an earlier try wrote and makes no second copy. Only for
   sources that are told which version they are sent (`sendsWithVersion`): another could file it twice.

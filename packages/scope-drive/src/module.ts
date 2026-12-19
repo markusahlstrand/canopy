@@ -6,7 +6,8 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
-import { askForArrived, askForChange, changeById, folderContents, listChanges, readChange, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, takeChange, trashHere, uploadFailed } from './source-changes.js';
+import { insertFolder, moveFolder, renameFolder, type FolderRow } from './folders.js';
+import { askForArrived, askForChange, changeById, folderContents, listChanges, readChange, makeAtSource, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, startChange, takeChange, trashHere, uploadFailed } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
@@ -69,15 +70,6 @@ import { DRIVE_PERM } from './manifest.js';
 import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
-
-interface FolderRow {
-  id: string;
-  parent_id: string;
-  path: string;
-  name: string;
-  created_at: string;
-  created_by: string;
-}
 
 interface FileRow {
   id: string;
@@ -284,44 +276,9 @@ function waitingSend(ctx: OperationContext, fileId: string) {
   return { ...sourceWrite(ctx, file, 'rename', 'a3doc'), folderId: file.folder_id };
 }
 
-/** A new folder below `parent`, linked for the permission walk; a path already taken is a conflict. */
-function insertFolder(ctx: OperationContext, parent: FolderRow, name: string): FolderRow {
-  // A path is the parent's path plus the name. It stays a derived column rather
-  // than the identity: canopy addressed a file BY path, which made a rename a
-  // rewrite of every descendant. Here the edge is the parent id and the path is
-  // what the UI reads.
-  const path = parent.path === '' ? name : `${parent.path}/${name}`;
-  if (ctx.sql.query<FolderRow>('SELECT id FROM drive_folders WHERE path = ?', [path])[0]) {
-    throw substratError('conflict', `a folder already exists at ${path}`);
-  }
-
-  const row: FolderRow = {
-    id: ulid(),
-    parent_id: parent.id,
-    path,
-    name: name,
-    created_at: ctx.now(),
-    created_by: ctx.principal,
-  };
-  ctx.sql.exec(
-    'INSERT INTO drive_folders (id, parent_id, path, name, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)',
-    [row.id, row.parent_id, row.path, row.name, row.created_at, row.created_by],
-  );
-  // The edge the permission walk follows. Declaring `parents` in the model says
-  // the edge MAY exist; `ctx.link` is what makes this folder's actual parent a
-  // fact the checker can walk. Without it a grant on the root reaches nothing
-  // below it — which is precisely how canopy's `pathRole` walk gets replaced:
-  // the ancestor chain stops being recomputed from a path string on every read.
-  ctx.link(folderRef(row.id), folderRef(parent.id));
-  ctx.emit({
-    type: 'drive.folder-created',
-    schemaVersion: 1,
-    entity: { entityType: 'folder', entityId: row.id },
-    piiClass: 'none',
-    payload: { id: row.id, parent_id: row.parent_id, path: row.path },
-  });
-  return row;
-}
+/** A folder a change was asked of: as it was while its source makes it, or as it is now when it was made here. */
+const sentOrMade = (ctx: OperationContext, folder: FolderRow, change: SourceChange | null) =>
+  change ? { ...folder, change } : ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [folder.id])[0]!;
 
 /**
  * A project's folder: `Projects/<name>` in the space's drive, made where missing, under a name no
@@ -533,7 +490,8 @@ const operations = {
     // A change asked of the source: read before a delivery makes it, and told how it went.
     if (input.key.startsWith(SOURCE_CHANGE_PREFIX)) {
       const id = input.key.slice(SOURCE_CHANGE_PREFIX.length);
-      if (input.value !== undefined) recordChange(ctx, id, input.value);
+      if (input.value === undefined) return { value: startChange(ctx, id) };
+      recordChange(ctx, id, input.value);
       return { value: readChange(ctx, id) };
     }
     if (input.key === RENEWAL_KEY && input.value) return { value: claimRenewal(ctx, input.key, input.value) };
@@ -779,6 +737,8 @@ const operations = {
     const source = sourceOf(ctx);
     if (!source) return insertFolder(ctx, parent, input.name);
     const change = askForChange(ctx, source, { op: 'create-folder', parent, name: input.name })!;
+    // Made here already, with the storage told afterwards.
+    if (change.entityId) return { ...ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [change.entityId])[0]!, change };
     // No folder yet, so this id is the request's: the folder gets its own once the source has made it.
     return { id: change.id, parent_id: parent.id, path: parent.path ? `${parent.path}/${change.name}` : change.name, name: change.name, created_at: change.at, created_by: ctx.principal, change };
   },
@@ -1064,52 +1024,10 @@ const operations = {
     }
     if (folder.name === input.name) return folder;
     const source = sourceOf(ctx);
-    if (source) return { ...folder, change: askForChange(ctx, source, { op: 'rename', kind: 'folder', id: folder.id, name: input.name })! };
+    if (source) return sentOrMade(ctx, folder, askForChange(ctx, source, { op: 'rename', kind: 'folder', id: folder.id, name: input.name }));
 
-    const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
-      folder.parent_id,
-    ])[0];
-    const path = parent && parent.path !== '' ? `${parent.path}/${input.name}` : input.name;
-    if (ctx.sql.query<{ id: string }>('SELECT id FROM drive_folders WHERE path = ? AND id != ?', [
-      path,
-      folder.id,
-    ])[0]) {
-      throw substratError('conflict', `a folder already exists at ${path}`);
-    }
-
-    /**
-     * The descendants' paths, and NOTHING else.
-     *
-     * `path` is derived, so it is the only thing a rename may touch: no `parent_id`
-     * moves, no grant is rewritten, no file row is read. That is the difference the
-     * model change bought — canopy addressed files BY path, so this operation there
-     * had to rewrite every descendant's identity and every grant that named one.
-     *
-     * The prefix guard compares a literal substring rather than using `LIKE`. Two
-     * traps, one after the other: `LIKE old || '%'` would catch a sibling called
-     * `Documents 2026`, and `LIKE` ALSO reads `%` and `_` inside the old path as
-     * wildcards — a folder named `Notes_1` would match `NotesA1/child` and rewrite a
-     * stranger's path. `segment` permits both characters, so the guard cannot rely on
-     * them being absent.
-     */
-    const prefix = `${folder.path}/`;
-    ctx.sql.exec(
-      `UPDATE drive_folders
-          SET path = ? || substr(path, ?)
-        WHERE path = ? OR substr(path, 1, ?) = ?`,
-      [path, folder.path.length + 1, folder.path, prefix.length, prefix],
-    );
-    ctx.sql.exec('UPDATE drive_folders SET name = ? WHERE id = ?', [input.name, folder.id]);
-
-    const renamed: FolderRow = { ...folder, name: input.name, path };
-    ctx.emit({
-      type: 'drive.folder-renamed',
-      schemaVersion: 1,
-      entity: { entityType: 'folder', entityId: renamed.id },
-      piiClass: 'none',
-      payload: { id: renamed.id, path: renamed.path },
-    });
-    return renamed;
+    const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [folder.parent_id])[0];
+    return renameFolder(ctx, folder, parent, input.name);
   },
 
   'drive/move-file': async (ctx, input) => {
@@ -1184,53 +1102,9 @@ const operations = {
       input.parentId,
     ])[0];
     if (!parent) throw substratError('not_found', `folder not found: ${input.parentId}`);
-    if (source) return { ...folder, change: askForChange(ctx, source, { op: 'move', kind: 'folder', id: folder.id, to: parent })! };
+    if (source) return sentOrMade(ctx, folder, askForChange(ctx, source, { op: 'move', kind: 'folder', id: folder.id, to: parent }));
 
-    /**
-     * A folder cannot move inside itself.
-     *
-     * `relink` refuses this too — it knows the edge graph — but the refusal has to come
-     * first, because the path rewrite below would already have built the cycle by the time
-     * the kernel saw the edge. The check is on PATHS rather than a walk, which is the
-     * cheaper question with the same answer: a descendant's path starts with this one's.
-     */
-    const prefix = `${folder.path}/`;
-    if (parent.id === folder.id || parent.path === folder.path || parent.path.startsWith(prefix)) {
-      throw substratError('validation_failed', 'a folder cannot move inside itself');
-    }
-
-    const path = parent.path === '' ? folder.name : `${parent.path}/${folder.name}`;
-    if (
-      ctx.sql.query<{ id: string }>('SELECT id FROM drive_folders WHERE path = ? AND id != ?', [
-        path,
-        folder.id,
-      ])[0]
-    ) {
-      throw substratError('conflict', `a folder already exists at ${path}`);
-    }
-
-    // The subtree's paths, exactly as `rename-folder` re-derives them — literal prefix, so
-    // `%` and `_` in the old path stay characters.
-    ctx.sql.exec(
-      `UPDATE drive_folders
-          SET path = ? || substr(path, ?)
-        WHERE path = ? OR substr(path, 1, ?) = ?`,
-      [path, folder.path.length + 1, folder.path, prefix.length, prefix],
-    );
-    ctx.sql.exec('UPDATE drive_folders SET parent_id = ? WHERE id = ?', [parent.id, folder.id]);
-    // One edge for the whole subtree: everything below reaches its grants through this
-    // folder, so relinking it moves access for all of them at once.
-    ctx.relink(folderRef(folder.id), folderRef(folder.parent_id), folderRef(parent.id));
-
-    const moved: FolderRow = { ...folder, parent_id: parent.id, path };
-    ctx.emit({
-      type: 'drive.folder-moved',
-      schemaVersion: 1,
-      entity: { entityType: 'folder', entityId: moved.id },
-      piiClass: 'none',
-      payload: { id: moved.id, parent_id: moved.parent_id, path: moved.path },
-    });
-    return moved;
+    return moveFolder(ctx, folder, parent);
   },
 
   'drive/trash-file': async (ctx, input) => {
@@ -1272,15 +1146,16 @@ const operations = {
     if (folder.id === ROOT_FOLDER_ID) throw substratError('validation_failed', 'the root folder cannot be deleted');
     const source = sourceOf(ctx);
     if (!source) throw substratError('conflict', 'this space is not connected to a source: move the files in the folder to the trash instead');
-    return { id: folder.id, change: askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id, confirm: input.confirm })! };
+    const change = askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id, confirm: input.confirm, seen: input.seen });
+    return { id: folder.id, ...(change ? { change } : {}) };
   },
 
   'drive/folder-contents': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
-    const { files, folders, copies, objects } = folderContents(ctx, folder.path);
-    return { files, folders, copies, objects };
+    const { files, folders, copies, objects, here, seen } = folderContents(ctx, folder.path);
+    return { files, folders, copies, objects, here, seen };
   },
 
   'drive/source-changes': async (ctx) => {
@@ -1301,12 +1176,24 @@ const operations = {
     const { change, drop } = takeChange(ctx, input.changeId, input.answer);
     drop();
     if (input.answer === 'dismiss') return { change: null };
+    // Another person may have added to it since it was confirmed, and a delete takes that too.
+    if (change.op === 'delete' && change.kind === 'folder') {
+      refuseUnconfirmed(input.confirm);
+      if (!input.seen) throw substratError('precondition_failed', `Nothing was deleted. Look at what '${change.name}' holds now, then confirm again.`);
+    }
     // Asked as if for the first time: the file or folder may have moved, and so may the caller's access.
     const id = change.entityId!, file = change.kind === 'file', name = input.name ?? change.newName ?? change.name;
-    const again: unknown = change.op === 'create-folder' ? operations['drive/create-folder'](ctx, { parentId: change.parentId, name })
+    // A folder that is here already: only the storage is asked again, or it gets another name.
+    if (change.op === 'create-folder' && change.entityId && (!input.name || input.name.trim() === change.name)) {
+      const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [id])[0];
+      if (folder) refuseWhileChanging(ctx, folder.path);
+      return { change: makeAtSource(ctx, sourceOf(ctx)!, id) };
+    }
+    const again: unknown = change.op === 'create-folder' && change.entityId ? operations['drive/rename-folder'](ctx, { folderId: id, name })
+      : change.op === 'create-folder' ? operations['drive/create-folder'](ctx, { parentId: change.parentId, name })
       : change.op === 'rename' ? (file ? operations['drive/rename-file'](ctx, { fileId: id, name }) : operations['drive/rename-folder'](ctx, { folderId: id, name }))
         : change.op === 'move' ? (file ? operations['drive/move-file'](ctx, { fileId: id, folderId: change.toParentId! }) : operations['drive/move-folder'](ctx, { folderId: id, parentId: change.toParentId! }))
-          : file ? operations['drive/trash-file'](ctx, { fileId: id, confirm: input.confirm }) : operations['drive/delete-folder'](ctx, { folderId: id, confirm: input.confirm });
+          : file ? operations['drive/trash-file'](ctx, { fileId: id, confirm: input.confirm }) : operations['drive/delete-folder'](ctx, { folderId: id, confirm: input.confirm, seen: input.seen });
     return { change: ((await again) as { change?: SourceChange }).change ?? null };
   },
 

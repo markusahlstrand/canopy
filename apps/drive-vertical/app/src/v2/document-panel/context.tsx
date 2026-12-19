@@ -34,7 +34,10 @@ type Panel = {
   /** The open document's own entry in `sources`. */
   current?: DocSource;
   open: (source: DocSource, among?: DocSource[], from?: HTMLElement | null) => void;
-  /** `gone`: the document is no more, so there is nothing to ask about. */
+  /**
+   * `true`: the document is no more, so there is nothing to ask about. `'undo'`: the same, and focus goes
+   * to the Undo that is offered for it.
+   */
   close: (gone?: unknown) => void;
   /** A list's files, taken as the ones to step between if the open document is one of them (after a reload). */
   offer: (files: DocSource[]) => void;
@@ -74,6 +77,7 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
   const opener = useRef<{ element: HTMLElement | null; key: string }>({ element: null, key: '' });
   // The key of a document closed because it is no more: its own row is about to go too.
   const removed = useRef('');
+  const elsewhere = useRef(false);
   const key = target && linkKey(target);
 
   const [mode, keepMode] = useState(storedMode);
@@ -101,8 +105,9 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
     if (next !== here()) setAddress(next, opened, opened ? history.state : { [arrived]: true });
   }, []);
   const close = useCallback<Panel['close']>((gone) => {
-    // Buttons pass their event here, so only `true` means gone.
-    if (gone !== true && !mayLeave()) return;
+    // Buttons pass their event here, so only these two mean gone.
+    if (gone !== true && gone !== 'undo' && !mayLeave()) return;
+    elsewhere.current = gone === 'undo';
     const shown = readTarget(readLocation().query);
     removed.current = gone === true && shown ? linkKey(shown) : '';
     // An entry this panel made is stepped back out of, so Back is not left with a panel that is gone.
@@ -132,7 +137,8 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
         );
         link ??= document.getElementById('page') ?? undefined;
       } else link = element?.isConnected ? element : links().find((e) => e.dataset.docLink === wanted);
-      requestAnimationFrame(() => link?.focus({ preventScroll: true }));
+      if (!elsewhere.current) requestAnimationFrame(() => link?.focus({ preventScroll: true }));
+      elsewhere.current = false;
     }
     was.current = key;
   }, [key]);

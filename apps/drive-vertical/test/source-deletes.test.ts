@@ -7,7 +7,7 @@ import { Hono } from 'hono';
 import { expect, it, describe, vi } from 'vitest';
 import { CHANGE_GIVEN_UP_MS, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { mountApi } from '@canopy/scope-drive/routes';
-import { DELETE_CONFIRMED, driveOperations, type SourceChange } from '@canopy/scope-drive/spec/model';
+import { DELETE_CONFIRMED, DELETE_UNDOABLE, driveOperations, type SourceChange } from '@canopy/scope-drive/spec/model';
 import type { ScopeStub } from '@substrat-run/kernel';
 import { assistantAccess, mountAssistantMcp } from '../src/assistant-mcp';
 import { world } from './source-world';
@@ -51,7 +51,7 @@ describe('the assistant, in a space connected to its own storage', () => {
     const { w, tool, file, keys } = await connected();
     const { id } = await file('a.txt'), docs = await w.folderAt('Docs');
     const items = [{ path: 'a.txt', kind: 'file' }];
-    for (const extra of [{}, { confirm: DELETE_CONFIRMED }]) {
+    for (const extra of [{}, { confirm: DELETE_CONFIRMED }, { confirm: DELETE_UNDOABLE }]) {
       for (const [name, args] of [['trash-file', { fileId: id }], ['delete-folder', { folderId: docs }], ['request-s3-change', { folderId: ROOT_FOLDER_ID, request: { op: 'delete', items } }]] as const) {
         const { isError, text } = await tool(name, { ...args, ...extra });
         expect(isError, name).toBe(true);
@@ -73,7 +73,8 @@ describe('the assistant, in a space connected to its own storage', () => {
     const failed = await changes();
     expect(failed.map((c) => [c.op, c.kind, c.state])).toEqual([['delete', 'file', 'failed'], ['delete', 'folder', 'failed']]);
     const asked = (await w.asks()).length;
-    for (const { id } of failed) for (const extra of [{}, { confirm: DELETE_CONFIRMED }]) {
+    const { seen } = await w.scope.invoke<{ seen: string }>('drive/folder-contents', { folderId: docs });
+    for (const { id } of failed) for (const extra of [{}, { confirm: DELETE_CONFIRMED }, { confirm: DELETE_CONFIRMED, seen }, { confirm: DELETE_UNDOABLE }]) {
       expect((await tool('answer-source-change', { changeId: id, answer: 'retry', ...extra })).text).toMatch(REFUSED);
     }
     expect(await changes()).toEqual(failed);

@@ -1052,11 +1052,37 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
 }
 
 /**
+ * Land the folders above `path` that the space does not hold yet: what is in one makes it there. Without
+ * them a file would be known to be at the storage in a folder that is not, and the folder could then not
+ * be moved or deleted with it. False when the vertical can't take one; the sync then says why.
+ */
+export async function landParents(io: Io, path: string): Promise<boolean> {
+  const parts = path.split('/').slice(0, -1);
+  for (let n = 1; n <= parts.length; n++) {
+    const folder = parts.slice(0, n).join('/'), key = `${io.prefix}${folder}/`;
+    if (await io.ctx.state.get(itemKey(key))) continue;
+    const itemId = itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {});
+    try {
+      await io.ctx.land(fileSourceChange.parse({
+        change: 'upsert', connectionId: io.ctx.connection.id, itemId, kind: 'folder', path: folder, name: baseName(folder),
+        previousPath: null, size: null, contentType: null, lastModifiedAt: null, webUrl: null, content: null,
+      }));
+    } catch (error) {
+      if (!aboutTheItem(error)) throw error;
+      return false;
+    }
+    await io.ctx.state.put(itemKey(key), { kind: 'folder', itemId, path: folder, name: baseName(folder), attachmentId: null, madeAt: nowOf(io.options).getTime() } satisfies ItemEntry);
+  }
+  return true;
+}
+
+/**
  * Tell the vertical that the storage has this write: its file is there from now on, whatever the next
  * listing says. The entry keeps its `echo`, so the sync that lists it lands the same again, which
  * changes nothing. What the vertical can't take yet is left to that sync, which says why.
  */
 async function landWrite(io: Io, entry: ItemEntry, attachment: AttachmentPick, held: ItemEntry | undefined) {
+  if (!(await landParents(io, entry.path))) return;
   const about = { connectionId: io.ctx.connection.id, itemId: entry.itemId, kind: 'file', path: entry.path, name: entry.name };
   try {
     const answer = await io.ctx.land<{ current?: { attachmentId?: string | null; landed?: boolean } | null } | null>(fileSourceChange.parse({

@@ -42,7 +42,7 @@ export class FakeS3 {
    * a HEAD, or a GET that signed one of those headers, is refused. `age`: it answers from its cache.
    * `signs`: it also changes a header that has to be signed, so that no read gets through.
    */
-  proxy: { files: RegExp; age?: number; signs?: true } | null = null;
+  proxy: { files: RegExp; age?: number; signs?: true | undefined } | null = null;
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
   /** The proxy dropped the sign that a read is only a look at the object. */

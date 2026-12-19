@@ -18,7 +18,7 @@ import { NotStorageError, S3Error, type S3Object } from './client.js';
 import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
 import {
-  aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, ITEM, itemIdFor, itemKey, join, listedObject, matchForm, MOVES,
+  aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, ITEM, itemIdFor, itemKey, join, landParents, listedObject, matchForm, MOVES,
   prefixOf, readItems, readJournal, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
 } from './files.js';
 
@@ -38,7 +38,7 @@ export class NameTaken extends ConnectorRefusal {
   readonly taken = true;
 }
 /** `more`: this delivery did its share and kept what it learned; the same request again does the next. */
-export interface S3DispatchResult { more: boolean }
+export interface S3DispatchResult { more: boolean; /** The folder asked for was there already, holding what Canopy had not read. */ existed?: boolean }
 const DONE: S3DispatchResult = { more: false }, MORE: S3DispatchResult = { more: true };
 
 export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: { journalOperation: string } & S3Options): Promise<S3DispatchResult> {
@@ -48,7 +48,7 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
   const req = s3ItemsPayload.parse(event.payload).request;
   try {
     if (req.op === 'delete') return await deleteItems(io, req.items);
-    if (req.op === 'mkdir') return await makeFolder(io, cleanRel(req.path, 'folder')).then(() => DONE);
+    if (req.op === 'mkdir') return { ...DONE, existed: await makeFolder(io, cleanRel(req.path, 'folder')) };
     const from = cleanRel(req.from, 'source'), to = cleanRel(req.to, 'target');
     return await (req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to));
   } catch (e) {
@@ -205,9 +205,31 @@ async function idFor(io: Io, key: string) {
 
 // ── new folder ───────────────────────────────────────────────────────────────
 
-async function makeFolder(io: Io, path: string): Promise<void> {
+/**
+ * Is there anything under `prefix` that Canopy has not read? Stops at the first, so only a folder full of
+ * what Canopy knows is read further, and that one is no news to anyone: past the last page it says no.
+ */
+async function holdsUnread(io: Io, prefix: string): Promise<boolean> {
+  const gone = await goneOf(io);
+  let token: string | undefined, held: Map<string, ItemEntry> | undefined;
+  for (let page = 0; page < UNREAD_PAGES; page++) {
+    const { objects, truncated, nextContinuationToken } = await io.client.list({ prefix, maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
+    const others = objects.filter((o) => o.key !== prefix && !isGhost(gone, o.key, o, now(io)));
+    if (others.length) held ??= await readItems(io);
+    if (others.some((o) => !held!.has(o.key))) return true;
+    token = truncated ? nextContinuationToken : undefined;
+    if (!token) break;
+  }
+  return false;
+}
+const UNREAD_PAGES = 5;
+
+/** Answers whether a folder by that name already held something Canopy has not read. */
+async function makeFolder(io: Io, path: string): Promise<boolean> {
   const key = `${io.prefix}${path}/`;
   if (await objectAt(io, key.slice(0, -1))) throw new NameTaken(`A file called '${path}' already exists in the bucket`);
+  // Looked at first: once the marker is written, nothing may fail before Canopy has heard of it.
+  const existed = await holdsUnread(io, key);
   try {
     await io.client.put(key, new Uint8Array(0), { ifNoneMatch: true });
   } catch (e) {
@@ -217,6 +239,7 @@ async function makeFolder(io: Io, path: string): Promise<void> {
   await noteGone(io, [], [key]);
   const held = await stateOf(io, key);
   await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io) });
+  return existed;
 }
 
 // ── delete ───────────────────────────────────────────────────────────────────
@@ -381,7 +404,7 @@ async function moveFile(io: Io, from: string, to: string): Promise<void> {
   const finish = async () => {
     const moved = await moveEntry(io, src, dst, to);
     await noteGone(io, [{ ...there, key: src }], [dst]);
-    if (moved) await landEntry(io, dst, moved);
+    if (moved && (await landParents(io, to))) await landEntry(io, dst, moved);
   };
   if (!there) {
     // Done by an earlier delivery whose answer was lost, or the source went and someone else's
