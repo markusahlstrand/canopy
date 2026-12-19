@@ -48,6 +48,9 @@ import {
   type HandlerInput,
   type HandlerOutput,
   type Page,
+  LIST_PAGE_DEFAULT,
+  LIST_PAGE_MAX,
+  PAGE_CURSOR_RESTART,
   type PlatformRequest,
   type PlatformRequestEntry,
 } from '@substrat-run/contracts';
@@ -355,6 +358,70 @@ function projectFolder(ctx: OperationContext, name: string): string | null {
   }
   // A hundred folders of that name already: a name no folder can have yet, rather than none.
   return insertFolder(ctx, parent, `${base} (${ulid()})`).id;
+}
+
+/** The name a person sees for a file, in SQL: the same choice `names.ts` makes in the browser. */
+const SHOWN_NAME = {
+  better: 'COALESCE(pinned_name, suggested_name, name)',
+  original: 'COALESCE(original_name, name)',
+} as const;
+// Workers and node both have these; the package's lib does not name them.
+declare function btoa(data: string): string;
+declare function atob(data: string): string;
+// Percent-encoded first, so a name with accents or emoji is ASCII before it is base64.
+const cursorText = (value: unknown) =>
+  btoa(encodeURIComponent(JSON.stringify(value))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function cursorValue(cursor: string): unknown {
+  try {
+    return JSON.parse(decodeURIComponent(atob(cursor.replace(/-/g, '+').replace(/_/g, '/'))));
+  } catch {
+    return undefined;
+  }
+}
+/**
+ * A folder's live files in the order of the name shown for each, paged by that name.
+ *
+ * The kernel pages by declared columns, and the shown name is an expression over three, so this walks
+ * `(shown name, id)` itself: the cursor holds the last row's shown name and id, so a page break between
+ * equal names cannot drop or repeat a file, and a rename between pages only moves that file. Names compare
+ * as bytes, as the stored name does in the kernel's own walk. No index: it reads one folder's live files,
+ * through the folder's existing index, and sorts them.
+ */
+function listByShownName(
+  ctx: OperationContext,
+  input: { folderId: string; limit?: number; order?: 'asc' | 'desc'; cursor?: string },
+  names: keyof typeof SHOWN_NAME,
+): Page<FileRow> {
+  const order = input.order === 'desc' ? 'desc' : 'asc';
+  const limit = Math.min(Math.max(input.limit ?? LIST_PAGE_DEFAULT, 1), LIST_PAGE_MAX);
+  const shown = SHOWN_NAME[names];
+  let after: { value: string; id: string } | undefined;
+  if (input.cursor) {
+    const at = cursorValue(input.cursor) as
+      | { v?: number; names?: string; order?: string; value?: unknown; id?: unknown }
+      | undefined;
+    // A cursor belongs to the walk that made it; another name choice or direction is a restart, as the kernel's are.
+    if (at?.v !== 1 || at.names !== names || at.order !== order || typeof at.value !== 'string' || typeof at.id !== 'string')
+      throw substratError(
+        'validation_failed',
+        'this cursor continues another order — restart paging from the first page, without a cursor',
+        { reason: PAGE_CURSOR_RESTART },
+      );
+    after = { value: at.value, id: at.id };
+  }
+  const op = order === 'asc' ? '>' : '<';
+  const rows = ctx.sql.query<FileRow & { shown: string }>(
+    `SELECT *, ${shown} AS shown FROM drive_files WHERE folder_id = ? AND state = 'live'` +
+      (after ? ` AND (${shown}, id) ${op} (?, ?)` : '') +
+      ` ORDER BY ${shown} ${order}, id ${order} LIMIT ?`,
+    [input.folderId, ...(after ? [after.value, after.id] : []), limit + 1],
+  );
+  const entries = rows.slice(0, limit).map(({ shown: _shown, ...row }) => row);
+  const last = rows[limit - 1];
+  return {
+    entries,
+    nextCursor: rows.length > limit && last ? cursorText({ v: 1, names, order, value: last.shown, id: last.id }) : null,
+  } as unknown as Page<FileRow>;
 }
 
 const operations = {
@@ -684,6 +751,7 @@ const operations = {
     // walked ancestors itself, and this walks the declared parent edge instead —
     // one call, and the answer carries its own `explain`.
     assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    if (input.names && (input.sort ?? 'name') === 'name') return listByShownName(ctx, input, input.names);
     // The kernel composes the walk from `paged.over` — the sort vocabulary, the
     // keyset comparison and the index behind them are one declared thing. What is
     // left to the handler is the filter that says which folder.

@@ -4,7 +4,8 @@ import { SourceNote } from './source';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Folder } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
-import { betterName, originalName, betterNameSource } from '../../names';
+import { betterName, originalName, betterNameSource, NameModeContext, useNameMode, type NameMode } from '../../names';
+import { readViewPreferences, watchViewPreferences } from '../../view-preferences';
 import { FileView } from './file';
 import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
@@ -32,18 +33,21 @@ export function Link({ href, children }: { href: string; children: ReactNode }) 
   );
 }
 export function Names({ file }: { file: File }) {
-  const name = betterName(file),
+  const mode = useNameMode();
+  const better = betterName(file),
     original = originalName(file);
+  // The name the person chose to see leads; the other is beside it when it differs.
+  const name = mode === 'original' ? original : better;
   return (
     <span className="grow">
       <strong>{name}</strong>
-      {name !== original && (
+      {better !== original && (
         <small>
-          {betterNameSource(file) === 'ai' ? 'Suggested · ' : file.pinned_name ? 'Pinned · ' : ''}
-          {original}
+          {(betterNameSource(file) === 'ai' ? 'Suggested · ' : file.pinned_name ? 'Pinned · ' : '') +
+            (mode === 'original' ? better : original)}
         </small>
       )}
-      {file.name !== original && file.name !== name && <small>{file.name}</small>}
+      {file.name !== original && file.name !== better && file.name !== name && <small>{file.name}</small>}
     </span>
   );
 }
@@ -113,6 +117,8 @@ function Browse({ space, id }: { space: Space; id: string }) {
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
   const { data, error, loading } = snapshot;
   const [sort, set] = useState<Sort>({ key: 'name', order: 'asc' });
+  // The server orders and pages by the name the person sees, so the order is right across pages.
+  const names = useNameMode();
   const [folders, countFolders] = useState<number>();
   const [files, countFiles] = useState<number>();
   const onFolders = useCallback((n: number | undefined) => countFolders(n), []);
@@ -201,7 +207,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
             onCount={onFiles}
             label="files"
             space={space}
-            query={reads.listFolder({ folderId: id, limit: 50, sort: sort.key, order: sort.order })}
+            query={reads.listFolder({ folderId: id, limit: 50, sort: sort.key, order: sort.order, names })}
           >
             {(f) => <Row key={f.id} space={space} file={f} table />}
           </Pages>
@@ -296,11 +302,20 @@ function Start(props: SectionProps) {
     </>
   );
 }
+/** Better or original names: the choice the person made in v1, which this browser keeps. */
+function useShownNames(): NameMode {
+  const [names, set] = useState<NameMode>(() => readViewPreferences().names ?? 'better');
+  useEffect(() => watchViewPreferences((value) => set(value.names ?? 'better')), []);
+  return names;
+}
 export default function Documents(props: SectionProps) {
+  const names = useShownNames();
   return (
-    <FileDrafts>
-      <DocumentRoute {...props} />
-    </FileDrafts>
+    <NameModeContext.Provider value={names}>
+      <FileDrafts>
+        <DocumentRoute {...props} />
+      </FileDrafts>
+    </NameModeContext.Provider>
   );
 }
 function DocumentRoute(props: SectionProps) {
