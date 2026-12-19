@@ -51,11 +51,17 @@ function useMedia(media: string) {
 }
 
 /** One level as a paged read: the folders first, page by page, then the files. Each is ordered by the server. */
-function levelSource(space: Space, folderId: string, names: 'better' | 'original'): TableSource<Row, SortKey> {
+function levelSource(
+  space: Space,
+  folderId: string,
+  names: 'better' | 'original',
+  // "Load more" is followed on a source that never read, so the order comes with it.
+  initial: Sort,
+): TableSource<Row, SortKey> {
   const client = space.client();
   const files = (sort: Sort) =>
     client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names });
-  let sort: Sort = { key: 'name', order: 'asc' };
+  let sort = initial;
   const after = (kind: 'folders' | 'files', next: string | null) => next && `${kind} ${next}`;
   return {
     async read(query) {
@@ -338,7 +344,7 @@ export function List({
     if (!started) return;
     const el = table.current!;
     el.labels = { empty: 'Empty folder' };
-    el.childrenOf = (folder) => levelSource(space, folder.id, names);
+    el.childrenOf = (folder) => levelSource(space, folder.id, names, sort);
     el.query = { sort: sort.key, order: sort.order };
     el.source = source;
     if (!refocus.current) return;

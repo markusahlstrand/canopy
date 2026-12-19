@@ -257,6 +257,30 @@ test.describe('Several pages', () => {
   });
 });
 
+test('a further page of an opened folder keeps the order the header shows', async ({ page }) => {
+  await mockDrive(page, {
+    folders: {
+      root: [{ id: 'docs', name: 'Invoices' }],
+      docs: Array.from({ length: 60 }, (_, i) => ({ id: 'd' + i, name: `Box ${String(i).padStart(2, '0')}` })),
+    },
+    files: {
+      docs: ['Alpha.txt', 'Omega.txt'].map((name) => ({ id: name, name, updated_at: '2026-06-01T12:00:00Z' })),
+    },
+  });
+  await open(page, 'root');
+  await page.getByRole('columnheader', { name: 'Name' }).getByRole('button').click();
+  await expect(page.getByRole('columnheader', { name: 'Name' })).toHaveAttribute('aria-sort', 'descending');
+  await row(page, 'Invoices').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(link(page, 'Box 59')).toBeVisible();
+  await page.getByRole('button', { name: 'Load more' }).click();
+  await expect(link(page, 'Alpha.txt')).toBeVisible();
+  const rows = page.locator('.documents-table').getByRole('row');
+  // The header row, the folder, its 60 folders, then its files, last name first.
+  await expect(rows.nth(62)).toHaveAccessibleName(/Omega/);
+  await expect(rows.nth(63)).toHaveAccessibleName(/Alpha/);
+});
+
 test.describe('Touch', () => {
   test.beforeEach(({}, info) => test.skip(info.project.name !== 'mobile', 'Touch only'));
 
