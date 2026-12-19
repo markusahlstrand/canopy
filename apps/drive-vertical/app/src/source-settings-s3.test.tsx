@@ -53,6 +53,20 @@ it('connects an S3 bucket with its endpoint, the folder it mirrors and the folde
   expect(screen.getByText(/Only the files in these folders are copied/)).toBeTruthy();
 });
 
+it('shows why the bucket did not connect, and keeps the form', async () => {
+  const detail = 'Canopy may not connect to nas.example.com yet. The request was stopped before it left Canopy, so the storage was never asked.';
+  const base = platform();
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => init?.method === 'PUT' ? Response.json({ error: detail, detail }, { status: 422 }) : base(url, init)));
+  render(<SourceSettings disabled={false} onChanged={() => {}} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Connect S3' }));
+  for (const [label, value] of [['Endpoint', 'https://nas.example.com'], ['Bucket', 'family'], ['Access key ID', 'AK'], ['Secret access key', 'sk']]) {
+    fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'Connect' }));
+  expect((await screen.findByRole('alert')).textContent).toBe(detail);
+  expect((screen.getByLabelText('Bucket') as HTMLInputElement).value).toBe('family');
+});
+
 it('adds and removes backup folders, each saved at once', async () => {
   const fetcher = platform({ connected: true, backup: ['Papers'] });
   const changed = vi.fn();

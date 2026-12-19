@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { defineConnectors, runConnectorCall } from '@substrat-run/vertical-host/connectors';
-import { attachmentRecord, connectionId, domainEvent, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
-import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
-import { s3ConnectorDefinition, S3_VERTICAL_PROVIDER } from '../src/vertical.js';
+import { attachmentRecord, connectionId, domainEvent, scopeId, tenantId, undeclaredOutboundRefusal, type FileSourceChange } from '@substrat-run/contracts';
+import { isConnectorRefusal, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { s3ConnectorDefinition, s3FolderChecks, S3_VERTICAL_PROVIDER } from '../src/vertical.js';
 import { S3_FILES_EVENT, S3_ITEMS_EVENT } from '../src/files.js';
 import { signRequest, EMPTY_SHA256 } from '../src/sigv4.js';
 import { createS3Client } from '../src/client.js';
@@ -72,7 +72,9 @@ function world() {
   };
   const event = (type: string, payload: unknown, eid = ulid()) => domainEvent.parse({ id: eid, type, schemaVersion: 1, occurredAt: '2026-10-31T09:00:00.000Z', tenantId: t, scopeId: s, actor: ulid(), entity: { entityType: 'file', entityId: 'file' }, piiClass: 'none', payload });
   const dispatch = (e: ReturnType<typeof event>) => call(() => def.dispatch!(ctx, e));
-  return { s3, def, ctx, state, journal, changes, drive, bind, sweepAll, call, event, dispatch };
+  /** Put something between the connector and the bucket. */
+  const through = (fetch: (url: string, init?: never) => Promise<Response>) => { Object.assign(ctx, { fetch }); };
+  return { s3, def, ctx, through, state, journal, changes, drive, bind, sweepAll, call, event, dispatch };
 }
 
 it('signs the AWS SigV4 reference request (GET Object with Range)', async () => {
@@ -414,4 +416,80 @@ it('replaces the version a failed call landed and forgot, but never names one a 
     await w.sweepAll();
     expect(w.changes.find(c => c.change === 'content')).toMatchObject({ itemId: 'a.txt', replaces });
   }
+});
+
+it('binds a prefix with nothing under it, and syncs it as an empty space', async () => {
+  const w = world();
+  w.s3.put('other.txt', 'outside');
+  await w.bind('New folder');
+  await w.sweepAll();
+  expect(w.changes).toEqual([]);
+});
+
+it('a host the platform refuses fails the bind, sync, folder check and write in those words, and changes nothing', async () => {
+  const w = world();
+  w.s3.put('a.txt', 'one');
+  await w.bind(); await w.sweepAll();
+  w.changes.length = 0;
+  w.through(async () => undeclaredOutboundRefusal('s3.test', 'drive'));
+  const words = 'Canopy may not connect to s3.test yet';
+  expect(await w.def.probe(w.ctx)).toMatchObject({ ok: false, refused: false });
+  await expect(w.def.bind!(w.ctx, { folder: '' })).rejects.toThrow(words);
+  await expect(w.def.sweep!(w.ctx)).rejects.toThrow(words);
+  expect(await s3FolderChecks({ journalOperation: JOURNAL })(w.ctx, [''])).toMatchObject([{ path: '', changes: 0, complete: false, error: expect.stringContaining(words) }]);
+  const failed = await w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'delete', items: [{ path: 'a.txt', kind: 'file' }] } })).catch((e: unknown) => e);
+  expect(String(failed)).toContain(words);
+  expect(isConnectorRefusal(failed)).toBe(false);
+  expect(w.changes).toEqual([]);
+  expect(w.drive.has('a.txt')).toBe(true);
+});
+
+it('never takes a tunnel’s 404 for a deleted file, and ends a real removal on an answer that went well', async () => {
+  const w = world();
+  w.s3.put('a.txt', 'one'); w.s3.put('b.txt', 'two');
+  await w.bind(); await w.sweepAll();
+  w.s3.objects.delete('b.txt');
+  const real = w.s3.fetch, statuses: number[] = [];
+  let down = false;
+  w.through(async (url, init?: { method?: string }) => {
+    // The tunnel loses its service right after the listing.
+    const res = down ? new Response(null, { status: 404 }) : await real(url, init as never);
+    if (!down && init?.method === 'GET' && statuses.length === 0) down = true;
+    statuses.push(res.status);
+    return res;
+  });
+  w.changes.length = 0;
+  await expect(w.call(() => w.def.sweep!(w.ctx) as Promise<unknown>)).rejects.toThrow('did not come from the storage');
+  expect(w.changes).toEqual([]);
+  down = false;
+  await w.sweepAll();
+  expect(w.changes.map(c => c.change)).toEqual(['delete']);
+  // The platform shows a connection by its last request, so a HEAD's 404 must not be it.
+  expect(statuses.at(-1)).toBe(200);
+});
+
+it('sees an edit on a server that lists no ETag, and copies an unchanged file once', async () => {
+  const w = world();
+  w.s3.put('a.txt', 'one');
+  const real = w.s3.fetch;
+  w.through(async (url, init) => {
+    const res = await real(url, init);
+    return url.includes('list-type') ? new Response((await res.text()).replace(/<ETag>.*?<\/ETag>/g, '')) : res;
+  });
+  await w.bind(); await w.sweepAll(); await w.sweepAll();
+  expect(w.changes.filter(c => c.change === 'content')).toHaveLength(1);
+  w.s3.put('a.txt', 'two');
+  await w.sweepAll();
+  expect(w.drive.get('a.txt')?.content).toBe('two');
+});
+
+it('stops on a server that lists the same page again, and never half-deletes what it could not list whole', async () => {
+  const w = world();
+  w.s3.put('f/a.txt', 'one');
+  const page = '<ListBucketResult><IsTruncated>true</IsTruncated><Contents><Key>f/a.txt</Key><Size>3</Size><ETag>"e"</ETag></Contents></ListBucketResult>';
+  await w.bind('', []);
+  const real = w.s3.fetch;
+  w.through(async (url, init) => (url.includes('list-type') ? new Response(page) : real(url, init)));
+  await expect(w.sweepAll()).rejects.toThrow('keeps listing the same page');
+  await expect(w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'delete', items: [{ path: 'f', kind: 'folder' }] } }))).rejects.toThrow('more objects to delete');
 });

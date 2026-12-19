@@ -42,6 +42,9 @@ export function sourceSyncNote({ source, binding, report, signIn, waiting }: Sou
   // First: every failure after it only repeats that nobody has signed in.
   if (signIn) return { failed: true, text: signInNote(signIn, source.provider, waiting) };
   if (binding?.lastError && (!binding.lastSyncedAt || binding.lastError.at > binding.lastSyncedAt)) return { failed: true, text: `Last sync failed ${when(binding.lastError.at)}: ${binding.lastError.message}` };
+  // `error` only says that the last request failed, whatever the reason: an address Canopy may not
+  // reach or a proxy's answer, as well as a key. The sync says which, so S3's login is not blamed here.
+  if (source.provider === 'canopy.s3' && binding?.status === 'error') return { failed: true, text: 'The last request to S3 failed. Canopy tries again by itself; Sync now shows the reason if it is still there.' };
   if (binding && binding.status !== 'active') return { failed: true, text: `The ${sourceLabel(source.provider)} login needs attention (${binding.status}). Connect again with current details.` };
   if (!report) return { failed: false, text: binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'The first sync is under way. Folders and documents appear here as it lands them.' };
   if (report.total === 0) return { failed: true, text: `a3doc listed no documents in this folder for this login (checked ${when(report.at)}). Check the folder, and that this user can see it in a3doc.` };

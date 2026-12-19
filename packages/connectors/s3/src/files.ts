@@ -20,7 +20,8 @@
  *   key it finished, and compares each object's ETag with the one held. A pass is cut into calls by
  *   a download budget, so a call stays under the platform's outbound ceiling.
  * - **Deletes land only on an answer about that item.** A held item the pass never presented is
- *   checked on its own: `HEAD` for a file, a one-key listing for a folder. Never a listing's silence.
+ *   checked on its own: a one-key listing for a folder, and for a file a `HEAD` whose 404 such a
+ *   listing confirms, since a 404 alone may be a proxy's. Never the pass's silence.
  * - **Writes.** `s3.files-requested` is the shared `fileSourceWriteRequest`, and all three conflict
  *   modes hold: `replace` is a plain PUT, `fail` and `rename` are create-only PUTs (`If-None-Match: *`).
  *   Each object written carries `x-amz-meta-canopy-write: <event>:<attachment>`, so a retry whose
@@ -346,9 +347,11 @@ export async function syncS3Context(
    */
   const landFile = async (obj: S3Object, path: string): Promise<boolean> => {
     const held = items.get(obj.key);
+    // A server that lists no ETag still shows an edit by its size and date.
+    const version = obj.etag || `${obj.size}@${obj.lastModified}`;
     const tooLarge = obj.size > FILE_SOURCE_MAX_FILE_BYTES;
     const copy = backedUp(backup, path);
-    const unchanged = !!held && !held.echo && held.etag === obj.etag && !!held.tooLarge === tooLarge
+    const unchanged = !!held && !held.echo && held.etag === version && !!held.tooLarge === tooLarge
       && (tooLarge || !!held.attachmentId || (!copy && !!held.atSource));
     if (unchanged && !held.previousPath) {
       if (held.seenIn !== pass.id) await put(obj.key, { ...held, seenIn: pass.id });
@@ -366,7 +369,7 @@ export async function syncS3Context(
       await put(obj.key, { ...rest, path, name: baseName(path), seenIn: pass.id });
       return true;
     }
-    const echo = held?.echo && held.etag === obj.etag ? held.echo : undefined;
+    const echo = held?.echo && held.etag === version ? held.echo : undefined;
     // The vertical's own write is already in its storage, so it lands as the content wherever it is.
     const atSource = !tooLarge && !echo && !copy;
     const download = !tooLarge && !echo && !atSource;
@@ -374,7 +377,7 @@ export async function syncS3Context(
     const name = baseName(path);
     const contentType = contentTypeOf(name);
     const entry: ItemEntry = {
-      kind: 'file', itemId: idOf(obj.key), path, name, etag: obj.etag, size: obj.size,
+      kind: 'file', itemId: idOf(obj.key), path, name, etag: version, size: obj.size,
       attachmentId: atSource ? null : held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
       ...(atSource ? { atSource: true } : {}),
     };
@@ -422,8 +425,11 @@ export async function syncS3Context(
   const verifyHeld = async (key: string) => {
     const e = items.get(key);
     if (!e) return;
-    const present = e.kind === 'file' ? (await io.client.head(key)) !== null : (await io.client.list({ prefix: key, maxKeys: 1 })).objects.length > 0;
-    if (present) return;
+    if (e.kind === 'file' && (await io.client.head(key)) !== null) return;
+    // A HEAD's 404 has no body to show who answered (a tunnel whose service is down says the same),
+    // so the delete lands only on a listing, which is S3's own word. The key itself sorts first.
+    const { objects } = await io.client.list({ prefix: key, maxKeys: 1 });
+    if (e.kind === 'file' ? objects.some((o) => o.key === key) : objects.length > 0) return;
     await land({ change: 'delete', connectionId: ctx.connection.id, itemId: e.itemId, kind: e.kind, path: e.path, name: e.name, reason: 'deleted' });
     await put(key, null);
     changes++;
@@ -479,6 +485,7 @@ export async function syncS3Context(
 
   // ── the listing ──
   if (!pass.verify) {
+    const from = pass.startAfter;
     const res = await io.client.list({ prefix, ...(pass.startAfter ? { startAfter: pass.startAfter } : {}), maxKeys: config.pageSize ?? PAGE_SIZE });
     for (const obj of res.objects) {
       const rel = obj.key.slice(prefix.length);
@@ -506,6 +513,8 @@ export async function syncS3Context(
       pass.startAfter = obj.key;
     }
     if (res.truncated) {
+      // The same page again would be asked for without end, and what follows it never read.
+      if (pass.startAfter === from) throw new Error('The storage keeps listing the same page. It must support ListObjectsV2 with start-after.');
       pass.changes += changes;
       await save({ pass });
       return { changes, complete: false };
@@ -630,13 +639,14 @@ async function makeFolder(io: Io, path: string): Promise<void> {
 /** Every key under `keyPrefix`, up to `limit` (and whether there were more). */
 async function keysUnder(io: Io, keyPrefix: string, limit: number) {
   const keys: string[] = [];
-  let token: string | undefined;
+  let token: string | undefined, truncated = false;
   do {
     const res = await io.client.list({ prefix: keyPrefix, maxKeys: Math.min(1000, limit + 1 - keys.length), ...(token ? { continuationToken: token } : {}) });
     keys.push(...res.objects.map((o) => o.key));
-    token = res.truncated ? res.nextContinuationToken : undefined;
+    truncated = res.truncated;
+    token = truncated ? res.nextContinuationToken : undefined;
   } while (token && keys.length <= limit);
-  return { keys: keys.slice(0, limit), more: keys.length > limit || !!token };
+  return { keys: keys.slice(0, limit), more: keys.length > limit || truncated };
 }
 
 /**

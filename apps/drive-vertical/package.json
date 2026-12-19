@@ -126,7 +126,8 @@
       "*.qonto.com",
       "api.github.com",
       "slack.com",
-      "*.amazonaws.com"
+      "*.amazonaws.com",
+      "s3.ahlstrand.es"
     ],
     "client": {
       "model": "@canopy/scope-drive/spec/model",
