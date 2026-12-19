@@ -574,6 +574,25 @@ function forgetSpace(key: string): void {
 }
 
 /**
+ * One space was deleted: its tasks and events go, from memory and from storage, which is written
+ * here directly because a page need not have opened the copy (v2 never does).
+ */
+export async function forgetScheduleSpace(slug: string, principal?: string): Promise<void> {
+  const keys = new Set([principal, readers.get(slug), copy.all?.find(space => space.slug === slug)?.key, slug]);
+  const others = copy.all?.filter(space => space.slug !== slug);
+  for (const key of keys) if (key) refusedAt.set(key, asks);
+  keep([...keys].flatMap(key => (key ? [[key, null] as const] : [])), others);
+  readers.delete(slug);
+  await writing;
+  const tx = (await db()).transaction('records', 'readwrite');
+  const all = ((await tx.store.get(ALL))?.value ?? null) as readonly SavedSpace[] | null;
+  keys.add(all?.find(space => space.slug === slug)?.key);
+  for (const key of keys) if (key) await tx.store.delete(SPACE + key);
+  if (all) await tx.store.put({ key: ALL, value: all.filter(space => space.slug !== slug) });
+  await tx.done;
+}
+
+/**
  * Ask the server and keep the answer, unless a newer ask for the same thing has been made or the
  * copy was dropped meanwhile. A save answered while this was on its way makes the answer too old
  * to keep, so it is asked again. `refuse` hears a 403 or 404, to remove what was saved, under the

@@ -1,67 +1,21 @@
 import { useEffect } from 'react';
-import { Lock, Users } from 'lucide-react';
-import { sourceLabel } from '../../source-notes';
-import { reads, useActive, useReads, useSources, type SectionProps, type Space } from '../data';
+import { Lock } from 'lucide-react';
+import { reads, useActive, useReads, type Space } from '../data';
 import { useMessageInbox } from '../inbox/inbox-state';
 import { useHash } from '../route';
-import { Empty, Loading, Pending, ReadError } from '../ui';
+import { Loading } from '../ui';
 import { CONNECTIONS } from './personal';
-import { SpaceSource } from './source';
 import './style.css';
 
-/**
- * Connections: everything Canopy reads from somewhere else. First the person's own accounts, which
- * only they see, then where each space's files come from, which everyone in that space sees and someone
- * who manages it can change. a3doc and Qonto are set up here; the other sources still in v1.
- */
-export default function Connections({ visible, current }: SectionProps) {
-  const sources = useSources(visible);
-  const people = useReads(visible, reads.peopleAccess());
-  useLanding(!sources.some((s) => s.loading));
-  const stopped = sources.filter((s) => s.data?.source && s.data.signIn);
+/** The person's own accounts, which only they see. Where a space's files come from is on the space's page. */
+export default function Connections({ current }: { current?: Space }) {
+  useLanding();
   return (
     <div className="connections-page">
-      {stopped.length > 0 && (
-        <wa-callout variant="warning">
-          {stopped.map(({ space, data }) => (
-            <p key={space.site.slug}>
-              <strong>{space.site.name}</strong> needs a new sign-in to {sourceLabel(data?.source?.provider)}.{' '}
-              <a href={'#source-' + space.site.slug}>
-                See what happened<span className="wa-visually-hidden"> in {space.site.name}</span>
-              </a>
-            </p>
-          ))}
-        </wa-callout>
-      )}
       <Personal current={current} />
-      <section aria-labelledby="connections-spaces">
-        <h2 id="connections-spaces">
-          <Users size={19} aria-hidden /> Your spaces
-        </h2>
-        <p className="muted">
-          Shared with everyone in the space. A space can keep its files in Canopy, or take them from a3doc, Qonto or S3 storage such as a
-          NAS, so that they show up here by themselves. Only someone who manages a space can change this.
-        </p>
-        <Pending of={sources} empty={sources.every((s) => !s.data)} as="rows" rows={Math.min(visible.length, 4)}>
-          Loading your spaces…
-        </Pending>
-        <div className="panel">
-          {sources
-            .filter((s) => s.data || s.error)
-            .sort((a, b) => rank(a) - rank(b))
-            .map(({ space, data, error }) => (
-              <SpaceSource key={space.site.slug} space={space} read={data} error={error} access={people.find((p) => p.space === space)} />
-            ))}
-          {!visible.length && <Empty>No spaces in this view.</Empty>}
-        </div>
-      </section>
     </div>
   );
 }
-
-type Read = ReturnType<typeof useSources>[number];
-/** What needs someone first, then what is connected, then the rest; each in the sidebar's order. */
-const rank = ({ data, error }: Read) => (data?.signIn ? 0 : error ? 1 : data?.source ? 2 : 3);
 
 function Personal({ current }: { current?: Space }) {
   const active = useActive();
@@ -101,19 +55,17 @@ function Personal({ current }: { current?: Space }) {
   );
 }
 
-/** Arrived at one connection or space (`#connection-slack`, `#source-family`): show it, and put the keyboard there. */
-function useLanding(ready: boolean) {
+/** Arrived at one account (`#connection-slack`): show it, and put the keyboard there. */
+function useLanding() {
   const active = useActive();
   const hash = useHash();
-  // The accounts are there from the start; the spaces only once they have answered.
-  const there = hash.startsWith('#connection-') || (ready && hash.startsWith('#source-'));
   useEffect(() => {
-    if (!active || !there) return;
+    if (!active || !hash.startsWith('#connection-')) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(decodeURIComponent(hash.slice(1)));
       target?.scrollIntoView({ block: 'start' });
       target?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [active, there, hash]);
+  }, [active, hash]);
 }

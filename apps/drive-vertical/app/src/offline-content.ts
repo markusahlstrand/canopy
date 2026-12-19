@@ -115,6 +115,18 @@ export async function clearOfflineContent(): Promise<void> {
   await tx.done;
 }
 
+/** One space was deleted: its saved files, folder pins and routes go. */
+export async function forgetOfflineSpace(space: string): Promise<void> {
+  const tx = observeTransaction((await db()).transaction(['versions', 'pins', 'routes'], 'readwrite'));
+  for (let at = await tx.objectStore('versions').openCursor(); at; at = await at.continue())
+    if (at.value.space === space) await at.delete();
+  for (let at = await tx.objectStore('pins').openCursor(); at; at = await at.continue())
+    if (at.value.space === space) await at.delete();
+  for (let at = await tx.objectStore('routes').openCursor(); at; at = await at.continue())
+    if (at.value.space === space) await at.delete();
+  await tx.done;
+}
+
 /** The default hostname has no ?site slug, so remember which scope it resolved to. */
 export async function rememberOfflineSpace(principal: string, route: string, space: string): Promise<void> {
   const epoch = await sessionEpoch();

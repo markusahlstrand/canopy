@@ -289,7 +289,7 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   );
   await page.goto('/v2/inbox');
   await expect(page.getByText(/Birch Books needs a new sign-in.*2 sends waiting/)).toBeVisible();
-  await expect(page.getByRole('link', { name: 'See it in Connections' })).toHaveAttribute('href', '/v2/connections#source-home');
+  await expect(page.getByRole('link', { name: 'See it in Settings' })).toHaveAttribute('href', '/v2/settings/spaces/home');
   await expect(page.locator('.inbox-addresses')).toContainText('Forward mail to');
   failed = true;
   await page.clock.fastForward(61000);

@@ -12,6 +12,14 @@ export const useActive = () => useContext(Active);
 /** Every space the person can read, whatever the sidebar shows. For looking something up, not for listing. */
 export const AllSpaces = createContext<Space[]>([]);
 
+/** What changes the list of spaces itself, for every section at once. */
+export const SpaceList = createContext<{
+  /** A new name, icon or color, shown everywhere at once. */
+  change: (space: Space, patch: Partial<Site>) => void;
+  /** The space was deleted: it leaves this page and every other tab. */
+  remove: (slug: string, principal?: string) => Promise<void>;
+}>({ change: () => {}, remove: async () => {} });
+
 export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
 /** What a read answers when the person may not make it, rather than that it went wrong. */
 export const REFUSED = 'Access refused';
@@ -48,7 +56,7 @@ export class Space {
   saved() {
     this.saves++;
   }
-  constructor(readonly site: Site) {
+  constructor(public site: Site) {
     // A browser socket cannot send the x-site header used by HTTP reads.
     this.connection = connect(this.client(), { signals: '/api/reads?site=' + encodeURIComponent(site.slug) });
   }

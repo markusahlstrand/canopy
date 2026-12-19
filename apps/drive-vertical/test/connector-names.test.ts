@@ -42,7 +42,6 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/app/src/drive.tsx': ['s3', 2],
   'apps/drive-vertical/app/src/category-upload-dialog.tsx': ['a3doc', 0],
   'apps/drive-vertical/app/src/space-settings-dialog.tsx': ['a3doc', 0],
-  'apps/drive-vertical/app/src/v2/connections/index.tsx': ['a3doc qonto s3', 0],
   'apps/drive-vertical/app/src/v2/main.tsx': ['a3doc qonto s3', 0],
   'apps/drive-vertical/app/src/v2/documents/display.tsx': ['a3doc github qonto s3', 4],
   'apps/drive-vertical/src/assistant-mcp.ts': ['a3doc qonto', 0],

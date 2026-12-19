@@ -9,7 +9,8 @@ import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
-import { Active, AllSpaces, Space, type SectionProps } from './data';
+import { Active, AllSpaces, Space, SpaceList, type SectionProps } from './data';
+import { announceRemoved, forgetSpace, onSpaceRemoved } from '../forget-space';
 import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
@@ -33,18 +34,21 @@ const sections = {
   tasks: () => import('./tasks'),
   documents: () => import('./documents'),
   memory: () => import('./memory'),
-  connections: () => import('./connections'),
   settings: () => import('./settings'),
 };
 const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(load)] as const);
-// What people look for when they mean Connections.
-const ALSO: Record<string, string[]> = {
-  connections: ['Connect', 'Data sources', 'GitHub', 'Slack', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS'],
-};
-const places = Array.from(titles, ([path, label]) => ({ path, label, also: ALSO[path] }));
+// The pages search can open, with what people look for when they mean one of them.
+const places = [
+  ...Array.from(titles, ([path, label]) => ({ path, label })),
+  { path: 'settings/connections', label: 'Connections', also: ['Connect', 'Accounts', 'GitHub', 'Slack'] },
+  { path: 'settings/spaces', label: 'Spaces', also: ['Data sources', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS', 'Rename space', 'Delete space'] },
+];
 type Login = Awaited<ReturnType<typeof whoami>>;
 
-function App({ login, spaces }: { login: Login; spaces: Space[] }) {
+function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
+  const [spaces, setSpaces] = useState(opened);
+  const all = useRef(spaces);
+  all.current = spaces;
   const signingOut = useRef(false);
   const route = useLocation();
   const page = route.section;
@@ -84,11 +88,49 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     return () => {
       off();
       clearInterval(timer);
-
       document.removeEventListener('visibilitychange', refresh);
-      spaces.forEach((s) => s.close());
     };
   }, [spaces]);
+  useEffect(() => () => all.current.forEach((s) => s.close()), []);
+  const spaceList = useMemo(() => {
+    /** Takes a deleted space off the page, with every way back into it that a section remembers. */
+    const drop = (slug: string) => {
+      all.current.find((s) => s.site.slug === slug)?.close();
+      setSpaces((list) => list.filter((s) => s.site.slug !== slug));
+      setVisited((was) => new Map([...was].filter(([, at]) => ![...at.path, ...at.query.values()].includes(slug))));
+      // Which space v1 has selected may have been this one.
+      void listSites().then(
+        (sites) => {
+          for (const space of all.current) {
+            const now = sites.find((site) => site.slug === space.site.slug);
+            if (now && now.current !== space.site.current) change(space, { current: now.current });
+          }
+        },
+        () => {},
+      );
+    };
+    const change = (space: Space, patch: Partial<Space['site']>) => {
+      space.site = { ...space.site, ...patch };
+      space.emit();
+    };
+    return {
+      change,
+      drop,
+      remove: async (slug: string, principal?: string) => {
+        drop(slug);
+        announceRemoved(slug, principal);
+        await forgetSpace(slug, principal);
+      },
+    };
+  }, []);
+  useEffect(
+    () =>
+      onSpaceRemoved((slug, principal) => {
+        spaceList.drop(slug);
+        void forgetSpace(slug, principal);
+      }),
+    [spaceList],
+  );
   const unsaved = spaces.some((s) => s.unsaved);
   useLeaveWarning(unsaved);
   const groups = useGroups();
@@ -97,6 +139,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   return (
     <AppearanceContext.Provider value={appearance}>
     <AllSpaces.Provider value={spaces}>
+    <SpaceList.Provider value={spaceList}>
     <Frame
       page={page}
       // A section is returned to as it was, but without a document open beside it.
@@ -200,6 +243,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       // Search covers every space, so a result may be in one the sidebar has filtered away.
       onOpen={(slug) => slug && !visible.some((s) => s.site.slug === slug) && setFilter('All')}
     />
+    </SpaceList.Provider>
     </AllSpaces.Provider>
     </AppearanceContext.Provider>
   );

@@ -259,6 +259,21 @@ export async function clearMirror(broadcast = true): Promise<void> {
   await tx.done;
 }
 
+/** One space was deleted: its rows go. A principal is one person in one space, so it names both. */
+export async function forgetMirrored(principal: string): Promise<void> {
+  generations.set(principal, (generations.get(principal) ?? 0) + 1);
+  inFlight.delete(principal);
+  const tx = (await db()).transaction(['files', 'folders', 'progress'], 'readwrite');
+  const rows = IDBKeyRange.bound([principal], [principal, []]);
+  await tx.objectStore('files').delete(rows);
+  await tx.objectStore('folders').delete(rows);
+  const progress = tx.objectStore('progress');
+  await progress.delete(principal);
+  for (let at = await progress.openCursor(); at; at = await at.continue())
+    if (at.value.principal.startsWith(IDENTITY_PREFIX) && at.value.offlinePrincipal === principal) await at.delete();
+  await tx.done;
+}
+
 /** A fresh authenticated page may reopen the cache after logout invalidated it. */
 export async function resumeMirror(principal?: string): Promise<void> {
   if (blocked) throw new SessionEnded('the mirror session ended');

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { disconnectSource, getSourceStatus, syncSource, type SourceStatus } from '../../api';
 import { FIRST_SYNC_POLL_MS, signInNote, sourceLabel, sourceSyncNote, syncOutcomeNote, when } from '../../source-notes';
-import { spaceLink, spaceSourceLink } from '../../space-navigation';
+import { spaceSourceLink } from '../../space-navigation';
 import { useActive, type Result, type Space } from '../data';
 import { url } from '../documents/links';
 import { ReadError, SectionLink } from '../ui';
@@ -91,9 +91,9 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
   const note = source && !signIn ? sourceSyncNote({ ...read, source, binding: binding ?? null }) : null;
   const refused = read?.refused ?? [];
   return (
-    <section id={'source-' + slug} aria-label={name} tabIndex={-1} ref={row} className="row source">
+    <section aria-labelledby="space-source" tabIndex={-1} ref={row} className="row source">
       <div className="grow">
-        <strong>{name}</strong>
+        <h3 id="space-source">Files</h3>
         {read && (
           <small>
             {source ? [label, source.account, source.folder || (source.provider === 'canopy.a3doc' && 'Every folder')].filter(Boolean).join(' · ') : 'Files are kept in Canopy'}
@@ -133,7 +133,6 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
             </ul>
           </details>
         )}
-        {canManage === false && <small>Only someone who manages this space can {source ? 'change this' : 'connect it'}.</small>}
         <ReadError space={space} name="Source" error={error} />
         {said?.failed ? <Problem error={said.text} /> : <p role="status">{busy === 'sync' ? `Asking ${label} what is new…` : busy ? 'Disconnecting…' : said?.text}</p>}
       </div>
@@ -150,11 +149,7 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
         />
       ) : canManage && read ? (
         <Actions>{actions()}</Actions>
-      ) : access?.loading || !read ? null : (
-        <InV1 href={spaceLink(slug)} name={name}>
-          Open in v1
-        </InV1>
-      )}
+      ) : null}
       {leaving !== null && read?.source && (
         <Warn
           warning={disconnecting(name, read)}

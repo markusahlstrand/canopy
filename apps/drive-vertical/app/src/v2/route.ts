@@ -10,9 +10,18 @@ const subscribe = (notify: () => void) => {
     removeEventListener(changed, notify);
   };
 };
-/** GitHub and Slack were connected in Settings before Connections had its own page: old links lead there. */
+/**
+ * Connections was a page of its own, holding accounts (`#connection-<id>`) and spaces (`#source-<slug>`),
+ * and before that accounts were in Settings. Both are tabs of Settings now: old addresses lead there.
+ */
 const moved = (url: URL) => {
-  if (/^\/v2\/settings\/?$/.test(url.pathname) && url.hash.startsWith('#connection-')) url.pathname = '/v2/connections';
+  const page = /^\/v2\/(connections|settings)\/?$/.exec(url.pathname)?.[1];
+  if (!page) return url;
+  const space = /^#source-(.+)$/.exec(url.hash)?.[1];
+  if (space) url.pathname = '/v2/settings/spaces/' + space;
+  else if (page === 'connections' || url.hash.startsWith('#connection-')) url.pathname = '/v2/settings/connections';
+  else return url;
+  if (!url.hash.startsWith('#connection-')) url.hash = '';
   return url;
 };
 /** The same for an address opened or gone back to. Runs before anything reads it. */

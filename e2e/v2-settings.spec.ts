@@ -62,7 +62,7 @@ async function mock(page: Page) {
   });
 }
 
-test('Settings keeps a theme, light or dark and density, and leads to Connections', async ({ page }) => {
+test('Settings keeps a theme, light or dark and density, and has Connections as a tab', async ({ page }) => {
   await mock(page);
   await page.goto('/v2');
   await v2Menu(page);
@@ -100,9 +100,9 @@ test('Settings keeps a theme, light or dark and density, and leads to Connection
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toHaveCount(0);
-  await page.getByRole('link', { name: 'Open Connections' }).click();
-  await expect(page).toHaveURL(/\/v2\/connections$/);
-  await expect(page.getByRole('heading', { name: 'Connections', level: 1 })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Connections' }).click();
+  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
+  await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toBeVisible();
 });
 
 // Web Awesome writes its own default (appearance="accent") on a button that names none. The shared

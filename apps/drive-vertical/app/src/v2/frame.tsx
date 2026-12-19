@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, Plug, ArrowLeft } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, Settings, ArrowLeft } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { SearchButton } from './palette/search-button';
 import { navigate, useLocation } from './route';
 
-/** The sections in the sidebar, in order: the daily ones, then where things come from. Settings is in the account menu. */
+/** The sections in the sidebar, in order: the daily ones, then what is set up once. Settings is in the account menu too. */
 const links = [
   ['my-day', 'My Day', Sun],
   ['inbox', 'Inbox', Inbox],
@@ -13,10 +13,10 @@ const links = [
   ['tasks', 'Tasks', ListChecks],
   ['documents', 'Documents', Files],
   ['memory', 'Memory', Brain],
-  ['connections', 'Connections', Plug],
+  ['settings', 'Settings', Settings],
 ] as const;
 /** Every section's title by its place in the address. */
-export const titles = new Map<string, string>([...links.map(([path, label]) => [path, label] as const), ['settings', 'Settings']]);
+export const titles = new Map<string, string>(links.map(([path, label]) => [path, label] as const));
 const filters = ['All', 'Personal', 'Work'];
 
 type Props = {
@@ -28,7 +28,7 @@ type Props = {
   onFilter?: (filter: string) => void;
   onSearch?: () => void;
   sort?: ReactNode;
-  /** How many spaces need a new sign-in, shown beside Connections. */
+  /** How many spaces need a new sign-in, shown beside Settings. */
   attention?: number;
   account: ReactNode;
   children: ReactNode;
@@ -78,7 +78,7 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, at
         {links.map(([path, label, Icon]) => (
           <a
             key={path}
-            className={path === 'connections' ? 'apart' : undefined}
+            className={path === 'settings' ? 'apart' : undefined}
             href={left?.(path) ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
             aria-current={page === path ? 'page' : undefined}
             onClick={(e) => {
@@ -89,7 +89,7 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, at
           >
             <Icon size={19} aria-hidden />
             {label}
-            {path === 'connections' && attention > 0 && (
+            {path === 'settings' && attention > 0 && (
               <span className="attention" title="Needs a new sign-in">
                 <span className="wa-visually-hidden">
                   , {attention} {attention === 1 ? 'needs' : 'need'} a new sign-in
