@@ -13,7 +13,7 @@
  */
 import { fileSourceWriteRequest, substratError, type FileSourceConflict } from '@substrat-run/contracts';
 import type { OperationContext } from '@substrat-run/kernel';
-import { beginBucketSend, bucketOutcome, readSourceRow } from './source-send.js';
+import { beginBucketSend, bucketFolderMoved, bucketOutcome, normalFolder, readSourceRow } from './source-send.js';
 
 export interface SourceWrites {
   /** What the source is called in a sentence. */
@@ -85,8 +85,22 @@ export function sourceWrite(ctx: OperationContext, file: SendableFile, conflict:
   return { payload, attachmentId: version.blob_ref };
 }
 
-const itemStatus = (ctx: OperationContext, fileId: string, connectionId: string) =>
-  ctx.sql.query<{ status: string }>("SELECT status FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND connection_id = ?", [fileId, connectionId])[0]?.status;
+const itemOf = (ctx: OperationContext, fileId: string, connectionId: string) =>
+  ctx.sql.query<{ item_id: string; status: string }>("SELECT item_id, status FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND connection_id = ?", [fileId, connectionId])[0];
+
+/**
+ * Whether the bucket object a write to `path` goes to is the one the sync showed as this file.
+ *
+ * An item's id is its object key, so normally the two are simply compared. A file moved in the bucket
+ * keeps its first key as its id; that one is trusted only while the space has stayed on one folder.
+ * After a change of folder, an item can be of the old one, and the same path is another object now.
+ */
+function seenAtPath(ctx: OperationContext, fileId: string, connectionId: string, path: string): boolean {
+  const item = itemOf(ctx, fileId, connectionId);
+  if (!item || item.status === 'removed') return false;
+  const folder = normalFolder(readSourceRow(ctx)?.folder ?? ''), prefix = folder ? `${folder}/` : '';
+  return item.item_id === `${prefix}${path}` || (item.item_id.startsWith(prefix) && !bucketFolderMoved(ctx));
+}
 
 /**
  * The file is listed here but its only content is at the source: too large to copy, or outside the
@@ -95,7 +109,7 @@ const itemStatus = (ctx: OperationContext, fileId: string, connectionId: string)
 export function contentAtSource(ctx: OperationContext, file: { id: string; current_version_id: string | null }): boolean {
   if (file.current_version_id) return false;
   const source = readSourceRow(ctx);
-  const status = source && itemStatus(ctx, file.id, source.connection_id);
+  const status = source && itemOf(ctx, file.id, source.connection_id)?.status;
   return status === 'at-source' || status === 'too-large';
 }
 
@@ -109,10 +123,10 @@ export function contentAtSource(ctx: OperationContext, file: { id: string; curre
  */
 export function sendToBucket(ctx: OperationContext, file: SendableFile, connectionId: string, conflict?: FileSourceConflict) {
   const outcome = bucketOutcome(ctx, file.id, connectionId);
-  const status = itemStatus(ctx, file.id, connectionId);
-  const held = outcome.written || (!!status && status !== 'removed');
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
   const write = sourceWrite(ctx, file, 'fail', 'the bucket');
+  const path = write.payload.directory ? `${write.payload.directory}/${file.name}` : file.name;
+  const held = outcome.written || seenAtPath(ctx, file.id, connectionId, path);
   const refusedBefore = outcome.refused && pending?.attachment_id === write.attachmentId;
   const payload = { ...write.payload, conflict: conflict ?? (held && !refusedBefore ? 'replace' as const : 'fail' as const) };
   // The connector trims each name on the way, so the file would land in another folder and come back as a second one.
@@ -121,7 +135,7 @@ export function sendToBucket(ctx: OperationContext, file: SendableFile, connecti
   }
   ctx.sql.exec(`INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id)
     DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, write.attachmentId]);
-  beginBucketSend(ctx, file.id, connectionId);
+  beginBucketSend(ctx, file.id, connectionId, payload.conflict);
   ctx.emit({ type: 's3.files-requested', schemaVersion: 1, entity: { entityType: 'file', entityId: file.id }, piiClass: 'none', payload });
   return payload;
 }

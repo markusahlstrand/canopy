@@ -6,7 +6,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { sendToBucket, sourceWrite, sourceWrites, contentAtSource } from './source-writes.js';
-import { BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, noteBucketFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
@@ -126,9 +126,8 @@ const SYNC_REPORT_KEY = 'a3doc:sync-report';
 const SESSION_KEY = 'a3doc:session', RENEWAL_KEY = 'a3doc:renewal', UPLOAD_CUSTOMER_KEY = 'a3doc:upload-customer';
 const uploadCustomerOf = (ctx: OperationContext) =>
   (readWrite(ctx, UPLOAD_CUSTOMER_KEY) as { mark?: string | null } | null)?.mark;
-/** A folder path as a connector binds it: `/Facturas/ ` and `Facturas` are one folder. */
 const sameFolder = (a: string, b: string) => normalFolder(a) === normalFolder(b);
-export const normalFolder = (path: string) => path.split('/').map(s => s.trim()).filter(Boolean).join('/');
+export { normalFolder };
 
 /**
  * Content search reads the KERNEL's attachment text (#169), because the kernel already
@@ -539,7 +538,8 @@ const operations = {
       if (prior?.provider !== 'canopy.a3doc' || input.provider !== 'canopy.a3doc') ctx.sql.exec('DELETE FROM drive_source_pending');
     }
     // What was on its way to another place says nothing about this one.
-    if (input.provider !== 'canopy.a3doc' && prior?.connectionId !== input.connectionId) ctx.sql.exec('DELETE FROM drive_source_pending');
+    if (input.provider !== 'canopy.a3doc' && (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder))) ctx.sql.exec('DELETE FROM drive_source_pending');
+    if (sourceWrites(input.provider).send?.when === 'with-version') noteBucketFolder(ctx, input.connectionId, input.folder);
     // The same folder again keeps its report: its cursor survives too, so no new full read will replace it.
     if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
     // Connecting is the sign-in the old mark asked for.

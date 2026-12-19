@@ -115,10 +115,10 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
       await dispatch(event).then(() => settled.add(event.id), (error: unknown) => { if (isConnectorRefusal(error)) settled.add(event.id); });
     }
   };
-  const connect = async () => {
+  const connect = async (folder = options.folder ?? '') => {
     if (kind === 'ordinary') return;
-    if (kind === 's3') ctx.scope.options = await def.bind!(ctx, { folder: options.folder ?? '', ...(options.backup ? { backup: options.backup } : {}) });
-    await scope.invoke('drive/record-source', { provider: PROVIDERS[kind], connectionId: conn, account: 'ACME', folder: options.folder ?? '', canUpload: kind !== 'qonto' });
+    if (kind === 's3') ctx.scope.options = await def.bind!(ctx, { folder, ...(options.backup ? { backup: options.backup } : {}) });
+    await scope.invoke('drive/record-source', { provider: PROVIDERS[kind], connectionId: conn, account: 'ACME', folder, canUpload: kind !== 'qonto' });
   };
 
   // ── the writers ──
@@ -344,6 +344,86 @@ describe('a write in an S3 space reaches the bucket', () => {
     for (const event of await w.requests()) await w.dispatch(event);
     expect(w.puts()).toBe(puts);
     await arrived(w, file.id, 'Late.txt', 'two', 2, true, false);
+  });
+});
+
+describe('a space moved to another folder of the same bucket', () => {
+  /** `Report.txt` is known in folder `a`; `b` has another file by that name, which this space never saw. */
+  async function moved(how: 'again' | 'after a disconnect', known: 'synced' | 'sent') {
+    const w = await world('s3', { folder: 'a' });
+    if (known === 'synced') w.s3.put('a/Report.txt', 'in a');
+    await w.connect(); await w.sweep();
+    if (known === 'sent') { await w.upload('Report.txt', 'in a'); await w.deliver(); }
+    w.s3.put('b/Report.txt', 'theirs');
+    if (how === 'after a disconnect') await w.scope.invoke('drive/clear-source');
+    await w.connect('b');
+    return { w, file: (await w.list())[0]! };
+  }
+
+  it.each([['again', 'synced'], ['again', 'sent'], ['after a disconnect', 'synced'], ['after a disconnect', 'sent']] as const)('connected %s, a save of a file %s before overwrites nothing there', async (how, known) => {
+    const { w, file } = await moved(how, known);
+    expect((await w.save(file, 'mine')).status).toBe(201);
+    await w.deliver();
+    expect(w.s3.text('b/Report.txt')).toBe('theirs');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+    // The name is shared from here on as for any taken name: theirs is shown, and the sync goes on.
+    w.s3.put('b/Zebra.txt', 'after');
+    await w.settle();
+    expect(await w.text(file.id)).toBe('theirs');
+    expect((await w.list()).map((f) => f.name).sort()).toEqual(['Report.txt', 'Zebra.txt']);
+    expect(w.s3.text('a/Report.txt')).toBe('in a');
+  });
+
+  it('writes the file there when the name is free, and then replaces its own', async () => {
+    const { w, file } = await moved('again', 'synced');
+    w.s3.objects.delete('b/Report.txt');
+    for (const text of ['one', 'two']) {
+      const [now] = await w.list();
+      expect((await w.save(now!, text)).status).toBe(201);
+      await w.settle();
+      expect(w.s3.text('b/Report.txt')).toBe(text);
+      expect(await w.send(file.id)).toBeNull();
+    }
+    expect(w.s3.text('a/Report.txt')).toBe('in a');
+  });
+
+  it('still replaces a file it knows when the space returns to its first folder', async () => {
+    const { w, file } = await moved('again', 'synced');
+    await w.connect('a');
+    await w.save(file, 'mine');
+    await w.settle();
+    expect(w.s3.text('a/Report.txt')).toBe('mine');
+    expect(w.s3.text('b/Report.txt')).toBe('theirs');
+  });
+
+  it('does not deliver a send meant for the old folder, not even when the same content is asked for again', async () => {
+    const w = await world('s3', { folder: 'a' });
+    w.s3.put('a/Report.txt', 'in a'); w.s3.put('b/Report.txt', 'theirs');
+    await w.connect(); await w.sweep();
+    const [file] = await w.list();
+    await w.save(file!, 'mine');
+    const { file: sent } = await w.scope.invoke<{ file: Listed }>('drive/get-file', { fileId: file!.id });
+    await w.connect('b');
+    expect(await w.send(file!.id)).toBeNull();
+    await w.scope.invoke('drive/restore-version', { fileId: file!.id, versionId: sent.current_version_id });
+    await w.deliver();
+    expect(w.s3.text('b/Report.txt')).toBe('theirs');
+    expect(w.puts()).toBe(0);
+  });
+
+  it('holds a delivery while the binding and the drive name different folders', async () => {
+    const w = await world('s3', { folder: 'a' });
+    w.s3.put('a/Report.txt', 'in a'); w.s3.put('b/Report.txt', 'theirs');
+    await w.connect(); await w.sweep();
+    const [file] = await w.list();
+    await w.save(file!, 'mine');
+    const options = w.ctx.scope.options;
+    Object.assign(w.ctx.scope, { options: { ...options, folder: 'b', prefix: 'b/' } });
+    await w.deliver();
+    expect(w.s3.text('b/Report.txt')).toBe('theirs');
+    Object.assign(w.ctx.scope, { options });
+    await w.settle();
+    expect(w.s3.text('a/Report.txt')).toBe('mine');
   });
 });
 

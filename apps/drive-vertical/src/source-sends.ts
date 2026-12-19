@@ -4,7 +4,7 @@
  */
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
 import { isConnectorRefusal } from '@substrat-run/kernel';
-import { BUCKET_SEND_PREFIX, sourceWrites } from '@canopy/scope-drive';
+import { BUCKET_SEND_PREFIX, normalFolder, sourceWrites } from '@canopy/scope-drive';
 
 interface Scope { invoke<T = unknown>(operation: string, input?: unknown): Promise<T> }
 export interface SentOn { provider: string; alsoIn: string[] }
@@ -32,6 +32,9 @@ const BUCKET_FILES_EVENT = 's3.files-requested';
  *
  *  - Content a newer version has replaced, or that was already confirmed, or that was meant for
  *    another bucket, is not written. Otherwise a redelivery could put old bytes over newer ones.
+ *  - It is written the way the drive last asked for, not the way an older event for the same content did,
+ *    and only into the folder the drive chose that for: the platform's binding changes a moment before
+ *    the drive's record of it.
  *  - A create-only write of a file this space has put there meanwhile (two quick saves) replaces its
  *    own object instead of being refused by it.
  */
@@ -45,11 +48,14 @@ export function withBucketOutcomes(definition: ConnectorDefinition, journalOpera
       const attachmentId = payload?.files?.[0]?.attachmentId;
       if (event.type !== BUCKET_FILES_EVENT || !event.entity || !attachmentId) return dispatch(ctx, event);
       const key = `${BUCKET_SEND_PREFIX}${event.entity.entityId}`;
-      const { value: held } = await ctx.invoke<{ value: { attachmentId: string | null; written: boolean } }>(journalOperation, { key });
+      const { value: held } = await ctx.invoke<{ value: { attachmentId: string | null; conflict: string | null; folder: string; written: boolean } }>(journalOperation, { key });
       if (held.attachmentId !== attachmentId) return;
       const tell = (value: Record<string, unknown>) => ctx.invoke(journalOperation, { key, value: { attachmentId, ...value } });
       try {
-        await dispatch(ctx, held.written && payload.conflict === 'fail' ? { ...event, payload: { ...payload, conflict: 'replace' } } : event);
+        const bound = ctx.scope.options.folder;
+        if (typeof bound === 'string' && normalFolder(bound) !== held.folder) throw new Error('The connected folder is being changed. Trying again.');
+        const asked = held.conflict ?? payload.conflict;
+        await dispatch(ctx, { ...event, payload: { ...payload, conflict: held.written && asked === 'fail' ? 'replace' : asked } });
       } catch (error) {
         const reason = (error instanceof Error ? error.message : String(error)) || 'The storage gave no reason.';
         // Never in the way of the platform's own handling: it decides whether to try again.

@@ -164,6 +164,10 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     throw substratError('conflict', 'source file name is occupied');
   }
   if (displacedClaim) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [displacedClaim.entity_id]);
+  // A bucket file taken over by its send may still be the item of a folder the space was bound to before.
+  else if (prior && prior.id === occupied?.id && prior.id !== held?.entity_id) {
+    ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND NOT (connection_id = ? AND item_id = ?)", [prior.id, change.connectionId, change.itemId]);
+  }
   const id = prior?.id ?? ulid();
   // When the source last changed the file, not when it reached this space; without one, now.
   const sourceTime = Date.parse(change.lastModifiedAt ?? '');
