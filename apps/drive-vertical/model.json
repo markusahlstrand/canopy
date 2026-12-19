@@ -1042,6 +1042,9 @@
               }
             ]
           },
+          "labels_json": {
+            "type": "string"
+          },
           "folder_id": {
             "anyOf": [
               {
@@ -1100,6 +1103,7 @@
           "target_date",
           "emoji",
           "color",
+          "labels_json",
           "folder_id",
           "list_id",
           "created_at",
@@ -1113,6 +1117,7 @@
       },
       "erasable": [
         "description",
+        "labels_json",
         "name",
         "notes"
       ]

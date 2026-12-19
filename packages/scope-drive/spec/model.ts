@@ -304,12 +304,12 @@ export const driveEntities = defineEntities({
     fields: z.object({
       id: z.string(), name: z.string(), description: z.string(), notes: z.string(),
       status: z.string(), start_date: z.string().nullable(), target_date: z.string().nullable(),
-      emoji: z.string().nullable(), color: z.string().nullable(),
+      emoji: z.string().nullable(), color: z.string().nullable(), labels_json: z.string(),
       folder_id: z.string().nullable(), list_id: z.string().nullable(),
       created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
       revision: z.number().int(), deleted_at: z.string().nullable(),
     }),
-    erasable: ['name', 'description', 'notes'],
+    erasable: ['name', 'description', 'notes', 'labels_json'],
   },
 
   /**

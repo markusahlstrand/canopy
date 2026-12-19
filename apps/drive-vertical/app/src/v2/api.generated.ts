@@ -254,6 +254,7 @@ export interface Project {
   target_date: string | null;
   emoji: string | null;
   color: string | null;
+  labels_json: string;
   folder_id: string | null;
   list_id: string | null;
   created_at: string;
@@ -448,7 +449,7 @@ export interface DriveClient {
    *
    * `POST /projects` — `drive/create-project`
    */
-  createProject(input: { name: string; description?: string; status?: "planned" | "active" | "paused" | "done"; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null }): Promise<{ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
+  createProject(input: { name: string; description?: string; status?: "planned" | "active" | "paused" | "done"; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null; labels?: string[] }): Promise<{ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; labels: string[]; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
 
   /**
    * Add a store the space shops at
@@ -625,7 +626,7 @@ export interface DriveClient {
    *
    * `GET /projects/{projectId}` — `drive/get-project`
    */
-  getProject(input: { projectId: string }): Promise<{ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
+  getProject(input: { projectId: string }): Promise<{ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; labels: string[]; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
 
   /**
    * The file source this space is connected to
@@ -752,7 +753,7 @@ export interface DriveClient {
    *
    * `GET /projects` — `drive/list-projects`
    */
-  listProjects(input: Record<string, never>): Promise<{ projects: ({ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; canWrite: boolean; me: string }>;
+  listProjects(input: Record<string, never>): Promise<{ projects: ({ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; labels: string[]; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; canWrite: boolean; me: string }>;
 
   /**
    * Live files in readable folders, most recently updated first
@@ -992,7 +993,7 @@ export interface DriveClient {
    *
    * `GET /shopping` — `drive/shopping`
    */
-  shopping(input: { after?: string }): Promise<{ items: ({ id: string; title: string; notes: string; status: "needs-action" | "in-process" | "completed" | "cancelled"; due: string | null; recurrence: { frequency: "daily" | "weekly" | "monthly" | "yearly"; interval: number } | null; nextTaskId: string | null; assignee: string | null; listId: string | null; showFrom: string | null; showBefore: string | null; parentId: string | null; position: number | null; projectId: string | null; milestone: boolean; storeType: string | null; storeId: string | null; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; completedAt: string | null; completedBy: string | null; revision: number })[]; lists: ({ id: string; name: string; kind: "tasks" | "shopping"; projectId: string | null; openCount: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; projects: ({ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; stores: ({ id: string; name: string; types: ("groceries" | "diy" | "paint" | "electrical" | "garden" | "furniture" | "sport" | "pharmacy" | "other")[]; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; canWrite: boolean; me: string; next: string | null }>;
+  shopping(input: { after?: string }): Promise<{ items: ({ id: string; title: string; notes: string; status: "needs-action" | "in-process" | "completed" | "cancelled"; due: string | null; recurrence: { frequency: "daily" | "weekly" | "monthly" | "yearly"; interval: number } | null; nextTaskId: string | null; assignee: string | null; listId: string | null; showFrom: string | null; showBefore: string | null; parentId: string | null; position: number | null; projectId: string | null; milestone: boolean; storeType: string | null; storeId: string | null; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; completedAt: string | null; completedBy: string | null; revision: number })[]; lists: ({ id: string; name: string; kind: "tasks" | "shopping"; projectId: string | null; openCount: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; projects: ({ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; labels: string[]; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; stores: ({ id: string; name: string; types: ("groceries" | "diy" | "paint" | "electrical" | "garden" | "furniture" | "sport" | "pharmacy" | "other")[]; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; canWrite: boolean; me: string; next: string | null }>;
 
   /**
    * Hold back a suggestion for a while
@@ -1069,7 +1070,7 @@ export interface DriveClient {
    *
    * `PATCH /projects/{projectId}` — `drive/update-project`
    */
-  updateProject(input: { projectId: string; revision: number; name?: string; description?: string; notes?: string; status?: "planned" | "active" | "paused" | "done"; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null }): Promise<{ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
+  updateProject(input: { projectId: string; revision: number; name?: string; description?: string; notes?: string; status?: "planned" | "active" | "paused" | "done"; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null; labels?: string[] }): Promise<{ id: string; name: string; description: string; notes: string; status: "planned" | "active" | "paused" | "done"; startDate: string | null; targetDate: string | null; emoji: string | null; color: string | null; labels: string[]; folderId: string | null; listId: string | null; openTasks: number; doneTasks: number; toBuy: number; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
 
   /**
    * Rename a store, or change what it sells

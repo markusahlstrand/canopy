@@ -51,9 +51,9 @@ export function recentlyDone(task: Task, now: number): boolean {
 export const STATUS_NAMES: Record<ProjectStatus, string> = { planned: 'Planned', active: 'In progress', paused: 'Paused', done: 'Done' };
 
 /** Active first, then planned, paused and done; by name within each. */
-const ORDER: Record<ProjectStatus, number> = { active: 0, planned: 1, paused: 2, done: 3 };
-export const sortProjects = (projects: readonly Project[]): Project[] =>
-  [...projects].sort((a, b) => ORDER[a.status] - ORDER[b.status] || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
+export const STATUS_ORDER: Record<ProjectStatus, number> = { active: 0, planned: 1, paused: 2, done: 3 };
+export const sortProjects = <P extends Pick<Project, 'id' | 'name' | 'status'>>(projects: readonly P[]): P[] =>
+  [...projects].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status] || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || a.id.localeCompare(b.id));
 
 
 const LINK = /https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"]/g;

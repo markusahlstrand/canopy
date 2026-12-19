@@ -712,4 +712,6 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     line_json TEXT PRIMARY KEY NOT NULL, intent_id TEXT, queued_at TEXT NOT NULL
   );
   CREATE INDEX drive_model_usage_waiting ON drive_model_usage (queued_at) WHERE intent_id IS NULL;` },
+  // A project's labels, as a file's are kept (`drive_file_details.labels_json`). Every project there is has none.
+  { version: '0037', sql: `ALTER TABLE drive_projects ADD COLUMN labels_json TEXT NOT NULL DEFAULT '[]';` },
 ];
