@@ -1,13 +1,25 @@
 import { useState, type CSSProperties, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Maximize2, Minimize2, X } from 'lucide-react';
 import { predicateById } from '@canopy/scope-drive/spec/model';
 import { PreviewResizeHandle, PREVIEW_WIDTH_VAR, clampPreviewWidth, usePreviewWidth } from '../../preview-resize';
 import { betterName, originalName } from '../../names';
 import { reads, useRead, type Space } from '../data';
 import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../loading';
-import { navigate } from '../route';
+import { navigate, useLocation } from '../route';
 import { Preview } from '../documents/preview';
+import { Access } from '../documents/access';
+import {
+  Comments,
+  FileFacts,
+  FileInfo,
+  FileIntro,
+  FileReadings,
+  FileVersions,
+  Related,
+  SectionsOpen,
+  type Props as FileProps,
+} from '../documents/file';
 import { displayDate } from '../documents/display';
 import { url } from '../documents/links';
 import '../documents/style.css';
@@ -132,9 +144,67 @@ function Earlier({
   );
 }
 
+const TABS = ['Preview', 'Details', 'Facts', 'Versions', 'Comments'] as const;
+type Tab = (typeof TABS)[number];
+
+/** What the file page has besides the preview, a tab each. */
+function Section({ tab, ...props }: FileProps & { tab: Exclude<Tab, 'Preview'> }) {
+  if (tab === 'Versions') return <FileVersions {...props} />;
+  if (tab === 'Comments') return <Comments {...props} />;
+  if (tab === 'Facts')
+    return (
+      <>
+        <FileReadings {...props} />
+        <FileFacts {...props} />
+      </>
+    );
+  return (
+    <>
+      <FileIntro {...props} />
+      <FileInfo {...props} />
+      <Related {...props} />
+      <Access inherited space={props.space} id={props.file.folder_id} />
+    </>
+  );
+}
+
+/**
+ * The preview and the other sections. One is shown at a time, each scrolling on its own, and one that has
+ * been opened stays, so that going back to it finds it as it was.
+ */
+function Tabbed({ tab, seen, preview, ...props }: FileProps & { tab: Tab; seen: Tab[]; preview: ReactNode }) {
+  return (
+    <SectionsOpen value>
+      {TABS.filter((t) => t === 'Preview' || seen.includes(t)).map((t) => (
+        <div key={t} className="doc-body" role="group" aria-label={t} hidden={t !== tab}>
+          {t === 'Preview' ? preview : <Section tab={t} {...props} />}
+        </div>
+      ))}
+    </SectionsOpen>
+  );
+}
+
 function Document({ space, target, source }: { space: Space; target: DocTarget; source?: DocSource }) {
   const read = useRead(space, reads.getFile({ fileId: target.fileId }));
   const panel = useDocPanel()!;
+  const inDocuments = useLocation().section === 'documents';
+  // Another document starts on its preview, and so does another fact of the same one: its quote is there.
+  const key = target.space + ' ' + target.fileId;
+  const from = (target.versionId ?? '') + ' ' + (target.claimId ?? '');
+  const [view, setView] = useState<{ file: string; from: string; tab: Tab; seen: Tab[] }>({
+    file: key,
+    from,
+    tab: 'Preview',
+    seen: [],
+  });
+  const now =
+    view.file !== key
+      ? { file: key, from, tab: 'Preview' as Tab, seen: [] }
+      : view.from !== from
+        ? { ...view, from, tab: 'Preview' as Tab }
+        : view;
+  if (now !== view) setView(now);
+  const { tab, seen } = now;
   const { error, loading } = read;
   const data = read.data?.file ? read.data : undefined;
   const file = data?.file;
@@ -143,6 +213,8 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
   const [width, saveWidth] = usePreviewWidth();
   const here = panel.sources.findIndex((s) => sameTarget(s, target));
   const several = panel.sources.length > 1 && here >= 0;
+  const stepped = panel.current?.listed ? 'file' : 'source';
+  const full = panel.mode === 'full';
   const step = (by: number) => {
     const next = panel.sources[(here + by + panel.sources.length) % panel.sources.length]!;
     panel.open(next, panel.sources);
@@ -166,27 +238,38 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
               {space.site.name}
             </small>
           </div>
-          <wa-button size="small" appearance="outlined" onClick={panel.close}>
-            <X size={16} slot="start" aria-hidden />
-            Close
-          </wa-button>
+          <div className="doc-window">
+            <button
+              type="button"
+              className="doc-size"
+              aria-label={full ? 'Dock to the side' : 'Open full screen'}
+              title={full ? 'Dock to the side' : 'Open full screen'}
+              onClick={() => panel.setMode(full ? 'split' : 'full')}
+            >
+              {full ? <Minimize2 size={17} aria-hidden /> : <Maximize2 size={17} aria-hidden />}
+            </button>
+            <wa-button size="small" appearance="outlined" onClick={panel.close}>
+              <X size={16} slot="start" aria-hidden />
+              Close
+            </wa-button>
+          </div>
         </div>
-        {(several || !unavailable) && (
+        {(several || (!unavailable && !inDocuments)) && (
           <div className="doc-actions">
             {several && (
-              <div className="doc-steps" role="group" aria-label="Sources">
-                <button type="button" aria-label="Previous source" onClick={() => step(-1)}>
+              <div className="doc-steps" role="group" aria-label={stepped === 'file' ? 'Files' : 'Sources'}>
+                <button type="button" aria-label={'Previous ' + stepped} onClick={() => step(-1)}>
                   <ChevronLeft size={18} aria-hidden />
                 </button>
                 <span aria-live="polite">
                   {here + 1} of {panel.sources.length}
                 </span>
-                <button type="button" aria-label="Next source" onClick={() => step(1)}>
+                <button type="button" aria-label={'Next ' + stepped} onClick={() => step(1)}>
                   <ChevronRight size={18} aria-hidden />
                 </button>
               </div>
             )}
-            {!unavailable && (
+            {!unavailable && !inDocuments && (
               <a
                 href={url(space, 'file', target.fileId)}
                 onClick={(e) => {
@@ -200,32 +283,57 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
             )}
           </div>
         )}
-      </header>
-      <div className="doc-body">
-        {loading && !data && <Loading as="detail">Loading document…</Loading>}
-        {unavailable && <Unavailable space={space} />}
-        {data && (
-          <WithQuote key={target.fileId + (target.claimId ?? '')} space={space} target={target} given={source?.quote}>
-            {(quote) => (
-              <>
-                {quote && (
-                  <figure className="doc-quote">
-                    <figcaption>From the fact</figcaption>
-                    <blockquote>{quote}</blockquote>
-                  </figure>
-                )}
-                <Versions
-                  key={target.fileId + (target.versionId ?? '')}
-                  space={space}
-                  loaded={data}
-                  wanted={target.versionId}
-                  quote={quote}
-                />
-              </>
-            )}
-          </WithQuote>
+        {!unavailable && (
+          <div className="tabs doc-tabs" role="group" aria-label="Document sections">
+            {TABS.map((t) => (
+              <button
+                key={t}
+                type="button"
+                aria-pressed={t === tab}
+                onClick={() => setView({ ...now, tab: t, seen: seen.includes(t) ? seen : [...seen, t] })}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
         )}
-      </div>
+      </header>
+      {!data ? (
+        <div className="doc-body">
+          {loading && <Loading as="detail">Loading document…</Loading>}
+          {unavailable && <Unavailable space={space} />}
+        </div>
+      ) : (
+        <Tabbed
+          key={key}
+          space={space}
+          {...data}
+          canWrite={data.canWrite && !error}
+          tab={tab}
+          seen={seen}
+          preview={
+            <WithQuote key={target.fileId + (target.claimId ?? '')} space={space} target={target} given={source?.quote}>
+              {(quote) => (
+                <>
+                  {quote && (
+                    <figure className="doc-quote">
+                      <figcaption>From the fact</figcaption>
+                      <blockquote>{quote}</blockquote>
+                    </figure>
+                  )}
+                  <Versions
+                    key={target.fileId + (target.versionId ?? '')}
+                    space={space}
+                    loaded={data}
+                    wanted={target.versionId}
+                    quote={quote}
+                  />
+                </>
+              )}
+            </WithQuote>
+          }
+        />
+      )}
     </aside>
   );
 }

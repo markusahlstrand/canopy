@@ -9,7 +9,7 @@ import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
-import { Active, Space, type SectionProps } from './data';
+import { Active, AllSpaces, Space, type SectionProps } from './data';
 import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
@@ -20,6 +20,7 @@ import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
 import { DocPanelProvider } from './document-panel/context';
+import { FileDrafts } from './documents/drafts';
 import { PanelLayout } from './document-panel/layout';
 import { withTarget } from './document-panel/address';
 import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
@@ -94,6 +95,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
   return (
     <AppearanceContext.Provider value={appearance}>
+    <AllSpaces.Provider value={spaces}>
     <Frame
       page={page}
       // A section is returned to as it was, but without a document open beside it.
@@ -149,6 +151,8 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           </sub-user-menu>
       }
     >
+      {/* One set of unsaved text for the file page and the panel beside any section. */}
+      <FileDrafts>
       <DocPanelProvider spaces={spaces}>
       <PanelLayout>
       <div className="page" id="page" tabIndex={-1}>
@@ -172,7 +176,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
                   <Suspense fallback={<SectionLoading section={name} />}>
-                    <Section visible={visible} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
+                    <Section visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
                   </Suspense>
                 </RouteContext.Provider>
               </Active.Provider>
@@ -182,6 +186,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       </div>
       </PanelLayout>
       </DocPanelProvider>
+      </FileDrafts>
     </Frame>
     <Palette
       open={palette.open}
@@ -192,6 +197,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       // Search covers every space, so a result may be in one the sidebar has filtered away.
       onOpen={(slug) => slug && !visible.some((s) => s.site.slug === slug) && setFilter('All')}
     />
+    </AllSpaces.Provider>
     </AppearanceContext.Provider>
   );
 }

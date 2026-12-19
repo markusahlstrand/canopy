@@ -9,7 +9,7 @@ import { ReadError } from '../ui';
 import { FactForm } from './fact-form';
 import { displayName } from './evidence';
 
-type Receipt = { space: Space; id: string; message: string } & (
+export type Receipt = { space: Space; id: string; message: string } & (
   { fileId: string } | { entityId: string } | { revision: string }
 );
 export const Receipts = createContext<(r: Receipt) => void>(() => {});
@@ -59,8 +59,18 @@ function Undo({ receipt, close }: { receipt: Receipt; close: () => void }) {
 }
 
 // Keep undo outside the affected rows. Removing the last source can hide an entire profile.
-export function Corrections({ children, missing }: { children: ReactNode; missing?: boolean }) {
-  const [receipts, set] = useState<Receipt[]>([]);
+export function Corrections({
+  children,
+  missing,
+  held,
+}: {
+  children: ReactNode;
+  missing?: boolean;
+  /** Receipts kept by the caller, where this can be unmounted with a correction still to be undone. */
+  held?: readonly [Receipt[], (change: (all: Receipt[]) => Receipt[]) => void];
+}) {
+  const own = useState<Receipt[]>([]);
+  const [receipts, set] = held ?? own;
   return (
     <Receipts value={(r) => set((all) => [r, ...all])}>
       {receipts.map((r) => (

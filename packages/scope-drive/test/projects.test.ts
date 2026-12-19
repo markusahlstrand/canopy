@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { instant, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { driveManifest, driveModule } from '../src/index.js';
+import { driveManifest, driveMigrations, driveModule } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
 import {
-  DEFAULT_STORES, gatherStore, STORE_TYPES, storeCovers, suggestStoreType,
+  DEFAULT_STORES, distinctLabels, gatherStore, MAX_LABELS, MAX_LABEL_LENGTH, STORE_TYPES, storeCovers, suggestStoreType,
   type Project, type ShoppingRead, type Store, type StoreView, type Task, type TaskList,
 } from '../spec/model.js';
 
@@ -160,6 +160,81 @@ describe('projects', () => {
     expect(await w.owner.scope.invoke('drive/get-folder', { folderId: deck.folderId })).toMatchObject({ path: 'Projects/Altan' });
     await expect(w.owner.scope.invoke('drive/get-project', { projectId: deck.id })).rejects.toThrow(/not found/);
     await expect(add(w.owner.scope, { title: 'Late', projectId: deck.id })).rejects.toThrow(/not found/);
+  });
+});
+
+describe('labels', () => {
+  const all = async (scope: Scope) => (await scope.invoke<{ projects: Project[] }>('drive/list-projects', {})).projects;
+  const update = (scope: Scope, p: Project, input: Record<string, unknown>) =>
+    scope.invoke<Project>('drive/update-project', { projectId: p.id, revision: p.revision, ...input });
+
+  it('keeps a project’s labels trimmed and each once whatever its case, in every read', async () => {
+    const { owner, member } = await world();
+    const hall = await newProject(owner.scope, { name: 'Hall', labels: [' house ', 'House', 'paint', 'Målning', 'MÅLNING'] });
+    expect(hall.labels).toEqual(['house', 'paint', 'Målning']);
+    const plain = await newProject(owner.scope, { name: 'Plain' });
+    expect(plain.labels).toEqual([]);
+    // Whoever reads the space reads them.
+    expect(Object.fromEntries((await all(member.scope)).map(p => [p.name, p.labels]))).toEqual({ Hall: ['house', 'paint', 'Målning'], Plain: [] });
+    expect((await member.scope.invoke<Project>('drive/get-project', { projectId: hall.id })).labels).toEqual(hall.labels);
+    expect((await owner.scope.invoke<ShoppingRead>('drive/shopping', {})).projects.find(p => p.id === hall.id)?.labels).toEqual(hall.labels);
+  });
+
+  it('replaces them all on an update that names them, and leaves them on one that does not', async () => {
+    const { owner, member } = await world();
+    const made = await newProject(owner.scope, { name: 'Hall', labels: ['house', 'paint'] });
+    const renamed = await update(owner.scope, made, { name: 'The hall' });
+    expect(renamed).toMatchObject({ labels: ['house', 'paint'], revision: 2 });
+    const fewer = await update(owner.scope, renamed, { labels: ['House'] });
+    expect(fewer).toMatchObject({ labels: ['House'], revision: 3 });
+    // As read: someone else's change is never saved over unseen, and who only reads may not label.
+    await expect(update(owner.scope, renamed, { labels: [] })).rejects.toThrow(/changed since/);
+    await expect(update(member.scope, fewer, { labels: [] })).rejects.toThrow();
+    expect((await all(owner.scope))[0]!.labels).toEqual(['House']);
+    expect((await update(owner.scope, fewer, { labels: [] })).labels).toEqual([]);
+  });
+
+  it('refuses an empty label, one too long, and too many', async () => {
+    const { owner } = await world();
+    const label = (n: number) => 'x'.repeat(n);
+    for (const labels of [['  '], [label(MAX_LABEL_LENGTH + 1)], Array.from({ length: MAX_LABELS + 1 }, (_, i) => `l${i}`)])
+      await expect(newProject(owner.scope, { name: 'X', labels })).rejects.toThrow();
+    expect((await newProject(owner.scope, { name: 'X', labels: [label(MAX_LABEL_LENGTH)] })).labels).toHaveLength(1);
+  });
+
+  it('compares the same letter written two ways as one', () => {
+    expect(distinctLabels(['caf\u00e9', 'cafe\u0301', ''])).toEqual(['caf\u00e9']);
+  });
+
+  it('gives the projects of an older space no labels and changes nothing else in them', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'projects-')); dirs.push(dir);
+    const open = (migrations: typeof driveMigrations) => {
+      const host = new SqliteScopeHost({ dir }); host.registerModule({ ...driveModule, migrations }); return host;
+    };
+    const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid()), s = scopeId.parse(ulid()), who = principalId.parse(ulid());
+    const before = open(driveMigrations.filter(m => m.version < '0037'));
+    await before.admin.createTenant(staff, { id: t, slug: 'home', name: 'Home' });
+    await before.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
+    await before.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'drive' });
+    await before.admin.activateScope(staff, t, s);
+    for (const role of ROLES) await before.admin.defineRole(staff, t, role);
+    await before.admin.assignRole(staff, { principalId: who, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
+    await before.getScope(who, t, s);
+    const db = (before as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...args: unknown[]): unknown; all(): Record<string, unknown>[] } } }).scopeDbFor(t, s);
+    db.prepare(`INSERT INTO drive_projects (id, name, description, notes, status, created_at, created_by, updated_at, updated_by, revision)
+      VALUES ('old', 'Old deck', 'From before', 'A note', 'paused', '2026-01-01T00:00:00.000Z', ?, '2026-02-01T00:00:00.000Z', ?, 4)`).run(who, who);
+    const old = db.prepare('SELECT * FROM drive_projects').all()[0]!;
+    expect(old).not.toHaveProperty('labels_json');
+    await before.close();
+
+    const after = open(driveMigrations);
+    const scope = await after.getScope(who, t, s);
+    const [read] = await all(scope);
+    expect(read).toMatchObject({ id: 'old', name: 'Old deck', description: 'From before', notes: 'A note', status: 'paused', revision: 4, updatedAt: '2026-02-01T00:00:00.000Z', labels: [] });
+    const now = (after as unknown as { scopeDbFor(t: string, s: string): typeof db }).scopeDbFor(t, s).prepare('SELECT * FROM drive_projects').all()[0];
+    expect(now).toEqual({ ...old, labels_json: '[]' });
+    expect((await update(scope, read!, { labels: ['house'] })).labels).toEqual(['house']);
+    await after.close();
   });
 });
 

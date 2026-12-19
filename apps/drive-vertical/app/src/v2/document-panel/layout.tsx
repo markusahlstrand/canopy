@@ -17,13 +17,16 @@ const watch = (notify: () => void) => {
 const narrow = () => matchMedia(NARROW).matches;
 
 /**
- * The page with the document panel beside it. Wide: the page keeps its place and its width gives way.
+ * The page with the document panel beside it. Wide: the page keeps its place and its width gives way,
+ * or, expanded, the panel lies over it and the page stays as it was underneath.
  * Narrow: the panel covers the screen, and what is behind it can neither be reached nor scrolled.
  */
 export function PanelLayout({ children }: { children: ReactNode }) {
-  const open = !!useDocPanel()?.target;
+  const panel = useDocPanel();
+  const open = !!panel?.target;
   const [width] = usePreviewWidth();
-  const covering = useSyncExternalStore(watch, narrow) && open;
+  const small = useSyncExternalStore(watch, narrow);
+  const covering = small && open;
   useEffect(() => {
     document.documentElement.classList.toggle('doc-cover', covering);
     const behind = [
@@ -41,7 +44,7 @@ export function PanelLayout({ children }: { children: ReactNode }) {
     };
   }, [covering]);
   return (
-    <div className="split">
+    <div className="split" data-full={(open && !small && panel?.mode === 'full') || undefined}>
       {children}
       {open && (
         <Suspense

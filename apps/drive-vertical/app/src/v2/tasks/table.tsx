@@ -3,13 +3,13 @@ import { createPortal } from 'react-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
-import type { TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { formatDay } from '../../schedule-dates';
 import { assigneeName } from '../../task-options';
 import { reads, useReads } from '../data';
 import { Check, Editor, editOf, validation, type TaskEditor } from './index';
 import type { Task, TaskSpace } from './model';
+import { sortRows, useCells, useLoadedRows, useNarrow } from './loaded-table';
 
 /** One task as a row: which space it is in, its steps, and a word on when it shows or where to buy it. */
 export type TaskTableRow = { s: TaskSpace; t: Task; steps: Task[]; show?: string | null };
@@ -42,8 +42,6 @@ export function TaskTable({
   const narrow = useNarrow();
   const rows: Row[] = given.map((r) => ({ ...r, id: keyOf(r) }));
   const byKey = new Map(rows.map((r) => [keyOf(r), r]));
-  const latest = useRef(rows);
-  latest.current = rows;
   const spaces = [...new Set(rows.map((r) => r.s))];
   // Names for people and projects come from reads the editor uses too; only the spaces that need them ask.
   const people = useReads(
@@ -70,33 +68,9 @@ export function TaskTable({
           : assigneeName(t.assignee, people.find((p) => p.space === s.space)?.data?.people ?? [], s.me),
   };
 
-  const [cells, setCells] = useState(new Map<string, { cell: HTMLElement; column: Key; key: string }>());
+  const { mount, draw } = useCells<Row, Key>();
   const [detail, setDetail] = useState<{ cell: HTMLElement; key: string } | null>(null);
-  const source = useMemo<TableSource<Row, Sort>>(
-    () => ({
-      read: async (query) => {
-        const entries = sorted(latest.current, query, names.current);
-        // No total: the table would print "N in all" under every section.
-        return { entries, next: null, total: null };
-      },
-      follow: async () => ({ entries: [], next: null, total: 0 }),
-    }),
-    [],
-  );
   const columns = useMemo<Column<Row, Sort>[]>(() => {
-    const mount = (column: Key) => (cell: HTMLElement, row: TaskTableRow) => {
-      const slot = cell.slot;
-      setCells((m) => new Map(m).set(slot, { cell, column, key: keyOf(row) }));
-      return {
-        update: (next: TaskTableRow) => setCells((m) => new Map(m).set(slot, { cell, column, key: keyOf(next) })),
-        unmount: () =>
-          setCells((m) => {
-            const next = new Map(m);
-            next.delete(slot);
-            return next;
-          }),
-      };
-    };
     const all: Column<Row, Sort>[] = [
       { key: 'done', label: 'Done', value: (r) => r.t.status, width: '2.75rem', mount: mount('done') },
       { key: 'title', label: 'Task', value: (r) => r.t.title, sort: 'title', priority: 1, mount: mount('title') },
@@ -120,22 +94,24 @@ export function TaskTable({
       setDetail({ cell, key: keyOf(row) });
       return { update: (next) => setDetail({ cell, key: keyOf(next) }), unmount: () => setDetail(null) };
     };
-    el.source ??= source;
-  }, [columns, source]);
+  }, [columns]);
 
-  // A changed set of rows (added, done, moved to another section) or changed text in a plain column
-  // reads again. Cells React draws follow the rows on their own.
+  // A changed set of rows (added, done, moved to another section) or changed text in a plain column.
   const signature = JSON.stringify(
     rows.map((r) => [keyOf(r), r.t.due, r.t.listId, r.t.projectId, r.t.assignee, names.current.where(r), names.current.who(r)]),
   );
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
-    void table.current?.reload();
-  }, [signature]);
+  useLoadedRows(
+    table,
+    (query) =>
+      sortRows(rows, query, {
+        title: (r) => r.t.title,
+        where: (r) => names.current.where(r),
+        assignee: (r) => names.current.who(r),
+        due: (r) => r.t.due ?? '',
+        space: (r) => r.s.site.name,
+      }),
+    signature,
+  );
 
   const active = editor.active;
   const open = rows.find((r) => active && !active.refusal && active.space === r.s && active.original.id === r.t.id);
@@ -152,17 +128,13 @@ export function TaskTable({
         label={label}
         paging="more"
       />
-      {[...cells.entries()].map(([slot, { cell, column, key }]) => {
+      {draw((column, key) => {
         const row = byKey.get(key);
         if (!row) return null;
-        return createPortal(
-          column === 'done' ? (
-            <Check space={row.s} task={row.t} />
-          ) : (
-            <Title row={row} editor={editor} open={key === expanded} where={names.current.where(row)} who={names.current.who(row)} />
-          ),
-          cell,
-          slot,
+        return column === 'done' ? (
+          <Check space={row.s} task={row.t} />
+        ) : (
+          <Title row={row} editor={editor} open={key === expanded} where={names.current.where(row)} who={names.current.who(row)} />
         );
       })}
       {detail &&
@@ -215,41 +187,4 @@ function Title(props: { row: TaskTableRow; editor: TaskEditor; open: boolean; wh
       {open ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
     </button>
   );
-}
-
-const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-function sorted(
-  rows: Row[],
-  query: TableQuery<Sort>,
-  names: { where(r: TaskTableRow): string; who(r: TaskTableRow): string },
-) {
-  if (!query.sort) return [...rows];
-  const text: Record<Sort, (r: TaskTableRow) => string> = {
-    title: (r) => r.t.title,
-    where: names.where,
-    assignee: names.who,
-    due: (r) => r.t.due ?? '',
-    space: (r) => r.s.site.name,
-  };
-  const of = text[query.sort];
-  const sign = query.order === 'desc' ? -1 : 1;
-  // Empty values last in either direction, so "no due date" never leads the list.
-  return [...rows].sort((a, b) => {
-    const x = of(a);
-    const y = of(b);
-    if (!x || !y) return x ? -1 : y ? 1 : 0;
-    return sign * collator.compare(x, y);
-  });
-}
-
-const phone = '(max-width: 690px)';
-function useNarrow() {
-  const [narrow, setNarrow] = useState(() => matchMedia(phone).matches);
-  useEffect(() => {
-    const query = matchMedia(phone);
-    const change = () => setNarrow(query.matches);
-    query.addEventListener('change', change);
-    return () => query.removeEventListener('change', change);
-  }, []);
-  return narrow;
 }
