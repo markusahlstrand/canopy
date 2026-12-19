@@ -1,11 +1,13 @@
 import { lazy, Suspense, useEffect, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { PREVIEW_WIDTH_VAR, clampPreviewWidth, usePreviewWidth } from '../../preview-resize';
 import { Loading } from '../loading';
+import { PageGuard } from '../page-guard';
+import { fetched } from '../../updated';
 import { useDocPanel } from './context';
 import './panel.css';
 
 // The panel's code (the viewers, the preview) is fetched when the first document is opened.
-const Panel = lazy(() => import('./panel'));
+const Panel = lazy(fetched(() => import('./panel')));
 
 /** Below this width there is no room beside the list, and the panel covers the screen instead. */
 const NARROW = '(max-width: 1099px)';
@@ -43,24 +45,42 @@ export function PanelLayout({ children }: { children: ReactNode }) {
       for (const element of behind) if (element) (element as HTMLElement).inert = false;
     };
   }, [covering]);
+  /** The panel's place while, or instead of, its code. */
+  const shell = (children: ReactNode, busy?: boolean) => (
+    <aside
+      className="documents doc-panel"
+      aria-label="Document"
+      aria-busy={busy}
+      style={{ [PREVIEW_WIDTH_VAR]: clampPreviewWidth(width) + 'px' } as CSSProperties}
+    >
+      <div className="doc-body">{children}</div>
+    </aside>
+  );
+  const opening = shell(<Loading as="detail">Loading document…</Loading>, true);
   return (
     <div className="split" data-full={(open && !small && panel?.mode === 'full') || undefined}>
       {children}
       {open && (
-        <Suspense
-          fallback={
-            <aside
-              className="documents doc-panel"
-              aria-label="Document"
-              aria-busy="true"
-              style={{ [PREVIEW_WIDTH_VAR]: clampPreviewWidth(width) + 'px' } as CSSProperties}
-            >
-              <Loading as="detail">Loading document…</Loading>
-            </aside>
+        <PageGuard
+          what="document"
+          resetKey={panel.target!.space + ' ' + panel.target!.fileId}
+          waiting={opening}
+          // Narrow, the panel covers the screen, so there must be a way out of it.
+          frame={(message) =>
+            shell(
+              <>
+                <wa-button size="small" appearance="outlined" onClick={() => panel.close()}>
+                  Close
+                </wa-button>
+                {message}
+              </>,
+            )
           }
         >
-          <Panel />
-        </Suspense>
+          <Suspense fallback={opening}>
+            <Panel />
+          </Suspense>
+        </PageGuard>
       )}
     </div>
   );

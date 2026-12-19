@@ -10,13 +10,15 @@ import { reads, REFUSED, useReads, type Result, type Space } from '../data';
 import { useInboxSpace, useMessageInbox } from '../inbox/inbox-state';
 import { navigate } from '../route';
 import { Loading } from '../ui';
+import { PageGuard } from '../page-guard';
+import { fetched } from '../../updated';
 import { accepted, ASK, activeRow, groupResults, leftOut, moved, SHORTEST, type Found, type Item, type Kind, type Page } from './results';
 import { apple } from './search-button';
 import { opensPalette, shortcutOf } from './shortcut';
 import './style.css';
 
 // Only someone who asks downloads the assistant.
-const AskPanel = lazy(() => import('./ask-panel'));
+const AskPanel = lazy(fetched(() => import('./ask-panel')));
 const askKeys = shortcutOf(apple, '↵');
 const icons: Record<Kind, typeof Search> = {
   page: PanelsTopLeft, document: FileText, task: CircleCheck, event: CalendarDays, person: User, organization: Building2, place: MapPin, conversation: MessagesSquare,
@@ -115,6 +117,8 @@ function Dialog({ onClose, spaces, pages, day, onOpen, conversation }: Props & {
             </h2>
             <Close onClose={close} />
           </div>
+          {/* Never by itself: the question and the conversation would go with the page. */}
+          <PageGuard what="assistant" auto={false} waiting={<Loading>Opening the assistant…</Loading>}>
           <Suspense fallback={<Loading>Opening the assistant…</Loading>}>
             <AskPanel
               conversation={conversation}
@@ -128,6 +132,7 @@ function Dialog({ onClose, spaces, pages, day, onOpen, conversation }: Props & {
               }}
             />
           </Suspense>
+          </PageGuard>
         </div>
       ) : (
         <Finder
