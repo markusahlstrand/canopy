@@ -209,3 +209,56 @@ test('a connected space opens beside the list the same way', async ({ page }) =>
   await expect(panel(page)).toContainText('studio@example.com');
   await expect(panel(page).getByRole('button', { name: 'Actions', exact: true })).toHaveCount(0);
 });
+
+test('with several rows ticked, Escape on a checkbox clears them before it closes the panel', async ({ page }, info) => {
+  test.skip(phone(info), 'A keyboard');
+  await mockDrive(page, list);
+  await open(page);
+  await link(page, 'Budget.xlsx').click();
+  await expect(title(page, 'Budget.xlsx')).toBeVisible();
+  const box = (name: string) => row(page, name).locator('wa-checkbox');
+  await box('Garden sketch').click();
+  await box('Winter reading').click();
+  const bar = page.locator('.selection-bar');
+  await expect(bar).toContainText('2 selected');
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test.describe('Trash from the panel', () => {
+  const trash = async (page: Page) => {
+    await link(page, 'Budget.xlsx').click();
+    await tab(page, 'Details').click();
+    await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+    await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
+  };
+
+  test('closes the panel and leaves focus in the list', async ({ page }) => {
+    const files = [...sampleFiles];
+    await mockDrive(page, { files: { root: files } });
+    await page.route('**/api/files/f4', (r) => {
+      if (r.request().method() !== 'DELETE') return r.fallback();
+      files.splice(files.findIndex((f) => f.id === 'f4'), 1);
+      return r.fulfill({ json: {} });
+    });
+    await open(page);
+    await trash(page);
+    await expect(panel(page)).toHaveCount(0);
+    await expect(link(page, 'Budget.xlsx')).toHaveCount(0);
+    expect(docIn(page)).toBeNull();
+    await expect(table(page).locator(':focus')).toHaveCount(1);
+  });
+
+  test('keeps the panel, and says so, when it fails', async ({ page }) => {
+    await mockDrive(page, { ...list, refuse: ['f4'] });
+    await open(page);
+    await trash(page);
+    await expect(page.getByRole('dialog', { name: 'Move to trash' }).getByRole('alert')).toContainText('You may not change this');
+    await expect(panel(page)).toBeVisible();
+    expect(docIn(page)).toBe('f4');
+  });
+});
