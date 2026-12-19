@@ -137,7 +137,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   await page.getByRole('link', { name: 'Spaces', exact: true }).click();
   await page.locator('.places').getByText('Studio', { exact: false }).click();
   await expect(page.getByText('June workshop')).toBeVisible();
-  await expect(page.getByRole('link', { name: /June workshop/ })).toContainText(/Jun 16|16 Jun/);
+  await expect(page.locator('.documents .item').filter({ hasText: 'June workshop' })).toContainText(/Jun 16|16 Jun/);
   await page.getByRole('link', { name: /June workshop/ }).focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/space=studio&file=0/);
@@ -171,8 +171,10 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
             read.operation === 'drive/list-folder' && read.input?.sort === 'updated_at' && read.input.order === 'desc',
         ),
   );
-  await page.locator('.documents wa-select').click();
-  await page.getByText('Newest first', { exact: true }).click();
+  const modified = page.getByRole('columnheader', { name: 'Modified' });
+  await expect(modified).toHaveAttribute('aria-sort', 'none');
+  await modified.getByRole('button').click();
+  await expect(modified).toHaveAttribute('aria-sort', 'descending');
   await sorted;
   await page.goBack();
   denied = true;
@@ -194,7 +196,7 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   await expect(page).toHaveURL(new RegExp('folder=' + id));
   await page.reload();
   await expect(page.getByRole('heading', { name })).toBeVisible();
-  await expect(page.getByText('No files', { exact: true })).toBeVisible();
+  await expect(page.getByText('This folder is empty. Drop files here or add them with New.')).toBeVisible();
   await page.getByRole('link', { name: 'Acceptance Drive' }).click();
   await expect(page.getByRole('link', { name, exact: true })).toBeVisible();
   await v2Menu(page);
@@ -268,10 +270,13 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   const folder = 'Paper ' + info.project.name;
   const name = 'Original-' + info.project.name + '.txt';
   const changed = 'Renamed-' + info.project.name + '.txt';
-  const click = async (label: string) => page.getByText(label, { exact: true }).first().click();
-  await click('New folder');
-  await page.getByLabel('New folder name').fill(folder);
-  await click('Create folder');
+  const choose = async (button: string, item: string) => {
+    await page.getByRole('button', { name: button, exact: true }).click();
+    await page.getByRole('menuitem', { name: item, exact: true }).click();
+  };
+  await choose('New', 'New folder');
+  await page.getByRole('dialog', { name: 'New folder' }).getByLabel('Folder name').fill(folder);
+  await page.getByRole('button', { name: 'Create folder' }).click();
   await page.getByRole('link', { name: folder, exact: true }).click();
   await page
     .locator('.documents input[type=file]')
@@ -282,19 +287,22 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
     transfer.items.add(new File(['Fold twice'], 'Instructions.txt', { type: 'text/plain' }));
     return transfer;
   });
-  await page.getByText(/Or drop files here/).dispatchEvent('drop', { dataTransfer });
+  await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer });
   await expect(page.getByRole('link', { name: /Instructions.txt/ })).toBeVisible();
   await page.getByRole('link', { name: new RegExp(name) }).click();
-  await click('Rename');
-  await page.getByLabel('Rename name').fill(changed);
-  await click('Save name');
+  await choose('Actions', 'Rename');
+  await page.getByRole('dialog', { name: 'Rename file' }).getByLabel('Name').fill(changed);
+  await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.getByRole('heading', { name: new RegExp(changed) })).toBeVisible();
-  await click('Trash');
-  await click('Move to trash');
+  await choose('Actions', 'Move to trash');
+  await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
   await page.locator('.documents nav').getByText('Acceptance Drive').click();
-  await click('View trash');
-  await page.locator('.row').filter({ hasText: changed }).getByText('Restore').click();
-  await expect(page.getByText(changed)).toHaveCount(0);
+  await choose('Actions for Acceptance Drive', 'View trash');
+  const trash = page.getByRole('dialog', { name: 'Trash' });
+  await trash.locator('.row').filter({ hasText: changed }).getByText('Restore').click();
+  await expect(trash.getByText(changed)).toHaveCount(0);
+  await trash.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByRole('button', { name: 'Actions for Acceptance Drive' })).toBeFocused();
   await page.getByRole('link', { name: folder, exact: true }).click();
   await expect(page.getByRole('link', { name: new RegExp(changed) })).toBeVisible();
 });
@@ -376,7 +384,11 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
   );
   await page.goto('/v2/documents?space=studio&folder=docs');
   await expect(page.getByText('Upload files')).toHaveCount(0);
-  await page.getByText('Who has access?').click();
+  const access = async () => {
+    await page.getByRole('button', { name: 'Actions for Invoices' }).click();
+    await page.getByRole('menuitem', { name: 'Who has access?' }).click();
+  };
+  await access();
   await expect(page.getByText(/You manage this space/)).toBeVisible();
   await expect(page.getByText('Inherited from Team')).toBeVisible();
   await expect(page.getByText(/Merle/)).toBeVisible();
@@ -390,7 +402,7 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
   manageOnly = true;
   refuseWrite = true;
   await page.reload();
-  await page.getByText('Who has access?').click();
+  await access();
   await expect(page.getByText('Alex Lane · Share only')).toBeVisible();
   await page.getByLabel('Share folder with').selectOption('alex');
   await page.getByText('Save access').click();
@@ -450,8 +462,9 @@ test('Keep and restore a version, then move to an explicit destination', async (
   page.once('dialog', (d) => d.accept());
   await page.getByText('Restore', { exact: true }).click();
   await expect(page.getByText('First draft')).toBeVisible();
-  await page.getByText('Move', { exact: true }).click();
-  await page.getByText(folder, { exact: true }).click();
+  await page.getByRole('button', { name: 'Actions', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Move', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Move file' }).getByText(folder, { exact: true }).click();
   await expect(page.getByText('Move ' + name + ' to Acceptance Drive / ' + folder)).toBeVisible();
   await page.getByText('Move here', { exact: true }).click();
   await page.getByRole('link', { name: folder, exact: true }).click();
@@ -484,7 +497,8 @@ test('A subfolder writer can open trash without root write access', async ({ pag
     return r.fulfill({ json: {} });
   });
   await page.goto('/v2/documents?space=home&folder=root');
-  await page.getByText('View trash').click();
+  await page.getByRole('button', { name: 'Actions for Home' }).click();
+  await page.getByRole('menuitem', { name: 'View trash' }).click();
   await expect(page.getByText('New folder')).toHaveCount(0);
   await expect(page.getByText('Upload files')).toHaveCount(0);
   await page.getByText('Restore', { exact: true }).click();
