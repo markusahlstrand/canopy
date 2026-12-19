@@ -14,7 +14,9 @@ import { ShellModel } from './shell-model';
  * it closes, focus returns to the menu button unless the selection moved it elsewhere.
  */
 class AppShell extends LitElement {
-  static override properties = { labels: { attribute: false } };
+  static override properties = { labels: { attribute: false }, covered: { type: Boolean } };
+  /** Something covers the page (a document panel on a narrow screen): the shell's own controls are out of reach too. */
+  declare covered: boolean;
   declare labels: { menu: string; close: string; sections: string };
   private model = new ShellModel();
   private wide = matchMedia('(min-width: 941px)');
@@ -33,6 +35,7 @@ class AppShell extends LitElement {
   };
   constructor() {
     super();
+    this.covered = false;
     this.labels = { menu: 'Open navigation', close: 'Close navigation', sections: 'Sections' };
   }
   static override styles = css`
@@ -227,7 +230,7 @@ class AppShell extends LitElement {
     const icon = (d: string) =>
       html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d=${d} /></svg>`;
     return html`<div class=${open ? 'frame open' : 'frame'}>
-        <header class="topbar" ?inert=${open}>
+        <header class="topbar" ?inert=${open || this.covered}>
           <button type="button" aria-label=${this.labels.menu} aria-expanded=${open} aria-controls="sidebar" @click=${this.open}>
             ${icon('M4 7h16M4 12h16M4 17h16')}
           </button>
@@ -235,7 +238,7 @@ class AppShell extends LitElement {
           <slot name="topbar-end"></slot>
         </header>
         <div class="veil" @click=${() => this.close(true)}></div>
-        <aside id="sidebar" tabindex="-1" @click=${this.onAsideClick}>
+        <aside id="sidebar" tabindex="-1" ?inert=${this.covered} @click=${this.onAsideClick}>
           <div class="head">
             <slot name="brand"></slot>
             <button type="button" class="close" aria-label=${this.labels.close} @click=${() => this.close(true)}>

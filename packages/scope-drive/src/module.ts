@@ -6,6 +6,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { allowS3Echo, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
+import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
@@ -1877,6 +1878,7 @@ const operations = {
   ...newestHandlers,
   ...automationHandlers,
   ...graphHandlers,
+  ...memorySearchHandlers,
   ...schedulingHandlers,
   ...taskWorkHandlers,
   ...projectHandlers(projectFolder),

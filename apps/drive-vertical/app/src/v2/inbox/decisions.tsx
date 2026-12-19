@@ -22,6 +22,7 @@ import {
   type Page,
   type Proposal,
 } from './approvals';
+import { claimSource, DocLink } from '../document-panel/context';
 import { useCurrentEvidence } from '../memory/current-evidence';
 import { Spellings } from '../memory/spellings';
 import './style.css';
@@ -131,9 +132,9 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
         {group.map((source) => (
           <div key={source.id}>
             {source.quote && !predicateById(source.predicate)?.sensitive && <small>“{source.quote}” </small>}
-            <a target="_blank" rel="noopener" href={evidence(space.site.slug, source.fileId)}>
+            <DocLink space={space} source={claimSource(source)} sources={group.map(claimSource)}>
               {source.fileName || 'Open evidence'}
-            </a>
+            </DocLink>
             {options.conflict && <small> · {source.validTime ?? 'date unknown'}</small>}
             {source.canWrite === false && <small> · Read only</small>}
           </div>
@@ -173,9 +174,9 @@ function Details({ row, space }: { row: Proposal; space: Space }) {
         · {d.flowName} · {shortDate(day)}
       </small>
       <div>
-        <a target="_blank" rel="noopener" href={evidence(d.space, d.fileId)}>
+        <DocLink space={space} source={{ fileId: d.fileId, versionId: d.versionId, name: d.fileName ?? undefined }}>
           {d.fileName || d.fileId}
-        </a>
+        </DocLink>
       </div>
       {row.actions.map((action, i) => (
         <div key={i} className="muted">

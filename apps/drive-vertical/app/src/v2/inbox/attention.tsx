@@ -1,3 +1,4 @@
+import { DocLink } from '../document-panel/context';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../api';
 import { spaceLink } from '../../space-navigation';
@@ -171,13 +172,9 @@ export function Attention({ visible }: { visible: Space[] }) {
                 <div className="grow">
                   <SpaceLabel space={space} /> · {d.flowName}
                   <div>
-                    <a
-                      target="_blank"
-                      rel="noopener"
-                      href={'/?' + new URLSearchParams({ site: d.space, file: d.fileId })}
-                    >
+                    <DocLink space={space} source={{ fileId: d.fileId, versionId: d.versionId, name: d.fileName ?? undefined }}>
                       {d.fileName || d.fileId}
-                    </a>{' '}
+                    </DocLink>{' '}
                     · Delivery failed. {typeof why === 'string' && why}
                   </div>
                   <OpenSpace space={space} /> and check Flows before retrying.

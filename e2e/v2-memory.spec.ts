@@ -138,7 +138,7 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
     await expect(page.getByText('robin@example.org', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('link', { name: 'Print order.pdf' }).first()).toHaveAttribute(
       'href',
-      /site=studio&file=doc/,
+      /space=studio&file=doc/,
     );
     await expect(page.getByText('Similar names in other spaces')).toBeVisible();
     await page.locator('.fact-value summary').first().click();

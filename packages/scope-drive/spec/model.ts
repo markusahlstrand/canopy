@@ -34,6 +34,8 @@ export * from './flow-graph.js';
 export * from './ontology.js';
 export * from './addresses.js';
 export * from './graph.js';
+export * from './memory-search.js';
+import { memorySearchInput, memorySearchResult } from './memory-search.js';
 export * from './names.js';
 import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
@@ -1260,6 +1262,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** What was read from a file: its open suggestions and what has been decided about them. */
   'drive/file-graph': {
     summary: 'Read the graph claims read from a file',
+    mcp: { description: "What Memory read in one document: the facts in it about people, companies and places, with their status, and the document's own fields (`readings`: date, number, total). Use it when asked what a document says, or for the file behind a fact from drive_search-memory." },
     permission: { key: 'drive:read', entity: 'file', idFrom: 'fileId' },
     input: z.object({ fileId: z.string() }),
     output: z.object({ claims: z.array(graphClaim), readings: z.array(documentReading), canWrite: z.boolean() }),
@@ -1268,6 +1271,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** Keep an earlier value as history, accept a current fact, or reject a suggestion. */
   'drive/decide-graph-claims': {
     summary: 'Accept, reject or keep earlier graph claims',
+    mcp: { description: 'Decide suggested Memory facts of one document: accept, reject, or keep as an earlier value. Only when the person asks for that decision. Take the claim ids and their `reviewToken`s (as `expected`) from drive_file-graph or drive_graph-suggestions.' },
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
       fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject', 'earlier']),
@@ -1283,6 +1287,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
   'drive/manage-address-aliases': {
     summary: 'Link, label or unlink address spellings in this space or undo a change',
+    mcp: { description: 'Say that two spellings in Memory are the same address, choose the spelling to show, or undo that. Only when the person asks for that change. Spellings and tokens come from drive_graph-entity with `profile: true`.' },
     permission: 'drive:write',
     input: z.object({ edit: z.discriminatedUnion('action', [
       z.object({ action: z.literal('undo'), changeId: z.string(), revision: z.string() }),
@@ -1296,6 +1301,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
   'drive/correct-graph-fact': {
     summary: 'Correct a fact from a document or undo a correction',
+    mcp: { description: 'Add, change or withdraw one Memory fact of a document, or undo that. Only when the person asks for that change. Claim ids and `editToken`s (as `expected`) come from drive_file-graph.' },
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
       fileId: z.string(),
@@ -1318,6 +1324,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
   'drive/remove-graph-entity': {
     summary: 'Remove an entity from Memory or undo its removal',
+    mcp: { description: 'Hide a person, company or place from Memory, or undo that. Only when the person asks for it. `expected` is the `removalToken` from drive_graph-entity with `profile: true`; to undo, the `undoId` this answered.' },
     permission: 'drive:write',
     input: z.object({ entityId: z.string(), expected: z.string(), undo: z.boolean().optional() }),
     output: z.object({ undoId: z.string().optional() }),
@@ -1326,6 +1333,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** The space's review queue: open statements from readable files, prioritized for review. */
   'drive/graph-suggestions': {
     summary: 'List open graph suggestions',
+    mcp: { description: 'The Memory facts of a space that wait for review: read from documents, confirmed by nobody. Use it when asked what there is to review, not to look somebody up.' },
     permission: 'drive:read',
     input: z.object({ limit: z.number().int().min(1).max(100).optional() }),
     output: z.object({ claims: z.array(graphClaim) }),
@@ -1334,8 +1342,10 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** One entity: what is known about it, which documents it is in, and who or what it connects to. */
   'drive/graph-entity': {
     summary: 'Read one graph entity with its claims and connections',
+    mcp: { description: 'Everything Memory has on one person, company or place, by the `id` drive_search-memory gave: its facts with quotes, the documents it appears in and who it is connected to. Pass `profile: true` for earlier and rejected values too: a fact with status `superseded` or `rejected` is not current.' },
     permission: 'drive:read',
-    input: z.object({ entityId: z.string(), depth: z.number().int().min(1).max(4).optional(), profile: z.boolean().optional() }),
+    input: z.object({ entityId: z.string(), depth: z.number().int().min(1).max(4).optional(),
+      profile: z.boolean().optional().describe('Also earlier and rejected values.') }),
     output: z.object({
       entity: graphEntity, claims: z.array(graphClaim), connections: z.array(graphConnection),
       appearances: z.array(graphClaim).optional(), removalToken: z.string().optional(),
@@ -1345,16 +1355,31 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** The people, companies and places the caller's readable documents name, for finding the ones that are the same. */
   'drive/graph-entities': {
     summary: 'List graph entities',
+    mcp: { description: "List the people, companies and places in a space's Memory, by type and name, to browse or count them. To find one by name use drive_search-memory. The list is cut at `limit`: while `truncated` is true, pass `nextCursor` as `cursor` for the rest." },
     permission: 'drive:read',
     input: z.object({
       limit: z.number().int().min(1).max(500).optional(),
-      facts: z.enum(['entity', 'document']).optional(), afterFacts: z.string().optional(),
+      facts: z.enum(['entity', 'document']).optional().describe('List decided facts instead, by what they are about. Continue those with `afterFacts`.'),
+      afterFacts: z.string().optional(),
+      cursor: z.string().max(1000).optional().describe('Continue the list: the `nextCursor` it answered. Not with `facts`.'),
     }),
     output: z.object({
       entities: z.array(graphEntitySummary), canMerge: z.boolean(),
+      /** Whether the list was cut, at `limit` or by how much one call reads, and where to go on. */
+      truncated: z.boolean().optional(), nextCursor: z.string().optional(),
       groups: z.array(factGroup).optional(), nextFacts: z.string().optional(), scanLimited: z.boolean().optional(),
     }),
     http: { method: 'GET', path: '/graph/entities' },
+  },
+  /**
+   * Find people, organisations and places by name or merged name, with what is known about each.
+   * In-scope only: an assistant asks it through `drive_search-memory`, over every space it may.
+   */
+  'drive/find-in-memory': {
+    summary: 'Find people, organizations and places in Memory by name',
+    permission: 'drive:read',
+    input: memorySearchInput,
+    output: memorySearchResult,
   },
   /**
    * Two or more entities are one: everything said about `mergeIds` moves to `entityId`, and their
@@ -1363,6 +1388,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/merge-graph-entities': {
     summary: 'Merge graph entities into one',
+    mcp: { description: 'Make two or more entries in Memory one, when they are the same person, company or place. It cannot be undone. Only when the person asks for that merge.' },
     permission: 'drive:write',
     input: z.object({ entityId: z.string(), mergeIds: z.array(z.string()).min(1).max(20), strictIds: z.boolean().optional() }),
     output: graphMergeResult,

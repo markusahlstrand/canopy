@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { GraphClaim } from '@canopy/scope-drive/spec/model';
 import { reads, useReads, type Space } from '../data';
-import { fileLink } from '../../file-links';
+import { claimSource, DocLink } from '../document-panel/context';
 import { dateLabel, label } from './evidence';
 import { useCorrection } from './corrections';
 
@@ -100,7 +100,9 @@ export function Employer({
               {prior.map((c) => (
                 <p key={c.id}>
                   {raw(c)} · {c.validTime ? dateLabel(c.validTime) : 'Document date unknown'} ·{' '}
-                  <a href={fileLink(c.fileId, space.site.slug)}>{c.fileName}</a>
+                  <DocLink space={space} source={claimSource(c)}>
+                    {c.fileName}
+                  </DocLink>
                 </p>
               ))}
               {prior.some((c) => !c.editToken) && <small>Write access is required on each source.</small>}
