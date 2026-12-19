@@ -2370,6 +2370,28 @@ describe('identifier holders', () => {
     expect((await w.vat(file.id)).status).toBe('rejected');
   });
 
+  it.each([true, false])('prefers a confirmed organization number over a pending VAT match (VAT first %s)', async (first) => {
+    const w = await setup();
+    const org = { subject: 'a', predicate: 'se:orgnr', object: { value: '0020000006' } };
+    const source = await w.upload(ulid() + '.txt');
+    await w.record(source, { ...reading('Copper Workshop'), claims: [org] });
+    await w.decide(source.id, [(await w.claims(source.id))[0]!.id], 'accept');
+    const pending = await w.vat((await w.add('Lilac Press')).id);
+    expect(id(pending)).toBe(w.b);
+    expect(pending.status).toBe('suggested');
+
+    const file = await w.upload(ulid() + '.txt');
+    const data = reading('Topaz Studio');
+    if (first) data.claims.push(org);
+    else data.claims.unshift(org);
+    await w.record(file, data);
+    const rows = await w.claims(file.id);
+    expect(rows.map(c => c.predicate).sort()).toEqual(['address', 'se:orgnr', 'vatID']);
+    expect(rows.every(c => id(c) === w.a)).toBe(true);
+    expect(rows.find(c => c.predicate === org.predicate)?.decidedBy).toBe('auto:corroborates');
+    expect((await w.vat(pending.fileId)).status).toBe('suggested');
+  });
+
   it.each([[true, false], [false, false], [true, true], [false, true]])(
     'keeps a new organization pending for different confirmed holders (VAT first %s, existing conflict %s)',
     async (first, legacy) => {

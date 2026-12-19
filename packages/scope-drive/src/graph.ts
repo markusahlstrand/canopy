@@ -792,12 +792,12 @@ export const graphHandlers = {
       if (confirmed.size > 1) {
         for (const c of identities.keys()) disagreements.add(c);
         id = exact;
+      } else if (identities.size) {
+        // Even an explicit decision to keep the profile separate (undefined)
+        // takes precedence over a pending match on another key.
+        id = identities.values().next().value;
       } else for (const c of keys) {
         if ('ref' in c.object) continue;
-        if (identities.has(c)) {
-          id = identities.get(c);
-          break;
-        }
         const candidate = ctx.sql.query<{ id: string }>(
           `SELECT e.id FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
             WHERE c.subject_type = 'entity' AND c.predicate = ? AND c.object_value = ? AND c.status IN ('suggested', 'accepted')
