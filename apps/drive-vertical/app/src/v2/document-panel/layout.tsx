@@ -69,9 +69,11 @@ export function PanelLayout({ children }: { children: ReactNode }) {
           frame={(message) =>
             shell(
               <>
-                <wa-button size="small" appearance="outlined" onClick={() => panel.close()}>
-                  Close
-                </wa-button>
+                <div>
+                  <wa-button size="small" appearance="outlined" onClick={() => panel.close()}>
+                    Close
+                  </wa-button>
+                </div>
                 {message}
               </>,
             )
