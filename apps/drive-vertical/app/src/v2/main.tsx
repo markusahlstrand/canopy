@@ -172,7 +172,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
                   <Suspense fallback={<SectionLoading section={name} />}>
-                    <Section visible={visible} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
+                    <Section visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
                   </Suspense>
                 </RouteContext.Provider>
               </Active.Provider>

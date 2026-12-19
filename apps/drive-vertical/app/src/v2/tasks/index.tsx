@@ -586,6 +586,7 @@ function MyDayColumns({
 
 export default function TaskSection({
   visible: spaces,
+  filter,
   day,
   agenda,
 }: { agenda?: (spaces: Space[]) => { main: React.ReactNode; side: React.ReactNode } } & SectionProps) {
@@ -619,7 +620,7 @@ export default function TaskSection({
       {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
       {!agenda && <Tabs />}
       <Additions>
-        {subview && <Workspace visible={visible} editor={editor} day={day} />}
+        {subview && <Workspace visible={visible} filter={filter} editor={editor} day={day} />}
       </Additions>
       {agenda ? (
         <MyDayColumns parts={agenda(visible.filter((s) => s.settings || s.loading))}>

@@ -8,7 +8,7 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
 import { Queue, type Change, type Space } from '../data';
-import { Confirm, SidePanel, WriteStatus } from '../ui';
+import { Confirm, PageActions, SidePanel, WriteStatus } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { STATUS_NAMES } from '../../task-options';
 import type { TaskSpace } from './model';
@@ -162,6 +162,33 @@ export function Manage({ s, source }: { s: TaskSpace; source: Source }) {
     </>
   );
 }
+/** Where this person last started a project. Another person signed in here does not inherit it. */
+const LAST = 'canopy.v2.new-project';
+function lastUsed(spaces: TaskSpace[]) {
+  try {
+    const last = JSON.parse(localStorage.getItem(LAST) ?? 'null') as { slug?: string; viewer?: string } | null;
+    return spaces.find((s) => s.site.slug === last?.slug && s.space.viewer === last.viewer);
+  } catch {
+    return undefined;
+  }
+}
+/** One button for every space shown: the form asks which of them the project goes in. */
+export function NewProject({ spaces }: { spaces: TaskSpace[] }) {
+  const [form, setForm] = useState<Form>();
+  const writable = spaces.filter((s) => s.writable);
+  return (
+    <>
+      {!!writable.length && (
+        <PageActions>
+          <wa-button variant="brand" onClick={() => setForm(initial({ kind: 'project' }))}>
+            New project
+          </wa-button>
+        </PageActions>
+      )}
+      {form && <RecordForm spaces={spaces} initialForm={form} close={() => setForm(undefined)} />}
+    </>
+  );
+}
 export function ActionStatus({ s }: { s: TaskSpace }) {
   const [editing, setEditing] = useState<Pending>();
   const queue = actions(s.space);
@@ -214,23 +241,35 @@ function CorrectNote({
   );
 }
 function RecordForm({
-  s,
+  s: given,
+  spaces = [],
   initialForm,
   close,
   rejected,
 }: {
-  s: TaskSpace;
+  /** The space it is saved in. Without one the form asks, among the `spaces` this person may write in. */
+  s?: TaskSpace;
+  spaces?: TaskSpace[];
   initialForm: Form;
   close: () => void;
   rejected?: Pending;
 }) {
   const [f, set] = useState(initialForm);
   const [confirm, ask] = useState<'delete' | 'discard'>();
+  const [slug, choose] = useState<string>();
+  const writable = spaces.filter((s) => s.writable);
+  // With one space there is nothing to ask, once every space has said whether it can be written to.
+  const only = writable.length === 1 && !spaces.some((s) => s.loading) ? writable[0] : undefined;
+  const s = given ?? (slug ? writable.find((s) => s.site.slug === slug) : (lastUsed(writable) ?? only));
   const dirty = JSON.stringify(f) !== JSON.stringify(initialForm);
   useLeaveWarning(dirty);
   const { kind, row } = f.source;
   const save = (remove = false) => {
-    if (!s.writable) return;
+    if (!s?.writable) return;
+    if (!given)
+      try {
+        localStorage.setItem(LAST, JSON.stringify({ slug: s.site.slug, viewer: s.space.viewer }));
+      } catch {}
     if (rejected) actions(s.space).discard(rejected.id);
     run(s, f.name, operation(f, remove), remove ? undefined : f);
     close();
@@ -238,7 +277,22 @@ function RecordForm({
   const dates = projectDatesProblem(f.start || null, f.target || null);
   return (
     <SidePanel title={(row ? 'Edit ' : 'New ') + kind} onClose={() => (dirty ? ask('discard') : close())}>
-      <strong>{s.site.name}</strong>
+      {given || only ? (
+        <strong>{s?.site.name}</strong>
+      ) : (
+        <wa-select
+          label="Space"
+          placeholder="Choose space"
+          value={s?.site.slug ?? ''}
+          onChange={(e) => choose(value(e))}
+        >
+          {writable.map(({ site }) => (
+            <wa-option key={site.slug} value={site.slug}>
+              {site.name}
+            </wa-option>
+          ))}
+        </wa-select>
+      )}
       {rejected && <p role="alert">{rejected.error}</p>}
       <wa-input label="Name" value={f.name} onInput={(e) => set({ ...f, name: value(e) })} />
       {kind === 'list' && (
@@ -294,7 +348,7 @@ function RecordForm({
       <div className="tools">
         <wa-button
           variant="brand"
-          disabled={!dirty || !s.writable || !!dates || !f.name.trim() || (kind === 'store' && !f.types.length)}
+          disabled={!dirty || !s?.writable || !!dates || !f.name.trim() || (kind === 'store' && !f.types.length)}
           onClick={() => save()}
         >
           Save {kind}
@@ -312,7 +366,8 @@ function RecordForm({
           onClose={() => ask(undefined)}
           onConfirm={() => (confirm === 'delete' ? save(true) : close())}
         >
-          {s.site.name} · {f.name}
+          {s && s.site.name + ' · '}
+          {f.name}
         </Confirm>
       )}
     </SidePanel>
