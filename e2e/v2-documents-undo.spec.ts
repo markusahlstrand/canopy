@@ -1,6 +1,8 @@
 /** A file deleted at once with an Undo, a folder that is here before the storage has it, and a folder delete tried again. */
 import { expect, test, type Page } from '@playwright/test';
+import { deploy } from './deploy';
 import { change, mockDrive, sampleFiles, type Mock } from './documents-mock';
+import { v2Menu } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
 const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
@@ -45,6 +47,20 @@ test.describe('One file is deleted at once, with Undo', () => {
     await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
     expect(log.writes).toEqual([ASKED, DISMISSED]);
     await shot(page, 'undone');
+  });
+
+  test('a new version does not reload the offer away', async ({ page }) => {
+    await start(page);
+    await open(page);
+    await page.waitForLoadState('networkidle');
+    const state = await deploy(page);
+    await remove(page);
+    await expect(undo(page)).toBeVisible();
+    await v2Menu(page);
+    await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+    expect(state.loads).toBe(0);
+    await expect(undo(page)).toBeVisible();
   });
 
   test('by keyboard: focus goes to Undo, and back to the row', async ({ page }) => {

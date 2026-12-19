@@ -227,7 +227,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
       {/* Always there: a screen reader reads what is put into it. */}
       <div className="undo-notes" ref={region} role="status">
         {notes.map((note) => (
-          <div key={note.key} className="undo-note" data-note={note.key} data-error={note.error || undefined} role={note.error ? 'alert' : undefined}>
+          <div key={note.key} className="undo-note" data-note={note.key} data-holds-reload={note.phase === 'open' || undefined} data-error={note.error || undefined} role={note.error ? 'alert' : undefined}>
             <span>{note.text}</span>
             {note.phase === 'open' ? (
               <wa-button size="small" variant="brand" onClick={() => void undo(note)}>

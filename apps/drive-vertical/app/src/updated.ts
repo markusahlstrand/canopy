@@ -64,9 +64,15 @@ export function watchPage() {
   };
 }
 
-/** The app's drafts and pending writes all register a leave warning, so ask them as the browser would. */
+/**
+ * The app's drafts and pending writes all register a leave warning, so ask them as the browser would.
+ * `data-holds-reload` marks what leaving is safe for but a reload would take away, such as an offer of Undo.
+ */
 const nothingToLose = () =>
-  !sending && !holdsText() && window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  !sending &&
+  !holdsText() &&
+  !document.querySelector('[data-holds-reload]') &&
+  window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
 
 /** Whether Canopy, as served now, is another version than the one running. */
 async function published(): Promise<'new' | 'same' | 'unreachable'> {
