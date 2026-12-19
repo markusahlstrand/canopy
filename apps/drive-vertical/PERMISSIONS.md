@@ -93,6 +93,12 @@ shapes.
 | `drive/calendar` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/changes` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/clear-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/confirm-old-copies` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/copies-next` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/copies-to-check` | `drive:land-source` | the scope | `@canopy/scope-drive` |
+| `drive/copy-checked` | `drive:land-source` | the scope | `@canopy/scope-drive` |
+| `drive/copy-facts` | `drive:land-source` | the scope | `@canopy/scope-drive` |
+| `drive/copy-removed` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/correct-graph-fact` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/create-event` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/create-folder` | `drive:write` | one `folder`, id from `parentId` | `@canopy/scope-drive` |
@@ -136,6 +142,7 @@ shapes.
 | `drive/graph-entities` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/graph-entity` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/graph-suggestions` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/keep-copy-text` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/keep-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/land-message-changes` | `drive:land-messages` | the scope | `@canopy/scope-drive` |
 | `drive/land-source-change` | `drive:land-source` | the scope | `@canopy/scope-drive` |
@@ -164,9 +171,11 @@ shapes.
 | `drive/message-sources` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/move-file` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH folders — where the file is going and where it is leaving | `@canopy/scope-drive` |
 | `drive/move-folder` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH parents — the destination and the one being left | `@canopy/scope-drive` |
+| `drive/old-copies` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/people-access` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/plugin-source` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/receive-mail` | `drive:receive-mail` | the scope | `@canopy/scope-drive` |
+| `drive/recheck-copies` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-file-origin` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/record-flow-delivery` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-graph-suggestions` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
@@ -174,6 +183,7 @@ shapes.
 | `drive/record-person` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/record-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/release-copy` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/release-model-usage` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/remove-graph-entity` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/remove-message-source` | `drive:read-messages` | one `message_source`, resolved in the handler: only a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |

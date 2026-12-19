@@ -100,6 +100,14 @@ test.describe('Deleting says what is lost', () => {
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
   });
 
+  test('a file whose copy Canopy has let go of', async ({ page }) => {
+    await mockDrive(page, { source: storage, files: { docs: [{ ...sampleFiles[3]!, current_version_id: 'v1', source: 'external' }] }, unsent: ['f4'] });
+    await open(page);
+    await menu(page, 'Budget.xlsx');
+    await choose(page, 'Delete');
+    await expect(dialog(page)).toContainText('Canopy holds no copy, so nothing is kept.');
+  });
+
   test('a file without a copy, and cancelling', async ({ page }) => {
     const log = await mockDrive(page, { source: storage, unsent: ['f4'] });
     await open(page);
@@ -412,6 +420,33 @@ test.describe('In the panel beside the list', () => {
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
     await tab(page, 'Comments').click();
     await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
+  });
+
+  test('a document whose copy Canopy has let go of: what its history says, and the panel closes on a delete, with Undo', async ({ page }) => {
+    const gone = { ...sampleFiles[3]!, current_version_id: 'v-f4', source: 'external' };
+    const { log } = await start(page, { files: { docs: [gone] } });
+    await expect(panel(page)).toContainText('Opening it from there is not possible yet.');
+    await tab(page, 'Versions').click();
+    const history = panel(page).getByRole('group', { name: 'Versions' });
+    await expect(history).toContainText('Stored in this space’s source');
+    await expect(history).toContainText('Content removed from Canopy. Only its date and size are left.');
+    await expect(history.getByRole('link')).toHaveCount(0);
+    await expect(history.getByRole('button', { name: /Keep|Restore/ })).toHaveCount(0);
+    await inPanel(page, 'Delete');
+    await expect(page.locator('.undo-notes')).toContainText('“Budget.xlsx” is being deleted from the storage.');
+    await expect(panel(page)).toHaveCount(0);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+    expect(log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-after-undo ']);
+    await page.locator('.undo-notes').getByRole('button', { name: 'Undo' }).click();
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+  });
+
+  test('an earlier version whose content is gone is not said to be in the storage', async ({ page }) => {
+    await mockDrive(page, { source: storage, files: { docs: [{ ...sampleFiles[3]!, current_version_id: 'v-f4', source: 'external' }] } });
+    await page.goto('/v2/documents?space=home&folder=docs&doc=f4&in=home&v=old-f4');
+    await expect(panel(page)).toContainText('A newer version of this document exists');
+    await expect(panel(page)).toContainText('Content removed from Canopy. Only its date and size are left.');
+    await expect(panel(page)).not.toContainText('Opening it from there');
   });
 
   test('a delete that failed says so there, and the document stays', async ({ page }) => {

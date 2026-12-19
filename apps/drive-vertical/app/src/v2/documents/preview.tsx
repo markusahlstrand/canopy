@@ -8,6 +8,7 @@ import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../ui';
 import { useActive, type Space } from '../data';
 import { findQuote } from './quote';
+import { elsewhere } from '../../version-content';
 registerImageViewer();
 type Props = { file: File; version: FileVersion; space: Space; /** Text to find and mark in a text document: the quote a fact rests on. */ mark?: string };
 /** The text with the first place `quote` occurs marked. Else as it is. */
@@ -93,7 +94,8 @@ export function Preview(props: Props) {
   const { file, version, space } = props;
   const src = versionContentUrl(file.id, version.id, space.site.slug);
   const mime = version.mime.split(';')[0]!.toLowerCase().trim();
-  if (version.source !== 'blob') return <p>External version. Open the source in v1.</p>;
+  if (version.source === 'removed') return <p>{elsewhere(version.source)}</p>;
+  if (version.source !== 'blob') return <p>This file’s content is in this space’s source. Opening it from there is not possible yet.</p>;
   return (
     <div className="panel preview">
       <div className="tools">

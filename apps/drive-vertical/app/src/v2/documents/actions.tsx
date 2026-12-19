@@ -268,17 +268,21 @@ export function Delete({
   confirm: (seen: Seen) => void;
 }) {
   const folders = items.filter((item) => !('folder_id' in item));
+  // A file without a version was never copied here, so it need not be asked about.
+  const asked = items.filter((item) => 'folder_id' in item && item.current_version_id);
   const { counting, data, error } = useContents(
     space,
     folders.map((folder) => folder.id),
+    asked.map((file) => file.id),
     attempt,
   );
   // Folders the storage has never had: nothing is asked of it.
   const here = !!data?.length && folders.length === items.length && data.every((held) => held.here && !held.files);
-  const sum = (key: 'files' | 'folders' | 'copies') => (data ?? []).reduce((total, held) => total + held[key], 0);
+  const held = data?.slice(0, folders.length) ?? [];
+  const sum = (key: 'files' | 'folders' | 'copies') => held.reduce((total, folder) => total + folder[key], 0);
   const inside = [sum('files') && count(sum('files'), 'file'), sum('folders') && count(sum('folders'), 'folder')].filter(Boolean);
   const files = items.length - folders.length + sum('files');
-  const copies = items.filter((item) => 'folder_id' in item && item.current_version_id).length + sum('copies');
+  const copies = (data ?? []).reduce((total, { copies }) => total + copies, 0);
   const one = items.length === 1;
   const what = one ? `“${items[0]!.name}”` : count(items.length, 'item');
   return (
@@ -303,7 +307,7 @@ export function Delete({
       </p>
       )}
       {note && <p>{note}</p>}
-      {counting && <p role="status">Counting what is in {folders.length === 1 ? 'the folder' : 'the folders'}…</p>}
+      {counting && folders.length > 0 && <p role="status">Counting what is in {folders.length === 1 ? 'the folder' : 'the folders'}…</p>}
       {error && <p role="alert">{error}</p>}
       {data && files > 0 && (
         <p>

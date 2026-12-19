@@ -44,6 +44,8 @@ import {
   updateEventInput, updateTaskInput, updateTaskListInput,
 } from './scheduling.js';
 export * from './shopping.js';
+export * from './copies.js';
+import { copyOperations } from './copies.js';
 export * from './task-work.js';
 import { addTaskNoteInput, linkTaskInput, reorderStepsInput, taskActivity, taskActivityPage, taskLink } from './task-work.js';
 export * from './projects.js';
@@ -717,6 +719,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ folderId: z.string(), refresh: folderRefresh.nullable() }),
     emits: { entity: 'folder', entityIdFrom: 'folderId', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['folderId'] },
   },
+  ...copyOperations,
   /**
    * Mail forwarded to the space's address (#357), one mail-in change per call. Only the address's
    * own connection holds this key; `mailInChange` parses the whole change in the handler.

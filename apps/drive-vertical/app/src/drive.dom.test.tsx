@@ -814,7 +814,7 @@ describe('preview shows what the version actually is', () => {
     ]);
     for (const link of links) expect(link.getAttribute('download')).toBe('photo.png');
     expect(within(panel).getByText('current')).toBeTruthy();
-    expect(within(panel).getByText('in a connected source')).toBeTruthy();
+    expect(within(panel).getByText('Stored in this space’s source')).toBeTruthy();
   });
 
   it('renders an image inline and a download for its bytes', async () => {

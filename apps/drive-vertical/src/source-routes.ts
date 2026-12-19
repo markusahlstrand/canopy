@@ -4,10 +4,12 @@ import { z } from 'zod';
 import { connectionId as connectionIdSchema, type ScopeId, type TenantId } from '@substrat-run/contracts';
 import type { FetchLike, ScopeStub } from '@substrat-run/kernel';
 import { bindConnection, ConnectionRequestError, listBindings, syncConnections, unbindConnection, upsertConnection, type ConnectionRelayAccess } from '@substrat-run/vertical-host';
+import { connectorOf } from './connector-list.js';
 import { A3docSignInRefusedError, a3docSecret, A3DOC_VERTICAL_PROVIDER, mfaCompletionOf, newSessionKey, signInToA3doc, type A3docLogin } from '@canopy/connector-a3docs';
 import { qontoSecret, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
 import { MAX_BACKUP_FOLDERS, s3Secret, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
 import { TAKEN_RETRY_MS, UNTAKEN_RETRY_MS } from '@canopy/scope-drive';
+import { oldCopies, type OldCopies } from '@canopy/scope-drive/spec/model';
 
 export interface DriveSource { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string }
 
@@ -184,6 +186,8 @@ export function mountSource<E extends Env>(
     if (replaced) {
       await relayed(() => unbindConnection({ ...access, connectionId: connectionIdSchema.parse(replaced.connectionId), unboundBy: principal }));
     }
+    // The backup folders may come back changed; `record-source` says it again once they are.
+    if (prior && backup) await scope.invoke('drive/recheck-copies', {});
     let bound: Awaited<ReturnType<typeof bindConnection>>;
     try {
       bound = await relayed(() => bindConnection({ ...access, connectionId, options: { folder, ...(backup ? { backup } : {}) }, boundBy: principal }));
@@ -213,22 +217,59 @@ export function mountSource<E extends Env>(
   /**
    * An S3 space's backup folders: only files under them are copied into Canopy's storage. The
    * binding is made again with the new list (the connector checks it); its sync state stays, and the
-   * next pass copies what a newly backed-up folder holds. A folder no longer backed up keeps the
-   * copies that still match the bucket, until the bucket's file changes.
+   * next pass copies what a newly backed-up folder holds. The copies of one no longer backed up are
+   * removed once the bucket has confirmed them and, for those from before this, once the person has
+   * agreed to the count they saw (`remove`). Where a file can't be opened from the bucket yet, they stay.
    */
   app.put('/api/source/backup', async (c) => {
     const { scope, relay } = await resolve(c);
-    const body = await c.req.json().catch(() => null) as { backup?: unknown } | null;
-    const parsed = backupInput.safeParse(body?.backup);
+    const body = await c.req.json().catch(() => null) as { backup?: unknown; remove?: unknown } | null;
+    const parsed = backupInput.safeParse(body?.backup), seen = oldCopies.optional().safeParse(body?.remove);
+    if (!seen.success) throw new HTTPException(400, { message: 'Count the copies to remove first.' });
     if (!parsed.success) throw new HTTPException(400, { message: `Name up to ${MAX_BACKUP_FOLDERS} folders to back up.` });
     const { principal, source } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access');
     if (source?.provider !== S3_VERTICAL_PROVIDER) throw new HTTPException(409, { message: 'Only a space connected to an S3 bucket has backup folders.' });
     const access = relay();
+    // Nothing the storage confirmed for the old list may go on under the new one.
+    await scope.invoke('drive/recheck-copies', {});
     const bound = await relayed(() => bindConnection({
       ...access, connectionId: connectionIdSchema.parse(source.connectionId), options: { folder: source.folder, backup: parsed.data }, boundBy: principal,
     }));
+    // Again, for a check that was under way with the old list.
+    await scope.invoke('drive/recheck-copies', {});
+    const backup = backupOf(bound.options) ?? parsed.data;
+    // The copies shown before the folder was taken off the list. Changed since: they stay, and are counted again on the page.
+    if (seen.data) await scope.invoke('drive/confirm-old-copies', { keptIn: backup, seen: seen.data }).catch(() => undefined);
     background(c, syncConnections({ ...access, provider: source.provider }).catch(() => {}));
-    return c.json({ backup: backupOf(bound.options) ?? parsed.data });
+    return c.json({ backup });
+  });
+
+  /** The folders that keep a copy now, as the binding says; `['']` is everything, also where nothing can be read of it. */
+  const keptNow = async (access: SourceRelay, source: DriveSource) => {
+    const { bindings } = await relayed(() => listBindings(access));
+    return backupOf(bindings.find((b) => b.connectionId === source.connectionId)?.options) ?? [''];
+  };
+
+  /**
+   * What a cleanup would remove, counted and nothing more: outside the folders backed up now, or
+   * with `backup` outside those, before they are saved. `old: null` where copies can't be removed.
+   */
+  app.post('/api/source/copies/count', async (c) => {
+    const { scope, relay } = await resolve(c);
+    const { source } = await scope.invoke<{ source: DriveSource | null }>('drive/source-access');
+    if (!source || !connectorOf(source.provider).servesAgain) return c.json({ old: null } satisfies { old: OldCopies | null });
+    const asked = backupInput.optional().safeParse((await c.req.json().catch(() => null) as { backup?: unknown } | null)?.backup);
+    if (!asked.success) throw new HTTPException(400, { message: `Name up to ${MAX_BACKUP_FOLDERS} folders to back up.` });
+    return c.json(await scope.invoke<{ old: OldCopies | null }>('drive/old-copies', asked.data ? { keptIn: asked.data, all: true } : { keptIn: await keptNow(relay(), source) }));
+  });
+
+  /** A person saw the count and agreed. The sweeps do the rest, a few at a time. */
+  app.post('/api/source/copies/remove', async (c) => {
+    const { scope, relay } = await resolve(c);
+    const { source } = await scope.invoke<{ source: DriveSource | null }>('drive/source-access');
+    const seen = oldCopies.safeParse(await c.req.json().catch(() => null));
+    if (!source || !seen.success) throw new HTTPException(400, { message: 'Count the copies to remove first.' });
+    return c.json(await scope.invoke<{ confirmed: number }>('drive/confirm-old-copies', { keptIn: await keptNow(relay(), source), seen: seen.data }));
   });
 
   /** **Sync now**: poll this space's binding at once and say what the poll did. */

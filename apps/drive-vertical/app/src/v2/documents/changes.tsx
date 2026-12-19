@@ -5,6 +5,7 @@ import { Dialogs, Name, useDialog, type Item } from './actions';
 import type { Abilities } from './abilities';
 import { useUndo } from './undo';
 import { useWrite } from './write';
+import { elsewhere } from '../../version-content';
 
 export type SourceChange = Awaited<ReturnType<DriveClient['sourceChanges']>>['changes'][number];
 export type Contents = Awaited<ReturnType<DriveClient['folderContents']>>;
@@ -255,18 +256,25 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
   );
 }
 
-/** What these folders hold, counted before a person moves, renames or deletes them. */
-export function useContents(space: Space, folderIds: string[], attempt = 0) {
-  const ids = folderIds.join(' ');
+const FOLDER = 'folder:';
+/** What a folder or file holds. A file's version can outlive Canopy's copy of it, so the drive is asked where its content is. */
+async function contentsOf(client: DriveClient, id: string): Promise<Contents> {
+  if (id.startsWith(FOLDER)) return client.folderContents({ folderId: id.slice(FOLDER.length) });
+  const { version } = await client.getFile({ fileId: id });
+  return { files: 1, folders: 0, copies: version && !elsewhere(version.source) ? 1 : 0, objects: 1, here: false, seen: '' };
+}
+/** What these folders and files hold, counted before a person moves, renames or deletes them. */
+export function useContents(space: Space, folderIds: string[], fileIds: string[] = [], attempt = 0) {
+  const ids = [...folderIds.map((id) => FOLDER + id), ...fileIds].join(' ');
   const key = ids && `${attempt} ${ids}`;
   const [answer, set] = useState<{ key: string; data?: Contents[]; error?: string }>({ key: '' });
   useEffect(() => {
     if (!key) return;
     let gone = false;
     const client = space.client();
-    Promise.all(ids.split(' ').map((folderId) => client.folderContents({ folderId }))).then(
+    Promise.all(ids.split(' ').map((id) => contentsOf(client, id))).then(
       (data) => !gone && set({ key, data }),
-      () => !gone && set({ key, error: 'Could not count what is in the folder. Close this and try again.' }),
+      () => !gone && set({ key, error: folderIds.length ? 'Could not count what is in the folder. Close this and try again.' : 'Could not read whether Canopy holds a copy. Close this and try again.' }),
     );
     return () => {
       gone = true;

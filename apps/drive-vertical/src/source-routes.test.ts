@@ -39,6 +39,7 @@ function world(options: { manager?: boolean; prior?: DriveSource | null; backups
       case 'drive/source-access': return { principal: 'owner', source };
       case 'drive/source-sign-in': { const { attempt } = input as { attempt?: string }; return { attempt: attempt ?? 'attempt-1', valid: attempt === undefined || attempt === 'attempt-1' }; }
       case 'drive/record-source': return (source = { ...(input as DriveSource), boundAt: 'now' });
+      case 'drive/recheck-copies': return { ok: true };
       case 'drive/clear-source': source = null; return { ok: true };
     }
     throw new Error(operation);

@@ -1043,7 +1043,13 @@ export interface S3Login { provider: 'canopy.s3'; bucket: string; accessKeyId: s
 /** Connects the current space, or `selectedSite`: the create dialog connects a space it has not switched to yet. */
 export const connectSource = (login: SourceLogin | QontoLogin | S3Login, selectedSite = currentSite()) => call<DriveSource | SourceMfa>('/source', { method: 'PUT', body: JSON.stringify(login) }, selectedSite);
 /** Sets an S3 space's backup folders: only their files are copied into Canopy's storage. */
-export const setSourceBackup = (backup: string[]) => call<{ backup: string[] | null }>('/source/backup', { method: 'PUT', body: JSON.stringify({ backup }) });
+export const setSourceBackup = (backup: string[], remove?: OldCopies) => call<{ backup: string[] | null }>('/source/backup', { method: 'PUT', body: JSON.stringify({ backup, ...(remove ? { remove } : {}) }) });
+/** Copies a cleanup would remove; `earlier` are versions held nowhere else. */
+export type OldCopies = import('@canopy/scope-drive/spec/model').OldCopies;
+/** Counts them and removes nothing. `backup`: as if these were the backup folders. Null where copies can't be removed. */
+export const countCopies = (backup?: string[]) => call<{ old: OldCopies | null }>('/source/copies/count', { method: 'POST', body: JSON.stringify(backup ? { backup } : {}) });
+/** Agrees to remove exactly what was counted. */
+export const removeCopies = (seen: OldCopies) => call<{ confirmed: number }>('/source/copies/remove', { method: 'POST', body: JSON.stringify(seen) });
 export const disconnectSource = (selectedSite = currentSite()) => call<void>('/source', { method: 'DELETE' }, selectedSite);
 
 /** The space's mail address (#357), as the platform keeps it, beside what this drive has filed. */
