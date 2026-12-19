@@ -1,5 +1,5 @@
 import { Identifier } from '../memory/identifier';
-import { Corrections, EditFact, SourceActions } from '../memory/corrections';
+import { Corrections, EditFact, SourceActions, type Receipt } from '../memory/corrections';
 import { dateLabel, label } from '../memory/evidence';
 import { keptEarlier, predicateById } from '@canopy/scope-drive/spec/model';
 import { DocumentReadings } from '../../document-readings';
@@ -8,19 +8,22 @@ import { SourceNote } from './source';
 import { Actions } from './actions';
 import { abilities } from './abilities';
 import { timestamp } from './display';
-import { useRef, useState } from 'react';
+import { createContext, useContext, useRef, useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
 import { fileLink } from '../../file-links';
 import { reads, useRead, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
-import { useFileDraft } from './drafts';
-import { ReadError } from '../ui';
+import { useFileDraft, useKept } from './drafts';
+import { Loading, ReadError } from '../ui';
 import { Pages } from './pages';
 import { Preview } from './preview';
 import { useWrite } from './write';
 
-type Props = { space: Space } & Awaited<ReturnType<DriveClient['getFile']>>;
+export type Props = { space: Space } & Awaited<ReturnType<DriveClient['getFile']>>;
 type Details = Awaited<ReturnType<DriveClient['fileDetails']>>;
+
+/** True where a section has a tab to itself, as in the document panel, and so starts opened. */
+export const SectionsOpen = createContext(false);
 
 function Metadata({ space, file, details, canWrite }: Props & { details: Details }) {
   const { run, busy, status } = useWrite(space);
@@ -178,7 +181,8 @@ function Metadata({ space, file, details, canWrite }: Props & { details: Details
     </div>
   );
 }
-function Comments({ space, file }: Props) {
+export function Comments({ space, file }: Props) {
+  const opened = useContext(SectionsOpen);
   const { run, busy, status } = useWrite(space);
   const [draft, set] = useFileDraft(space, file.id, 'comment');
   const fileId = file.id;
@@ -205,7 +209,7 @@ function Comments({ space, file }: Props) {
     }
   }
   return (
-    <details className="panel">
+    <details className="panel" open={opened || undefined}>
       <summary>Comments</summary>
       <Pages space={space} label="comments" query={reads.listComments({ fileId, limit: 30, order: 'asc' })}>
         {(comment) => (
@@ -251,7 +255,8 @@ function Comments({ space, file }: Props) {
     </details>
   );
 }
-function Related({ space, file, canWrite }: Props) {
+export function Related({ space, file, canWrite }: Props) {
+  const opened = useContext(SectionsOpen);
   const fileId = file.id;
   const links = useRead(space, reads.fileTasks({ fileId }));
   const { run, status, busy } = useWrite(space);
@@ -259,9 +264,10 @@ function Related({ space, file, canWrite }: Props) {
   const writable = canWrite && links.data?.canWrite;
   return (
     <>
-      <details className="panel">
+      <details className="panel" open={opened || undefined}>
         <summary>Linked tasks</summary>
         <ReadError space={space} name="Linked tasks" error={links.error} />
+        {!links.data && links.loading && <Loading as="rows" rows={2}>Loading linked tasks…</Loading>}
         {links.data?.tasks.map((t) => (
           <div key={t.linkId} className="row">
             <span className="grow">
@@ -330,15 +336,11 @@ function TaskPicker({
     </div>
   );
 }
-export function FileView(props: Props) {
-  const { space, file, version, canWrite } = props;
+/** Who may do what here, where the file comes from, and what can be done with it. */
+export function FileIntro({ space, file, canWrite }: Props) {
   const fileId = file.id;
-  const graph = useRead(space, reads.fileGraph({ fileId }));
-  const [adding, add] = useState<{ fileId: string; versionId: string }>();
-  const editable = canWrite && graph.data?.canWrite && !graph.error && version;
   const details = useRead(space, reads.fileDetails({ fileId }));
   const source = useRead(space, reads.getSource());
-  const { run, busy, status } = useWrite(space);
   return (
     <>
       <div className="tools">
@@ -358,120 +360,172 @@ export function FileView(props: Props) {
       {abilities({ known: !source.error && !!source.data, canWrite, connection: source.data?.source ?? null }).rename && (
         <Actions item={file} space={space} />
       )}
-      {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
-      {!graph.error && version && (
-        <DocumentReadings
-          className="panel editor"
-          readings={graph.data?.readings?.filter((r) => r.versionId === version.id) ?? []}
-        />
-      )}
+    </>
+  );
+}
+
+export function FileReadings({ space, file, version }: Props) {
+  const graph = useRead(space, reads.fileGraph({ fileId: file.id }));
+  if (graph.error || !version) return null;
+  return (
+    <DocumentReadings
+      className="panel editor"
+      readings={graph.data?.readings?.filter((r) => r.versionId === version.id) ?? []}
+    />
+  );
+}
+
+/** Description, labels, category and the shown name. */
+export function FileInfo(props: Props) {
+  const { space, file } = props;
+  const opened = useContext(SectionsOpen);
+  const details = useRead(space, reads.fileDetails({ fileId: file.id }));
+  return (
+    <>
       <ReadError space={space} name="Details" error={details.error} />
-      <details className="panel">
+      <details className="panel" open={opened || undefined}>
         <summary>Details</summary>
+        {!details.data && details.loading && <Loading as="rows" rows={2}>Loading details…</Loading>}
         {details.data && <Metadata {...props} details={details.data} />}
       </details>
-      <details className="panel">
-        <summary>Versions</summary>
-        {status}
-        <Pages space={space} label="versions" query={reads.fileVersions({ fileId, limit: 20, order: 'desc' })}>
-          {(v) => (
-            <div key={v.id} className="row tools">
-              <div className="grow">
-                {v.id === version?.id ? 'Current · ' : ''}
-                {timestamp(v.created_at)}
-                <small>
-                  {v.created_by} · {v.size} bytes {v.keep ? ' · Kept' : ''}
-                </small>
-              </div>
-              {v.source === 'blob' && v.blob_ref && (
-                <>
-                  <a href={versionContentUrl(fileId, v.id, space.site.slug)} download={file.name}>
-                    Download
-                  </a>
-                  {canWrite && source.data?.source === null && v.id !== version?.id && (
-                    <wa-button
-                      disabled={busy}
-                      onClick={() =>
-                        window.confirm('Restore this version of ' + file.name + ' in ' + space.site.name + '?') &&
-                        run(['restore', v.id], (c) => c.restoreVersion({ fileId, versionId: v.id }))
-                      }
-                    >
-                      Restore
-                    </wa-button>
-                  )}
-                </>
-              )}
-              {canWrite && (
-                <wa-button
-                  disabled={busy}
-                  onClick={() =>
-                    run(['keep', v.id, !v.keep], (c) => c.keepVersion({ fileId, versionId: v.id, keep: !v.keep }))
-                  }
-                >
-                  {v.keep ? 'Stop keeping' : 'Keep'}
-                </wa-button>
-              )}
+    </>
+  );
+}
+
+export function FileVersions({ space, file, version, canWrite }: Props) {
+  const fileId = file.id;
+  const opened = useContext(SectionsOpen);
+  const source = useRead(space, reads.getSource());
+  const { run, busy, status } = useWrite(space);
+  return (
+    <details className="panel" open={opened || undefined}>
+      <summary>Versions</summary>
+      {status}
+      <Pages space={space} label="versions" query={reads.fileVersions({ fileId, limit: 20, order: 'desc' })}>
+        {(v) => (
+          <div key={v.id} className="row tools">
+            <div className="grow">
+              {v.id === version?.id ? 'Current · ' : ''}
+              {timestamp(v.created_at)}
+              <small>
+                {v.created_by} · {v.size} bytes {v.keep ? ' · Kept' : ''}
+              </small>
             </div>
-          )}
-        </Pages>
-      </details>
+            {v.source === 'blob' && v.blob_ref && (
+              <>
+                <a href={versionContentUrl(fileId, v.id, space.site.slug)} download={file.name}>
+                  Download
+                </a>
+                {canWrite && source.data?.source === null && v.id !== version?.id && (
+                  <wa-button
+                    disabled={busy}
+                    onClick={() =>
+                      window.confirm('Restore this version of ' + file.name + ' in ' + space.site.name + '?') &&
+                      run(['restore', v.id], (c) => c.restoreVersion({ fileId, versionId: v.id }))
+                    }
+                  >
+                    Restore
+                  </wa-button>
+                )}
+              </>
+            )}
+            {canWrite && (
+              <wa-button
+                disabled={busy}
+                onClick={() =>
+                  run(['keep', v.id, !v.keep], (c) => c.keepVersion({ fileId, versionId: v.id, keep: !v.keep }))
+                }
+              >
+                {v.keep ? 'Stop keeping' : 'Keep'}
+              </wa-button>
+            )}
+          </div>
+        )}
+      </Pages>
+    </details>
+  );
+}
+
+/** What was read from the document as facts, with the ways to correct them. */
+export function FileFacts({ space, file, version, canWrite }: Props) {
+  const fileId = file.id;
+  const opened = useContext(SectionsOpen);
+  const graph = useRead(space, reads.fileGraph({ fileId }));
+  const [adding, add] = useState<{ fileId: string; versionId: string }>();
+  const editable = canWrite && graph.data?.canWrite && !graph.error && version;
+  const receipts = useKept<Receipt>(space, fileId);
+  return (
+    <details className="panel" open={opened || undefined}>
+      <summary>Facts from this document</summary>
+      <Corrections key={fileId} held={receipts}>
+        <ReadError space={space} name="Graph" error={graph.error} />
+        {adding && adding.fileId === fileId ? (
+          <EditFact
+            space={space}
+            {...adding}
+            stale={!editable || adding.versionId !== editable.id}
+            close={() => add(undefined)}
+          />
+        ) : (
+          editable && (
+            <div className="fact-actions">
+              <wa-button
+                size="small"
+                appearance="outlined"
+                onClick={() => add({ fileId, versionId: editable.id })}
+              >
+                Add a fact
+              </wa-button>
+            </div>
+          )
+        )}
+        {!graph.data && graph.loading && <Loading as="rows" rows={2}>Loading facts…</Loading>}
+        {!adding && graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
+        {graph.data?.claims.map((claim) => {
+          return (
+            <div className="document-fact" key={claim.id}>
+              <strong>
+                {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate}{' '}
+                {label(claim.object)}
+              </strong>
+              <small>
+                {keptEarlier(claim)
+                  ? 'Was true earlier'
+                  : claim.status === 'accepted' && claim.extractedBy.startsWith('manual:')
+                    ? 'Added by a person'
+                    : claim.status}{' '}
+                · {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
+              </small>
+              <details className="source-details">
+                <summary>Source details</summary>
+                {claim.quote && !predicateById(claim.predicate)?.sensitive && <q>{claim.quote}</q>}
+                <small>
+                  Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
+                </small>
+              </details>
+              <Identifier space={space} claim={claim} writable={!!editable && !!claim.editToken} />
+              {editable && <SourceActions space={space} claim={claim} />}
+            </div>
+          );
+        })}
+      </Corrections>
+    </details>
+  );
+}
+
+export function FileView(props: Props) {
+  const { space, file, version } = props;
+  return (
+    <>
+      <FileIntro {...props} />
+      {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
+      <FileReadings {...props} />
+      <FileInfo {...props} />
+      <FileVersions {...props} />
       <Access inherited space={space} id={file.folder_id} />
       <Comments {...props} />
       <Related {...props} />
-      <details className="panel">
-        <summary>Facts from this document</summary>
-        <Corrections key={fileId}>
-          <ReadError space={space} name="Graph" error={graph.error} />
-          {adding && adding.fileId === fileId ? (
-            <EditFact
-              space={space}
-              {...adding}
-              stale={!editable || adding.versionId !== editable.id}
-              close={() => add(undefined)}
-            />
-          ) : (
-            editable && (
-              <div className="fact-actions">
-                <wa-button
-                  size="small"
-                  appearance="outlined"
-                  onClick={() => add({ fileId, versionId: editable.id })}
-                >
-                  Add a fact
-                </wa-button>
-              </div>
-            )
-          )}
-          {!adding && graph.data && !graph.data.claims.length && <p>No facts from this document</p>}
-          {graph.data?.claims.map((claim) => {
-            return (
-              <div className="document-fact" key={claim.id}>
-                <strong>
-                  {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate}{' '}
-                  {label(claim.object)}
-                </strong>
-                <small>
-                  {keptEarlier(claim)
-                    ? 'Was true earlier'
-                    : claim.status === 'accepted' && claim.extractedBy.startsWith('manual:')
-                      ? 'Added by a person'
-                      : claim.status}{' '}
-                  · {claim.validTime ? dateLabel(claim.validTime) : 'Document date unknown'}
-                </small>
-                <details className="source-details">
-                  <summary>Source details</summary>
-                  {claim.quote && !predicateById(claim.predicate)?.sensitive && <q>{claim.quote}</q>}
-                  <small>
-                    Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
-                  </small>
-                </details>
-                <Identifier space={space} claim={claim} writable={!!editable && !!claim.editToken} />
-                {editable && <SourceActions space={space} claim={claim} />}
-              </div>
-            );
-          })}
-        </Corrections>
-      </details>
+      <FileFacts key={file.id} {...props} />
     </>
   );
 }

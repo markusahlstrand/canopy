@@ -6,7 +6,12 @@ import { url } from '../documents/links';
 import { linkKey, readTarget, sameTarget, withTarget, type DocTarget } from './address';
 
 /** A document a fact or a suggestion came from. The name and quote are shown, never put in the address. */
-export type DocSource = DocTarget & { name?: string; quote?: string };
+export type DocSource = DocTarget & {
+  name?: string;
+  quote?: string;
+  /** One of the files in a list, not a source of a fact: stepping is between files. */
+  listed?: boolean;
+};
 export type DocSourceIn = Omit<DocSource, 'space'>;
 
 /** What a fact says about where it came from, without a quote a person marked as sensitive. */
@@ -30,7 +35,25 @@ type Panel = {
   current?: DocSource;
   open: (source: DocSource, among?: DocSource[], from?: HTMLElement | null) => void;
   close: () => void;
+  /** A list's files, taken as the ones to step between if the open document is one of them (after a reload). */
+  offer: (files: DocSource[]) => void;
+  /** Beside the page, or over all of it. Narrow windows always cover the screen. */
+  mode: Mode;
+  setMode: (mode: Mode) => void;
 };
+type Mode = 'split' | 'full';
+// The same choice as v1's preview, kept on this device.
+const MODE_KEY = 'canopy.previewMode';
+function storedMode(): Mode {
+  try {
+    return localStorage.getItem(MODE_KEY) === 'full' ? 'full' : 'split';
+  } catch {
+    return 'split';
+  }
+}
+/** A half-filled fact form lives in the panel only, so leaving its document asks first. */
+const mayLeave = () =>
+  !document.querySelector('.doc-panel .fact-form') || window.confirm('Discard the unfinished fact?');
 const PanelContext = createContext<Panel | null>(null);
 /** Null where no panel is mounted, so a link there is a plain link to the document's page. */
 export const useDocPanel = () => useContext(PanelContext);
@@ -50,14 +73,31 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
   const opener = useRef<{ element: HTMLElement | null; key: string }>({ element: null, key: '' });
   const key = target && linkKey(target);
 
+  const [mode, keepMode] = useState(storedMode);
+  const setMode = useCallback((next: Mode) => {
+    keepMode(next);
+    try {
+      localStorage.setItem(MODE_KEY, next);
+    } catch {
+      /* storage unavailable: kept for this visit */
+    }
+  }, []);
+  const offer = useCallback<Panel['offer']>((files) => {
+    const now = readTarget(readLocation().query);
+    if (now && files.some((f) => sameTarget(f, now))) setAmong(files);
+  }, []);
+
   const open = useCallback<Panel['open']>((source, set, from) => {
-    const opened = !!readTarget(readLocation().query);
+    const before = readTarget(readLocation().query);
+    const opened = !!before;
+    if (before && !sameTarget(before, source) && !mayLeave()) return;
     opener.current = opened && !from ? opener.current : { element: from ?? null, key: linkKey(source) };
     setAmong(set ?? [source]);
     const next = withTarget(here(), source);
     if (next !== here()) setAddress(next, opened, opened ? history.state : { [arrived]: true });
   }, []);
   const close = useCallback(() => {
+    if (!mayLeave()) return;
     // An entry this panel made is stepped back out of, so Back is not left with a panel that is gone.
     if (history.state?.[arrived]) history.back();
     else setAddress(withTarget(here(), null), true);
@@ -92,8 +132,9 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
 
   const value = useMemo<Panel>(() => {
     const sources = among.length ? among : target ? [target] : [];
-    return { spaces, target, sources, current: sources.find((s) => sameTarget(s, target)), open, close };
-  }, [spaces, target, among, open, close]);
+    const current = sources.find((s) => sameTarget(s, target));
+    return { spaces, target, sources, current, open, close, offer, mode, setMode };
+  }, [spaces, target, among, open, close, offer, mode, setMode]);
   return <PanelContext.Provider value={value}>{children}</PanelContext.Provider>;
 }
 
@@ -106,11 +147,14 @@ export function DocLink({
   space,
   source,
   sources,
+  current,
   children,
 }: {
   space: Space;
   source: DocSourceIn;
   sources?: DocSourceIn[];
+  /** This is the document the panel shows. */
+  current?: boolean;
   children: ReactNode;
 }) {
   const panel = useDocPanel();
@@ -119,6 +163,7 @@ export function DocLink({
     <a
       href={url(space, 'file', source.fileId)}
       data-doc-link={linkKey({ space: slug, fileId: source.fileId })}
+      aria-current={current || undefined}
       onClick={(e) => {
         if (!panel || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();

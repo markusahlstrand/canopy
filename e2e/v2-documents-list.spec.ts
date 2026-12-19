@@ -7,7 +7,7 @@ const selected = (page: Page) => page.locator('.documents-table').getByRole('row
 const link = (page: Page, name: string) => page.getByRole('link', { name: new RegExp(name) });
 /** The part of a row that is not the link or a control: where a click picks the row. */
 const pick = (page: Page, name: string, options: Parameters<ReturnType<Page['getByRole']>['click']>[0] = {}) =>
-  row(page, name).getByRole('gridcell').nth(1).click(options);
+  row(page, name).getByRole('gridcell').nth(-2).click(options);
 const bar = (page: Page) => page.locator('.selection-bar');
 const rootFiles = { root: sampleFiles };
 const list = { files: { root: sampleFiles } };
@@ -85,7 +85,7 @@ test.describe('Selection and keyboard', () => {
     await page.keyboard.press('Shift+ArrowDown');
     await expect(selected(page)).toHaveCount(2);
     await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(/file=f4/);
+    await expect(page).toHaveURL(/doc=f4/);
   });
 });
 
@@ -179,7 +179,7 @@ test.describe('Drag', () => {
   test('a row dropped on a folder moves it, and is not an upload', async ({ page }) => {
     const log = await mockDrive(page, list);
     await open(page, 'root');
-    await link(page, 'Budget.xlsx').dragTo(row(page, 'Trips').getByRole('gridcell').nth(1));
+    await link(page, 'Budget.xlsx').dragTo(row(page, 'Trips').getByRole('gridcell').nth(-2));
     await expect.poll(() => log.writes.join()).toContain('/api/files/f4/move {"folderId":"trips"}');
     await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
     await expect(page.locator('.drop-overlay')).toHaveCount(0);
@@ -191,8 +191,8 @@ test.describe('Drag', () => {
     await open(page, 'root');
     await pick(page, 'Budget.xlsx');
     await pick(page, 'Garden sketch', { modifiers: ['Shift'] });
-    await link(page, 'Budget.xlsx').dragTo(row(page, 'Reading list').getByRole('gridcell').nth(1));
-    await link(page, 'Budget.xlsx').dragTo(row(page, 'Invoices').getByRole('gridcell').nth(1));
+    await link(page, 'Budget.xlsx').dragTo(row(page, 'Reading list').getByRole('gridcell').nth(-2));
+    await link(page, 'Budget.xlsx').dragTo(row(page, 'Invoices').getByRole('gridcell').nth(-2));
     await expect.poll(() => log.writes.filter((w) => w.includes('"docs"'))).toHaveLength(2);
     expect(log.writes).toHaveLength(2);
   });
@@ -214,7 +214,7 @@ for (const [name, mock] of [
       await pick(page, 'Budget.xlsx');
       await pick(page, 'Garden sketch', { modifiers: ['Shift'] });
       await expect(bar(page)).toHaveCount(0);
-      await link(page, 'Budget.xlsx').dragTo(row(page, 'Trips').getByRole('gridcell').nth(1));
+      await link(page, 'Budget.xlsx').dragTo(row(page, 'Trips').getByRole('gridcell').nth(-2));
       expect(log.writes).toEqual([]);
     }
   });
@@ -289,7 +289,7 @@ test('a move asked for while another is on its way is not dropped silently', asy
   const hold = new Promise<void>((resolve) => (release = resolve));
   const log = await mockDrive(page, { ...list, hold });
   await open(page, 'root');
-  const onto = (name: string, folder: string) => link(page, name).dragTo(row(page, folder).getByRole('gridcell').nth(1));
+  const onto = (name: string, folder: string) => link(page, name).dragTo(row(page, folder).getByRole('gridcell').nth(-2));
   await onto('Budget.xlsx', 'Trips');
   await expect(bar(page).getByRole('status')).toHaveText('Moving 1 of 1…');
   await onto('Garden sketch', 'Invoices');
@@ -347,7 +347,7 @@ test.describe('Selection across opened folders', () => {
     await openBoth(page);
     await pick(page, 'Invoices');
     await pick(page, 'Old.pdf', { modifiers: ['ControlOrMeta'] });
-    await link(page, 'Invoices').dragTo(row(page, 'Trips').getByRole('gridcell').nth(1));
+    await link(page, 'Invoices').dragTo(row(page, 'Trips').getByRole('gridcell').nth(-2));
     await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
     expect(log.writes).toHaveLength(1);
     expect(log.writes[0]).toContain('/api/folders/docs/move');

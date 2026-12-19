@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 export async function signIn(page: Page) {
@@ -95,4 +95,12 @@ export async function installFromCard(page: Page, name: string, button = 'Instal
   await card.getByRole('button', { name: button, exact: true }).click();
   await card.getByRole('group', { name: `Confirm ${name}` }).getByRole('button', { name: 'Confirm install', exact: true }).click();
   await expect(card.getByRole('group', { name: `Confirm ${name}` })).toBeHidden();
+}
+
+/** A click in the v2 list opens beside it. This goes on to the file's whole page, without a reload. */
+export async function filePage(link: Locator) {
+  await link.evaluate((a: HTMLAnchorElement) => {
+    history.pushState(null, '', a.href);
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
 }
