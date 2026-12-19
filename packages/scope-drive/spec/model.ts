@@ -26,7 +26,7 @@
  *   module-owned permission table would be the second enforcement system D-17
  *   exists to prevent.
  */
-import { defineEntities, defineOperations, emitModel, fileSourceChange, fileSourceConflict, fileSourceWriteRequest, z } from '@substrat-run/contracts';
+import { defineEntities, defineOperations, emitModel, fileSourceChange, fileSourceConflict, fileSourceWriteRequest, modelUsageLine, z } from '@substrat-run/contracts';
 import { s3ItemsRequest } from '@canopy/connector-s3';
 import { categoryId, deliveryState, flowDelivery, legacyFlow } from './flows.js';
 export * from './flows.js';
@@ -1205,6 +1205,16 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/legacy-flows': {
     summary: 'Read space-local flows to move them out', permission: 'drive:manage',
     output: z.object({ flows: z.array(legacyFlow) }),
+  },
+  /**
+   * Hand the platform one model call's usage line, unchanged from the model host. Any member may:
+   * the call ran on this space's behalf and cost money whoever made it. The line must name this
+   * space (the platform refuses another's), and the same line is recorded once however often it is sent.
+   */
+  'drive/record-model-usage': {
+    summary: 'Report one model call to the platform ledger', permission: 'drive:read',
+    input: z.object({ line: modelUsageLine }),
+    output: z.object({ recorded: z.boolean() }),
   },
   /** For the runner: whether there is anything to do here — queued arrivals, or space-local flows to move out. */
   'drive/automation-pending': {

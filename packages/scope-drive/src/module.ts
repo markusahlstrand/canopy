@@ -3,6 +3,7 @@ import { newestHandlers } from './newest.js';
 import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
+import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { allowS3Echo, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
@@ -1877,6 +1878,7 @@ const operations = {
   },
   ...newestHandlers,
   ...automationHandlers,
+  ...modelUsageHandlers,
   ...graphHandlers,
   ...memorySearchHandlers,
   ...schedulingHandlers,

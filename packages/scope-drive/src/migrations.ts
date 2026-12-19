@@ -705,4 +705,11 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     evidence_claim_id TEXT NOT NULL REFERENCES graph_claims(id) ON DELETE CASCADE,
     actor TEXT NOT NULL, recorded_at TEXT NOT NULL
   );` },
+  // Model usage lines waiting to go to the platform's ledger: the line itself is the key, so a retried
+  // report finds its row. `intent_id` is set once the platform intent is raised; the pending cap is
+  // 32 per scope, so a burst waits here instead of failing the call that paid for it.
+  { version: '0036', sql: `CREATE TABLE drive_model_usage (
+    line_json TEXT PRIMARY KEY NOT NULL, intent_id TEXT, queued_at TEXT NOT NULL
+  );
+  CREATE INDEX drive_model_usage_waiting ON drive_model_usage (queued_at) WHERE intent_id IS NULL;` },
 ];

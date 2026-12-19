@@ -17,6 +17,7 @@ import { normalizeNpmRegistry } from '@canopy/plugin-sources';
 import { signPluginImport, verifyPluginImport } from './plugin-import-attestation.js';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import { createModelHost } from '@substrat-run/vertical-host/model';
+import { reportUsage } from './model-usage.js';
 import { AUTO_LABEL_JOB, autoLabelJob, DEFAULT_DOCUMENT_AI_MODEL, latestWrote, manualInstance, MAX_TEXT_CHARS, planRun, settledBy, type AutoLabelPayload } from './document-ai.js';
 import { mountLabel } from './label-routes.js';
 import { mountProcessing, type RunRecord } from './processing-routes.js';
@@ -524,7 +525,9 @@ const DRIVE_MODULE_ID = moduleId.parse(driveManifest.id);
 
 /**
  * A governed model call over this worker's Workers AI binding (`env.AI`, checked by the caller).
- * No ledger of our own yet: each usage line is logged so spend stays visible per space.
+ * Each usage line is logged so spend stays visible per space. Logging is not the ledger: the host does
+ * not report a line to the platform, so every caller hands the line it gets back to
+ * `reportUsage` (`model-usage.ts`).
  */
 function modelFor(env: Env, ai: unknown, o: { spec: string; sent: string; usageEvent: string; operation: string; tenant: TenantId; scope: ScopeId }) {
   return {
@@ -1029,7 +1032,14 @@ mountAssistant(app, async c => {
   });
   return {
     spaces: sites.map(site => ({ slug: site.slug, name: site.name, current: site.scopeId === here, scope: site.scope })),
-    model,
+    model: {
+      ...model,
+      // Reported in the space it is charged to, as the person who asked. The answer is already paid for, so a
+      // report that fails is logged (and the line with it) rather than taken out of the person's hands.
+      report: (line) => reportUsage(charged.scope, line).catch((error: unknown) => {
+        console.error('drive.assistant.usage-unreported', { error: error instanceof Error ? error.message : String(error), line });
+      }),
+    },
   };
 });
 mountSource(app, async (c) => {

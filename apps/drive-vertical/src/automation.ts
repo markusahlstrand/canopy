@@ -29,6 +29,7 @@
 import { errorCodeOf, substratError } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler, JobPassContext } from '@substrat-run/kernel';
 import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
+import { reportUsage } from './model-usage.js';
 import {
   capturesOn,
   copyPaths,
@@ -529,11 +530,14 @@ async function ask(deps: AutomationDeps, node: Node, scope: Scope, facts: FileFa
   if (excerpt.versionId !== facts.versionId) throw new Error('the text of this version is not indexed yet');
   if (!excerpt.text.trim()) return false;
   const name = facts.name.replace(/[\p{Cc}\p{Cf}<>]/gu, ' ').slice(0, 200);
-  const reply = (await model.host.run({
+  const answered = await model.host.run({
     spec: model.spec, attribution: model.attribution, system: QUESTION_SYSTEM,
     prompt: `Question: ${fenceSafe(question)}\nFile name: ${name}\n\n<document>\n${fenceSafe(excerpt.text)}\n</document>`,
     temperature: 0, maxOutputTokens: 20,
-  })).text;
+  });
+  // The call is paid for whatever the answer turns out to be: reported before it is read.
+  await reportUsage(scope, answered.line);
+  const reply = answered.text;
   const answer = parseAnswer(reply);
   if (answer === null) throw new Error('the model answered neither yes nor no');
   return answer;

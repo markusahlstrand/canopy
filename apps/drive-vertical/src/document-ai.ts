@@ -30,6 +30,7 @@
 import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelHost, ModelAttribution } from '@substrat-run/vertical-host/model';
+import { reportUsage } from './model-usage.js';
 import { isLockedName } from './editable-text.js';
 import { fileExtension, type SpaceCategory } from '@canopy/scope-drive/spec/model';
 
@@ -454,18 +455,22 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
         }
         const folder = await folderPathOf(scope, file.folder_id);
         let reply: string;
+        let answered: Awaited<ReturnType<ModelHost['run']>>;
         try {
-          reply = (await model.host.run({
+          answered = await model.host.run({
             spec: model.spec,
             attribution: model.attribution,
             system: systemFor(categories),
             prompt: `${folder ? `Folder: ${folder}\n` : ''}File name: ${name}\n\n<document>\n${fenceSafe(excerpt.text)}\n</document>`,
             temperature: 0,
             maxOutputTokens: 400,
-          })).text;
+          });
         } catch (error) {
           throw new Error(`${MODEL_FAILURE} ${error instanceof Error ? error.message : String(error)}`);
         }
+        // The call is paid for whatever the answer turns out to be: reported before it is read.
+        await reportUsage(scope, answered.line);
+        reply = answered.text;
         const parsed = categories.length ? parseAnalysis(reply, categories) : parseAnalysis(reply);
         if (!parsed) throw new Error(`${MODEL_FAILURE} the model answered without the JSON object it was asked for`);
         // The suggestion on the file now rides along, so naming can tell a new answer from the same one.
