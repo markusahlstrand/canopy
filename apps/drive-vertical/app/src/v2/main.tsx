@@ -20,6 +20,7 @@ import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
 import { DocPanelProvider } from './document-panel/context';
+import { FileDrafts } from './documents/drafts';
 import { PanelLayout } from './document-panel/layout';
 import { withTarget } from './document-panel/address';
 import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
@@ -150,6 +151,8 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
           </sub-user-menu>
       }
     >
+      {/* One set of unsaved text for the file page and the panel beside any section. */}
+      <FileDrafts>
       <DocPanelProvider spaces={spaces}>
       <PanelLayout>
       <div className="page" id="page" tabIndex={-1}>
@@ -183,6 +186,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       </div>
       </PanelLayout>
       </DocPanelProvider>
+      </FileDrafts>
     </Frame>
     <Palette
       open={palette.open}

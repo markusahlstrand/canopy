@@ -252,6 +252,21 @@ section.documents {
 .documents .documents-table .item-name a:hover strong {
   text-decoration: underline;
 }
+/* The row whose document is open in the panel. */
+.documents .documents-table .item-name a[aria-current] strong {
+  color: var(--wa-color-brand-on-quiet);
+}
+.documents .documents-table .item-name a[aria-current] {
+  box-shadow: inset 3px 0 0 var(--wa-color-brand-fill-loud);
+  padding-inline-start: var(--wa-space-xs);
+}
+/* The count and Clear are in the bar below, which never pushes the rows a person is picking. */
+.documents .documents-table::part(bulk-bar) {
+  display: none;
+}
+.documents .item:has([aria-current]) {
+  background: var(--wa-color-brand-fill-quiet);
+}
 .documents .documents-table [slot='empty'] {
   margin: 0;
 }

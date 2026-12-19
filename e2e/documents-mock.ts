@@ -18,6 +18,8 @@ export type Mock = {
   folders?: Record<string, { id: string; name: string }[]>;
   /** Writes to these ids are refused. */
   refuse?: string[];
+  /** Files that were there and are no more. */
+  gone?: string[];
   /** What the source is being asked to change. A test edits it as the source would. */
   changes?: Change[];
   /** Per folder id: what it holds at any depth. */
@@ -74,6 +76,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     if (file.startsWith('bad')) return r.fulfill({ status: 500, json: { detail: 'The store refused this file' } });
     return r.fulfill({ json: { id: 'new-' + log.uploads.length, name: file, folder_id: 'docs' } });
   });
+  const nameOf = (id: string) => Object.values(mock.folders ?? {}).flat().find((f) => f.id === id)?.name ?? 'Invoices';
   const sourceJson = () => ({
     source: source ? { connectionId: 'c1', account: 'studio@example.com', folder: 'Shared', canUpload: false, ...source } : null,
     ...(signIn ? { signIn: {}, waiting: 2 } : {}),
@@ -82,7 +85,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
   await page.route('**/api/source', (r) => r.fulfill({ json: sourceJson() }));
   await page.route('**/api/folders/*/metadata', (r) => {
     const id = r.request().url().split('/folders/')[1]!.split('/')[0]!;
-    return r.fulfill({ json: { id, canWrite: writable, path: id === 'root' ? '' : 'Invoices' } });
+    return r.fulfill({ json: { id, canWrite: writable, path: id === 'root' ? '' : nameOf(id) } });
   });
   const listed = (operation: 'folders' | 'files', folder: string, input: any) => {
     if (operation === 'folders') {
@@ -162,10 +165,11 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
           log.reads.push({ operation, input });
           if (mock.sourceRefused && operation === 'drive/get-source') return { id, problem: { status: 403 } };
           if (mock.folderRefused && operation === 'drive/get-folder') return { id, problem: { status: 403 } };
+          if (mock.gone?.includes(input?.fileId)) return { id, problem: { status: 404 } };
           const folder = input?.folderId ?? 'root';
           const meta = (folder === 'root'
             ? { id: 'root', name: 'Root', path: '', parent_id: null }
-            : { id: folder, name: 'Invoices', path: 'Invoices', parent_id: 'root' }) as Record<string, unknown>;
+            : { id: folder, name: nameOf(folder), path: nameOf(folder), parent_id: 'root' }) as Record<string, unknown>;
           const results: Record<string, unknown> = {
             'drive/get-folder': { ...meta, canWrite: writable, canManage: writable },
             'drive/get-source': sourceJson(),
@@ -188,10 +192,52 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
             const end = (input?.limit ?? 50) * (pages ?? 1);
             return { id, result: all.slice(0, end), more: end < all.length };
           }
-          return { id, result: results[operation] ?? [] };
+          const own = input?.fileId ? about(mock, operation, input.fileId, writable) : undefined;
+          return { id, result: own ?? results[operation] ?? [] };
         }),
       },
     });
   });
+  // What a file's preview shows: invented text, long enough to scroll.
+  await page.route('**/api/files/*/versions/*/content*', (r) => {
+    const id = r.request().url().split('/files/')[1]!.split('/')[0]!;
+    const name = sampleFiles.find((f) => f.id === id)?.name ?? id;
+    return r.fulfill({
+      body: `Notes for ${name}\n` + 'A synthetic line about the house and garden.\n'.repeat(60),
+      contentType: 'text/plain; charset=utf-8',
+    });
+  });
   return log;
+}
+
+/** One file's own reads: the file itself, and what the panel and the file page show about it. */
+function about(mock: Mock, operation: string, fileId: string, writable: boolean): unknown {
+  const all = [...Object.values(mock.files ?? {}).flat(), ...sampleFiles];
+  const file = all.find((f) => f.id === fileId);
+  const folder = Object.entries(mock.files ?? {}).find(([, files]) => files.some((f) => f.id === fileId))?.[0] ?? 'root';
+  const version = { id: 'v-' + fileId, mime: 'text/plain', size: 2600, source: 'blob', blob_ref: 'b', created_at: '2026-06-16T10:00:00Z' };
+  return {
+    'drive/get-file': file && { file: { folder_id: folder, ...file }, version, canWrite: writable },
+    'drive/file-details': {
+      labels: ['House', 'Roof'],
+      description: 'Quote for the kitchen roof, spring.',
+      category: { id: 'Invoice', source: 'ai' },
+      revision: 0,
+      canWrite: writable,
+      send: mock.send ?? null,
+    },
+    'drive/file-tasks': {
+      tasks: [{ id: 't1', linkId: 'l1', title: 'Call the roofer', status: 'open', due: '2026-06-20' }],
+      canWrite: writable,
+    },
+    'drive/file-graph': {
+      claims: [],
+      canWrite: writable,
+      readings: [{ id: 'r1', versionId: 'v-' + fileId, predicate: 'invoiceNumber', value: 'INV-114', quote: 'Invoice INV-114' }],
+    },
+    'drive/list-comments': [
+      { id: 'c1', authorLabel: 'Ada Green', created_at: '2026-06-16T11:00:00Z', body: 'Looks right to me.', canDelete: false },
+    ],
+    'drive/file-versions': [{ ...version, created_by: 'Ada Green', keep: false }],
+  }[operation];
 }

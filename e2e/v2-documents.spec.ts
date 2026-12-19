@@ -1,4 +1,4 @@
-import { signIn, v2Menu } from './support';
+import { filePage, signIn, v2Menu } from './support';
 import { test, expect } from '@playwright/test';
 
 test('Document spaces, keyboard and refusal', async ({ page }, info) => {
@@ -140,9 +140,10 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   await expect(page.getByRole('row', { name: /June workshop/ })).toHaveAccessibleName(/Jun 16|16 Jun/);
   await page.getByRole('link', { name: /June workshop/ }).focus();
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/space=studio&file=0/);
-  await expect(page.getByRole('heading', { name: /June workshop/ })).toBeVisible();
-  await page.locator('.documents nav').getByText('Studio').click();
+  await expect(page).toHaveURL(/space=studio&folder=root&doc=0&in=studio/);
+  await expect(page.getByRole('complementary', { name: 'Document' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('complementary', { name: 'Document' })).toHaveCount(0);
   // Reaching the end reads the next page; the rows that are there stay while it is on its way.
   try {
     await expect(page.getByRole('row', { name: /Report 48/ })).toBeVisible();
@@ -226,7 +227,7 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   expect(upload.ok()).toBeTruthy();
   await page.goto('/v2/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
-  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.getByText('Pencil and ink')).toBeVisible();
   await page.getByText('Versions', { exact: true }).click();
   await expect(page.getByText(/Current ·/)).toBeVisible();
@@ -246,7 +247,7 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   await page.getByText('Edit details', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Description', exact: true }).fill('Draft description');
   await page.locator('.documents nav').getByText('Acceptance Drive').click();
-  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await page.getByText('Details', { exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Draft description');
   await page.getByText('Cancel', { exact: true }).click();
@@ -284,7 +285,7 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   });
   await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer });
   await expect(page.getByRole('link', { name: /Instructions.txt/ })).toBeVisible();
-  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await choose('Actions', 'Rename');
   await page.getByRole('dialog', { name: 'Rename file' }).getByLabel('Name').fill(changed);
   await page.getByRole('button', { name: 'Save name' }).click();
@@ -449,7 +450,7 @@ test('Keep and restore a version, then move to an explicit destination', async (
   }
   await page.goto('/v2/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
-  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.getByText('Second draft')).toBeVisible();
   await page.getByText('Versions', { exact: true }).click();
   await page.getByText('Keep', { exact: true }).last().click();

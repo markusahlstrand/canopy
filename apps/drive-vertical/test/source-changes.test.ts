@@ -325,6 +325,60 @@ it('makes a folder, also one inside another, and only where the name is free', a
   await expect(w.invoke('create-folder', { parentId: ROOT_FOLDER_ID, name: 'Cafe\u0301' })).rejects.toThrow('already exists');
 });
 
+describe('a photo uploaded into a folder that was just made', () => {
+  /** A folder asked for and made, as the person sees it appear, with no sync in between. */
+  const made = async (w: Awaited<ReturnType<typeof space>>, name: string, parent = ROOT_FOLDER_ID) => {
+    await w.invoke('create-folder', { parentId: parent, name });
+    await w.deliver();
+    const { entries } = await w.scope.invoke<{ entries: { id: string; name: string }[] }>('drive/list-folders', { folderId: parent });
+    return entries.find((f) => f.name === name)!.id;
+  };
+  for (const [copies, backup] of [['with', ['']], ['without', []]] as const) {
+    it(`lands in the bucket and stays, ${copies} copies in Canopy`, async () => {
+      const w = await space({ 'a.txt': 'a' }, [...backup]);
+      const trip = await made(w, 'Trip');
+      const first = await w.upload('IMG_0001.jpg', 'one', trip, 'refuse');
+      const inner = await made(w, 'Beach', trip);
+      const second = await w.upload('IMG_0002.jpg', 'two', inner, 'refuse');
+      expect([first.source?.sent, second.source?.sent]).toEqual([true, true]);
+      await w.settle();
+      expect(w.s3.text('Trip/IMG_0001.jpg')).toBe('one');
+      expect(w.s3.text('Trip/Beach/IMG_0002.jpg')).toBe('two');
+      expect(await w.paths()).toEqual(['Trip/', 'Trip/Beach/', 'Trip/Beach/IMG_0002.jpg', 'Trip/IMG_0001.jpg', 'a.txt']);
+      expect((await w.file('IMG_0001.jpg', 'Trip')).id).toBe(first.file.id);
+    });
+  }
+
+  it('also where the server lists its folders late, and keeps its folders on a disk', async () => {
+    const w = await space({ 'a.txt': 'a' });
+    w.s3.onDisk = true;
+    w.s3.cache();
+    const trip = await made(w, 'Trip');
+    const { file } = await w.upload('IMG_0001.jpg', 'one', trip, 'refuse');
+    await w.settle();
+    w.s3.cached = null;
+    await w.settle();
+    expect(w.s3.text('Trip/IMG_0001.jpg')).toBe('one');
+    expect(await w.paths()).toEqual(['Trip/', 'Trip/IMG_0001.jpg', 'a.txt']);
+    expect((await w.file('IMG_0001.jpg', 'Trip')).id).toBe(file.id);
+  });
+
+  it('also while a sync that began before either is still going', async () => {
+    const w = await space({ 'a.txt': 'a' });
+    const trip = await made(w, 'Trip');
+    w.s3.cache();
+    w.s3.cached!.objects.delete('Trip/');
+    await w.sweep();
+    // The listing without the folder must not take away the folder, or what is put in it.
+    const { file } = await w.upload('IMG_0001.jpg', 'one', trip, 'refuse');
+    await w.sweep();
+    w.s3.cached = null;
+    await w.settle();
+    expect(w.s3.text('Trip/IMG_0001.jpg')).toBe('one');
+    expect((await w.file('IMG_0001.jpg', 'Trip')).id).toBe(file.id);
+  });
+});
+
 it('keeps to who may do what: a reader asks nothing, sees only what they can read, and answers nothing', async () => {
   const w = await space({ 'a.txt': 'a', 'Docs/b.txt': 'b', 'Docs/c.txt': 'c' });
   const reader = await w.person('viewer'), guest = await w.person(), docs = await w.folderAt('Docs');

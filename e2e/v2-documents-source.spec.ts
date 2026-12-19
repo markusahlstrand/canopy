@@ -16,7 +16,7 @@ const many = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: 'm' + i, name: `Photo ${i + 10}.jpg`, updated_at: '2026-06-01T12:00:00Z' }));
 /** Both projects: ticks on a phone, clicks on a desk. */
 async function selectAll(page: Page) {
-  await row(page, 'Photo 10').getByRole('gridcell').nth(1).click();
+  await row(page, 'Photo 10').getByRole('gridcell').nth(-2).click();
   await page.keyboard.press('ControlOrMeta+a');
 }
 
@@ -170,7 +170,7 @@ test.describe('Limits are the source’s own, and shown first', () => {
     await expect(bar(page)).toContainText('Up to 20 items can be deleted at once.');
     await expect(bar(page).getByRole('button', { name: 'Delete' })).toBeDisabled();
     await expect(bar(page).getByRole('button', { name: 'Move' })).toBeEnabled();
-    await row(page, 'Photo 12').getByRole('gridcell').nth(1).click({ modifiers: ['ControlOrMeta'] });
+    await row(page, 'Photo 12').getByRole('gridcell').nth(-2).click({ modifiers: ['ControlOrMeta'] });
     await bar(page).getByRole('button', { name: 'Delete' }).click();
     await expect(dialog(page)).toContainText('Delete 20 items from the storage');
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
@@ -250,7 +250,7 @@ test.describe('A change that did not work', () => {
 });
 
 test('a file’s own page has the same actions and says the same', async ({ page }) => {
-  const mock: Mock = { source: storage, changes: [] };
+  const mock: Mock = { source: storage, files: { docs: sampleFiles }, changes: [] };
   const log = await mockDrive(page, mock);
   await page.goto('/v2/documents?space=home&file=f4');
   await page.getByRole('button', { name: 'Actions', exact: true }).click();
@@ -305,4 +305,198 @@ test('a file that failed to reach any source can be sent again', async ({ page }
   await page.goto('/v2/documents?space=home&file=f4');
   await expect(page.getByRole('alert')).toContainText('Send failed · The name is taken.');
   await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+});
+
+const panel = (page: Page) => page.getByRole('complementary', { name: 'Document' });
+const tab = (page: Page, name: string) =>
+  panel(page).getByRole('group', { name: 'Document sections' }).getByRole('button', { name, exact: true });
+/** The Details tab's own menu. The list beside it says the same things, so all of this is looked for in the panel. */
+async function inPanel(page: Page, action: string) {
+  await tab(page, 'Details').click();
+  await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
+  await choose(page, action);
+}
+const phone = (page: Page) => page.viewportSize()!.width < 768;
+
+test.describe('Ticking rows', () => {
+  test('one tick offers Move and Delete, in the words of a connected space', async ({ page }) => {
+    const mock: Mock = { source: storage, files: { docs: sampleFiles }, changes: [] };
+    const log = await mockDrive(page, mock);
+    await open(page);
+    await row(page, 'Budget.xlsx').locator('wa-checkbox').click();
+    await expect(bar(page)).toContainText('1 selected');
+    await expect(bar(page).locator('wa-button')).toHaveText(['Move', 'Delete', 'Clear selection']);
+    await row(page, 'Garden sketch').locator('wa-checkbox').click();
+    await expect(bar(page)).toContainText('2 selected');
+    await bar(page).getByRole('button', { name: 'Delete' }).click();
+    await expect(dialog(page)).toContainText('Delete 2 items from the storage Home is connected to?');
+    await expect(dialog(page)).toContainText('can’t be restored from Canopy’s trash');
+    expect(log.writes).toEqual([]);
+    await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+    await expect(bar(page)).toContainText('Asked the storage for 2 items to be deleted.');
+    expect([...log.writes].sort()).toEqual(['DELETE /api/files/f2?confirm=delete-for-good ', 'DELETE /api/files/f4?confirm=delete-for-good ']);
+  });
+
+  test('a ticked folder too big to move says so, and nothing is asked', async ({ page }) => {
+    const log = await mockDrive(page, { source: storage, contents: { trips: { files: 41, folders: 0, copies: 0, objects: 41 } } });
+    await open(page, 'root');
+    await row(page, 'Trips').locator('wa-checkbox').click();
+    await bar(page).getByRole('button', { name: 'Move' }).click();
+    await expect(dialog(page).getByRole('alert')).toContainText('“Trips” holds 41');
+    await expect(dialog(page).getByRole('button', { name: 'Move here' })).toBeDisabled();
+    expect(log.writes).toEqual([]);
+  });
+
+  test('past the limit the bar says it, and Delete is off', async ({ page }) => {
+    await mockDrive(page, { source: storage, files: { docs: many(21) } });
+    await open(page);
+    for (let i = 10; i < 31; i++) await row(page, `Photo ${i}`).locator('wa-checkbox').click();
+    await expect(bar(page)).toContainText('21 selected');
+    await expect(bar(page)).toContainText('Up to 20 items can be deleted at once.');
+    await expect(bar(page).getByRole('button', { name: 'Delete' })).toBeDisabled();
+  });
+
+  test('no checkbox where the source takes neither', async ({ page }) => {
+    await mockDrive(page, { source: { ...storage, canUpload: false } });
+    await open(page);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+    await expect(page.locator('.documents-table wa-checkbox')).toHaveCount(0);
+  });
+});
+
+test.describe('In the panel beside the list', () => {
+  const start = async (page: Page, over: Partial<Mock> = {}) => {
+    const mock: Mock = { source: storage, files: { docs: [...sampleFiles] }, changes: [], ...over };
+    const log = await mockDrive(page, mock);
+    await open(page);
+    await link(page, 'Budget.xlsx').click();
+    await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
+    return { mock, log };
+  };
+  const comment = async (page: Page, text: string) => {
+    await tab(page, 'Comments').click();
+    await panel(page).getByRole('textbox').fill(text);
+  };
+
+  test('a rename shows on its way, then the new name, and keeps a comment being written', async ({ page }) => {
+    const { mock, log } = await start(page);
+    await comment(page, 'Half a thought');
+    await inPanel(page, 'Rename');
+    await dialog(page).getByLabel('Name').fill('Plan.xlsx');
+    mock.changes = [change({ op: 'rename', name: 'Budget.xlsx', newName: 'Plan.xlsx', entityId: 'f4' })];
+    await dialog(page).getByRole('button', { name: 'Save name' }).click();
+    await expect(panel(page).locator('.source-changes')).toContainText('Renaming “Budget.xlsx” to “Plan.xlsx” on the storage…');
+    mock.files!.docs = sampleFiles.map((f) => (f.id === 'f4' ? { ...f, name: 'Plan.xlsx', original_name: undefined } : f));
+    mock.changes = [];
+    await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Plan.xlsx');
+    await expect(panel(page).locator('.source-changes')).toContainText('Renamed “Budget.xlsx” to “Plan.xlsx” on the storage.');
+    await tab(page, 'Comments').click();
+    await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
+    expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}']);
+  });
+
+  test('a move leaves the document open when its row goes to the other folder', async ({ page }) => {
+    const { mock, log } = await start(page, { folders: { root: [{ id: 'docs', name: 'Invoices' }, { id: 'trips', name: 'Trips' }] } });
+    await comment(page, 'Half a thought');
+    await inPanel(page, 'Move');
+    await dialog(page).getByRole('button', { name: 'Trips' }).click();
+    mock.changes = [change({ op: 'move', name: 'Budget.xlsx', entityId: 'f4', toParentId: 'trips' })];
+    await dialog(page).getByRole('button', { name: 'Move here' }).click();
+    await expect(panel(page).locator('.source-changes')).toContainText('Moving “Budget.xlsx” on the storage…');
+    expect(log.writes).toHaveLength(1);
+    mock.files = { docs: sampleFiles.filter((f) => f.id !== 'f4'), trips: [sampleFiles[3]!] };
+    mock.changes = [];
+    await expect(panel(page).locator('.source-changes')).toContainText('Moved “Budget.xlsx” on the storage.');
+    if (!phone(page)) await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+    await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
+    await tab(page, 'Comments').click();
+    await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
+  });
+
+  test('a delete asks first, shows on its way, and closes the panel once it is done', async ({ page }) => {
+    const { mock, log } = await start(page);
+    await inPanel(page, 'Delete');
+    await expect(dialog(page)).toContainText('Canopy holds no copy, so nothing is kept.');
+    await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+    expect(log.writes).toEqual([]);
+    await inPanel(page, 'Delete');
+    mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
+    await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+    await expect(panel(page).locator('.source-changes')).toContainText('Deleting “Budget.xlsx” on the storage…');
+    expect(log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-for-good ']);
+    mock.files!.docs = sampleFiles.filter((f) => f.id !== 'f4');
+    mock.gone = ['f4'];
+    mock.changes = [];
+    await expect(panel(page)).toHaveCount(0);
+    await expect(page).toHaveURL(/folder=docs$/);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+  });
+
+  test('a delete that failed says so there, and the document stays', async ({ page }) => {
+    const { mock } = await start(page);
+    await inPanel(page, 'Delete');
+    mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4', state: 'failed', error: 'The storage refused it.' })];
+    await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+    await expect(panel(page).getByRole('alert')).toContainText('“Budget.xlsx” was not deleted. The storage refused it.');
+    await expect(panel(page).getByRole('button', { name: 'Try again' })).toBeVisible();
+    await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
+  });
+
+  test('text that was never saved stays on screen when the file is gone', async ({ page }) => {
+    const { mock } = await start(page);
+    await comment(page, 'Ask about the second line');
+    await inPanel(page, 'Delete');
+    mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
+    await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+    await expect(panel(page).locator('.source-changes')).toContainText('Deleting');
+    mock.files!.docs = sampleFiles.filter((f) => f.id !== 'f4');
+    mock.gone = ['f4'];
+    mock.changes = [];
+    const left = panel(page).getByRole('group', { name: 'Unsaved text' });
+    await expect(left.getByLabel('Comment')).toHaveValue('Ask about the second line');
+    // Thrown away on purpose, there is nothing left to show.
+    await left.getByRole('button', { name: 'Discard this text' }).click();
+    await expect(panel(page)).toHaveCount(0);
+  });
+});
+
+test('the file’s own page also keeps text that was never saved', async ({ page }) => {
+  const mock: Mock = { source: storage, files: { docs: sampleFiles }, changes: [] };
+  await mockDrive(page, mock);
+  await page.goto('/v2/documents?space=home&file=f4');
+  await page.locator('summary', { hasText: 'Comments' }).click();
+  await page.getByRole('textbox').last().fill('Ask about the second line');
+  await page.getByRole('button', { name: 'Actions', exact: true }).click();
+  await choose(page, 'Delete');
+  mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
+  await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+  await expect(status(page)).toContainText('Deleting “Budget.xlsx” on the storage…');
+  mock.gone = ['f4'];
+  mock.changes = [];
+  await expect(page.getByRole('group', { name: 'Unsaved text' }).getByLabel('Comment')).toHaveValue('Ask about the second line');
+});
+
+test('a photo is uploaded into a new folder as soon as the storage has made it', async ({ page }) => {
+  const mock: Mock = { source: storage, folders: { root: [] }, files: { root: [] }, changes: [] };
+  const log = await mockDrive(page, mock);
+  await open(page, 'root');
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await choose(page, 'New folder');
+  await dialog(page).getByLabel('Folder name').fill('Trip photos');
+  mock.changes = [change({ op: 'create-folder', kind: 'folder', name: 'Trip photos', entityId: null, parentId: 'root' })];
+  await dialog(page).getByRole('button', { name: 'Create folder' }).click();
+  await expect(status(page)).toContainText('Making the folder “Trip photos” on the storage…');
+  // It shows by itself once made, and can be used at once.
+  mock.folders!.root = [{ id: 'trip', name: 'Trip photos' }];
+  mock.changes = [];
+  await link(page, 'Trip photos').click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Trip photos');
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  const chooser = page.waitForEvent('filechooser');
+  await choose(page, 'Upload files');
+  mock.files!.trip = [{ id: 'p1', name: 'IMG_0001.jpg', updated_at: '2026-06-20T10:00:00Z' }];
+  await (await chooser).setFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic') });
+  await expect(page.getByRole('region', { name: 'Uploads' })).toContainText('1 of 1 uploaded');
+  expect(log.uploads).toEqual(['IMG_0001.jpg']);
+  await expect(link(page, 'IMG_0001.jpg')).toBeVisible();
 });

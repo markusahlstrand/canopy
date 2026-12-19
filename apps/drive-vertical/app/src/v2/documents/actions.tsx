@@ -12,6 +12,7 @@ import { base, url } from './links';
 import { Menu, type MenuItem } from './menu';
 import { AccessPanel } from './access';
 import { useUploads, type Connection } from './uploads';
+import { useUnsavedText } from './drafts';
 import { useContents, useFolderLimit } from './changes';
 import type { Abilities } from './abilities';
 import type { DriveClient } from '../api.generated';
@@ -306,6 +307,7 @@ export const deleteForGood = (client: DriveClient, item: Item) =>
     : client.deleteFolder({ folderId: item.id, confirm: DELETE_CONFIRMED });
 function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
   const { run, busy, status } = useWrite(space);
+  const unsaved = useUnsavedText(space, item.id).texts.length > 0;
   return (
     <Delete
       space={space}
@@ -318,7 +320,8 @@ function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => v
           'Delete',
           (c) => deleteForGood(c, item),
           () => {
-            leave(space, item);
+            // The file's page stays while it holds text that was never saved.
+            if (!unsaved) leave(space, item);
             close();
           },
         )

@@ -5,7 +5,7 @@ import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
 import { NameModeContext } from '../../names';
-import { reads, type Space } from '../data';
+import { reads, useActive, type Space } from '../data';
 import { navigate } from '../route';
 import { Loading, ReadError } from '../ui';
 import { usePaged } from './pages';
@@ -15,6 +15,7 @@ import { useBulk } from './bulk';
 import { DocumentIcon, displayDate } from './display';
 import { Link, Names } from './index';
 import { url } from './links';
+import { DocLink, useDocPanel, type DocSource } from '../document-panel/context';
 import type { Abilities } from './abilities';
 import { changeNote, type Changes } from './changes';
 import type { File } from '../api.generated';
@@ -234,7 +235,35 @@ export function List({
     ];
   }, [narrow]);
 
+  // A file opens in the panel beside the list, to be stepped from there to the others at this level.
+  const panel = useDocPanel()!;
+  const active = useActive();
+  const slug = space.site.slug;
+  const openId = panel.target?.space === slug ? panel.target.fileId : null;
+  const docs = useMemo<DocSource[]>(
+    () => rows.filter((row) => !isFolder(row)).map((row) => ({ space: slug, fileId: row.id, listed: true })),
+    [rows, slug],
+  );
+  useEffect(() => {
+    if (active) panel.offer(docs);
+  }, [active, docs, openId]);
+  /** The row's own element, to give focus back to when the panel closes. */
+  const rowElement = (id: string) => {
+    for (const [slot, { row, column }] of cells)
+      if (row.id === id && column === 'name')
+        return table.current?.shadowRoot?.querySelector(`slot[name="${slot}"]`)?.closest('tr') ?? null;
+    return null;
+  };
+  const openRow = (row: Row, from = rowElement(row.id)) => {
+    if (isFolder(row)) return navigate(hrefOf(space, row));
+    const source = { space: slug, fileId: row.id, listed: true };
+    panel.open(source, docs.some((d) => d.fileId === row.id) ? docs : [source], from);
+  };
+
   const [selection, setSelection] = useState<string[]>([]);
+  // One row ticked by its box is worth acting on; one picked by a click may only be on the way to another.
+  const byBox = useRef(false);
+  const [ticked, setTicked] = useState(false);
   const select = (keys: string[]) => {
     if (table.current) table.current.selection = keys;
     setSelection(keys);
@@ -307,7 +336,7 @@ export function List({
     ];
   }
   function act(action: string, row: Row, from: HTMLElement | null) {
-    if (action === 'open') navigate(hrefOf(space, row));
+    if (action === 'open') openRow(row);
     else if (action === 'tab') window.open(hrefOf(space, row), '_blank', 'noopener');
     else if (action === 'move-all') setMany({ mode: 'move', items: selected });
     else if (action === 'trash-all') setMany({ mode: 'trash', items: selected });
@@ -316,8 +345,8 @@ export function List({
       dialog.open(action as Mode, from);
     }
   }
-  const events = useRef({ space, can, moveTo, setSort, sort });
-  events.current = { space, can, moveTo, setSort, sort };
+  const events = useRef({ can, moveTo, setSort, sort, openRow, openId, panel, touch, selected: selection.length });
+  events.current = { can, moveTo, setSort, sort, openRow, openId, panel, touch, selected: selection.length };
 
   // The header cycles up, down and off. Here Name starts up, Modified starts newest first, and neither is ever off.
   const refocus = useRef(false);
@@ -325,12 +354,18 @@ export function List({
     if (!started) return;
     const el = table.current!;
     const detail = <T,>(event: Event) => (event as CustomEvent<T>).detail;
-    const open = (event: Event) => navigate(hrefOf(events.current.space, detail<{ row: Row }>(event).row));
+    const open = (event: Event) => events.current.openRow(detail<{ row: Row }>(event).row);
     const on: Record<string, (event: Event) => void> = {
-      'sub-selection-change': (e) => setSelection(detail<{ keys: string[] }>(e).keys),
+      'sub-selection-change': (e) => {
+        setTicked(byBox.current);
+        setSelection(detail<{ keys: string[] }>(e).keys);
+      },
       'sub-row-open': open,
-      // Only where there is no double click: a tap opens.
-      'sub-row-click': open,
+      // A tap opens. With a pointer, a click on the row picks it, and with the panel open shows it there too.
+      'sub-row-click': (e) => {
+        const { row } = detail<{ row: Row }>(e);
+        if (events.current.touch || (events.current.openId && !isFolder(row))) events.current.openRow(row);
+      },
       'sub-row-contextmenu': (e) => {
         const { row, x, y, originalEvent } = detail<{ row: Row; x: number; y: number; originalEvent: MouseEvent }>(e);
         e.preventDefault();
@@ -358,6 +393,23 @@ export function List({
         });
       },
     };
+    // How the next change of selection was made, noted before the element makes it.
+    const clicked = (e: Event) => {
+      byBox.current = e.composedPath().some((n) => (n as Element).tagName === 'WA-CHECKBOX');
+    };
+    const keyed = (e: KeyboardEvent) => {
+      byBox.current = e.key === ' ';
+      // Escape closes the panel at once from a row, though that row is also the one selected.
+      const { panel, openId, selected } = events.current;
+      if (e.key !== 'Escape' || !openId || selected > 1 || !(e.composedPath()[0] instanceof HTMLTableRowElement)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      panel.close();
+    };
+    el.addEventListener('click', clicked, true);
+    el.addEventListener('keydown', keyed, true);
+    // Plain clicks are not held back to see whether a second one follows: both show the same document.
+    el.doubleClickMs = 0;
     for (const [type, handler] of Object.entries(on)) el.addEventListener(type, handler);
     el.rowRank = (row) => (isFolder(row) ? 0 : 1);
     el.canExpand = isFolder;
@@ -365,10 +417,16 @@ export function List({
     el.dragLabel = (rows) => (rows.length === 1 ? rows[0]!.name : `${rows.length} items`);
     el.selection = [];
     return () => {
+      el.removeEventListener('click', clicked, true);
+      el.removeEventListener('keydown', keyed, true);
       for (const [type, handler] of Object.entries(on)) el.removeEventListener(type, handler);
     };
   }, [started]);
 
+  // The element's mark for an open row. No detail is drawn with it.
+  useEffect(() => {
+    if (started) table.current!.expanded = openId;
+  }, [started, openId]);
   useEffect(() => {
     if (started) table.current!.columns = columns;
   }, [started, columns]);
@@ -408,7 +466,7 @@ export function List({
   }, [started, rows, space.saveVersion]);
 
   const failed = !!(folders.error || files.error);
-  const bar = pick && selected.length >= (touch ? 1 : 2);
+  const bar = pick && selected.length >= (touch || ticked ? 1 : 2);
 
   return (
     <>
@@ -427,10 +485,10 @@ export function List({
           hidden={(failed && !rows.length) || undefined}
           label={label}
           paging="scroll"
-          selectable={(touch && pick) || undefined}
+          selectable={pick || undefined}
           row-select={!touch || undefined}
           row-open={!touch || undefined}
-          row-click={touch || undefined}
+          row-click
           row-draggable={can.move || undefined}
         >
           <p slot="empty">{failed ? '' : emptyText}</p>
@@ -440,7 +498,7 @@ export function List({
         <div className="selection-bar">
           {bar && !bulk.busy && (
             <>
-              {!touch && <strong>{selected.length} selected</strong>}
+              <strong>{selected.length} selected</strong>
               {can.move && (
                 <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
                   Move
@@ -455,11 +513,9 @@ export function List({
                   {trashLabel(can)}
                 </wa-button>
               )}
-              {!touch && (
-                <wa-button size="small" appearance="plain" onClick={() => select([])}>
-                  Clear selection
-                </wa-button>
-              )}
+              <wa-button size="small" appearance="plain" onClick={() => select([])}>
+                Clear selection
+              </wa-button>
               {tooMuch && <small>{tooMuch}</small>}
             </>
           )}
@@ -475,19 +531,22 @@ export function List({
         createPortal(
           column === 'name' ? (
             <div className="item-name" draggable={can.move || undefined}>
-              <Link href={hrefOf(space, row)}>
-                {isFolder(row) ? <Folder size={19} aria-hidden /> : <DocumentIcon name={row.name} />}
-                {isFolder(row) ? (
+              {isFolder(row) ? (
+                <Link href={hrefOf(space, row)}>
+                  <Folder size={19} aria-hidden />
                   <span className="grow">
                     <strong>{row.name}</strong>
                     <ChangeNote changes={changes} row={row} />
                   </span>
-                ) : (
+                </Link>
+              ) : (
+                <DocLink space={space} source={{ fileId: row.id, listed: true }} sources={docs} current={row.id === openId}>
+                  <DocumentIcon name={row.name} />
                   <Names file={row}>
                     <ChangeNote changes={changes} row={row} />
                   </Names>
-                )}
-              </Link>
+                </DocLink>
+              )}
             </div>
           ) : column === 'modified' ? (
             <span className="item-when" draggable={can.move || undefined}>
