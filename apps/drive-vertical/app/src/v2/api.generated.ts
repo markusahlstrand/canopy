@@ -402,6 +402,13 @@ export interface DriveClient {
   addTaskNote(input: { taskId: string; body: string; fileId?: string }): Promise<{ id: string; taskId: string; kind: "changed" | "note" | "note-removed" | "step-added" | "step-done" | "step-reopened" | "step-removed" | "steps-reordered" | "link-added" | "link-removed"; actor: string; at: string; field: "title" | "status" | "due" | "assignee" | "show" | "list" | "repeat" | null; from: string | null; to: string | null; refId: string | null; linkKind: "file" | "email" | "message" | "event" | "contact" | null; ref: string | null; title: string | null; body: string | null; readable: boolean }>;
 
   /**
+   * Try a failed change again, or put it away
+   *
+   * `POST /source/changes/{changeId}` — `drive/answer-source-change`
+   */
+  answerSourceChange(input: { changeId: string; answer: "retry" | "dismiss"; name?: string }): Promise<{ change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } | null }>;
+
+  /**
    * Read the space's calendar between two dates
    *
    * `GET /calendar` — `drive/calendar`
@@ -434,7 +441,7 @@ export interface DriveClient {
    *
    * `POST /folders/{parentId}/folders` — `drive/create-folder`
    */
-  createFolder(input: { parentId: string; name: string }): Promise<Folder>;
+  createFolder(input: { parentId: string; name: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Start a project in the space
@@ -484,6 +491,13 @@ export interface DriveClient {
    * `DELETE /events/{eventId}` — `drive/delete-event`
    */
   deleteEvent(input: { eventId: string }): Promise<{ ok: true }>;
+
+  /**
+   * Delete a folder from the storage the space is connected to
+   *
+   * `DELETE /folders/{folderId}` — `drive/delete-folder`
+   */
+  deleteFolder(input: { folderId: string }): Promise<{ id: string; change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Remove a project, keeping its tasks, list and folder
@@ -577,6 +591,13 @@ export interface DriveClient {
    * `GET /folders/by-path` — `drive/folder-by-path`
    */
   folderByPath(input: { path: string }): Promise<Folder | null>;
+
+  /**
+   * Count what a folder holds
+   *
+   * `GET /folders/{folderId}/contents` — `drive/folder-contents`
+   */
+  folderContents(input: { folderId: string }): Promise<{ files: number; folders: number; copies: number; objects: number }>;
 
   /**
    * A file and its current version
@@ -810,14 +831,14 @@ export interface DriveClient {
    *
    * `POST /files/{fileId}/move` — `drive/move-file`
    */
-  moveFile(input: { fileId: string; folderId: string }): Promise<File>;
+  moveFile(input: { fileId: string; folderId: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Move a folder into another folder
    *
    * `POST /folders/{folderId}/move` — `drive/move-folder`
    */
-  moveFolder(input: { folderId: string; parentId: string }): Promise<Folder>;
+  moveFolder(input: { folderId: string; parentId: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Whether the caller may manage the people in this space
@@ -866,14 +887,14 @@ export interface DriveClient {
    *
    * `PATCH /files/{fileId}` — `drive/rename-file`
    */
-  renameFile(input: { fileId: string; name: string }): Promise<File>;
+  renameFile(input: { fileId: string; name: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Rename a folder and re-derive the paths beneath it
    *
    * `PATCH /folders/{folderId}` — `drive/rename-folder`
    */
-  renameFolder(input: { folderId: string; name: string }): Promise<Folder>;
+  renameFolder(input: { folderId: string; name: string }): Promise<{ id: string; parent_id: string; path: string; name: string; created_at: string; created_by: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Reorder a task's steps
@@ -981,6 +1002,13 @@ export interface DriveClient {
   snoozeSuggestion(input: { listId: string; key: string }): Promise<{ until: string }>;
 
   /**
+   * List changes on their way to the space's source
+   *
+   * `GET /source/changes` — `drive/source-changes`
+   */
+  sourceChanges(input: Record<string, never>): Promise<{ changes: ({ id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean })[] }>;
+
+  /**
    * What to buy in one store
    *
    * `GET /stores/{storeId}/items` — `drive/store-view`
@@ -1006,7 +1034,7 @@ export interface DriveClient {
    *
    * `DELETE /files/{fileId}` — `drive/trash-file`
    */
-  trashFile(input: { fileId: string }): Promise<File>;
+  trashFile(input: { fileId: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Take a link off a task
@@ -1113,6 +1141,8 @@ export const reads = {
   fileVersions: read("drive/file-versions", "fileVersions", { paged: true }),
   /** The folder at a path, or null */
   folderByPath: read("drive/folder-by-path", "folderByPath"),
+  /** Count what a folder holds */
+  folderContents: read("drive/folder-contents", "folderContents"),
   /** A file and its current version */
   getFile: read("drive/get-file", "getFile"),
   /** Read a folder by id, including its current server path */
@@ -1177,6 +1207,8 @@ export const reads = {
   searchMessages: read("drive/search-messages", "searchMessages"),
   /** Everything still to buy in the space */
   shopping: read("drive/shopping", "shopping"),
+  /** List changes on their way to the space's source */
+  sourceChanges: read("drive/source-changes", "sourceChanges"),
   /** What to buy in one store */
   storeView: read("drive/store-view", "storeView"),
   /** Read the space's task logs after a cursor */
@@ -1287,6 +1319,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/messages/sources", "POST", input, undefined),
     addTaskNote: (input: Args) =>
       send(`/tasks/${encodeURIComponent(String(input.taskId))}/notes`, "POST", omit(input, ["taskId"]), undefined),
+    answerSourceChange: (input: Args) =>
+      send(`/source/changes/${encodeURIComponent(String(input.changeId))}`, "POST", omit(input, ["changeId"]), undefined),
     calendar: (input: Args) =>
       send("/calendar", "GET", undefined, input),
     changes: (input: Args) =>
@@ -1311,6 +1345,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/files/${encodeURIComponent(String(input.fileId))}/comments/${encodeURIComponent(String(input.commentId))}`, "DELETE", undefined, omit(input, ["fileId","commentId"])),
     deleteEvent: (input: Args) =>
       send(`/events/${encodeURIComponent(String(input.eventId))}`, "DELETE", undefined, omit(input, ["eventId"])),
+    deleteFolder: (input: Args) =>
+      send(`/folders/${encodeURIComponent(String(input.folderId))}`, "DELETE", undefined, omit(input, ["folderId"])),
     deleteProject: (input: Args) =>
       send(`/projects/${encodeURIComponent(String(input.projectId))}`, "DELETE", undefined, omit(input, ["projectId"])),
     deleteStore: (input: Args) =>
@@ -1337,6 +1373,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       page(`/files/${encodeURIComponent(String(input.fileId))}/versions`, "GET", undefined, omit(input, ["fileId"])),
     folderByPath: (input: Args) =>
       send("/folders/by-path", "GET", undefined, input),
+    folderContents: (input: Args) =>
+      send(`/folders/${encodeURIComponent(String(input.folderId))}/contents`, "GET", undefined, omit(input, ["folderId"])),
     getFile: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}`, "GET", undefined, omit(input, ["fileId"])),
     getFolder: (input: Args) =>
@@ -1449,6 +1487,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/shopping", "GET", undefined, input),
     snoozeSuggestion: (input: Args) =>
       send(`/task-lists/${encodeURIComponent(String(input.listId))}/snoozes`, "POST", omit(input, ["listId"]), undefined),
+    sourceChanges: (input: Args) =>
+      send("/source/changes", "GET", undefined, input),
     storeView: (input: Args) =>
       send(`/stores/${encodeURIComponent(String(input.storeId))}/items`, "GET", undefined, omit(input, ["storeId"])),
     taskActivity: (input: Args) =>

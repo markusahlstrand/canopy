@@ -45,7 +45,6 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/app/src/v2/connections/index.tsx': ['a3doc qonto s3', 0],
   'apps/drive-vertical/app/src/v2/main.tsx': ['a3doc qonto s3', 0],
   'apps/drive-vertical/app/src/v2/documents/display.tsx': ['a3doc github qonto s3', 4],
-  'apps/drive-vertical/app/src/v2/documents/source.tsx': ['a3doc', 1],
   'apps/drive-vertical/src/assistant-mcp.ts': ['a3doc qonto', 0],
   // The `a3doc` field of `GET /api/flows`, which the assistant reads by that name. Its value comes from the declaration.
   'apps/drive-vertical/src/flow-contract.ts': ['a3doc', 0],

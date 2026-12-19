@@ -207,6 +207,24 @@ section.documents {
   font-size: var(--wa-font-size-s);
 }
 
+/* A change on its way to the storage, above the list it will show up in. */
+.documents .source-changes {
+  display: grid;
+  gap: var(--wa-space-xs);
+}
+/* Empty, it takes no room but stays on the page: a screen reader announces only what is already there. */
+.documents .source-changes:not(:has(wa-callout, .row)) {
+  position: absolute;
+}
+.documents .source-changes wa-callout .tools > [role] {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.documents .change-note {
+  font-style: italic;
+}
+
 /* The folder's list: the element draws the grid, these the cells in it. */
 .documents .documents-table {
   --sub-table-cell-padding-inline: var(--wa-space-s);

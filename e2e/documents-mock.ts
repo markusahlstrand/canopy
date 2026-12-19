@@ -14,11 +14,47 @@ export type Mock = {
   /** Writes wait for this before they answer. */
   hold?: Promise<void>;
   /** Per folder id. */
-  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string }[]>;
+  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
   /** Writes to these ids are refused. */
   refuse?: string[];
+  /** What the source is being asked to change. A test edits it as the source would. */
+  changes?: Change[];
+  /** Per folder id: what it holds at any depth. */
+  contents?: Record<string, { files: number; folders: number; copies: number; objects: number }>;
+  trash?: { id: string; name: string; current_version_id?: string }[];
+  /** The file page's last send to the source. */
+  send?: { state: string; error: string | null; attempts: number };
 };
+export type Change = {
+  id: string;
+  op: 'create-folder' | 'rename' | 'move' | 'delete';
+  kind: 'file' | 'folder';
+  entityId: string | null;
+  parentId: string;
+  toParentId: string | null;
+  name: string;
+  newName: string | null;
+  at: string;
+  state: 'sending' | 'failed';
+  error: string | null;
+  taken: boolean;
+  canRetry: boolean;
+};
+export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Change => ({
+  id: 'c-' + over.op + '-' + over.name,
+  kind: 'file',
+  entityId: 'f1',
+  parentId: 'docs',
+  toParentId: null,
+  newName: null,
+  at: '2026-06-20T10:00:00Z',
+  state: 'sending',
+  error: null,
+  taken: false,
+  canRetry: over.state === 'failed',
+  ...over,
+});
 export const sampleFiles = [
   { id: 'f1', name: 'Roof estimate.pdf', updated_at: '2026-06-14T12:00:00Z', pinned_name: 'Kitchen roof' },
   { id: 'f2', name: 'Garden sketch.png', updated_at: '2026-06-12T12:00:00Z' },
@@ -54,7 +90,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
       const rows = all.map((f) => ({ parent_id: folder, path: (folder === 'root' ? '' : 'Invoices/') + f.name, ...f }));
       return input?.order === 'desc' ? rows.reverse() : rows;
     }
-    const files = (mock.files ?? { docs: sampleFiles })[folder] ?? [];
+    const files = (mock.files ?? ({ docs: sampleFiles } as NonNullable<Mock['files']>))[folder] ?? [];
     const key = input?.sort === 'updated_at' ? 'updated_at' : 'name';
     return [...files]
       .sort((a, b) => {
@@ -63,6 +99,12 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
         return (x < y ? -1 : x > y ? 1 : 0) * (input?.order === 'desc' ? -1 : 1);
       })
       .map((f) => ({ folder_id: folder, ...f }));
+  };
+  const fileNow = (id: string) => {
+    for (const folder of mock.files ? Object.keys(mock.files) : ['docs']) {
+      const file = listed('files', folder, {}).find((f) => 'id' in f && f.id === id);
+      if (file) return { state: 'live', ...file } as Record<string, unknown>;
+    }
   };
   // A folder opened in place is read directly, a page at a time.
   await page.route(/\/api\/folders\/[^/]+\/(folders|files)(\?.*)?$/, async (r) => {
@@ -80,6 +122,26 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
       headers: end < all.length ? { Link: `<${url.pathname}${url.search}>; rel="next"` } : {},
     });
   });
+  const none = { files: 0, folders: 0, copies: 0, objects: 1 };
+  await page.route('**/api/folders/*/contents', (r) => {
+    const folder = r.request().url().split('/folders/')[1]!.split('/')[0]!;
+    log.reads.push({ operation: 'http/folder-contents', input: { folderId: folder } });
+    return r.fulfill({ json: mock.contents?.[folder] ?? none });
+  });
+  // Where a file or folder is, as the app asks once a change is no longer listed.
+  await page.route(/\/api\/files\/[^/]+$/, (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const id = r.request().url().split('/files/')[1]!;
+    const file = fileNow(id);
+    return file ? r.fulfill({ json: { file, canWrite: writable } }) : r.fulfill({ status: 404, json: { detail: 'gone' } });
+  });
+  await page.route('**/api/source/changes/*', (r) => {
+    const { pathname } = new URL(r.request().url());
+    log.writes.push('POST ' + pathname + ' ' + (r.request().postData() ?? ''));
+    const id = decodeURIComponent(pathname.split('/').pop()!);
+    mock.changes = mock.changes?.filter((c) => c.id !== id);
+    return r.fulfill({ json: { change: null } });
+  });
   // Registered after the reads above, so it sees a request first: every write, and nothing else.
   await page.route(/\/api\/(folders|files)\/[^/]+(\/[a-z-]+)?$/, async (r) => {
     const m = r.request().method();
@@ -89,7 +151,8 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     if (mock.refuse?.includes(path.split('/')[3]!))
       return r.fulfill({ status: 403, contentType: 'application/problem+json', json: { detail: 'You may not change this' } });
     log.writes.push(m + ' ' + path + ' ' + (r.request().postData() ?? ''));
-    return r.fulfill({ json: {} });
+    // A connected space answers that it asked its source, which is all it knows.
+    return r.fulfill({ json: source?.canUpload ? { change: { state: 'sending' } } : {} });
   });
   await page.route('**/api/reads', (r) => {
     const body = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: any; pages?: number }[] };
@@ -109,7 +172,14 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
             'drive/people-access': { canManage: writable },
             'drive/list-people': { people: [] },
             'drive/list-folder-shares': { shares: [] },
-            'drive/list-trash': [],
+            'drive/list-trash': mock.trash ?? [],
+            'drive/source-changes': { changes: mock.changes ?? [] },
+            'drive/get-file': { file: fileNow(input?.fileId), version: null, canWrite: writable },
+            'drive/file-graph': { claims: [], canWrite: writable },
+            'drive/file-tasks': { tasks: [] },
+            'drive/file-details': {
+              description: '', labels: [], revision: 0, category: null, canWrite: writable, send: mock.send ?? null,
+            },
             'drive/search': { hits: sampleFiles },
             'drive/list-shared-folders': { folders: [] },
           };
