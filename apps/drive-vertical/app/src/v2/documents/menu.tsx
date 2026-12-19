@@ -69,3 +69,61 @@ export function Menu({
     </span>
   );
 }
+
+/** The same menu at a point, for a right-click. It opens as it appears and is gone once it closes. */
+export function PointMenu({
+  items,
+  at,
+  label,
+  onSelect,
+  onClose,
+}: {
+  items: MenuItem[];
+  at: { x: number; y: number };
+  label: string;
+  onSelect: (value: string) => void;
+  onClose: () => void;
+}) {
+  const menu = useRef<WaDropdown>(null);
+  const latest = useRef({ onSelect, onClose });
+  latest.current = { onSelect, onClose };
+  useEffect(() => {
+    const element = menu.current!;
+    const select = (event: Event) =>
+      latest.current.onSelect((event as CustomEvent<{ item: { value?: string } }>).detail.item.value ?? '');
+    const hidden = (event: Event) => {
+      if (event.target === element) latest.current.onClose();
+    };
+    element.addEventListener('wa-select', select);
+    element.addEventListener('wa-after-hide', hidden);
+    let gone = false;
+    void element.updateComplete.then(async () => {
+      const trigger = element.querySelector<WaButton>('[slot=trigger]')!;
+      await trigger.updateComplete;
+      if (gone) return;
+      // Keys are the menu's from the start: left on the row, an early Escape would clear the selection instead.
+      trigger.focus();
+      element.open = true;
+    });
+    return () => {
+      gone = true;
+      element.removeEventListener('wa-select', select);
+      element.removeEventListener('wa-after-hide', hidden);
+    };
+  }, []);
+  return (
+    <span className="point-menu" style={{ left: at.x, top: at.y }}>
+      <wa-dropdown ref={(e) => void (menu.current = e)} placement="bottom-start">
+        <wa-button slot="trigger" appearance="plain" tabIndex={-1}>
+          <span className="sr-only">{label}</span>
+        </wa-button>
+        {items.map((item) => (
+          <wa-dropdown-item key={item.value} value={item.value} disabled={item.disabled || undefined}>
+            {item.icon && <span slot="icon">{item.icon}</span>}
+            {item.label}
+          </wa-dropdown-item>
+        ))}
+      </wa-dropdown>
+    </span>
+  );
+}

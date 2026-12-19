@@ -37,8 +37,8 @@ test.describe('Folder view', () => {
     expect(top).toBeLessThan(info.project.name === 'mobile' ? 360 : 280);
     // Name first, date to the right; no space name on each row inside a space.
     const row = page.getByRole('row', { name: /Garden sketch/ });
-    await expect(row).toContainText(/Jun 12|12 Jun/);
-    await expect(row).not.toContainText('Home');
+    await expect(row).toHaveAccessibleName(/Jun 12|12 Jun/);
+    await expect(row).not.toHaveAccessibleName(/Home/);
     await expect(page.getByRole('link', { name: /Kitchen roof/ })).toContainText('Pinned · Roof estimate.pdf');
     await expect(page.getByRole('link', { name: /Winter reading/ })).toContainText('Suggested · Reading list.txt');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -148,7 +148,7 @@ test.describe('Folder view', () => {
     const modified = page.getByRole('columnheader', { name: 'Modified' });
     await expect(name).toHaveAttribute('aria-sort', 'ascending');
     await expect(modified).toHaveAttribute('aria-sort', 'none');
-    const rows = page.locator('[role=row] .item-name a strong');
+    const rows = page.locator('.documents-table .item-name a strong');
     await expect(rows.first()).toHaveText('Budget.xlsx');
     await name.getByRole('button').click();
     await expect(name).toHaveAttribute('aria-sort', 'descending');
@@ -294,10 +294,12 @@ test.describe('Names in the list', () => {
     const log = await mockDrive(page);
     await open(page);
     await expect(page.getByRole('row', { name: /Roof estimate.pdf/ })).toBeVisible();
-    await expect(page.getByRole('row', { name: /Kitchen roof/ })).toContainText('Pinned · Kitchen roof');
+    await expect(page.getByRole('link', { name: /Roof estimate.pdf/ })).toContainText('Pinned · Kitchen roof');
     expect(asked(log)).toEqual(['original']);
     // A file a person only renamed has no pin: its other name carries no prefix.
-    await expect(page.getByRole('row', { name: /Budget.xlsx/ })).not.toContainText('Pinned');
+    const renamed = page.getByRole('link', { name: /scan-0042.xlsx/ });
+    await expect(renamed).toContainText('Budget.xlsx');
+    await expect(renamed).not.toContainText('Pinned');
   });
 });
 
