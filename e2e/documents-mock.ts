@@ -28,6 +28,8 @@ export type Mock = {
   unsent?: string[];
   /** A delete that can be undone is asked for, but nothing is heard back. */
   unreachable?: boolean;
+  /** A delete that can be undone is done at once, but its answer waits for this. */
+  slow?: Promise<void>;
   /** An Undo that comes too late. */
   tooLate?: boolean;
   trash?: { id: string; name: string; current_version_id?: string }[];
@@ -148,6 +150,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     const file = fileNow(id);
     return file ? r.fulfill({ json: { file, canWrite: writable } }) : r.fulfill({ status: 404, json: { detail: 'gone' } });
   });
+  await page.route('**/api/source/changes', (r) => r.fulfill({ json: { changes: mock.changes ?? [] } }));
   await page.route('**/api/source/changes/*', (r) => {
     const { pathname } = new URL(r.request().url());
     log.writes.push('POST ' + pathname + ' ' + (r.request().postData() ?? ''));
@@ -173,6 +176,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     if (undoable) {
       const asked = change({ id: 'undo-' + id, op: 'delete', name: String(fileNow(id)?.name), entityId: id, undo: true });
       mock.changes = [...(mock.changes ?? []), asked];
+      await mock.slow;
       return r.fulfill({ json: { change: asked } });
     }
     // A connected space answers that it asked its source, which is all it knows.

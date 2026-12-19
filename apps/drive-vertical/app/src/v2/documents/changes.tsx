@@ -40,6 +40,7 @@ async function isMade(space: Space, change: SourceChange) {
  */
 export function useChanges(space: Space, connected: boolean) {
   const active = useActive();
+  const { settle } = useUndo();
   const data = useReads(connected ? [space] : [], reads.sourceChanges({}))[0]?.data;
   const list = data?.changes ?? [];
   const [done, setDone] = useState<SourceChange[]>([]);
@@ -55,6 +56,8 @@ export function useChanges(space: Space, connected: boolean) {
     const before = seen.current.filter((change) => change.state === 'sending');
     const now = data.changes ?? [];
     seen.current = now;
+    // It did not go, so it is on the lists again.
+    for (const change of now) if (change.op === 'delete' && change.state === 'failed') settle(space, change);
     // What finished earlier has been read by the time something new is asked for.
     if (!before.length && now.some((change) => change.state === 'sending')) setDone([]);
     const over = before.filter((change) => !inBackground(change) && !now.some(({ id }) => id === change.id));
@@ -62,9 +65,11 @@ export function useChanges(space: Space, connected: boolean) {
     // Folders opened in place are read again only after a save.
     space.saved();
     space.refresh();
-    void Promise.all(over.map((change) => isMade(space, change))).then((made) =>
-      setDone((earlier) => [...earlier, ...over.filter((_, i) => made[i])]),
-    );
+    void Promise.all(over.map((change) => isMade(space, change))).then((made) => {
+      setDone((earlier) => [...earlier, ...over.filter((_, i) => made[i])]);
+      // Undone somewhere else.
+      over.forEach((change, i) => !made[i] && change.op === 'delete' && settle(space, change));
+    });
   }, [space, data]);
   return {
     list,

@@ -14,9 +14,13 @@ const SAID_MS = 4000;
 /** How long a deleted file is kept off the lists from here. By then they have been read again. */
 const HIDDEN_MS = UNDO_MS + 60_000;
 
+/** How often the drive is asked for a delete whose answer is slow to come. */
+const LOOK_MS = 500;
+
 type Note = {
   key: string;
   space: Space;
+  fileId: string;
   name: string;
   /** `open`: it can be undone. `said`: how it went, good or bad. */
   phase: 'open' | 'said';
@@ -34,16 +38,22 @@ type Undo = {
    * so nothing was done and a person has to be asked first.
    */
   remove: (space: Space, file: FileItem) => Promise<'asked' | 'confirm' | 'failed'>;
+  /** The drive says this delete is over and the file was kept: it failed, or was undone somewhere else. */
+  settle: (space: Space, change: { id: string; entityId: string | null }) => void;
 };
+/** One delete from here. `id`: the change the drive made of it, once known. */
+type Round = { change: Promise<string | undefined>; id?: string; undone?: boolean };
 const UndoContext = createContext<Undo | null>(null);
 export const useUndo = () => useContext(UndoContext)!;
 
+/** Is the page on screen this file's, or this folder's, own? */
+export function isPageOf(space: Space, item: Item) {
+  const params = new URLSearchParams(location.search);
+  return location.pathname === base && params.get('space') === space.site.slug && params.get('folder_id' in item ? 'file' : 'folder') === item.id;
+}
 /** A page about something that is gone, or on its way out, goes to the folder it was in. */
 export function leave(space: Space, item: Item) {
-  const params = new URLSearchParams(location.search);
-  const file = 'folder_id' in item;
-  if (location.pathname === base && params.get('space') === space.site.slug && params.get(file ? 'file' : 'folder') === item.id)
-    navigate(url(space, 'folder', file ? item.folder_id : item.parent_id));
+  if (isPageOf(space, item)) navigate(url(space, 'folder', 'folder_id' in item ? item.folder_id : item.parent_id));
 }
 const links = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-doc-link]'))
@@ -63,7 +73,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   const [notes, setNotes] = useState<Note[]>([]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   /** Per file: the change the drive made of it, once it has answered. Another one for another delete. */
-  const asked = useRef(new Map<string, { change: Promise<string | undefined> }>());
+  const asked = useRef(new Map<string, Round>());
   const region = useRef<HTMLDivElement>(null);
   const timers = useRef(new Set<number>());
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
@@ -80,6 +90,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   }, []);
   const hide = (key: string, on: boolean) =>
     setHidden((all) => {
+      if (all.has(key) === on) return all;
       const next = new Set(all);
       if (on) next.add(key);
       else next.delete(key);
@@ -95,8 +106,8 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     (row || document.getElementById('page'))?.focus({ preventScroll: true });
   };
 
-  const said = (space: Space, key: string, name: string, text: string, error = false) => {
-    put({ key, space, name, phase: 'said', text, error });
+  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false) => {
+    put({ key, space, fileId, name, phase: 'said', text, error });
     if (!error) later(SAID_MS, () => setNotes((all) => all.filter((n) => n.key !== key || n.text !== text)));
   };
 
@@ -106,25 +117,31 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     const at = rows.findIndex((link) => link.dataset.docLink === key);
     const next = (at < 0 ? undefined : (rows[at + 1] ?? rows[at - 1]))?.dataset.docLink;
     let answer: (change: string | undefined) => void = () => {};
-    const round = { change: new Promise<string | undefined>((done) => (answer = done)) };
+    const round: Round = { change: new Promise((done) => (answer = done)) };
+    const about = { space, key, fileId: file.id, name: file.name };
     asked.current.set(key, round);
     const current = () => asked.current.get(key) === round;
     hide(key, true);
-    put({ key, space, name: file.name, phase: 'open', text: `“${file.name}” is being deleted from the storage.` });
+    put({ ...about, phase: 'open', text: `“${file.name}” is being deleted from the storage.` });
     const started = Date.now();
     try {
       const { change } = await space.client(crypto.randomUUID()).trashFile({ fileId: file.id, confirm: DELETE_UNDOABLE });
+      round.id = change?.id;
       answer(change?.id);
+      // Undone before this was heard: the file is back, and that has been said.
+      if (round.undone) return 'asked';
     } catch (e) {
       answer(undefined);
+      if (round.undone) return 'asked';
       hide(key, false);
       space.refresh();
       if (e instanceof ApiError && e.status === 412) {
         drop(key);
         return 'confirm';
       }
-      const why = e instanceof ApiError && e.message ? e.message : 'Canopy did not answer, so look whether it is still here.';
-      said(space, key, file.name, `“${file.name}” was not deleted. ${why}`, true);
+      // Only a refusal says that nothing was done. Without one, the drive may have got it.
+      const refused = e instanceof ApiError && e.status < 500;
+      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true);
       return 'failed';
     }
     // Counted from before it was asked, so the offer is over here before it is at the drive.
@@ -145,11 +162,26 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     return 'asked';
   };
 
+  /**
+   * The change to undo. The answer to the delete says which it is, but that may be slower than the time
+   * there is, so the drive is asked for it as well.
+   */
+  async function changeOf({ space, fileId }: Note, round: Round | undefined) {
+    while (round) {
+      const answered = await Promise.race([round.change.then((id) => ({ id })), new Promise<null>((done) => later(LOOK_MS, () => done(null)))]);
+      if (answered?.id) return answered.id;
+      const found = await space.client().sourceChanges({}).then(
+        ({ changes }) => changes.find((change) => change.entityId === fileId && change.op === 'delete' && change.undo)?.id,
+        () => undefined,
+      );
+      if (found || answered) return found;
+    }
+  }
   async function undo(note: Note) {
     const { key, space, name } = note;
-    const about = asked.current.get(key);
+    const round = asked.current.get(key);
     setNotes((all) => all.map((n) => (n.key === key ? { ...n, phase: 'said', text: `Keeping “${name}”…` } : n)));
-    const change = await about?.change;
+    const change = await changeOf(note, round);
     // The delete itself failed, and that has been said.
     if (!change) return;
     try {
@@ -157,12 +189,13 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     } catch (e) {
       space.refresh();
       const why = e instanceof ApiError && e.message ? e.message : 'Canopy did not answer, so it may still be deleted.';
-      return said(space, key, name, `“${name}” could not be kept. ${why}`, true);
+      return said(note, `“${name}” could not be kept. ${why}`, true);
     }
+    round!.undone = true;
     hide(key, false);
     space.saved();
     space.refresh();
-    said(space, key, name, `“${name}” was kept. Nothing was deleted.`);
+    said(note, `“${name}” was kept. Nothing was deleted.`);
     // Its row comes back with the next read. Focus goes there, unless the person has gone somewhere else.
     for (let n = 0; n < 20; n++) {
       await new Promise((done) => later(100, () => done(null)));
@@ -171,12 +204,21 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     }
   }
 
+  const settle = useCallback<Undo['settle']>((space, change) => {
+    const key = linkKey({ space: space.site.slug, fileId: change.entityId! });
+    // Another delete of the same file is not this one.
+    if (asked.current.get(key)?.id !== change.id) return;
+    hide(key, false);
+    drop(key, 'open');
+  }, []);
+
   const value = useMemo<Undo>(() => {
     const keyOf = (space: Space, fileId: string) => linkKey({ space: space.site.slug, fileId });
     return {
       hidden: (space, id) => hidden.has(keyOf(space, id)),
       shown: (space, id) => notes.some((n) => n.phase === 'open' && n.key === keyOf(space, id)),
       remove,
+      settle,
     };
   }, [hidden, notes, panel]);
   return (

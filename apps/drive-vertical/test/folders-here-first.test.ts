@@ -280,6 +280,19 @@ describe('a name that turns out to be taken on the storage', () => {
     expect(await w.changes()).toEqual([]);
   });
 
+  it('a folder that could not be looked into is not made half-way', async () => {
+    const w = await space();
+    const trip = await w.make('Trip'), real = w.s3.fetch;
+    // The bucket takes writes and answers no listing.
+    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => (url.includes('list-type') ? new Response('<Error><Code>SlowDown</Code></Error>', { status: 503 }) : real(url, init)) });
+    await w.deliver();
+    expect(w.keys()).toEqual([]);
+    Object.assign(w.ctx, { fetch: real });
+    await w.invoke('rename-folder', { folderId: trip.id, name: 'Tour' });
+    await w.settle();
+    expect(w.keys()).toEqual(['Tour/']);
+  });
+
   it('and a file there by the name of one put in it is never written over', async () => {
     const w = await space();
     w.s3.put('Trip/a.jpg', 'theirs');
@@ -314,6 +327,33 @@ describe('a folder on the storage, changed around one that is not there yet', ()
     await w.invoke('answer-source-change', { changeId: (await w.changes())[0]!.id, answer: 'retry' });
     await w.settle();
     expect(w.keys()).toEqual(['Papers/New/', 'Papers/a.txt']);
+  });
+
+  it('is not tried again at a place that is being left, and a request from before is not made there', async () => {
+    const w = await space({ 'Docs/a.txt': 'a' });
+    const docs = await w.folderAt('Docs'), allow = w.deny(503);
+    await w.make('New', docs);
+    await w.deliver(); allow();
+    w.clock.now += CHANGE_GIVEN_UP_MS + 1;
+    const again = async () => w.invoke('answer-source-change', { changeId: (await w.changes()).find((c) => c.op === 'create-folder')!.id, answer: 'retry' });
+    await w.invoke('rename-folder', { folderId: docs, name: 'Papers' });
+    await expect(again()).rejects.toThrow('being changed on the storage');
+    await w.deliver();
+    await again();
+    await w.settle();
+    expect(w.keys()).toEqual(['Papers/New/', 'Papers/a.txt']);
+  });
+
+  it('a folder its first file made there is not held up by the marker that failed', async () => {
+    const w = await space(), trip = await w.make('Trip'), allow = w.deny(503);
+    await w.deliver(); allow();
+    w.s3.put('Trip/theirs.txt', 'theirs');
+    await w.sweep();
+    expect(await w.changes()).toEqual([]);
+    await w.invoke('rename-folder', { folderId: trip.id, name: 'Tour' });
+    await w.settle();
+    expect(w.keys()).toEqual(['Tour/theirs.txt']);
+    expect(await w.folders()).toEqual([{ id: trip.id, name: 'Tour' }]);
   });
 
   it('a file moves into a new one before the storage has it', async () => {
@@ -378,6 +418,25 @@ describe('a folder delete that failed and is tried again', () => {
   });
 });
 
+describe('a folder delete takes what was confirmed and no more', () => {
+  it.each([['an empty folder', 'Docs/New/', ''], ['a file, in the same instant', 'Docs/new.txt', 'new']])('%s that the sync brings in stops it', async (_, key, text) => {
+    const w = await space({ 'Docs/a.txt': 'a' });
+    await w.remove(await w.folderAt('Docs'));
+    w.s3.put(key, text);
+    await w.sweep();
+    await w.deliver();
+    expect(w.keys()).toEqual(['Docs/a.txt', key].sort());
+    expect(await w.changes()).toMatchObject([{ state: 'failed', canRetry: true, error: expect.stringContaining('was added') }]);
+  });
+
+  it('one too big for a single delivery still goes, whole', async () => {
+    const w = await space(Object.fromEntries(Array.from({ length: 60 }, (_, n) => [`Docs/${n}.txt`, String(n)])));
+    await w.remove(await w.folderAt('Docs'));
+    await w.settle();
+    expect([w.keys(), await w.changes(), await w.folders()]).toEqual([[], [], []]);
+  });
+});
+
 describe('one file deleted with an Undo', () => {
   const real = waiting.sleep;
   afterEach(() => { waiting.sleep = real; });
@@ -430,6 +489,20 @@ describe('one file deleted with an Undo', () => {
     const fetch = w.s3.fetch;
     Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => { if (init?.method === 'DELETE') answer = await undo().catch((e: Error) => e.message); return fetch(url, init); } });
     await w.deliver();
+    expect(answer).toBe("It is too late to undo: 'a.txt' is being deleted from the storage.");
+    expect([w.keys(), await w.changes()]).toEqual([[], []]);
+  });
+
+  it('nor is one while a second delivery is at it, after a first that failed', async () => {
+    const { w, remove, undo } = await start();
+    await remove();
+    const allow = w.deny(503);
+    await w.deliver(); allow();
+    expect(await w.changes()).toMatchObject([{ state: 'sending', error: expect.any(String) }]);
+    let answer: unknown;
+    const fetch = w.s3.fetch;
+    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => { if (init?.method === 'DELETE') answer = await undo().catch((e: Error) => e.message); return fetch(url, init); } });
+    await w.settle();
     expect(answer).toBe("It is too late to undo: 'a.txt' is being deleted from the storage.");
     expect([w.keys(), await w.changes()]).toEqual([[], []]);
   });

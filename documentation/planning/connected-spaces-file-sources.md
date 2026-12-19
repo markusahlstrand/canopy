@@ -302,8 +302,8 @@ connected space whose connector declares them (`can`, `changes.event`, `limits`)
   app says so after its dialog. The assistant's endpoint never passes it on, so over MCP every such delete
   is refused. Flows and jobs delete nothing. Canopy's own trash, which can be undone, asks for nothing.
 - **A delete confirms what was counted.** The folder's dialog sends back a mark of what it counted (`seen`),
-  and a retry without the same contents is refused, so the dialog opens again with the new count. A file that
-  came into a folder after its delete was asked for stops that delete.
+  and a retry without the same contents is refused, so the dialog opens again with the new count. The change
+  keeps the list of what was confirmed, so a file or folder that comes in after that stops the delete.
 - **One file is deleted without a dialog, with Undo for 10 seconds** (`delete-after-undo`). The wait is the
   drive's: the event leaves at once, and the delivery holds it until the time is over before it asks the
   storage for anything. So a closed page neither hurries the delete nor loses it: it goes through, unless it

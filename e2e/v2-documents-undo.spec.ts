@@ -149,8 +149,60 @@ test.describe('One file is deleted at once, with Undo', () => {
     await start(page, { unreachable: true });
     await open(page);
     await remove(page);
-    await expect(notes(page).getByRole('alert')).toContainText('“Budget.xlsx” was not deleted.');
+    await expect(notes(page).getByRole('alert')).toContainText('Canopy did not answer, so “Budget.xlsx” may still be deleted.');
     await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+  });
+
+  test('Undo does not wait for a slow answer to the delete', async ({ page }) => {
+    let answer = () => {};
+    const { log } = await start(page, { slow: new Promise<void>((done) => (answer = done)) });
+    await open(page);
+    await remove(page);
+    await undo(page).click();
+    await expect(notes(page)).toContainText('“Budget.xlsx” was kept.');
+    expect(log.writes).toEqual([ASKED, DISMISSED]);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+    // And the answer, when it comes, takes nothing away again.
+    answer();
+    await page.waitForTimeout(500);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+    await expect(undo(page)).toHaveCount(0);
+  });
+
+  for (const [how, then] of [['the storage refused', 'failed'], ['someone undid it elsewhere', 'gone']] as const)
+    test(`the file is back on the list when ${how}`, async ({ page }) => {
+      const { mock } = await start(page);
+      await open(page);
+      await remove(page);
+      await expect(undo(page)).toBeVisible();
+      await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+      mock.changes = then === 'gone' ? [] : mock.changes!.map((c) => ({ ...c, state: 'failed', error: 'The storage said no.', canRetry: true, undo: false }));
+      await expect(link(page, 'Budget.xlsx')).toHaveCount(1, { timeout: 8000 });
+      await expect(undo(page)).toHaveCount(0);
+    });
+
+  test('Undo can be reached with another document open', async ({ page }) => {
+    const { log } = await start(page);
+    await open(page);
+    await remove(page);
+    await expect(undo(page)).toBeVisible();
+    await link(page, 'Garden sketch').click();
+    await expect(panel(page)).toBeVisible();
+    await undo(page).click();
+    await expect(notes(page)).toContainText('was kept');
+    expect(log.writes).toEqual([ASKED, DISMISSED]);
+  });
+
+  test('not while a fact is being written on the file’s own page: that is asked about', async ({ page }) => {
+    const { log } = await start(page);
+    await page.goto('/v2/documents?space=home&file=f4');
+    await expect(page.getByRole('button', { name: 'Actions', exact: true })).toBeVisible();
+    // The form as the page shows it; its own specs are with Memory.
+    await page.evaluate(() => document.getElementById('page')!.querySelector('.documents')!.insertAdjacentHTML('beforeend', '<fieldset class="fact-form"><input value="half a fact"></fieldset>'));
+    await page.getByRole('button', { name: 'Actions', exact: true }).click();
+    await choose(page, 'Delete');
+    await expect(dialog(page)).toContainText('You have written something about it that is not saved.');
+    expect(log.writes).toEqual([]);
   });
 
   test('not for one with a version the storage never got: that is asked about', async ({ page }) => {

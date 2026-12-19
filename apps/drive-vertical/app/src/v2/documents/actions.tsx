@@ -17,7 +17,7 @@ import { useUnsavedText } from './drafts';
 import { useContents, useFolderLimit, type Contents } from './changes';
 import type { Abilities } from './abilities';
 import { ApiError, type DriveClient } from '../api.generated';
-import { leave, useUndo } from './undo';
+import { isPageOf, leave, useUndo } from './undo';
 
 export type Item =
   | { id: string; name: string; parent_id: string; path: string }
@@ -375,7 +375,10 @@ function DeleteFile({ space, item, close }: { space: Space; item: Extract<Item, 
       const file = await space.client().getFile({ fileId: item.id }).then((held) => held.file, () => item);
       setAsk({ item: file, note });
     };
-    if (typed || (shown && document.querySelector('.doc-panel .fact-form')))
+    // A fact being written is held by its form alone, in the panel or on the file's own page.
+    const writing = (shown && document.querySelector('.doc-panel .fact-form')) ||
+      (isPageOf(space, item) && Array.from(document.querySelectorAll('#page .fact-form')).some((form) => form.getClientRects().length));
+    if (typed || writing)
       return void confirm('You have written something about it that is not saved.');
     void remove(space, item).then((went) =>
       went === 'confirm' ? confirm('It has a version that never reached the storage. That one goes too.') : close(went === 'asked'),

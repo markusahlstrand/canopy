@@ -1179,7 +1179,11 @@ const operations = {
     // Asked as if for the first time: the file or folder may have moved, and so may the caller's access.
     const id = change.entityId!, file = change.kind === 'file', name = input.name ?? change.newName ?? change.name;
     // A folder that is here already: only the storage is asked again, or it gets another name.
-    if (change.op === 'create-folder' && change.entityId && (!input.name || input.name.trim() === change.name)) return { change: makeAtSource(ctx, sourceOf(ctx)!, id) };
+    if (change.op === 'create-folder' && change.entityId && (!input.name || input.name.trim() === change.name)) {
+      const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [id])[0];
+      if (folder) refuseWhileChanging(ctx, folder.path);
+      return { change: makeAtSource(ctx, sourceOf(ctx)!, id) };
+    }
     const again: unknown = change.op === 'create-folder' && change.entityId ? operations['drive/rename-folder'](ctx, { folderId: id, name })
       : change.op === 'create-folder' ? operations['drive/create-folder'](ctx, { parentId: change.parentId, name })
       : change.op === 'rename' ? (file ? operations['drive/rename-file'](ctx, { fileId: id, name }) : operations['drive/rename-folder'](ctx, { folderId: id, name }))

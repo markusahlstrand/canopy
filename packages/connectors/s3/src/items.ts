@@ -205,20 +205,36 @@ async function idFor(io: Io, key: string) {
 
 // ── new folder ───────────────────────────────────────────────────────────────
 
+/**
+ * Is there anything under `prefix` that Canopy has not read? Stops at the first, so only a folder full of
+ * what Canopy knows is read further, and that one is no news to anyone: past the last page it says no.
+ */
+async function holdsUnread(io: Io, prefix: string): Promise<boolean> {
+  const gone = await goneOf(io);
+  let token: string | undefined, held: Map<string, ItemEntry> | undefined;
+  for (let page = 0; page < UNREAD_PAGES; page++) {
+    const { objects, truncated, nextContinuationToken } = await io.client.list({ prefix, maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
+    const others = objects.filter((o) => o.key !== prefix && !isGhost(gone, o.key, o, now(io)));
+    if (others.length) held ??= await readItems(io);
+    if (others.some((o) => !held!.has(o.key))) return true;
+    token = truncated ? nextContinuationToken : undefined;
+    if (!token) break;
+  }
+  return false;
+}
+const UNREAD_PAGES = 5;
+
 /** Answers whether a folder by that name already held something Canopy has not read. */
 async function makeFolder(io: Io, path: string): Promise<boolean> {
   const key = `${io.prefix}${path}/`;
   if (await objectAt(io, key.slice(0, -1))) throw new NameTaken(`A file called '${path}' already exists in the bucket`);
+  // Looked at first: once the marker is written, nothing may fail before Canopy has heard of it.
+  const existed = await holdsUnread(io, key);
   try {
     await io.client.put(key, new Uint8Array(0), { ifNoneMatch: true });
   } catch (e) {
     // Already there is what was asked for.
     if (!(e instanceof S3Error && e.status === 412)) throw e;
-  }
-  const gone = await goneOf(io);
-  let existed = false;
-  for (const o of (await io.client.list({ prefix: key, maxKeys: 10 })).objects) {
-    if (o.key !== key && !isGhost(gone, o.key, o, now(io)) && !(await stateOf(io, o.key))) { existed = true; break; }
   }
   await noteGone(io, [], [key]);
   const held = await stateOf(io, key);
