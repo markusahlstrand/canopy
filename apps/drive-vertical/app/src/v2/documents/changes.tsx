@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
 import { reads, useActive, useReads, type Space } from '../data';
 import { ApiError, type DriveClient } from '../api.generated';
 import { Dialogs, Name, useDialog, type Item } from './actions';
 import type { Abilities } from './abilities';
+import { useUndo } from './undo';
 import { useWrite } from './write';
 
 export type SourceChange = Awaited<ReturnType<DriveClient['sourceChanges']>>['changes'][number];
@@ -11,6 +11,9 @@ export type Contents = Awaited<ReturnType<DriveClient['folderContents']>>;
 
 /** How often the space is asked while the storage has something to do. Nothing is asked otherwise. */
 const ASK_AGAIN_MS = 5000;
+
+/** A folder that is here already, and that the storage is only asked to have too. Nothing waits for it. */
+const inBackground = (change: SourceChange) => change.op === 'create-folder' && change.entityId !== null;
 
 /** Is the space as the change wanted it? One that is no longer listed may as well have been stopped in another tab. */
 async function isMade(space: Space, change: SourceChange) {
@@ -54,7 +57,7 @@ export function useChanges(space: Space, connected: boolean) {
     seen.current = now;
     // What finished earlier has been read by the time something new is asked for.
     if (!before.length && now.some((change) => change.state === 'sending')) setDone([]);
-    const over = before.filter((change) => !now.some(({ id }) => id === change.id));
+    const over = before.filter((change) => !inBackground(change) && !now.some(({ id }) => id === change.id));
     if (!over.length) return;
     // Folders opened in place are read again only after a save.
     space.saved();
@@ -69,7 +72,9 @@ export function useChanges(space: Space, connected: boolean) {
     clear: () => setDone([]),
     /** What is being asked about one file or folder. */
     of: (id: string) => list.find((change) => change.entityId === id),
-    busy: (id: string) => list.some((change) => change.entityId === id && change.state === 'sending'),
+    busy: (id: string) => list.some((change) => change.entityId === id && change.state === 'sending' && !inBackground(change)),
+    /** A file whose delete waits for its Undo, or is past it: the space does not list it. */
+    leaving: (id: string) => list.some((change) => change.entityId === id && change.state === 'sending' && change.undo !== null),
   };
 }
 export type Changes = ReturnType<typeof useChanges>;
@@ -78,7 +83,7 @@ const said: Record<SourceChange['op'], Record<'doing' | 'done' | 'not', (c: Sour
   'create-folder': {
     doing: (c) => `Making the folder “${c.name}”`,
     done: (c) => `Made the folder “${c.name}”`,
-    not: (c) => `The folder “${c.name}” was not made`,
+    not: (c) => (inBackground(c) ? `The folder “${c.name}” is in Canopy, but not on the storage` : `The folder “${c.name}” was not made`),
   },
   rename: {
     doing: (c) => `Renaming “${c.name}” to “${c.newName}”`,
@@ -98,7 +103,8 @@ const said: Record<SourceChange['op'], Record<'doing' | 'done' | 'not', (c: Sour
 };
 /** Beside the file or folder in the list. */
 export function changeNote(change?: SourceChange) {
-  if (!change) return '';
+  if (!change || change.made) return '';
+  if (inBackground(change)) return change.state === 'failed' ? 'Not on the storage' : '';
   if (change.state === 'failed') return change.canRetry ? `${change.op === 'rename' ? 'Rename' : change.op === 'move' ? 'Move' : 'Delete'} failed` : '';
   return change.op === 'rename' ? `Renaming to ${change.newName}…` : change.op === 'move' ? 'Moving…' : 'Deleting…';
 }
@@ -114,8 +120,6 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
       client.answerSourceChange({
         changeId: change.id,
         answer,
-        // Asked for after the dialog, and the button is beside what was not deleted.
-        ...(answer === 'retry' && change.op === 'delete' ? { confirm: DELETE_CONFIRMED } : {}),
       }),
     );
   const named = change.op === 'create-folder' || change.op === 'rename';
@@ -126,7 +130,7 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
       : { id: change.entityId, name: change.name, parent_id: change.parentId, path: change.name };
   const may = change.op === 'create-folder' ? can.create : change.op === 'delete' ? can.trash : can[change.op];
   return (
-    <wa-callout variant={failed ? 'danger' : 'warning'}>
+    <wa-callout variant={failed && !change.made ? 'danger' : 'warning'}>
       <div className="tools">
         <span role={failed ? 'alert' : 'status'}>
           {failed && !change.canRetry ? (
@@ -134,6 +138,7 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
           ) : failed ? (
             <>
               <strong>{said[change.op].not(change)}.</strong> {change.error}
+              {inBackground(change) && !change.taken && ' You can use it as it is: its first file makes it there.'}
             </>
           ) : (
             <>
@@ -160,7 +165,12 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
               </wa-button>
             )}
             {failed && change.canRetry && (
-              <wa-button size="small" disabled={busy} onClick={() => answer('retry')}>
+              <wa-button
+                size="small"
+                disabled={busy}
+                // A delete is asked for anew, as the first time: with what is there now.
+                onClick={(e) => (change.op === 'delete' ? dialog.open('trash', e.currentTarget as HTMLElement) : answer('retry'))}
+              >
                 Try again
               </wa-button>
             )}
@@ -192,7 +202,11 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
 export function ChangeStatus({ space, changes, can, only }: { space: Space; changes: Changes; can: Abilities; only?: string }) {
   const about = (change: SourceChange) => !only || change.entityId === only;
   const list = changes.list.filter(about);
-  const going = list.filter((change) => change.state === 'sending' && !change.error);
+  const undo = useUndo();
+  const { run, busy, status } = useWrite(space);
+  // Its message may be gone, or on another page: the way back is here for as long as there is one.
+  const waiting = list.filter((change) => change.undo && !undo.shown(space, change.entityId!));
+  const going = list.filter((change) => change.state === 'sending' && !change.error && !change.undo && !inBackground(change));
   const done = changes.done.filter(about);
   return (
     <div className="source-changes">
@@ -202,6 +216,21 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
           <Trouble key={change.id} space={space} change={change} can={can} />
         ))}
       <div role="status">
+        {waiting.map((change) => (
+          <span className="row" key={change.id}>
+            “{change.name}” is being deleted from the storage.
+            {can.trash && (
+              <wa-button
+                size="small"
+                disabled={busy}
+                onClick={() => void run([change.id, 'undo'], (client) => client.answerSourceChange({ changeId: change.id, answer: 'dismiss' }))}
+              >
+                Undo<span className="sr-only"> deleting {change.name}</span>
+              </wa-button>
+            )}
+          </span>
+        ))}
+        {status}
         {going.length > 0 && (
           <span className="row">
             <wa-spinner />
@@ -222,14 +251,15 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
 }
 
 /** What these folders hold, counted before a person moves, renames or deletes them. */
-export function useContents(space: Space, folderIds: string[]) {
-  const key = folderIds.join(' ');
+export function useContents(space: Space, folderIds: string[], attempt = 0) {
+  const ids = folderIds.join(' ');
+  const key = ids && `${attempt} ${ids}`;
   const [answer, set] = useState<{ key: string; data?: Contents[]; error?: string }>({ key: '' });
   useEffect(() => {
     if (!key) return;
     let gone = false;
     const client = space.client();
-    Promise.all(key.split(' ').map((folderId) => client.folderContents({ folderId }))).then(
+    Promise.all(ids.split(' ').map((folderId) => client.folderContents({ folderId }))).then(
       (data) => !gone && set({ key, data }),
       () => !gone && set({ key, error: 'Could not count what is in the folder. Close this and try again.' }),
     );

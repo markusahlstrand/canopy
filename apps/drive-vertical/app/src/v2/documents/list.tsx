@@ -18,6 +18,7 @@ import { url } from './links';
 import { DocLink, useDocPanel, type DocSource } from '../document-panel/context';
 import type { Abilities } from './abilities';
 import { changeNote, type Changes } from './changes';
+import { useUndo } from './undo';
 import type { File } from '../api.generated';
 
 type FolderItem = Extract<Item, { path: string }>;
@@ -75,10 +76,12 @@ function levelSource(
   names: 'better' | 'original',
   // "Load more" is followed on a source that never read, so the order comes with it.
   initial: Sort,
+  leaving: (id: string) => boolean,
 ): TableSource<Row, SortKey> {
   const client = space.client();
-  const files = (sort: Sort) =>
-    client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names });
+  const staying = <P extends { entries: File[] }>(page: P) => ({ ...page, entries: page.entries.filter((file) => !leaving(file.id)) });
+  const files = async (sort: Sort) =>
+    staying(await client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
   let sort = initial;
   const after = (kind: 'folders' | 'files', next: string | null) => next && `${kind} ${next}`;
   return {
@@ -95,6 +98,7 @@ function levelSource(
     async follow(cursor) {
       const [kind, next] = [cursor.slice(0, cursor.indexOf(' ')), cursor.slice(cursor.indexOf(' ') + 1)];
       const page = await client.follow<Row>(next);
+      page.entries = page.entries.filter((row) => !leaving(row.id));
       if (kind === 'files' || page.next)
         return { entries: page.entries, next: after(kind as 'folders' | 'files', page.next), total: null };
       const first = await files(sort);
@@ -136,10 +140,18 @@ export function List({
     reads.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
   );
   const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
+  // A file on its way out is off the list at once, and back if it is kept after all.
+  const undo = useUndo();
+  const leaving = (id: string) => undo.hidden(space, id) || changes.leaving(id);
+  const isLeaving = useRef(leaving);
+  isLeaving.current = leaving;
+  // Every row that has been on screen: a closed folder's rows can still be selected, and dragged.
+  const [known] = useState(() => new Map<string, Row>());
+  const gone = [...(files.rows ?? []).map((file) => file.id), ...known.keys()].filter(leaving).sort().join(' ');
   // Files follow the last folder.
   const rows = useMemo<Row[]>(
-    () => [...(folders.rows ?? []), ...(folders.hasMore ? [] : (files.rows ?? []))],
-    [folders.rows, files.rows, folders.hasMore],
+    () => [...(folders.rows ?? []), ...(folders.hasMore ? [] : (files.rows ?? []).filter((file) => !isLeaving.current(file.id)))],
+    [folders.rows, files.rows, folders.hasMore, gone],
   );
   const settled = !folders.loading && !files.loading;
   const more = folders.hasMore || files.hasMore;
@@ -199,13 +211,11 @@ export function List({
   }, [settled]);
 
   const [cells, setCells] = useState(new Map<string, { cell: HTMLElement; column: ColumnKey; row: Row }>());
-  // Every row that has been on screen: a closed folder's rows can still be selected, and dragged.
-  const known = useRef(new Map<string, Row>());
   const columns = useMemo<Column<Row, SortKey>[]>(() => {
     const mount = (column: ColumnKey) => (cell: HTMLElement, row: Row) => {
       const slot = cell.slot;
       const set = (row: Row) => {
-        known.current.set(row.id, row);
+        known.set(row.id, row);
         setCells((m) => new Map(m).set(slot, { cell, column, row }));
       };
       set(row);
@@ -271,8 +281,8 @@ export function List({
   const chosen = new Set(selection);
   // A selected folder takes what is in it along.
   const selected = topmost(
-    selection.flatMap((id) => known.current.get(id) ?? []),
-    known.current,
+    selection.flatMap((id) => (leaving(id) ? [] : (known.get(id) ?? []))),
+    known,
   );
   const foldersChosen = selected.some(isFolder);
 
@@ -286,9 +296,9 @@ export function List({
     );
     if (left) select(left);
   };
-  const trash = async (what: Row[]) => {
+  const trash = async (what: Row[], seen: Parameters<typeof deleteForGood>[2] = new Map()) => {
     const left = await bulk.run(what, can.elsewhere ? 'deleted' : 'moved to trash', '', (client, item) =>
-      can.elsewhere ? deleteForGood(client, item) : client.trashFile({ fileId: item.id }),
+      can.elsewhere ? deleteForGood(client, item, seen) : client.trashFile({ fileId: item.id }),
     );
     if (left) select(left);
   };
@@ -380,7 +390,7 @@ export function List({
       'sub-row-drop': (e) => {
         const { target, dragged } = detail<{ target: Row; dragged: Row[] }>(e);
         if (!events.current.can.move || !isFolder(target) || !takes(target, dragged)) return;
-        void events.current.moveTo(topmost(dragged, known.current), target.id, target.path);
+        void events.current.moveTo(topmost(dragged, known), target.id, target.path);
       },
       'sub-query-change': (e) => {
         const { query } = detail<{ query: TableQuery<SortKey> }>(e);
@@ -440,7 +450,7 @@ export function List({
     if (!started) return;
     const el = table.current!;
     el.labels = { empty: 'Empty folder' };
-    el.childrenOf = (folder) => levelSource(space, folder.id, names, sort);
+    el.childrenOf = (folder) => levelSource(space, folder.id, names, sort, (id) => isLeaving.current(id));
     el.query = { sort: sort.key, order: sort.order };
     el.source = source;
     if (!refocus.current) return;
@@ -607,9 +617,9 @@ export function List({
           space={space}
           items={many.items}
           close={() => setMany(undefined)}
-          confirm={() => {
+          confirm={(seen) => {
             setMany(undefined);
-            void trash(many.items);
+            void trash(many.items, seen);
           }}
         />
       )}
