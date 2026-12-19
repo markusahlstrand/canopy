@@ -32,7 +32,7 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; s3Folder?: string; conflict?: string; replaceOwn?: boolean; written?: boolean; refused?: boolean };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; s3Folder?: string; conflict?: string; replaceOwn?: boolean; unseen?: boolean; written?: boolean; refused?: boolean };
 const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
 
 /** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
@@ -87,20 +87,22 @@ export function noteBucketFolder(ctx: OperationContext, connectionId: string, fo
 /**
  * What is known of a file's sends to the bucket folder the space is bound to. `written`: the bucket
  * took one, so it holds this file even before the sync has said so. `refused`: it refused the newest
- * one for good. A send to another folder of the same bucket wrote another object, so it says nothing.
+ * one for good. `unseen`: the space had not seen the bucket hold this file when it was first sent.
+ * A send to another folder of the same bucket wrote another object, so it says nothing.
  */
-export function bucketOutcome(ctx: OperationContext, fileId: string, connectionId: string): { written: boolean; refused: boolean } {
-  const { s3ConnectionId, s3Folder, written, refused } = outcomeOf(ctx, fileId);
-  return s3ConnectionId === connectionId && s3Folder === boundFolder(ctx) ? { written: written === true, refused: refused === true } : { written: false, refused: false };
+export function bucketOutcome(ctx: OperationContext, fileId: string, connectionId: string): { written: boolean; refused: boolean; unseen: boolean } {
+  const { s3ConnectionId, s3Folder, written, refused, unseen } = outcomeOf(ctx, fileId);
+  return s3ConnectionId === connectionId && s3Folder === boundFolder(ctx) ? { written: written === true, refused: refused === true, unseen: unseen === true }
+    : { written: false, refused: false, unseen: false };
 }
 
 /**
  * A new bucket send can land; older a3doc deliveries stay fenced off (`requestId: null`).
  * `replaceOwn`: a create-only write may replace the object an earlier send of this file made meanwhile.
  */
-export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string, conflict: string, replaceOwn: boolean) {
+export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string, { conflict, replaceOwn, unseen }: { conflict: string; replaceOwn: boolean; unseen: boolean }) {
   const { written } = bucketOutcome(ctx, fileId, connectionId);
-  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, s3Folder: boundFolder(ctx), conflict, replaceOwn, ...(written ? { written } : {}) } satisfies Outcome);
+  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, s3Folder: boundFolder(ctx), conflict, replaceOwn, unseen, ...(written ? { written } : {}) } satisfies Outcome);
 }
 
 /**
@@ -124,7 +126,12 @@ export function unconfirmedSend(ctx: OperationContext, fileId: string, connectio
  */
 export function keepInHistory(ctx: OperationContext, fileId: string) {
   ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ? WHERE file_id = ?', [KEPT_IN_HISTORY, ctx.now(), fileId]);
-  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), refused: undefined } satisfies Outcome);
+  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), refused: undefined, unseen: undefined } satisfies Outcome);
+}
+
+/** The sync showed content this space sent before: an earlier send arrived, whatever its delivery reported. */
+export function noteEarlierArrived(ctx: OperationContext, fileId: string) {
+  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), written: true } satisfies Outcome);
 }
 
 /** The send still out: its content, the conflict mode to write it with now, and the folder it is for. What a delivery checks before it writes. */

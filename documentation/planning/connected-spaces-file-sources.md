@@ -248,7 +248,8 @@ read-write one. Where it differs from a3doc:
   space drops the sends still out and writes create-only until the sync or a send has shown the file
   there. When that refuses a name,
   the bucket's file is shown and the person's stays in its version history; outside the backup
-  folders the person's version stays current, marked as not sent. A change made in the bucket since
+  folders the person's version stays current, marked as not sent. Newer saves of it stay
+  create-only too: the sync ties the two by name, which does not mean anyone saw the bucket's content. A change made in the bucket since
   the last sync to a file Canopy does hold is **not** detected: the new version replaces it. That
   needs a conditional PUT (`If-Match` on the held ETag) in the connector.
 - **How a send went** is kept on the file's pending row, through the `s3:send:<file>` journal key

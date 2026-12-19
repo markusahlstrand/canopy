@@ -132,7 +132,9 @@ function bucketWrite(ctx: OperationContext, file: SendableFile) {
  *
  * Without a `conflict` named, a file the bucket is known to hold is replaced, and any other is
  * written only if the bucket has nothing by that name (`fail`): something this space has not seen
- * yet is never overwritten. The same goes for trying again after the bucket said the name is taken.
+ * yet is never overwritten. The same goes for trying again after the bucket said the name is taken,
+ * and for newer content while the first send is out: the sync may have found another file by that
+ * name and tied it to this one, which says whose name it is and not that anyone saw what is in it.
  * Every call asks; the pending row follows the newest bytes.
  */
 export function sendToBucket(ctx: OperationContext, file: SendableFile, connectionId: string, conflict?: FileSourceConflict) {
@@ -140,13 +142,13 @@ export function sendToBucket(ctx: OperationContext, file: SendableFile, connecti
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
   const write = bucketWrite(ctx, file);
   const path = write.payload.directory ? `${write.payload.directory}/${file.name}` : file.name;
-  const held = outcome.written || seenAtPath(ctx, file.id, connectionId, path);
+  const unseen = !outcome.written && ((!!pending && outcome.unseen) || !seenAtPath(ctx, file.id, connectionId, path));
   const refusedBefore = outcome.refused && pending?.attachment_id === write.attachmentId;
-  const payload = { ...write.payload, conflict: conflict ?? (held && !refusedBefore ? 'replace' as const : 'fail' as const) };
+  const payload = { ...write.payload, conflict: conflict ?? (!unseen && !refusedBefore ? 'replace' as const : 'fail' as const) };
   ctx.sql.exec(`INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id)
     DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, write.attachmentId]);
   // A mode someone named, and the caution after a refusal, hold even once the bucket is known to have the file.
-  beginBucketSend(ctx, file.id, connectionId, payload.conflict, conflict === undefined && !refusedBefore);
+  beginBucketSend(ctx, file.id, connectionId, { conflict: payload.conflict, replaceOwn: conflict === undefined && !refusedBefore, unseen });
   ctx.emit({ type: 's3.files-requested', schemaVersion: 1, entity: { entityType: 'file', entityId: file.id }, piiClass: 'none', payload });
   return payload;
 }

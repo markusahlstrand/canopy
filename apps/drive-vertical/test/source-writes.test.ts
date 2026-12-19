@@ -507,6 +507,70 @@ describe('a send that fails', () => {
     expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
   });
 
+  it.each(['an online save', 'another upload'])('outside the backups, %s after the refusal overwrites nothing either', async (how) => {
+    const w = await world('s3', { backup: ['Other'] });
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.settle();
+    for (const text of ['edited', 'edited again']) {
+      const [now] = await w.list();
+      if (how === 'an online save') expect((await w.save(now!, text)).status).toBe(201);
+      else await w.upload('Report.txt', text);
+      await w.settle();
+      expect(w.s3.text('Report.txt')).toBe('theirs');
+      expect(await w.text(file.id)).toBe(text);
+      expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+    }
+  });
+
+  it.each([['a backup folder', undefined], ['a folder outside the backups', ['Other']]])('a second save after a sync that came before the first delivery overwrites nothing, in %s', async (_where, backup) => {
+    const w = await world('s3', { backup });
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.sweep().catch((error: Error) => expect(error.message).toContain('stale source content'));
+    await w.upload('Report.txt', 'mine again');
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
+    if (backup) return;
+    // Theirs has been shown here now, so a save after that is an ordinary new version.
+    expect(await w.text(file.id)).toBe('theirs');
+    await w.upload('Report.txt', 'mine, knowing theirs');
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('mine, knowing theirs');
+    expect(await w.send(file.id)).toBeNull();
+  });
+
+  it('an ordinary save replaces a known file again after a create-only send of it was refused', async () => {
+    const w = await world('s3');
+    w.s3.put('Known.txt', 'one');
+    await w.connect(); await w.sweep();
+    const [file] = await w.list();
+    await w.scope.invoke('drive/send-s3-file', { fileId: file!.id, conflict: 'fail' });
+    await w.deliver();
+    expect(await w.send(file!.id)).toMatchObject({ state: 'failed' });
+    await w.save(file!, 'two');
+    await w.settle();
+    expect(w.s3.text('Known.txt')).toBe('two');
+  });
+
+  it('knows its own earlier version when only the sync says it arrived', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Quick.txt', 'one');
+    // The write and the connector's note of it went through; the word back to the drive did not.
+    const invoke = w.ctx.invoke;
+    Object.assign(w.ctx, { invoke: async (operation: string, input?: { value?: unknown }) => (input?.value === undefined ? invoke(operation, input) : undefined) });
+    await w.deliver();
+    Object.assign(w.ctx, { invoke });
+    await w.upload('Quick.txt', 'two');
+    await w.sweep(); await w.settle();
+    expect(w.s3.text('Quick.txt')).toBe('two');
+    expect(await w.send(file.id)).toBeNull();
+  });
+
   it('forgets what was on its way when the space leaves the storage', async () => {
     const w = await world('s3');
     await w.connect(); await w.sweep();
