@@ -104,9 +104,13 @@ function reloadByItself() {
   return true;
 }
 
-/** What to do about code that could not be fetched. `auto`: it may reload without being asked. */
-export async function recover(auto: boolean): Promise<Found> {
+/**
+ * What to do about code that could not be fetched. `auto`: it may reload without being asked.
+ * `wanted`: whether what asked is still on screen once the answer has come; if not, nothing is done.
+ */
+export async function recover(auto: boolean, wanted = () => true): Promise<Found | undefined> {
   const found = await published();
+  if (!wanted()) return undefined;
   if (found === 'unreachable') return 'offline';
   if (found === 'same') return 'failed';
   return auto && reloadByItself() ? 'reloading' : 'updated';

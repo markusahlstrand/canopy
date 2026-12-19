@@ -1,4 +1,4 @@
-import { Component, useEffect, useState, type ReactNode } from 'react';
+import { Component, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import '@substrat-run/elements/controls';
 import { isMissing, recover, reload, type Found } from '../updated';
 
@@ -47,8 +47,14 @@ function Trouble({ error, what = 'page', auto = true, active = true, waiting, fr
   const missing = isMissing(error);
   const [found, setFound] = useState<Found>();
   const [trying, setTrying] = useState(false);
+  const onScreen = useRef(false);
+  useLayoutEffect(() => {
+    onScreen.current = active;
+    return () => void (onScreen.current = false);
+  }, [active]);
   useEffect(() => {
-    if (missing && active && !found) void recover(auto).then(setFound);
+    // Left before the answer came: nothing is settled, so it is asked again on the way back.
+    if (missing && active && !found) void recover(auto, () => onScreen.current).then(setFound);
   }, [missing, active]);
   const state = missing ? found : 'broken';
   if (!state || state === 'reloading') return waiting ?? null;

@@ -65,6 +65,34 @@ test('a new version is loaded once, at the address the person was going to', asy
   expect(state.loads).toBe(1);
 });
 
+test('a page left while the version is looked up does not reload the one gone to', async ({ page }) => {
+  await mock(page);
+  await tasks(page);
+  const state = await deploy(page);
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  await page.route(
+    (url) => url.pathname === '/',
+    async (r) => {
+      if (!r.request().isNavigationRequest()) await held;
+      await r.fallback();
+    },
+  );
+  const asked = page.waitForRequest((r) => new URL(r.url()).pathname === '/' && !r.isNavigationRequest());
+  await go(page, 'Calendar');
+  await asked;
+  await go(page, 'Tasks');
+  const answered = page.waitForResponse((r) => new URL(r.url()).pathname === '/');
+  answer();
+  await answered;
+  await page.waitForTimeout(500);
+  expect(state.loads).toBe(0);
+  // Back on the page that could not load, it is worth reloading.
+  await go(page, 'Calendar');
+  await expect(page.getByRole('heading', { name: 'Calendar' })).toBeVisible();
+  await expect.poll(() => state.loads).toBe(1);
+});
+
 // After the reload the page is up to date, unless the answer came from a server still behind.
 for (const [published, says] of [[false, 'This page could not be loaded.'], [true, 'Canopy has been updated.']] as const)
   test(`code still missing after the reload is said, not reloaded again: ${says}`, async ({ page }) => {
