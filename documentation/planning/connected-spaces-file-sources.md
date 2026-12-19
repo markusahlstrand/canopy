@@ -260,6 +260,9 @@ read-write one. Where it differs from a3doc:
   condition, a change made between the check and the `PUT` is overwritten. The comparison by content
   needs Canopy's own copy; without one the save is refused, never forced.
   Connected again on another folder, the space drops the sends still out.
+- **A deleted object takes only what it held.** When the bucket's file goes, a version written here
+  that never got there stays live (and is shown again if the bucket's file was shown in its place),
+  so Retry can write the free name. A version that did arrive is trashed with its object.
 - **How a send went** is kept on the file's pending row, through the `s3:send:<file>` journal key
   (`apps/drive-vertical/src/source-sends.ts`). A late delivery of replaced content writes nothing.
 - **A file whose content is only in the bucket** has no version here and is not an empty file:

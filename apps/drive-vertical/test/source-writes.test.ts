@@ -505,6 +505,56 @@ describe('a send that fails', () => {
     expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
   });
 
+  it.each([['a backup folder', undefined], ['a folder outside the backups', ['Other']]])('keeps an unsent version when the file that had its name is deleted in the bucket, in %s', async (_where, backup) => {
+    const w = await world('s3', { backup });
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.settle();
+    expect(await w.text(file.id)).toBe(backup ? 'mine' : 'theirs');
+    w.s3.objects.delete('Report.txt');
+    await w.settle(); await w.settle();
+    expect((await w.list()).map((f) => [f.id, f.name])).toEqual([[file.id, 'Report.txt']]);
+    expect(await w.text(file.id)).toBe('mine');
+    const send = await w.send(file.id);
+    expect(send).toMatchObject({ state: 'failed' });
+    expect(send).not.toMatchObject({ inHistory: true });
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('mine');
+    expect((await w.list()).map((f) => f.id)).toEqual([file.id]);
+    expect(await w.send(file.id)).toBeNull();
+  });
+
+  it('keeps a known file\'s refused newer version when its object is deleted', async () => {
+    const w = await world('s3', { backup: ['Other'] });
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Plan.txt', 'one');
+    await w.settle();
+    w.s3.put('Plan.txt', 'edited there');
+    await w.upload('Plan.txt', 'two');
+    await w.settle();
+    w.s3.objects.delete('Plan.txt');
+    await w.settle();
+    expect(await w.text(file.id)).toBe('two');
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    await w.settle();
+    expect(w.s3.text('Plan.txt')).toBe('two');
+    expect((await w.list()).map((f) => f.id)).toEqual([file.id]);
+  });
+
+  it('a version that did arrive goes to the trash with its object, even before a sync has seen it', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    await w.upload('Plan.txt', 'one');
+    await w.settle();
+    await w.upload('Plan.txt', 'two');
+    await w.deliver();
+    w.s3.objects.delete('Plan.txt');
+    await w.sweep();
+    expect(await w.list()).toEqual([]);
+  });
+
   it.each(['an online save', 'another upload'])('outside the backups, %s after the refusal overwrites nothing either', async (how) => {
     const w = await world('s3', { backup: ['Other'] });
     await w.connect(); await w.sweep();

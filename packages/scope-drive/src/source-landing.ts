@@ -3,7 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
-import { canAdoptPendingSend, keepInHistory, unconfirmedSend } from './source-send.js';
+import { canAdoptPendingSend, keepInHistory, outlivesObject, unconfirmedSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
@@ -42,6 +42,16 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     if (held.status === 'claimed') { ctx.sql.exec('DELETE FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId]); return { ok: true }; }
     if (change.kind === 'file') {
       const file = ctx.sql.query<File>('SELECT * FROM drive_files WHERE id = ?', [held.entity_id])[0];
+      const unsent = file?.state === 'live' ? outlivesObject(ctx, file.id, change.connectionId) : null;
+      if (file && unsent) {
+        // Only the tie to the object goes: the send, tried again, makes a new one.
+        ctx.sql.exec('DELETE FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId]);
+        if (file.current_version_id !== unsent) {
+          ctx.sql.exec('UPDATE drive_files SET current_version_id = ?, updated_at = ? WHERE id = ?', [unsent, now, file.id]);
+          ctx.emit({ type: 'drive.file-written', schemaVersion: 1, entity: ref('file', file.id), piiClass: 'none', payload: { id: file.id, folder_id: file.folder_id, current_version_id: unsent } });
+        }
+        return { ok: true };
+      }
       if (file?.state === 'live') {
         // Trash retains its name, so release the original name without touching siblings.
         let name = `${file.name} (removed ${file.id})`;

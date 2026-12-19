@@ -327,6 +327,8 @@ it('lands an oversized S3 object that replaced a sent file before its first sync
   const original = await w.stub.invoke<{ current_version_id: string }>('drive/record-version',
     { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
   await w.stub.invoke('drive/send-s3-file', { fileId: file.id });
+  // It arrived: one that never did would outlive the object.
+  await w.stub.invoke('drive/source-write-journal', { key: `s3:send:${file.id}`, value: { attachmentId: attachment.id, error: null } });
 
   const oversized = { ...w.upsert('Pending.txt', 'Pending.txt'), size: FILE_SOURCE_MAX_FILE_BYTES + 1, content: 'too-large' as const };
   expect((await w.land(oversized)).entity.entityId).toBe(file.id);
