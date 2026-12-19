@@ -222,7 +222,10 @@ function dropText(ctx: OperationContext, id: string) {
   putWrite(ctx, DROP + text.id, ctx.now());
 }
 
-/** The source holds other content now, or none: a version that was only there is gone for good. */
+/**
+ * The source holds other content now, or none: a version that was only there is gone for good, and
+ * what is stored of the text of one still held here is of no more use.
+ */
 export function leaveSource(ctx: OperationContext, fileId: string, except: string | null = null) {
   const gone = ctx.sql.query<{ id: string; blob_ref: string }>(
     "SELECT id, blob_ref FROM drive_file_versions WHERE file_id = ? AND source = 'external' AND blob_ref IS NOT NULL AND id IS NOT ?", [fileId, except]);
@@ -230,6 +233,8 @@ export function leaveSource(ctx: OperationContext, fileId: string, except: strin
     ctx.sql.exec("UPDATE drive_file_versions SET source = 'removed', external_key = NULL, etag = NULL WHERE id = ?", [version.id]);
     dropText(ctx, version.blob_ref);
   }
+  for (const { blob_ref } of ctx.sql.query<{ blob_ref: string }>(
+    "SELECT DISTINCT blob_ref FROM drive_file_versions WHERE file_id = ? AND source = 'blob' AND blob_ref IS NOT NULL", [fileId])) dropText(ctx, blob_ref);
 }
 
 /** These files are in another folder now. It may have been a backup folder that kept their copies, so those go only once a person agrees. */
@@ -406,6 +411,8 @@ export const copyHandlers = {
     if (textKept(ctx, id, c) !== 'kept') return stays('its text is not stored by itself');
     if (!confirmed(ctx, record, source.connection_id)) return stays('the storage has not confirmed it just now');
     const now = ctx.now(), text = readAttachmentText(ctx, id)!, { attachment } = c;
+    // Nothing shows an earlier version's text: one stored while it was the content shown goes too.
+    if (!c.shown) dropText(ctx, id);
     putWrite(ctx, COPY + id, {
       fileId: c.fileId, sha256: attachment.sha256, size: attachment.size, mime: attachment.content_type, released: now,
       ...(c.shown ? { text: text.status === 'indexed' && record.text ? record.text : { status: text.status, truncated: text.truncated, extractor: text.extractor, detail: text.detail, updatedAt: text.updatedAt } } : {}),

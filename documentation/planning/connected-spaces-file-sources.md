@@ -309,6 +309,8 @@ in `packages/scope-drive/src/source-copies.ts`, the work in `apps/drive-vertical
   shows ends when the file shows something else: it may be the last copy then, and is counted again.
 - **A version says where its content is** in `source`: `blob` here, `external` at the source, `removed`
   nowhere any more. History keeps a removed version's date and size, and offers no download, restore or Keep.
+- **A file replaced in the storage by one too large to copy** shows no version once its copy is gone: the old content
+  is nowhere any more. While Canopy still holds the old content, that version stays current, as for any source.
 - **A folder backed up again** gets its bytes back on the same version: the connector noted `offered`
   before the first copy could go, and asks the drive whether it still holds it.
 - **A save after that** still knows the object as this file's, by the ETag, or by the hash and size kept

@@ -683,7 +683,8 @@ export async function syncS3Context(
         // landed last. A call that failed after landing forgot what it landed, so the vertical's word
         // on that comes first; content it says a person wrote is never named here.
         const current = (answer as { current?: { attachmentId?: string | null; landed?: boolean } | null } | null)?.current;
-        const replaces = !echo && current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null;
+        // Where it says the file shows nothing, there is nothing to replace.
+        const replaces = current === null ? null : !echo && current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null;
         await land({ change: 'content', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'file', path, name, attachment, replaces });
         entry.attachmentId = attachment.id;
         copied = true;

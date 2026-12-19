@@ -17,7 +17,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { connectionId, domainEvent, errorCodeOf, instant, moduleId, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { connectionId, domainEvent, errorCodeOf, FILE_SOURCE_MAX_FILE_BYTES, instant, moduleId, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { isConnectorRefusal, PermissionDenied, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { COPY_REMOVAL_JOB, DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
@@ -641,6 +641,37 @@ describe('copies from before', () => {
     await expect(w.scope.invoke('drive/record-version', { fileId: many.id, location: { source: 'blob', blobRef: first!.blob_ref } })).rejects.toThrow();
   });
 
+  it.each<[string, (w: World) => unknown]>([
+    ['saved over in Canopy', (w) => w.upload('Scan.txt', 'newer')],
+    ['replaced in the storage', (w) => { w.s3.put('Scan.txt', 'theirs'); }],
+  ])('leave no text behind: one stored by itself goes once the file is %s', async (_what, replace) => {
+    const w = await world(), { file, copy } = await w.confirmedCopy();
+    expect(w.stored()).toBe(2);
+    await replace(w);
+    await w.settle(); await w.job();
+    const texts = () => (w.db.prepare("SELECT COUNT(*) AS n FROM _substrat_attachments WHERE filename = 'Scan.txt.txt'").get() as { n: number }).n;
+    expect(texts()).toBe(0);
+    expect(await w.bytes(copy)).toBe('a scanned orangutan');
+    const old = (await w.countOld())!;
+    expect(old.earlier.count).toBe(1);
+    expect((await w.ask('POST', '/api/source/copies/remove', old)).status).toBe(200);
+    for (let i = 0; i < 3 && (await w.bytes(copy)) !== null; i++) await w.wait();
+    expect((await w.sources(file.id))[0]).toBe('removed');
+    expect(await w.bytes(copy)).toBeNull();
+  });
+
+  it('takes a text stored by itself along when an earlier version is released', async () => {
+    const w = await world(), { file, copy } = await w.confirmedCopy();
+    // Another version is shown, and nothing was said about this one's text.
+    const other = (await w.versions((await w.upload('Other.txt', 'o')).id))[0]!.id;
+    w.db.prepare('UPDATE drive_files SET current_version_id = ? WHERE id = ?').run(other, file.id);
+    w.db.prepare("UPDATE drive_source_writes SET value = json_set(value, '$.agreed', ?) WHERE key = ?").run(w.conn, `copy:of:${copy}`);
+    expect(await w.release(copy)).toEqual({ released: true });
+    const { remove } = await w.scope.invoke<CopiesNext>('drive/copies-next', {});
+    expect(remove).toHaveLength(2);
+    expect(remove).toContain(copy);
+  });
+
   it('keep a version a person keeps, also when they say so after agreeing', async () => {
     const { w, many } = await before(), [first] = await w.versions(many.id);
     await w.ask('POST', '/api/source/copies/remove', expected);
@@ -804,6 +835,21 @@ describe('after its copy went', () => {
     expect(await w.sources(file.id)).toEqual(['removed']);
     expect(await w.listed()).toMatchObject([{ id: file.id, current_version_id: null }]);
     expect(await w.found('orangutan')).toEqual([]);
+  });
+
+  it.each([[[] as string[]], [['']]])('a file too large to copy that replaces it there is not shown as the old one, and a small one is read again (backup: %j)', async (backup) => {
+    const { w, file } = await gone();
+    w.s3.put('Scan.txt', new Uint8Array(FILE_SOURCE_MAX_FILE_BYTES + 1));
+    await w.sweep();
+    expect(await w.versions(file.id)).toMatchObject([{ source: 'removed', external_key: null, etag: null }]);
+    expect(await w.listed()).toMatchObject([{ id: file.id, current_version_id: null }]);
+    expect(await w.found('orangutan')).toEqual([]);
+    expect(await w.scope.invoke('drive/file-details', { fileId: file.id })).toMatchObject({ atSource: true });
+    expect((await w.ask('PUT', '/api/source/backup', { backup })).status).toBe(200);
+    w.s3.put('Scan.txt', 'small again');
+    await w.sweep(); await w.sweep();
+    expect(await w.sources(file.id)).toEqual(backup.length ? ['removed', 'blob'] : ['removed']);
+    if (backup.length) expect(await w.bytes((await w.versions(file.id))[1]!.blob_ref)).toBe('small again');
   });
 
   it('a file deleted in the storage is trashed here', async () => {

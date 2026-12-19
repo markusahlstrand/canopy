@@ -213,7 +213,10 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   const outgoing = prior?.current_version_id ? ctx.sql.query(
     `SELECT p.file_id FROM drive_source_pending p JOIN drive_file_versions v ON v.blob_ref = p.attachment_id AND v.file_id = p.file_id
       WHERE p.file_id = ? AND v.id = ?`, [id, prior.current_version_id]).length > 0 : false;
-  if (change.content === null && prior?.current_version_id && !outgoing) {
+  // One too large to copy leaves the version held here current. A version that was only at the source has been replaced there.
+  const replaced = change.content === null || (change.content === 'too-large' && !!prior?.current_version_id
+    && ctx.sql.query("SELECT id FROM drive_file_versions WHERE id = ? AND source = 'external'", [prior.current_version_id]).length > 0);
+  if (replaced && prior?.current_version_id && !outgoing) {
     ctx.sql.exec('UPDATE drive_files SET current_version_id = NULL WHERE id = ?', [id]);
     leaveSource(ctx, id);
     // Said as a write, so a mirror that reads changes incrementally drops the copy too.
