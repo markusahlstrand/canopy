@@ -1420,3 +1420,113 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
   await expect(move).toHaveCount(0);
   await expect(page.getByText('Wren Finch')).toHaveCount(0);
 });
+
+test('Earlier without a current value in Inbox, My Day, Review and profile history', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-09-10T12:00:00Z'));
+  const sites = [{ slug: 'home', name: 'Studio', icon: 'home' }];
+  const entity = { id: 'elm', name: 'Fern & Quill Studio', type: 'Organization', status: 'accepted' };
+  const value = '14 Willow Yard, Brindleford';
+  let saved = false;
+  let count = 1;
+  const claims = () =>
+    ['lease', 'notice'].slice(0, count).map((id, i) => ({
+      id,
+      fileId: id,
+      fileName: i ? 'Office notice.pdf' : 'Studio lease.pdf',
+      versionId: 'v1',
+      status: saved ? 'superseded' : 'suggested',
+      predicate: 'address',
+      subject: { kind: 'entity', entity },
+      object: { kind: 'value', valueKind: 'text', value, display: value },
+      quote: 'Registered office: ' + value + '.',
+      validTime: i ? '2022-05-01' : '2023-02-12',
+      ingestTime: '2026-09-09',
+      confidence: 0.97,
+      canWrite: true,
+      reviewToken: id[0]!.repeat(64),
+      replaces: [],
+      ...(saved ? { decidedBy: 'earlier:editor', decidedAt: '2026-09-10', editToken: 'e'.repeat(64) } : {}),
+    }));
+  const graph = (fileId: string) => ({ claims: claims().filter((c) => c.fileId === fileId), canWrite: true });
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Ash Lake' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: sites }));
+  await page.route('**/api/flows', (r) => r.fulfill({ json: { flows: [], spaces: sites } }));
+  await page.route('**/api/mail', (r) => r.fulfill({ json: { connected: false } }));
+  await page.route('**/api/messages/inbox', (r) => r.fulfill({ json: { inbox: null } }));
+  await page.route('**/api/flow-deliveries?*', (r) => r.fulfill({ json: { deliveries: [] } }));
+  await page.route('**/api/reads', (r) => {
+    const answers = r
+      .request()
+      .postDataJSON()
+      .reads.map(({ operation, id, input }: { operation: string; id: string; input: { fileId: string } }) => {
+        switch (operation) {
+          case 'drive/list-tasks':
+            return { id, result: { tasks: [], steps: [], lists: [], me: 'editor', settings: { showDaysBefore: 7 } } };
+          case 'drive/graph-entities':
+            return { id, result: { entities: [{ entity, documents: count }], canMerge: false } };
+          case 'drive/graph-entity':
+            return { id, result: { entity, claims: claims(), connections: [], appearances: [] } };
+          case 'drive/file-graph':
+            return { id, result: graph(input.fileId) };
+          case 'drive/graph-suggestions':
+            return { id, result: { claims: saved ? [] : claims() } };
+          default:
+            return { id, result: { events: [], tasks: [], entries: [], sources: [], items: [] } };
+        }
+      });
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/files/*', (r) =>
+    r.fulfill({ json: { file: { current_version_id: 'v1' }, canWrite: true } }),
+  );
+  await page.route('**/api/files/*/graph', (r) => r.fulfill({ json: graph(r.request().url().split('/').at(-2)!) }));
+  await page.route('**/api/files/*/graph/decisions', (r) => {
+    const body = r.request().postDataJSON();
+    expect(body.decision).toBe('earlier');
+    expect(body.claimIds).toHaveLength(count);
+    expect(body.expected).toEqual(body.claimIds.map((id: string) => claims().find((c) => c.id === id)!.reviewToken));
+    if (count > 1) expect(body.sourceFiles).toEqual(body.claimIds);
+    saved = true;
+    return r.fulfill({ json: { claims: claims(), changed: count } });
+  });
+  for (const mode of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: mode });
+    count = mode === 'light' ? 1 : 2;
+    const capture = async (name: string) => {
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      if (process.env.HISTORY_SHOTS) {
+        await page.evaluate(() => document.fonts.ready);
+        await page.screenshot({
+          path: process.env.HISTORY_SHOTS + '/' + info.project.name + '-' + mode + '-' + name + '.png',
+          scale: 'css',
+          animations: 'disabled',
+          fullPage: true,
+        });
+      }
+    };
+    for (const [name, path] of [
+      ['inbox', '/v2/inbox'],
+      ['day', '/v2'],
+      ['review', '/v2/memory/review'],
+    ] as const) {
+      saved = false;
+      await page.goto(path);
+      const earlier = page.getByRole('button', { name: 'Was true earlier' });
+      await expect(earlier).toBeEnabled();
+      await expect(page.locator('wa-button[variant=neutral]').filter({ hasText: 'Was true earlier' })).toBeVisible();
+      await expect(page.locator('wa-button[variant=brand]').filter({ hasText: 'Accept' })).toBeVisible();
+      await expect(page.getByText(/without setting a current value/)).toBeVisible();
+      if (name !== 'day') await capture(name);
+      await earlier.click();
+      await expect(earlier).toHaveCount(0);
+      expect(saved).toBe(true);
+    }
+    await page.goto('/v2/memory/entity?space=home&id=elm');
+    await expect(page.getByText('No verified facts yet.')).toBeVisible();
+    await page.locator('.fact-history > summary').filter({ hasText: 'History' }).click();
+    await expect(page.getByRole('heading', { name: 'Was true earlier' })).toBeVisible();
+    await page.locator('.fact-history .fact-value summary').filter({ hasText: value }).click();
+    await expect(page.getByRole('button', { name: /Undo.*earlier/ }).first()).toBeVisible();
+    await capture('profile');
+  }
+});

@@ -81,8 +81,8 @@ function DecideButtons({ disabled, claim, onDecide }: { disabled: boolean; claim
     <div className="flex flex-wrap gap-1">
       {claim.identifier && <a href="/v2/memory/review">Needs checking in Memory</a>}
       {options.earlier && <Button type="button" size="sm" variant={options.recommendEarlier ? 'default' : 'outline'}
-        disabled={blocked} onClick={() => onDecide('earlier')}>Was true earlier</Button>}
-      <Button type="button" size="sm" variant="outline" disabled={blocked} onClick={() => onDecide('accept')}>
+        disabled={blocked || !claim.reviewToken} onClick={() => onDecide('earlier')}>Was true earlier</Button>}
+      <Button type="button" size="sm" variant={options.recommendAccept ? 'default' : 'outline'} disabled={blocked} onClick={() => onDecide('accept')}>
         {options.conflict ? 'Replace current' : 'Accept'}
       </Button>
       <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => onDecide('reject')}>Reject</Button>

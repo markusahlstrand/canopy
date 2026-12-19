@@ -63,6 +63,17 @@ async function world() {
 const names = (r: MemorySearchResult) => r.matches.map((m) => m.name);
 
 describe('who sees what', () => {
+  it('shows a former address only as earlier when no current address is known', async () => {
+    const w = await world();
+    const file = await w.says('Teal Studio', { address: 'Oak Yard' }, { type: 'Organization', accept: false });
+    const [claim] = await w.claimsOf(file.fileId);
+    await w.human.invoke('drive/decide-graph-claims', {
+      fileId: file.fileId, claimIds: [claim!.id], expected: [claim!.reviewToken], decision: 'earlier',
+    });
+    const [match] = (await w.find('teal')).matches;
+    expect(match).toMatchObject({ accepted: [], suggested: [], earlier: [{ predicate: 'address', value: 'Oak Yard' }] });
+  });
+
   it('omits misattributed history and keeps a name disagreement suggested without disclosing the holder', async () => {
     const w = await world();
     const vatID = 'ESDEMO8';
