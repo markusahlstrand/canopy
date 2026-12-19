@@ -43,9 +43,8 @@ export function Names({ file }: { file: File }) {
       <strong>{name}</strong>
       {better !== original && (
         <small>
-          {mode === 'original'
-            ? (betterNameSource(file) === 'ai' ? 'Suggested · ' : 'Pinned · ') + better
-            : (betterNameSource(file) === 'ai' ? 'Suggested · ' : file.pinned_name ? 'Pinned · ' : '') + original}
+          {(betterNameSource(file) === 'ai' ? 'Suggested · ' : file.pinned_name ? 'Pinned · ' : '') +
+            (mode === 'original' ? better : original)}
         </small>
       )}
       {file.name !== original && file.name !== better && file.name !== name && <small>{file.name}</small>}

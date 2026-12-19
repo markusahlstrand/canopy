@@ -296,6 +296,8 @@ test.describe('Names in the list', () => {
     await expect(page.getByRole('row', { name: /Roof estimate.pdf/ })).toBeVisible();
     await expect(page.getByRole('row', { name: /Kitchen roof/ })).toContainText('Pinned · Kitchen roof');
     expect(asked(log)).toEqual(['original']);
+    // A file a person only renamed has no pin: its other name carries no prefix.
+    await expect(page.getByRole('row', { name: /Budget.xlsx/ })).not.toContainText('Pinned');
   });
 });
 
