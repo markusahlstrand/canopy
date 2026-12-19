@@ -286,6 +286,10 @@ const sweeperConfig = {
     if (!env) return;
     const owner = await ownerScopeFor(env, host, { tenantId: tenant, scopeId: scope });
     if (!owner) return;
+    // Model usage lines the pending cap held back go out once the platform has drained, with no new model call needed.
+    await owner.invoke('drive/release-model-usage', {}).catch((error: unknown) => {
+      console.error('drive.model-usage.release-failed', { error: error instanceof Error ? error.message : String(error) });
+    });
     const pending = await owner.invoke<{ queued: number; legacyFlows: number }>('drive/automation-pending');
     if (pending.queued || pending.legacyFlows || await scheduleDueIn(env, { tenantId: tenant, scopeId: scope })) {
       await kickAutomation(host, { tenantId: tenant, scopeId: scope });

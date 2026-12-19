@@ -1218,6 +1218,16 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ line: modelUsageLine }),
     output: z.object({ recorded: z.boolean() }),
   },
+  /**
+   * For the sweeper: raise the model usage lines that were held back by the pending cap, now that the
+   * platform may have drained. Without it the end of a burst waits for the next model call in the space.
+   * No `http`, `mcp: false`, like `drive/record-model-usage`.
+   */
+  'drive/release-model-usage': {
+    summary: 'Raise model usage lines held back by the pending cap', permission: 'drive:manage', mcp: false,
+    input: z.object({}),
+    output: z.object({ raised: z.number().int(), waiting: z.number().int() }),
+  },
   /** For the runner: whether there is anything to do here — queued arrivals, or space-local flows to move out. */
   'drive/automation-pending': {
     summary: 'Count queued automation work', permission: 'drive:manage',

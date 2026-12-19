@@ -147,7 +147,7 @@ describe('the derived route table', () => {
     for (const op of ['drive/delete-flow', 'drive/flow-deliveries', 'drive/legacy-flows', 'drive/automation-claim', 'drive/automation-ack',
       'drive/automation-pending', 'drive/record-flow-delivery', 'drive/record-file-origin', 'drive/file-facts', 'drive/flow-candidates',
       // The platform trusts a usage line as sent: a route would let anyone with read access invent one.
-      'drive/record-model-usage']) {
+      'drive/record-model-usage', 'drive/release-model-usage']) {
       expect(operations).not.toContain(op);
     }
   });

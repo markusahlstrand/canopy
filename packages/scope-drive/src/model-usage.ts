@@ -8,7 +8,8 @@
  * model once per file, so raising one intent per call would hit the cap and fail the next call
  * (and, in a job, retry the model). The line is stored first, and as many are raised as there is
  * room for, always leaving some for the intents a person's own actions raise (a new space, an
- * archive). What does not fit goes with the next report, or the next, once the drain has made room.
+ * archive). What does not fit goes with the next report, or with the sweeper's `drive/release-model-usage`,
+ * once the drain has made room, so the end of a burst is raised though the space goes quiet.
  *
  * The line is the key. A retried report finds its row and does nothing; two calls differ in at
  * least `at`, `elapsedMs` or their counts.
@@ -54,6 +55,12 @@ export const modelUsageHandlers = {
     raiseWaiting(ctx);
     return { recorded: !known };
   },
+  'drive/release-model-usage': async (ctx) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    const raised = raiseWaiting(ctx);
+    const waiting = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_model_usage WHERE intent_id IS NULL')[0]?.n ?? 0;
+    return { raised, waiting };
+  },
 } satisfies {
-  [K in 'drive/record-model-usage']: OperationHandler<HandlerInput<Ops[K]>, HandlerOutput<Ops[K]>>;
+  [K in 'drive/record-model-usage' | 'drive/release-model-usage']: OperationHandler<HandlerInput<Ops[K]>, HandlerOutput<Ops[K]>>;
 };

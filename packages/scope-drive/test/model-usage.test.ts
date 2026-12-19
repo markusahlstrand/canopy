@@ -33,7 +33,9 @@ const binding = {
       ? { text: 'hello from the recording', word_count: 4, words: [{ word: 'hello', start: 0, end: 1 }] }
       : { response: 'a short answer', usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 } },
 };
-const models = createModelHost({ env: {}, aiBinding: binding });
+/** Each reading of the clock is a second later, so two calls are two lines (identical lines are one call retried). */
+let tick = 0;
+const models = createModelHost({ env: {}, aiBinding: binding, now: () => new Date(Date.UTC(2026, 0, 1) + ++tick * 1_000) });
 const attribution = { tenant, scope, vertical: driveManifest.id, version: driveManifest.version, operation: 'drive/test' };
 
 const textLine = async (): Promise<ModelUsageLine> =>
@@ -117,5 +119,25 @@ describe('model usage', () => {
     for (let i = 0; i < 3; i++) await send(await textLine());
     const raised = new Set((await usage()).map((request) => JSON.stringify(request.payload)));
     expect(raised.size).toBe((await usage()).length);
+  });
+
+  it('raises the end of a burst with no further model call, once the platform has drained', async () => {
+    const owner = await as(ada);
+    for (const request of await usage()) await host.settlePlatformRequest(tenant, scope, request.id as never, { status: 'done' });
+    const lines: ModelUsageLine[] = [];
+    for (let i = 0; i < MODEL_USAGE_PENDING_MAX + 6; i++) lines.push(await textLine());
+    for (const line of lines) await send(line);
+    expect((await usage()).length).toBe(MODEL_USAGE_PENDING_MAX);
+    // Nothing to raise while the platform has not drained.
+    expect(await owner.invoke('drive/release-model-usage', {})).toEqual({ raised: 0, waiting: 6 });
+    for (const request of await usage()) await host.settlePlatformRequest(tenant, scope, request.id as never, { status: 'done' });
+    // The space is quiet: the sweeper's call alone raises the rest.
+    expect(await owner.invoke('drive/release-model-usage', {})).toEqual({ raised: 6, waiting: 0 });
+    expect((await usage()).map((request) => request.payload)).toEqual(expect.arrayContaining(lines.slice(-6)));
+    expect(await owner.invoke('drive/release-model-usage', {})).toEqual({ raised: 0, waiting: 0 });
+  });
+
+  it('is for owners only: a viewer cannot release', async () => {
+    await expect((await as(viewer)).invoke('drive/release-model-usage', {})).rejects.toThrow();
   });
 });
