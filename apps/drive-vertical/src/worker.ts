@@ -1040,10 +1040,8 @@ mountAssistant(app, async c => {
     model: {
       ...model,
       // Reported in the space it is charged to, as the person who asked. The answer is already paid for, so a
-      // report that fails is logged (and the line with it) rather than taken out of the person's hands.
-      report: (line) => reportUsage(charged.scope, line).catch((error: unknown) => {
-        console.error('drive.assistant.usage-unreported', { error: error instanceof Error ? error.message : String(error), line });
-      }),
+      // report that still fails after its retries is logged (with the line) rather than taken out of the person's hands.
+      report: (line) => reportUsage(charged.scope, line),
     },
   };
 });

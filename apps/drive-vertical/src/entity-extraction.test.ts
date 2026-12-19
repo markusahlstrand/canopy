@@ -85,7 +85,7 @@ describe('alreadyReadBy', () => {
   });
 });
 
-interface World { version: string; status: 'pending' | 'indexed' | 'empty' | null; canWrite: boolean; updatedAt: string; recordError?: unknown; gone?: boolean }
+interface World { version: string; status: 'pending' | 'indexed' | 'empty' | null; canWrite: boolean; updatedAt: string; recordError?: unknown; gone?: boolean; reportError?: unknown }
 
 function harness(over: Partial<World> = {}, extra: Partial<ExtractPayload> = {}, depsOver: Partial<ExtractDeps> = {}) {
   const world: World = { version: 'v1', status: 'indexed', canWrite: true, updatedAt: new Date(NOW - SETTLE_MS - 1).toISOString(), ...over };
@@ -98,7 +98,9 @@ function harness(over: Partial<World> = {}, extra: Partial<ExtractPayload> = {},
       case 'drive/file-text': return (world.status ? { version_id: world.version, status: world.status } : null) as T;
       case 'drive/get-file': return { file: { name: 'factura.pdf', updated_at: world.updatedAt }, canWrite: world.canWrite } as T;
       case 'drive/file-text-excerpt': return { versionId: world.version, text: TEXT } as T;
-      case 'drive/record-model-usage': usage.push(input.line); return { recorded: true } as T;
+      case 'drive/record-model-usage':
+        if (world.reportError) { const e = world.reportError; world.reportError = undefined; throw e; }
+        usage.push(input.line); return { recorded: true } as T;
       case 'drive/record-graph-suggestions': {
         if (world.recordError) { const e = world.recordError; world.recordError = undefined; throw e; }
         if (input.versionId !== world.version) throw substratError('conflict', 'file content changed');
@@ -188,6 +190,13 @@ describe('the extraction job', () => {
     const unread = harness({}, {}, { alreadyRead: async () => true });
     await unread.pass();
     expect(unread.usage).toEqual([]);
+  });
+
+  it('does not ask the model again when a report fails once: the report is retried and the line still arrives', async () => {
+    const h = harness({ reportError: new Error('scope restarting') });
+    await h.pass();
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(h.usage).toEqual([{ call: 1 }]);
   });
 
   it('reports each round’s own line when it follows a newer version', async () => {

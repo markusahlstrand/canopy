@@ -28,6 +28,8 @@ interface World {
   /** The file's own name, and the suggestion it carries now. */
   fileName?: string;
   suggested?: string | null;
+  /** Throw this from the next usage report, once. */
+  reportError?: unknown;
 }
 
 function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","description":"An invoice from ACME Ltd for 120 EUR."}', extra: Partial<AutoLabelPayload> = {}) {
@@ -50,6 +52,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
       case 'drive/get-file':
         return { file: { name: world.fileName ?? 'acme-0042.pdf', folder_id: 'd1', suggested_name: world.suggested ?? null } } as T;
       case 'drive/record-model-usage':
+        if (world.reportError) { const e = world.reportError; world.reportError = undefined; throw e; }
         usage.push(input.line);
         return { recorded: true } as T;
       case 'drive/set-file-name':
@@ -248,6 +251,14 @@ describe('the Document AI run', () => {
     await expect(h.pass()).rejects.toThrow('scope unavailable');
     await h.pass();
     expect(h.usage).toEqual([{ call: 1 }]);
+  });
+
+  it('does not ask the model again when a report fails once: the report is retried and the line still arrives', async () => {
+    const h = harness({ reportError: new Error('scope restarting') });
+    await h.pass();
+    expect(h.run).toHaveBeenCalledTimes(1);
+    expect(h.usage).toEqual([{ call: 1 }]);
+    expect(h.saved).toHaveLength(1);
   });
 
   it('reports the line of a call whose answer turned out unusable, which was paid for all the same', async () => {

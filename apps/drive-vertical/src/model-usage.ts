@@ -15,6 +15,31 @@ export interface UsageScope {
   invoke<T = unknown>(operation: string, input?: unknown): Promise<T>;
 }
 
-export async function reportUsage(scope: UsageScope, line: ModelUsageLine): Promise<void> {
-  await scope.invoke('drive/record-model-usage', { line });
+/** Tries at one report, and the waits between them (ms). The operation keeps a line once, so trying again is safe. */
+export const REPORT_WAITS_MS: readonly number[] = [50, 250];
+
+/**
+ * Report one line, trying again if the scope is briefly unavailable, and never throwing.
+ *
+ * It must not throw: the callers are memoised job steps, and a step that throws after the model
+ * answered is run again from the top, paying for the model again while the first line, held only in
+ * memory, is lost. So a report that still fails is logged, line and all, and the work goes on.
+ */
+export async function reportUsage(
+  scope: UsageScope,
+  line: ModelUsageLine,
+  waits: readonly number[] = REPORT_WAITS_MS,
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await scope.invoke('drive/record-model-usage', { line });
+      return;
+    } catch (error) {
+      if (attempt >= waits.length) {
+        console.error('drive.model-usage.unreported', { error: error instanceof Error ? error.message : String(error), line });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, waits[attempt]));
+    }
+  }
 }
