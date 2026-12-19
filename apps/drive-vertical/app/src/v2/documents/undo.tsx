@@ -72,6 +72,8 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   const panel = useDocPanel();
   const [notes, setNotes] = useState<Note[]>([]);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  /** Undos asked for and not yet sent to the drive: a reload would drop them. */
+  const [keeping, setKeeping] = useState(0);
   /** Per file: the change the drive made of it, once it has answered. Another one for another delete. */
   const asked = useRef(new Map<string, Round>());
   const region = useRef<HTMLDivElement>(null);
@@ -178,6 +180,14 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     }
   }
   async function undo(note: Note) {
+    setKeeping((n) => n + 1);
+    try {
+      await keep(note);
+    } finally {
+      setKeeping((n) => n - 1);
+    }
+  }
+  async function keep(note: Note) {
     const { key, space, name } = note;
     const round = asked.current.get(key);
     setNotes((all) => all.map((n) => (n.key === key ? { ...n, phase: 'said', text: `Keeping “${name}”…` } : n)));
@@ -196,6 +206,9 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     space.saved();
     space.refresh();
     said(note, `“${name}” was kept. Nothing was deleted.`);
+    void backToRow(key);
+  }
+  async function backToRow(key: string) {
     // Its row comes back with the next read. Focus goes there, unless the person has gone somewhere else.
     for (let n = 0; n < 20; n++) {
       await new Promise((done) => later(100, () => done(null)));
@@ -225,7 +238,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     <UndoContext.Provider value={value}>
       {children}
       {/* Always there: a screen reader reads what is put into it. */}
-      <div className="undo-notes" ref={region} role="status">
+      <div className="undo-notes" ref={region} role="status" data-holds-reload={keeping > 0 || undefined}>
         {notes.map((note) => (
           <div key={note.key} className="undo-note" data-note={note.key} data-holds-reload={note.phase === 'open' || undefined} data-error={note.error || undefined} role={note.error ? 'alert' : undefined}>
             <span>{note.text}</span>

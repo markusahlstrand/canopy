@@ -64,24 +64,36 @@ export function watchPage() {
   };
 }
 
-/**
- * The app's drafts and pending writes all register a leave warning, so ask them as the browser would.
- * `data-holds-reload` marks what leaving is safe for but a reload would take away, such as an offer of Undo.
- */
+let holds = 0;
+/** For work a reload would cut short that nothing on screen marks. Returns how to let go. */
+export function holdReload() {
+  holds++;
+  let held = true;
+  return () => {
+    if (held) holds--;
+    held = false;
+  };
+}
+/** `data-holds-reload` marks what a reload would take away, such as an offer of Undo. Out of sight, it holds nothing. */
+const holdsOnScreen = () =>
+  Array.from(document.querySelectorAll('[data-holds-reload]')).some((marked) => marked.getClientRects().length);
+
+/** The app's drafts and pending writes all register a leave warning, so ask them as the browser would. */
 const nothingToLose = () =>
   !sending &&
+  !holds &&
   !holdsText() &&
-  !document.querySelector('[data-holds-reload]') &&
+  !holdsOnScreen() &&
   window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
 
-/** Whether Canopy, as served now, is another version than the one running. */
-async function published(): Promise<'new' | 'same' | 'unreachable'> {
+/** Whether Canopy, as served now, is another version than the one running; `newer` says which. */
+async function published(): Promise<{ newer: string } | 'same' | 'unreachable'> {
   if (!navigator.onLine) return 'unreachable';
   try {
     const response = await fetch('/', { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!response.ok) return 'unreachable';
     const latest = scripts(new DOMParser().parseFromString(await response.text(), 'text/html'));
-    return latest.some((src) => !opened.includes(src)) ? 'new' : 'same';
+    return latest.some((src) => !opened.includes(src)) ? { newer: latest.join(' ') } : 'same';
   } catch {
     return 'unreachable';
   }
@@ -89,13 +101,14 @@ async function published(): Promise<'new' | 'same' | 'unreachable'> {
 
 const RELOADED = 'canopy.page.reloaded';
 let leaving = false;
-/** At most once a minute in a tab, so a version that still cannot load does not go round and round. */
-function reloadByItself() {
+/** Once for each newer version in a tab, so one that still cannot load does not go round and round. */
+function reloadByItself(version: string) {
   if (leaving) return true;
   if (!nothingToLose()) return false;
   try {
-    if (Date.now() - Number(sessionStorage.getItem(RELOADED)) < 60_000) return false;
-    sessionStorage.setItem(RELOADED, String(Date.now()));
+    const before = JSON.parse(sessionStorage.getItem(RELOADED) ?? '[]') as string[];
+    if (before.includes(version)) return false;
+    sessionStorage.setItem(RELOADED, JSON.stringify([...before, version]));
   } catch {
     return false;
   }
@@ -113,7 +126,7 @@ export async function recover(auto: boolean, wanted = () => true): Promise<Found
   if (!wanted()) return undefined;
   if (found === 'unreachable') return 'offline';
   if (found === 'same') return 'failed';
-  return auto && reloadByItself() ? 'reloading' : 'updated';
+  return auto && reloadByItself(found.newer) ? 'reloading' : 'updated';
 }
 
 /** The person asked. Offline, a reload would swap the open tab for the browser's error page, so it stays. */

@@ -222,7 +222,7 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
         ))}
       <div role="status">
         {waiting.map((change) => (
-          <span className="row" key={change.id}>
+          <span className="row" key={change.id} data-holds-reload>
             “{change.name}” is being deleted from the storage.
             {can.trash && (
               <wa-button

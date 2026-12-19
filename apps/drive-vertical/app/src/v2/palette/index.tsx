@@ -107,7 +107,8 @@ function Dialog({ onClose, spaces, pages, day, onOpen, conversation }: Props & {
       }}
     >
       {asking ? (
-        <div className="palette-frame">
+        // A question on its way to the assistant is held only here.
+        <div className="palette-frame" data-holds-reload>
           <div className="palette-head">
             <button type="button" className="icon" aria-label="Back to search" onClick={() => setAsking(false)}>
               <ArrowLeft size={18} aria-hidden />

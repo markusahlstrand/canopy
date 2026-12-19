@@ -115,6 +115,46 @@ for (const [published, says] of [[false, 'This page could not be loaded.'], [tru
     await expect(page.getByText(task.title).filter({ visible: true }).first()).toBeVisible();
   });
 
+test('the same newer version is reloaded for once, however long after', async ({ page }) => {
+  await mock(page);
+  await tasks(page);
+  const state = await deploy(page);
+  await page.route(/\/assets\/(calendar|memory)-[\w-]{8}\.js$/, (r) =>
+    r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }),
+  );
+  await go(page, 'Calendar');
+  await expect.poll(() => state.loads).toBe(1);
+  await expect(alert(page)).toContainText('Canopy has been updated.');
+  await page.clock.setFixedTime(new Date('2026-06-16T09:00:00Z'));
+  await go(page, 'Memory');
+  await expect(alert(page)).toContainText('Canopy has been updated.');
+  await page.waitForTimeout(1000);
+  expect(state.loads).toBe(1);
+});
+
+test('a question put to Ask is not reloaded away by a page still being looked up', async ({ page }) => {
+  await mock(page);
+  await tasks(page);
+  const state = await deploy(page);
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  await page.route(
+    (url) => url.pathname === '/',
+    async (r) => {
+      if (!r.request().isNavigationRequest()) await held;
+      await r.fallback();
+    },
+  );
+  await go(page, 'Calendar');
+  await page.keyboard.press('ControlOrMeta+k');
+  await page.getByRole('combobox', { name: 'Search, or type a question' }).fill('when is the shed');
+  await page.getByRole('option', { name: /Ask Canopy/ }).click();
+  answer();
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Canopy has been updated.');
+  await expect(page.locator('#page').getByRole('alert')).toContainText('Canopy has been updated.');
+  expect(state.loads).toBe(0);
+});
+
 test('the same version that will not load says so, and the sidebar stays', async ({ page }) => {
   await mock(page);
   await tasks(page);
