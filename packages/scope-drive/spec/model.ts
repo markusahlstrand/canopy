@@ -520,7 +520,10 @@ export const sourceChange = z.object({
   id: z.string(),
   op: z.enum(['create-folder', 'rename', 'move', 'delete']),
   kind: z.enum(['file', 'folder']),
-  /** The file or folder; null for one that is to be made. */
+  /**
+   * The file or folder. A new folder has one where it is made in Canopy first and the storage is told
+   * afterwards; null where the storage makes it.
+   */
   entityId: z.string().nullable(),
   parentId: z.string(),
   toParentId: z.string().nullable(),
@@ -532,6 +535,13 @@ export const sourceChange = z.object({
   /** The name is taken at the source: another one would do. */
   taken: z.boolean(),
   canRetry: z.boolean(),
+  /** It was made. What `error` says is something to know about it, and only to be put away. */
+  made: z.boolean(),
+  /**
+   * A delete that waits before it asks the storage anything: whether it can still be undone. Null for
+   * any other change. The file is not listed meanwhile.
+   */
+  undo: z.boolean().nullable(),
 });
 export type SourceChange = z.infer<typeof sourceChange>;
 /**
@@ -541,7 +551,16 @@ export type SourceChange = z.infer<typeof sourceChange>;
  */
 export const CONFIRM_ARG = 'confirm';
 export const DELETE_CONFIRMED = 'delete-for-good';
+/**
+ * The same yes for one file, given by deleting it where Undo is offered: nothing is asked of the
+ * storage for {@link UNDO_MS}. Refused for a file with something the storage never got, which Undo
+ * would be too short a warning for.
+ */
+export const DELETE_UNDOABLE = 'delete-after-undo';
+export const UNDO_MS = 10_000;
 const confirmed = { [CONFIRM_ARG]: z.literal(DELETE_CONFIRMED).optional() };
+/** `seen` of `folder-contents`, as the person was shown it: refused when the folder holds something else by now. */
+const seen = { seen: z.string().max(64).optional() };
 const PERSON_DELETES = 'In a space connected to its own storage this is refused: a delete there is for good, so a person has to make it in Canopy.';
 
 /**
@@ -1075,8 +1094,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Delete a folder from the storage the space is connected to',
     mcp: { description: 'Delete a folder with all in it. ' + PERSON_DELETES },
     permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
-    input: z.object({ folderId: z.string(), ...confirmed }),
-    output: z.object({ id: z.string(), change: sourceChange }),
+    input: z.object({ folderId: z.string(), ...confirmed, ...seen }),
+    /** No `change`: the storage never had it, so it is gone already. */
+    output: z.object({ id: z.string(), change: sourceChange.optional() }),
     http: { method: 'DELETE', path: '/folders/{folderId}' },
     emits: { entity: 'folder', entityIdFrom: 'id', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['id'] },
   },
@@ -1091,6 +1111,10 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       copies: z.number().int(),
       /** Files and empty folders: what a source's limit counts. */
       objects: z.number().int(),
+      /** The storage has neither the folder nor anything in it. */
+      here: z.boolean(),
+      /** Stands for what is in it: sent back with a delete, so that nothing added since goes too. */
+      seen: z.string(),
     }),
     http: { method: 'GET', path: '/folders/{folderId}/contents' },
   },
@@ -1102,11 +1126,14 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ changes: z.array(sourceChange) }),
     http: { method: 'GET', path: '/source/changes' },
   },
-  /** Try a failed change again, under another name where one is given, or put it away. */
+  /**
+   * Try a failed change again, under another name where one is given, or put it away. To put away a
+   * delete that still waits is to undo it.
+   */
   'drive/answer-source-change': {
     summary: 'Try a failed change again, or put it away',
     permission: { key: 'drive:write', entity: 'folder', resolved: 'the file or folder the change is about; a retry is checked like the change itself' },
-    input: z.object({ changeId: z.string(), answer: z.enum(['retry', 'dismiss']), name: segment.optional(), ...confirmed }),
+    input: z.object({ changeId: z.string(), answer: z.enum(['retry', 'dismiss']), name: segment.optional(), ...confirmed, ...seen }),
     mcp: { description: 'Try a failed rename, move or new folder in a connected space again, or put a failed change away. Trying a delete again is refused: a person has to do that in Canopy.' },
     output: z.object({ change: sourceChange.nullable() }),
     http: { method: 'POST', path: '/source/changes/{changeId}' },
@@ -1115,7 +1142,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/trash-file': {
     summary: 'Move a file to the trash; in a space connected to its own storage, delete it there for good',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
-    input: z.object({ fileId: z.string(), ...confirmed }),
+    input: z.object({ fileId: z.string(), [CONFIRM_ARG]: z.enum([DELETE_CONFIRMED, DELETE_UNDOABLE]).optional() }),
     mcp: { description: 'Move a file to the trash, from which it can be restored. ' + PERSON_DELETES },
     output: changedFile,
     http: { method: 'DELETE', path: '/files/{fileId}' },

@@ -7,17 +7,17 @@ import { Confirm, ReadError, SidePanel } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { Pages } from './pages';
 import { useWrite } from './write';
-import { navigate, readLocation } from '../route';
+import { readLocation } from '../route';
 import { readTarget } from '../document-panel/address';
 import { useDocPanel } from '../document-panel/context';
-import { base, url } from './links';
 import { Menu, type MenuItem } from './menu';
 import { AccessPanel } from './access';
 import { useUploads, type Connection } from './uploads';
 import { useUnsavedText } from './drafts';
-import { useContents, useFolderLimit } from './changes';
+import { useContents, useFolderLimit, type Contents } from './changes';
 import type { Abilities } from './abilities';
-import type { DriveClient } from '../api.generated';
+import { ApiError, type DriveClient } from '../api.generated';
+import { isPageOf, leave, useUndo } from './undo';
 
 export type Item =
   | { id: string; name: string; parent_id: string; path: string }
@@ -103,8 +103,9 @@ export function useDialog() {
       from.current = trigger;
       set(next);
     },
-    close() {
-      back.current = from.current;
+    /** `true`: focus has somewhere else to be. */
+    close(elsewhere?: unknown) {
+      back.current = elsewhere === true ? null : from.current;
       set('');
     },
   };
@@ -211,16 +212,6 @@ function Move({ space, item, can, close }: Props & { close: () => void }) {
     </SidePanel>
   );
 }
-/** A page about something that is gone, or on its way out, goes to the folder it was in. */
-function leave(space: Space, item: Item) {
-  const params = new URLSearchParams(location.search);
-  if (
-    location.pathname === base &&
-    params.get('space') === space.site.slug &&
-    params.get('folder_id' in item ? 'file' : 'folder') === item.id
-  )
-    navigate(url(space, 'folder', parentOf(item)));
-}
 function Trash({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
   const { run, busy, status } = useWrite(space);
   const panel = useDocPanel();
@@ -263,14 +254,27 @@ export function Delete({
   items,
   busy = false,
   status,
+  note,
+  attempt = 0,
   close,
   confirm,
-}: Bulk & { busy?: boolean; status?: ReactNode; confirm: () => void }) {
+}: Bulk & {
+  busy?: boolean;
+  status?: ReactNode;
+  note?: ReactNode;
+  /** Another number counts again. */
+  attempt?: number;
+  /** With what each folder held when the person said yes, by its id. */
+  confirm: (seen: Seen) => void;
+}) {
   const folders = items.filter((item) => !('folder_id' in item));
   const { counting, data, error } = useContents(
     space,
     folders.map((folder) => folder.id),
+    attempt,
   );
+  // Folders the storage has never had: nothing is asked of it.
+  const here = !!data?.length && folders.length === items.length && data.every((held) => held.here && !held.files);
   const sum = (key: 'files' | 'folders' | 'copies') => (data ?? []).reduce((total, held) => total + held[key], 0);
   const inside = [sum('files') && count(sum('files'), 'file'), sum('folders') && count(sum('folders'), 'folder')].filter(Boolean);
   const files = items.length - folders.length + sum('files');
@@ -280,17 +284,25 @@ export function Delete({
   return (
     <Confirm
       title={`Delete ${what}`}
-      confirm="Delete from the storage"
+      confirm={here ? 'Delete' : 'Delete from the storage'}
       disabled={busy || !data}
       onClose={busy ? noop : close}
-      onConfirm={() => !busy && data && confirm()}
+      onConfirm={() => !busy && data && confirm(new Map(folders.map((folder, i) => [folder.id, data[i]!.seen])))}
     >
+      {here ? (
+        <p>
+          Delete {what}? {one ? 'It is' : 'They are'} empty, and only in Canopy: the storage {space.site.name} is connected to
+          has not got {one ? 'it' : 'them'}.
+        </p>
+      ) : (
       <p>
         Delete {what} from the storage {space.site.name} is connected to?{' '}
         {inside.length > 0 &&
           `${folders.length === 1 ? (one ? 'It holds' : 'The folder holds') : 'The folders hold'} ${inside.join(' and ')}, deleted with ${folders.length === 1 ? 'it' : 'them'}. `}
         {one ? 'It is' : 'They are'} removed there, and can’t be restored from Canopy’s trash.
       </p>
+      )}
+      {note && <p>{note}</p>}
       {counting && <p role="status">Counting what is in {folders.length === 1 ? 'the folder' : 'the folders'}…</p>}
       {error && <p role="alert">{error}</p>}
       {data && files > 0 && (
@@ -306,25 +318,34 @@ export function Delete({
     </Confirm>
   );
 }
-/** Only after {@link Delete} has asked: this is the person's yes. */
-export const deleteForGood = (client: DriveClient, item: Item) =>
+type Seen = ReadonlyMap<string, Contents['seen']>;
+/** Only after {@link Delete} has asked: this is the person's yes, to what it showed. */
+export const deleteForGood = (client: DriveClient, item: Item, seen: Seen) =>
   'folder_id' in item
     ? client.trashFile({ fileId: item.id, confirm: DELETE_CONFIRMED })
-    : client.deleteFolder({ folderId: item.id, confirm: DELETE_CONFIRMED });
-function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
+    : client.deleteFolder({ folderId: item.id, confirm: DELETE_CONFIRMED, seen: seen.get(item.id) });
+function DeleteOne({ space, item, note, close }: Omit<Props, 'can'> & { note?: ReactNode; close: () => void }) {
   const { run, busy, status } = useWrite(space);
   const unsaved = useUnsavedText(space, item.id).texts.length > 0;
+  const [attempt, again] = useState(0);
   return (
     <Delete
       space={space}
       items={[item]}
       busy={busy}
       status={status}
+      note={note}
+      attempt={attempt}
       close={close}
-      confirm={() =>
+      confirm={(seen) =>
         void run(
-          'Delete',
-          (c) => deleteForGood(c, item),
+          ['Delete', ...seen],
+          (c) =>
+            deleteForGood(c, item, seen).catch((e) => {
+              // It holds something else by now: the dialog stays, and shows what.
+              if (e instanceof ApiError && e.status === 412) again((n) => n + 1);
+              throw e;
+            }),
           () => {
             // The file's page stays while it holds text that was never saved.
             if (!unsaved) leave(space, item);
@@ -334,6 +355,36 @@ function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => v
       }
     />
   );
+}
+/**
+ * One file: deleted at once, with Undo. It is asked about first only where something would be lost that
+ * Undo is too short a warning for: text that was never saved, or a version the storage never got.
+ */
+function DeleteFile({ space, item, close }: { space: Space; item: Extract<Item, { folder_id: string }>; close: (elsewhere?: boolean) => void }) {
+  const { remove } = useUndo();
+  const panel = useDocPanel();
+  const typed = useUnsavedText(space, item.id).texts.length > 0;
+  const [ask, setAsk] = useState<{ item: Item; note: string }>();
+  const begun = useRef(false);
+  useEffect(() => {
+    if (begun.current) return;
+    begun.current = true;
+    const shown = panel?.target?.space === space.site.slug && panel.target.fileId === item.id;
+    const confirm = async (note: string) => {
+      // Whether Canopy holds a copy of it, which the dialog says: what opened this may not know.
+      const file = await space.client().getFile({ fileId: item.id }).then((held) => held.file, () => item);
+      setAsk({ item: file, note });
+    };
+    // A fact being written is held by its form alone, in the panel or on the file's own page.
+    const writing = (shown && document.querySelector('.doc-panel .fact-form')) ||
+      (isPageOf(space, item) && Array.from(document.querySelectorAll('#page .fact-form')).some((form) => form.getClientRects().length));
+    if (typed || writing)
+      return void confirm('You have written something about it that is not saved.');
+    void remove(space, item).then((went) =>
+      went === 'confirm' ? confirm('It has a version that never reached the storage. That one goes too.') : close(went === 'asked'),
+    );
+  }, []);
+  return ask ? <DeleteOne space={space} item={ask.item} note={ask.note} close={close} /> : null;
 }
 /** Where to move a selection. The move itself is the list's: it outlives this panel and says how it went. */
 export function MoveMany({ space, items, can, close, move }: Bulk & { can: Abilities; move: (id: string, path: string) => void }) {
@@ -385,7 +436,7 @@ function Bin({ space, elsewhere, close }: { space: Space; elsewhere: boolean; cl
     </SidePanel>
   );
 }
-export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode; close: () => void }) {
+export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode; close: (elsewhere?: boolean) => void }) {
   if (mode === 'new')
     return (
       <Name
@@ -402,7 +453,9 @@ export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode;
   if (mode === 'rename') return <Rename space={space} item={item} can={can} close={close} />;
   if (mode === 'move') return <Move space={space} item={item} can={can} close={close} />;
   if (mode === 'trash')
-    return can.elsewhere ? (
+    return can.elsewhere && 'folder_id' in item ? (
+      <DeleteFile space={space} item={item} close={close} />
+    ) : can.elsewhere ? (
       <DeleteOne space={space} item={item} close={close} />
     ) : (
       <Trash space={space} item={item} close={close} />

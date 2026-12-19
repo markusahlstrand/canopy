@@ -23,7 +23,15 @@ export type Mock = {
   /** What the source is being asked to change. A test edits it as the source would. */
   changes?: Change[];
   /** Per folder id: what it holds at any depth. */
-  contents?: Record<string, { files: number; folders: number; copies: number; objects: number }>;
+  contents?: Record<string, { files: number; folders: number; copies: number; objects: number; here?: boolean; seen?: string }>;
+  /** Files with something the storage never got: a delete of one has to be confirmed. */
+  unsent?: string[];
+  /** A delete that can be undone is asked for, but nothing is heard back. */
+  unreachable?: boolean;
+  /** A delete that can be undone is done at once, but its answer waits for this. */
+  slow?: Promise<void>;
+  /** An Undo that comes too late. */
+  tooLate?: boolean;
   trash?: { id: string; name: string; current_version_id?: string }[];
   /** The file page's last send to the source. */
   send?: { state: string; error: string | null; attempts: number };
@@ -42,6 +50,8 @@ export type Change = {
   error: string | null;
   taken: boolean;
   canRetry: boolean;
+  made: boolean;
+  undo: boolean | null;
 };
 export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Change => ({
   id: 'c-' + over.op + '-' + over.name,
@@ -55,6 +65,8 @@ export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Cha
   error: null,
   taken: false,
   canRetry: over.state === 'failed',
+  made: false,
+  undo: null,
   ...over,
 });
 export const sampleFiles = [
@@ -129,7 +141,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
   await page.route('**/api/folders/*/contents', (r) => {
     const folder = r.request().url().split('/folders/')[1]!.split('/')[0]!;
     log.reads.push({ operation: 'http/folder-contents', input: { folderId: folder } });
-    return r.fulfill({ json: mock.contents?.[folder] ?? none });
+    return r.fulfill({ json: { here: false, seen: 's-' + folder, ...(mock.contents?.[folder] ?? none) } });
   });
   // Where a file or folder is, as the app asks once a change is no longer listed.
   await page.route(/\/api\/files\/[^/]+$/, (r) => {
@@ -138,10 +150,12 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     const file = fileNow(id);
     return file ? r.fulfill({ json: { file, canWrite: writable } }) : r.fulfill({ status: 404, json: { detail: 'gone' } });
   });
+  await page.route('**/api/source/changes', (r) => r.fulfill({ json: { changes: mock.changes ?? [] } }));
   await page.route('**/api/source/changes/*', (r) => {
     const { pathname } = new URL(r.request().url());
     log.writes.push('POST ' + pathname + ' ' + (r.request().postData() ?? ''));
     const id = decodeURIComponent(pathname.split('/').pop()!);
+    if (mock.tooLate) return r.fulfill({ status: 409, contentType: 'application/problem+json', json: { detail: 'It is too late to undo.' } });
     mock.changes = mock.changes?.filter((c) => c.id !== id);
     return r.fulfill({ json: { change: null } });
   });
@@ -153,7 +167,18 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     const { pathname: path, search } = new URL(r.request().url());
     if (mock.refuse?.includes(path.split('/')[3]!))
       return r.fulfill({ status: 403, contentType: 'application/problem+json', json: { detail: 'You may not change this' } });
+    const undoable = m === 'DELETE' && search.includes('delete-after-undo');
+    const id = path.split('/')[3]!;
+    if (undoable && mock.unreachable) return r.abort();
+    if (undoable && mock.unsent?.includes(id))
+      return r.fulfill({ status: 412, contentType: 'application/problem+json', json: { detail: 'Its delete has to be confirmed.' } });
     log.writes.push(m + ' ' + path + search + ' ' + (r.request().postData() ?? ''));
+    if (undoable) {
+      const asked = change({ id: 'undo-' + id, op: 'delete', name: String(fileNow(id)?.name), entityId: id, undo: true });
+      mock.changes = [...(mock.changes ?? []), asked];
+      await mock.slow;
+      return r.fulfill({ json: { change: asked } });
+    }
     // A connected space answers that it asked its source, which is all it knows.
     return r.fulfill({ json: source?.canUpload ? { change: { state: 'sending' } } : {} });
   });
