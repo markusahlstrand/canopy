@@ -157,18 +157,17 @@ function Browse({ space, id }: { space: Space; id: string }) {
           </nav>
           <h1>{name}</h1>
         </div>
-        {ready && (
-          <FolderTools
-            space={space}
-            folder={data}
-            name={name}
-            root={id === root}
-            mayFolder={!connected && data.canWrite}
-            mayEdit={!connected && data.canWrite}
-            mayTrash={!connected}
-            upload={mayUpload ? { connection } : undefined}
-          />
-        )}
+        <FolderTools
+          space={space}
+          folder={data}
+          name={name}
+          root={id === root}
+          // Who has access? does not wait for the source; what depends on it does.
+          mayFolder={ready && !connected && data.canWrite}
+          mayEdit={ready && !connected && data.canWrite}
+          mayTrash={ready && !connected}
+          upload={mayUpload ? { connection } : undefined}
+        />
       </header>
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote compact space={space} info={source.data} writable={data.canWrite} />

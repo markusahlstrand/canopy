@@ -275,6 +275,17 @@ test.describe('Uploads', () => {
 });
 
 test.describe('Review follow-ups', () => {
+  test('who has access stays available when the source cannot be read, and what needs the source does not', async ({ page }) => {
+    await mockDrive(page, { sourceRefused: true });
+    await open(page);
+    await expect(page.getByText(/Access refused/).first()).toBeVisible();
+    await expect(menu(page, 'New')).toHaveCount(0);
+    await menu(page, 'Actions for Invoices').click();
+    await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
+    await page.getByRole('menuitem', { name: 'Who has access?' }).click();
+    await expect(page.getByRole('dialog', { name: 'Who has access?' })).toBeVisible();
+  });
+
   test('a folder that cannot be read keeps a heading and the way back', async ({ page }) => {
     await mockDrive(page, { folderRefused: true });
     await open(page);

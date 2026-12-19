@@ -31,18 +31,25 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
   const [docWidth, setDocWidth] = useState(0);
   useEffect(() => {
     if (!open) return setDocWidth(0);
+    // The panel first appears as a loading frame and is then replaced by the real one, so the element is looked up
+    // again whenever the page beside it changes.
     let watcher: ResizeObserver | undefined;
-    const attach = () => {
+    let current: Element | null = null;
+    const track = () => {
       const panel = document.querySelector('.doc-panel');
-      if (!panel) return false;
+      if (panel === current) return;
+      watcher?.disconnect();
+      current = panel;
+      if (!panel) return setDocWidth(0);
       watcher = new ResizeObserver(() => setDocWidth(panel.getBoundingClientRect().width));
       watcher.observe(panel);
-      return true;
     };
-    const wait = attach() ? undefined : setInterval(() => attach() && clearInterval(wait), 100);
+    track();
+    const changes = new MutationObserver(track);
+    changes.observe(document.querySelector('.split') ?? document.body, { childList: true });
     return () => {
+      changes.disconnect();
       watcher?.disconnect();
-      clearInterval(wait);
     };
   }, [open]);
   const lock = useRef(false),
