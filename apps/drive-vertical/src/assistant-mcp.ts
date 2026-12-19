@@ -20,10 +20,12 @@
  *
  * Nothing here grants anything: a tool call reaches what the same login could reach in the app.
  */
-import type { Context, Hono } from 'hono';
+import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf, z } from '@substrat-run/contracts';
-import { mountMcp } from '@substrat-run/vertical-host';
+import {
+  INVOCATION_RECORD_KEY, MCP_PROTOCOL_HEADER, MCP_PROTOCOL_VERSIONS, mountMcp, requestIdOf,
+} from '@substrat-run/vertical-host';
 import type { ScopeStub } from '@substrat-run/kernel';
 import {
   deliveryState, MEMORY_SEARCH_LIMIT, memorySearchInput, segment, type MemoryMatch, type MemorySearchResult,
@@ -637,6 +639,53 @@ export function bearerOnly(request: Request): Headers {
 }
 
 /**
+ * TEMPORARY, until substrat#4841 ships: let a client on a newer protocol version find the sign-in.
+ *
+ * The platform refuses an `MCP-Protocol-Version` it does not speak with a 400 before it looks at
+ * the bearer, so a client that is not signed in never sees the 401 challenge that starts its
+ * sign-in. When that 400 is the answer, the same request without the header goes to a second
+ * platform mount that has no tools. If that one answers 401, the caller gets its 401, challenge
+ * and all. Anything else leaves the 400 as it was: a signed-in caller is told the truth about the
+ * version. Nothing can run on the second mount, since its catalog is empty and its stub inert.
+ *
+ * A version the platform lists never gets here, so this stops acting when the platform learns it.
+ */
+function signInBeforeVersion<E extends object>(
+  path: string,
+  basePath: string,
+  authenticate: (c: Context<E>) => Promise<{ ids: Pick<ScopeStub, 'tenantId' | 'scopeId'> }>,
+): MiddlewareHandler {
+  return async (c, next) => {
+    const asked = c.req.header(MCP_PROTOCOL_HEADER);
+    if (c.req.method !== 'POST' || asked === undefined || (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(asked)) return next();
+    // Read first, and kept by Hono for the platform's own read: it can be read off the wire once.
+    const body = await c.req.text();
+    await next();
+    if (c.res.status !== 400) return;
+
+    const signIn = new Hono();
+    // The same request to the log and in the answer's `requestId`.
+    signIn.use(path, async (inner, go) => {
+      const set = inner.set.bind(inner) as (key: string, value: unknown) => void;
+      set(INVOCATION_RECORD_KEY, c.get(INVOCATION_RECORD_KEY));
+      set('substratInvocationId', requestIdOf(c));
+      await go();
+    });
+    mountMcp(signIn, {}, async (inner) => {
+      const { ids } = await authenticate(inner as unknown as Context<E>);
+      return { ...ids, invoke: async () => { throw new Error('nothing runs here'); } } as ScopeStub;
+    }, { basePath });
+    const headers = bearerOnly(c.req.raw);
+    headers.delete(MCP_PROTOCOL_HEADER);
+    headers.delete('content-length');
+    let executionCtx: Context['executionCtx'] | undefined;
+    try { executionCtx = c.executionCtx; } catch { executionCtx = undefined; }
+    const answer = await signIn.request(c.req.url, { method: 'POST', headers, body }, c.env, executionCtx);
+    if (answer.status === 401) c.res = answer;
+  };
+}
+
+/**
  * Mount `/api/mcp` with the drive's tools (each taking `space`) and the assistant's. `resolve`
  * authenticates the request by its `bearerOnly` headers (a 401 starts the client's sign-in) and
  * says what the caller reaches. A body that is not `application/json` is refused (415), as the
@@ -650,7 +699,14 @@ export function mountAssistantMcp<E extends object>(
   options: { basePath?: string } = {},
 ) {
   const catalog = assistantCatalog(driveOperations);
-  const path = `${options.basePath ?? '/api'}/mcp`;
+  const basePath = options.basePath ?? '/api';
+  const path = `${basePath}/mcp`;
+  const authenticate = async (c: Context<E>) => {
+    if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
+      throw new HTTPException(415, { message: 'Use application/json for this request.' });
+    }
+    return resolve(c, bearerOnly(c.req.raw));
+  };
   // The platform mount reads a body whole before anything here runs, so a declared size past what a
   // tool can take (an inline upload, base64) is refused first. Larger files go by upload link.
   app.use(path, async (c, next) => {
@@ -660,11 +716,9 @@ export function mountAssistantMcp<E extends object>(
     }
     await next();
   });
+  app.use(path, signInBeforeVersion(path, basePath, authenticate));
   return mountMcp(app, catalog, async (c) => {
-    if (c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
-      throw new HTTPException(415, { message: 'Use application/json for this request.' });
-    }
-    const { access, ids } = await resolve(c as Context<E>, bearerOnly(c.req.raw));
+    const { access, ids } = await authenticate(c as Context<E>);
     return assistantStub(access, driveOperations, ids);
-  }, { basePath: options.basePath ?? '/api', serverInfo: { name: 'drive' }, instructions: ASSISTANT_INSTRUCTIONS });
+  }, { basePath, serverInfo: { name: 'drive' }, instructions: ASSISTANT_INSTRUCTIONS });
 }
