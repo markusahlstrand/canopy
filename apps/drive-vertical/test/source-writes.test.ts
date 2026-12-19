@@ -609,6 +609,33 @@ describe('a send that fails', () => {
     expect(await w.versions(file.id)).toBe(1);
   });
 
+  it.each(['a known file', 'a new file'])('the sync goes on when %s is edited in the bucket after a send, and again while it is read', async (which) => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    if (which === 'a known file') { await w.upload('Plan.txt', 'one'); await w.settle(); }
+    const { file } = await w.upload('Plan.txt', 'mine');
+    await w.deliver();
+    w.s3.put('Plan.txt', 'edited there');
+    w.s3.put('Zebra.txt', 'comes after');
+    // It changes between the listing and the read, once.
+    const real = w.s3.fetch;
+    let changed = false;
+    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => {
+      if (!changed && (init?.method ?? 'GET') === 'GET' && url.includes('/Plan.txt')) { changed = true; w.s3.put('Plan.txt', 'edited again'); }
+      return real(url, init as never);
+    } });
+    await w.sweep();
+    expect(changed).toBe(true);
+    await w.sweep(); await w.settle();
+    expect(await w.text(file.id)).toBe('edited again');
+    expect(await w.send(file.id)).toBeNull();
+    expect(await w.versions(file.id)).toBe(which === 'a known file' ? 3 : 2);
+    expect((await w.list()).map((f) => f.name).sort()).toEqual(['Plan.txt', 'Zebra.txt']);
+    // And it is known again, so the next save goes out.
+    await w.upload('Plan.txt', 'mine again'); await w.settle();
+    expect(w.s3.text('Plan.txt')).toBe('mine again');
+  });
+
   it('a version that did arrive goes to the trash with its object, even before a sync has seen it', async () => {
     const w = await world('s3');
     await w.connect(); await w.sweep();
@@ -795,6 +822,157 @@ describe('a send that fails', () => {
     expect(await w.send(file.id)).toBeNull();
     await w.deliver();
     expect(w.puts()).toBe(0);
+  });
+});
+
+describe('a file the space cannot take from the bucket', () => {
+  type W = Awaited<ReturnType<typeof world>>;
+  const notices = async (w: W) => ((await w.scope.invoke<{ refused?: { path: string; notice: string }[] }>('drive/get-source')).refused ?? []).map(({ path, notice }) => [path, notice]);
+  const names = async (w: W, folderId?: string) => (await w.list(folderId)).map((f) => f.name).sort();
+  /** `Docs/Report.txt` as the sync landed it, then changed here by someone whose save has not gone out, and in the bucket. */
+  async function conflicting() {
+    const w = await world('s3');
+    w.s3.put('Docs/Report.txt', 'one');
+    await w.connect(); await w.sweep();
+    const docs = await w.folderAt('Docs'), [file] = await w.list(docs);
+    await w.upload('Report.txt', 'mine', docs);
+    w.s3.put('Docs/Report.txt', 'theirs'); w.s3.put('Docs/Zebra.txt', 'after'); w.s3.put('Other/last.txt', 'last');
+    return { w, docs, file: file! };
+  }
+
+  it('is noted on its folder and skipped: the rest lands, nothing is lost, and it is read once', async () => {
+    const { w, docs, file } = await conflicting();
+    const before = w.downloads();
+    for (let i = 0; i < 3; i++) await w.sweep();
+    expect(await names(w, docs)).toEqual(['Report.txt', 'Zebra.txt']);
+    expect(await names(w, await w.folderAt('Other'))).toEqual(['last.txt']);
+    expect(await w.text(file.id)).toBe('mine');
+    expect(await notices(w)).toEqual([['Docs', expect.stringMatching(/^1 item was not updated\. Report\.txt: Canopy has a version that did not come from the storage/)]]);
+    expect(w.downloads() - before).toBe(3);
+    // The save still overwrites nothing. It is refused, which lets theirs land beside it.
+    await w.settle();
+    expect(w.s3.text('Docs/Report.txt')).toBe('theirs');
+    expect(await w.text(file.id)).toBe('theirs');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', inHistory: true });
+    expect(await notices(w)).toEqual([]);
+    expect(w.downloads() - before).toBe(3);
+  });
+
+  it('is noted by a check of its folder too, and the next sweep keeps the note', async () => {
+    const { w, docs, file } = await conflicting();
+    const check = () => w.scope.invoke('drive/request-folder-refresh', { folderId: docs, force: true });
+    await check(); await w.sweep();
+    expect(await notices(w)).toEqual([['Docs', expect.stringContaining('1 item was not updated. Report.txt')]]);
+    await w.sweep();
+    await check(); await w.sweep();
+    expect(await notices(w)).toHaveLength(1);
+    expect(await w.text(file.id)).toBe('mine');
+    // Gone from the bucket, there is nothing left to warn about, and the unsent version stays.
+    w.s3.objects.delete('Docs/Report.txt');
+    await check(); await w.sweep();
+    expect(await notices(w)).toEqual([]);
+    expect(await names(w, docs)).toEqual(['Report.txt', 'Zebra.txt']);
+    expect(await w.text(file.id)).toBe('mine');
+  });
+
+  it('is told again when the drive forgot its warnings', async () => {
+    const { w } = await conflicting();
+    await w.sweep();
+    await w.scope.invoke('drive/clear-source'); await w.connect();
+    expect(await notices(w)).toEqual([]);
+    await w.sweep();
+    expect(await notices(w)).toHaveLength(1);
+  });
+
+  it.each([false, true])('a space moved into its own subfolder skips only the names taken at its old top (folders too: %s)', async (folders) => {
+    const w = await world('s3');
+    w.s3.put('Report.txt', 'at the root'); w.s3.put('a/Report.txt', 'in a'); w.s3.put('a/Zebra.txt', 'after');
+    if (folders) { w.s3.put('Docs/x.txt', 'root x'); w.s3.put('a/Docs/y.txt', 'a y'); w.s3.put('a/Docs/z.txt', 'a z'); }
+    await w.connect(); await w.sweep();
+    const root = (await w.list()).find((f) => f.name === 'Report.txt')!;
+    await w.connect('a');
+    for (let i = 0; i < 3; i++) await w.sweep();
+    expect(await names(w)).toEqual(expect.arrayContaining(['Report.txt', 'Zebra.txt']));
+    expect(await w.text(root.id)).toBe('at the root');
+    const [[path, notice]] = await notices(w) as [[string, string]];
+    expect(path).toBe('');
+    expect(notice).toContain('Report.txt: another file in Canopy has this name');
+    if (folders) {
+      expect(notice).toMatch(/^2 items were not updated/);
+      expect(notice).toContain('Docs: another folder in Canopy has this name');
+    }
+    // Skipped is not deleted: the file is where it was, with its content.
+    const inA = await w.list(await w.folderAt('a'));
+    expect(await w.text(inA.find((f) => f.name === 'Report.txt')!.id)).toBe('in a');
+    if (folders) expect(await names(w, await w.folderAt('a/Docs'))).toEqual(['y.txt', 'z.txt']);
+  });
+
+  it('fails the sync when very many are refused at once: that is not about the files', async () => {
+    const w = await world('s3');
+    for (let i = 0; i < 51; i++) { const n = String(i).padStart(2, '0'); w.s3.put(`f${n}.txt`, 'root'); w.s3.put(`a/f${n}.txt`, 'a'); }
+    await w.connect(); await w.sweep();
+    await w.connect('a');
+    await expect(w.sweep()).rejects.toThrow('occupied');
+  });
+});
+
+describe('a storage that lists no ETag', () => {
+  it.each([['a backup folder', undefined], ['a folder outside the backups', ['Other']]])('a version that arrived stays the current one, in %s', async (_where, backup) => {
+    const w = await world('s3', { backup });
+    w.s3.etags = false;
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Plan.txt', 'one');
+    await w.settle();
+    expect(await w.send(file.id)).toBeNull();
+    expect(await w.text(file.id)).toBe('one');
+    await w.upload('Plan.txt', 'two');
+    await w.settle();
+    expect(await w.send(file.id)).toBeNull();
+    expect(await w.text(file.id)).toBe('two');
+    expect(await w.versions(file.id)).toBe(2);
+    expect(w.s3.text('Plan.txt')).toBe('two');
+    // Each was read back once to be sure, and `one` once more before it was written over.
+    expect(w.downloads()).toBe(3);
+    await w.sweep();
+    expect(w.downloads()).toBe(3);
+  });
+
+  it.each([['a backup folder', undefined, 'abc'], ['a folder outside the backups', ['Other'], null]])('an edit of the same size that kept the write tag is not taken for the version sent, in %s', async (_where, backup, shown) => {
+    const w = await world('s3', { backup });
+    w.s3.etags = false;
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Plan.txt', 'one');
+    await w.deliver();
+    w.s3.put('Plan.txt', 'abc', w.s3.objects.get('Plan.txt')!.meta);
+    await w.sweep();
+    expect(await w.text(file.id)).toBe(shown);
+  });
+
+  it('a login page in place of a file is not stored, the copy held stays, and the next good answer lands', async () => {
+    const w = await world('s3');
+    w.s3.etags = false;
+    w.s3.put('a.txt', 'one');
+    await w.connect(); await w.sweep();
+    const [file] = await w.list();
+    w.s3.put('a.txt', 'two, longer'); w.s3.put('new.txt', 'new');
+    let login = true;
+    const real = w.s3.fetch;
+    Object.assign(w.ctx, { fetch: async (url: string, init?: never) => (login && url.includes('.txt') ? new Response('<title>Sign in</title>', { headers: { 'content-type': 'text/html' } }) : real(url, init)) });
+    await expect(w.sweep()).rejects.toMatchObject({ name: 'NotStorageError' });
+    expect(await w.text(file!.id)).toBe('one');
+    expect(await w.versions(file!.id)).toBe(1);
+    login = false;
+    await w.sweep();
+    expect(await w.text(file!.id)).toBe('two, longer');
+  });
+
+  it('a gzipped file lands, once', async () => {
+    const w = await world('s3');
+    w.s3.etags = false;
+    w.s3.put('log.txt', 'packed'); w.s3.packed.set('log.txt', 'the unpacked, longer text');
+    await w.connect(); await w.sweep(); await w.sweep();
+    expect(await w.text((await w.list())[0]!.id)).toBe('the unpacked, longer text');
+    expect(w.downloads()).toBe(1);
   });
 });
 
