@@ -27,6 +27,18 @@ registers the permission surface under the workspace tenant, and hands the platf
 **No wrangler config is involved in that path**: anything in `wrangler.jsonc` is invisible
 to a pushed install, by design.
 
+## Hosts this app may call
+
+The platform refuses any request to a host that is not in `substrat.outbound` in
+`package.json`, with a 403 marked `x-substrat-egress: refused`. The list is fixed per version, and
+someone who connects S3 storage types its address themselves, so only `*.amazonaws.com` is covered
+in general.
+
+`s3.ahlstrand.es` is one self-hosted S3 server, listed by name **as a stopgap**. Remove it when
+[substrat#4846](https://github.com/substrat-run/substrat/issues/4846) ships, which lets a
+connection reach the address its customer entered. Until then any other S3 address is refused, and
+the S3 connector says that Canopy may not connect to it yet rather than blaming the key.
+
 ## What an install gets, and what it does not
 
 A fresh install **authenticates nobody**. There is no dev header and no fallback caller —

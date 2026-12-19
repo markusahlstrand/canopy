@@ -358,7 +358,8 @@ async function relayed<T>(call: () => Promise<T>): Promise<T> {
     const status = error.status === 409 || error.status === 422 ? error.status : 502;
     // A refusal is the user's to read; anything else keeps which relay call failed and its status,
     // since "unknown error" alone cannot tell a platform crash from an answer that would not parse.
-    if (status !== 502) throw new HTTPException(status, { message: error.message.replace(/^.*?\(\d+\): /, '') });
+    // The platform names the provider before a connector's own sentence; the person only needs the latter.
+    if (status !== 502) throw new HTTPException(status, { message: error.message.replace(/^.*?\(\d+\): /, '').replace(/^the \S+ connector refused the binding: /, '') });
     throw new HTTPException(502, { message: `Could not reach the source through the platform: ${error.message}` });
   }
 }

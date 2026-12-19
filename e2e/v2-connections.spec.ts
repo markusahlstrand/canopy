@@ -443,12 +443,14 @@ test('a Canopy session that ended is said as such, and what was typed survives s
 });
 
 test('a failed sync says why, and a source set up in v1 leads there', async ({ page }) => {
-  const s3 = { source: source('canopy.s3', 'nas.example/photos', 'Photos') };
+  const s3 = { source: source('canopy.s3', 'nas.example/photos', 'Photos'), binding: { status: 'error', lastSyncedAt: '2026-12-17T07:30:00Z', lastError: { at, message: 'Canopy may not connect to nas.example yet.' } } };
   const failed = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: '2026-12-17T07:30:00Z', lastError: { at, message: 'a3doc did not answer.' } } };
   await world(page, { sources: { photos: s3, books: failed }, inbox: true });
   await page.goto('/v2/connections');
   await expect(region(page, 'Birch Books')).toContainText('Last synced 17/12/2026, 07:30:00.');
   await expect(region(page, 'Birch Books')).toContainText('Last sync failed 18/12/2026, 07:30:00: a3doc did not answer.');
+  await expect(region(page, 'Photo archive')).toContainText('Canopy may not connect to nas.example yet.');
+  await expect(region(page, 'Photo archive')).not.toContainText('login');
   await expect(region(page, 'Photo archive').getByRole('link', { name: /Change in v1/ })).toHaveAttribute('href', /\/\?site=photos&settings=source$/);
   await expect(region(page, 'Photo archive').getByRole('button')).toHaveCount(0);
 });

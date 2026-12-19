@@ -147,6 +147,21 @@ it('keeps the created space when a3doc refuses the login, and offers to open it'
   fireEvent.click(screen.getByRole('button', { name: 'Open the space' }));
   expect(created).toHaveBeenCalledExactlyOnceWith('books-1');
 });
+it('says why a new space\u2019s S3 storage did not connect, without blaming the login', async () => {
+  const detail = 'Canopy may not connect to nas.example.com yet. The request was stopped before it left Canopy, so the storage was never asked.';
+  a3docWorld(() => new Response(JSON.stringify({ error: detail, detail }), { status: 422 }));
+  render(<CreateSpaceDialog open onOpenChange={() => {}} onCreated={() => {}} />);
+  fireEvent.change(screen.getByLabelText('Space name'), { target: { value: 'Books' } });
+  fireEvent.click(screen.getByRole('radio', { name: /S3/ }));
+  for (const [label, value] of [['Endpoint', 'https://nas.example.com'], ['Bucket', 'family'], ['Access key ID', 'AK'], ['Secret access key', 'sk']]) {
+    fireEvent.change(screen.getByLabelText(label!), { target: { value } });
+  }
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Create space' }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole('button', { name: 'Create space' }));
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain(`S3 did not connect: ${detail}`);
+  expect(alert.textContent).toContain('Check the details and try again');
+});
 it('reports a refused login outside the scrolling form, and retries it with a corrected one', async () => {
   const created = vi.fn(); let refusals = 1;
   const fetcher = a3docWorld(() => refusals-- > 0 ? new Response(JSON.stringify({ detail: 'a3doc refused the login' }), { status: 400 }) : new Response(JSON.stringify({ provider: 'canopy.a3doc' })));

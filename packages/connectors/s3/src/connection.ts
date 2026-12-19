@@ -46,8 +46,10 @@ export async function probeS3Secret(raw: Readonly<Record<string, string>>, fetch
   try {
     await clientFor(fetch, secret, options).list({ maxKeys: 1 });
   } catch (e) {
-    // S3 refusing the key or naming the bucket wrong is a definite answer; a timeout is not.
-    const refused = e instanceof S3Error && (CREDENTIAL_CODES.has(e.code) || e.status === 403);
+    // S3 refusing the key or naming the bucket wrong is a definite answer. A timeout is not, nor the
+    // platform's refusal to call the host, an answer from something in front of the storage, or a
+    // storage whose clock is wrong: none of them judged the key.
+    const refused = e instanceof S3Error && e.code !== 'RequestTimeTooSkewed' && (CREDENTIAL_CODES.has(e.code) || e.status === 403);
     return probeOf({ ok: false, refused, error: messageOf(e) });
   }
   return probeOf({

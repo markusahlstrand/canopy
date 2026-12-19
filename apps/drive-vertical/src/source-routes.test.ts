@@ -149,6 +149,15 @@ it('refuses a non-manager before reaching the platform, and passes on what a3doc
   expect(refused.source()).toBeNull();
 });
 
+it('answers why an S3 address did not connect in the connector’s words alone', async () => {
+  const words = 'Canopy may not connect to nas.example.com yet. The request was stopped before it left Canopy, so the storage was never asked.';
+  const w = world({ manager: true, refuse: { path: '/internal/connections/bind', status: 422, error: `the canopy.s3 connector refused the binding: ${words}` } });
+  const res = await w.connect(NAS);
+  expect(res.status).toBe(422);
+  expect(await res.text()).toBe(words);
+  expect(w.source()).toBeNull();
+});
+
 it('names the relay call and its status when the platform answers something other than a refusal', async () => {
   const crashed = world({ manager: true, refuse: { path: '/internal/connections/bind', status: 500, error: undefined as unknown as string } });
   const res = await crashed.connect();

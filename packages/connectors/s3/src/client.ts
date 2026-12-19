@@ -1,5 +1,5 @@
 /**
- * A dependency-free S3 client: the handful of calls a file source needs (ListObjectsV2, HEAD, GET,
+ * An S3 client without an SDK: the handful of calls a file source needs (ListObjectsV2, HEAD, GET,
  * PUT, CopyObject, DELETE), signed with SigV4 over the `fetch` it is handed.
  *
  * Addressing: with no `endpoint` it talks to AWS, virtual-hosted (`<bucket>.s3.<region>.amazonaws.com`),
@@ -7,6 +7,7 @@
  * path-style. A custom `endpoint` (R2, MinIO, Wasabi, B2) is always path-style
  * (`<endpoint>/<bucket>/<key>`), which every one of them serves.
  */
+import { EGRESS_HEADER } from '@substrat-run/contracts';
 import type { FetchLike } from '@substrat-run/kernel';
 import { EMPTY_SHA256, encodePath, encodeRfc3986, sha256Hex, signRequest, type S3Credentials } from './sigv4.js';
 
@@ -21,8 +22,8 @@ export interface S3Object {
   size: number;
   /** Without the quotes S3 wraps it in. */
   etag: string;
-  /** ISO 8601. */
-  lastModified: string;
+  /** ISO 8601; `null` when the listing gives no readable date. */
+  lastModified: string | null;
 }
 
 export interface S3Head {
@@ -43,6 +44,33 @@ export class S3Error extends Error {
   ) {
     super(message);
     this.name = 'S3Error';
+  }
+}
+
+/**
+ * The platform refused the call before it left: the host is not among the ones this app declares
+ * (`substrat.outbound`). The storage was never asked, so this is neither an {@link S3Error} nor a
+ * word about the key. It carries no `status`: the platform reads one off a throw as the provider's
+ * own answer, and a 403 as final.
+ */
+export class EgressRefusedError extends Error {
+  constructor(readonly host: string, answered: number) {
+    super(answered === 403
+      ? `Canopy may not connect to ${host} yet. The request was stopped before it left Canopy, so the storage was never asked.`
+      : `Canopy’s platform held back the request to ${host} (${answered}), so the storage was never asked.`);
+    this.name = 'EgressRefusedError';
+  }
+}
+
+/**
+ * An answer S3 does not give: a proxy, tunnel, firewall or login page in front of the storage, or
+ * an endpoint that is not an S3 address. Like {@link EgressRefusedError} it says nothing about the
+ * key, and carries the HTTP status as `answered` so the platform does not take it for the storage's.
+ */
+export class NotStorageError extends Error {
+  constructor(readonly answered: number, message = `The answer (${answered}) did not come from the storage but from something in front of it, such as a proxy, tunnel or firewall. Check that, and that the endpoint is the S3 address. This says nothing about the key.`) {
+    super(message);
+    this.name = 'NotStorageError';
   }
 }
 
@@ -108,22 +136,47 @@ function all(xml: string, tag: string): string[] {
 }
 const one = (xml: string, tag: string) => all(xml, tag)[0];
 
+const isoOrNull = (date: string | null | undefined) => {
+  const at = Date.parse(date ?? '');
+  return Number.isNaN(at) ? null : new Date(at).toISOString();
+};
+
 export function parseListResult(xml: string): ListResult {
   const objects = all(xml, 'Contents').map((c) => ({
     key: decodeXml(one(c, 'Key') ?? ''),
     size: Number(one(c, 'Size') ?? 0),
     etag: unquote(decodeXml(one(c, 'ETag') ?? '')),
-    lastModified: new Date(one(c, 'LastModified') ?? 0).toISOString(),
+    lastModified: isoOrNull(one(c, 'LastModified')),
   }));
   const prefixes = all(xml, 'CommonPrefixes').map((p) => decodeXml(one(p, 'Prefix') ?? ''));
   const token = one(xml, 'NextContinuationToken');
   return { objects, prefixes, truncated: one(xml, 'IsTruncated') === 'true', ...(token ? { nextContinuationToken: decodeXml(token) } : {}) };
 }
 
-async function errorOf(status: number, body: string): Promise<S3Error> {
-  const code = decodeXml(one(body, 'Code') ?? '') || (status === 404 ? 'NotFound' : status === 412 ? 'PreconditionFailed' : `HTTP${status}`);
-  const message = decodeXml(one(body, 'Message') ?? '') || `S3 answered ${status}`;
-  return new S3Error(status, code, `${code}: ${message}`.slice(0, 600));
+/** What a person can do about an S3 code. The code itself is always kept in the text. */
+function explain(code: string, status: number, body: string): string {
+  switch (code) {
+    case 'InvalidAccessKeyId': return 'The storage does not know this access key ID';
+    case 'SignatureDoesNotMatch': return 'The secret access key does not match the access key ID, or a proxy changed the request on its way';
+    case 'AccessDenied': return 'The storage does not allow this key to do this in the bucket';
+    case 'NoSuchBucket': return 'The storage has no bucket with this name';
+    case 'AuthorizationHeaderMalformed':
+    case 'PermanentRedirect': {
+      const region = one(body, 'Region') ?? '';
+      return /^[a-z0-9-]{1,64}$/.test(region) ? `The region is wrong: the storage expects ${region}` : 'The region or endpoint is not the one this bucket is in';
+    }
+    case 'RequestTimeTooSkewed': return 'The storage’s clock is too far from the real time, so it refuses every request';
+    default: return `The storage answered ${status}`;
+  }
+}
+
+/**
+ * The error in an S3 answer's XML, or `null` when the body is not S3's. The server's own message is
+ * left out: some repeat the key ID or the signature in it.
+ */
+function s3ErrorOf(status: number, body: string): S3Error | null {
+  const code = /<Error[\s>]/.test(body) ? decodeXml(one(body, 'Code') ?? '').trim() : '';
+  return /^[A-Za-z0-9._-]{1,64}$/.test(code) ? new S3Error(status, code, `${explain(code, status, body)} (${code}).`) : null;
 }
 
 export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?: () => Date }): S3Client {
@@ -134,8 +187,8 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
   const origin = custom ?? (pathStyle ? `https://s3.${config.region}.amazonaws.com` : `https://${config.bucket}.s3.${config.region}.amazonaws.com`);
   // `scheme://host[:port]` and whatever path the endpoint itself carries (`URL` is not assumed).
   const [, scheme = 'https', authority = '', endpointPath = ''] = /^(https?):\/\/([^/]+)(\/.*)?$/i.exec(origin) ?? [];
-  // `fetch` drops a default port from the Host header it sends, so the signed host must too.
-  const host = authority.replace(scheme.toLowerCase() === 'https' ? /:443$/ : /:80$/, '');
+  // `fetch` sends the Host in lower case and without a default port, so the signed host must be too.
+  const host = authority.toLowerCase().replace(scheme.toLowerCase() === 'https' ? /:443$/ : /:80$/, '');
   const site = `${scheme}://${host}`;
   /** The bucket's own path prefix on this origin. */
   const base = `${endpointPath.replace(/\/+$/, '')}${pathStyle ? `/${encodeRfc3986(config.bucket)}` : ''}`;
@@ -149,7 +202,31 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
     return opts.fetch(`${site}${path || '/'}${qs}`, { method, headers, ...(init.body ? { body: init.body } : {}) });
   }
 
-  const header = (res: Awaited<ReturnType<FetchLike>>, name: string) => res.headers?.get(name) ?? null;
+  type Response = Awaited<ReturnType<FetchLike>>;
+  const header = (res: Response, name: string) => res.headers?.get(name) ?? null;
+
+  /** Why a request failed, read in the order that can tell: the platform's mark, then S3's XML. */
+  async function failure(res: Response, method: string): Promise<Error> {
+    // A HEAD has no body, and only the platform may set this header: it strips it from any other answer.
+    const body = method === 'HEAD' ? '' : await res.text();
+    if (header(res, EGRESS_HEADER) === 'refused') {
+      const asked = host.replace(/:\d+$/, '');
+      let refused = asked;
+      try {
+        const named = (JSON.parse(body) as { host?: unknown } | null)?.host;
+        if (typeof named === 'string' && /^[a-z0-9.-]{1,253}$/i.test(named)) refused = named.toLowerCase();
+      } catch { /* no body to name it: the host this client asks */ }
+      // Another host than the one asked: the first one answered, with a redirect `fetch` followed.
+      if (refused !== asked) return new NotStorageError(res.status, `${asked} sent Canopy on to ${refused}, so something in front of the storage, such as a login page, answered instead of it. This says nothing about the key.`);
+      return new EgressRefusedError(asked, res.status);
+    }
+    if (method === 'HEAD') return new S3Error(res.status, `HTTP${res.status}`, `The storage’s address answered ${res.status} without a reason.`);
+    return s3ErrorOf(res.status, body)
+      // A create-only write's 412 is the answer itself, whether or not a body explains it.
+      ?? (res.status === 412 ? new S3Error(412, 'PreconditionFailed', 'The storage answered 412 (PreconditionFailed).') : new NotStorageError(res.status));
+  }
+  /** Gone is S3's `NoSuchKey`, never a bare 404: a tunnel whose service is down answers that too. */
+  const isGone = (e: Error) => e instanceof S3Error && e.code === 'NoSuchKey';
 
   return {
     async list(input) {
@@ -160,25 +237,26 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       if (input.maxKeys) query['max-keys'] = String(input.maxKeys);
       if (input.delimiter) query.delimiter = input.delimiter;
       const res = await send('GET', null, { query });
+      if (!res.ok) throw await failure(res, 'GET');
       const body = await res.text();
-      if (!res.ok) throw await errorOf(res.status, body);
+      // A login page answers 200 as well, and must not read as an empty bucket.
+      if (!/<ListBucketResult[\s/>]/.test(body)) throw new NotStorageError(res.status);
       return parseListResult(body);
     },
 
     async head(key, metaKeys = []) {
       const res = await send('HEAD', key);
       if (res.status === 404) return null;
-      if (!res.ok) throw await errorOf(res.status, '');
+      if (!res.ok) throw await failure(res, 'HEAD');
       const meta: Record<string, string> = {};
       for (const name of metaKeys) {
         const value = header(res, `x-amz-meta-${name}`);
         if (value !== null) meta[name] = value;
       }
-      const modified = header(res, 'last-modified');
       return {
         size: Number(header(res, 'content-length') ?? 0),
         etag: unquote(header(res, 'etag') ?? ''),
-        lastModified: modified ? new Date(modified).toISOString() : null,
+        lastModified: isoOrNull(header(res, 'last-modified')),
         contentType: header(res, 'content-type'),
         meta,
       };
@@ -186,8 +264,12 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
 
     async get(key, ifMatch) {
       const res = await send('GET', key, ifMatch ? { headers: { 'if-match': `"${ifMatch}"` } } : {});
-      if (res.status === 404 || res.status === 412) return null;
-      if (!res.ok) throw await errorOf(res.status, await res.text());
+      if (res.status === 412) return null;
+      if (!res.ok) {
+        const e = await failure(res, 'GET');
+        if (isGone(e)) return null;
+        throw e;
+      }
       return new Uint8Array(await res.arrayBuffer());
     },
 
@@ -197,22 +279,25 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       if (o.ifNoneMatch) headers['if-none-match'] = '*';
       for (const [k, v] of Object.entries(o.meta ?? {})) headers[`x-amz-meta-${k}`] = v;
       const res = await send('PUT', key, { headers, body });
-      if (!res.ok) throw await errorOf(res.status, await res.text());
+      if (!res.ok) throw await failure(res, 'PUT');
       const etag = header(res, 'etag');
       return { etag: etag ? unquote(etag) : null };
     },
 
     async copy(from, to) {
       const res = await send('PUT', to, { headers: { 'x-amz-copy-source': `/${encodeRfc3986(config.bucket)}/${encodePath(from)}` } });
-      const body = await res.text();
+      if (!res.ok) throw await failure(res, 'PUT');
       // CopyObject can answer 200 and still have failed: the error is in the body.
-      if (!res.ok || /<Error>/.test(body)) throw await errorOf(res.ok ? 500 : res.status, body);
+      const body = await res.text();
+      if (/<Error[\s>]/.test(body)) throw s3ErrorOf(500, body) ?? new S3Error(500, 'InternalError', 'The storage could not copy the object (InternalError).');
     },
 
     async delete(key) {
       const res = await send('DELETE', key);
       // S3 answers 204 for a key that was never there, so a repeat is harmless.
-      if (!res.ok && res.status !== 404) throw await errorOf(res.status, await res.text());
+      if (res.ok) return;
+      const e = await failure(res, 'DELETE');
+      if (!isGone(e)) throw e;
     },
   };
 }

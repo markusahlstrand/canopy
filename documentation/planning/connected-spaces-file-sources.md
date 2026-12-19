@@ -231,12 +231,17 @@ read-write one. Where it differs from a3doc:
   mints a second identity. A move made from Canopy keeps its ids through a `s3:moves` entry in
   `drive/source-write-journal`, written before the copy.
 - **Reads** list the prefix in key order (`start-after` cursor), compare ETags, and are cut into
-  calls by a download budget. Deletes land only after a `HEAD` (file) or one-key listing (folder).
+  calls by a download budget. Deletes land only after a one-key listing of the item, for a file
+  asked only once a `HEAD` found it gone.
 - **Writes** cover all three conflict modes (create-only PUTs with `If-None-Match: *`, and an
   `x-amz-meta-canopy-write` tag so a retry recognises its own object) plus delete, move and mkdir
   through a second event, `s3.items-requested`, because `fileSourceWriteRequest` only adds files.
   That event's vocabulary is the candidate to lift into Substrat's contract once Synology needs it.
 - **No echo:** a file sent from Canopy is landed with its own attachment, not downloaded back.
+
+- **Errors** tell four answers apart: the platform refusing the host (`EgressRefusedError`),
+  something in front of the storage answering instead (`NotStorageError`), S3's own codes
+  (`S3Error`), and no answer. Only S3's own refusal counts against the key.
 
 Still open for S3: the drive UI (the *Source* section, step 4) and routing the drive's own
 rename / move / trash / create-folder in a bound space through `drive/request-s3-change`.
