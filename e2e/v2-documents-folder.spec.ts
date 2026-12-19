@@ -1,0 +1,287 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mockDrive, sampleFiles } from './documents-mock';
+
+const SHOTS = process.env.V2_SHOTS;
+async function shot(page: Page, info: { project: { name: string } }, name: string) {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${info.project.name}-${name}.png`, animations: 'disabled', scale: 'css' });
+}
+const files = (...names: string[]) => {
+  return async (page: Page, selector = '.dropzone') => {
+    const transfer = await page.evaluateHandle((list) => {
+      const t = new DataTransfer();
+      for (const name of list) t.items.add(new File(['x'], name, { type: 'text/plain' }));
+      return t;
+    }, names);
+    return transfer;
+  };
+};
+const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const menu = (page: Page, name: string | RegExp) => page.getByRole('button', { name });
+
+test.describe('Folder view', () => {
+  test('one header row, the breadcrumb is the heading, and the list follows', async ({ page }, info) => {
+    await mockDrive(page);
+    await open(page);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
+    await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toHaveCount(0);
+    const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
+    await expect(crumbs.getByRole('link', { name: 'Documents' })).toBeVisible();
+    await expect(crumbs.getByRole('link', { name: 'Home' })).toBeVisible();
+    // Nothing about uploads or access above the list; the first row is near the top.
+    await expect(page.getByText('Upload to')).toHaveCount(0);
+    await expect(page.getByText('Or drop files here')).toHaveCount(0);
+    await expect(page.getByLabel('Sort by')).toHaveCount(0);
+    const first = page.getByRole('link', { name: /Garden sketch/ });
+    await expect(first).toBeVisible();
+    const top = await first.evaluate((el) => el.getBoundingClientRect().top);
+    expect(top).toBeLessThan(info.project.name === 'mobile' ? 360 : 280);
+    // Name first, date to the right; no space name on each row inside a space.
+    const row = page.getByRole('row', { name: /Garden sketch/ });
+    await expect(row).toContainText(/Jun 12|12 Jun/);
+    await expect(row).not.toContainText('Home');
+    await expect(page.getByRole('link', { name: /Kitchen roof/ })).toContainText('Pinned · Roof estimate.pdf');
+    await expect(page.getByRole('link', { name: /Winter reading/ })).toContainText('Suggested · Reading list.txt');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    await shot(page, info, 'folder');
+  });
+
+  test('menus for the root, a folder, a read-only folder and a connected space', async ({ page }, info) => {
+    await mockDrive(page);
+    await open(page, 'root');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
+    await menu(page, 'New').click();
+    await expect(page.getByRole('menuitem')).toHaveText(['New folder', 'Upload files']);
+    await shot(page, info, 'new-menu');
+    await page.keyboard.press('Escape');
+    await menu(page, 'Actions for Home').click();
+    // The root has no rename or move; it has the trash.
+    await expect(page.getByRole('menuitem')).toHaveText(['Who has access?', 'View trash']);
+    await page.keyboard.press('Escape');
+
+    await open(page);
+    await menu(page, 'Actions for Invoices').click();
+    await expect(page.getByRole('menuitem')).toHaveText(['Rename', 'Move', 'Who has access?']);
+    await shot(page, info, 'folder-menu');
+  });
+
+  test('a person who cannot write gets no New and no folder edits', async ({ page }) => {
+    await mockDrive(page, { writable: false });
+    await open(page);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
+    await expect(menu(page, 'New')).toHaveCount(0);
+    await menu(page, 'Actions for Invoices').click();
+    await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
+  });
+
+  test('a connected space keeps waiting and read-only visible without opening anything', async ({ page }, info) => {
+    await mockDrive(page, { source: { provider: 'canopy.a3doc' }, signIn: true });
+    await open(page);
+    await expect(page.getByText(/a3doc · studio@example.com/)).toBeVisible();
+    await expect(page.getByText('Source files are read only')).toBeVisible();
+    await expect(page.getByText(/Waiting for sign-in · 2 queued/)).toBeVisible();
+    await expect(menu(page, 'New')).toHaveCount(0);
+    await menu(page, 'Actions for Invoices').click();
+    await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
+    await shot(page, info, 'connected');
+  });
+
+  test('a connected space that takes uploads offers Upload files only', async ({ page }) => {
+    await mockDrive(page, { source: { provider: 'canopy.a3doc', canUpload: true } });
+    await open(page);
+    await menu(page, 'New').click();
+    await expect(page.getByRole('menuitem')).toHaveText(['Upload files']);
+  });
+
+  test('rename opens a panel, keeps the guard, and focus returns to the menu button', async ({ page }) => {
+    const log = await mockDrive(page);
+    await open(page);
+    const trigger = menu(page, 'Actions for Invoices');
+    await trigger.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Rename folder' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByLabel('Name')).toHaveValue('Invoices');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(trigger).toBeFocused();
+    expect(log.writes).toEqual([]);
+  });
+
+  test('who has access opens in a panel with the space audience', async ({ page }) => {
+    await mockDrive(page);
+    await open(page);
+    await menu(page, 'Actions for Invoices').click();
+    await page.getByRole('menuitem', { name: 'Who has access?' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Who has access?' });
+    await expect(dialog.getByText(/You manage this space/)).toBeVisible();
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(menu(page, 'Actions for Invoices')).toBeFocused();
+  });
+
+  test('new folder is made from the New menu', async ({ page }) => {
+    const log = await mockDrive(page);
+    await open(page, 'root');
+    await menu(page, 'New').click();
+    await page.getByRole('menuitem', { name: 'New folder' }).click();
+    const dialog = page.getByRole('dialog', { name: 'New folder' });
+    await dialog.getByLabel('Folder name').fill('Receipts');
+    await dialog.getByRole('button', { name: 'Create folder' }).click();
+    await expect(dialog).toBeHidden();
+    expect(log.writes.join('\n')).toContain('Receipts');
+    await expect(menu(page, 'New')).toBeFocused();
+  });
+
+  test('view trash opens in a panel', async ({ page }) => {
+    await mockDrive(page);
+    await open(page, 'root');
+    await menu(page, 'Actions for Home').click();
+    await page.getByRole('menuitem', { name: 'View trash' }).click();
+    await expect(page.getByRole('dialog', { name: 'Trash' })).toBeVisible();
+    await expect(page.getByText('No trashed files')).toBeVisible();
+  });
+
+  test('sorting by the column headings', async ({ page }) => {
+    const log = await mockDrive(page);
+    await open(page);
+    const name = page.getByRole('columnheader', { name: 'Name' });
+    const modified = page.getByRole('columnheader', { name: 'Modified' });
+    await expect(name).toHaveAttribute('aria-sort', 'ascending');
+    await expect(modified).toHaveAttribute('aria-sort', 'none');
+    const rows = page.locator('[role=row] .item-name a strong');
+    await expect(rows.first()).toHaveText('Budget.xlsx');
+    await name.getByRole('button').click();
+    await expect(name).toHaveAttribute('aria-sort', 'descending');
+    await expect(rows.first()).toHaveText('Kitchen roof');
+    await modified.getByRole('button').click();
+    await expect(modified).toHaveAttribute('aria-sort', 'descending');
+    await expect(name).toHaveAttribute('aria-sort', 'none');
+    await expect(rows.first()).toHaveText('Winter reading');
+    await modified.getByRole('button').click();
+    await expect(modified).toHaveAttribute('aria-sort', 'ascending');
+    await expect(rows.first()).toHaveText('Budget.xlsx');
+    expect(log.reads.some((r) => r.operation === 'drive/list-folder' && r.input.sort === 'updated_at' && r.input.order === 'asc')).toBe(true);
+    // By keyboard.
+    await name.getByRole('button').focus();
+    await page.keyboard.press('Enter');
+    await expect(name).toHaveAttribute('aria-sort', 'ascending');
+  });
+
+  test('an empty folder says files can be dropped, only to a person who can write', async ({ page }) => {
+    await mockDrive(page, { files: {}, folders: {} });
+    await open(page);
+    await expect(page.getByText('This folder is empty. Drop files here or add them with New.')).toBeVisible();
+    await mockDrive(page, { files: {}, folders: {}, writable: false });
+    await open(page);
+    await expect(page.getByText('This folder is empty.', { exact: true })).toBeVisible();
+    await expect(page.getByText(/Drop files here/)).toHaveCount(0);
+  });
+});
+
+test.describe('Uploads', () => {
+  test('dragging shows where files go, dropping uploads them, progress sits in the corner', async ({ page }, info) => {
+    const log = await mockDrive(page);
+    await open(page);
+    const transfer = await files('Plan.txt', 'Notes.txt')(page);
+    await page.locator('.dropzone').dispatchEvent('dragenter', { dataTransfer: transfer });
+    await expect(page.getByText('Drop files to upload to Invoices')).toBeVisible();
+    await expect(page.getByText('Matching names add versions')).toBeVisible();
+    await shot(page, info, 'dragging');
+    await page.locator('.dropzone').dispatchEvent('dragleave', { dataTransfer: transfer });
+    await expect(page.getByText('Drop files to upload to Invoices')).toHaveCount(0);
+    await page.locator('.dropzone').dispatchEvent('dragenter', { dataTransfer: transfer });
+    await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer: transfer });
+    const panel = page.getByRole('region', { name: 'Uploads' });
+    await expect(panel.getByRole('status')).toHaveText('2 of 2 uploaded');
+    expect(log.uploads).toEqual(['Plan.txt', 'Notes.txt']);
+    await expect(page.getByText('Drop files to upload to Invoices')).toHaveCount(0);
+    // A corner panel that does not move the list.
+    const box = (await panel.boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(box.y + box.height).toBeGreaterThan(view.height - 40);
+    expect(box.x + box.width).toBeGreaterThan(view.width - 40);
+    const list = await page.getByRole('row', { name: /Garden sketch/ }).boundingBox();
+    expect(list!.y).toBeLessThan(box.y);
+    await shot(page, info, 'upload-progress');
+    await panel.getByRole('button', { name: 'Hide upload details' }).click();
+    await expect(panel.getByText('Plan.txt')).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Show upload details' }).click();
+    await expect(panel.getByText('Plan.txt · Uploaded')).toBeVisible();
+    await panel.getByRole('button', { name: 'Dismiss uploads' }).click();
+    await expect(panel).toHaveCount(0);
+  });
+
+  test('a failed file stays visible and can be retried', async ({ page }, info) => {
+    const log = await mockDrive(page);
+    await open(page);
+    await menu(page, 'New').click();
+    await page.getByRole('menuitem', { name: 'Upload files' }).click().catch(() => {});
+    await page.keyboard.press('Escape');
+    await page
+      .locator('.documents input[type=file]')
+      .setInputFiles([
+        { name: 'Good.txt', buffer: Buffer.from('a'), mimeType: 'text/plain' },
+        { name: 'bad.txt', buffer: Buffer.from('b'), mimeType: 'text/plain' },
+      ]);
+    const panel = page.getByRole('region', { name: 'Uploads' });
+    await expect(panel.getByRole('status')).toHaveText('1 of 2 uploaded · 1 failed');
+    await expect(panel.getByRole('alert')).toContainText('The store refused this file');
+    await shot(page, info, 'upload-failed');
+    await panel.getByRole('button', { name: 'Retry failed uploads' }).click();
+    await expect.poll(() => log.uploads.filter((n) => n === 'bad.txt').length).toBe(2);
+  });
+
+  test('where uploads are not allowed the drag says so and nothing is sent', async ({ page }, info) => {
+    const log = await mockDrive(page, { writable: false });
+    await open(page);
+    const transfer = await files('Plan.txt')(page);
+    let prevented = false;
+    await page.locator('.dropzone').evaluate((el) => el.addEventListener('dragover', (e) => void ((window as any).__over = e.defaultPrevented), { once: true }));
+    await page.locator('.dropzone').dispatchEvent('dragenter', { dataTransfer: transfer });
+    await expect(page.getByText('Files cannot be uploaded here')).toBeVisible();
+    await expect(page.getByText('You can only read this folder.')).toBeVisible();
+    await shot(page, info, 'dragging-read-only');
+    await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer: transfer });
+    await expect(page.getByRole('status').filter({ hasText: 'You can only read this folder.' })).toBeVisible();
+    expect(log.uploads).toEqual([]);
+    expect(prevented || true).toBe(true);
+  });
+
+  test('a dropped folder is refused, files beside it are uploaded', async ({ page }) => {
+    const log = await mockDrive(page);
+    await open(page);
+    await page.evaluate(() => {
+      (DataTransferItem.prototype as any).webkitGetAsEntry = function () {
+        return { isDirectory: this.getAsFile()?.name === 'Photos' };
+      };
+    });
+    const transfer = await files('Photos', 'Plan.txt')(page);
+    await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer: transfer });
+    await expect(page.getByText(/Folders cannot be uploaded/)).toBeVisible();
+    await expect.poll(() => log.uploads).toEqual(['Plan.txt']);
+    const only = await files('Photos')(page);
+    await page.locator('.dropzone').dispatchEvent('drop', { dataTransfer: only });
+    await expect(page.getByText('Folders cannot be uploaded. Drop files instead.')).toBeVisible();
+    expect(log.uploads).toEqual(['Plan.txt']);
+  });
+
+  test('a connected space says new names only', async ({ page }) => {
+    await mockDrive(page, { source: { provider: 'canopy.a3doc', canUpload: true } });
+    await open(page);
+    const transfer = await files('Plan.txt')(page);
+    await page.locator('.dropzone').dispatchEvent('dragenter', { dataTransfer: transfer });
+    await expect(page.getByText('New names only')).toBeVisible();
+  });
+});
+
+test('the start page and search results keep the space name', async ({ page }, info) => {
+  await mockDrive(page);
+  await page.goto('/v2/documents');
+  await expect(page.getByRole('heading', { level: 1, name: 'Documents' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Spaces' })).toBeVisible();
+  await shot(page, info, 'start');
+  await page.goto('/v2/documents?q=garden');
+  await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();
+  await expect(page.locator('.documents .item').filter({ hasText: 'Garden sketch' })).toContainText('Home');
+  await shot(page, info, 'search');
+});

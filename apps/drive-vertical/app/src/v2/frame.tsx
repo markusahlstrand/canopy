@@ -114,6 +114,9 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, at
 
 /** A section's title and the place for its main action. My Day has a masthead instead. */
 export function PageHead({ page }: { page: string }) {
+  const { query } = useLocation();
+  // A folder in Documents has a header of its own, where its breadcrumb is the heading.
+  if (page === 'documents' && query.has('space') && !query.has('file')) return null;
   return page === 'my-day' ? null : (
     <header className="page-head wrap">
       <h1>{titles.get(page) ?? 'Page unavailable'}</h1>

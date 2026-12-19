@@ -11,32 +11,47 @@ export function SourceNote({
   send,
   fileId,
   writable,
+  compact = false,
 }: {
   space: Space;
   info?: Source;
   send?: Send | null;
   fileId?: string;
   writable: boolean;
+  /** One quiet line for the source, where the page has a header of its own. Waiting and failures stay as they are. */
+  compact?: boolean;
 }) {
   const { run, busy, status } = useWrite(space);
   const source = info?.source;
   if (!source && !send) return null;
   return (
-    <div className="panel editor">
-      {source && (
-        <>
-          <strong>
-            {providers[source.provider] ?? source.provider} · {source.account}
-          </strong>
+    <div className={compact ? 'source-note' : 'panel editor'}>
+      {compact ? (
+        source && (
           <small>
-            {source.folder} · {source.canUpload && writable ? 'Uploads allowed' : 'Source files are read only'}
+            {providers[source.provider] ?? source.provider} · {source.account} · {source.folder} ·{' '}
+            {source.canUpload && writable ? 'Uploads allowed' : 'Source files are read only'}
+            {info?.report && ` · Last sync ${timestamp(info.report.at)} · ${info.report.read} of ${info.report.total} read`}
           </small>
+        )
+      ) : (
+        <>
+          {source && (
+            <>
+              <strong>
+                {providers[source.provider] ?? source.provider} · {source.account}
+              </strong>
+              <small>
+                {source.folder} · {source.canUpload && writable ? 'Uploads allowed' : 'Source files are read only'}
+              </small>
+            </>
+          )}
+          {info?.report && (
+            <small>
+              Last sync {timestamp(info.report.at)} · {info.report.read} of {info.report.total} read
+            </small>
+          )}
         </>
-      )}
-      {info?.report && (
-        <small>
-          Last sync {timestamp(info.report.at)} · {info.report.read} of {info.report.total} read
-        </small>
       )}
       {(!!info?.signIn || send?.state === 'waiting') && (
         <p role="status">

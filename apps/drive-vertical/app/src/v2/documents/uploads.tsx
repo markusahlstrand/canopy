@@ -1,15 +1,18 @@
-import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { uploadFile } from '../../api';
 import { useLeaveWarning } from '../unsaved';
 import type { Space } from '../data';
+import { useDocPanel } from '../document-panel/context';
+import { clampPreviewWidth, usePreviewWidth } from '../../preview-resize';
 type Transfer = { file: File; state: string; error?: string };
-type Target = {
-  space: Space;
-  id: string;
-  path: string;
-  connection: Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
-};
-const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void } | null>(null);
+export type Connection = Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
+type Target = { space: Space; id: string; path: string; connection: Connection };
+const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void }>({
+  busy: false,
+  send: () => {},
+});
+export const useUploads = () => useContext(Context);
 export function Uploads({ visible, children }: { visible: Space[]; children: ReactNode }) {
   const [target, destination] = useState<Target>();
   const [paused, pause] = useState(false);
@@ -23,6 +26,9 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
 
   const [rows, set] = useState<Transfer[]>([]);
   const [busy, working] = useState(false);
+  const [collapsed, collapse] = useState(false);
+  const open = !!useDocPanel()?.target;
+  const [width] = usePreviewWidth();
   const lock = useRef(false),
     stop = useRef(false);
   useLeaveWarning(busy);
@@ -78,100 +84,193 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     }
   }
 
+  const done = rows.filter((r) => r.state.startsWith('Uploaded')).length;
+  const failed = rows.filter((r) => r.error).length;
+  const summary = busy
+    ? `Uploading ${Math.min(done + failed + 1, rows.length)} of ${rows.length}`
+    : `${done} of ${rows.length} uploaded${failed ? ` · ${failed} failed` : ''}`;
   return (
     <Context.Provider value={{ busy, send }}>
       {target && visible.includes(target.space) && (
-        <div className="panel editor">
-          <strong>
-            {target.space.site.name} / {target.path} · {rows.filter((r) => r.state.startsWith('Uploaded')).length} of{' '}
-            {rows.length} uploaded
-          </strong>
-          {busy ? (
-            <div className="tools">
-              <wa-button onClick={() => toggle(!paused)}>{paused ? 'Resume' : 'Pause after current file'}</wa-button>
-              <wa-button
-                onClick={() => {
-                  stop.current = true;
-                  toggle(false);
-                }}
-              >
-                Cancel waiting files
-              </wa-button>
+        <section
+          className="upload-panel"
+          aria-label="Uploads"
+          style={open ? ({ '--doc-w': clampPreviewWidth(width) + 'px' } as CSSProperties) : undefined}
+        >
+          <div className="upload-head">
+            <div className="grow">
+              <strong role="status">{summary}</strong>
+              <small>
+                {target.space.site.name} / {target.path}
+              </small>
             </div>
-          ) : (
             <wa-button
-              onClick={() => {
-                destination(undefined);
-                set([]);
-              }}
+              size="small"
+              appearance="plain"
+              aria-expanded={!collapsed}
+              onClick={() => collapse(!collapsed)}
             >
-              Dismiss uploads
+              {collapsed ? <ChevronUp size={16} aria-hidden /> : <ChevronDown size={16} aria-hidden />}
+              <span className="sr-only">{collapsed ? 'Show upload details' : 'Hide upload details'}</span>
             </wa-button>
-          )}
-          <div aria-live="polite">
-            {rows.map((r, i) => (
-              <div className="row" key={i}>
-                <span className="grow">
-                  {r.file.name} · {r.state}
-                </span>
-                {r.error && (
-                  <span role="alert">
-                    {r.error} {target.connection && 'Check the stored file before trying again.'}
-                  </span>
-                )}
-              </div>
-            ))}
           </div>
-          {!busy && !target.connection && rows.some((r) => r.error) && (
-            <wa-button
-              onClick={() =>
-                send(
-                  target,
-                  rows.filter((r) => r.error).map((r) => r.file),
-                )
-              }
-            >
-              Retry failed uploads
-            </wa-button>
+          <div className="upload-actions">
+            {busy ? (
+              <>
+                <wa-button size="small" onClick={() => toggle(!paused)}>
+                  {paused ? 'Resume' : 'Pause after current file'}
+                </wa-button>
+                <wa-button
+                  size="small"
+                  onClick={() => {
+                    stop.current = true;
+                    toggle(false);
+                  }}
+                >
+                  Cancel waiting files
+                </wa-button>
+              </>
+            ) : (
+              <>
+                {!target.connection && failed > 0 && (
+                  <wa-button
+                    size="small"
+                    onClick={() =>
+                      send(
+                        target,
+                        rows.filter((r) => r.error).map((r) => r.file),
+                      )
+                    }
+                  >
+                    Retry failed uploads
+                  </wa-button>
+                )}
+                <wa-button
+                  size="small"
+                  onClick={() => {
+                    destination(undefined);
+                    set([]);
+                  }}
+                >
+                  Dismiss uploads
+                </wa-button>
+              </>
+            )}
+          </div>
+          {!collapsed && (
+            <div className="upload-rows">
+              {rows.map((r, i) => (
+                <div className="upload-row" key={i}>
+                  <span className="grow">
+                    {r.file.name} · {r.state}
+                  </span>
+                  {r.error && (
+                    <span role="alert">
+                      {r.error} {target.connection && 'Check the stored file before trying again.'}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
           )}
-        </div>
+        </section>
       )}
       {children}
     </Context.Provider>
   );
 }
-export function Upload(target: Target) {
-  const { space, path, connection } = target;
-  const picker = useRef<HTMLInputElement>(null);
-  const { busy, send } = useContext(Context)!;
+/** What was dropped: the files, and how many folders were left out. Read at once; the browser empties it after. */
+export function dropped(transfer: DataTransfer) {
+  const files: File[] = [];
+  let folders = 0;
+  const items = Array.from(transfer.items ?? []);
+  if (!items.length) return { files: Array.from(transfer.files), folders };
+  for (const item of items) {
+    if (item.kind !== 'file') continue;
+    if (item.webkitGetAsEntry?.()?.isDirectory) folders++;
+    else {
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  return { files, folders };
+}
+const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer.types).includes('Files');
+/**
+ * The whole folder view takes dropped files. While files are over it, it says where they would go, or why they cannot.
+ * Where uploads are not allowed it still claims the drop, so the browser does not open the file instead.
+ */
+export function DropZone({
+  target,
+  name,
+  refusal,
+  children,
+}: {
+  target: Target;
+  name: string;
+  /** Why uploads are not allowed here; absent where they are. */
+  refusal?: string;
+  children: ReactNode;
+}) {
+  const { busy, send } = useUploads();
+  const [over, setOver] = useState(false);
+  const [notice, say] = useState('');
+  const depth = useRef(0);
+  const reset = () => {
+    depth.current = 0;
+    setOver(false);
+  };
   return (
     <div
-      className="panel editor"
-      onDragOver={(e) => e.preventDefault()}
-      onDrop={(e) => {
+      className="dropzone"
+      data-over={over || undefined}
+      onDragEnter={(e) => {
+        if (!carriesFiles(e)) return;
         e.preventDefault();
-        send(target, Array.from(e.dataTransfer.files));
+        depth.current++;
+        setOver(true);
+        say('');
+      }}
+      onDragOver={(e) => {
+        if (!carriesFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = refusal ? 'none' : 'copy';
+      }}
+      onDragLeave={(e) => {
+        if (!carriesFiles(e)) return;
+        depth.current = Math.max(0, depth.current - 1);
+        if (!depth.current) setOver(false);
+      }}
+      onDrop={(e) => {
+        if (!carriesFiles(e)) return;
+        e.preventDefault();
+        reset();
+        if (refusal) return say(refusal);
+        const { files, folders } = dropped(e.dataTransfer);
+        if (busy) return say('Wait for the current upload to finish, then drop the files again.');
+        say(folders ? 'Folders cannot be uploaded. ' + (files.length ? 'The files were added.' : 'Drop files instead.') : '');
+        send(target, files);
       }}
     >
-      <strong>
-        Upload to {space.site.name} / {path}
-      </strong>
-      <input
-        hidden
-        ref={picker}
-        type="file"
-        multiple
-        onChange={(e) => {
-          send(target, Array.from(e.target.files ?? []));
-          e.target.value = '';
-        }}
-      />
-      <div className="tools">
-        <wa-button disabled={busy} onClick={() => picker.current?.click()}>
-          Upload files
-        </wa-button>
-        <small>Or drop files here · {connection ? 'New names only' : 'Matching names add versions'}</small>
+      <div role="status" className="drop-notice">
+        {notice && (
+          <>
+            <span>{notice}</span>
+            <wa-button size="small" appearance="plain" onClick={() => say('')}>
+              Dismiss
+            </wa-button>
+          </>
+        )}
       </div>
+      {children}
+      {over && (
+        <div className="drop-overlay" data-refused={refusal ? '' : undefined} aria-hidden>
+          <div>
+            <strong>{refusal ? 'Files cannot be uploaded here' : `Drop files to upload to ${name}`}</strong>
+            <small>{refusal ?? (target.connection ? 'New names only' : 'Matching names add versions')}</small>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ROOT_FOLDER_ID as root, sharesByPerson, type Share, type PersonShare } from '../../api';
 import { useRead, reads, type Space } from '../data';
-import { ReadError } from '../ui';
+import { ReadError, SidePanel } from '../ui';
 import { useWrite } from './write';
 
 type Props = { space: Space; id: string };
@@ -22,6 +22,14 @@ export function Access(props: Props & { inherited?: boolean }) {
         </>
       )}
     </details>
+  );
+}
+/** Who can see this folder, in a panel: inherited grants, direct grants, and the controls to change them. */
+export function AccessPanel({ space, id, onClose }: Props & { onClose: () => void }) {
+  return (
+    <SidePanel title="Who has access?" onClose={onClose}>
+      <SpaceAudience space={space} id={id} />
+    </SidePanel>
   );
 }
 function SpaceAudience(props: Props & { inherited?: boolean }) {
