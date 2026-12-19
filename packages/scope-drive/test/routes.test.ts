@@ -145,7 +145,9 @@ describe('the derived route table', () => {
     expect(operations).not.toContain('drive/forget-person');
     // Flows belong to the install, so the worker serves them; the runner's reads and writes are the runner's.
     for (const op of ['drive/delete-flow', 'drive/flow-deliveries', 'drive/legacy-flows', 'drive/automation-claim', 'drive/automation-ack',
-      'drive/automation-pending', 'drive/record-flow-delivery', 'drive/record-file-origin', 'drive/file-facts', 'drive/flow-candidates']) {
+      'drive/automation-pending', 'drive/record-flow-delivery', 'drive/record-file-origin', 'drive/file-facts', 'drive/flow-candidates',
+      // The platform trusts a usage line as sent: a route would let anyone with read access invent one.
+      'drive/record-model-usage', 'drive/release-model-usage']) {
       expect(operations).not.toContain(op);
     }
   });

@@ -186,6 +186,19 @@ describe('the assistant MCP endpoint', () => {
     for (const t of driveTools) expect(t.inputSchema.required ?? [], t.name).toContain('space');
   });
 
+  it('offers no tool for submitting a model usage line, and refuses one called by name', async () => {
+    const h = harness();
+    const tools = ((await (await h.rpc('tools/list')).json()) as { result: { tools: { name: string }[] } }).result.tools.map((t) => t.name);
+    expect(tools.filter((name) => /usage/i.test(name))).toEqual([]);
+    const line = { attribution: { tenant: 't', scope: 's-home', vertical: 'v', version: '1', operation: 'o' }, model: 'm', provider: 'p', modelId: 'm',
+      reported: true, inputTokens: 1, outputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, listUsd: '0.000001', at: '2026-01-01T00:00:00Z', elapsedMs: 1 };
+    for (const name of ['drive_record-model-usage', 'drive/record-model-usage']) {
+      const res = await h.rpc('tools/call', { name, arguments: { space: 'home', line } });
+      const body = await res.json() as { result?: { isError?: boolean }; error?: unknown };
+      expect(body.error !== undefined || body.result?.isError === true, name).toBe(true);
+    }
+  });
+
   it('offers a task\'s steps, log and links as tools, and a parent on a new task', async () => {
     const res = await harness().rpc('tools/list');
     const { result } = await res.json() as { result: { tools: { name: string; description: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }[] } };

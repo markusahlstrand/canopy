@@ -10,13 +10,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { moduleId, platformActorId, principalId, scopeId, tenantId, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
+import { MODEL_USAGE_KIND, moduleId, platformActorId, principalId, scopeId, tenantId, type ModelUsageLine, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import type { ModelHost } from '@substrat-run/vertical-host/model';
+import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { legacyFlowDefinition, legacyToGraph, spacesOf, type FlowDelivery, type FlowGraph } from '@canopy/scope-drive/spec/model';
 import * as directory from '../src/flow-directory';
+import { modelLine } from './model-line';
 import type { DirectorySql } from '../src/space-creation';
 import { AUTO_LABEL_JOB, autoLabelJob, type AutoLabelPayload } from '../src/document-ai';
 import {
@@ -36,7 +37,17 @@ const bob = principalId.parse(ulid());
 const SLUGS: Record<string, ScopeId> = { qonto: source, a3docs: target, elsewhere };
 let modelReply = '{"label":"Bank statement","description":"A statement.","category":"bank-statement","confidence":0.92}';
 let answer = 'yes';
-const run = vi.fn(async (input: { system: string }) => ({ text: input.system.includes('yes/no') ? `{"answer":"${answer}"}` : modelReply }));
+/** Every line the fake model made, as the host made it, by the space it was charged to. */
+const lines: ModelUsageLine[] = [];
+const run = vi.fn(async (input: { system: string; attribution: ModelAttribution }) => {
+  const line = await modelLine(input.attribution);
+  lines.push(line);
+  return { text: input.system.includes('yes/no') ? `{"answer":"${answer}"}` : modelReply, line };
+});
+const attributionIn = (scope: string, operation: string) => ({ tenant, scope: scopeId.parse(scope), vertical: driveManifest.id, version: driveManifest.version, operation });
+/** What the platform's drain would read from a space: its pending `model-usage` intents. */
+const reportedIn = async (s: ScopeId) => (await host.listPlatformRequestHistory(tenant, s, { kind: MODEL_USAGE_KIND, status: 'pending', limit: 100 }))
+  .map((request) => (request as { payload: unknown }).payload);
 
 /** The install's flow directory, as the identity DO keeps it: the real functions over an in-memory database. */
 const db = new DatabaseSync(':memory:');
@@ -71,7 +82,7 @@ const deps: AutomationDeps = {
       payload: { tenantId: n.tenantId, scopeId: n.scopeId, fileId: file.id, principal: p } satisfies AutoLabelPayload });
   },
   start: async (n, job, instance, payload) => { await host.startJobRun(tenant, scopeId.parse(n.scopeId), { moduleId: DRIVE, job, instance, payload }); },
-  model: () => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: {} as never }),
+  model: (n) => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: attributionIn(n.scopeId, 'drive/flow-question') }),
   now: () => Date.now(),
 };
 
@@ -139,7 +150,7 @@ beforeAll(async () => {
     enabled: async () => true,
     categories: async () => [{ id: 'bank-statement', name: 'Bank statement' }, { id: 'invoice', name: 'Invoice' }],
     now: () => Date.now(),
-    model: () => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: {} as never }),
+    model: (n) => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: attributionIn(n.scopeId, 'drive/flow-question') }),
   }));
   await host.admin.createTenant(staff, { id: tenant, slug: 'flows', name: 'Flows' });
   await host.admin.grantEntitlement(staff, tenant, driveManifest.entitlementKey as string);
@@ -322,6 +333,14 @@ describe('branching flows', () => {
     expect(byFile.get(other.id)).toMatchObject({ state: 'done', detail: { path: ['t', 'is-invoice', 'to-triage'] } });
     // The question was asked for the invoice only.
     expect(run.mock.calls.filter(([input]) => (input as { system: string }).system.includes('yes/no'))).toHaveLength(1);
+    // Every call the model made was reported to the space it was charged to, once, as made.
+    for (const s of [source, target, elsewhere]) {
+      const made = lines.filter((line) => line.attribution.scope === s);
+      const heard = await reportedIn(s);
+      expect(heard).toHaveLength(made.length);
+      expect(heard).toEqual(expect.arrayContaining(made));
+    }
+    expect(lines.length).toBeGreaterThan(0);
     expect((await filesIn(elsewhere, triage)).map((f) => f.name)).toEqual(['Receipt 3.txt']);
     expect((await filesIn(target, bancos)).map((f) => f.name)).not.toContain('Factura 12.txt');
     directory.deleteFlow(sql, flow.id);

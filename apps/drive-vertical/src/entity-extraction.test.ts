@@ -85,17 +85,22 @@ describe('alreadyReadBy', () => {
   });
 });
 
-interface World { version: string; status: 'pending' | 'indexed' | 'empty' | null; canWrite: boolean; updatedAt: string; recordError?: unknown; gone?: boolean }
+interface World { version: string; status: 'pending' | 'indexed' | 'empty' | null; canWrite: boolean; updatedAt: string; recordError?: unknown; gone?: boolean; reportError?: unknown }
 
 function harness(over: Partial<World> = {}, extra: Partial<ExtractPayload> = {}, depsOver: Partial<ExtractDeps> = {}) {
   const world: World = { version: 'v1', status: 'indexed', canWrite: true, updatedAt: new Date(NOW - SETTLE_MS - 1).toISOString(), ...over };
   const recorded: Record<string, unknown>[] = [];
+  /** What was reported to the platform, in order. */
+  const usage: unknown[] = [];
   const invoke = async <T,>(op: string, input: Record<string, unknown>): Promise<T> => {
     if (world.gone) throw substratError('not_found', 'file not found');
     switch (op) {
       case 'drive/file-text': return (world.status ? { version_id: world.version, status: world.status } : null) as T;
       case 'drive/get-file': return { file: { name: 'factura.pdf', updated_at: world.updatedAt }, canWrite: world.canWrite } as T;
       case 'drive/file-text-excerpt': return { versionId: world.version, text: TEXT } as T;
+      case 'drive/record-model-usage':
+        if (world.reportError) { const e = world.reportError; world.reportError = undefined; throw e; }
+        usage.push(input.line); return { recorded: true } as T;
       case 'drive/record-graph-suggestions': {
         if (world.recordError) { const e = world.recordError; world.recordError = undefined; throw e; }
         if (input.versionId !== world.version) throw substratError('conflict', 'file content changed');
@@ -105,7 +110,8 @@ function harness(over: Partial<World> = {}, extra: Partial<ExtractPayload> = {},
     }
     throw new Error(`unexpected ${op}`);
   };
-  const run = vi.fn(async () => ({ text: REPLY }));
+  let calls = 0;
+  const run = vi.fn(async () => ({ text: REPLY, line: { call: ++calls } }));
   const counters: Record<string, number> = {};
   const deps: ExtractDeps = {
     scopeFor: async () => ({ invoke }),
@@ -131,7 +137,7 @@ function harness(over: Partial<World> = {}, extra: Partial<ExtractPayload> = {},
     if (result && 'cursor' in result) cursor = result.cursor;
     return result;
   };
-  return { world, recorded, run, counters, pass };
+  return { world, recorded, usage, run, counters, pass };
 }
 
 describe('the extraction job', () => {
@@ -171,6 +177,42 @@ describe('the extraction job', () => {
     h.world.version = 'v2';
     expect(await h.pass()).toMatchObject({ done: true, cursor: { round: 1, versionId: 'v2', outcome: 'extracted' } });
     expect(h.run).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports the line of each call it paid for, once, and none for a file it did not read', async () => {
+    const h = harness({}, {}, {});
+    h.world.recordError = new Error('scope unavailable');
+    await expect(h.pass()).rejects.toThrow('scope unavailable');
+    expect(await h.pass()).toMatchObject({ done: true });
+    // The answer was memoised across the retried save: one call, one report.
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(h.usage).toEqual([{ call: 1 }]);
+    const unread = harness({}, {}, { alreadyRead: async () => true });
+    await unread.pass();
+    expect(unread.usage).toEqual([]);
+  });
+
+  it('does not ask the model again when a report fails once: the report is retried and the line still arrives', async () => {
+    const h = harness({ reportError: new Error('scope restarting') });
+    await h.pass();
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(h.usage).toEqual([{ call: 1 }]);
+  });
+
+  it('reports each round’s own line when it follows a newer version', async () => {
+    const h = harness({}, {}, {});
+    h.world.recordError = substratError('conflict', 'file content changed');
+    await h.pass();
+    h.world.version = 'v2';
+    await h.pass();
+    expect(h.usage).toEqual([{ call: 1 }, { call: 2 }]);
+  });
+
+  it('does not call the model for someone who may not write the file, so nothing is spent and nothing is left unreported', async () => {
+    const h = harness({ canWrite: false });
+    await h.pass();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.usage).toEqual([]);
   });
 
   it('ends without reading when it is off, the file is gone, read-only, or has no text', async () => {

@@ -22,6 +22,7 @@
 import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
+import { reportUsage } from './model-usage.js';
 import { ENTITY_TYPES, PREDICATES, type GraphExtraction } from '@canopy/scope-drive/spec/model';
 import { fenceSafe, firstObject, MAX_TEXT_CHARS, TEXT_WAIT_RETRY } from './document-ai.js';
 import { isLockedName } from './editable-text.js';
@@ -255,11 +256,14 @@ export function extractEntitiesJob(deps: ExtractDeps): JobHandler {
         }
         const name = file.name.replace(/[\p{Cc}\p{Cf}<>]/gu, ' ').slice(0, 200);
         const text = fenceSafe(excerpt.text);
-        const reply = (await model.host.run({
+        const answered = await model.host.run({
           spec: model.spec, attribution: model.attribution, system: EXTRACT_SYSTEM,
           prompt: `File name: ${name}\n\n<document>\n${text}\n</document>`,
           temperature: 0, maxOutputTokens: 2000,
-        })).text;
+        });
+        // The call is paid for whatever the answer turns out to be: reported before it is read.
+        await reportUsage(scope, answered.line);
+        const reply = answered.text;
         const extraction = parseExtraction(reply, excerpt.text);
         if (!extraction) throw new Error('the model answered without the JSON object it was asked for');
         return { versionId: excerpt.versionId, extraction };

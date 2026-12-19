@@ -167,9 +167,11 @@ shapes.
 | `drive/record-file-origin` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/record-flow-delivery` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-graph-suggestions` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/record-model-usage` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/record-person` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/record-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/release-model-usage` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/remove-graph-entity` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/remove-message-source` | `drive:read-messages` | one `message_source`, resolved in the handler: only a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 | `drive/remove-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |

@@ -28,6 +28,8 @@ interface World {
   /** The file's own name, and the suggestion it carries now. */
   fileName?: string;
   suggested?: string | null;
+  /** Throw this from the next usage report, once. */
+  reportError?: unknown;
 }
 
 function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","description":"An invoice from ACME Ltd for 120 EUR."}', extra: Partial<AutoLabelPayload> = {}) {
@@ -36,6 +38,8 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
     text: 'ACME Ltd invoice 0042, total 120 EUR', ...over,
   };
   const saved: Record<string, unknown>[] = [];
+  /** What was reported to the platform, in order. */
+  const usage: unknown[] = [];
   const named: Record<string, unknown>[] = [];
   const invoke = async <T,>(op: string, input: Record<string, unknown>): Promise<T> => {
     if (world.gone) throw substratError('not_found', 'file not found');
@@ -47,6 +51,10 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
         return { description: world.description, labels: world.labels, revision: world.revision, canWrite: world.canWrite } as T;
       case 'drive/get-file':
         return { file: { name: world.fileName ?? 'acme-0042.pdf', folder_id: 'd1', suggested_name: world.suggested ?? null } } as T;
+      case 'drive/record-model-usage':
+        if (world.reportError) { const e = world.reportError; world.reportError = undefined; throw e; }
+        usage.push(input.line);
+        return { recorded: true } as T;
       case 'drive/set-file-name':
         if (input.expectedVersionId !== world.version) throw substratError('conflict', 'file content changed');
         named.push(input);
@@ -69,7 +77,8 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
     }
     throw new Error(`unexpected ${op}`);
   };
-  const run = vi.fn(async () => ({ text: reply }));
+  let calls = 0;
+  const run = vi.fn(async () => ({ text: reply, line: { call: ++calls } }));
   const counters: Record<string, number> = {};
   const deps: AutoLabelDeps = {
     scopeFor: async () => ({ invoke }),
@@ -97,7 +106,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
     if (result && 'cursor' in result) cursor = result.cursor;
     return result;
   };
-  return { world, saved, named, run, counters, deps, pass };
+  return { world, saved, named, usage, run, counters, deps, pass };
 }
 
 describe('parseAnalysis', () => {
@@ -237,6 +246,41 @@ describe('the Document AI run', () => {
     expect(h.saved).toHaveLength(1);
   });
 
+  it('reports the line of the call once, unchanged, even when the save is retried', async () => {
+    const h = harness({ saveError: new Error('scope unavailable') });
+    await expect(h.pass()).rejects.toThrow('scope unavailable');
+    await h.pass();
+    expect(h.usage).toEqual([{ call: 1 }]);
+  });
+
+  it('does not ask the model again when a report fails once: the report is retried and the line still arrives', async () => {
+    const h = harness({ reportError: new Error('scope restarting') });
+    await h.pass();
+    expect(h.run).toHaveBeenCalledTimes(1);
+    expect(h.usage).toEqual([{ call: 1 }]);
+    expect(h.saved).toHaveLength(1);
+  });
+
+  it('reports the line of a call whose answer turned out unusable, which was paid for all the same', async () => {
+    const h = harness({}, 'no idea');
+    await expect(h.pass()).rejects.toThrow(MODEL_FAILURE);
+    expect(h.usage).toEqual([{ call: 1 }]);
+  });
+
+  it('does not call the model for someone who may not write the file, so nothing is spent and nothing is left unreported', async () => {
+    const h = harness({ canWrite: false });
+    await h.pass();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.usage).toEqual([]);
+  });
+
+  it('reports nothing for a file it never asked the model about', async () => {
+    const h = harness({ status: 'empty' });
+    await h.pass();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.usage).toEqual([]);
+  });
+
   it('recognises its own write when the pass died after it committed', async () => {
     const h = harness();
     // The write lands, then the pass dies before `apply:0` is memoised.
@@ -322,7 +366,7 @@ describe('the Document AI run', () => {
     const first = await h.pass() as { cursor: { round: number; notBefore?: string; wrote?: unknown } };
     expect(first.cursor).toMatchObject({ round: 1, wrote: { label: 'Invoice', description: 'About v1.' } });
     expect(first.cursor.notBefore).toBeUndefined();
-    h.run.mockResolvedValueOnce({ text: '{"label":"Contract","description":"About v2."}' });
+    h.run.mockResolvedValueOnce({ text: '{"label":"Contract","description":"About v2."}', line: { call: 2 } });
     expect(await h.pass()).toMatchObject({ done: true, cursor: { versionId: 'v2', wrote: { label: 'Contract' } } });
     expect(h.world).toMatchObject({ labels: ['Contract'], description: 'About v2.' });
   });

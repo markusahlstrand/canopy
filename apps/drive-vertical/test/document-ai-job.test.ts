@@ -8,12 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { moduleId, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { MODEL_USAGE_KIND, moduleId, platformActorId, principalId, scopeId, tenantId, type ModelUsageLine } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import type { ModelHost } from '@substrat-run/vertical-host/model';
 import { DRIVE_PERM, ROOT_FOLDER_ID, driveManifest, driveModule } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { AUTO_LABEL_JOB, autoLabelJob, type AutoLabelPayload } from '../src/document-ai';
+import { modelLine } from './model-line';
 import { processingList, type RunRecord } from '../src/processing-routes';
 
 let dir: string;
@@ -23,7 +24,17 @@ const tenant = tenantId.parse(ulid());
 const scope = scopeId.parse(ulid());
 const ada = principalId.parse(ulid());
 const DRIVE = moduleId.parse(driveManifest.id);
-const run = vi.fn(async () => ({ text: '{"label":"Invoice","description":"An invoice from ACME Ltd for 120 EUR."}' }));
+/** Every line the fake model made, as the host made it. */
+const lines: ModelUsageLine[] = [];
+const attribution = { tenant, scope, vertical: driveManifest.id, version: driveManifest.version, operation: 'drive/auto-label' };
+const run = vi.fn(async () => {
+  const line = await modelLine(attribution);
+  lines.push(line);
+  return { text: '{"label":"Invoice","description":"An invoice from ACME Ltd for 120 EUR."}', line };
+});
+/** What the platform's drain would read: the scope's pending `model-usage` intents. */
+const reported = async () => (await host.listPlatformRequestHistory(tenant, scope, { kind: MODEL_USAGE_KIND, status: 'pending', limit: 100 }))
+  .map((request) => (request as { payload: unknown }).payload);
 
 async function upload(name: string, text: string): Promise<{ id: string }> {
   const stub = await host.getScope(ada, tenant, scope);
@@ -49,7 +60,7 @@ beforeAll(async () => {
     scopeFor: (p) => host.getScope(principalId.parse(p.principal), tenantId.parse(p.tenantId), scopeId.parse(p.scopeId)),
     enabled: async () => true,
     now: () => Date.now(),
-    model: () => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: {} as never }),
+    model: () => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution }),
   }));
   await host.admin.createTenant(staff, { id: tenant, slug: 'docai', name: 'Document AI' });
   await host.admin.grantEntitlement(staff, tenant, driveManifest.entitlementKey as string);
@@ -80,6 +91,9 @@ describe('Document AI on a kernel host', () => {
     expect(await host.jobRuns(tenant, scope, { moduleId: DRIVE, job: AUTO_LABEL_JOB, instance: file.id }))
       .toMatchObject([{ id: queued.id, status: 'done', counters: { labelled: 1 }, cursor: { round: 0, versionId: expect.any(String) } }]);
     expect(run).toHaveBeenCalledTimes(1);
+    // The platform's ledger hears of it: one intent, carrying the line the model host made.
+    expect(await reported()).toEqual(lines);
+    expect(lines).toHaveLength(1);
   });
 
   it('finishes without a model call for a file with no text layer', async () => {
