@@ -406,7 +406,7 @@ export interface DriveClient {
    *
    * `POST /source/changes/{changeId}` — `drive/answer-source-change`
    */
-  answerSourceChange(input: { changeId: string; answer: "retry" | "dismiss"; name?: string }): Promise<{ change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } | null }>;
+  answerSourceChange(input: { changeId: string; answer: "retry" | "dismiss"; name?: string; confirm?: "delete-for-good" }): Promise<{ change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } | null }>;
 
   /**
    * Read the space's calendar between two dates
@@ -497,7 +497,7 @@ export interface DriveClient {
    *
    * `DELETE /folders/{folderId}` — `drive/delete-folder`
    */
-  deleteFolder(input: { folderId: string }): Promise<{ id: string; change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  deleteFolder(input: { folderId: string; confirm?: "delete-for-good" }): Promise<{ id: string; change: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Remove a project, keeping its tasks, list and folder
@@ -908,7 +908,7 @@ export interface DriveClient {
    *
    * `POST /folders/{folderId}/s3-change` — `drive/request-s3-change`
    */
-  requestS3Change(input: { folderId: string; request: { op: "delete"; items: ({ path: string; kind: "file" | "folder" })[] } | { op: "move"; kind: "file" | "folder"; from: string; to: string } | { op: "mkdir"; path: string } }): Promise<{ id: string; request: { op: "delete"; items: ({ path: string; kind: "file" | "folder" })[] } | { op: "move"; kind: "file" | "folder"; from: string; to: string } | { op: "mkdir"; path: string } }>;
+  requestS3Change(input: { folderId: string; request: { op: "delete"; items: ({ path: string; kind: "file" | "folder" })[] } | { op: "move"; kind: "file" | "folder"; from: string; to: string } | { op: "mkdir"; path: string }; confirm?: "delete-for-good" }): Promise<{ id: string; request: { op: "delete"; items: ({ path: string; kind: "file" | "folder" })[] } | { op: "move"; kind: "file" | "folder"; from: string; to: string } | { op: "mkdir"; path: string } }>;
 
   /**
    * Restore a file from the trash
@@ -1034,7 +1034,7 @@ export interface DriveClient {
    *
    * `DELETE /files/{fileId}` — `drive/trash-file`
    */
-  trashFile(input: { fileId: string }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
+  trashFile(input: { fileId: string; confirm?: "delete-for-good" }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean } }>;
 
   /**
    * Take a link off a task

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Download, FolderInput, FolderPlus, MoreHorizontal, Pencil, Trash2, Upload as UploadIcon, Users } from 'lucide-react';
+import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
 import { ROOT_FOLDER_ID as root, versionContentUrl } from '../../api';
 import { reads, useRead, type Space } from '../data';
 import { Confirm, ReadError, SidePanel } from '../ui';
@@ -298,6 +299,11 @@ export function Delete({
     </Confirm>
   );
 }
+/** Only after {@link Delete} has asked: this is the person's yes. */
+export const deleteForGood = (client: DriveClient, item: Item) =>
+  'folder_id' in item
+    ? client.trashFile({ fileId: item.id, confirm: DELETE_CONFIRMED })
+    : client.deleteFolder({ folderId: item.id, confirm: DELETE_CONFIRMED });
 function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
   const { run, busy, status } = useWrite(space);
   return (
@@ -310,7 +316,7 @@ function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => v
       confirm={() =>
         void run(
           'Delete',
-          (c) => ('folder_id' in item ? c.trashFile({ fileId: item.id }) : c.deleteFolder({ folderId: item.id })),
+          (c) => deleteForGood(c, item),
           () => {
             leave(space, item);
             close();

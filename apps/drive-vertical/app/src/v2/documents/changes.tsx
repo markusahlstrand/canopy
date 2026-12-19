@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
 import { reads, useActive, useReads, type Space } from '../data';
 import { ApiError, type DriveClient } from '../api.generated';
 import { Dialogs, Name, useDialog, type Item } from './actions';
@@ -109,7 +110,14 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
   const [naming, setNaming] = useState(false);
   const failed = change.state === 'failed';
   const answer = (answer: 'retry' | 'dismiss') =>
-    void run([change.id, answer], (client) => client.answerSourceChange({ changeId: change.id, answer }));
+    void run([change.id, answer], (client) =>
+      client.answerSourceChange({
+        changeId: change.id,
+        answer,
+        // Asked for after the dialog, and the button is beside what was not deleted.
+        ...(answer === 'retry' && change.op === 'delete' ? { confirm: DELETE_CONFIRMED } : {}),
+      }),
+    );
   const named = change.op === 'create-folder' || change.op === 'rename';
   const item: Item | null = !change.entityId
     ? null

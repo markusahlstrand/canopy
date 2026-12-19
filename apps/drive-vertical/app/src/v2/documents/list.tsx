@@ -10,7 +10,7 @@ import { navigate } from '../route';
 import { Loading, ReadError } from '../ui';
 import { usePaged } from './pages';
 import { Menu, PointMenu, type MenuItem } from './menu';
-import { changeItems, Delete, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
+import { changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
 import { useBulk } from './bulk';
 import { DocumentIcon, displayDate } from './display';
 import { Link, Names } from './index';
@@ -259,7 +259,7 @@ export function List({
   };
   const trash = async (what: Row[]) => {
     const left = await bulk.run(what, can.elsewhere ? 'deleted' : 'moved to trash', '', (client, item) =>
-      'folder_id' in item ? client.trashFile({ fileId: item.id }) : client.deleteFolder({ folderId: item.id }),
+      can.elsewhere ? deleteForGood(client, item) : client.trashFile({ fileId: item.id }),
     );
     if (left) select(left);
   };

@@ -297,6 +297,10 @@ connected space whose connector declares them (`can`, `changes.event`, `limits`)
   without an answer it reads as failed, and a later delivery of it does nothing.
 - **Delete is for good on the storage.** What Canopy holds a copy of goes to Canopy's trash, for download
   only; restoring is refused. Without a copy nothing is kept. The app says which before anything is asked.
+- **Nothing is deleted at a source without a person's yes.** The drive refuses a delete in a connected space
+  unless the request says it was confirmed (`refuseUnconfirmed`), also when a failed one is tried again. The
+  app says so after its dialog. The assistant's endpoint never passes it on, so over MCP every such delete
+  is refused. Flows and jobs delete nothing. Canopy's own trash, which can be undone, asks for nothing.
 - **Limits come from the declaration** (S3: 40 objects in a folder move, 20 items in one delete).
 - **WebDAV refuses** delete, move and new folder in a connected space: it has no way to say "on its way".
 

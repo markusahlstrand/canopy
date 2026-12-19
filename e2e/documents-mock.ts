@@ -147,10 +147,10 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     const m = r.request().method();
     if (m === 'GET' || r.request().url().includes('/content')) return r.fallback();
     await mock.hold;
-    const path = new URL(r.request().url()).pathname;
+    const { pathname: path, search } = new URL(r.request().url());
     if (mock.refuse?.includes(path.split('/')[3]!))
       return r.fulfill({ status: 403, contentType: 'application/problem+json', json: { detail: 'You may not change this' } });
-    log.writes.push(m + ' ' + path + ' ' + (r.request().postData() ?? ''));
+    log.writes.push(m + ' ' + path + search + ' ' + (r.request().postData() ?? ''));
     // A connected space answers that it asked its source, which is all it knows.
     return r.fulfill({ json: source?.canUpload ? { change: { state: 'sending' } } : {} });
   });

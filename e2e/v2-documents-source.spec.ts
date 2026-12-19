@@ -92,7 +92,7 @@ test.describe('Deleting says what is lost', () => {
     mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
     await expect(link(page, 'Budget.xlsx')).toContainText('Deleting…');
-    expect(log.writes).toEqual(['DELETE /api/files/f4 ']);
+    expect(log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-for-good ']);
     mock.files!.docs = [];
     mock.changes = [];
     await expect(status(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
@@ -121,7 +121,7 @@ test.describe('Deleting says what is lost', () => {
     await expect(dialog(page)).toContainText('Canopy holds a copy of 5 of the 12 files.');
     await expect(dialog(page)).toContainText('Nothing is kept of the rest.');
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect.poll(() => log.writes).toEqual(['DELETE /api/folders/trips ']);
+    await expect.poll(() => log.writes).toEqual(['DELETE /api/folders/trips?confirm=delete-for-good ']);
   });
 
   test('the folder that is open goes back to the one above it', async ({ page }) => {
@@ -188,7 +188,7 @@ test.describe('A change that did not work', () => {
     await expect(status(page).getByRole('alert')).toContainText('“Budget.xlsx” was not deleted. The storage refused it');
     await expect(link(page, 'Budget.xlsx')).toContainText('Delete failed');
     await status(page).getByRole('button', { name: 'Try again' }).click();
-    await expect.poll(() => log.writes).toEqual(['POST /api/source/changes/c-delete-Budget.xlsx {"answer":"retry"}']);
+    await expect.poll(() => log.writes).toEqual(['POST /api/source/changes/c-delete-Budget.xlsx {"answer":"retry","confirm":"delete-for-good"}']);
     await expect(status(page).getByRole('alert')).toHaveCount(0);
     mock.changes = [failed()];
     await page.reload();
@@ -264,7 +264,7 @@ test('a file’s own page has the same actions and says the same', async ({ page
   await choose(page, 'Delete');
   await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
   await expect(page).toHaveURL(/folder=docs/);
-  expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}', 'DELETE /api/files/f4 ']);
+  expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}', 'DELETE /api/files/f4?confirm=delete-for-good ']);
 });
 
 test('the trash of a connected space gives its copies back as downloads, and restores nothing', async ({ page }) => {
@@ -294,6 +294,9 @@ test('a space of Canopy’s own keeps its trash, and asks for no changes', async
   await menu(page, 'Budget.xlsx');
   await choose(page, 'Move to trash');
   await expect(dialog(page)).toContainText('It can be restored from View trash in Home.');
+  await dialog(page).getByRole('button', { name: 'Move to trash' }).click();
+  // Nothing here is for good, so nothing is said to be.
+  await expect.poll(() => log.writes).toEqual(['DELETE /api/files/f4 ']);
   expect(log.reads.some((r) => r.operation === 'drive/source-changes')).toBe(false);
 });
 

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { CHANGE_GIVEN_UP_MS, ROOT_FOLDER_ID, DRIVE_PERM } from '@canopy/scope-drive';
-import type { SourceChange } from '@canopy/scope-drive/spec/model';
+import { DELETE_CONFIRMED, type SourceChange } from '@canopy/scope-drive/spec/model';
 import { world } from './source-world';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -20,7 +20,9 @@ async function space(files: Record<string, string>, backup?: string[]) {
   w.s3.calls.length = 0;
   const changes = async () => (await w.scope.invoke<{ changes: SourceChange[] }>('drive/source-changes', {})).changes;
   const file = async (name: string, folder = '') => (await w.list(folder ? await w.folderAt(folder) : ROOT_FOLDER_ID)).find((f) => f.name === name)!;
-  const invoke = (op: string, input: unknown) => w.scope.invoke<Answer>(`drive/${op}`, input);
+  /** As the app asks: a delete goes out only after its dialog, and says so. */
+  const invoke = (op: string, input: object) =>
+    w.scope.invoke<Answer>(`drive/${op}`, ['trash-file', 'delete-folder'].includes(op) || (input as { answer?: string }).answer === 'retry' ? { confirm: DELETE_CONFIRMED, ...input } : input);
   const trash = async () => (await w.scope.invoke<{ entries: { id: string; name: string }[] }>('drive/list-trash', {})).entries;
   const paths = async () => {
     const out: string[] = [];
@@ -361,7 +363,7 @@ describe('each operation keeps to the access it states, also for a folder shared
     for (const who of [outsider, reader, shared]) await denied(who, 'delete-folder', { folderId: mine });
     for (const folderId of [other, ROOT_FOLDER_ID]) await denied(editor, 'delete-folder', { folderId });
     expect(await w.asks()).toHaveLength(0);
-    await editor.scope.invoke('drive/delete-folder', { folderId: sub });
+    await editor.scope.invoke('drive/delete-folder', { folderId: sub, confirm: DELETE_CONFIRMED });
     await w.deliver();
     expect(w.keys()).toEqual(['Mine/a.txt', 'Other/b.txt']);
   });

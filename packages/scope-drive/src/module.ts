@@ -6,7 +6,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
-import { askForChange, changeById, folderContents, listChanges, readChange, recordChange, refuseWhileChanging, SOURCE_CHANGE_PREFIX, takeChange, trashHere } from './source-changes.js';
+import { askForChange, changeById, folderContents, listChanges, readChange, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, takeChange, trashHere } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
@@ -496,6 +496,7 @@ const operations = {
     const { request } = input;
     const paths = request.op === 'delete' ? request.items.map((i) => i.path) : request.op === 'move' ? [request.from, request.to] : [request.path];
     if (!paths.every(within)) throw substratError('forbidden', 'the request names a path outside the folder it was made in');
+    if (request.op === 'delete') refuseUnconfirmed(input.confirm);
     for (const path of paths) refuseWhileChanging(ctx, path);
     // The bucket would move, and the sync would then land the item onto a path the space already
     // holds and be refused on every pass. Refuse it here, before anything leaves.
@@ -1234,7 +1235,7 @@ const operations = {
     if (file.state === 'trashed') return file;
     const source = sourceOf(ctx);
     if (source) {
-      const change = askForChange(ctx, source, { op: 'delete', kind: 'file', id: file.id });
+      const change = askForChange(ctx, source, { op: 'delete', kind: 'file', id: file.id, confirm: input.confirm });
       if (change) return { ...file, change };
       trashHere(ctx, file.id);
       return ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [file.id])[0]!;
@@ -1266,7 +1267,7 @@ const operations = {
     if (folder.id === ROOT_FOLDER_ID) throw substratError('validation_failed', 'the root folder cannot be deleted');
     const source = sourceOf(ctx);
     if (!source) throw substratError('conflict', 'this space is not connected to a source: move the files in the folder to the trash instead');
-    return { id: folder.id, change: askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id })! };
+    return { id: folder.id, change: askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id, confirm: input.confirm })! };
   },
 
   'drive/folder-contents': async (ctx, input) => {
@@ -1300,7 +1301,7 @@ const operations = {
     const again: unknown = change.op === 'create-folder' ? operations['drive/create-folder'](ctx, { parentId: change.parentId, name })
       : change.op === 'rename' ? (file ? operations['drive/rename-file'](ctx, { fileId: id, name }) : operations['drive/rename-folder'](ctx, { folderId: id, name }))
         : change.op === 'move' ? (file ? operations['drive/move-file'](ctx, { fileId: id, folderId: change.toParentId! }) : operations['drive/move-folder'](ctx, { folderId: id, parentId: change.toParentId! }))
-          : file ? operations['drive/trash-file'](ctx, { fileId: id }) : operations['drive/delete-folder'](ctx, { folderId: id });
+          : file ? operations['drive/trash-file'](ctx, { fileId: id, confirm: input.confirm }) : operations['drive/delete-folder'](ctx, { folderId: id, confirm: input.confirm });
     return { change: ((await again) as { change?: SourceChange }).change ?? null };
   },
 

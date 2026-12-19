@@ -18,6 +18,9 @@
  *    meets exactly the checks the app does: `flowSaveInput`, owning every space a flow names,
  *    being able to add files to each folder it copies into.
  *
+ * In a space connected to its own storage a delete is for good, and the drive refuses one nobody
+ * confirmed (`refuseUnconfirmed`). No tool here can confirm one.
+ *
  * Nothing here grants anything: a tool call reaches what the same login could reach in the app.
  */
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
@@ -28,7 +31,7 @@ import {
 } from '@substrat-run/vertical-host';
 import type { ScopeStub } from '@substrat-run/kernel';
 import {
-  deliveryState, MEMORY_SEARCH_LIMIT, memorySearchInput, segment, type MemoryMatch, type MemorySearchResult,
+  CONFIRM_ARG, deliveryState, MEMORY_SEARCH_LIMIT, memorySearchInput, segment, type MemoryMatch, type MemorySearchResult,
 } from '@canopy/scope-drive/spec/model';
 import { DECIDE_BATCH_LIMIT, flowSaveInput } from './flow-contract.js';
 import {
@@ -378,17 +381,20 @@ const isAssistantOperation = (name: string): name is AssistantOperation => Objec
 
 /**
  * The drive's operations as tools that take `space` (required). An operation whose input cannot
- * take one (not an object) is left out of MCP rather than sent to a space nobody named.
+ * take one (not an object) is left out of MCP rather than sent to a space nobody named. None offers
+ * `confirm`: that is a person's yes, and here there is nobody to ask.
  */
 export function withSpaceArg(operations: Readonly<Record<string, object>>): Record<string, object> {
   const out: Record<string, object> = {};
   for (const [name, op] of Object.entries(operations) as [string, Declared][]) {
     if (!op.http || op.mcp === false) { out[name] = op; continue; }
-    const input = op.input as { safeExtend?: (shape: object) => unknown; _zod?: unknown } | undefined;
+    type Shape = { safeExtend?: (shape: object) => unknown; omit?: (keys: object) => Shape; shape?: object; _zod?: unknown };
+    const input = op.input as Shape | undefined;
     if (input === undefined) { out[name] = { ...op, input: z.object({ [SPACE_ARG]: spaceField }) }; continue; }
     let extended: unknown;
     try {
-      extended = input._zod && typeof input.safeExtend === 'function' ? input.safeExtend({ [SPACE_ARG]: spaceField }) : undefined;
+      const asked = input.shape && CONFIRM_ARG in input.shape && input.omit ? input.omit({ [CONFIRM_ARG]: true }) : input;
+      extended = input._zod && typeof asked.safeExtend === 'function' ? asked.safeExtend({ [SPACE_ARG]: spaceField }) : undefined;
     } catch {
       extended = undefined;
     }
@@ -606,7 +612,9 @@ export function assistantStub(
     invoke: (async (operation: string, input?: unknown, options?: unknown) => {
       if (isAssistantOperation(operation)) return runAssistant(access, operation, input);
       const declared = driveOperations[operation] as Declared | undefined;
-      const { [SPACE_ARG]: slug, ...rest } = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
+      // `confirm` says a person saw what a delete takes away and agreed. An assistant can't say that for
+      // them, so it goes no further and the drive refuses, as it does for any caller without it.
+      const { [SPACE_ARG]: slug, [CONFIRM_ARG]: _unasked, ...rest } = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Record<string, unknown>;
       // No bound space to fall back on: a drive tool always says which space it acts in.
       if (typeof slug !== 'string' || !slug) {
         throw new HTTPException(400, { message: `Say which space to act in: pass \`${SPACE_ARG}\`, a slug from drive_list-spaces.` });

@@ -535,6 +535,16 @@ export const sourceChange = z.object({
 });
 export type SourceChange = z.infer<typeof sourceChange>;
 /**
+ * Said by a caller that has shown a person what a delete in a connected space takes away, and got
+ * their yes. Without it such a delete is refused, whoever asks: it can't be undone. Canopy's own
+ * trash needs none. The assistant's endpoint never passes it on (`assistant-mcp.ts`).
+ */
+export const CONFIRM_ARG = 'confirm';
+export const DELETE_CONFIRMED = 'delete-for-good';
+const confirmed = { [CONFIRM_ARG]: z.literal(DELETE_CONFIRMED).optional() };
+const PERSON_DELETES = 'In a space connected to its own storage this is refused: a delete there is for good, so a person has to make it in Canopy.';
+
+/**
  * `change`: the space's files live at a source, and this was sent on to it. The row is as it was: it
  * changes once the source has made the change.
  */
@@ -595,7 +605,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** Ask the space's S3 bucket to delete, move or create items under a folder the caller may write. */
   'drive/request-s3-change': {
     summary: 'Delete, move or create items in the S3 bucket', permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
-    input: z.object({ folderId: z.string(), request: s3ItemsRequest }),
+    input: z.object({ folderId: z.string(), request: s3ItemsRequest, ...confirmed }),
+    mcp: { description: 'Move items or create a folder in the S3 bucket. `delete` is refused here: it is for good, so a person has to make it in Canopy.' },
     output: z.object({ id: z.string(), request: s3ItemsRequest }),
     http: { method: 'POST', path: '/folders/{folderId}/s3-change' },
     emits: { entity: 'folder', entityIdFrom: 'id', type: 's3.items-requested', schemaVersion: 1, piiClass: 'none', payload: ['request'] },
@@ -1062,8 +1073,9 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/delete-folder': {
     summary: 'Delete a folder from the storage the space is connected to',
+    mcp: { description: 'Delete a folder with all in it. ' + PERSON_DELETES },
     permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
-    input: z.object({ folderId: z.string() }),
+    input: z.object({ folderId: z.string(), ...confirmed }),
     output: z.object({ id: z.string(), change: sourceChange }),
     http: { method: 'DELETE', path: '/folders/{folderId}' },
     emits: { entity: 'folder', entityIdFrom: 'id', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['id'] },
@@ -1094,7 +1106,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/answer-source-change': {
     summary: 'Try a failed change again, or put it away',
     permission: { key: 'drive:write', entity: 'folder', resolved: 'the file or folder the change is about; a retry is checked like the change itself' },
-    input: z.object({ changeId: z.string(), answer: z.enum(['retry', 'dismiss']), name: segment.optional() }),
+    input: z.object({ changeId: z.string(), answer: z.enum(['retry', 'dismiss']), name: segment.optional(), ...confirmed }),
+    mcp: { description: 'Try a failed rename, move or new folder in a connected space again, or put a failed change away. Trying a delete again is refused: a person has to do that in Canopy.' },
     output: z.object({ change: sourceChange.nullable() }),
     http: { method: 'POST', path: '/source/changes/{changeId}' },
   },
@@ -1102,7 +1115,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/trash-file': {
     summary: 'Move a file to the trash',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
-    input: z.object({ fileId: z.string() }),
+    input: z.object({ fileId: z.string(), ...confirmed }),
+    mcp: { description: 'Move a file to the trash, from which it can be restored. ' + PERSON_DELETES },
     output: changedFile,
     http: { method: 'DELETE', path: '/files/{fileId}' },
     emits: {

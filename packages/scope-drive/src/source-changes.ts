@@ -17,7 +17,7 @@ import { substratError } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
 import { normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite } from './source-send.js';
-import { segment, type DriveSource, type SourceChange } from '../spec/model.js';
+import { DELETE_CONFIRMED, segment, type DriveSource, type SourceChange } from '../spec/model.js';
 
 /** The journal keys a connector reads a change from and answers under: one per change. */
 export const SOURCE_CHANGE_PREFIX = 'change:';
@@ -46,7 +46,7 @@ export type Ask =
   | { op: 'create-folder'; parent: Folder; name: string }
   | { op: 'rename'; kind: Kind; id: string; name: string }
   | { op: 'move'; kind: Kind; id: string; to: Folder }
-  | { op: 'delete'; kind: Kind; id: string };
+  | { op: 'delete'; kind: Kind; id: string; confirm: string | undefined };
 
 const ABILITY: Record<SourceChange['op'], Ability> = { 'create-folder': 'createFolder', rename: 'rename', move: 'move', delete: 'delete' };
 const WHAT: Record<SourceChange['op'], Record<Kind, string>> = {
@@ -128,6 +128,16 @@ function refuseUnlessAble(source: DriveSource, op: SourceChange['op'], kind: Kin
   if (!sourceAbilities(source)[ABILITY[op]]) throw substratError('conflict', cannot(source.provider, WHAT[op][kind]));
 }
 
+/**
+ * The one check on a delete that can't be undone: a person has said yes to it. It stands here and not
+ * with each caller, so that one who forgets, or has nobody to ask, deletes nothing.
+ */
+export function refuseUnconfirmed(confirm: string | undefined) {
+  if (confirm !== DELETE_CONFIRMED) {
+    throw substratError('forbidden', 'Nothing was deleted. A delete in this space removes it from the storage the space is connected to, for good, so a person has to do it in Canopy.');
+  }
+}
+
 /** What a folder holds, as a person is told before they change it. */
 export function folderContents(ctx: OperationContext, path: string) {
   const source = readSourceRow(ctx);
@@ -176,6 +186,7 @@ const STILL_SENDING = "is still on its way to the storage. Try again when it has
 export function askForChange(ctx: OperationContext, source: DriveSource, ask: Ask): SourceChange | null {
   const { op } = ask, kind: Kind = ask.op === 'create-folder' ? 'folder' : ask.kind;
   refuseUnlessAble(source, op, kind);
+  if (ask.op === 'delete') refuseUnconfirmed(ask.confirm);
   const connector = connectorOf(source.provider), event = connector.changes?.event;
   if (!event) throw substratError('conflict', cannot(source.provider, WHAT[op][kind]));
   const place = ask.op === 'create-folder' ? null : placeOf(ctx, kind, ask.id);
