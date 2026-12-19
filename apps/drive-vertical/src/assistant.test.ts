@@ -349,7 +349,7 @@ describe('POST /api/assistant', () => {
   const ask = (app: Hono, body: unknown) => app.request('/api/assistant', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 
   it('refuses a conversation that does not end in a question', async () => {
-    const resolve = vi.fn(async () => ({ spaces: [space('family', {})], model: scripted(async () => 'never') }));
+    const resolve = vi.fn(async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: scripted(async () => 'never') }));
     const app = new Hono();
     mountAssistant(app, resolve);
     expect((await ask(app, { messages: [{ role: 'assistant', content: 'hi' }] })).status).toBe(400);
@@ -360,7 +360,7 @@ describe('POST /api/assistant', () => {
 
   it('refuses an oversized or malformed body before trusting it', async () => {
     const app = new Hono();
-    mountAssistant(app, async () => ({ spaces: [space('family', {})], model: scripted(async () => 'never') }));
+    mountAssistant(app, async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: scripted(async () => 'never') }));
     const big = await app.request('/api/assistant', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messages: [{ role: 'user', content: 'x'.repeat(600_000) }] }) });
     expect(big.status).toBe(413);
     // Chunked, with no content-length to trust: still refused while reading.
@@ -375,6 +375,20 @@ describe('POST /api/assistant', () => {
     expect(await junk.text()).toContain('Type a question');
   });
 
+  it('asks whether the person may use the space before any model call, and spends nothing when they may not', async () => {
+    const model = scripted(async () => 'never');
+    const app = new Hono();
+    app.onError((err, c) => c.json({ message: err.message }, err instanceof HTTPException ? err.status : 500));
+    mountAssistant(app, async () => ({
+      spaces: [space('family', {})], model,
+      authorize: async () => { throw new HTTPException(403, { message: 'no access' }); },
+    }));
+    expect((await ask(app, { messages: [{ role: 'user', content: 'hi' }] })).status).toBe(403);
+    expect((await listen(app, { messages: [{ role: 'user', content: 'hi' }] })).status).toBe(403);
+    expect(model.run).not.toHaveBeenCalled();
+    expect(model.reported).not.toHaveBeenCalled();
+  });
+
   it('authenticates and checks for a model before reading the body', async () => {
     const app = new Hono();
     mountAssistant(app, async () => { throw new HTTPException(401, { message: 'unauthorized' }); });
@@ -383,7 +397,7 @@ describe('POST /api/assistant', () => {
 
   it('says what is wrong with a refused conversation', async () => {
     const app = new Hono();
-    mountAssistant(app, async () => ({ spaces: [space('family', {})], model: scripted(async () => 'never') }));
+    mountAssistant(app, async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: scripted(async () => 'never') }));
     const said = async (messages: unknown) => (await ask(app, { messages })).text();
     expect(await said([{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }])).toContain('must end with a question');
     expect(await said(Array.from({ length: 21 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'q' })))).toContain('too long. Start a new conversation');
@@ -392,7 +406,7 @@ describe('POST /api/assistant', () => {
 
   it('accepts a long earlier answer as history, which a question could not be', async () => {
     const app = new Hono();
-    mountAssistant(app, async () => ({ spaces: [space('family', {})], model: scripted(async () => 'Sure.') }));
+    mountAssistant(app, async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: scripted(async () => 'Sure.') }));
     const res = await ask(app, { messages: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a'.repeat(6_000) }, { role: 'user', content: 'more?' }] });
     expect(res.status).toBe(200);
   });
@@ -401,7 +415,7 @@ describe('POST /api/assistant', () => {
     const family = space('family', { lease: 'Lease' }, { current: true });
     let model: ReturnType<typeof scripted> | null = null;
     const app = new Hono();
-    mountAssistant(app, async () => (model ? { spaces: [family], model } : null));
+    mountAssistant(app, async () => (model ? { spaces: [family], authorize: async () => {}, model } : null));
     expect((await ask(app, { messages: [{ role: 'user', content: 'hi' }] })).status).toBe(503);
     model = scripted(async () => 'Hello.');
     const res = await ask(app, { messages: [{ role: 'user', content: 'hi' }] });
@@ -412,7 +426,7 @@ describe('POST /api/assistant', () => {
   it('turns a model failure into a 502 with a message a person can act on', async () => {
     const app = new Hono();
     const failing = scripted(async () => { throw new Error('upstream 500'); });
-    mountAssistant(app, async () => ({ spaces: [space('family', {})], model: failing }));
+    mountAssistant(app, async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: failing }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const res = await ask(app, { messages: [{ role: 'user', content: 'hi' }] });
     expect(res.status).toBe(502);
@@ -437,7 +451,7 @@ describe('POST /api/assistant', () => {
       await tools.read_document.execute({ space: 'work', fileId: 'gone' }).catch(() => {});
       return 'The desk rent is 300 EUR.';
     });
-    mountAssistant(app, async () => ({ spaces: [work], model }));
+    mountAssistant(app, async () => ({ spaces: [work], authorize: async () => {}, model }));
     const res = await listen(app, { messages: [{ role: 'user', content: 'desk rent?' }] });
     expect(res.headers.get('content-type')).toContain('text/event-stream');
     const text = await res.text();
@@ -459,13 +473,13 @@ describe('POST /api/assistant', () => {
     mountAssistant(app, async () => null);
     expect((await listen(app, { messages: [{ role: 'user', content: 'hi' }] })).status).toBe(503);
     const other = new Hono();
-    mountAssistant(other, async () => ({ spaces: [space('family', {})], model: scripted(async () => 'never') }));
+    mountAssistant(other, async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: scripted(async () => 'never') }));
     expect((await listen(other, { messages: [] })).status).toBe(400);
   });
 
   it('ends a failed stream with words for a person, not the error', async () => {
     const app = new Hono();
-    mountAssistant(app, async () => ({ spaces: [space('family', {})], model: scripted(async () => { throw new Error('upstream 500'); }) }));
+    mountAssistant(app, async () => ({ spaces: [space('family', {})], authorize: async () => {}, model: scripted(async () => { throw new Error('upstream 500'); }) }));
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const text = await (await listen(app, { messages: [{ role: 'user', content: 'hi' }] })).text();
     expect(eventsOf(text).at(-1)).toMatchObject({ t: 'turn-error', code: 'unavailable', message: expect.stringContaining('could not answer just now') });
@@ -488,7 +502,7 @@ describe('POST /api/assistant', () => {
     });
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     logged.mockClear();
-    mountAssistant(app, async () => ({ spaces: [family], model }));
+    mountAssistant(app, async () => ({ spaces: [family], authorize: async () => {}, model }));
     const reader = (await listen(app, { messages: [{ role: 'user', content: 'rent?' }] })).body!.getReader();
     await reader.read();
     await reader.cancel();

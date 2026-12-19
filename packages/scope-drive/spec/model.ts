@@ -1210,9 +1210,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * Hand the platform one model call's usage line, unchanged from the model host. Any member may:
    * the call ran on this space's behalf and cost money whoever made it. The line must name this
    * space (the platform refuses another's), and the same line is recorded once however often it is sent.
+   * NO `http`, and `mcp: false`: the platform trusts the line as sent, so only the worker may submit one
+   * (see `routes.test.ts` and `assistant-mcp.test.ts`, which pin that it is neither a route nor a tool).
    */
   'drive/record-model-usage': {
-    summary: 'Report one model call to the platform ledger', permission: 'drive:read',
+    summary: 'Report one model call to the platform ledger', permission: 'drive:read', mcp: false,
     input: z.object({ line: modelUsageLine }),
     output: z.object({ recorded: z.boolean() }),
   },

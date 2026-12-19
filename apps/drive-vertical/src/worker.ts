@@ -1032,6 +1032,11 @@ mountAssistant(app, async c => {
   });
   return {
     spaces: sites.map(site => ({ slug: site.slug, name: site.name, current: site.scopeId === here, scope: site.scope })),
+    // `drive/people-access` asks `drive:read` of the charged space as this person: the permission the report needs too.
+    authorize: async () => {
+      try { await charged.scope.invoke('drive/people-access', {}); }
+      catch { throw new HTTPException(403, { message: 'You can’t use the assistant in this space.' }); }
+    },
     model: {
       ...model,
       // Reported in the space it is charged to, as the person who asked. The answer is already paid for, so a

@@ -199,6 +199,13 @@ describe('the extraction job', () => {
     expect(h.usage).toEqual([{ call: 1 }, { call: 2 }]);
   });
 
+  it('does not call the model for someone who may not write the file, so nothing is spent and nothing is left unreported', async () => {
+    const h = harness({ canWrite: false });
+    await h.pass();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.usage).toEqual([]);
+  });
+
   it('ends without reading when it is off, the file is gone, read-only, or has no text', async () => {
     expect(await harness({}, {}, { enabled: async () => false }).pass()).toMatchObject({ cursor: { outcome: 'skipped:disabled' } });
     expect(await harness({ gone: true }).pass()).toMatchObject({ cursor: { outcome: 'skipped:gone' } });

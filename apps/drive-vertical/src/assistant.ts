@@ -332,6 +332,12 @@ export interface AssistantSession {
   /** Never empty: a caller with no spaces is refused by the resolver, which has to pick one to charge. */
   spaces: AssistantSpace[];
   model: AssistantModel;
+  /**
+   * Asked before the model is: may this person act in the space the spend is charged to? A call made
+   * for someone the space would refuse is money spent that its report would then be refused for. Throws
+   * an `HTTPException` (403) to refuse.
+   */
+  authorize(): Promise<void>;
 }
 
 /**
@@ -401,6 +407,8 @@ export function mountAssistant<E extends Env>(app: Hono<E>, resolve: (c: Context
     // An issue at the root is a malformed request, not a question to correct: say the general thing.
     const issue = body.success ? null : body.error.issues[0];
     if (!body.success) throw new HTTPException(400, { message: issue?.path.length ? issue.message : 'Type a question.' });
+    // Before any model call, and outside the 502 below: a refusal is the person's, not an outage.
+    await session.authorize();
     if (c.req.header('accept')?.includes('text/event-stream')) return streamReply(session, body.data.messages);
     const { spaces, model } = session;
     try {

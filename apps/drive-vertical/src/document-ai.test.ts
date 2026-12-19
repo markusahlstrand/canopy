@@ -256,6 +256,13 @@ describe('the Document AI run', () => {
     expect(h.usage).toEqual([{ call: 1 }]);
   });
 
+  it('does not call the model for someone who may not write the file, so nothing is spent and nothing is left unreported', async () => {
+    const h = harness({ canWrite: false });
+    await h.pass();
+    expect(h.run).not.toHaveBeenCalled();
+    expect(h.usage).toEqual([]);
+  });
+
   it('reports nothing for a file it never asked the model about', async () => {
     const h = harness({ status: 'empty' });
     await h.pass();
