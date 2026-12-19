@@ -519,6 +519,60 @@ describe('copies from before', () => {
     expect(await w.found('orangutan')).toMatchObject([{ id: many.id }]);
   });
 
+  /** One old file, shown and held by the storage, whose copy a person agreed to remove. */
+  async function agreedShown() {
+    serving(false);
+    const w = await world();
+    await w.sweep(); w.clock.now += MINUTE;
+    const file = await w.upload('Scan.txt', 'the old content');
+    await w.settle();
+    serving(true);
+    w.clock.now += 11 * MINUTE; await w.sweep();
+    const seen = await w.countOld(), copy = (await w.versions(file.id))[0]!.blob_ref;
+    expect(seen).toEqual({ count: 1, bytes: 15, earlier: { count: 0, bytes: 0 } });
+    expect((await w.ask('POST', '/api/source/copies/remove', seen)).status).toBe(200);
+    w.clock.now += MINUTE;
+    return { w, file, copy };
+  }
+  it.each<[string, (w: World) => Promise<unknown>]>([
+    ['the file was changed in the storage', async (w) => { w.s3.put('Scan.txt', 'new from there!'); await w.sweep(); }],
+    ['a newer version was saved in Canopy', async (w) => { await w.upload('Scan.txt', 'new from here!!'); await w.settle(); }],
+  ])('stay, and are counted again as earlier versions, when %s after a person agreed', async (_how, change) => {
+    const { w, file, copy } = await agreedShown();
+    await change(w);
+    await w.wait(); await w.wait();
+    expect(await w.bytes(copy)).toBe('the old content');
+    expect((await w.sources(file.id))[0]).toBe('blob');
+    expect(await w.release(copy)).toMatchObject({ released: false, kept: expect.stringMatching(/agreed/) });
+    const again = { count: 1, bytes: 15, earlier: { count: 1, bytes: 15 } };
+    expect(await w.countOld()).toEqual(again);
+    // Agreed to as what it is now, it goes.
+    await w.ask('POST', '/api/source/copies/remove', again);
+    await w.wait(); await w.wait();
+    expect(await w.bytes(copy)).toBeNull();
+  });
+
+  it('are counted with one read of the versions, however many there are', async () => {
+    serving(false);
+    const w = await world();
+    await w.sweep(); w.clock.now += MINUTE;
+    for (let i = 0; i < 8; i++) await w.upload(`F${i}.txt`, `file ${i}`);
+    await w.settle();
+    serving(true);
+    w.clock.now += MINUTE;
+    const reads = async (work: () => Promise<unknown>) => {
+      let n = 0;
+      const prepare = w.db.prepare.bind(w.db);
+      w.db.prepare = (sql: string) => { if (/FROM drive_file_versions WHERE blob_ref|FROM drive_source_pending$/.test(sql)) n++; return prepare(sql); };
+      try { await work(); } finally { w.db.prepare = prepare; }
+      return n;
+    };
+    expect(await reads(async () => expect(await w.countOld()).toMatchObject({ count: 8 }))).toBe(2);
+    expect(await reads(async () => w.ask('POST', '/api/source/copies/remove', await w.countOld()))).toBe(4);
+    w.clock.now += 11 * MINUTE;
+    expect(await reads(async () => w.scope.invoke('drive/copies-next', {}))).toBe(2);
+  });
+
   it('leave a version in the history that says its content is gone', async () => {
     const { w, many } = await before();
     await w.ask('POST', '/api/source/copies/remove', expected);

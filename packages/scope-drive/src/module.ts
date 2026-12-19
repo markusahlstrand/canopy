@@ -15,7 +15,7 @@ import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
 import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRefreshHandlers } from './folder-refresh.js';
 import { messageHandlers } from './messages.js';
-import { contentOf, copiesAsTheyAre, copyHandlers, keptText, leaveSource, TEXT_BELONGS } from './source-copies.js';
+import { contentOf, copiesAsTheyAre, copyHandlers, keptText, leaveSource, TEXT_OF_VERSION } from './source-copies.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -147,7 +147,7 @@ const CONTENT_SEARCH_SQL = `
   SELECT f.id AS file_id, bm25(_substrat_search__attachments) AS rank
     FROM _substrat_search__attachments
     JOIN _substrat_search__attachment_text t ON t.rid = _substrat_search__attachments.rowid
-    JOIN drive_file_versions v ON ${TEXT_BELONGS}
+    JOIN drive_file_versions v ON t.attachment_id = ${TEXT_OF_VERSION}
     JOIN drive_files f ON f.current_version_id = v.id AND f.state = 'live'
    WHERE _substrat_search__attachments MATCH ?
    ORDER BY rank
@@ -1928,7 +1928,7 @@ const operations = {
         // The text of the version that matched, which is the current one (the query joins on it).
         const text = ctx.sql.query<{ body: string }>(
           `SELECT substr(t.body, 1, ?) AS body FROM drive_file_versions v
-             JOIN _substrat_search__attachment_text t ON ${TEXT_BELONGS}
+             JOIN _substrat_search__attachment_text t ON t.attachment_id = ${TEXT_OF_VERSION}
             WHERE v.id = ? AND t.body IS NOT NULL`, [SNIPPET_SCAN_LIMIT, file.current_version_id],
         )[0];
         if (!text) continue;

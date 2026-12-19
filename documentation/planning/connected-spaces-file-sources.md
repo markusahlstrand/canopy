@@ -305,7 +305,8 @@ in `packages/scope-drive/src/source-copies.ts`, the work in `apps/drive-vertical
   a write tag can be forgotten, and an ETag can be missing.
 - **By itself** only content goes that is shown now and was written since this began and since the backup
   folders last changed. Everything else (old copies, earlier versions, a folder no longer backed up) is
-  counted first, and goes when a person agrees to exactly that count.
+  counted first, and goes when a person agrees to exactly that count. A yes given for content the file
+  shows ends when the file shows something else: it may be the last copy then, and is counted again.
 - **A version says where its content is** in `source`: `blob` here, `external` at the source, `removed`
   nowhere any more. History keeps a removed version's date and size, and offers no download, restore or Keep.
 - **A folder backed up again** gets its bytes back on the same version: the connector noted `offered`

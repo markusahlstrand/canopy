@@ -35,13 +35,14 @@ const LATER_MS = 10 * 60_000, REFUSED_MS = 6 * 60 * 60_000, TAKEN_MS = 10 * 60_0
 /** Copies one call looks at, and the texts and removals one run gets. */
 const LOOK_AT = 50, TEXTS = 5, REMOVALS = 10;
 
-const COPY = 'copy:of:', TEXT_OF = 'copy:text:', DROP = 'copy:drop:', SINCE = 'copy:since';
+const COPY = 'copy:of:', DROP = 'copy:drop:', SINCE = 'copy:since';
 interface KeptText { status: AttachmentTextState['status']; id?: string; truncated: boolean; extractor: string | null; detail: string | null; updatedAt: string }
 /** What is known of one content, by the attachment it is or was. */
 interface CopyRecord {
   fileId?: string; sha256?: string; size?: number; mime?: string;
-  /** A person agreed to this one, for this connection. */
+  /** A person agreed to this one, for this connection; `agreedShown`: as content the storage holds, so only while it is. */
   agreed?: string;
+  agreedShown?: boolean;
   checked?: { at: string; connectionId: string; etag?: string };
   text?: KeptText;
   /** Not looked at again before this. */
@@ -77,23 +78,39 @@ function servingSource(ctx: OperationContext) {
 
 // ── why a copy stays ─────────────────────────────────────────────────────────
 
-type Version = { id: string; file_id: string; source: string; keep: number; created_at: string };
+type Version = { id: string; file_id: string; source: string; keep: number; created_at: string; blob_ref: string };
 interface Candidate { attachment: Attachment; fileId: string; itemId: string; shown: boolean; versions: Version[] }
+
+/**
+ * What is asked of every copy and has no index to ask it by, read once for all of them: the versions
+ * that point at each, and what is on its way to the source.
+ */
+function around(ctx: OperationContext, ids: readonly string[] | 'all') {
+  const some = ids === 'all' ? '' : `IN (${ids.map(() => '?').join(', ')})`, given = ids === 'all' ? [] : [...ids];
+  const versions = new Map<string, Version[]>();
+  for (const v of ctx.sql.query<Version>(`SELECT id, file_id, source, keep, created_at, blob_ref FROM drive_file_versions WHERE blob_ref ${some || 'IS NOT NULL'}`, given)) {
+    const held = versions.get(v.blob_ref);
+    if (held) held.push(v); else versions.set(v.blob_ref, [v]);
+  }
+  const waiting = new Set<string>();
+  for (const p of ctx.sql.query<{ file_id: string; attachment_id: string }>('SELECT file_id, attachment_id FROM drive_source_pending')) waiting.add(p.file_id).add(p.attachment_id);
+  return { versions, waiting };
+}
 
 /**
  * Whether this attachment is one the rule takes away, from what the drive itself knows; a string is
  * why not. A backup folder is not known here: the connector and the settings page answer that.
  */
-function candidate(ctx: OperationContext, id: string): Candidate | string {
+function candidate(ctx: OperationContext, id: string, { versions: pointing, waiting } = around(ctx, [id])): Candidate | string {
   const source = servingSource(ctx);
   if (!source) return 'the source can\'t open a file again';
   const attachment = attachmentOf(ctx, id);
   // Mail's bytes belong to the message's folder, and its other parts may share them.
   if (attachment?.entity_type !== 'file' || recordOf(ctx, id).released) return 'not a copy';
-  const versions = ctx.sql.query<Version>('SELECT id, file_id, source, keep, created_at FROM drive_file_versions WHERE blob_ref = ?', [id]);
+  const versions = pointing.get(id) ?? [];
   if (!versions.length || versions.some((v) => v.source !== 'blob' || v.file_id !== attachment.entity_id)) return 'something else points at it';
   if (versions.some((v) => v.keep)) return 'a person keeps this version';
-  if (ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE attachment_id = ? OR file_id = ?', [id, attachment.entity_id]).length) return 'waiting to be sent, or failed to';
+  if (waiting.has(id) || waiting.has(attachment.entity_id)) return 'waiting to be sent, or failed to';
   const file = ctx.sql.query<{ state: string; current_version_id: string | null }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [attachment.entity_id])[0];
   if (file?.state !== 'live') return 'in the trash';
   const item = ctx.sql.query<{ item_id: string; status: string }>(
@@ -106,16 +123,32 @@ function candidate(ctx: OperationContext, id: string): Candidate | string {
 /** Written after this was first asked, and after the backup folders last changed: one a person need not agree to. */
 const isNew = (c: Candidate, since: string | null) => c.shown && since !== null && c.versions.every((v) => v.created_at > since);
 
+/**
+ * Whether a person's yes still covers this copy. One given for the content shown was given because
+ * the storage holds it: once the file shows something else, this may be the last copy of it, and it
+ * is counted again as an earlier version.
+ */
+const agreedTo = (record: CopyRecord, connectionId: string, c: Candidate) => record.agreed === connectionId && (!record.agreedShown || c.shown);
+
+/** The files flows are not done with, and every run under way; read once for all copies looked at. */
+function reading(ctx: OperationContext) {
+  const files = (sql: string) => new Set(ctx.sql.query<{ file_id: string }>(sql).map((row) => row.file_id));
+  return {
+    queued: files('SELECT DISTINCT file_id FROM drive_automation_queue'),
+    delivering: files("SELECT DISTINCT file_id FROM drive_flow_deliveries WHERE state IN ('proposed', 'approved', 'running', 'failed')"),
+    runs: ctx.sql.query<{ job: string; instance: string; payload: string }>("SELECT job, instance, payload FROM _substrat_job_runs WHERE status = 'running'"),
+  };
+}
+
 /** Whether something still reads the bytes, or is about to. */
-function inUse(ctx: OperationContext, id: string, c: Candidate): string | null {
+function inUse(ctx: OperationContext, id: string, c: Candidate, { queued, delivering, runs } = reading(ctx)): string | null {
   if (c.versions.some((v) => Date.parse(v.created_at) > Date.parse(ctx.now()) - SETTLE_MS)) return 'just written';
   // A text that failed is not finished: the bytes are all there is to read it from again.
   const text = readAttachmentText(ctx, id);
   if (!text || text.status === 'pending' || text.status === 'failed') return 'its text has not been read';
-  if (ctx.sql.query('SELECT file_id FROM drive_automation_queue WHERE file_id = ? LIMIT 1', [c.fileId]).length) return 'flows have not seen it';
-  if (ctx.sql.query("SELECT file_id FROM drive_flow_deliveries WHERE file_id = ? AND state IN ('proposed', 'approved', 'running', 'failed') LIMIT 1", [c.fileId]).length) return 'a flow is not done with it';
+  if (queued.has(c.fileId)) return 'flows have not seen it';
+  if (delivering.has(c.fileId)) return 'a flow is not done with it';
   // Text, labels, Memory and flows are runs of their own. One that names no file may be about any.
-  const runs = ctx.sql.query<{ job: string; instance: string; payload: string }>("SELECT job, instance, payload FROM _substrat_job_runs WHERE status = 'running'");
   for (const run of runs) {
     if (run.job === COPY_REMOVAL_JOB) continue;
     if (run.instance === id) return 'its text is being read';
@@ -159,9 +192,11 @@ function lookAt(ctx: OperationContext, take: (id: string, c: Candidate, record: 
         AND (json_extract(w.value, '$.agreed') = ? OR (v.id = f.current_version_id AND v.created_at > ?))
         AND (due IS NULL OR due <= ?)
       ORDER BY due, a.id LIMIT ?`, [COPY, source.connection_id, source.connection_id, since, ctx.now(), LOOK_AT]);
+  if (!rows.length) return;
+  const known = around(ctx, rows.map(({ id }) => id)), readers = reading(ctx);
   for (const { id } of rows) {
-    const c = candidate(ctx, id), record = recordOf(ctx, id);
-    if (typeof c === 'string' || !(record.agreed === source.connection_id || isNew(c, since)) || inUse(ctx, id, c)) { note(ctx, id, { notBefore: later(ctx, LATER_MS) }); continue; }
+    const c = candidate(ctx, id, known), record = recordOf(ctx, id);
+    if (typeof c === 'string' || !(agreedTo(record, source.connection_id, c) || isNew(c, since)) || inUse(ctx, id, c, readers)) { note(ctx, id, { notBefore: later(ctx, LATER_MS) }); continue; }
     if (!take(id, c, record)) return;
   }
 }
@@ -177,7 +212,6 @@ function dropText(ctx: OperationContext, id: string) {
   if (!text) return;
   putWrite(ctx, COPY + id, rest);
   if (!text.id) return;
-  forget(ctx, TEXT_OF + text.id);
   putWrite(ctx, DROP + text.id, ctx.now());
 }
 
@@ -208,12 +242,12 @@ export function keptText(ctx: OperationContext, attachmentId: string): { id: str
 }
 
 /**
- * SQL: the attachment whose text a text row stands for. Text stored by itself is another
- * attachment's; `t` is the text row and `v` the version, and a version matches only the one that is
- * its text now (both exist for a while before a copy goes).
+ * SQL: the attachment that holds the text of version `v`, also once that text is stored by itself.
+ * Compared with `t.attachment_id` it is one index lookup per version; asked the other way round
+ * (whose text is `t`?) it reads every file for every text.
  */
-export const TEXT_BELONGS = `v.blob_ref = COALESCE((SELECT json_extract(k.value, '$') FROM drive_source_writes k WHERE k.key = '${TEXT_OF}' || t.attachment_id), t.attachment_id)
-      AND ((v.source = 'blob' AND v.blob_ref = t.attachment_id) OR (v.source = 'external' AND v.blob_ref <> t.attachment_id))`;
+export const TEXT_OF_VERSION = `CASE v.source WHEN 'blob' THEN v.blob_ref
+      WHEN 'external' THEN (SELECT json_extract(c.value, '$.text.id') FROM drive_source_writes c WHERE c.key = '${COPY}' || v.blob_ref) END`;
 
 // ── old copies ───────────────────────────────────────────────────────────────
 
@@ -229,11 +263,12 @@ function oldOnes(ctx: OperationContext, keptIn: readonly string[], all = false):
       JOIN drive_file_versions v ON v.file_id = f.id AND v.source = 'blob'
       JOIN _substrat_attachments a ON a.id = v.blob_ref AND a.entity_type = 'file'
       WHERE i.connection_id = ? AND i.kind = 'file' AND i.status IN ('ready', 'at-source') ORDER BY a.id`, [source.connection_id]);
+  const known = around(ctx, 'all');
   return rows.flatMap(({ id, path }) => {
     const at = clean(path);
     if (kept.some((folder) => !folder || at === folder || at.startsWith(`${folder}/`))) return [];
-    const c = candidate(ctx, id);
-    return typeof c === 'string' || (!all && isNew(c, since)) || recordOf(ctx, id).agreed === source.connection_id ? [] : [{ id, size: c.attachment.size, shown: c.shown }];
+    const c = candidate(ctx, id, known);
+    return typeof c === 'string' || (!all && isNew(c, since)) || agreedTo(recordOf(ctx, id), source.connection_id, c) ? [] : [{ id, size: c.attachment.size, shown: c.shown }];
   });
 }
 const total = (rows: { size: number }[]) => ({ count: rows.length, bytes: rows.reduce((sum, row) => sum + row.size, 0) });
@@ -263,7 +298,7 @@ export const copyHandlers = {
     if (now.count !== seen.count || now.bytes !== seen.bytes || now.earlier.count !== seen.earlier.count || now.earlier.bytes !== seen.earlier.bytes) {
       throw substratError('conflict', 'The copies changed since they were counted. Look at the new count first.');
     }
-    for (const { id } of rows) note(ctx, id, { agreed: source.connection_id, notBefore: undefined });
+    for (const { id, shown } of rows) note(ctx, id, { agreed: source.connection_id, agreedShown: shown, notBefore: undefined });
     return { confirmed: rows.length };
   },
   'drive/recheck-copies': async (ctx) => {
@@ -333,7 +368,6 @@ export const copyHandlers = {
     // The file changed while its text was stored: nothing needs it.
     if (typeof c === 'string' || !c.shown || text.entity_id !== c.fileId || state?.status !== 'indexed') { putWrite(ctx, DROP + textAttachmentId, ctx.now()); return ok; }
     note(ctx, id, { text: { status: state.status, id: textAttachmentId, truncated: state.truncated, extractor: state.extractor, detail: state.detail, updatedAt: state.updatedAt } });
-    putWrite(ctx, TEXT_OF + textAttachmentId, id);
     return ok;
   },
   'drive/release-copy': async (ctx, input) => {
@@ -342,7 +376,7 @@ export const copyHandlers = {
     const c = candidate(ctx, id);
     if (typeof c === 'string') return stays(c);
     const source = servingSource(ctx)!, record = recordOf(ctx, id);
-    if (record.agreed !== source.connection_id && !isNew(c, readWrite(ctx, SINCE) as string | null)) return stays('nobody has agreed to remove it');
+    if (!agreedTo(record, source.connection_id, c) && !isNew(c, readWrite(ctx, SINCE) as string | null)) return stays('nobody has agreed to remove it');
     const reader = inUse(ctx, id, c);
     if (reader) return stays(reader);
     if (textKept(ctx, id, c) !== 'kept') return stays('its text is not stored by itself');

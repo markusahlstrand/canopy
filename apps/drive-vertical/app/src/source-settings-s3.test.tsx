@@ -178,3 +178,30 @@ it('says so when every copy is an earlier version, and shows nothing where there
   await waitFor(() => expect(fetcher).toHaveBeenCalled());
   expect(container.textContent).toBe('');
 });
+
+it('says when the old copies could not be counted, and counts again on request', async () => {
+  let fails = true;
+  vi.stubGlobal('fetch', vi.fn(async () => fails ? Response.json({ detail: 'too much' }, { status: 503 }) : Response.json({ old })));
+  render(<OldCopiesCard revision={1} disabled={false} />);
+  expect(await screen.findByText(/could not be counted/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remove old copies' })).toBeNull();
+  fails = false;
+  fireEvent.click(screen.getByRole('button', { name: 'Count again' }));
+  expect(await screen.findByRole('button', { name: 'Remove old copies' })).toBeTruthy();
+  expect(screen.queryByText(/could not be counted/)).toBeNull();
+});
+
+it.each(['fails', 'never answers'])('stops backing up a folder also when the count %s, and keeps every copy', async (how) => {
+  const base = platform({ connected: true, backup: ['Papers'] });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => !url.endsWith('/copies/count') ? base(url, init)
+    : how === 'fails' ? Response.json({ detail: 'too much' }, { status: 503 }) : new Promise<Response>(() => {})));
+  render(<SourceSettings disabled={false} onChanged={() => {}} />);
+  const stop = await screen.findByRole('button', { name: 'Stop backing up Papers' });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    fireEvent.click(stop);
+    await vi.advanceTimersByTimeAsync(21_000);
+  } finally { vi.useRealTimers(); }
+  expect(await screen.findByText(/could not be counted, so they all stay/)).toBeTruthy();
+  expect(base.mock.calls.filter(([url]) => url.endsWith('/source/backup')).map(([, init]) => JSON.parse(init!.body as string))).toEqual([{ backup: [] }]);
+});
