@@ -393,7 +393,9 @@ describe('a file’s automation', () => {
     const send = { state: 'failed' as const, error: "'Scan.pdf' already exists in the bucket", failedAt: null, attempts: 1, provider: 'canopy.s3' };
     const { container, rerender } = render(<FileAutomation details={{ ...base, send }} onChanged={() => {}} />);
     expect(screen.getByRole('alert').textContent).toContain('Not sent to S3');
-    expect(screen.getByRole('alert').textContent).toContain('saved in Canopy, but not on S3');
+    expect(screen.getByRole('alert').textContent).toContain('The version written in Canopy is saved here, but not on S3.');
+    // After a name collision the file shown is S3's own: it must not be called missing there.
+    expect(screen.getByRole('alert').textContent).not.toMatch(/the file is/i);
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
     expect(container.textContent).not.toMatch(/a3doc|qonto/i);
     rerender(<FileAutomation details={{ ...base, send: { ...send, state: 'sending', error: null } }} onChanged={() => {}} />);
