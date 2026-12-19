@@ -247,6 +247,22 @@ section.documents {
   overflow: hidden;
   opacity: 0;
 }
+/* On a phone the name needs the room. */
+@media (max-width: 690px) {
+  .documents .documents-table {
+    --sub-table-cell-padding-inline: var(--wa-space-2xs);
+    --sub-table-indent: var(--wa-space-s);
+  }
+  .documents .documents-table [data-sub-cell] wa-button::part(base) {
+    padding-inline: var(--wa-space-2xs);
+  }
+  .documents .documents-table .item-name a {
+    gap: var(--wa-space-xs);
+  }
+  .documents .documents-table .item-when {
+    font-size: var(--wa-font-size-xs);
+  }
+}
 /* Below the list, so it never pushes the rows a person is picking. */
 .documents .selection-bar {
   position: sticky;

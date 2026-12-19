@@ -196,11 +196,11 @@ export function List({
         value: (r) => ('updated_at' in r ? r.updated_at : ''),
         sort: 'updated_at',
         priority: 1,
-        width: narrow ? '4.5rem' : '8rem',
+        width: narrow ? '4rem' : '8rem',
         align: 'end',
         mount: mount('modified'),
       },
-      { key: 'actions', label: '', value: () => '', priority: 1, width: '2.75rem', mount: mount('actions') },
+      { key: 'actions', label: '', value: () => '', priority: 1, width: narrow ? '2rem' : '2.75rem', mount: mount('actions') },
     ];
   }, [narrow]);
 
