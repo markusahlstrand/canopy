@@ -455,4 +455,12 @@ it('has WebDAV refuse what it could only call done: the files stay, and nothing 
   expect((await w.dav('a.txt', 'MOVE', undefined, { Destination: 'https://canopy.test/dav/Space/b.txt' })).status).toBe(403);
   expect(await w.asks()).toEqual([]);
   expect(await w.paths()).toEqual(['Docs/', 'Docs/b.txt', 'a.txt']);
+  // Onto a file that is there: neither the one moved nor the one it would replace is touched.
+  const versions = async () => [(await w.file('a.txt')).current_version_id, (await w.file('b.txt', 'Docs')).current_version_id];
+  const before = await versions(), onto = { Destination: 'https://canopy.test/dav/Space/Docs/b.txt' };
+  for (const headers of [onto, { ...onto, Overwrite: 'T' }]) expect((await w.dav('a.txt', 'MOVE', undefined, headers)).status).toBe(403);
+  await w.deliver(); await w.settle();
+  expect(await versions()).toEqual(before);
+  expect(await w.asks()).toEqual([]);
+  expect([w.s3.text('a.txt'), w.s3.text('Docs/b.txt')]).toEqual(['a', 'b']);
 });

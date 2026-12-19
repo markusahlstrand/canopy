@@ -1113,7 +1113,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
 
   'drive/trash-file': {
-    summary: 'Move a file to the trash',
+    summary: 'Move a file to the trash; in a space connected to its own storage, delete it there for good',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({ fileId: z.string(), ...confirmed }),
     mcp: { description: 'Move a file to the trash, from which it can be restored. ' + PERSON_DELETES },

@@ -1239,7 +1239,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
 
   useSettled<DrivePatch>('drive', (patch, outcome) => {
     if (outcome.ok) {
-      const done = [landed(patch, outcome.value)];
+      const answered = landed(patch, outcome.value), done = answered ? [answered] : [];
       const here = view === 'drive' ? folderId : null;
       const [first] = done;
       // A new folder can sort onto a page not loaded yet; it must not appear and then vanish.

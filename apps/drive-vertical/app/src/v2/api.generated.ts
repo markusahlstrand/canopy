@@ -1030,7 +1030,7 @@ export interface DriveClient {
   togglePlugin(input: { id: string; enabled: boolean }): Promise<PluginInstall>;
 
   /**
-   * Move a file to the trash
+   * Move a file to the trash; in a space connected to its own storage, delete it there for good
    *
    * `DELETE /files/{fileId}` — `drive/trash-file`
    */

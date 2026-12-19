@@ -114,6 +114,16 @@ it('keeps the undoable trash for the assistant in a space of Canopy’s own', as
   expect((await file('note.txt')).id).toBe(id);
 });
 
+it('asks nothing of the storage for a plain trash, as v1 sends one before it knows the space is connected', async () => {
+  const { w, file, keys } = await connected();
+  const { id } = await file('a.txt');
+  await expect(w.scope.invoke('drive/trash-file', { fileId: id })).rejects.toThrow(REFUSED);
+  expect(await w.asks()).toEqual([]);
+  await w.deliver();
+  expect(keys()).toEqual(ALL);
+  expect((await file('a.txt')).id).toBe(id);
+});
+
 it('refuses any caller of the API that does not say a person confirmed, and takes the app’s yes', async () => {
   const { w, app, file, keys } = await connected();
   const { id } = await file('a.txt'), docs = await w.folderAt('Docs');

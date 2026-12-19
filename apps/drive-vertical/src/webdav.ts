@@ -528,6 +528,8 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
       // Overwrite becomes a new version of the destination, so its history is kept.
       // Editors that save by writing a temporary file and renaming it rely on this.
       if (!destination.canWrite) return text(403, 'Forbidden');
+      // Before the write: a refused move leaves the destination as it was, too.
+      if (mode === 'move' && await livesElsewhere(from.space.scope)) return text(403, ELSEWHERE);
       const { bytes, mime } = await readBytes(from.space.scope, source.file, source.version);
       await writeFile(to.space.scope, destination.parent, destination.file.name, destination.file, bytes, mime);
       if (mode === 'move') await from.space.scope.invoke('drive/trash-file', { fileId: source.file.id });
