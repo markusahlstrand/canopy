@@ -327,7 +327,7 @@ describe('plugin review boundaries',()=>{
   const owner=await as(ada),member=await as(bjorn),narrowed=await as(cleo);
   const row=await owner.invoke<{id:string}>('drive/save-plugin',{manifest:{...manifest,id:'private-viewer'},source:'code',expectedRevision:null});await expect(member.invoke('drive/remove-plugin',{id:row.id})).rejects.toThrow();
   await expect(narrowed.invoke('drive/save-plugin',{manifest,source:'code',forSpace:true,expectedRevision:null})).rejects.toThrow();
-  for(const host of ['localhost','127.0.0.1','192.168.1.1','169.254.169.254','nas.local','svc.internal'])await expect(owner.invoke('drive/save-plugin',{manifest:{...manifest,capabilities:[{kind:'net:fetch',hosts:[host]}]},source:'code',expectedRevision:null})).rejects.toThrow();
+  for(const host of ['localhost','127.0.0.1','192.168.1.1','169.254.169.254','nas.local','svc.internal',`${'a.'.repeat(126)}aa`])await expect(owner.invoke('drive/save-plugin',{manifest:{...manifest,capabilities:[{kind:'net:fetch',hosts:[host]}]},source:'code',expectedRevision:null})).rejects.toThrow();
  });
 });
 
