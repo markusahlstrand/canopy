@@ -67,3 +67,17 @@ test('an unfinished fact asks before its document is left', () => {
   act(() => panel.open(file('b')));
   expect(doc()).toBe('b');
 });
+
+test('another fact or version of the same file does not ask: its form stays where it is', () => {
+  mount();
+  act(() => panel.open(file('a')));
+  document.body.insertAdjacentHTML('beforeend', '<aside class="doc-panel"><fieldset class="fact-form"></fieldset></aside>');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  act(() => panel.open({ space: 'home', fileId: 'a', claimId: 'c1' }));
+  act(() => panel.open({ space: 'home', fileId: 'a', versionId: 'v1' }));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(new URLSearchParams(location.search).get('v')).toBe('v1');
+  // The same file id in another space is another document.
+  act(() => panel.open({ space: 'studio', fileId: 'a' }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+});
