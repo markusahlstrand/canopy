@@ -238,6 +238,22 @@ read-write one. Where it differs from a3doc:
   through a second event, `s3.items-requested`, because `fileSourceWriteRequest` only adds files.
   That event's vocabulary is the candidate to lift into Substrat's contract once Synology needs it.
 - **No echo:** a file sent from Canopy is landed with its own attachment, not downloaded back.
+- **Every version goes out.** `drive/record-version` asks for the send in the same transaction as
+  the version, so an upload, an online save, a WebDAV write, a flow's copy and a restored version
+  all reach the bucket. What each source takes, and how, is one entry per connector in
+  `packages/scope-drive/src/source-writes.ts`; a source without an entry is sent nothing.
+- **What a write may replace.** A file the bucket is known to hold is replaced. Any other is written
+  with `fail`, so a file Canopy has not listed yet is never overwritten. When that refuses a name,
+  the bucket's file is shown and the person's stays in its version history; outside the backup
+  folders the person's version stays current, marked as not sent. A change made in the bucket since
+  the last sync to a file Canopy does hold is **not** detected: the new version replaces it. That
+  needs a conditional PUT (`If-Match` on the held ETag) in the connector.
+- **How a send went** is kept on the file's pending row, through the `s3:send:<file>` journal key
+  (`apps/drive-vertical/src/source-sends.ts`). A late delivery of replaced content writes nothing.
+- **A file whose content is only in the bucket** has no version here and is not an empty file:
+  "New", the assistant, a flow and WebDAV refuse or take another name rather than write over it.
+- **Never sent:** each sweep asks for files written since the space was connected that have no
+  source item and no send. Files from before the connection stay in Canopy until written again.
 
 - **Errors** tell four answers apart: the platform refusing the host (`EgressRefusedError`),
   something in front of the storage answering instead (`NotStorageError`), S3's own codes

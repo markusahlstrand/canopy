@@ -118,6 +118,12 @@ serving an empty body that reads as an empty file.
 
 ## Text extraction and backfill
 
+In a space connected to a source, the new version also goes on to that source. What each source
+takes is one entry per connector in `packages/scope-drive/src/source-writes.ts`. An S3 space asks for
+the send with the version itself, so every writer is covered (upload, online save, WebDAV, a flow's
+copy, a restored version). An a3doc space is sent uploads and flow copies in a step of its own, with
+their categories. The file shows a send that failed, and **Retry** sends it again.
+
 Content search reads the kernel's attachment text (#169). Each upload queues extraction
 inside the same transaction as the upload. The supported types are text, Markdown, CSV,
 HTML, DOCX, XLSX, PPTX and PDF; a generic type is read by its file extension.

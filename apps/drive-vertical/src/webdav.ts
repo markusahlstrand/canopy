@@ -234,8 +234,13 @@ async function* childFiles(scope: DavScope, folderId: string) {
   } while (after);
 }
 
+/** A file with no version here because its content is only on the space's own storage: not an empty one. */
+const onlyAtSource = async (scope: DavScope, file: DavFile) =>
+  !file.current_version_id && !!(await scope.invoke<{ atSource?: boolean }>('drive/file-details', { fileId: file.id })).atSource;
+
 /** Read a file's current bytes through the attachment gate. */
-async function readBytes(scope: DavScope, version: DavVersion | null): Promise<{ bytes: Uint8Array; mime: string }> {
+async function readBytes(scope: DavScope, file: DavFile, version: DavVersion | null): Promise<{ bytes: Uint8Array; mime: string }> {
+  if (await onlyAtSource(scope, file)) throw new DavError(501, 'This file lives in a connected source, which WebDAV cannot read yet');
   if (!version) return { bytes: new Uint8Array(), mime: 'application/octet-stream' };
   if (version.source !== 'blob' || !version.blob_ref) throw new DavError(501, 'This file lives in a connected source, which WebDAV cannot read yet');
   const opened = await scope.open(version.blob_ref);
@@ -254,6 +259,8 @@ async function writeFile(scope: DavScope, parent: DavFolder, name: string, exist
       throw e;
     }
   }
+  // The client never saw this file's content, so what it saves would replace something unread.
+  if (await onlyAtSource(scope, file)) throw new DavError(409, `The content of '${file.name}' is only on this space's storage. Change it there, or save under another name.`);
   const blobRef = await scope.upload(file.id, name, mime, bytes);
   const written = await scope.invoke<{ id: string; current_version_id: string | null }>(
     'drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef } },
@@ -514,13 +521,13 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
       // Overwrite becomes a new version of the destination, so its history is kept.
       // Editors that save by writing a temporary file and renaming it rely on this.
       if (!destination.canWrite) return text(403, 'Forbidden');
-      const { bytes, mime } = await readBytes(from.space.scope, source.version);
+      const { bytes, mime } = await readBytes(from.space.scope, source.file, source.version);
       await writeFile(to.space.scope, destination.parent, destination.file.name, destination.file, bytes, mime);
       if (mode === 'move') await from.space.scope.invoke('drive/trash-file', { fileId: source.file.id });
       return new Response(null, { status: 204 });
     }
     if (mode === 'copy') {
-      const { bytes, mime } = await readBytes(from.space.scope, source.version);
+      const { bytes, mime } = await readBytes(from.space.scope, source.file, source.version);
       await writeFile(to.space.scope, destination.parent!, destination.name, null, bytes, mime);
       return new Response(null, { status: 201 });
     }

@@ -23,6 +23,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import { putWrite, readWrite } from './source-send.js';
+import { sendUnsent } from './source-writes.js';
 import type { driveOperations, FolderRefresh } from '../spec/model.js';
 
 /** How long a check stays fresh when the worker names no throttle of its own. */
@@ -140,6 +141,8 @@ export const folderRefreshHandlers = {
 
   'drive/source-folder-requests': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
+    // A connector asks this at the start of every sweep, which makes it the moment to notice a file never sent.
+    sendUnsent(ctx);
     const now = ms(ctx.now());
     const rows = ctx.sql.query<Row & { path: string }>(
       `SELECT r.*, f.path FROM drive_source_refresh r JOIN drive_folders f ON f.id = r.folder_id

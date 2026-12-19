@@ -8,7 +8,9 @@
  *  2. The bytes, through the attachment surface (never through `invoke`), against that file.
  *  3. `drive/record-version`, which also queues the version's `arrived` for flows, in the same
  *     transaction as the version.
- *  4. In an a3doc space, `drive/send-source-file` with the other categories (`alsoIn`).
+ *     In a bucket space it asks for the send too.
+ *  4. `sendOnward`: the space's own source, where that is a step after the version (a3doc, with the
+ *     other categories in `alsoIn`).
  *  5. Then the space's indexing and automation run, after the response where the runtime allows.
  *
  * What the assistant's two doors add in front is `uploadPreflight` (the folder, the source, the
@@ -18,6 +20,8 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf } from '@substrat-run/contracts';
+import { sourceWrites } from '@canopy/scope-drive';
+import { sendOnward } from './source-sends.js';
 import { MAX_UPLOAD_BYTES, readBounded } from './upload-limit.js';
 
 /** What one upload needs in one space, as the caller there. */
@@ -88,17 +92,14 @@ export async function uploadToFolder(
     return { created: false, wrote: false, file: winner, source: null };
   }
 
-  // In a connected space an upload goes on to a3doc; its echo adopts this row (#358).
+  // In a connected space an upload goes on to the space's source; its echo adopts this row (#358).
   let source: UploadOutcome['source'] = null;
-  const connected = (await target.scope.invoke<{ source: { provider: string } | null }>('drive/get-source')).source;
-  if (connected) {
-    const alsoIn = input.alsoIn ?? [];
-    try {
-      const sent = await target.scope.invoke<{ alsoIn?: string[] }>('drive/send-source-file', { fileId: file.id, ...(alsoIn.length ? { alsoIn } : {}) });
-      source = { provider: connected.provider, sent: true, alsoIn: sent.alsoIn ?? [] };
-    } catch (error) {
-      source = { provider: connected.provider, sent: false, alsoIn: [], error };
-    }
+  try {
+    const sent = await sendOnward(target.scope, file.id, input.alsoIn);
+    if (sent) source = { ...sent, sent: true };
+  } catch (error) {
+    const own = (await target.scope.invoke<{ source: { provider: string } | null }>('drive/get-source')).source;
+    source = { provider: own?.provider ?? 'unknown', sent: false, alsoIn: [], error };
   }
   // The write queued itself for automation (Document AI, flows); the dispatcher takes it now.
   if (written.current_version_id) await target.afterWrite();
@@ -252,7 +253,8 @@ export function decodeBase64(value: string, limit = MAX_INLINE_UPLOAD_BYTES): Ui
 
 /**
  * Before anything is written: the folder exists and the caller may add files to it, the space takes
- * uploads (a Qonto mirror does not), and every `alsoIn` category is an a3doc folder they may write.
+ * uploads (a Qonto mirror does not), and every `alsoIn` folder is one they may write, in a space
+ * that files a document in several.
  */
 export async function uploadPreflight(scope: UploadTarget['scope'], input: { folderId: string; alsoIn?: string[] }): Promise<void> {
   const writable = async (folderId: string, what: string) => {
@@ -263,13 +265,12 @@ export async function uploadPreflight(scope: UploadTarget['scope'], input: { fol
   await writable(input.folderId, 'folder');
   const { source } = await scope.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source');
   if (source && !source.canUpload) {
-    throw new HTTPException(403, { message: source.provider === 'canopy.qonto'
-      ? 'This space mirrors a Qonto account and takes no uploads. Upload to an a3doc or storage space instead; a flow can file it from there.'
-      : "This space mirrors a source that takes no uploads from you." });
+    throw new HTTPException(403, { message: `${sourceWrites(source.provider).noUploads} Upload to another space instead.` });
   }
   const alsoIn = input.alsoIn ?? [];
   if (!alsoIn.length) return;
-  if (source?.provider !== 'canopy.a3doc') throw new HTTPException(400, { message: 'alsoIn files a document in more a3doc categories, so it is only for a3doc spaces.' });
+  const send = source && sourceWrites(source.provider).send;
+  if (send?.when !== 'after-version' || !send.alsoIn) throw new HTTPException(400, { message: 'This space files a document in one folder, so alsoIn can\'t be used here.' });
   if (alsoIn.length > MAX_ALSO_IN) throw new HTTPException(400, { message: `A file can be filed in at most ${MAX_ALSO_IN} other folders.` });
   for (const id of alsoIn) await writable(id, 'category folder');
 }

@@ -450,6 +450,8 @@ export type FileCategory = z.infer<typeof fileCategory>;
  */
 export const sourceSend = z.object({
   state: z.enum(['sending', 'failed', 'waiting']), error: z.string().nullable(), failedAt: z.string().nullable(), attempts: z.number().int(),
+  /** The source it goes to: the one this space is connected to. */
+  provider: z.string().optional(),
 });
 
 /** The file a flow copied this one from. */
@@ -458,6 +460,8 @@ export const fileOrigin = z.object({ flowId: z.string(), sourceScope: z.string()
 export const fileDetails = z.object({
   fileId: z.string(), description: z.string(), labels: z.array(z.string()), revision: z.number().int(), canWrite: z.boolean(),
   category: fileCategory.nullable().optional(), send: sourceSend.nullable().optional(), origin: fileOrigin.nullable().optional(),
+  /** Listed here, but its only content is at the space's source: it is not an empty file. */
+  atSource: z.boolean().optional(),
 });
 
 /** What the automation runner needs of one file: where it is, what it is, and its bytes' handle. */
@@ -567,7 +571,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */

@@ -1,9 +1,9 @@
 /** What a space's source is doing, in words. Shared by space settings (v1) and Connections (v2). */
 import type { SourceSignIn, SourceStatus, SourceSyncOutcome, SourceSyncReport } from './api';
 
-/** What a source is called to the person connecting it. */
-const labels: Record<string, string> = { 'canopy.qonto': 'Qonto', 'canopy.s3': 'S3', 'canopy.synology': 'Synology NAS', 'canopy.github': 'GitHub repository' };
-export const sourceLabel = (provider: string | undefined) => labels[provider ?? ''] ?? 'a3doc';
+/** What a source is called to a person. One nobody listed is only "the source", never another connector's name. */
+const labels: Record<string, string> = { 'canopy.a3doc': 'a3doc', 'canopy.qonto': 'Qonto', 'canopy.s3': 'S3', 'canopy.synology': 'Synology NAS', 'canopy.github': 'GitHub repository' };
+export const sourceLabel = (provider: string | undefined) => labels[provider ?? ''] ?? 'the source';
 
 export const when = (iso: string) => new Date(iso).toLocaleString();
 const documents = (count: number) => `${count} ${count === 1 ? 'document' : 'documents'}`;
@@ -57,7 +57,7 @@ export function sourceSyncNote({ source, binding, report, signIn, waiting }: Sou
 }
 
 /** What a **Sync now** did, in a sentence. */
-export function syncOutcomeNote(o: SourceSyncOutcome, label = 'a3doc'): { failed: boolean; text: string } {
+export function syncOutcomeNote(o: SourceSyncOutcome, label = 'the source'): { failed: boolean; text: string } {
   const more = o.pending ? ' More is left; it continues on the next sync.' : '';
   switch (o.outcome) {
     case 'landed': return { failed: false, text: `Synced: new or changed documents arrived.${more}` };

@@ -47,6 +47,7 @@ import {
   type FlowDelivery,
   type LegacyFlow,
 } from '@canopy/scope-drive/spec/model';
+import { sendOnward } from './source-sends.js';
 import { fenceSafe } from './document-ai.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
 import type { DeliveryDetail } from './flow-contract.js';
@@ -464,15 +465,16 @@ async function copy(
   for (let n = 1; n <= 20 && !fileId; n++) {
     name = candidateName(facts.name, n);
     const file = await there.invoke<{ id: string; current_version_id: string | null }>('drive/ensure-file', { folderId: action.folderId, name });
-    const details = await there.invoke<{ origin?: { flowId: string; sourceFileId: string; sourceVersionId?: string | null } | null }>('drive/file-details', { fileId: file.id });
+    const details = await there.invoke<{ atSource?: boolean; origin?: { flowId: string; sourceFileId: string; sourceVersionId?: string | null } | null }>('drive/file-details', { fileId: file.id });
     const ours = details.origin?.flowId === flow.id && details.origin.sourceFileId === facts.fileId;
     if (ours && file.current_version_id && details.origin!.sourceVersionId === facts.versionId) {
-      // The bytes made it on an earlier try; what may not have is the send on to a3doc.
+      // The bytes made it on an earlier try; what may not have is the send on to the space's source.
       const sent = await forward(there, file.id, action.alsoIn);
       return { space: action.space, fileId: file.id, name, already: true, ...filed, ...(sent === null ? {} : { sent }) };
     }
     if (ours) { fileId = file.id; earlier = Boolean(file.current_version_id); }
-    else if (!file.current_version_id && !details.origin) fileId = file.id;
+    // A file whose content is only at the source has no version here, and is not a free name.
+    else if (!file.current_version_id && !details.origin && !details.atSource) fileId = file.id;
   }
   if (!fileId) throw substratError('conflict', `no free name for '${facts.name}' in that folder`);
   // A new file is marked as a flow's copy before its bytes, so its arrival never starts a flow.
@@ -493,20 +495,18 @@ async function copy(
 }
 
 /**
- * A space connected to a3doc files what arrives there, as an upload does. Null when the space
- * has no a3doc to send to. Sending is idempotent here: a request already pending for these bytes
- * is not sent twice, and a3doc refuses a file it already holds, so on a resumed copy (`fresh`
- * false) that refusal means an earlier try got it there.
+ * A connected space passes on what arrives there, as an upload does. Null when there is nowhere to
+ * send it. Sending is idempotent here: a request already pending for these bytes is not sent twice,
+ * and a source that keeps what it was sent refuses a file it already holds, so on a resumed copy
+ * (`fresh` false) that refusal means an earlier try got it there.
  */
 async function forward(there: Scope, fileId: string, alsoIn: string[], fresh = false): Promise<boolean | null> {
-  const { source } = await there.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source');
-  if (source?.provider !== 'canopy.a3doc' || !source.canUpload) return null;
   try {
-    await there.invoke('drive/send-source-file', { fileId, ...(alsoIn.length ? { alsoIn } : {}) });
+    return (await sendOnward(there, fileId, alsoIn)) && true;
   } catch (error) {
     if (fresh || errorCodeOf(error) !== 'conflict') throw error;
+    return true;
   }
-  return true;
 }
 
 const QUESTION_SYSTEM =

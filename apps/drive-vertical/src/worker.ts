@@ -1690,7 +1690,7 @@ app.post('/api/folders/:folderId/content', async (c) => {
   const node = await nodeFor(c.req.raw, env);
   const name = c.req.query('name');
   if (!name) throw new HTTPException(400, { message: 'name is required' });
-  // Other folders an a3doc document is filed in too; refused before anything is written.
+  // Other folders a document is filed in too, where the source allows it; refused before anything is written.
   const alsoIn = c.req.queries('alsoIn') ?? [];
   if (alsoIn.length > 10) throw new HTTPException(400, { message: 'a file can be filed in at most 10 other folders' });
 
@@ -1704,7 +1704,7 @@ app.post('/api/folders/:folderId/content', async (c) => {
     body: () => readBounded(c.req.raw),
     existing: c.req.query('create') === 'only' ? 'refuse' : 'version',
   });
-  // In the app a refused a3doc send fails the request, as it always has; the file is uploaded all the same.
+  // In the app a refused send fails the request, as it always has; the file is uploaded all the same.
   if (outcome.source?.error !== undefined) throw outcome.source.error;
   return c.json(outcome.file, 201);
 });

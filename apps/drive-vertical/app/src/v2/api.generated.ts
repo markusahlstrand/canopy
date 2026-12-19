@@ -539,7 +539,7 @@ export interface DriveClient {
    *
    * `GET /files/{fileId}/details` — `drive/file-details`
    */
-  fileDetails(input: { fileId: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null }>;
+  fileDetails(input: { fileId: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
 
   /**
    * Read the graph claims read from a file
@@ -1034,7 +1034,7 @@ export interface DriveClient {
    *
    * `PATCH /files/{fileId}/details` — `drive/update-file-details`
    */
-  updateFileDetails(input: { fileId: string; description: string; labels: string[]; expectedRevision: number; expectedVersionId?: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null }>;
+  updateFileDetails(input: { fileId: string; description: string; labels: string[]; expectedRevision: number; expectedVersionId?: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
 
   /**
    * Change a project, or its notes

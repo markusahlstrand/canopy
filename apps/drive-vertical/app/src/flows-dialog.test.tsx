@@ -389,6 +389,19 @@ describe('a file’s automation', () => {
     expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith('/files/file/retry-send') && init?.method === 'POST')).toBe(true);
   });
 
+  it('says a file is in Canopy but not on S3, and never names another connector', () => {
+    const send = { state: 'failed' as const, error: "'Scan.pdf' already exists in the bucket", failedAt: null, attempts: 1, provider: 'canopy.s3' };
+    const { container, rerender } = render(<FileAutomation details={{ ...base, send }} onChanged={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('Not sent to S3');
+    expect(screen.getByRole('alert').textContent).toContain('saved in Canopy, but not on S3');
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(container.textContent).not.toMatch(/a3doc|qonto/i);
+    rerender(<FileAutomation details={{ ...base, send: { ...send, state: 'sending', error: null } }} onChanged={() => {}} />);
+    expect(screen.getByRole('status').textContent).toBe('Sending to S3…');
+    rerender(<FileAutomation details={{ ...base, send: { ...send, provider: 'canopy.someone-new' } }} onChanged={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('Not sent to the source');
+  });
+
   it('says when the categories could not be loaded, and lets a person try again', async () => {
     let fail = true;
     vi.stubGlobal('fetch', vi.fn(async (url: string, _init?: RequestInit) => {

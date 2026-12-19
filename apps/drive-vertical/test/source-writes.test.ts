@@ -1,0 +1,476 @@
+/// <reference types="node" />
+/**
+ * Every way a file is written in a space, against every kind of space: an ordinary one, and ones
+ * connected to a3doc, Qonto and an S3 bucket. The drive is the real module on a real scope, the
+ * writers are the app's own, and the S3 space has the connector exactly as `connectors.ts` wires
+ * it. Only the bucket and the platform's relay are fake.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { connectionId, domainEvent, errorCodeOf, instant, moduleId, platformActorId, principalId, scopeId, tenantId, type DomainEvent, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
+import { isConnectorRefusal, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
+import type { ModelHost } from '@substrat-run/vertical-host/model';
+import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
+import { ROLES } from '@canopy/scope-drive/provision';
+import { legacyFlowDefinition, legacyToGraph, type FlowDelivery } from '@canopy/scope-drive/spec/model';
+import { ACCESS, BUCKET, ENDPOINT, FakeS3, SECRET } from '../../../packages/connectors/s3/test/fake-s3';
+import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_RUN_JOB, flowRunJob, type AutomationDeps } from '../src/automation';
+import { connectors } from '../src/connectors';
+import * as directory from '../src/flow-directory';
+import type { DirectorySql } from '../src/space-creation';
+import { mountTextContent, type TextContentRecord } from '../src/text-content';
+import { uploadPreflight, uploadResult, uploadToFolder, type UploadTarget } from '../src/upload';
+import { mountWebdav } from '../src/webdav';
+
+vi.setConfig({ testTimeout: 30_000 });
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const DRIVE = moduleId.parse('@canopy/scope-drive');
+const enc = (text: string) => new TextEncoder().encode(text);
+const KINDS = ['ordinary', 'a3doc', 'qonto', 's3'] as const;
+type Kind = (typeof KINDS)[number];
+const PROVIDERS = { a3doc: 'canopy.a3doc', qonto: 'canopy.qonto', s3: 'canopy.s3' } as const;
+
+interface Send { state: string; error: string | null; attempts: number; provider?: string }
+interface Listed { id: string; name: string; current_version_id: string | null }
+
+/** One install: a `desk` whose flows copy into the space under test, and that space. */
+async function world(kind: Kind, options: { folder?: string; backup?: string[] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'source-writes-')); dirs.push(dir);
+  const clock = { now: Date.parse('2026-12-19T10:00:00.000Z') };
+  const host = new SqliteScopeHost({ dir, clock: () => instant.parse(new Date(clock.now).toISOString()) });
+  host.registerModule(driveModule);
+  const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid());
+  const [desk, s] = [scopeId.parse(ulid()), scopeId.parse(ulid())] as [ScopeId, ScopeId];
+  const people = { [desk]: principalId.parse(ulid()), [s]: principalId.parse(ulid()) } as Record<string, PrincipalId>;
+  const landing = principalId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: 'writes', name: 'Writes' });
+  await host.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
+  await host.provisionBlobStore(staff, { tenantId: t, vertical: 'drive', binding: 'BLOBS' });
+  for (const role of ROLES) await host.admin.defineRole(staff, t, role);
+  for (const id of [desk, s]) {
+    await host.provisionScope(staff, { tenantId: t, scopeId: id, vertical: 'drive' });
+    await host.admin.activateScope(staff, t, id);
+    await host.admin.assignRole(staff, { principalId: people[id]!, roleKey: 'owner', node: { tenantId: t, scopeId: id } });
+  }
+  for (const permission of [DRIVE_PERM.landSource, DRIVE_PERM.write]) await host.admin.grant(staff, { principalId: landing, permission, node: { tenantId: t, scopeId: s }, grantedBy: landing });
+  const me = people[s]!;
+  const scope = await host.getScope(me, t, s), asConnection = await host.getScope(landing, t, s);
+  const mine = await host.attachments(me, t, s), theirs = await host.attachments(landing, t, s);
+  const store = async (fileId: string, name: string, mime: string, body: Uint8Array) =>
+    (await mine.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
+
+  // ── the bucket, and the platform's side of it ──
+  const s3 = new FakeS3(), conn = connectionId.parse(ulid()), state = new Map<string, unknown>();
+  let delivering: string | null = null;
+  const def = connectors.definition('canopy.s3')!;
+  const ctx = {
+    connection: { id: conn, tenantId: t, provider: 'canopy.s3', vertical: 'drive', externalAccountRef: BUCKET, expiresAt: null },
+    secret: { bucket: BUCKET, accessKeyId: ACCESS, secretAccessKey: SECRET, region: 'auto', endpoint: ENDPOINT },
+    fetch: s3.fetch,
+    state: {
+      get: async (key: string) => structuredClone(state.get(key)),
+      put: async (key: string, value: unknown) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
+      list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
+    },
+    scope: { tenantId: t, scopeId: s, operation: 'drive/land-source-change', options: {} as Record<string, unknown> },
+    land: (input: unknown) => asConnection.invoke('drive/land-source-change', input),
+    invoke: (operation: string, input?: unknown) => asConnection.invoke(operation, input),
+    attachments: {
+      upload: async (input: { entity: never; filename: string; contentType: string; body: Uint8Array | { stream: ReadableStream } }) => theirs.upload({
+        ...input, visibility: 'internal', body: input.body instanceof Uint8Array ? input.body : new Uint8Array(await new Response(input.body.stream).arrayBuffer()) }),
+      // As the platform admits it: a delivery reads the attachments of the file its event names, and no
+      // others. The connection itself holds no grant to read.
+      open: async (id: string) => {
+        const opened = delivering ? await mine.open(id) : await theirs.open(id);
+        if (delivering && opened && opened.record.entity.entityId !== delivering) throw new Error('attachment of another file');
+        return opened ? { record: opened.record, contentType: opened.contentType, body: opened.body } : null;
+      },
+    },
+  } as unknown as ScopedConnectionContext;
+  /** One platform call: its state writes stay only if it succeeds. */
+  const call = async <T>(fn: () => Promise<T>) => {
+    const before = structuredClone(state);
+    try { return await fn(); } catch (e) { state.clear(); for (const [k, v] of before) state.set(k, v); throw e; }
+  };
+  const sweep = async () => { for (let i = 0; i < 30; i++) if (!((await call(async () => def.sweep!(ctx))) as { more?: boolean } | undefined)?.more) return; throw new Error('the sweep never ended'); };
+  const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_id, payload FROM _substrat_outbox WHERE type = 's3.files-requested' ORDER BY id" })).rows
+    .map(([id, entityId, payload]) => domainEvent.parse({ id, type: 's3.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: me, entity: { entityType: 'file', entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
+  const settled = new Set<string>();
+  const dispatch = async (event: DomainEvent) => {
+    delivering = event.entity!.entityId;
+    try { await call(async () => def.dispatch!(ctx, event)); } finally { delivering = null; }
+  };
+  /** Deliver what is out, as the relay does: a refusal is final, anything else stays out for the next round. */
+  const deliver = async () => {
+    for (const event of await requests()) {
+      if (settled.has(event.id)) continue;
+      await dispatch(event).then(() => settled.add(event.id), (error: unknown) => { if (isConnectorRefusal(error)) settled.add(event.id); });
+    }
+  };
+  const connect = async () => {
+    if (kind === 'ordinary') return;
+    if (kind === 's3') ctx.scope.options = await def.bind!(ctx, { folder: options.folder ?? '', ...(options.backup ? { backup: options.backup } : {}) });
+    await scope.invoke('drive/record-source', { provider: PROVIDERS[kind], connectionId: conn, account: 'ACME', folder: options.folder ?? '', canUpload: kind !== 'qonto' });
+  };
+
+  // ── the writers ──
+  const target: UploadTarget = { scope, store, afterWrite: async () => {} };
+  const upload = (name: string, text: string, folderId = ROOT_FOLDER_ID, existing: 'version' | 'refuse' | 'keep' = 'version', alsoIn?: string[]) =>
+    uploadToFolder(target, { folderId, name, mime: 'text/plain', body: async () => enc(text), existing, ...(alsoIn ? { alsoIn } : {}) });
+  const app = new Hono();
+  app.onError((e, c) => c.text(e.message, e instanceof HTTPException ? e.status : errorCodeOf(e) === 'conflict' ? 409 : errorCodeOf(e) === 'forbidden' ? 403 : 500));
+  mountTextContent(app, async () => ({
+    getFile: (fileId) => scope.invoke<TextContentRecord>('drive/get-file', { fileId }), upload: store,
+    record: (fileId, blobRef, expectedCurrentVersion) => scope.invoke('drive/record-version', { fileId, expectedCurrentVersion, location: { source: 'blob', blobRef } }),
+    afterWrite: async () => {},
+  }));
+  mountWebdav(app, async () => [{ slug: 'space', name: 'Space', scope: {
+    invoke: (operation, input) => scope.invoke(operation, input), upload: store, open: async (ref) => mine.open(ref), afterWrite: async () => {},
+  } }]);
+  const save = (file: Listed, text: string) => app.request(`/api/files/${file.id}/content?expectedVersion=${file.current_version_id}`, { method: 'PUT', body: text });
+  const dav = (path: string, method: string, body?: string, headers: Record<string, string> = {}) =>
+    app.request(`https://canopy.test/dav/Space/${path.split('/').map(encodeURIComponent).join('/')}`, { method, body, headers: { authorization: `Basic ${btoa('me:pw')}`, ...headers } });
+
+  const db = new DatabaseSync(':memory:');
+  const sql: DirectorySql = { exec: (query, ...values) => { const stmt = db.prepare(query); return stmt.columns().length ? stmt.all(...values) as Record<string, unknown>[] : (stmt.run(...values), []); } };
+  const slugs: Record<string, ScopeId> = { desk, space: s };
+  const deps: AutomationDeps = {
+    directory: () => ({
+      flowsWatching: async (at) => directory.flowsWatching(sql, at), recordOutcome: async (id, outcome) => directory.recordOutcome(sql, id, outcome),
+      lastRun: async (id, at) => directory.lastRun(sql, id, at), markRan: async (id, at, when) => directory.markRan(sql, id, at, when),
+      importFlow: async (input) => directory.importFlow(sql, input), slugOf: async (at) => Object.keys(slugs).find((slug) => slugs[slug] === at) ?? null,
+    }),
+    ownerScope: (n) => host.getScope(people[n.scopeId]!, t, scopeId.parse(n.scopeId)),
+    ownerPrincipal: async (n) => people[n.scopeId] ?? null, principalIn: async (n) => people[n.scopeId] ?? null,
+    scopeAs: (n, p) => host.getScope(principalId.parse(p), t, scopeId.parse(n.scopeId)),
+    bytesAs: async (n, p) => {
+      const a = await host.attachments(principalId.parse(p), t, scopeId.parse(n.scopeId));
+      return { open: (ref) => a.open(ref), upload: (input) => a.upload({ ...input, visibility: 'internal', body: input.body as Uint8Array }) };
+    },
+    spaceBySlug: async (_t, slug) => slugs[slug] ?? null, queueLabel: async () => {},
+    start: async (n, job, instance, payload) => { await host.startJobRun(t, scopeId.parse(n.scopeId), { moduleId: DRIVE, job, instance, payload }); },
+    model: () => ({ host: { run: vi.fn(), status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: {} as never }),
+    now: () => clock.now,
+  };
+  host.registerJob(DRIVE, AUTOMATION_JOB, automationJob(deps));
+  host.registerJob(DRIVE, FLOW_RUN_JOB, flowRunJob(deps));
+  /** A flow's copy of a new desk file into the space: what it says it did. */
+  const flowCopy = async (name: string, text: string, folderId = ROOT_FOLDER_ID, alsoIn: string[] = []) => {
+    const flow = directory.saveFlow(sql, {
+      id: ulid(), name: `Copy ${name}`, enabled: true, author: 'me', authorSub: 'me', now: new Date(clock.now).toISOString(), scopes: { watch: [desk], write: [s] },
+      graph: legacyToGraph(legacyFlowDefinition.parse({ trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'name', op: 'contains', value: name }], actions: [{ type: 'copy', space: 'space', folderId, alsoIn }] }), 'desk'),
+    }, true);
+    if ('error' in flow) throw new Error(flow.error);
+    const there = await host.getScope(people[desk]!, t, desk), bytes = await host.attachments(people[desk]!, t, desk);
+    await uploadToFolder({ scope: there, afterWrite: async () => {}, store: async (fileId, filename, contentType, body) =>
+      (await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename, contentType, visibility: 'internal', body })).id },
+    { folderId: ROOT_FOLDER_ID, name, mime: 'text/plain', body: async () => enc(text), existing: 'version' });
+    for (let round = 0; round < 4; round++) {
+      await deps.start({ tenantId: t, scopeId: desk }, AUTOMATION_JOB, DISPATCH_INSTANCE, { tenantId: t, scopeId: desk });
+      await host.runDueJobs(t, desk);
+      clock.now += 60 * 60_000;
+    }
+    return (await there.invoke<{ deliveries: FlowDelivery[] }>('drive/flow-deliveries', { flowId: flow.id })).deliveries[0];
+  };
+
+  const list = async (folderId: string = ROOT_FOLDER_ID) => (await scope.invoke<{ entries: Listed[] }>('drive/list-folder', { folderId })).entries;
+  const send = async (fileId: string) => (await scope.invoke<{ send: Send | null }>('drive/file-details', { fileId })).send;
+  const versions = async (fileId: string) => Number((await host.admin.queryScope(staff, t, s, { sql: `SELECT COUNT(*) FROM drive_file_versions WHERE file_id = '${fileId}'` })).rows[0]![0]);
+  const text = async (fileId: string) => {
+    const { version } = await scope.invoke<{ version: { blob_ref: string } | null }>('drive/get-file', { fileId });
+    return version ? new Response((await mine.open(version.blob_ref))!.body as BodyInit).text() : null;
+  };
+  const folderAt = async (path: string) => (await scope.invoke<{ id: string }>('drive/folder-by-path', { path })).id;
+  const downloads = () => s3.calls.filter((c) => c.method === 'GET' && c.key).length;
+  const puts = () => s3.calls.filter((c) => c.method === 'PUT').length;
+  /** Deliver and sync, twice: the second pass must find nothing left to do. */
+  const settle = async () => { await deliver(); await sweep(); await deliver(); await sweep(); };
+  return { scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, dispatch, target, store };
+}
+
+describe('a write in an S3 space reaches the bucket', () => {
+  /**
+   * The file is in the bucket once, adopted: the same row, no extra version, nothing downloaded back.
+   * Canopy's own copy is looked at only where it is meant to stay (`copied`: a backup folder).
+   */
+  async function arrived(w: Awaited<ReturnType<typeof world>>, fileId: string, key: string, content: string, versions = 1, copied = true) {
+    await w.settle();
+    expect(w.s3.text(key)).toBe(content);
+    expect(w.downloads()).toBe(0);
+    expect(await w.send(fileId)).toBeNull();
+    if (copied) expect(await w.text(fileId)).toBe(content);
+    expect(await w.versions(fileId)).toBe(versions);
+  }
+
+  it.each([['a backup folder', ['Docs'], true], ['a folder outside the backups', ['Other'], false]] as const)('uploads, then a new version, in %s', async (_where, backup, copied) => {
+    const w = await world('s3', { backup: [...backup] });
+    w.s3.put('Docs/', '');
+    await w.connect(); await w.sweep();
+    const docs = await w.folderAt('Docs');
+    const first = await w.upload('Scan.txt', 'one', docs);
+    expect(first.source).toEqual({ provider: 'canopy.s3', sent: true, alsoIn: [] });
+    expect(await w.send(first.file.id)).toMatchObject({ state: 'sending', provider: 'canopy.s3' });
+    await arrived(w, first.file.id, 'Docs/Scan.txt', 'one', 1, copied);
+    const second = await w.upload('Scan.txt', 'two', docs);
+    expect(second.file.id).toBe(first.file.id);
+    await arrived(w, first.file.id, 'Docs/Scan.txt', 'two', 2, copied);
+    expect(await w.list(docs)).toHaveLength(1);
+  });
+
+  it('writes below the bound folder of the bucket, in a folder below the root', async () => {
+    const w = await world('s3', { folder: 'family' });
+    w.s3.put('family/Papers/2026/old.txt', 'old');
+    await w.connect(); await w.sweep();
+    const before = w.downloads();
+    const year = await w.folderAt('Papers/2026');
+    const { file } = await w.upload('New.txt', 'new', year);
+    await w.settle();
+    expect(w.s3.text('family/Papers/2026/New.txt')).toBe('new');
+    expect(w.downloads()).toBe(before);
+    expect((await w.list(year)).map((f) => f.name).sort()).toEqual(['New.txt', 'old.txt']);
+    expect(await w.send(file.id)).toBeNull();
+  });
+
+  it('keeps one file for a name with accents and spaces, however it is typed', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const name = 'Año nuevo – café & más.txt';
+    const first = await w.upload(name.normalize('NFD'), 'one');
+    await arrived(w, first.file.id, name.normalize('NFC'), 'one');
+    const second = await w.upload(name.normalize('NFC'), 'two');
+    const third = await w.upload(name.normalize('NFD'), 'three');
+    expect([second.file.id, third.file.id]).toEqual([first.file.id, first.file.id]);
+    await arrived(w, first.file.id, name.normalize('NFC'), 'three', 3);
+    expect([...w.s3.objects.keys()]).toEqual([name.normalize('NFC')]);
+    // One the bucket already holds decomposed keeps its key: the same object is written, not a twin.
+    w.s3.put('Résumé.txt'.normalize('NFD'), 'theirs');
+    await w.sweep();
+    const held = (await w.list()).find((f) => f.name.startsWith('R'))!;
+    expect((await w.upload('Résumé.txt'.normalize('NFC'), 'mine')).file.id).toBe(held.id);
+    await w.settle();
+    expect(w.s3.text('Résumé.txt'.normalize('NFD'))).toBe('mine');
+    expect(w.s3.objects.size).toBe(2);
+  });
+
+  it('sends an online save', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Notes.md', 'one');
+    await w.settle();
+    expect((await w.save(file, 'two')).status).toBe(201);
+    await arrived(w, file.id, 'Notes.md', 'two', 2);
+  });
+
+  it('sends what WebDAV writes, with the empty file Finder makes first', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    expect((await w.dav('Finder.txt', 'PUT', '')).status).toBe(201);
+    expect((await w.dav('Finder.txt', 'PUT', 'real')).status).toBe(204);
+    const [file] = await w.list();
+    await arrived(w, file!.id, 'Finder.txt', 'real', 2);
+    // Only the newest content was written: the empty one was replaced before it left.
+    expect(w.puts()).toBe(1);
+  });
+
+  it('replaces its own first object when the second save comes before the sync has seen it', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Quick.txt', 'one');
+    const [first] = await w.requests();
+    // The first write reached the bucket, and the second save came in before its outcome was noted.
+    await w.upload('Quick.txt', 'two');
+    await w.ctx.invoke('drive/source-write-journal', { key: `s3:send:${file.id}`, value: { attachmentId: (first!.payload as { files: { attachmentId: string }[] }).files[0]!.attachmentId, error: null } });
+    w.s3.put('Quick.txt', 'one');
+    await arrived(w, file.id, 'Quick.txt', 'two', 2);
+  });
+
+  it('sends a flow\'s copy, and a restored version', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    expect(await w.flowCopy('Invoice.txt', 'copied')).toMatchObject({ state: 'done', detail: { done: { 'action-1': { sent: true } } } });
+    const [file] = await w.list();
+    await arrived(w, file!.id, 'Invoice.txt', 'copied');
+    const original = file!.current_version_id;
+    await w.upload('Invoice.txt', 'edited');
+    await w.settle();
+    await w.scope.invoke('drive/restore-version', { fileId: file!.id, versionId: original });
+    await arrived(w, file!.id, 'Invoice.txt', 'copied', 3);
+  });
+
+  it('writes nothing for a delivery that comes late: old bytes never replace newer ones', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Late.txt', 'one');
+    const [old] = await w.requests();
+    await w.upload('Late.txt', 'two');
+    await w.settle();
+    const puts = w.puts();
+    await w.dispatch(old!);
+    for (const event of await w.requests()) await w.dispatch(event);
+    expect(w.puts()).toBe(puts);
+    await arrived(w, file.id, 'Late.txt', 'two', 2);
+  });
+});
+
+describe('a send that fails', () => {
+  it('says the file is not on the storage, and a retry sends it once', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Scan.txt', 'mine');
+    w.s3.deny = true;
+    await w.deliver();
+    const failed = await w.send(file.id);
+    expect(failed).toMatchObject({ state: 'failed', attempts: 1, provider: 'canopy.s3' });
+    expect(failed!.error).toBeTruthy();
+    expect(failed!.error).not.toMatch(/a3doc|qonto/i);
+    w.s3.deny = false;
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    expect(await w.send(file.id)).toMatchObject({ state: 'sending', error: null });
+    await w.settle();
+    expect(w.s3.text('Scan.txt')).toBe('mine');
+    expect(await w.send(file.id)).toBeNull();
+    expect(await w.list()).toHaveLength(1);
+    expect(await w.versions(file.id)).toBe(1);
+    expect(w.downloads()).toBe(0);
+  });
+
+  it('never overwrites a file the space had not seen: both are kept and the sync goes on', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs'); w.s3.put('Zebra.txt', 'after');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.deliver();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    await w.deliver();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    await w.sweep();
+    // The storage's file is shown, the person's is a version of it, and nothing after it was held up.
+    expect((await w.list()).map((f) => f.name).sort()).toEqual(['Report.txt', 'Zebra.txt']);
+    expect(await w.text(file.id)).toBe('theirs');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('version history') });
+    await expect(w.scope.invoke('drive/retry-source-send', { fileId: file.id })).rejects.toThrow('version history');
+    await w.scope.invoke('drive/restore-version', { fileId: file.id, versionId: file.current_version_id });
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('mine');
+    expect(await w.send(file.id)).toBeNull();
+  });
+
+  it('keeps the person\'s version when the taken name is outside the backups, and a retry still overwrites nothing', async () => {
+    const w = await world('s3', { backup: ['Other'] });
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.settle();
+    expect(await w.text(file.id)).toBe('mine');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
+  });
+
+  it('forgets what was on its way when the space leaves the storage', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Scan.txt', 'mine');
+    await w.scope.invoke('drive/clear-source');
+    expect(await w.send(file.id)).toBeNull();
+    await w.deliver();
+    expect(w.puts()).toBe(0);
+  });
+});
+
+describe('a file whose content is only on the storage', () => {
+  it('is never taken for an empty one by "New", the assistant, a flow or WebDAV', async () => {
+    const w = await world('s3', { backup: ['Other'] });
+    w.s3.put('Deed.txt', 'the only copy');
+    await w.connect(); await w.sweep();
+    const [deed] = await w.list();
+    expect(deed!.current_version_id).toBeNull();
+    await expect(w.upload('Deed.txt', '', ROOT_FOLDER_ID, 'refuse')).rejects.toThrow('already');
+    await expect(w.upload('Deed.txt', 'assistant', ROOT_FOLDER_ID, 'keep')).rejects.toThrow('already exists here');
+    expect((await w.dav('Deed.txt', 'PUT', 'saved blind')).status).toBe(409);
+    expect((await w.dav('Deed.txt', 'COPY', undefined, { destination: 'https://canopy.test/dav/Space/Copy.txt' })).status).toBe(501);
+    expect(await w.flowCopy('Deed.txt', 'from a flow')).toMatchObject({ state: 'done', detail: { done: { 'action-1': { name: 'Deed (2).txt' } } } });
+    await w.settle();
+    expect(w.s3.text('Deed.txt')).toBe('the only copy');
+    expect(w.s3.text('Deed (2).txt')).toBe('from a flow');
+  });
+});
+
+describe('files uploaded before the drive sent them', () => {
+  it('the next sync sends those written since the space was connected, and only those', async () => {
+    const w = await world('s3');
+    const { file: before } = await w.upload('From before.txt', 'ordinary');
+    // What the old upload left in a connected space: a version newer than the connection, with no
+    // request behind it. Written while nothing was connected, with the clock ahead of the connection.
+    w.clock.now += 10_000;
+    const { file: stranded } = await w.upload('Stranded.txt', 'mine');
+    w.clock.now -= 5_000;
+    await w.connect();
+    w.clock.now += 10_000;
+    expect(await w.requests()).toHaveLength(0);
+    await w.sweep(); await w.settle();
+    expect(w.s3.text('Stranded.txt')).toBe('mine');
+    expect(await w.send(stranded.id)).toBeNull();
+    expect(w.s3.text('From before.txt')).toBeUndefined();
+    expect(await w.send(before.id)).toBeNull();
+    // Uploaded again under its name, the older one goes too.
+    expect((await w.upload('From before.txt', 'again')).file.id).toBe(before.id);
+    await w.settle();
+    expect(w.s3.text('From before.txt')).toBe('again');
+  });
+});
+
+describe('no message names a connector the space is not connected to', () => {
+  const NAMES: Record<Kind, RegExp> = { ordinary: /a3doc|qonto|\bs3\b|bucket/i, a3doc: /qonto|\bs3\b|bucket/i, qonto: /a3doc|\bs3\b|bucket/i, s3: /a3doc|qonto/i };
+  it.each(KINDS)('in an %s space, through every write path', async (kind) => {
+    const w = await world(kind);
+    const said: string[] = [];
+    const say = (value: unknown) => said.push(value instanceof Error ? value.message : JSON.stringify(value) ?? '');
+    const tried = async <T>(work: Promise<T>) => { try { const value = await work; say(value); return value; } catch (error) { say(error); return undefined; } };
+    const box = (await w.scope.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Box' })).id;
+    const { file: early } = await w.upload('Early.txt', 'one');
+    w.clock.now += 1000;
+    await w.connect();
+    for (const existing of ['version', 'refuse', 'keep'] as const) for (const name of ['Early.txt', `New ${existing}.txt`]) {
+      const outcome = await tried(w.upload(name, 'two', box === ROOT_FOLDER_ID ? box : ROOT_FOLDER_ID, existing, existing === 'version' ? [box] : undefined));
+      if (outcome) {
+        const { source } = uploadResult(outcome);
+        expect(source?.provider).toBe(kind === 'ordinary' || !outcome.wrote ? undefined : PROVIDERS[kind]);
+        if (outcome.source?.error !== undefined) say(outcome.source.error);
+        expect(outcome.source?.error).toBeUndefined();
+      }
+    }
+    await tried(uploadPreflight(w.scope, { folderId: ROOT_FOLDER_ID }));
+    await tried(uploadPreflight(w.scope, { folderId: ROOT_FOLDER_ID, alsoIn: [box] }));
+    const current = (await w.scope.invoke<{ file: Listed }>('drive/get-file', { fileId: early.id })).file;
+    for (const response of [await w.save(current, 'saved'), await w.dav('Dav.txt', 'PUT', 'new'), await w.dav('Dav.txt', 'PUT', 'again'), await w.dav('Early.txt', 'PUT', 'again'),
+      await w.dav('Early.txt', 'COPY', undefined, { destination: 'https://canopy.test/dav/Space/Dav.txt' })]) say(await response.text());
+    await tried(w.scope.invoke('drive/restore-version', { fileId: early.id, versionId: early.current_version_id }));
+    const copied = await w.flowCopy('Flow.txt', 'copied', ROOT_FOLDER_ID, [box]);
+    say(copied);
+    expect(copied!.state).toBe(kind === 'qonto' ? 'failed' : 'done');
+    if (kind === 's3') { w.s3.deny = true; await w.deliver(); }
+    for (const file of await w.list()) {
+      say(await w.send(file.id));
+      for (const operation of ['drive/retry-source-send', 'drive/send-source-file', 'drive/send-s3-file']) await tried(w.scope.invoke(operation, { fileId: file.id }));
+    }
+    const providerIds = /canopy\.(a3doc|qonto|s3)/g;
+    for (const sentence of said) {
+      for (const [, named] of sentence.matchAll(providerIds)) expect(named).toBe(kind);
+      expect(sentence.replace(providerIds, '')).not.toMatch(NAMES[kind]);
+    }
+    expect(said.length).toBeGreaterThan(15);
+  });
+});
