@@ -345,8 +345,8 @@ export function List({
       dialog.open(action as Mode, from);
     }
   }
-  const events = useRef({ can, moveTo, setSort, sort, openRow, openId, panel, touch, selected: selection.length });
-  events.current = { can, moveTo, setSort, sort, openRow, openId, panel, touch, selected: selection.length };
+  const events = useRef({ can, moveTo, setSort, sort, openRow, openId, panel, touch, select, selected: selection.length });
+  events.current = { can, moveTo, setSort, sort, openRow, openId, panel, touch, select, selected: selection.length };
 
   // The header cycles up, down and off. Here Name starts up, Modified starts newest first, and neither is ever off.
   const refocus = useRef(false);
@@ -400,11 +400,17 @@ export function List({
     const keyed = (e: KeyboardEvent) => {
       byBox.current = e.key === ' ';
       // Escape closes the panel at once from a row, though that row is also the one selected.
-      const { panel, openId, selected } = events.current;
-      if (e.key !== 'Escape' || !openId || selected > 1 || !(e.composedPath()[0] instanceof HTMLTableRowElement)) return;
+      const { panel, openId, selected, select } = events.current;
+      if (e.key !== 'Escape' || !openId) return;
+      const path = e.composedPath();
+      const onRow = path[0] instanceof HTMLTableRowElement;
+      // Several picked are cleared first. The element does that from a row, but not from a row's checkbox.
+      const onBox = path.some((n) => (n as Element).tagName === 'WA-CHECKBOX');
+      if (selected > 1 ? !onBox : !onRow) return;
       e.preventDefault();
       e.stopPropagation();
-      panel.close();
+      if (selected > 1) select([]);
+      else panel.close();
     };
     el.addEventListener('click', clicked, true);
     el.addEventListener('keydown', keyed, true);

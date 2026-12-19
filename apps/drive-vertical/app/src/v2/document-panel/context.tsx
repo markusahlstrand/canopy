@@ -34,7 +34,8 @@ type Panel = {
   /** The open document's own entry in `sources`. */
   current?: DocSource;
   open: (source: DocSource, among?: DocSource[], from?: HTMLElement | null) => void;
-  close: () => void;
+  /** `gone`: the document is no more, so there is nothing to ask about. */
+  close: (gone?: unknown) => void;
   /** A list's files, taken as the ones to step between if the open document is one of them (after a reload). */
   offer: (files: DocSource[]) => void;
   /** Beside the page, or over all of it. Narrow windows always cover the screen. */
@@ -71,6 +72,8 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
   const target = useMemo(() => readTarget(query), [query.toString()]);
   const [among, setAmong] = useState<DocSource[]>([]);
   const opener = useRef<{ element: HTMLElement | null; key: string }>({ element: null, key: '' });
+  // The key of a document closed because it is no more: its own row is about to go too.
+  const removed = useRef('');
   const key = target && linkKey(target);
 
   const [mode, keepMode] = useState(storedMode);
@@ -90,14 +93,18 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
   const open = useCallback<Panel['open']>((source, set, from) => {
     const before = readTarget(readLocation().query);
     const opened = !!before;
-    if (before && !sameTarget(before, source) && !mayLeave()) return;
+    // Another version or fact of the same file keeps the sections, and a form in them.
+    if (before && linkKey(before) !== linkKey(source) && !mayLeave()) return;
     opener.current = opened && !from ? opener.current : { element: from ?? null, key: linkKey(source) };
     setAmong(set ?? [source]);
     const next = withTarget(here(), source);
     if (next !== here()) setAddress(next, opened, opened ? history.state : { [arrived]: true });
   }, []);
-  const close = useCallback(() => {
-    if (!mayLeave()) return;
+  const close = useCallback<Panel['close']>((gone) => {
+    // Buttons pass their event here, so only `true` means gone.
+    if (gone !== true && !mayLeave()) return;
+    const shown = readTarget(readLocation().query);
+    removed.current = gone === true && shown ? linkKey(shown) : '';
     // An entry this panel made is stepped back out of, so Back is not left with a panel that is gone.
     if (history.state?.[arrived]) history.back();
     else setAddress(withTarget(here(), null), true);
@@ -109,9 +116,22 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
     if (was.current && !key) {
       setAmong([]);
       const { element, key: wanted } = opener.current;
-      const link = element?.isConnected
-        ? element
-        : Array.from(document.querySelectorAll<HTMLElement>('[data-doc-link]')).find((e) => e.dataset.docLink === wanted);
+      const gone = removed.current;
+      removed.current = '';
+      const links = () => Array.from(document.querySelectorAll<HTMLElement>('[data-doc-link]'));
+      let link: HTMLElement | undefined;
+      if (gone) {
+        // The next one in the list that stays, or else the one before.
+        // By where they are on screen: after a re-sort the table keeps its cells in the order it made them.
+        const shown = links()
+          .filter((e) => e.getClientRects().length)
+          .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+        const at = shown.findIndex((e) => e.dataset.docLink === gone);
+        link = [...shown.slice(at + 1), ...shown.slice(0, Math.max(at, 0)).reverse()].find(
+          (e) => e.dataset.docLink !== gone,
+        );
+        link ??= document.getElementById('page') ?? undefined;
+      } else link = element?.isConnected ? element : links().find((e) => e.dataset.docLink === wanted);
       requestAnimationFrame(() => link?.focus({ preventScroll: true }));
     }
     was.current = key;

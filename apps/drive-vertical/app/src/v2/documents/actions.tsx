@@ -7,7 +7,9 @@ import { Confirm, ReadError, SidePanel } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { Pages } from './pages';
 import { useWrite } from './write';
-import { navigate } from '../route';
+import { navigate, readLocation } from '../route';
+import { readTarget } from '../document-panel/address';
+import { useDocPanel } from '../document-panel/context';
 import { base, url } from './links';
 import { Menu, type MenuItem } from './menu';
 import { AccessPanel } from './access';
@@ -221,6 +223,7 @@ function leave(space: Space, item: Item) {
 }
 function Trash({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
   const { run, busy, status } = useWrite(space);
+  const panel = useDocPanel();
   if (!('folder_id' in item)) return null;
   return (
     <Confirm
@@ -235,6 +238,9 @@ function Trash({ space, item, close }: Omit<Props, 'can'> & { close: () => void 
           () => {
             leave(space, item);
             close();
+            // Read now, not when this was drawn: Back may have closed the panel while the write was out.
+            const shown = readTarget(readLocation().query);
+            if (shown?.space === space.site.slug && shown.fileId === item.id) panel?.close(true);
           },
         )
       }
