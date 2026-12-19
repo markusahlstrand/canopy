@@ -231,6 +231,22 @@ describe('a proxy that asks the storage with a GET for what it can cache', () =>
   };
   const named = async (w: Awaited<ReturnType<typeof space>>, name: string) => (await w.list()).find((f) => f.name === name)!;
 
+  it.each(BACKUPS)('that also packs what it sends on changes nothing: files are read, replaced, renamed, moved and deleted, %s', async (_what, backup) => {
+    const w = await space([...backup]);
+    w.s3.proxy = { files: /\.(pdf|jpg)$/, packs: true };
+    for (const name of ['a.pdf', 'b.pdf', 'c.pdf']) w.s3.put(name, `text of ${name}`);
+    await w.settle();
+    const a = await named(w, 'a.pdf'), b = await named(w, 'b.pdf'), c = await named(w, 'c.pdf');
+    expect(await w.text(a.id)).toBe(backup.length ? 'text of a.pdf' : null);
+    const read = w.downloads();
+    await w.settle();
+    expect(w.downloads()).toBe(read);
+    if (backup.length) { await w.upload('a.pdf', 'newer'); await w.deliver(); expect([await w.send(a.id), w.s3.text('a.pdf')]).toEqual([null, 'newer']); }
+    await w.invoke('rename-file', { fileId: a.id, name: 'z.pdf' }); await w.ask.move(b.id); await w.ask.delete(c.id);
+    await w.settle();
+    expect([w.keys(), await w.names(), await w.changes()]).toEqual([['Docs/b.pdf', 'Docs/x.txt', 'z.pdf'], ['Docs/b.pdf', 'Docs/x.txt', 'z.pdf'], []]);
+  });
+
   it.each(BACKUPS)('renames, moves, deletes, uploads and replaces, %s', async (_what, backup) => {
     const w = await proxied({ 'a.pdf': 'a', 'b.pdf': 'b', 'c.pdf': 'c', 'Docs/': '', 'empty.pdf': '' }, [...backup]);
     const a = await named(w, 'a.pdf'), b = await named(w, 'b.pdf'), c = await named(w, 'c.pdf'), empty = await named(w, 'empty.pdf');

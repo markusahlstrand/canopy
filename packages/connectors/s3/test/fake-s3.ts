@@ -40,9 +40,10 @@ export class FakeS3 {
    * A proxy in front, which fetches what it can cache itself: a HEAD or GET for a key that matches
    * reaches the storage as a GET without `Range` or any condition. The storage checks signatures, so
    * a HEAD, or a GET that signed one of those headers, is refused. `age`: it answers from its cache.
-   * `signs`: it also changes a header that has to be signed, so that no read gets through.
+   * `packs`: it packs what it sends on and marks the ETag with it, without S3's request id; the bytes
+   * are as `fetch` unpacks them. `signs`: it also changes a header that has to be signed, so that no read gets through.
    */
-  proxy: { files: RegExp; age?: number; signs?: true | undefined } | null = null;
+  proxy: { files: RegExp; age?: number; packs?: true; signs?: true | undefined } | null = null;
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
   /** The proxy dropped the sign that a read is only a look at the object. */
@@ -90,6 +91,11 @@ export class FakeS3 {
     this.looking = false;
     const out = new Headers(answer.headers);
     if (this.proxy.age && answer.ok) out.set('age', String(this.proxy.age));
+    const own = out.get('etag');
+    if (this.proxy.packs && answer.ok && own) {
+      out.set('etag', own.replace(/"$/, '-gzip"')); out.set('content-encoding', 'gzip');
+      for (const name of ['content-length', 'content-range', 'x-amz-request-id']) out.delete(name);
+    }
     return new Response(asked === 'HEAD' ? null : answer.body, { status: answer.status, headers: out });
   };
 

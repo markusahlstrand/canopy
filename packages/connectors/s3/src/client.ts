@@ -251,6 +251,13 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       // A create-only write's 412 is the answer itself, whether or not a body explains it.
       ?? (res.status === 412 ? new S3Error(412, 'PreconditionFailed', 'The storage answered 412 (PreconditionFailed).') : new NotStorageError(res.status));
   }
+  /** The ending a proxy that packs an answer may give its ETag: `"abc"` goes out as `"abc-gzip"`. */
+  const PACKED = /--?(gzip|br|zstd|deflate)$/;
+  /** Is the answer's ETag `etag`, the object's own, as it is or marked as packed on a packed answer? */
+  function hasTag(res: Response, etag: string): boolean {
+    const own = unquote(header(res, 'etag') ?? '');
+    return own === etag || (!!header(res, 'content-encoding') && PACKED.test(own) && own.replace(PACKED, '') === etag);
+  }
   /** Gone is S3's `NoSuchKey`, never a bare 404: a tunnel whose service is down answers that too. */
   const isGone = (e: Error) => e instanceof S3Error && e.code === 'NoSuchKey';
 
@@ -262,8 +269,7 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
    */
   function isListed(res: Response, length: number, object: { etag?: string; size: number; lastModified?: string | null }): boolean {
     if (length === object.size) return true;
-    const etag = unquote(header(res, 'etag') ?? '');
-    if (etag && object.etag) return etag === object.etag;
+    if (unquote(header(res, 'etag') ?? '') && object.etag) return hasTag(res, object.etag);
     // The header has whole seconds, the listing may have more.
     const at = Date.parse(header(res, 'last-modified') ?? '');
     if (object.lastModified && Math.abs(at - Date.parse(object.lastModified)) < 1000) return true;
@@ -298,15 +304,18 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
     if (Number(header(res, 'age') ?? 0) > 0) {
       throw new NotStorageError(res.status, 'Something in front of the storage, such as a proxy, answered with an earlier copy of this file, so Canopy could not check it. Turn caching off there for the storage’s address.');
     }
-    const etag = unquote(header(res, 'etag') ?? ''), lastModified = isoOrNull(header(res, 'last-modified'));
-    const told = /\/(\d+)$/.exec(header(res, 'content-range') ?? '')?.[1]
-      ?? (res.status === 206 || header(res, 'content-encoding') ? null : header(res, 'content-length'));
+    let etag = unquote(header(res, 'etag') ?? '');
+    const lastModified = isoOrNull(header(res, 'last-modified')), packed = !!header(res, 'content-encoding');
+    // An ETag that may be the packed answer's own: the listing has the object's.
+    const told = packed && PACKED.test(etag) ? null : /\/(\d+)$/.exec(header(res, 'content-range') ?? '')?.[1]
+      ?? (res.status === 206 || packed ? null : header(res, 'content-length'));
     let size = told === null ? NaN : Number(told);
     if (Number.isNaN(size)) {
       // Packed on its way: only the listing has the object's own size, and it must be of this version.
       const object = await listed(key);
-      if (!object || (etag && object.etag && etag !== object.etag)) throw new NotStorageError(res.status, 'The storage gave two different answers about this file; trying again');
+      if (!object || (etag && object.etag && !hasTag(res, object.etag))) throw new NotStorageError(res.status, 'The storage gave two different answers about this file; trying again');
       size = object.size;
+      if (object.etag) etag = object.etag;
     }
     return { size, etag, lastModified, contentType: header(res, 'content-type'), meta: metaOf(res, metaKeys) };
   }
@@ -358,11 +367,12 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
         throw e;
       }
       // The condition may never have reached the storage, so the answer's own ETag has the last word.
-      const etag = unquote(header(res, 'etag') ?? '');
-      if (ifMatch && etag && etag !== ifMatch) {
+      if (ifMatch && unquote(header(res, 'etag') ?? '') && !hasTag(res, ifMatch)) {
         await drop(res);
         // Changed since it was listed, or a login page with an ETag of its own.
-        if (header(res, 'x-amz-request-id') || (await listed(key))?.etag === etag) return null;
+        if (header(res, 'x-amz-request-id')) return null;
+        const now = await listed(key);
+        if (now?.etag && hasTag(res, now.etag)) return null;
         throw new NotStorageError(res.status);
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
