@@ -14,11 +14,49 @@ export type Mock = {
   /** Writes wait for this before they answer. */
   hold?: Promise<void>;
   /** Per folder id. */
-  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string }[]>;
+  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string; source?: string }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
   /** Writes to these ids are refused. */
   refuse?: string[];
+  /** Files that were there and are no more. */
+  gone?: string[];
+  /** What the source is being asked to change. A test edits it as the source would. */
+  changes?: Change[];
+  /** Per folder id: what it holds at any depth. */
+  contents?: Record<string, { files: number; folders: number; copies: number; objects: number }>;
+  trash?: { id: string; name: string; current_version_id?: string }[];
+  /** The file page's last send to the source. */
+  send?: { state: string; error: string | null; attempts: number };
 };
+export type Change = {
+  id: string;
+  op: 'create-folder' | 'rename' | 'move' | 'delete';
+  kind: 'file' | 'folder';
+  entityId: string | null;
+  parentId: string;
+  toParentId: string | null;
+  name: string;
+  newName: string | null;
+  at: string;
+  state: 'sending' | 'failed';
+  error: string | null;
+  taken: boolean;
+  canRetry: boolean;
+};
+export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Change => ({
+  id: 'c-' + over.op + '-' + over.name,
+  kind: 'file',
+  entityId: 'f1',
+  parentId: 'docs',
+  toParentId: null,
+  newName: null,
+  at: '2026-06-20T10:00:00Z',
+  state: 'sending',
+  error: null,
+  taken: false,
+  canRetry: over.state === 'failed',
+  ...over,
+});
 export const sampleFiles = [
   { id: 'f1', name: 'Roof estimate.pdf', updated_at: '2026-06-14T12:00:00Z', pinned_name: 'Kitchen roof' },
   { id: 'f2', name: 'Garden sketch.png', updated_at: '2026-06-12T12:00:00Z' },
@@ -38,6 +76,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     if (file.startsWith('bad')) return r.fulfill({ status: 500, json: { detail: 'The store refused this file' } });
     return r.fulfill({ json: { id: 'new-' + log.uploads.length, name: file, folder_id: 'docs' } });
   });
+  const nameOf = (id: string) => Object.values(mock.folders ?? {}).flat().find((f) => f.id === id)?.name ?? 'Invoices';
   const sourceJson = () => ({
     source: source ? { connectionId: 'c1', account: 'studio@example.com', folder: 'Shared', canUpload: false, ...source } : null,
     ...(signIn ? { signIn: {}, waiting: 2 } : {}),
@@ -46,7 +85,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
   await page.route('**/api/source', (r) => r.fulfill({ json: sourceJson() }));
   await page.route('**/api/folders/*/metadata', (r) => {
     const id = r.request().url().split('/folders/')[1]!.split('/')[0]!;
-    return r.fulfill({ json: { id, canWrite: writable, path: id === 'root' ? '' : 'Invoices' } });
+    return r.fulfill({ json: { id, canWrite: writable, path: id === 'root' ? '' : nameOf(id) } });
   });
   const listed = (operation: 'folders' | 'files', folder: string, input: any) => {
     if (operation === 'folders') {
@@ -54,7 +93,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
       const rows = all.map((f) => ({ parent_id: folder, path: (folder === 'root' ? '' : 'Invoices/') + f.name, ...f }));
       return input?.order === 'desc' ? rows.reverse() : rows;
     }
-    const files = (mock.files ?? { docs: sampleFiles })[folder] ?? [];
+    const files = (mock.files ?? ({ docs: sampleFiles } as NonNullable<Mock['files']>))[folder] ?? [];
     const key = input?.sort === 'updated_at' ? 'updated_at' : 'name';
     return [...files]
       .sort((a, b) => {
@@ -63,6 +102,12 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
         return (x < y ? -1 : x > y ? 1 : 0) * (input?.order === 'desc' ? -1 : 1);
       })
       .map((f) => ({ folder_id: folder, ...f }));
+  };
+  const fileNow = (id: string) => {
+    for (const folder of mock.files ? Object.keys(mock.files) : ['docs']) {
+      const file = listed('files', folder, {}).find((f) => 'id' in f && f.id === id);
+      if (file) return { state: 'live', ...file } as Record<string, unknown>;
+    }
   };
   // A folder opened in place is read directly, a page at a time.
   await page.route(/\/api\/folders\/[^/]+\/(folders|files)(\?.*)?$/, async (r) => {
@@ -80,16 +125,37 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
       headers: end < all.length ? { Link: `<${url.pathname}${url.search}>; rel="next"` } : {},
     });
   });
+  const none = { files: 0, folders: 0, copies: 0, objects: 1 };
+  await page.route('**/api/folders/*/contents', (r) => {
+    const folder = r.request().url().split('/folders/')[1]!.split('/')[0]!;
+    log.reads.push({ operation: 'http/folder-contents', input: { folderId: folder } });
+    return r.fulfill({ json: mock.contents?.[folder] ?? none });
+  });
+  // Where a file or folder is, as the app asks once a change is no longer listed.
+  await page.route(/\/api\/files\/[^/]+$/, (r) => {
+    if (r.request().method() !== 'GET') return r.fallback();
+    const id = r.request().url().split('/files/')[1]!;
+    const file = fileNow(id);
+    return file ? r.fulfill({ json: { file, version: file.current_version_id ? { id: file.current_version_id, source: file.source ?? 'blob' } : null, canWrite: writable } }) : r.fulfill({ status: 404, json: { detail: 'gone' } });
+  });
+  await page.route('**/api/source/changes/*', (r) => {
+    const { pathname } = new URL(r.request().url());
+    log.writes.push('POST ' + pathname + ' ' + (r.request().postData() ?? ''));
+    const id = decodeURIComponent(pathname.split('/').pop()!);
+    mock.changes = mock.changes?.filter((c) => c.id !== id);
+    return r.fulfill({ json: { change: null } });
+  });
   // Registered after the reads above, so it sees a request first: every write, and nothing else.
   await page.route(/\/api\/(folders|files)\/[^/]+(\/[a-z-]+)?$/, async (r) => {
     const m = r.request().method();
     if (m === 'GET' || r.request().url().includes('/content')) return r.fallback();
     await mock.hold;
-    const path = new URL(r.request().url()).pathname;
+    const { pathname: path, search } = new URL(r.request().url());
     if (mock.refuse?.includes(path.split('/')[3]!))
       return r.fulfill({ status: 403, contentType: 'application/problem+json', json: { detail: 'You may not change this' } });
-    log.writes.push(m + ' ' + path + ' ' + (r.request().postData() ?? ''));
-    return r.fulfill({ json: {} });
+    log.writes.push(m + ' ' + path + search + ' ' + (r.request().postData() ?? ''));
+    // A connected space answers that it asked its source, which is all it knows.
+    return r.fulfill({ json: source?.canUpload ? { change: { state: 'sending' } } : {} });
   });
   await page.route('**/api/reads', (r) => {
     const body = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: any; pages?: number }[] };
@@ -99,17 +165,25 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
           log.reads.push({ operation, input });
           if (mock.sourceRefused && operation === 'drive/get-source') return { id, problem: { status: 403 } };
           if (mock.folderRefused && operation === 'drive/get-folder') return { id, problem: { status: 403 } };
+          if (mock.gone?.includes(input?.fileId)) return { id, problem: { status: 404 } };
           const folder = input?.folderId ?? 'root';
           const meta = (folder === 'root'
             ? { id: 'root', name: 'Root', path: '', parent_id: null }
-            : { id: folder, name: 'Invoices', path: 'Invoices', parent_id: 'root' }) as Record<string, unknown>;
+            : { id: folder, name: nameOf(folder), path: nameOf(folder), parent_id: 'root' }) as Record<string, unknown>;
           const results: Record<string, unknown> = {
             'drive/get-folder': { ...meta, canWrite: writable, canManage: writable },
             'drive/get-source': sourceJson(),
             'drive/people-access': { canManage: writable },
             'drive/list-people': { people: [] },
             'drive/list-folder-shares': { shares: [] },
-            'drive/list-trash': [],
+            'drive/list-trash': mock.trash ?? [],
+            'drive/source-changes': { changes: mock.changes ?? [] },
+            'drive/get-file': { file: fileNow(input?.fileId), version: null, canWrite: writable },
+            'drive/file-graph': { claims: [], canWrite: writable },
+            'drive/file-tasks': { tasks: [] },
+            'drive/file-details': {
+              description: '', labels: [], revision: 0, category: null, canWrite: writable, send: mock.send ?? null,
+            },
             'drive/search': { hits: sampleFiles },
             'drive/list-shared-folders': { folders: [] },
           };
@@ -140,15 +214,17 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
 function about(mock: Mock, operation: string, fileId: string, writable: boolean): unknown {
   const all = [...Object.values(mock.files ?? {}).flat(), ...sampleFiles];
   const file = all.find((f) => f.id === fileId);
+  const folder = Object.entries(mock.files ?? {}).find(([, files]) => files.some((f) => f.id === fileId))?.[0] ?? 'root';
   const version = { id: 'v-' + fileId, mime: 'text/plain', size: 2600, source: 'blob', blob_ref: 'b', created_at: '2026-06-16T10:00:00Z' };
   return {
-    'drive/get-file': file && { file: { folder_id: 'root', ...file }, version, canWrite: writable },
+    'drive/get-file': file && { file: { folder_id: folder, ...file }, version, canWrite: writable },
     'drive/file-details': {
       labels: ['House', 'Roof'],
       description: 'Quote for the kitchen roof, spring.',
       category: { id: 'Invoice', source: 'ai' },
       revision: 0,
       canWrite: writable,
+      send: mock.send ?? null,
     },
     'drive/file-tasks': {
       tasks: [{ id: 't1', linkId: 'l1', title: 'Call the roofer', status: 'open', due: '2026-06-20' }],

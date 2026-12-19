@@ -299,7 +299,7 @@ in `packages/scope-drive/src/source-copies.ts`, the work in `apps/drive-vertical
   back, and size and SHA-256 must match; then one transaction (`drive/release-copy`) asks again that the
   source can open a file, nothing else points at the bytes, no version is marked Keep, nothing of this
   file waits to be sent or failed to, the file is live and confirmed, text extraction, labels, Memory and
-  flows are done, and the storage's answer is under ten minutes old. Only then does it stop pointing at
+  flows are done, no rename, move or delete of it is on its way to the storage or failed there, and the storage's answer is under ten minutes old. Only then does it stop pointing at
   the bytes, and only after that are they removed. Stopped anywhere, the next run carries on.
 - **Nothing cheaper than reading the object back is trusted.** A listing or a `HEAD` can be minutes old,
   a write tag can be forgotten, and an ETag can be missing.
@@ -313,13 +313,33 @@ in `packages/scope-drive/src/source-copies.ts`, the work in `apps/drive-vertical
   before the first copy could go, and asks the drive whether it still holds it.
 - **A save after that** still knows the object as this file's, by the ETag, or by the hash and size kept
   in the copy's record (`drive/copy-facts`).
+- **A file moved to another folder** keeps its copy until a person agrees, since a backup folder may have kept it.
+- **A delete** says what Canopy really holds: a version whose copy went is not counted, and the trash does not list it.
 
 To switch it on once substrat-run/substrat#4315 ships: first read `external` content through the connector in
 `file-content.ts`, `webdav.ts`, the previews, offline folders and flows, and only then set `servesAgain: true` in
 the connector's declaration. A test in `apps/drive-vertical/test/copy-removal.test.ts` pins today's value.
 
-Still open for S3: the drive UI (the *Source* section, step 4) and routing the drive's own
-rename / move / trash / create-folder in a bound space through `drive/request-s3-change`.
+**Changes made from Canopy (#510).** Rename, move, delete and new folder are routed to the source in any
+connected space whose connector declares them (`can`, `changes.event`, `limits`) and whose login may write:
+
+- **The space changes when the storage has.** `packages/scope-drive/src/source-changes.ts` records what was
+  asked and emits the connector's own event. The connector carries it out and lands the result, so a file
+  keeps its id, and with it its links, versions, access and Memory. Nothing is copied to R2.
+- **A change is on its way, done, or failed with a reason.** The connector answers in the write journal
+  under `change:<id>`. `more` asks for another delivery, so a big folder takes several. After 20 minutes
+  without an answer it reads as failed, and a later delivery of it does nothing.
+- **Delete is for good on the storage.** What Canopy holds a copy of goes to Canopy's trash, for download
+  only; restoring is refused. Without a copy nothing is kept. The app says which before anything is asked.
+- **Nothing is deleted at a source without a person's yes.** The drive refuses a delete in a connected space
+  unless the request says it was confirmed (`refuseUnconfirmed`), also when a failed one is tried again. The
+  app says so after its dialog. The assistant's endpoint never passes it on, so over MCP every such delete
+  is refused. Flows and jobs delete nothing. Canopy's own trash, which can be undone, asks for nothing.
+- **Limits come from the declaration** (S3: 40 objects in a folder move, 20 items in one delete).
+- **WebDAV refuses** delete, move and new folder in a connected space: it has no way to say "on its way".
+
+Still open for S3: folders made along the way when a file is sent to a path that is not there yet, and
+emptying Canopy's trash after 30 days, which nothing does today.
 A provider that ignores `If-None-Match` (older MinIO, some B2 setups) turns `fail` into overwrite, and
 leaves the same moment open when a `replace` finds nothing there.
 

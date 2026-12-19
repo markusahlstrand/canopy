@@ -168,7 +168,8 @@ it('still refuses a move of a file that is not there, and never overwrites a tak
   expect([w.s3.text('a.txt'), w.s3.text('b.txt')]).toEqual(['a', 'b']);
   // A listing that lags behind a HEAD is asked again, not believed.
   w.front((c) => (c.list ? new Response('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>') : undefined));
-  retried(await w.deliver(w.move('a.txt', 'c.txt')));
+  retried(await w.deliver(w.move('a.txt', 'b.txt')));
+  expect([w.s3.text('a.txt'), w.s3.text('b.txt')]).toEqual(['a', 'b']);
 });
 
 describe('a server that answers correctly but says less than AWS', () => {
@@ -195,13 +196,18 @@ describe('a server that answers correctly but says less than AWS', () => {
   });
 });
 
-it('costs no extra request per write on a server that answers like AWS, and one per moved file', async () => {
+it('costs no extra request per upload on a server that answers like AWS, and stays inside one call for a move', async () => {
   const w = world();
   await w.deliver(w.upload('fail'));
   expect(w.calls).toHaveLength(1);
   await w.deliver(w.move('up.pdf', 'b.pdf'));
-  expect(w.calls.map((c) => (c.list ? 'LIST' : c.method)).sort()).toEqual(['DELETE', 'HEAD', 'LIST', 'LIST', 'PUT']);
+  expect(w.calls.map((c) => (c.list ? 'LIST' : c.method)).sort()).toEqual(['DELETE', 'HEAD', 'HEAD', 'HEAD', 'LIST', 'LIST', 'PUT']);
   for (let i = 0; i < 40; i++) w.s3.put(`f/${i}`, `${i}`);
-  await w.deliver(w.move('f', 'g', 'folder'));
-  expect(w.calls).toHaveLength(82);
+  // The platform allows about 100 requests in a call. The copies are one call, the originals the next.
+  expect(await w.deliver(w.move('f', 'g', 'folder'))).toBeUndefined();
+  expect(w.calls).toHaveLength(43);
+  expect(w.keys().filter((key) => key.startsWith('f/'))).toHaveLength(40);
+  expect(await w.deliver(w.move('f', 'g', 'folder'))).toBeUndefined();
+  expect(w.calls).toHaveLength(83);
+  expect(w.keys().filter((key) => key.startsWith('f/'))).toHaveLength(0);
 });

@@ -23,6 +23,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, readAttachmentText, ulid, type AttachmentTextState, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { connectorOf } from './connector-declaration.js';
 import { DRIVE_PERM } from './manifest.js';
+import { inAChange } from './source-changes.js';
 import { putWrite, readSourceRow, readWrite } from './source-send.js';
 import type { copyOperations, CopyToCheck, OldCopies } from '../spec/copies.js';
 
@@ -43,6 +44,8 @@ interface CopyRecord {
   /** A person agreed to this one, for this connection; `agreedShown`: as content the storage holds, so only while it is. */
   agreed?: string;
   agreedShown?: boolean;
+  /** Its file was moved to another folder since. */
+  moved?: true;
   checked?: { at: string; connectionId: string; etag?: string };
   text?: KeptText;
   /** Not looked at again before this. */
@@ -83,7 +86,7 @@ interface Candidate { attachment: Attachment; fileId: string; itemId: string; sh
 
 /**
  * What is asked of every copy and has no index to ask it by, read once for all of them: the versions
- * that point at each, and what is on its way to the source.
+ * that point at each, what is on its way to the source, and what is being changed there.
  */
 function around(ctx: OperationContext, ids: readonly string[] | 'all') {
   const some = ids === 'all' ? '' : `IN (${ids.map(() => '?').join(', ')})`, given = ids === 'all' ? [] : [...ids];
@@ -94,14 +97,14 @@ function around(ctx: OperationContext, ids: readonly string[] | 'all') {
   }
   const waiting = new Set<string>();
   for (const p of ctx.sql.query<{ file_id: string; attachment_id: string }>('SELECT file_id, attachment_id FROM drive_source_pending')) waiting.add(p.file_id).add(p.attachment_id);
-  return { versions, waiting };
+  return { versions, waiting, changing: inAChange(ctx) };
 }
 
 /**
  * Whether this attachment is one the rule takes away, from what the drive itself knows; a string is
  * why not. A backup folder is not known here: the connector and the settings page answer that.
  */
-function candidate(ctx: OperationContext, id: string, { versions: pointing, waiting } = around(ctx, [id])): Candidate | string {
+function candidate(ctx: OperationContext, id: string, { versions: pointing, waiting, changing } = around(ctx, [id])): Candidate | string {
   const source = servingSource(ctx);
   if (!source) return 'the source can\'t open a file again';
   const attachment = attachmentOf(ctx, id);
@@ -111,8 +114,10 @@ function candidate(ctx: OperationContext, id: string, { versions: pointing, wait
   if (!versions.length || versions.some((v) => v.source !== 'blob' || v.file_id !== attachment.entity_id)) return 'something else points at it';
   if (versions.some((v) => v.keep)) return 'a person keeps this version';
   if (waiting.has(id) || waiting.has(attachment.entity_id)) return 'waiting to be sent, or failed to';
-  const file = ctx.sql.query<{ state: string; current_version_id: string | null }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [attachment.entity_id])[0];
+  const file = ctx.sql.query<{ state: string; current_version_id: string | null; path: string; name: string }>('SELECT f.state, f.current_version_id, d.path, f.name FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.id = ?', [attachment.entity_id])[0];
   if (file?.state !== 'live') return 'in the trash';
+  // Deleted there, this copy is what the trash was said to keep.
+  if (changing(file.path ? `${file.path}/${file.name}` : file.name)) return 'it is being changed on the storage, or that failed';
   const item = ctx.sql.query<{ item_id: string; status: string }>(
     "SELECT item_id, status FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND connection_id = ?", [attachment.entity_id, source.connection_id])[0];
   const shown = versions.some((v) => v.id === file.current_version_id);
@@ -120,8 +125,8 @@ function candidate(ctx: OperationContext, id: string, { versions: pointing, wait
   return { attachment, fileId: attachment.entity_id, itemId: item.item_id, shown, versions };
 }
 
-/** Written after this was first asked, and after the backup folders last changed: one a person need not agree to. */
-const isNew = (c: Candidate, since: string | null) => c.shown && since !== null && c.versions.every((v) => v.created_at > since);
+/** Written after this was first asked, and after the backup folders last changed, and never moved: one a person need not agree to. */
+const isNew = (ctx: OperationContext, id: string, c: Candidate, since: string | null) => c.shown && !recordOf(ctx, id).moved && since !== null && c.versions.every((v) => v.created_at > since);
 
 /**
  * Whether a person's yes still covers this copy. One given for the content shown was given because
@@ -196,7 +201,7 @@ function lookAt(ctx: OperationContext, take: (id: string, c: Candidate, record: 
   const known = around(ctx, rows.map(({ id }) => id)), readers = reading(ctx);
   for (const { id } of rows) {
     const c = candidate(ctx, id, known), record = recordOf(ctx, id);
-    if (typeof c === 'string' || !(agreedTo(record, source.connection_id, c) || isNew(c, since)) || inUse(ctx, id, c, readers)) { note(ctx, id, { notBefore: later(ctx, LATER_MS) }); continue; }
+    if (typeof c === 'string' || !(agreedTo(record, source.connection_id, c) || isNew(ctx, id, c, since)) || inUse(ctx, id, c, readers)) { note(ctx, id, { notBefore: later(ctx, LATER_MS) }); continue; }
     if (!take(id, c, record)) return;
   }
 }
@@ -222,6 +227,14 @@ export function leaveSource(ctx: OperationContext, fileId: string, except: strin
   for (const version of gone) {
     ctx.sql.exec("UPDATE drive_file_versions SET source = 'removed', external_key = NULL, etag = NULL WHERE id = ?", [version.id]);
     dropText(ctx, version.blob_ref);
+  }
+}
+
+/** These files are in another folder now. It may have been a backup folder that kept their copies, so those go only once a person agrees. */
+export function movedCopies(ctx: OperationContext, fileIds: readonly string[]) {
+  if (!servingSource(ctx)) return;
+  for (const fileId of fileIds) for (const { blob_ref } of ctx.sql.query<{ blob_ref: string }>("SELECT DISTINCT blob_ref FROM drive_file_versions WHERE file_id = ? AND source = 'blob' AND blob_ref IS NOT NULL", [fileId])) {
+    note(ctx, blob_ref, { moved: true, checked: undefined, agreed: undefined });
   }
 }
 
@@ -268,7 +281,7 @@ function oldOnes(ctx: OperationContext, keptIn: readonly string[], all = false):
     const at = clean(path);
     if (kept.some((folder) => !folder || at === folder || at.startsWith(`${folder}/`))) return [];
     const c = candidate(ctx, id, known);
-    return typeof c === 'string' || (!all && isNew(c, since)) || agreedTo(recordOf(ctx, id), source.connection_id, c) ? [] : [{ id, size: c.attachment.size, shown: c.shown }];
+    return typeof c === 'string' || (!all && isNew(ctx, id, c, since)) || agreedTo(recordOf(ctx, id), source.connection_id, c) ? [] : [{ id, size: c.attachment.size, shown: c.shown }];
   });
 }
 const total = (rows: { size: number }[]) => ({ count: rows.length, bytes: rows.reduce((sum, row) => sum + row.size, 0) });
@@ -376,7 +389,7 @@ export const copyHandlers = {
     const c = candidate(ctx, id);
     if (typeof c === 'string') return stays(c);
     const source = servingSource(ctx)!, record = recordOf(ctx, id);
-    if (!agreedTo(record, source.connection_id, c) && !isNew(c, readWrite(ctx, SINCE) as string | null)) return stays('nobody has agreed to remove it');
+    if (!agreedTo(record, source.connection_id, c) && !isNew(ctx, id, c, readWrite(ctx, SINCE) as string | null)) return stays('nobody has agreed to remove it');
     const reader = inUse(ctx, id, c);
     if (reader) return stays(reader);
     if (textKept(ctx, id, c) !== 'kept') return stays('its text is not stored by itself');

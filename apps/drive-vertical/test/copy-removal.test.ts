@@ -21,7 +21,7 @@ import { connectionId, domainEvent, errorCodeOf, instant, moduleId, platformActo
 import { isConnectorRefusal, PermissionDenied, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { COPY_REMOVAL_JOB, DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
-import type { OldCopies } from '@canopy/scope-drive/spec/model';
+import { DELETE_CONFIRMED, type OldCopies } from '@canopy/scope-drive/spec/model';
 import { ACCESS, BUCKET, ENDPOINT, FakeS3, SECRET } from '../../../packages/connectors/s3/test/fake-s3';
 import { declareConnectors } from '@canopy/scope-drive/connectors';
 import { CONNECTORS } from '../src/connector-list';
@@ -98,9 +98,9 @@ async function world(options: { backup?: string[]; provider?: string | null } = 
   const sweep = async () => { for (let i = 0; i < 30; i++) if (!((await call(async () => def.sweep!(ctx))) as { more?: boolean } | undefined)?.more) return; throw new Error('the sweep never ended'); };
   const settled = new Set<string>();
   const deliver = async () => {
-    const { rows } = await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_id, payload FROM _substrat_outbox WHERE type = 's3.files-requested' ORDER BY id" });
-    for (const [id, entityId, payload] of rows) {
-      const event = domainEvent.parse({ id, type: 's3.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), ...node, actor: me, entity: { entityType: 'file', entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) });
+    const { rows } = await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_id, payload, type FROM _substrat_outbox WHERE type IN ('s3.files-requested', 's3.items-requested') ORDER BY id" });
+    for (const [id, entityId, payload, type] of rows) {
+      const event = domainEvent.parse({ id, type, schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), ...node, actor: me, entity: { entityType: type === 's3.files-requested' ? 'file' : 'folder', entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) });
       if (settled.has(event.id)) continue;
       delivering = event.entity!.entityId;
       await call(async () => def.dispatch!(ctx, event)).then(() => settled.add(event.id), (e: unknown) => { if (isConnectorRefusal(e)) settled.add(event.id); }).finally(() => { delivering = null; });
@@ -339,6 +339,19 @@ describe('everything is asked again at the moment of the removal', () => {
     ['another file\'s version points at the same bytes', /something else points/, async (w, _f, copy) => insertVersion(w, (await w.upload('Other.txt', 'o')).id, copy)],
     ['the storage\'s word is ten minutes old', /confirmed it just now/, (w) => { w.clock.now += 10 * MINUTE; }],
     ['the backup folders are changing', /agreed|confirmed/, (w) => w.scope.invoke('drive/recheck-copies', {})],
+    ['its delete is on its way', /being changed/, (w, fileId) => w.scope.invoke('drive/trash-file', { fileId, confirm: DELETE_CONFIRMED })],
+    ['its delete failed', /being changed/, async (w, fileId) => {
+      await w.scope.invoke('drive/trash-file', { fileId, confirm: DELETE_CONFIRMED });
+      w.s3.answer = (method) => (method === 'DELETE' ? new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 }) : undefined);
+      await w.deliver();
+      w.clock.now += 21 * MINUTE;
+    }],
+    ['it is being renamed', /being changed/, (w, fileId) => w.scope.invoke('drive/rename-file', { fileId, name: 'Other.txt' })],
+    ['it was moved to another folder', /agreed/, async (w, fileId) => {
+      w.s3.put('Docs/', ''); await w.sweep();
+      await w.scope.invoke('drive/move-file', { fileId, folderId: await w.folderAt('Docs') });
+      await w.deliver();
+    }],
     ['the file is in the trash', /trash/, (w, fileId) => w.db.prepare("UPDATE drive_files SET state = 'trashed' WHERE id = ?").run(fileId)],
     ['the storage no longer has it as this file', /not confirmed the file/, (w, fileId) => w.db.prepare("UPDATE drive_source_items SET status = 'removed' WHERE entity_id = ?").run(fileId)],
     ['the space is connected to another storage', /not confirmed the file/, (w) => w.db.prepare("UPDATE drive_source SET connection_id = 'other'").run()],
@@ -397,10 +410,10 @@ describe('what the storage must answer', () => {
   const object = (w: World) => w.s3.objects.get('Scan.txt')!;
 
   it.each<[string, (w: World) => void]>([
-    ['other bytes of the same size, while its listing is minutes old', (w) => { w.s3.cached = { list: new Map(w.s3.objects), head: new Map(w.s3.objects) }; w.s3.put('Scan.txt', 'two'); }],
-    ['the same, from a server that ignores conditions and gives no ETag', (w) => { w.s3.etags = false; w.s3.ifMatch = false; w.s3.cached = { list: new Map(w.s3.objects), head: new Map(w.s3.objects) }; w.s3.put('Scan.txt', 'two', { ...object(w).meta }); }],
+    ['other bytes of the same size, while its listing is minutes old', (w) => { w.s3.cache(true); w.s3.put('Scan.txt', 'two'); }],
+    ['the same, from a server that ignores conditions and gives no ETag', (w) => { w.s3.etags = false; w.s3.ifMatch = false; w.s3.cache(true); w.s3.put('Scan.txt', 'two', { ...object(w).meta }); }],
     ['other bytes under the same size, date and ETag, changed behind the server\'s back', (w) => { object(w).body = enc('two'); }],
-    ['nothing, though the listing still shows it', (w) => { w.s3.cached = { list: new Map(w.s3.objects), head: new Map(w.s3.objects) }; w.s3.objects.delete('Scan.txt'); }],
+    ['nothing, though the listing still shows it', (w) => { w.s3.cache(true); w.s3.objects.delete('Scan.txt'); }],
     ['a login page', (w) => { w.s3.answer = (method, key) => (method === 'GET' && key === 'Scan.txt' ? login() : undefined); }],
     ['a plain 500', (w) => { w.s3.answer = (method, key) => (method === 'GET' && key === 'Scan.txt' ? new Response('', { status: 500 }) : undefined); }],
     ['nothing at all', (w) => { const real = w.s3.fetch; (w.ctx as { fetch: unknown }).fetch = (async (url: string, init: { method?: string }) => { if (new URL(url).pathname.endsWith('/Scan.txt')) throw new Error('connection reset'); return real(url, init); }); }],
@@ -416,7 +429,7 @@ describe('what the storage must answer', () => {
     const w = await world();
     w.s3.etags = false; w.s3.ifMatch = false;
     const { copy } = await unconfirmed(w);
-    w.s3.forgetMeta();
+    w.s3.restart();
     await w.minutes(5);
     expect(await w.bytes(copy)).toBeNull();
   });
@@ -644,6 +657,24 @@ describe('a folder\'s backup', () => {
     expect(await w.found('walrus')).toHaveLength(1);
   });
 
+  it.each(['file', 'folder'] as const)('moved out of, as a %s: the copy it kept is an old one, and stays until agreed to', async (kind) => {
+    const w = await world({ backup: ['Docs'] });
+    w.s3.put('Docs/Sub/', ''); w.s3.put('Out/', '');
+    await w.sweep(); w.clock.now += MINUTE;
+    const sub = await w.folderAt('Docs/Sub'), out = await w.folderAt('Out'), file = await w.upload('Kept.txt', 'kept', sub);
+    await w.settle(); await w.wait();
+    if (kind === 'file') await w.scope.invoke('drive/move-file', { fileId: file.id, folderId: out });
+    else await w.scope.invoke('drive/move-folder', { folderId: sub, parentId: out });
+    await w.deliver(); await w.wait(); await w.wait();
+    expect(w.s3.text(kind === 'file' ? 'Out/Kept.txt' : 'Out/Sub/Kept.txt')).toBe('kept');
+    expect(await w.sources(file.id)).toEqual(['blob']);
+    const old = await w.countOld();
+    expect(old).toEqual({ count: 1, bytes: 4, earlier: { count: 0, bytes: 0 } });
+    expect((await w.ask('POST', '/api/source/copies/remove', old)).status).toBe(200);
+    await w.wait();
+    expect(await w.sources(file.id)).toEqual(['external']);
+  });
+
   it('turned off without agreeing: every copy stays, and is counted as an old one', async () => {
     const { w, mine, theirs } = await backedUp();
     await backup(w, []);
@@ -695,7 +726,7 @@ describe('after its copy went', () => {
 
   it.each<[string, ((w: World) => void) | undefined, ((w: World) => void) | undefined]>([
     ['by its ETag', undefined, undefined],
-    ['by its hash, on a server with no ETag that forgot the write', (w) => { w.s3.etags = false; w.s3.ifMatch = false; }, (w) => w.s3.forgetMeta()],
+    ['by its hash, on a server with no ETag that forgot the write', (w) => { w.s3.etags = false; w.s3.ifMatch = false; }, (w) => w.s3.restart()],
   ])('a save still knows the storage\'s file as this one\'s, %s', async (_how, setup, after) => {
     const { w, file } = await gone(setup);
     after?.(w);
@@ -738,6 +769,36 @@ describe('after its copy went', () => {
     await w.sweep();
     expect(await w.listed()).toEqual([]);
     expect(w.db.prepare('SELECT source FROM drive_file_versions WHERE file_id = ?').all(file.id)).toMatchObject([{ source: 'removed' }]);
+  });
+
+  it('a delete from Canopy says nothing is kept, and the trash holds nothing of it', async () => {
+    const { w, file } = await gone();
+    await w.upload('Kept.txt', 'kept'); await w.settle();
+    expect(await w.scope.invoke('drive/folder-contents', { folderId: ROOT_FOLDER_ID })).toMatchObject({ files: 2, copies: 1 });
+    for (const { id } of await w.listed()) await w.scope.invoke('drive/trash-file', { fileId: id, confirm: DELETE_CONFIRMED });
+    await w.deliver();
+    expect([...w.s3.objects.keys()]).toEqual([]);
+    expect(await w.listed()).toEqual([]);
+    const { entries } = await w.scope.invoke<{ entries: { id: string; name: string }[] }>('drive/list-trash', {});
+    expect(entries.map((f) => f.name)).toEqual([expect.stringMatching(/^Kept/)]);
+    expect(w.db.prepare('SELECT source FROM drive_file_versions WHERE file_id = ?').all(file.id)).toMatchObject([{ source: 'removed' }]);
+  });
+
+  it('a rename keeps it as it is, and a move into a backup folder brings its copy back', async () => {
+    const w = await world({ backup: ['Docs'] });
+    w.s3.put('Docs/', '');
+    const { file, version } = await w.confirmedCopy();
+    await w.wait();
+    await w.scope.invoke('drive/rename-file', { fileId: file.id, name: 'Other.txt' });
+    await w.deliver(); await w.sweep(); await w.sweep();
+    expect(w.s3.text('Other.txt')).toBe('a scanned orangutan');
+    expect(await w.versions(file.id)).toMatchObject([{ id: version.id, source: 'external' }]);
+    expect(await w.found('orangutan')).toMatchObject([{ id: file.id }]);
+    await w.scope.invoke('drive/move-file', { fileId: file.id, folderId: await w.folderAt('Docs') });
+    await w.deliver(); await w.sweep(); await w.sweep();
+    const [back] = await w.versions(file.id);
+    expect(back).toMatchObject({ id: version.id, source: 'blob' });
+    expect(await w.bytes(back!.blob_ref)).toBe('a scanned orangutan');
   });
 
   it('the sync lands nothing again', async () => {

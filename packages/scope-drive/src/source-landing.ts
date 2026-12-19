@@ -3,7 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
-import { contentOf, copiedAgain, leaveSource } from './source-copies.js';
+import { contentOf, copiedAgain, leaveSource, movedCopies } from './source-copies.js';
 import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
@@ -147,6 +147,8 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
       ctx.sql.exec("UPDATE drive_folders SET path = ? || substr(path, length(?) + 1) WHERE substr(path, 1, length(?) + 1) = ? || '/'",
         [change.path, prior.path, prior.path, prior.path]);
       ctx.sql.exec('UPDATE drive_folders SET parent_id = ?, path = ?, name = ? WHERE id = ?', [parent.id, change.path, change.name, id]);
+      movedCopies(ctx, ctx.sql.query<{ id: string }>("SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE d.path = ? OR substr(d.path, 1, length(?) + 1) = ? || '/'",
+        [change.path, change.path, change.path]).map((file) => file.id));
       ctx.emit({ type: 'drive.folder-renamed', schemaVersion: 1, entity: ref('folder', id), piiClass: 'none', payload: { id, parent_id: parent.id, path: change.path, name: change.name } });
     }
     remember(id);
@@ -197,6 +199,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   } else if (prior.folder_id !== parent.id || prior.name !== change.name || prior.state !== 'live') {
     if (prior.folder_id !== parent.id) ctx.relink(ref('file', id), ref('folder', prior.folder_id), ref('folder', parent.id));
     ctx.sql.exec("UPDATE drive_files SET folder_id = ?, name = ?, state = 'live', deleted_at = NULL, updated_at = ? WHERE id = ?", [parent.id, change.name, modified, id]);
+    if (prior.folder_id !== parent.id) movedCopies(ctx, [id]);
     ctx.emit({ type: 'drive.file-renamed', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, name: change.name } });
   }
   // New bytes announce themselves in the `content` change, so the date alone needs no event.

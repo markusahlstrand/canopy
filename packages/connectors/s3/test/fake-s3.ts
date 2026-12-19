@@ -17,6 +17,19 @@ export class FakeS3 {
   faults: ((method: string, key: string | null) => boolean)[] = [];
   /** Whether a PUT honours `If-Match`; false ignores it. */
   ifMatch = true;
+  /** What becomes of a condition on a copy or a DELETE: not every server honours it there. */
+  conditions: 'honour' | 'ignore' | 'reject' = 'honour';
+  /** A listing from before, given until it is cleared, as a server that caches its folders does; `heads` too. */
+  cached: { objects: Map<string, Obj>; heads: boolean } | null = null;
+  /** No rights per key: a change is refused with a bare 500, for the methods named. */
+  failing: string[] = [];
+  /** Objects are files on a disk: a key can't be both an object and a folder. */
+  onDisk = false;
+  /** Names are told apart without regard to case. */
+  foldsCase = false;
+  /** Milliseconds its clock is ahead of the real one, and whether dates are real at all. */
+  ahead = 0;
+  realDates = false;
   /** Whether any answer carries an ETag. */
   etags = true;
   /** Keys served packed: as `fetch` gives them, unpacked bytes under the packed object's headers. */
@@ -25,13 +38,21 @@ export class FakeS3 {
   hosts: string[] = [];
   /** Answers instead of the bucket, where it gives an answer: a plain 500, a login page. */
   answer: ((method: string, key: string | null) => Response | undefined) | undefined;
-  /** What listings, and HEADs, still show while a cache in front of the folder is old. */
-  cached: { list?: Map<string, Obj>; head?: Map<string, Obj> } = {};
   private n = 0;
 
   put(key: string, content: string | Uint8Array, meta: Record<string, string> = {}) {
     const body = typeof content === 'string' ? new TextEncoder().encode(content) : content;
-    this.objects.set(key, { body, etag: `etag-${++this.n}`, modified: new Date(Date.UTC(2026, 9, 1, 0, 0, this.n)).toISOString(), meta, contentType: 'application/octet-stream' });
+    this.objects.set(key, { body, etag: `etag-${++this.n}`, modified: this.realDates ? new Date(Date.now() + this.ahead).toISOString() : new Date(Date.UTC(2026, 9, 1, 0, 0, this.n)).toISOString(), meta, contentType: 'application/octet-stream' });
+  }
+
+  /** Answer from what is there now until {@link cached} is cleared. */
+  cache(heads = false) { this.cached = { objects: new Map(this.objects), heads }; }
+  /** The server starts again, and one that keeps `x-amz-meta-*` in memory has lost it. */
+  restart() { for (const o of this.objects.values()) o.meta = {}; }
+  /** As `put`, uploaded in parts: its ETag is not its content's, and a copy gets another. */
+  putInParts(key: string, content: string) { this.put(key, content); this.objects.get(key)!.etag += '-2'; }
+  private named(key: string) {
+    return this.foldsCase ? [...this.objects.keys()].find((k) => k.toLowerCase() === key.toLowerCase()) ?? key : key;
   }
 
   text(key: string) {
@@ -44,7 +65,8 @@ export class FakeS3 {
     const method = init.method ?? 'GET';
     const headers = init.headers ?? {};
     const [, bucket, ...rest] = url.pathname.split('/');
-    const key = rest.length ? rest.map(decodeURIComponent).join('/') : null;
+    const asked = rest.length ? rest.map(decodeURIComponent).join('/') : null;
+    const key = asked && this.named(asked);
     this.calls.push({ method, key: key || null });
     this.hosts.push(url.host);
     const fault = this.faults.findIndex((f) => f(method, key || null));
@@ -59,7 +81,8 @@ export class FakeS3 {
     if (decodeURIComponent(bucket ?? '') !== BUCKET) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });
 
     if (!key) return this.list(url.searchParams);
-    const obj = method === 'HEAD' && this.cached.head ? this.cached.head.get(key) : this.objects.get(key);
+    if (this.failing.includes(method)) return new Response(null, { status: 500 });
+    const obj = (method === 'HEAD' && this.cached?.heads ? this.cached.objects : this.objects).get(key);
     if (method === 'HEAD' || method === 'GET') {
       if (!obj) return new Response(method === 'GET' ? '<Error><Code>NoSuchKey</Code></Error>' : null, { status: 404 });
       if (headers['if-match'] && headers['if-match'] !== `"${obj.etag}"`) return new Response(null, { status: 412 });
@@ -69,19 +92,29 @@ export class FakeS3 {
       if (unpacked !== undefined) return new Response(unpacked, { status: 200, headers: { ...h, 'content-encoding': 'gzip' } });
       return new Response(method === 'GET' ? obj.body : null, { status: 200, headers: h });
     }
+    const condition = (held: boolean) => {
+      if (held || this.conditions === 'ignore') return this.conditions === 'reject' ? new Response('<Error><Code>NotImplemented</Code></Error>', { status: 501 }) : undefined;
+      return new Response(`<Error><Code>${this.conditions === 'reject' ? 'NotImplemented' : 'PreconditionFailed'}</Code></Error>`, { status: this.conditions === 'reject' ? 501 : 412 });
+    };
     if (method === 'DELETE') {
+      const refused = headers['if-match'] ? condition(!obj || headers['if-match'] === `"${obj.etag}"`) : undefined;
+      if (refused) return refused;
       this.objects.delete(key);
       return new Response(null, { status: 204 });
     }
     if (method === 'PUT') {
+      if (this.onDisk && [...this.objects.keys()].some((k) => k.startsWith(`${key}/`) || (!k.endsWith('/') && key.startsWith(`${k}/`)))) return new Response(null, { status: 500 });
       const source = headers['x-amz-copy-source'];
       if (source) {
         const from = source.split('/').slice(2).map(decodeURIComponent).join('/');
         const src = this.objects.get(from);
         if (!src) return new Response('<Error><Code>NoSuchKey</Code></Error>', { status: 404 });
-        // A single-part object keeps its ETag (its MD5) through a copy.
-        this.objects.set(key, { ...src });
-        return new Response('<CopyObjectResult/>', { status: 200 });
+        const refused = headers['if-none-match'] ? condition(!obj) : undefined;
+        if (refused) return refused;
+        // A single-part object keeps its ETag (its MD5) through a copy; one uploaded in parts does not.
+        const etag = src.etag.includes('-', 5) ? `etag-${++this.n}` : src.etag;
+        this.objects.set(key, { ...src, etag, ...(this.realDates ? { modified: new Date(Date.now() + this.ahead).toISOString() } : {}) });
+        return new Response(`<CopyObjectResult>${this.etags ? `<ETag>&quot;${etag}&quot;</ETag>` : ''}</CopyObjectResult>`, { status: 200 });
       }
       if (headers['if-none-match'] === '*' && obj) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
       if (this.ifMatch && headers['if-match'] && headers['if-match'] !== `"${obj?.etag}"`) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
@@ -93,18 +126,14 @@ export class FakeS3 {
     return new Response(null, { status: 405 });
   };
 
-  /** What was written with each object is forgotten, as by a server that keeps it in memory only and started again. */
-  forgetMeta() {
-    for (const o of this.objects.values()) o.meta = {};
-  }
-
   private list(q: URLSearchParams): Response {
-    const prefix = q.get('prefix') ?? '', objects = this.cached.list ?? this.objects;
+    const prefix = q.get('prefix') ?? '';
     const after = q.get('continuation-token') ?? q.get('start-after') ?? '';
     const max = Number(q.get('max-keys') ?? 1000);
     const delimiter = q.get('delimiter');
     // With a delimiter, everything below the next one collapses into its common prefix, as S3 does.
     const entries = new Map<string, boolean>();
+    const objects = this.cached?.objects ?? this.objects;
     for (const k of [...objects.keys()].filter((k) => k.startsWith(prefix)).sort()) {
       const cut = delimiter ? k.indexOf(delimiter, prefix.length) : -1;
       if (cut >= 0) entries.set(k.slice(0, cut + 1), true);

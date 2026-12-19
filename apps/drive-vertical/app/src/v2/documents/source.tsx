@@ -63,7 +63,7 @@ export function SourceNote({
       {send?.state === 'failed' && (
         <div role="alert">
           Send failed · {send.error || 'The source did not accept the file.'}
-          {writable && fileId && !info?.signIn && source?.provider === 'canopy.a3doc' && (
+          {writable && fileId && !info?.signIn && source?.canUpload && (
             <wa-button
               disabled={busy}
               onClick={() => run([fileId, send.attempts], (client) => client.retrySourceSend({ fileId }))}

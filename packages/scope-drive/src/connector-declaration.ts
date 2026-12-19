@@ -44,8 +44,17 @@ export interface ConnectorDeclaration {
      */
     readonly composeNames: boolean;
   };
-  /** What the connector carries out at the source when asked. Not yet what a person is offered: see {@link ROUTED_CHANGES}. */
+  /** What the connector carries out at the source when asked. A person is offered what is also in {@link ROUTED_CHANGES}. */
   readonly can: Readonly<Record<SourceChange, boolean>>;
+  /**
+   * How a change reaches the connector: the event the drive asks with, on the folder it is made in.
+   * Its payload is `{ request, changeId }`, with `request` one of `{ op: 'mkdir', path }`,
+   * `{ op: 'move', kind, from, to }` (a rename is a move) and `{ op: 'delete', items: [{ path, kind }] }`.
+   * Left out by a connector that can do none of them.
+   */
+  readonly changes?: { readonly event: string };
+  /** How much one change may take, where the source sets a limit: shown before a person starts. */
+  readonly limits?: ChangeLimits;
   /**
    * Whether a file can be opened from the source when Canopy holds no copy of it. A copy may be
    * dropped only where this is true (#512).
@@ -60,17 +69,20 @@ export interface ConnectorDeclaration {
     readonly emptyFolder: string;
   };
 }
+export interface ChangeLimits {
+  /** Files and empty folders in a folder that is moved or renamed. */
+  readonly moveObjects: number;
+  /** Items in one delete. */
+  readonly deleteItems: number;
+}
 export type SourceChange = 'createFolder' | 'rename' | 'move' | 'delete';
 
 /**
- * The changes the drive sends on to a source. None yet: its folder, rename, move and delete
- * operations refuse in every connected space, because doing them only here would leave the space and
- * its source apart.
- *
- * #510 turns one on by routing that operation to the source and setting it true here, in one change.
- * It is then offered wherever the connector declares it can, and nowhere else.
+ * The changes the drive sends on to a source (`source-changes.ts`). One is offered wherever the
+ * connector declares it can, and nowhere else; one that is false here is refused in every connected
+ * space, because making it only here would leave the space and its source apart.
  */
-export const ROUTED_CHANGES: Readonly<Record<SourceChange, boolean>> = { createFolder: false, rename: false, move: false, delete: false };
+export const ROUTED_CHANGES: Readonly<Record<SourceChange, boolean>> = { createFolder: true, rename: true, move: true, delete: true };
 
 const UNDECLARED: ConnectorDeclaration = {
   provider: '',
@@ -111,23 +123,26 @@ export interface SourceAbilities extends Readonly<Record<SourceChange, boolean>>
   readonly alsoIn: boolean;
   /** Whether what is added goes on to a source that can't delete it again. */
   readonly permanent: boolean;
+  /** How much one change may take, or null for no limit. */
+  readonly limits: ChangeLimits | null;
 }
 
 /**
  * The one question about a space's source: `null` is a space that keeps its files in Canopy, where
  * the source stands in no one's way. The binding can narrow what the connector declares, never widen
- * it: `canUpload` is false where this login may only read.
+ * it: `canUpload` is false where this login may only read, so it changes nothing there either.
  */
 export function sourceAbilities(source: { provider: string; canUpload?: boolean } | null): SourceAbilities {
-  if (!source) return { upload: true, newVersions: true, alsoIn: false, permanent: false, createFolder: true, rename: true, move: true, delete: true };
-  const { uploads, can } = connectorOf(source.provider);
+  if (!source) return { upload: true, newVersions: true, alsoIn: false, permanent: false, createFolder: true, rename: true, move: true, delete: true, limits: null };
+  const { uploads, can, changes, limits } = connectorOf(source.provider);
   const upload = !!uploads && source.canUpload === true;
-  const offered = (change: SourceChange) => ROUTED_CHANGES[change] && can[change];
+  const offered = (change: SourceChange) => ROUTED_CHANGES[change] && can[change] && !!changes && source.canUpload === true;
   return {
     upload,
     newVersions: upload && uploads.newVersions,
     alsoIn: upload && uploads.alsoIn,
     permanent: upload && !can.delete,
     createFolder: offered('createFolder'), rename: offered('rename'), move: offered('move'), delete: offered('delete'),
+    limits: limits ?? null,
   };
 }

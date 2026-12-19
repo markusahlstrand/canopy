@@ -53,3 +53,41 @@ export function useFileDraft<K extends keyof Fields>(space: Space, id: string, f
   }
   return [value, change] as const;
 }
+
+/** What a person has typed about a file and not saved, as text they can still take with them. */
+export function useUnsavedText(space: Space, id: string) {
+  const store = useContext(Context);
+  const key = (field: keyof Fields) => JSON.stringify([space.site.slug, id, field]);
+  const of = <K extends keyof Fields>(field: K) => store?.values.get(key(field)) as Fields[K] | undefined;
+  const details = of('details');
+  const texts = [
+    { label: 'Comment', text: of('comment')?.body },
+    { label: 'Description', text: details?.description },
+    { label: 'Labels', text: details?.labels },
+    { label: 'Display name', text: of('pin') },
+  ].filter((one): one is { label: string; text: string } => !!one.text?.trim());
+  const discard = () =>
+    store?.set((previous) => {
+      const next = new Map(previous);
+      for (const field of ['comment', 'details', 'pin'] as const) next.delete(key(field));
+      return next;
+    });
+  return { texts, discard };
+}
+/** Where a file was, and is no more: what was typed about it and not saved. */
+export function UnsavedText({ space, id }: { space: Space; id: string }) {
+  const { texts, discard } = useUnsavedText(space, id);
+  if (!texts.length) return null;
+  return (
+    <div className="editor unsaved-text" role="group" aria-label="Unsaved text">
+      <p>You had not saved this. Copy it if you want to keep it.</p>
+      {texts.map(({ label, text }) => (
+        <label key={label}>
+          {label}
+          <textarea readOnly value={text} />
+        </label>
+      ))}
+      <wa-button onClick={discard}>Discard this text</wa-button>
+    </div>
+  );
+}

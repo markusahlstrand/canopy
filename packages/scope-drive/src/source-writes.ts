@@ -12,6 +12,7 @@ import { fileSourceWriteRequest, substratError, type FileSourceConflict } from '
 import type { OperationContext } from '@substrat-run/kernel';
 import { connectorOf } from './connector-declaration.js';
 import { beginBucketSend, readSourceRow } from './source-send.js';
+import { refuseWhileChanging } from './source-changes.js';
 
 interface SendableFile { id: string; folder_id: string; name: string; current_version_id: string | null }
 
@@ -47,6 +48,7 @@ function bucketWrite(ctx: OperationContext, file: SendableFile, conflict: FileSo
   if (write.payload.directory.split('/').some((part) => part !== part.trim())) {
     throw substratError('conflict', "Files can't be sent to a folder whose name starts or ends with a space. Rename that folder on your storage first.");
   }
+  refuseWhileChanging(ctx, write.payload.directory ? `${write.payload.directory}/${file.name}` : file.name);
   if (file.name !== file.name.trim()) {
     throw substratError('conflict', "A file whose name starts or ends with a space can't be sent to your storage. Rename it on your storage first.");
   }

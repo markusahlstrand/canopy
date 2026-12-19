@@ -130,14 +130,15 @@ export function SidePanel(props: ModalProps) {
 export function Confirm({
   onConfirm,
   confirm = 'Confirm',
+  disabled,
   ...props
-}: ModalProps & { onConfirm: () => void; confirm?: string }) {
+}: ModalProps & { onConfirm: () => void; confirm?: string; disabled?: boolean }) {
   return (
     <Modal {...props}>
       {props.children}
       <div className="tools">
         <wa-button onClick={props.onClose}>Cancel</wa-button>
-        <wa-button variant="danger" onClick={onConfirm}>
+        <wa-button variant="danger" disabled={disabled} onClick={onConfirm}>
           {confirm}
         </wa-button>
       </div>
