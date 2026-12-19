@@ -440,6 +440,36 @@ test.describe('In the panel beside the list', () => {
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
   });
 
+  test('a document whose copy Canopy has let go of: what its history says, a delete on its way, and the panel closes', async ({ page }) => {
+    const gone = { ...sampleFiles[3]!, current_version_id: 'v-f4', source: 'external' };
+    const { mock } = await start(page, { files: { docs: [gone] } });
+    await expect(panel(page)).toContainText('Opening it from there is not possible yet.');
+    await tab(page, 'Versions').click();
+    const history = panel(page).getByRole('group', { name: 'Versions' });
+    await expect(history).toContainText('Stored in this space’s source');
+    await expect(history).toContainText('Content removed from Canopy. Only its date and size are left.');
+    await expect(history.getByRole('link')).toHaveCount(0);
+    await expect(history.getByRole('button', { name: /Keep|Restore/ })).toHaveCount(0);
+    await inPanel(page, 'Delete');
+    await expect(dialog(page)).toContainText('Canopy holds no copy, so nothing is kept.');
+    mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];
+    await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+    await expect(panel(page).locator('.source-changes')).toContainText('Deleting “Budget.xlsx” on the storage…');
+    mock.files!.docs = [];
+    mock.gone = ['f4'];
+    mock.changes = [];
+    await expect(panel(page)).toHaveCount(0);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+  });
+
+  test('an earlier version whose content is gone is not said to be in the storage', async ({ page }) => {
+    await mockDrive(page, { source: storage, files: { docs: [{ ...sampleFiles[3]!, current_version_id: 'v-f4', source: 'external' }] } });
+    await page.goto('/v2/documents?space=home&folder=docs&doc=f4&in=home&v=old-f4');
+    await expect(panel(page)).toContainText('A newer version of this document exists');
+    await expect(panel(page)).toContainText('Content removed from Canopy. Only its date and size are left.');
+    await expect(panel(page)).not.toContainText('Opening it from there');
+  });
+
   test('a delete that failed says so there, and the document stays', async ({ page }) => {
     const { mock } = await start(page);
     await inPanel(page, 'Delete');

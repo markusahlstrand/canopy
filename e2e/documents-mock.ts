@@ -212,11 +212,14 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
 
 /** One file's own reads: the file itself, and what the panel and the file page show about it. */
 function about(mock: Mock, operation: string, fileId: string, writable: boolean): unknown {
-  const all = [...Object.values(mock.files ?? {}).flat(), ...sampleFiles];
+  const all: NonNullable<Mock['files']>[string] = [...Object.values(mock.files ?? {}).flat(), ...sampleFiles];
   const file = all.find((f) => f.id === fileId);
   const folder = Object.entries(mock.files ?? {}).find(([, files]) => files.some((f) => f.id === fileId))?.[0] ?? 'root';
-  const version = { id: 'v-' + fileId, mime: 'text/plain', size: 2600, source: 'blob', blob_ref: 'b', created_at: '2026-06-16T10:00:00Z' };
+  const version = { id: 'v-' + fileId, mime: 'text/plain', size: 2600, source: file?.source ?? 'blob', blob_ref: 'b', created_at: '2026-06-16T10:00:00Z' };
+  // Where the newest is only at the source, an older one is nowhere any more.
+  const older = { ...version, id: 'old-' + fileId, source: 'removed', created_at: '2026-05-02T10:00:00Z' };
   return {
+    'drive/get-version': { file, version: older },
     'drive/get-file': file && { file: { folder_id: folder, ...file }, version, canWrite: writable },
     'drive/file-details': {
       labels: ['House', 'Roof'],
@@ -238,6 +241,6 @@ function about(mock: Mock, operation: string, fileId: string, writable: boolean)
     'drive/list-comments': [
       { id: 'c1', authorLabel: 'Ada Green', created_at: '2026-06-16T11:00:00Z', body: 'Looks right to me.', canDelete: false },
     ],
-    'drive/file-versions': [{ ...version, created_by: 'Ada Green', keep: false }],
+    'drive/file-versions': [version, ...(file?.source === 'external' ? [older] : [])].map((v) => ({ ...v, created_by: 'Ada Green', keep: false })),
   }[operation];
 }
