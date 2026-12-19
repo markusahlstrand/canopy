@@ -248,8 +248,11 @@ async function readBytes(scope: DavScope, file: DavFile, version: DavVersion | n
   return { bytes: new Uint8Array(await new Response(opened.body).arrayBuffer()), mime: opened.contentType || version.mime };
 }
 
-/** Write bytes as a new version of a (possibly new) file. Returns whether the file was created. */
-async function writeFile(scope: DavScope, parent: DavFolder, name: string, existing: DavFile | null, bytes: Uint8Array, mime: string): Promise<boolean> {
+/**
+ * Write bytes as a new version of a (possibly new) file. `onlyNew`: only where there is no content
+ * yet, also when someone else makes the file meanwhile. Returns whether the file was created.
+ */
+async function writeFile(scope: DavScope, parent: DavFolder, name: string, existing: DavFile | null, bytes: Uint8Array, mime: string, onlyNew = false): Promise<boolean> {
   let file = existing;
   if (!file) {
     try {
@@ -264,7 +267,7 @@ async function writeFile(scope: DavScope, parent: DavFolder, name: string, exist
   const blobRef = await scope.upload(file.id, name, mime, bytes);
   const written = await scope.invoke<{ id: string; current_version_id: string | null }>(
     // A file seen empty must still be: its content may have landed, here or at the source, meanwhile.
-    'drive/record-version', { fileId: file.id, ...(file.current_version_id ? {} : { expectedCurrentVersion: null }), location: { source: 'blob', blobRef } },
+    'drive/record-version', { fileId: file.id, ...(file.current_version_id && !onlyNew ? {} : { expectedCurrentVersion: null }), location: { source: 'blob', blobRef } },
   );
   if (written.current_version_id) await scope.afterWrite({ id: file.id, versionId: written.current_version_id, name, mime }, bytes);
   return !existing;
@@ -530,7 +533,7 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
     }
     if (mode === 'copy') {
       const { bytes, mime } = await readBytes(from.space.scope, source.file, source.version);
-      await writeFile(to.space.scope, destination.parent!, destination.name, null, bytes, mime);
+      await writeFile(to.space.scope, destination.parent!, destination.name, null, bytes, mime, true);
       return new Response(null, { status: 201 });
     }
     return relocate(from.space.scope, 'file', source.file.id, source.parent.id, source.file.name, destination.parent!.id, destination.name);

@@ -39,7 +39,7 @@ const BUCKET_FILES_EVENT = 's3.files-requested';
  * A bucket connector whose deliveries are kept on the file: a failure shows there and can be
  * retried. The drive is also asked first, because a delivery can be late:
  *
- *  - Content a newer version has replaced, or that was already confirmed, or that was meant for
+ *  - Content a newer version or a newer request for it has replaced, or that was already confirmed, or that was meant for
  *    another bucket, is not written. Otherwise a redelivery could put old bytes over newer ones.
  *  - It is written only into the folder the drive asked for: the platform's binding changes a moment
  *    before the drive's record of it.
@@ -50,13 +50,15 @@ export function withBucketOutcomes(definition: ConnectorDefinition, journalOpera
   return {
     ...definition,
     dispatch: async (ctx, event) => {
-      const payload = event.payload as { files?: { attachmentId: string }[] };
+      const payload = event.payload as { files?: { attachmentId: string; name?: string }[]; conflict?: string; directory?: string };
       const attachmentId = payload?.files?.[0]?.attachmentId;
       if (event.type !== BUCKET_FILES_EVENT || !event.entity || !attachmentId) return dispatch(ctx, event);
       const key = `${BUCKET_SEND_PREFIX}${event.entity.entityId}`;
-      const { value: held } = await ctx.invoke<{ value: { attachmentId: string | null; folder: string } }>(journalOperation, { key });
+      const { value: held } = await ctx.invoke<{ value: { attachmentId: string | null; folder: string; asked: { conflict: string; directory: string; name: string } | null } }>(journalOperation, { key });
       if (held.attachmentId !== attachmentId) return;
-      const tell = (value: Record<string, unknown>) => ctx.invoke(journalOperation, { key, value: { attachmentId, ...value } });
+      const asked = { conflict: payload.conflict, directory: payload.directory, name: payload.files![0]!.name };
+      if (held.asked && (held.asked.conflict !== asked.conflict || held.asked.directory !== asked.directory || held.asked.name !== asked.name)) return;
+      const tell = (value: Record<string, unknown>) => ctx.invoke(journalOperation, { key, value: { attachmentId, asked, ...value } });
       try {
         const bound = ctx.scope.options.folder;
         if (typeof bound === 'string' && normalFolder(bound) !== held.folder) throw new Error('The connected folder is being changed. Trying again.');

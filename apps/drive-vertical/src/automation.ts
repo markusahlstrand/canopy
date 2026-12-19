@@ -417,7 +417,7 @@ async function addLabel(scope: Scope, fileId: string, value: string) {
 }
 
 /** What a copy needs to know of a file holding the name it wants. */
-interface CopyDetails { atSource?: boolean; send?: { provider?: string } | null; origin?: { flowId: string; sourceFileId: string; sourceVersionId?: string | null } | null }
+interface CopyDetails { atSource?: boolean; send?: { provider?: string; inHistory?: boolean } | null; origin?: { flowId: string; sourceFileId: string; sourceVersionId?: string | null } | null }
 
 /** A free name in a folder: the file's own, else with " (2)", " (3)" … before the extension. */
 function candidateName(name: string, n: number): string {
@@ -477,11 +477,18 @@ async function copy(
     }
     // A copy of an earlier version gets this one. Otherwise the file must be empty: one whose content
     // is only at the source has no version here either, and is not a free name.
+    // Nor is one the source refused: what it shows is the source's own file, the copy is only in its history.
+    if (ours && details.send?.inHistory) continue;
     const earlier = ours && Boolean(file.current_version_id);
     if (!earlier && (file.current_version_id || details.atSource || (details.origin && !ours))) continue;
     // A new file is marked as a flow's copy before its bytes, so its arrival never starts a flow.
     // A copy that already has bytes is marked already; its mark moves to this version after them.
-    if (!earlier) await there.invoke('drive/record-file-origin', { fileId, ...origin });
+    if (!earlier) {
+      await there.invoke('drive/record-file-origin', { fileId, ...origin });
+      // Another flow may have marked the same empty file first. Its mark stands, and the file is its.
+      const { origin: marked } = await there.invoke<CopyDetails>('drive/file-details', { fileId });
+      if (marked?.flowId !== flow.id || marked.sourceFileId !== facts.fileId) continue;
+    }
 
     const opened = await (await deps.bytesAs(node, author)).open(facts.blobRef);
     if (!opened) throw substratError('not_found', 'the file\'s bytes are gone');

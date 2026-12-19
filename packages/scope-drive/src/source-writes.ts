@@ -124,7 +124,7 @@ export function sendToBucket(ctx: OperationContext, file: SendableFile, connecti
   const { payload, attachmentId } = bucketWrite(ctx, file, conflict);
   ctx.sql.exec(`INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id)
     DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, attachmentId]);
-  beginBucketSend(ctx, file.id, connectionId);
+  beginBucketSend(ctx, file.id, connectionId, { conflict, directory: payload.directory, name: file.name });
   ctx.emit({ type: 's3.files-requested', schemaVersion: 1, entity: { entityType: 'file', entityId: file.id }, piiClass: 'none', payload });
   return payload;
 }

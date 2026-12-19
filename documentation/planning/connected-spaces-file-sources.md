@@ -247,7 +247,8 @@ read-write one. Where it differs from a3doc:
   destroy a file. A replace never overwrites content Canopy has neither written nor copied, or that
   changed since Canopy last knew it:
   - nothing there: create-only (`If-None-Match: *`);
-  - the ETag is the one held for this key, and the held content was copied or written by Canopy:
+  - the ETag is the one held for this key, and the held content was copied or written by Canopy for
+    this same file (a space bound to one of its own subfolders can hold another file's there):
     replaced, with `If-Match` on that ETag. One `HEAD` and one `PUT`;
   - otherwise (the note of an earlier write was lost, or the server gives no ETag) the object is read
     and compared byte for byte with this file's own attachments. Equal: replaced;

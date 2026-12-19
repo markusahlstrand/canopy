@@ -3,7 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
-import { canAdoptPendingSend, keepInHistory, outlivesObject, unconfirmedSend } from './source-send.js';
+import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
 
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
@@ -75,9 +75,13 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     const current = file.current_version_id ? ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0] : undefined;
     // The source listed the very bytes this space sent (the connector lands a sent attachment only
     // for an object whose ETag is the one its write got): the source is now known to hold the file.
+    // Only the send of the content shown, or of the bytes that landed, is settled by this. A refused
+    // version kept in the history never went out: it stays marked, and outlives the bucket's file.
+    const settles = [file.id, current?.blob_ref ?? null, change.attachment.id, file.id, attachment.sha256];
+    const SETTLED = `file_id = ? AND (attachment_id IN (?, ?) OR attachment_id IN (SELECT id FROM _substrat_attachments WHERE entity_type = 'file' AND entity_id = ? AND sha256 = ?))`;
     if (current?.blob_ref === change.attachment.id) {
       remember(file.id);
-      ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [file.id]);
+      ctx.sql.exec(`DELETE FROM drive_source_pending WHERE ${SETTLED}`, settles);
       return { ok: true };
     }
     // A connector call can fail after landing bytes, rolling back its cursor. Retrying identical
@@ -85,7 +89,7 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     const currentBytes = current?.blob_ref ? ctx.sql.query<{ sha256: string }>('SELECT sha256 FROM _substrat_attachments WHERE id = ?', [current.blob_ref])[0] : undefined;
     if (currentBytes?.sha256 === attachment.sha256) {
       remember(file.id);
-      ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [file.id]);
+      ctx.sql.exec(`DELETE FROM drive_source_pending WHERE ${SETTLED}`, settles);
       return { ok: true };
     }
     // `replaces` names the content the connector last knew. The same bytes under another attachment
@@ -104,10 +108,10 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
     // Not `updated_at`: the upsert before this set it to when the source last changed the file.
     ctx.sql.exec('UPDATE drive_files SET current_version_id = ? WHERE id = ?', [id, file.id]);
     remember(file.id);
-    const echoed = !unconfirmed && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [file.id]).length > 0;
+    const echoed = !unconfirmed && ctx.sql.query(`SELECT file_id FROM drive_source_pending WHERE ${SETTLED}`, settles).length > 0;
     // Both files are kept, and the person is told where theirs is; a send that came back is done.
     if (unconfirmed) keepInHistory(ctx, file.id);
-    else ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [file.id]);
+    else ctx.sql.exec(`DELETE FROM drive_source_pending WHERE ${SETTLED}`, settles);
     ctx.emit({ type: 'drive.file-written', schemaVersion: 1, entity: ref('file', file.id), piiClass: 'none', payload: { id: file.id, folder_id: file.folder_id, current_version_id: id } });
     // A file this space sent out and the source echoed back is not news; one it never held is.
     if (!echoed) queueArrival(ctx, file.id, id, null);
@@ -197,6 +201,8 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   // `null` for a file: its bytes stay at the source (an S3 file outside the space's backup folders).
   // A copy held from before is no longer the source's content, so it stops being current; it stays
   // in the file's history.
+  // One that arrived and was changed there since has been replaced: its own echo says `follows`.
+  if ((change.content === null || change.content === 'too-large') && sendArrived(ctx, id, change.connectionId)) ctx.sql.exec('DELETE FROM drive_source_pending WHERE file_id = ?', [id]);
   // Except a version still on its way there: it is what the source is about to hold, or what it refused.
   const outgoing = prior?.current_version_id ? ctx.sql.query(
     `SELECT p.file_id FROM drive_source_pending p JOIN drive_file_versions v ON v.blob_ref = p.attachment_id AND v.file_id = p.file_id

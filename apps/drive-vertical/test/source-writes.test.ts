@@ -25,7 +25,7 @@ import { connectors } from '../src/connectors';
 import * as directory from '../src/flow-directory';
 import type { DirectorySql } from '../src/space-creation';
 import { mountTextContent, type TextContentRecord } from '../src/text-content';
-import { uploadPreflight, uploadResult, uploadToFolder, type UploadTarget } from '../src/upload';
+import { mountUploadLinks, uploadPreflight, uploadResult, uploadToFolder, type UploadTarget } from '../src/upload';
 import { mountWebdav } from '../src/webdav';
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -65,7 +65,7 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
   const scope = await host.getScope(me, t, s), asConnection = await host.getScope(landing, t, s);
   const mine = await host.attachments(me, t, s), theirs = await host.attachments(landing, t, s);
   /** Runs once, between a writer storing its bytes and recording the version. */
-  const between: { stored?: () => Promise<unknown> } = {};
+  const between: { stored?: () => Promise<unknown>; ensuring?: () => Promise<unknown>; marking?: (fileId: string) => Promise<unknown> } = {};
   const stored = async <T>(value: T) => { const run = between.stored; delete between.stored; await run?.(); return value; };
   const store = async (fileId: string, name: string, mime: string, body: Uint8Array) =>
     stored((await mine.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id);
@@ -106,6 +106,8 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
   const sweep = async () => { for (let i = 0; i < 30; i++) if (!((await call(async () => def.sweep!(ctx))) as { more?: boolean } | undefined)?.more) return; throw new Error('the sweep never ended'); };
   const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_id, payload FROM _substrat_outbox WHERE type = 's3.files-requested' ORDER BY id" })).rows
     .map(([id, entityId, payload]) => domainEvent.parse({ id, type: 's3.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: me, entity: { entityType: 'file', entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
+  /** The connector's notes as they were before it wrote down whose file an object is. */
+  const forgetOwners = () => { for (const entry of state.values()) delete (entry as { file?: string }).file; };
   const settled = new Set<string>();
   const dispatch = async (event: DomainEvent) => {
     delivering = event.entity!.entityId;
@@ -136,7 +138,7 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
     afterWrite: async () => {},
   }));
   mountWebdav(app, async () => [{ slug: 'space', name: 'Space', scope: {
-    invoke: (operation, input) => scope.invoke(operation, input), upload: store, open: async (ref) => mine.open(ref), afterWrite: async () => {},
+    invoke: async (operation, input) => { if (operation === 'drive/ensure-file') { const run = between.ensuring; delete between.ensuring; await run?.(); } return scope.invoke(operation, input); }, upload: store, open: async (ref) => mine.open(ref), afterWrite: async () => {},
   } }]);
   const save = (file: Listed, text: string) => app.request(`/api/files/${file.id}/content?expectedVersion=${file.current_version_id}`, { method: 'PUT', body: text });
   const dav = (path: string, method: string, body?: string, headers: Record<string, string> = {}) =>
@@ -153,7 +155,13 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
     }),
     ownerScope: (n) => host.getScope(people[n.scopeId]!, t, scopeId.parse(n.scopeId)),
     ownerPrincipal: async (n) => people[n.scopeId] ?? null, principalIn: async (n) => people[n.scopeId] ?? null,
-    scopeAs: (n, p) => host.getScope(principalId.parse(p), t, scopeId.parse(n.scopeId)),
+    scopeAs: async (n, p) => {
+      const as = await host.getScope(principalId.parse(p), t, scopeId.parse(n.scopeId)), invoke = as.invoke.bind(as);
+      return Object.assign(Object.create(as) as typeof as, { invoke: async (operation: string, input?: unknown) => {
+        if (operation === 'drive/record-file-origin') { const run = between.marking; delete between.marking; await run?.((input as { fileId: string }).fileId); }
+        return invoke(operation, input);
+      } });
+    },
     bytesAs: async (n, p) => {
       const a = await host.attachments(principalId.parse(p), t, scopeId.parse(n.scopeId));
       return { open: (ref) => a.open(ref), upload: async (input) => stored(await a.upload({ ...input, visibility: 'internal', body: input.body as Uint8Array })) };
@@ -166,10 +174,11 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
   host.registerJob(DRIVE, AUTOMATION_JOB, automationJob(deps));
   host.registerJob(DRIVE, FLOW_RUN_JOB, flowRunJob(deps));
   /** A flow's copy of a new desk file into the space: what it says it did. */
-  const flowCopy = async (name: string, text: string, folderId = ROOT_FOLDER_ID, alsoIn: string[] = []) => {
-    const flow = directory.saveFlow(sql, {
-      id: ulid(), name: `Copy ${name}`, enabled: true, author: 'me', authorSub: 'me', now: new Date(clock.now).toISOString(), scopes: { watch: [desk], write: [s] },
-      graph: legacyToGraph(legacyFlowDefinition.parse({ trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'name', op: 'contains', value: name }], actions: [{ type: 'copy', space: 'space', folderId, alsoIn }] }), 'desk'),
+  const flowCopy = async (name: string, text: string, folderId = ROOT_FOLDER_ID, alsoIn: string[] = [], flowId: string = ulid()) => {
+    const prior = directory.getFlow(sql, flowId)?.flow;
+    const flow = prior ?? directory.saveFlow(sql, {
+      id: flowId, name: `Copy ${name}`, enabled: true, author: 'me', authorSub: 'me', now: new Date(clock.now).toISOString(), scopes: { watch: [desk], write: [s] },
+      graph: { ...legacyToGraph(legacyFlowDefinition.parse({ trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'name', op: 'contains', value: name }], actions: [{ type: 'copy', space: 'space', folderId, alsoIn }] }), 'desk'), versions: 'every' },
     }, true);
     if ('error' in flow) throw new Error(flow.error);
     const there = await host.getScope(people[desk]!, t, desk), bytes = await host.attachments(people[desk]!, t, desk);
@@ -196,7 +205,7 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
   const puts = () => s3.calls.filter((c) => c.method === 'PUT').length;
   /** Deliver and sync, twice: the second pass must find nothing left to do. */
   const settle = async () => { await deliver(); await sweep(); await deliver(); await sweep(); };
-  return { scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, dispatch, target, store, between };
+  return { forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, dispatch, target, store, between };
 }
 
 describe('a write in an S3 space reaches the bucket', () => {
@@ -390,6 +399,24 @@ describe('a space moved to another folder of the same bucket', () => {
     expect(w.s3.text('a/Report.txt')).toBe('known');
   });
 
+  it.each([false, true])('moved into one of its own folders, a root file does not overwrite the file of its name there (entries from before owners were noted: %s)', async (older) => {
+    const w = await world('s3');
+    w.s3.put('Report.txt', 'at the root');
+    w.s3.put('a/Report.txt', 'in a');
+    await w.connect(); await w.sweep();
+    const [root] = await w.list();
+    if (older) w.forgetOwners();
+    await w.connect('a');
+    // The sync can't settle this by itself: the name it would move the other file to is taken.
+    await w.sweep().catch(() => undefined);
+    expect((await w.save(root!, 'mine')).status).toBe(201);
+    await w.deliver();
+    expect(w.s3.text('a/Report.txt')).toBe('in a');
+    expect(w.s3.text('Report.txt')).toBe('at the root');
+    expect(await w.text(root!.id)).toBe('mine');
+    expect(await w.send(root!.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+  });
+
   it('writes the file there when the name is free, and then replaces its own', async () => {
     const { w, file } = await moved('again', 'synced');
     w.s3.objects.delete('b/Report.txt');
@@ -541,6 +568,45 @@ describe('a send that fails', () => {
     await w.settle();
     expect(w.s3.text('Plan.txt')).toBe('two');
     expect((await w.list()).map((f) => f.id)).toEqual([file.id]);
+  });
+
+  it('a version kept in the history stays marked while the bucket\'s file changes, and is shown again when that goes', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    const { file } = await w.upload('Report.txt', 'mine');
+    await w.settle();
+    w.s3.put('Report.txt', 'theirs, edited');
+    await w.settle();
+    expect(await w.text(file.id)).toBe('theirs, edited');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', inHistory: true });
+    w.s3.objects.delete('Report.txt');
+    await w.settle();
+    expect(await w.text(file.id)).toBe('mine');
+  });
+
+  it('a flow does not put its next version over the file its first copy was refused for', async () => {
+    const w = await world('s3'), flow = ulid();
+    await w.connect(); await w.sweep();
+    w.s3.put('Report.txt', 'theirs');
+    await w.flowCopy('Report.txt', 'copy one', ROOT_FOLDER_ID, [], flow);
+    await w.settle();
+    await w.flowCopy('Report.txt', 'copy two', ROOT_FOLDER_ID, [], flow);
+    await w.settle();
+    expect(w.s3.text('Report.txt')).toBe('theirs');
+    expect(w.s3.text('Report (2).txt')).toBe('copy two');
+  });
+
+  it('outside the backups, a version that arrived and was then edited in the bucket is no longer shown as current', async () => {
+    const w = await world('s3', { backup: ['Other'] });
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Plan.txt', 'mine');
+    await w.deliver();
+    w.s3.put('Plan.txt', 'edited there');
+    await w.sweep();
+    expect((await w.list())[0]).toMatchObject({ id: file.id, current_version_id: null });
+    expect(await w.send(file.id)).toBeNull();
+    expect(await w.versions(file.id)).toBe(1);
   });
 
   it('a version that did arrive goes to the trash with its object, even before a sync has seen it', async () => {
@@ -777,6 +843,25 @@ describe('a file that stops being empty while bytes for it are stored', () => {
     expect(await w.versions(first.id)).toBe(1);
   });
 
+  it('a WebDAV copy to a free name does not replace a file made there meanwhile', async () => {
+    const w = await world('ordinary');
+    await w.upload('From.txt', 'copied');
+    w.between.ensuring = async () => { await w.upload('To.txt', 'a person'); };
+    expect((await w.dav('From.txt', 'COPY', undefined, { destination: 'https://canopy.test/dav/Space/To.txt' })).status).toBe(409);
+    const to = (await w.list()).find((f) => f.name === 'To.txt')!;
+    expect(await w.text(to.id)).toBe('a person');
+    expect(await w.versions(to.id)).toBe(1);
+  });
+
+  it('a flow leaves an empty file to the flow that marked it first', async () => {
+    const w = await world('ordinary');
+    w.between.marking = (fileId) => w.scope.invoke('drive/record-file-origin', { fileId, flowId: 'other-flow', sourceScope: 'elsewhere', sourceFileId: 'f', sourceVersionId: 'v' });
+    expect(await w.flowCopy('Invoice.txt', 'mine')).toMatchObject({ state: 'done', detail: { done: { 'action-1': { name: 'Invoice (2).txt' } } } });
+    const first = (await w.list()).find((f) => f.name === 'Invoice.txt')!;
+    expect(first.current_version_id).toBeNull();
+    expect(await w.scope.invoke('drive/file-details', { fileId: first.id })).toMatchObject({ origin: { flowId: 'other-flow' } });
+  });
+
   it('refuses a WebDAV save, and an ordinary empty file still takes one', async () => {
     const w = await world('ordinary');
     w.between.stored = async () => { await w.upload('Notes.txt', 'a person'); };
@@ -835,7 +920,41 @@ describe('what a writer says about the send', () => {
   });
 });
 
+describe('an upload link', () => {
+  it('still saves the file when the space stops filing in categories after the link was spent', async () => {
+    const w = await world('a3doc');
+    const { id: box } = await w.scope.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Box' }).catch(async () => ({ id: await w.folderAt('Box') }));
+    await w.connect();
+    const app = new Hono();
+    mountUploadLinks(app, async () => ({
+      now: () => w.clock.now, targetFor: async () => w.target,
+      peek: async () => ({ sub: 'me', scopeId: 's', folderId: ROOT_FOLDER_ID, name: 'Scan.txt', alsoIn: [box], expiresAt: w.clock.now + 1000 }),
+      claim: async () => { await w.scope.invoke('drive/clear-source'); return true; },
+    }));
+    const res = await app.request('/api/upload-links/canopy_up_x', { method: 'PUT', body: 'scanned' });
+    expect(res.status).toBe(201);
+    expect((await w.list()).map((f) => f.name)).toContain('Scan.txt');
+  });
+});
+
 describe('a create-only send', () => {
+  it('asked for while a replacing one is out is the only one delivered, and a retry keeps to it', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Scan.txt', 'one');
+    await w.settle();
+    await w.upload('Scan.txt', 'two');
+    await w.scope.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'fail' });
+    await w.deliver();
+    // Canopy knows this object, so a replacing send would have gone through.
+    expect(w.s3.text('Scan.txt')).toBe('one');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    expect(((await w.requests()).at(-1)!.payload as { conflict: string }).conflict).toBe('fail');
+    await w.deliver();
+    expect(w.s3.text('Scan.txt')).toBe('one');
+  });
+
   it('someone asked for stays so, though the bucket holds an earlier one, and so does its retry', async () => {
     const w = await world('s3');
     await w.connect(); await w.sweep();

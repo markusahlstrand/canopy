@@ -63,11 +63,13 @@ export async function uploadToFolder(
     /** Read only once the caller may write here, so a refusal never buffers a large body. */
     body: () => Promise<Uint8Array>;
     alsoIn?: string[];
+    /** The caller ran `uploadPreflight` already: a link is spent by now, and a second refusal would lose the file. */
+    checked?: boolean;
     existing: 'version' | 'refuse' | 'keep';
   },
 ): Promise<UploadOutcome> {
   // Other folders are refused before anything is written, where the space files a document in one.
-  if (input.alsoIn?.length) await uploadPreflight(target.scope, { folderId: input.folderId, alsoIn: input.alsoIn });
+  if (input.alsoIn?.length && !input.checked) await uploadPreflight(target.scope, { folderId: input.folderId, alsoIn: input.alsoIn });
   const file = await target.scope.invoke<UploadedFile>('drive/ensure-file', { folderId: input.folderId, name: input.name });
   if (file.current_version_id) {
     if (input.existing === 'refuse') throw new HTTPException(409, { message: `This folder already has a file named '${input.name}'.` });
@@ -333,7 +335,7 @@ export function mountUploadLinks<E extends Env>(app: Hono<E>, resolve: (c: Conte
     const body = await readBounded(c.req.raw, MAX_UPLOAD_BYTES, `An upload is at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
     checkedUpload(link.name, body);
     if (!(await access.claim(hash, access.now()))) throw unusable();
-    const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, existing: 'keep' });
+    const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, checked: true, existing: 'keep' });
     return c.json(uploadResult(outcome), outcome.created ? 201 : 200);
   });
 }

@@ -125,6 +125,8 @@ interface ItemEntry {
   size?: number;
   /** The attachment the current content landed as. */
   attachmentId: string | null;
+  /** The vertical's file that content belongs to. Absent on an entry from before this was noted. */
+  file?: string;
   tooLarge?: boolean;
   /** Landed without its bytes because no backup folder holds it: the content stays in the bucket. */
   atSource?: boolean;
@@ -391,7 +393,9 @@ export async function syncS3Context(
       content: tooLarge ? 'too-large' : atSource ? null : 'follows',
     });
     changes++;
+    let copied = false;
     const target = fileSourceUpsertAnswer.safeParse(answer);
+    if (target.success && target.data.entity) entry.file = target.data.entity.entityId;
     if (!tooLarge && !atSource && target.success && target.data.entity) {
       let attachment: AttachmentPick | null = echo ?? null;
       if (!attachment) {
@@ -413,8 +417,12 @@ export async function syncS3Context(
         const replaces = !echo && current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null;
         await land({ change: 'content', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'file', path, name, attachment, replaces });
         entry.attachmentId = attachment.id;
+        copied = true;
       }
     }
+    // Bytes that could not be read were not copied. With the new ETag beside the old attachment the
+    // entry would say they were; without it the next sync asks for them again.
+    if (download && !copied) delete entry.etag;
     await put(obj.key, entry);
     return true;
   };
@@ -579,7 +587,7 @@ async function ownOrTaken(io: Io, key: string, tag: string) {
   const head = await io.client.head(key, [WRITE_TAG]);
   if (head?.meta[WRITE_TAG] === tag) return head;
   const listed = await listedObject(io, key);
-  if (head ? !listed || (head.etag !== listed.etag && head.size !== listed.size) : listed) throw new Error(`The storage gave two different answers about '${key}'; trying again`);
+  if (head ? !listed || (head.etag && listed.etag ? head.etag !== listed.etag : head.size !== listed.size) : listed) throw new Error(`The storage gave two different answers about '${key}'; trying again`);
   return null;
 }
 
@@ -597,7 +605,7 @@ async function findObject(io: Io, key: string): Promise<S3Object | null> {
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 /**
- * This file's own attachment, or `null`. A delivery may read only the file its event names, and the
+ * This file's own attachment, `null` for one that is gone, or `'other'`: another file's. A delivery may read only the file its event names, and the
  * platform refuses the rest with an error: `permission_denied` from a local host, a plain 403 from a
  * hosted one. Asking again never changes that, so it is an answer; any other error is retried.
  */
@@ -606,16 +614,18 @@ async function ownAttachment(io: Io, id: string) {
     return await io.ctx.attachments.open(id);
   } catch (e) {
     const code = errorCodeOf(e);
-    if (code === 'permission_denied' || code === 'forbidden' || (e as { status?: unknown } | null)?.status === 403) return null;
+    if (code === 'permission_denied' || code === 'forbidden' || (e as { status?: unknown } | null)?.status === 403) return 'other' as const;
     throw e;
   }
 }
 
 /**
- * Is what the bucket has at `key` content Canopy wrote or copied, unchanged since?
+ * Is what the bucket has at `key` content Canopy wrote or copied for this very file, unchanged since?
  *
- * Normally the ETag says so: it is the one held for this key, and the held content is in Canopy (an
- * attachment that landed, or this file's own write). An object only listed has neither.
+ * Normally the ETag says so: it is the one held for this key, and the held content is this file's in
+ * Canopy (an attachment that landed, or its own write). An object only listed has neither. A key can
+ * hold another file's: bound to one of its own subfolders, a space's root file and the subfolder's
+ * have the same key until the sync has moved them.
  *
  * Where the ETag can't say (the note of an earlier write was lost, or the server gives none) the
  * object itself is read and compared with the attachments that could be it: the one its write tag
@@ -623,16 +633,18 @@ async function ownAttachment(io: Io, id: string) {
  * history. The tag alone proves nothing: an edit behind S3's back, on the NAS itself, may
  * leave it in place.
  */
-async function isKnown(io: Io, key: string, head: S3Head): Promise<boolean> {
+async function isKnown(io: Io, key: string, head: S3Head, file: string | undefined): Promise<boolean> {
   const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
   const landed = held && !held.tooLarge ? held.echo?.id ?? held.attachmentId : null;
-  if (landed && head.etag && held!.etag === head.etag) return true;
+  if (landed && head.etag && held!.etag === head.etag) {
+    return held!.file && file ? held!.file === file : (await ownAttachment(io, landed)) !== 'other';
+  }
   if (head.size > FILE_SOURCE_MAX_FILE_BYTES) return false;
   const tagged = head.meta[WRITE_TAG]?.split(':')[1];
   let there: Uint8Array | null = null;
   for (const id of new Set([tagged, landed])) {
     const ours = id ? await ownAttachment(io, id) : null;
-    if (!ours || ours.body.length !== head.size) continue;
+    if (!ours || ours === 'other' || ours.body.length !== head.size) continue;
     there ??= await io.client.get(key, head.etag || undefined, head.size);
     if (!there) throw new Error(`'${key}' changed in the bucket while it was being read; trying again`);
     if (sameBytes(ours.body, there)) return true;
@@ -649,10 +661,10 @@ async function isKnown(io: Io, key: string, head: S3Head): Promise<boolean> {
  * save for ever: if the object is still the one that was checked, it is written without the condition.
  */
 async function replaceKnown(
-  io: Io, key: string, path: string, tag: string,
+  io: Io, key: string, path: string, tag: string, file: string | undefined,
   put: (key: string, when: { ifNoneMatch?: boolean; ifMatch?: string }) => Promise<{ etag: string | null }>,
 ): Promise<string | null> {
-  const taken = () => new ConnectorRefusal(`'${path}' already exists in the bucket with content that is not in Canopy`);
+  const taken = () => new ConnectorRefusal(`'${path}' already exists in the bucket with content that is not this file's`);
   const head = await io.client.head(key, [WRITE_TAG]);
   // Redelivered after it succeeded (a lost answer, or a later file of the event failed): the object
   // is already this write's, so it is not written again.
@@ -669,7 +681,7 @@ async function replaceKnown(
       throw new Error(`The storage gave two different answers about '${key}'; trying again`);
     }
   }
-  if (!(await isKnown(io, key, head))) {
+  if (!(await isKnown(io, key, head, file))) {
     // Final, so the HEAD must describe the object S3 lists, and not be a login page's.
     const own = await ownOrTaken(io, key, tag);
     if (own) return own.etag;
@@ -710,7 +722,7 @@ async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
     let name = wanted;
     let etag: string | null = null;
     if (payload.conflict === 'replace') {
-      etag = await replaceKnown(io, `${io.prefix}${join(directory, name)}`, join(directory, name), tag, put);
+      etag = await replaceKnown(io, `${io.prefix}${join(directory, name)}`, join(directory, name), tag, event.entity?.entityId, put);
     } else {
       for (let n = 0; ; n++) {
         if (n > 0 && (payload.conflict === 'fail' || n > MAX_RENAME)) {
@@ -740,6 +752,7 @@ async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
     await io.ctx.state.put(itemKey(key), {
       kind: 'file', itemId: held?.itemId ?? key, path: join(directory, name), name, size: f.size,
       attachmentId: held?.attachmentId ?? null,
+      ...(event.entity ? { file: event.entity.entityId } : {}),
       ...(etag ? { etag } : {}),
       ...(held?.seenIn ? { seenIn: held.seenIn } : {}),
       echo: { id: r.id, filename: r.filename, contentType: r.contentType, size: r.size, sha256: r.sha256 },

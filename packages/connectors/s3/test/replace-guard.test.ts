@@ -56,7 +56,7 @@ function world(backup: string[] = ['']) {
   return {
     s3, calls, files, denied, save, deliver, write: (text: string) => deliver(save(text)), text: () => s3.text('R.txt'),
     sweep: async () => { for (let i = 0; i < 20; i++) if (!(await def.sweep!(ctx))?.more) return; },
-    forget: () => state.clear(), front: (f: typeof front) => { front = f; },
+    forget: () => state.clear(), forgetOwners: () => { for (const entry of state.values()) delete (entry as { file?: string }).file; }, front: (f: typeof front) => { front = f; },
   };
 }
 const REFUSED = expect.stringMatching(/^refused: 'R\.txt' already exists in the bucket/);
@@ -104,6 +104,20 @@ describe('what a replace refuses', () => {
     expect(await large.write('mine')).toEqual(REFUSED);
   });
 
+  it('an object listed as changed whose new content could not be read', async () => {
+    const w = world(); w.s3.put('R.txt', 'old'); await w.sweep();
+    w.s3.put('R.txt', 'new');
+    const there = w.s3.objects.get('R.txt')!;
+    // Gone for the moment it is read, and back as it was.
+    w.front((method) => { if (method === 'GET') { w.s3.objects.delete('R.txt'); w.front(() => { w.s3.objects.set('R.txt', there); w.front(() => undefined); }); } });
+    await w.sweep().catch(() => undefined);
+    w.front(() => undefined); w.s3.objects.set('R.txt', there);
+    expect(await w.write('mine')).toEqual(REFUSED);
+    expect(w.text()).toBe('new');
+    await w.sweep();
+    expect(await w.write('mine')).toBe('written');
+  });
+
   it.each([['copied', async (w: ReturnType<typeof world>) => { w.s3.put('R.txt', 'old'); await w.sweep(); }], ['written', async (w: ReturnType<typeof world>) => { await w.write('old'); }]])('content edited in the bucket after Canopy had %s it, even at the same size', async (_how, known) => {
     const w = world(); await known(w);
     w.s3.put('R.txt', 'new');
@@ -121,6 +135,24 @@ describe('what a replace refuses', () => {
     w.s3.put('R.txt', 'new', { 'canopy-write': `${ulid()}:${ulid()}` });
     expect(await w.write('mine')).toEqual(REFUSED);
     expect(w.text()).toBe('new');
+  });
+});
+
+describe('an object held for another file of the space', () => {
+  it.each([['its owner was noted', false], ['the note is from before owners were', true]])('is refused though its ETag matches, when %s', async (_how, older) => {
+    const w = world(); await w.write('theirs');
+    if (older) w.forgetOwners();
+    for (const id of w.files.keys()) w.denied.set(id, new PermissionDenied('belongs to file/f'));
+    const event = w.save('mine');
+    expect(await w.deliver({ ...event, entity: { entityType: 'file', entityId: 'g' } })).toEqual(REFUSED);
+    expect(w.text()).toBe('theirs');
+  });
+
+  it('but a note from before owners were still lets its own file through, also without a copy in Canopy', async () => {
+    const w = world(); await w.write('one'); w.forgetOwners();
+    expect(await w.write('two')).toBe('written');
+    w.forgetOwners(); w.files.clear();
+    expect(await w.write('three')).toBe('written');
   });
 });
 
@@ -218,6 +250,15 @@ describe('a server that does less than AWS', () => {
     w.s3.put('R.txt', 'new', meta); w.s3.objects.get('R.txt')!.modified = modified;
     expect(await w.write('mine')).toEqual(REFUSED);
     expect(w.text()).toBe('new');
+  });
+
+  it('with a login page of the very size of the object is asked again', async () => {
+    const w = world(); await w.write(''); w.forget();
+    const event = w.save('mine');
+    w.front((method) => (method === 'HEAD' ? new Response(null, { status: 200, headers: { etag: '"page"', 'content-length': '0' } }) : undefined));
+    expect(await w.deliver(event)).toBe('retry');
+    w.front(() => undefined);
+    expect(await w.deliver(event)).toBe('written');
   });
 
   it('with a login page or a dead tunnel in front is asked again, never believed', async () => {

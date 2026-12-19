@@ -6,7 +6,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { sendToBucket, sourceWrite, sourceWrites, contentAtSource } from './source-writes.js';
-import { BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
@@ -388,7 +388,7 @@ const operations = {
     if (sourceWrites(source.provider).send?.when === 'with-version') {
       const shown = ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]?.blob_ref;
       if (shown !== pending.attachment_id) throw substratError('conflict', KEPT_IN_HISTORY);
-      return { id: file.id, ...sendToBucket(ctx, file, source.connectionId), alsoIn: [] };
+      return { id: file.id, ...sendToBucket(ctx, file, source.connectionId, askedConflict(ctx, file.id)), alsoIn: [] };
     }
     sourceFor(ctx, 'canopy.a3doc');
     const { payload, attachmentId } = sourceWrite(ctx, file, 'rename', 'a3doc');

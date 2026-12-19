@@ -12,6 +12,7 @@
  *   upload, so a late redelivery is refused before it reaches a3doc. The new request starts from a
  *   copy of it (`retryOf`): an upload nobody answered is looked for in a3doc before it is repeated.
  */
+import type { FileSourceConflict } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 
 /** Stored JSON, or null when it is not: a row an older or interrupted writer left must read as absent. */
@@ -32,7 +33,13 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; refused?: boolean; arrived?: boolean };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; refused?: boolean; arrived?: boolean; asked?: BucketRequest };
+/** What one send to the bucket was asked to do: with the content, what tells a late one from the newest. */
+type BucketRequest = { conflict: FileSourceConflict; directory: string; name: string };
+const sameRequest = (a: BucketRequest | undefined, b: unknown) => {
+  const { conflict, directory, name } = (b ?? {}) as Partial<BucketRequest>;
+  return !a || conflict === undefined || (a.conflict === conflict && a.directory === directory && a.name === name);
+};
 const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
 
 /** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
@@ -69,8 +76,17 @@ export const readSourceRow = (ctx: OperationContext) =>
  * Nothing is kept here about what the bucket holds. Whether an object may be written over is decided
  * where it is written, by the connector, from the object itself.
  */
-export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string) {
-  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId } satisfies Outcome);
+export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string, asked: BucketRequest) {
+  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, asked } satisfies Outcome);
+}
+
+/** How the send still out was asked to treat a taken name: a retry keeps to it. */
+export const askedConflict = (ctx: OperationContext, fileId: string) => outcomeOf(ctx, fileId).asked?.conflict;
+
+/** Did the send still out reach the bucket? Its pending row stays until a sync has confirmed it. */
+export function sendArrived(ctx: OperationContext, fileId: string, connectionId: string) {
+  const outcome = outcomeOf(ctx, fileId);
+  return outcome.s3ConnectionId === connectionId && outcome.arrived === true;
 }
 
 /**
@@ -119,19 +135,19 @@ export function outlivesObject(ctx: OperationContext, fileId: string, connection
   return unsent.id;
 }
 
-/** The send still out: its content, and the folder it is for. What a delivery checks before it writes. */
+/** The send still out: its content, the folder it is for, and what was asked. What a delivery checks before it writes. */
 export function readBucketSend(ctx: OperationContext, fileId: string) {
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  return { attachmentId: pending?.attachment_id ?? null, folder: normalFolder(readSourceRow(ctx)?.folder ?? '') };
+  return { attachmentId: pending?.attachment_id ?? null, folder: normalFolder(readSourceRow(ctx)?.folder ?? ''), asked: outcomeOf(ctx, fileId).asked ?? null };
 }
 
 /** How one delivery to the bucket went. One for content a newer version has replaced says nothing. */
 export function recordBucketOutcome(ctx: OperationContext, fileId: string, value: unknown) {
-  const { error, attachmentId, refused } = (value ?? {}) as { error?: unknown; attachmentId?: unknown; refused?: unknown };
+  const { error, attachmentId, refused, asked } = (value ?? {}) as { error?: unknown; attachmentId?: unknown; refused?: unknown; asked?: unknown };
   const source = readSourceRow(ctx), outcome = outcomeOf(ctx, fileId);
   if (!source || outcome.s3ConnectionId !== source.connection_id) return;
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  if (!pending || pending.attachment_id !== attachmentId) return;
+  if (!pending || pending.attachment_id !== attachmentId || !sameRequest(outcome.asked, asked)) return;
   if (error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
   else if (typeof error === 'string') {
     ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + 1 WHERE file_id = ?', [error.slice(0, 500), ctx.now(), fileId]);
