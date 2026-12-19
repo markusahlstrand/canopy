@@ -1,4 +1,5 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
+import { A3DOC_CONNECTOR } from './declaration.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
 import { a3docWriteRequest, bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck, type A3docShowRefused } from './files.js';
@@ -10,7 +11,7 @@ import { a3docUploadCustomerMark, type A3docOptions } from './connection.js';
 export const FAILED_KEY = 'a3doc:failed:';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
-export const A3DOC_VERTICAL_PROVIDER = 'canopy.a3doc';
+export const A3DOC_VERTICAL_PROVIDER = A3DOC_CONNECTOR.provider;
 
 /** Where the login and session may go: the address provider, and the API it names, always under these. */
 export const A3DOC_HOSTS = ['*.a3software.com', '*.wolterskluwer.es'];

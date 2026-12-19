@@ -14,6 +14,10 @@
     "./client": {
       "types": "./dist/src/client.d.ts",
       "default": "./dist/src/client.js"
+    },
+    "./declaration": {
+      "types": "./dist/src/declaration.d.ts",
+      "default": "./dist/src/declaration.js"
     }
   },
   "scripts": {

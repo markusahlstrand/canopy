@@ -14,6 +14,7 @@
  */
 import type { FileSourceConflict } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
+import { connectorOf } from './connector-declaration.js';
 
 /** Stored JSON, or null when it is not: a row an older or interrupted writer left must read as absent. */
 export function parsedOrNull(text: string | undefined): unknown {
@@ -53,7 +54,7 @@ export function beginSourceSend(ctx: OperationContext, fileId: string, retryOf?:
 export function canAdoptPendingSend(ctx: OperationContext, fileId: string, connectionId: string) {
   const { requestId, s3ConnectionId } = outcomeOf(ctx, fileId);
   const activeBucket = requestId === null && s3ConnectionId === connectionId
-    && ctx.sql.query("SELECT id FROM drive_source WHERE id = 1 AND provider = 'canopy.s3' AND connection_id = ?", [connectionId]).length > 0;
+    && sendsWithVersion(readSourceRow(ctx), connectionId);
   return (requestId !== null || activeBucket)
     && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [fileId]).length > 0;
 }
@@ -69,6 +70,11 @@ export const normalFolder = (path: string) => path.split('/').map(s => s.trim())
 /** The bound source's row, or undefined for an ordinary space. */
 export const readSourceRow = (ctx: OperationContext) =>
   ctx.sql.query<{ provider: string; connection_id: string; folder: string; bound_at: string }>('SELECT provider, connection_id, folder, bound_at FROM drive_source WHERE id = 1')[0];
+
+type SourceRow = NonNullable<ReturnType<typeof readSourceRow>>;
+/** Whether the space's source (on this connection, when one is given) is sent each version as it is recorded. */
+const sendsWithVersion = (source: SourceRow | undefined, connectionId = source?.connection_id): source is SourceRow =>
+  !!source && source.connection_id === connectionId && connectorOf(source.provider).uploads?.when === 'with-version';
 
 /**
  * A new bucket send can land; older a3doc deliveries stay fenced off (`requestId: null`).
@@ -98,7 +104,7 @@ export function sendArrived(ctx: OperationContext, fileId: string, connectionId:
  */
 export function unconfirmedSend(ctx: OperationContext, fileId: string, connectionId: string, shown: string | null, incoming: string): 'older' | 'other' | null {
   const source = readSourceRow(ctx);
-  if (source?.provider !== 'canopy.s3' || source.connection_id !== connectionId || !shown) return null;
+  if (!sendsWithVersion(source, connectionId) || !shown) return null;
   if (!ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ? AND attachment_id = ?', [fileId, shown]).length) return null;
   if (ctx.sql.query('SELECT id FROM drive_file_versions WHERE file_id = ? AND blob_ref = ?', [fileId, incoming]).length) return 'older';
   const outcome = outcomeOf(ctx, fileId);
@@ -176,7 +182,7 @@ export function readSend(ctx: OperationContext, fileId: string) {
   if (!row) return null;
   const outcome = outcomeOf(ctx, fileId), waiting = isWaiting(row.last_error, outcome);
   // The bucket's own file is current now: the unsent one is a version, and only restoring it sends it.
-  const inHistory = source.provider === 'canopy.s3' && !ctx.sql.query(
+  const inHistory = sendsWithVersion(source) && !ctx.sql.query(
     'SELECT f.id FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ? AND v.blob_ref = ?', [fileId, row.attachment_id]).length;
   return {
     state: waiting ? 'waiting' as const : row.last_error ? 'failed' as const : 'sending' as const,

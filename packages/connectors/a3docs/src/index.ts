@@ -9,4 +9,5 @@ export * from './probe.js';
 export * from './session.js';
 export * from './sign-in.js';
 export * from './files.js';
+export * from './declaration.js';
 export * from './vertical.js';

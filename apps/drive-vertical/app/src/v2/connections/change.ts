@@ -1,4 +1,5 @@
 import type { DriveClient } from '../api.generated';
+import { connectorOf } from '../../source-abilities';
 import { sourceLabel } from '../../source-notes';
 
 export type SourceRead = Awaited<ReturnType<DriveClient['getSource']>>;
@@ -15,10 +16,12 @@ const folderName = (folder: string) => (folderPath(folder) ? `the folder “${fo
 export const placeOf = ({ source }: SourceRead) => (source ? JSON.stringify([source.connectionId, folderPath(source.folder)]) : '');
 
 const LEFT_OUT = 'A file whose name is already taken here is left out, and listed as not updated.';
-const waits = (waiting: number) => (waiting === 1 ? '1 file is waiting to be sent to a3doc.' : `${waiting} files are waiting to be sent to a3doc.`);
-/** What becomes of files on their way to a3doc, where its user may upload at all. */
+const waits = (waiting: number, label: string) => (waiting === 1 ? `1 file is waiting to be sent to ${label}.` : `${waiting} files are waiting to be sent to ${label}.`);
+/** What becomes of files on their way to a source that is asked after the version, where its user may upload at all. */
 const unsent = ({ source, waiting = 0 }: SourceRead, fate: string) =>
-  source?.provider === 'canopy.a3doc' && (source.canUpload || waiting) ? [(waiting ? waits(waiting) + ' ' : '') + fate] : [];
+  source && connectorOf(source.provider).uploads?.when === 'after-version' && (source.canUpload || waiting)
+    ? [(waiting ? waits(waiting, sourceLabel(source.provider)) + ' ' : '') + `Anything not yet sent to ${sourceLabel(source.provider)} ${fate}`]
+    : [];
 
 /** What sending this login does to a space that is connected already, or null when it only signs in again. */
 export function replacing(space: string, read: SourceRead, to: Target): Warning | null {
@@ -33,7 +36,7 @@ export function replacing(space: string, read: SourceRead, to: Target): Warning 
         `${space} then reads ${next} · ${to.account} instead of ${from} · ${source.account}.`,
         'Every file already here stays, but is no longer updated. While the space is connected, it still can’t be renamed, moved or deleted here.',
         `The files from ${next} · ${to.account} are added beside them. ${LEFT_OUT}`,
-        ...unsent(read, 'Anything not yet sent to a3doc isn’t sent, and stays here.'),
+        ...unsent(read, 'isn’t sent, and stays here.'),
         `Nothing changes in ${from === next ? 'either account' : `${from} or ${next}`}.`,
       ],
     };
@@ -46,7 +49,7 @@ export function replacing(space: string, read: SourceRead, to: Target): Warning 
       `${space} then reads ${folderName(to.folder)} instead of ${folderName(source.folder)}.`,
       'Every file already here stays. Those that aren’t in the new folder are no longer updated, and while the space is connected they still can’t be renamed, moved or deleted here.',
       `The files in the new folder are added. ${LEFT_OUT}`,
-      ...unsent(read, 'Anything not yet sent to a3doc stops. Open the file and choose Retry to send it to the new folder.'),
+      ...unsent(read, 'stops. Open the file and choose Retry to send it to the new folder.'),
       'Nothing changes in a3doc.',
     ],
   };
@@ -61,7 +64,7 @@ export function disconnecting(space: string, read: SourceRead): Warning {
     lines: [
       `Every file and folder stays in ${space}. They become ordinary ones, which can be renamed, moved and deleted here.`,
       `Nothing new arrives from ${label}, and what is here is no longer updated.`,
-      ...unsent(read, 'Anything not yet sent to a3doc isn’t sent, and stays here.'),
+      ...unsent(read, 'isn’t sent, and stays here.'),
       `Nothing changes in ${label}. To connect again, someone has to enter the login again.`,
     ],
   };

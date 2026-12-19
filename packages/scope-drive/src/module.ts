@@ -5,7 +5,8 @@ import { landedMailAttachment, landMailChange, mailSummary } from './mail-landin
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
-import { sendToBucket, sourceWrite, sourceWrites, contentAtSource } from './source-writes.js';
+import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
+import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
@@ -190,21 +191,19 @@ function sourceOf(ctx: OperationContext): DriveSource | null {
 }
 
 /**
- * A connected space mirrors its source's tree, so changing that tree here is refused. a3doc can
- * only add documents; an S3 bucket could do the rest, but the drive does not route its own
- * folder, rename, move and delete operations to the bucket yet, and doing them only here would
- * leave the space and the bucket apart.
+ * A connected space mirrors its source's tree, so changing that tree here is refused, also where
+ * the connector could do it: see `ROUTED_CHANGES` for what turns that on.
  */
 function refuseInConnected(ctx: OperationContext, what: string): void {
   const source = sourceOf(ctx);
-  if (source) throw substratError('conflict', sourceWrites(source.provider).cannot(what));
+  if (source) throw substratError('conflict', cannot(source.provider, what));
 }
 
 /** The bound source, which must be `provider`. The refusal names the space's own source, never the one asked for. */
 function sourceFor(ctx: OperationContext, provider: string): DriveSource {
   const source = sourceOf(ctx);
   if (!source) throw substratError('conflict', 'this space is not connected to a source');
-  if (source.provider !== provider) throw substratError('conflict', `this space is connected to ${sourceWrites(source.provider).name}, which can't do this`);
+  if (source.provider !== provider) throw substratError('conflict', `this space is connected to ${connectorOf(source.provider).name}, which can't do this`);
   return source;
 }
 
@@ -452,7 +451,7 @@ const operations = {
     const pending = ctx.sql.query<{ attachment_id: string; last_error: string | null }>('SELECT attachment_id, last_error FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
     if (!pending) throw substratError('conflict', 'this file is not waiting to be sent');
     if (!pending.last_error) throw substratError('conflict', 'this file is still being sent; retry once it has failed');
-    if (sourceWrites(source.provider).send?.when === 'with-version') {
+    if (connectorOf(source.provider).uploads?.when === 'with-version') {
       const shown = ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]?.blob_ref;
       if (shown !== pending.attachment_id) throw substratError('conflict', KEPT_IN_HISTORY);
       return { id: file.id, ...sendToBucket(ctx, file, source.connectionId, askedConflict(ctx, file.id)), alsoIn: [] };
@@ -776,9 +775,9 @@ const operations = {
       const path: string = at.path === '' ? name : `${at.path}/${name}`;
       const there: FolderRow | undefined = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE path = ?', [path])[0];
       if (there) { at = there; continue; }
-      // a3doc can't make folders, but its folder at this path takes this one up when it lands.
+      // Some sources can't make folders, but their folder at this path takes this one up when it lands.
       const source = sourceOf(ctx);
-      if (source && !(source.provider === 'canopy.a3doc' && source.canUpload)) refuseInConnected(ctx, 'create folders');
+      if (source && !(source.canUpload && connectorOf(source.provider).uploads?.adoptsFolders)) refuseInConnected(ctx, 'create folders');
       at = insertFolder(ctx, at, name);
     }
     // Where the caller is about to write: the folder it ends at may carry a narrower share.
@@ -796,7 +795,7 @@ const operations = {
     // has, so writing the same name twice is a new VERSION of one file rather than a
     // second file. Idempotent, because the upload that follows it may be retried.
     const source = sourceOf(ctx);
-    const compose = !!source && sourceWrites(source.provider).composeNames;
+    const compose = !!source && !!connectorOf(source.provider).uploads?.composeNames;
     const named = (name: string) => ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [input.folderId, name])[0];
     const existing = named(input.name) ?? (compose ? named(input.name.normalize('NFC')) ?? named(input.name.normalize('NFD')) : undefined);
     // A trashed row still holds the name — the UNIQUE index does not care about state
@@ -810,7 +809,7 @@ const operations = {
       );
     }
     if (existing) return existing;
-    if (source && !source.canUpload) throw substratError('forbidden', sourceWrites(source.provider).noUploads);
+    if (source && !sourceAbilities(source).upload) throw substratError('forbidden', connectorOf(source.provider).says.noUploads);
 
     const now = ctx.now();
     const row: FileRow = {
@@ -862,8 +861,8 @@ const operations = {
       throw substratError('conflict', `'${file.name}' already exists here: its content is on the connected storage, not in Canopy`);
     }
     // Some sources keep a document as it was sent, so only a new file's first bytes can go to them.
-    const source = sourceOf(ctx), writes = source && sourceWrites(source.provider);
-    if (file.current_version_id && writes && !writes.newVersions) refuseInConnected(ctx, 'replace a document');
+    const source = sourceOf(ctx), uploads = source && connectorOf(source.provider).uploads;
+    if (file.current_version_id && source && !uploads?.newVersions) refuseInConnected(ctx, 'replace a document');
 
     // One location, guaranteed by the declaration's discriminated union: the columns
     // the other source would use stay null because there is nothing to read them
@@ -952,7 +951,7 @@ const operations = {
       payload: { id: written.id, folder_id: written.folder_id, current_version_id: version.id },
     });
     // In the same transaction, so a version this space accepted is never left behind unsent.
-    if (source && version.blob_ref && writes?.send?.when === 'with-version') {
+    if (source && version.blob_ref && uploads?.when === 'with-version') {
       sendToBucket(ctx, written, source.connectionId);
       return { ...written, queuedFor: source.provider };
     }

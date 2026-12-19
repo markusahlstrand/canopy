@@ -5,6 +5,7 @@ import { capturesOn, copyPaths, flowGraph, isAction, reach, spacesOf, walk, type
 import { problemFor } from '@substrat-run/vertical-host';
 import { DECIDE_BATCH_LIMIT, type DecisionResult, type DecisionResults, type DeliveryDetail, type DeliveryView, type FlowList, type FlowPreview, type FlowSpace, type FlowView, type PreviewMatch } from './flow-contract.js';
 import { alreadyHandled, FLOW_BACKFILL_JOB, FLOW_RUN_JOB } from './automation.js';
+import { sourceAbilities } from './connector-list.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
 import { flowSaveInput } from './flow-contract.js';
 
@@ -187,7 +188,7 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
       flows: visible.map(({ flow, scopes }) => view(flow, scopes, managed)),
       spaces: await Promise.all([...managed.values()].map(async (s) => {
         const { source } = await s.scope.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source').catch(() => ({ source: null }));
-        return { slug: s.slug, name: s.name, a3doc: source?.provider === 'canopy.a3doc' && source.canUpload };
+        return { slug: s.slug, name: s.name, a3doc: sourceAbilities(source).permanent };
       })),
     };
     return c.json(list);

@@ -20,7 +20,7 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf } from '@substrat-run/contracts';
-import { sourceWrites } from '@canopy/scope-drive';
+import { connectorOf, sourceAbilities } from './connector-list.js';
 import { sendOnward } from './source-sends.js';
 import { MAX_UPLOAD_BYTES, readBounded } from './upload-limit.js';
 
@@ -268,13 +268,12 @@ export async function uploadPreflight(scope: UploadTarget['scope'], input: { fol
   };
   await writable(input.folderId, 'folder');
   const { source } = await scope.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source');
-  if (source && !source.canUpload) {
-    throw new HTTPException(403, { message: `${sourceWrites(source.provider).noUploads} Upload to another space instead.` });
+  if (source && !sourceAbilities(source).upload) {
+    throw new HTTPException(403, { message: `${connectorOf(source.provider).says.noUploads} Upload to another space instead.` });
   }
   const alsoIn = input.alsoIn ?? [];
   if (!alsoIn.length) return;
-  const send = source && sourceWrites(source.provider).send;
-  if (send?.when !== 'after-version' || !send.alsoIn) throw new HTTPException(400, { message: 'This space files a document in one folder, so alsoIn can\'t be used here.' });
+  if (!sourceAbilities(source).alsoIn) throw new HTTPException(400, { message: 'This space files a document in one folder, so alsoIn can\'t be used here.' });
   if (alsoIn.length > MAX_ALSO_IN) throw new HTTPException(400, { message: `A file can be filed in at most ${MAX_ALSO_IN} other folders.` });
   for (const id of alsoIn) await writable(id, 'category folder');
 }

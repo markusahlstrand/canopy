@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
+    },
+    "./declaration": {
+      "types": "./dist/src/declaration.d.ts",
+      "default": "./dist/src/declaration.js"
     }
   },
   "scripts": {

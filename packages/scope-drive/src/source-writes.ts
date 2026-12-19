@@ -1,9 +1,6 @@
 /**
- * What each file source takes from a space, in one place.
- *
- * A write never asks "is this a3doc?": it asks the space's OWN source, here. Adding a connector
- * means adding an entry. A source with no entry gets nothing sent to it, and a file written in such
- * a space is simply kept in Canopy. Every sentence a person can read is about the space's own source.
+ * How a file written in a space goes on to its source. What each source takes is its connector's own
+ * declaration (`connector-declaration.ts`).
  *
  * Why the bucket's send sits with `drive/record-version` and not with its callers: that operation is
  * the one door every new version goes through (upload, online save, WebDAV, a flow's copy, a restored
@@ -13,66 +10,8 @@
  */
 import { fileSourceWriteRequest, substratError, type FileSourceConflict } from '@substrat-run/contracts';
 import type { OperationContext } from '@substrat-run/kernel';
+import { connectorOf } from './connector-declaration.js';
 import { beginBucketSend, readSourceRow } from './source-send.js';
-
-export interface SourceWrites {
-  /** What the source is called in a sentence. */
-  name: string;
-  /**
-   * How a new version reaches the source. `with-version`: `drive/record-version` asks for it itself.
-   * `after-version`: whoever wrote the version calls `operation` next. Null: the source takes nothing.
-   */
-  send: null | { when: 'with-version' } | { when: 'after-version'; operation: 'drive/send-source-file'; alsoIn: boolean };
-  /** Whether a document the source already holds can be given newer content. */
-  newVersions: boolean;
-  /**
-   * Keep new names composed (NFC), and find a file by either form: macOS may send `é` as two
-   * characters, and a bucket would hold both as two files that look the same.
-   */
-  composeNames: boolean;
-  /** Why something can't be done here: `what` is a verb phrase. */
-  cannot(what: string): string;
-  /** Why nothing can be uploaded, when the binding says so. */
-  noUploads: string;
-}
-
-const SOURCES: Readonly<Record<string, SourceWrites>> = {
-  'canopy.a3doc': {
-    name: 'a3doc',
-    send: { when: 'after-version', operation: 'drive/send-source-file', alsoIn: true },
-    newVersions: false,
-    composeNames: false,
-    cannot: (what) => `This space mirrors an a3doc folder, and a3doc can't ${what}.`,
-    noUploads: "This space mirrors an a3doc folder, and its a3doc user can't upload.",
-  },
-  'canopy.s3': {
-    name: 'S3 bucket',
-    send: { when: 'with-version' },
-    newVersions: true,
-    composeNames: true,
-    cannot: (what) => `This space mirrors an S3 bucket folder, and the drive can't ${what} in it yet.`,
-    noUploads: 'This space mirrors an S3 bucket folder that takes no uploads.',
-  },
-  'canopy.qonto': {
-    name: 'Qonto',
-    send: null,
-    newVersions: false,
-    composeNames: false,
-    cannot: (what) => `This space mirrors a Qonto account, so you can't ${what} here.`,
-    noUploads: 'This space mirrors a Qonto account, so nothing can be uploaded here.',
-  },
-};
-const UNLISTED: SourceWrites = {
-  name: 'its source',
-  send: null,
-  newVersions: false,
-  composeNames: false,
-  cannot: (what) => `This space mirrors a connected source, so you can't ${what} here.`,
-  noUploads: 'This space mirrors a connected source, so nothing can be uploaded here.',
-};
-
-/** What this source takes; one nobody listed takes nothing. */
-export const sourceWrites = (provider: string): SourceWrites => (Object.hasOwn(SOURCES, provider) ? SOURCES[provider]! : UNLISTED);
 
 interface SendableFile { id: string; folder_id: string; name: string; current_version_id: string | null }
 
@@ -139,7 +78,7 @@ const UNSENT_PER_SWEEP = 10;
  */
 export function sendUnsent(ctx: OperationContext) {
   const source = readSourceRow(ctx);
-  if (!source || sourceWrites(source.provider).send?.when !== 'with-version') return;
+  if (!source || connectorOf(source.provider).uploads?.when !== 'with-version') return;
   const files = ctx.sql.query<SendableFile>(
     `SELECT f.id, f.folder_id, f.name, f.current_version_id FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id
       WHERE f.state = 'live' AND v.source = 'blob' AND v.created_at >= ?
