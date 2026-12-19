@@ -139,3 +139,270 @@ section.documents {
   padding: var(--wa-space-xs);
   border-bottom: 1px solid var(--wa-color-surface-border);
 }
+
+.documents .sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* One header row: the breadcrumb is the heading, the folder's menu beside it, New at the end. */
+.documents .docs-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wa-space-xs) var(--wa-space-s);
+  padding-top: var(--wa-space-xl);
+}
+.documents .crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--wa-space-xs);
+  min-width: 0;
+}
+.documents .crumbs nav {
+  min-width: 0;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+}
+.documents .crumbs nav a {
+  color: var(--wa-color-text-quiet);
+  text-decoration: none;
+}
+.documents .crumbs nav a:hover {
+  text-decoration: underline;
+}
+.documents .crumbs nav::after {
+  content: ' /';
+}
+.documents .crumbs h1 {
+  font: 600 1.4rem/1.3 var(--wa-font-family-heading);
+  letter-spacing: -0.03em;
+  min-width: 0;
+}
+.documents .new-menu {
+  margin-inline-start: auto;
+}
+.documents .file-actions {
+  display: flex;
+}
+.documents .source-note {
+  display: grid;
+  gap: var(--wa-space-xs);
+}
+.documents .source-note {
+  grid-auto-flow: row;
+}
+.documents .source-note > small {
+  display: block;
+}
+.documents .source-note > a {
+  font-size: var(--wa-font-size-s);
+}
+
+/* The list: name first, date to the right. The column headings sort it. */
+.documents .item {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 8rem;
+  align-items: center;
+  gap: var(--wa-space-s);
+  padding: 0 6px;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.documents .list .list-head {
+  border-top: 0;
+  padding-block: 2px;
+}
+.documents .list-head [role='columnheader']:last-child {
+  text-align: right;
+}
+.documents .list-head button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 2rem;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  font: inherit;
+  font-size: var(--wa-font-size-s);
+  font-weight: 600;
+  cursor: pointer;
+}
+.documents .list-head button:hover,
+.documents .list-head [aria-sort]:not([aria-sort='none']) button {
+  color: var(--wa-color-text-normal);
+}
+.documents .item .item-name a {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+  padding-block: 7px;
+  color: inherit;
+  text-decoration: none;
+}
+/* The whole row is the link. */
+.documents .item .item-name a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.documents .item:has(.item-name a):hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.documents .item:focus-within {
+  outline: 2px solid var(--wa-color-focus);
+  outline-offset: -2px;
+}
+.documents .item .item-name a:focus-visible {
+  outline: 0;
+}
+.documents .item-when {
+  text-align: right;
+  white-space: nowrap;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+}
+.documents .item-when small {
+  display: block;
+}
+.documents .item-name .file-icon svg {
+  width: 26px;
+  height: 26px;
+}
+
+/* Dropping files: the whole folder view takes them. */
+.documents .dropzone {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: var(--wa-space-s);
+  /* To the bottom of the window, so the empty area under a short list takes drops too. It reaches into the 96px the page keeps below; the margin takes that back, so nothing scrolls. */
+  min-height: calc(100dvh - 24px);
+  margin-bottom: -72px;
+}
+@media (max-width: 940px) {
+  /* Less the phone's top bar. */
+  .documents .dropzone {
+    min-height: calc(100dvh - 24px - 60px);
+  }
+}
+.documents .drop-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+}
+.documents .drop-notice:empty {
+  display: none;
+}
+.documents .drop-overlay {
+  position: absolute;
+  inset: 4px -10px 0;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px dashed var(--wa-color-brand-fill-loud);
+  border-radius: var(--wa-border-radius-l);
+  background: color-mix(in srgb, var(--wa-color-brand-fill-loud) 9%, transparent);
+}
+.documents .drop-overlay[data-refused] {
+  border-color: var(--wa-color-danger-fill-loud);
+  background: color-mix(in srgb, var(--wa-color-danger-fill-loud) 9%, transparent);
+}
+.documents .drop-overlay > div {
+  position: sticky;
+  top: 35vh;
+  margin-top: 20vh;
+  display: grid;
+  gap: 2px;
+  max-width: 90%;
+  padding: var(--wa-space-m) var(--wa-space-xl);
+  text-align: center;
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  box-shadow: var(--wa-shadow-l);
+}
+
+/* Upload progress: a small panel in the corner, beside the document panel when one is open. */
+.documents .upload-panel {
+  position: fixed;
+  right: calc(16px + var(--doc-w, 0px));
+  bottom: 16px;
+  z-index: 6;
+  box-sizing: border-box;
+  width: min(24rem, calc(100vw - 32px));
+  display: grid;
+  gap: var(--wa-space-xs);
+  padding: var(--wa-space-s) var(--wa-space-m);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  background: var(--wa-color-surface-default);
+  box-shadow: var(--wa-shadow-l);
+}
+.documents .upload-head,
+.documents .upload-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--wa-space-xs);
+}
+.documents .upload-rows {
+  display: grid;
+  gap: var(--wa-space-2xs);
+  max-height: 30dvh;
+  overflow: auto;
+  font-size: var(--wa-font-size-s);
+}
+@media (max-width: 1099px) {
+  .documents .upload-panel {
+    right: 16px;
+  }
+}
+@media (max-width: 690px) {
+  .documents .upload-panel {
+    right: 8px;
+    left: 8px;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+  }
+  .documents .docs-head {
+    padding-top: var(--wa-space-m);
+  }
+  /* The path on a line of its own; the name, its menu and New share the next. */
+  .documents .crumbs {
+    display: contents;
+  }
+  .documents .crumbs nav {
+    flex-basis: 100%;
+  }
+  .documents .crumbs nav::after {
+    content: none;
+  }
+  .documents .crumbs h1 {
+    min-width: 0;
+  }
+  .documents .item {
+    grid-template-columns: minmax(0, 1fr) 4.5rem;
+  }
+}
+.documents input[hidden] {
+  display: none;
+}
+.documents .upload-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--wa-space-xs);
+}

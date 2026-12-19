@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ROOT_FOLDER_ID as root, sharesByPerson, type Share, type PersonShare } from '../../api';
 import { useRead, reads, type Space } from '../data';
-import { ReadError } from '../ui';
+import { ReadError, SidePanel } from '../ui';
 import { useWrite } from './write';
 
-type Props = { space: Space; id: string };
+type Props = { space: Space; id: string; /** Told when an access write starts and settles. */ onBusy?: (busy: boolean) => void };
 const label = (p: { name: string | null; email: string | null; principal: string }) =>
   [p.name, p.email].filter(Boolean).join(' · ') || p.principal;
 const edits = (shares: Share[], principal: string) =>
@@ -22,6 +22,16 @@ export function Access(props: Props & { inherited?: boolean }) {
         </>
       )}
     </details>
+  );
+}
+/** Who can see this folder, in a panel: inherited grants, direct grants, and the controls to change them. */
+export function AccessPanel({ space, id, onClose }: Props & { onClose: () => void }) {
+  // Closing during a write would leave its answer, and its error, with nobody.
+  const [busy, setBusy] = useState(false);
+  return (
+    <SidePanel title="Who has access?" onClose={busy ? () => {} : onClose}>
+      <SpaceAudience space={space} id={id} onBusy={setBusy} />
+    </SidePanel>
   );
 }
 function SpaceAudience(props: Props & { inherited?: boolean }) {
@@ -54,14 +64,14 @@ function SpaceAudience(props: Props & { inherited?: boolean }) {
   );
 }
 type WithPeople = Props & { people: import('../api.generated').Person[] };
-function Grants({ space, id, people, inherited = false }: WithPeople & { inherited?: boolean }) {
+function Grants({ space, id, people, inherited = false, onBusy }: WithPeople & { inherited?: boolean }) {
   const { data, error } = useRead(space, reads.getFolder({ folderId: id }));
   if (id === root) return null;
   if (!data) return <ReadError name="Inherited access" space={space} error={error} />;
   return (
     <>
       {data.canManage && !error ? (
-        <FolderGrants people={people} space={space} id={id} path={data.path} inherited={inherited} />
+        <FolderGrants people={people} space={space} id={id} path={data.path} inherited={inherited} onBusy={onBusy} />
       ) : (
         <p>Grants on {data.name} are unavailable. Only managers can see them.</p>
       )}
@@ -71,7 +81,7 @@ function Grants({ space, id, people, inherited = false }: WithPeople & { inherit
     </>
   );
 }
-function FolderGrants({ space, id, path, inherited, people }: WithPeople & { path: string; inherited: boolean }) {
+function FolderGrants({ space, id, path, inherited, people, onBusy }: WithPeople & { path: string; inherited: boolean }) {
   const { data, error } = useRead(space, reads.listFolderShares({ folderId: id }));
   return (
     <div className="editor">
@@ -84,7 +94,7 @@ function FolderGrants({ space, id, path, inherited, people }: WithPeople & { pat
         (inherited ? (
           <Audience shares={data.shares} />
         ) : (
-          <Manage people={people} id={id} space={space} path={path} shares={data.shares} />
+          <Manage people={people} id={id} space={space} path={path} shares={data.shares} onBusy={onBusy} />
         ))}
     </div>
   );
@@ -102,8 +112,12 @@ function Audience({ shares }: { shares: Share[] }) {
     <small>No folder grants</small>
   );
 }
-function Manage({ space, id, path, shares, people }: WithPeople & { path: string; shares: Share[] }) {
+function Manage({ space, id, path, shares, people, onBusy }: WithPeople & { path: string; shares: Share[] }) {
   const { busy, run, status } = useWrite(space);
+  useEffect(() => {
+    onBusy?.(busy);
+    return () => onBusy?.(false);
+  }, [busy, onBusy]);
   const [selected, pick] = useState('');
   const [manage, set] = useState(false);
   const [remove, withdraw] = useState('');

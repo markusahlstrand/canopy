@@ -258,6 +258,8 @@ read-write one. Where it differs from a3doc:
 - **Errors** tell four answers apart: the platform refusing the host (`EgressRefusedError`),
   something in front of the storage answering instead (`NotStorageError`), S3's own codes
   (`S3Error`), and no answer. Only S3's own refusal counts against the key.
+- **A write is done when the storage says so**, not on any 2xx: a `CopyObjectResult`, an ETag and no
+  body (PUT), a 204 (DELETE). Without that sign the bucket is asked before the write is retried.
 
 Still open for S3: the drive UI (the *Source* section, step 4) and routing the drive's own
 rename / move / trash / create-folder in a bound space through `drive/request-s3-change`.
