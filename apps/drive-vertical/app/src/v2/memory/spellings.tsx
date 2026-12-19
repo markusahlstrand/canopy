@@ -82,7 +82,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
             space,
             id: result.changeId,
             revision: result.revision,
-            message: action === 'unlink' ? 'Spelling unlinked' : 'Address saved',
+            message: action === 'unlink' ? 'Spelling unlinked' : earlier ? 'Address kept in history' : 'Address saved',
           });
       },
       close,
@@ -158,13 +158,14 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
         </label>
       )}
       <div className="actions">
-        {grouped && anchor.replaces.length > 0 ? (
-          <wa-button disabled={disabled} onClick={() => save('link', undefined, true)}>
-            Was true earlier
-          </wa-button>
-        ) : (
+        {(!grouped || !anchor.replaces.length) && (
           <wa-button disabled={disabled} onClick={() => save(proposals.length ? 'link' : 'label')}>
             {proposals.length ? 'Confirm same address' : 'Save spelling'}
+          </wa-button>
+        )}
+        {grouped && !relink && (
+          <wa-button disabled={disabled} onClick={() => save('link', undefined, true)}>
+            Was true earlier
           </wa-button>
         )}
         <wa-button disabled={busy} onClick={close}>

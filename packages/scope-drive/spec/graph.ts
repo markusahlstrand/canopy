@@ -98,10 +98,10 @@ export function dateOrder(proposed?: string | null, current?: string | null) {
 
 export function reviewOptions(c: GraphClaim) {
   const conflict = !!c.replaces.length;
-  const earlier = conflict && changeable(c.predicate);
+  const earlier = changeable(c.predicate);
   const order = dateOrder(c.validTime, c.currentValidTime);
-  return { conflict, earlier, recommendEarlier: earlier && order === 'older',
-    recommendAccept: !conflict || order === 'newer' };
+  return { conflict, earlier, recommendEarlier: conflict && earlier && !c.replacementUnavailable && order === 'older',
+    recommendAccept: !c.replacementUnavailable && (!conflict || order === 'newer') };
 }
 
 // Call once per space. Unlike display grouping, decisions require exact stored values:

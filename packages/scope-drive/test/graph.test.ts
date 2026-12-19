@@ -426,6 +426,138 @@ describe('time-aware review', () => {
     await w.decide(first.fileId, [first.id], 'accept');
     return { ...w, add, first };
   }
+  it.each([true, false])(
+    'uses the latest human date with no current value (copies waiting first %s)',
+    async (waiting) => {
+      const w = await world();
+      const add = async (date: string | null, value = 'Willow Walk') => {
+        const file = await w.upload(ulid() + '.txt');
+        await w.record(file, reading(value, date));
+        return (await w.claims(file.id))[0]!;
+      };
+      const a = await add('2021-03-01'),
+        b = await add('2023-03-01');
+      const copies = () => Promise.all(['2022-01-01', '2023-03-01', '2023-03-02', null].map((date) => add(date)));
+      let rows = waiting ? await copies() : [];
+      const input = { ...guarded(a.fileId, [a, b]), sourceFiles: [a.fileId, b.fileId], decision: 'earlier' };
+      await expect(
+        w.human.invoke('drive/decide-graph-claims', { ...input, expected: [a.reviewToken, '0'.repeat(64)] }),
+      ).rejects.toMatchObject({ code: 'conflict' });
+      expect((await w.claims(a.fileId))[0]!.status).toBe('suggested');
+      await w.human.invoke('drive/decide-graph-claims', input);
+      if (!waiting) rows = await copies();
+      const states = await Promise.all(rows.map(async (c) => (await w.claims(c.fileId))[0]!));
+      expect(states.map((c) => c.status)).toEqual(['superseded', 'superseded', 'suggested', 'suggested']);
+      expect(states.slice(0, 2).every((c) => c.decidedBy === 'auto:earlier')).toBe(true);
+      const profile = () =>
+        w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-entity', {
+          entityId: a.subject.kind === 'entity' ? a.subject.entity.id : '',
+          profile: true,
+        });
+      expect((await profile()).claims.some((c) => c.status === 'accepted')).toBe(false);
+      const current = await add('2024-01-01', 'Hazel Walk');
+      await w.decide(current.fileId, [current.id], 'accept');
+      expect((await profile()).claims.filter((c) => c.status === 'accepted').map((c) => c.id)).toEqual([current.id]);
+      expect((await w.claims(b.fileId))[0]!.decidedBy).toMatch(/^earlier:/);
+      expect((await add('2024-01-01')).status).toBe('suggested');
+      expect((await add('2023-12-31')).decidedBy).toBe('auto:earlier');
+    },
+  );
+
+  it('does not infer an earlier date from ingest time and undoes an unopposed decision', async () => {
+    const w = await world();
+    const a = await w.upload('past.txt');
+    await w.record(a, reading('Garden Road', null));
+    const input = { ...guarded(a.id, await w.claims(a.id)), decision: 'earlier' };
+    await w.human.invoke('drive/decide-graph-claims', input);
+    const b = await w.upload('repeat.txt');
+    await w.record(b, reading('Garden Road', '2020-03-01'));
+    expect((await w.claims(b.id))[0]!.status).toBe('suggested');
+    const past = (await w.claims(a.id))[0]!;
+    await w.human.invoke('drive/correct-graph-fact', {
+      fileId: a.id,
+      edit: { action: 'undoEarlier', claimId: past.id, expected: past.editToken },
+    });
+    expect((await w.claims(a.id))[0]!.status).toBe('suggested');
+  });
+
+  it('keeps an earlier parent relation, protects read-only copies and undoes only the writable group', async () => {
+    const w = await world();
+    const add = async () => {
+      const f = await w.upload(ulid() + '.txt', 'x', w.shared.id);
+      await w.record(f, {
+        validTime: '2023-06-01',
+        entities: ['Spruce', 'Meadow'].map((ref) => ({ ref, name: ref, type: 'Organization' })),
+        claims: [{ subject: 'Spruce', predicate: 'parentOrganization', object: { ref: 'Meadow' } }],
+      });
+      return (await w.claims(f.id))[0]!;
+    };
+    const a = await add(),
+      b = await add(),
+      c = await add();
+    expect(reviewOptions(a).earlier).toBe(true);
+    await w.allowWrite(a.fileId);
+    await w.allowWrite(b.fileId);
+    await expect(
+      w.reader.invoke('drive/decide-graph-claims', {
+        ...guarded(a.fileId, [a, c]),
+        decision: 'earlier',
+        sourceFiles: [a.fileId, c.fileId],
+      }),
+    ).rejects.toMatchObject({ code: 'permission_denied' });
+    await w.reader.invoke('drive/decide-graph-claims', { ...guarded(a.fileId, [a]), decision: 'earlier' });
+    expect((await w.claims(c.fileId))[0]!.status).toBe('suggested');
+    expect((await w.claims(b.fileId))[0]!.decidedBy).toBe('auto:earlier');
+    const { claims } = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: a.fileId });
+    await w.reader.invoke('drive/correct-graph-fact', {
+      fileId: a.fileId,
+      edit: { action: 'undoEarlier', claimId: a.id, expected: claims[0]!.editToken },
+    });
+    for (const row of [a, b, c]) expect((await w.claims(row.fileId))[0]!.status).toBe('suggested');
+  });
+
+  it('reconciles an equal date on a duplicate profile when there is no current title', async () => {
+    const w = await world();
+    const add = async (name: string) => {
+      const f = await w.upload(ulid() + '.txt');
+      await w.record(f, reading('Curator', '2023-03-01', 'jobTitle', name));
+      return (await w.claims(f.id))[0]!;
+    };
+    const a = await add('Rin Moss'),
+      b = await add('Rina Moss');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(a.fileId, [a]), decision: 'earlier' });
+    if (a.subject.kind !== 'entity' || b.subject.kind !== 'entity') throw Error('missing person');
+    await w.human.invoke('drive/merge-graph-entities', {
+      entityId: a.subject.entity.id,
+      mergeIds: [b.subject.entity.id],
+    });
+    expect((await w.claims(b.fileId))[0]!.decidedBy).toBe('auto:earlier');
+  });
+
+  it('undoes a decision and its waiting copy on the kept profile after a merge', async () => {
+    const w = await world();
+    const add = async (name: string, value: string) => {
+      const file = await w.upload(ulid() + '.txt');
+      await w.record(file, reading(value, '2022-01-01', 'address', name));
+      return (await w.claims(file.id))[0]!;
+    };
+    const past = await add('Linden Lake', 'Ivy Yard');
+    const copy = await add('Linden Lake', 'Ivy Yard');
+    const keep = await add('L. Lake', 'Beech Yard');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(past.fileId, [past]), decision: 'earlier' });
+    expect((await w.claims(copy.fileId))[0]!.decidedBy).toBe('auto:earlier');
+    if (past.subject.kind !== 'entity' || keep.subject.kind !== 'entity') throw Error('missing person');
+    const entityId = keep.subject.entity.id;
+    await w.human.invoke('drive/merge-graph-entities', { entityId, mergeIds: [past.subject.entity.id] });
+    const [moved] = await w.claims(past.fileId);
+    await w.human.invoke('drive/correct-graph-fact', {
+      fileId: past.fileId,
+      edit: { action: 'undoEarlier', claimId: past.id, expected: moved!.editToken },
+    });
+    for (const row of [past, copy])
+      expect((await w.claims(row.fileId))[0]).toMatchObject({ status: 'suggested', subject: { entity: { id: entityId } } });
+  });
+
   it('issues a fresh document token when a proposed fact becomes accepted', async () => {
     const w = await setup();
     const [accepted] = await w.claims(w.first.fileId);
@@ -482,7 +614,8 @@ describe('time-aware review', () => {
     await expect(w.decide(w.first.fileId, [w.first.id], 'reject')).rejects.toMatchObject({ code: 'conflict' });
     await w.human.invoke('drive/correct-graph-fact', { fileId: w.first.fileId,
       edit: { action: 'false', claimId: w.first.id, expected: (await w.claims(w.first.fileId))[0]!.editToken } });
-    expect(await w.add('after.txt', 'Birch', '2024-01-01')).toMatchObject({ status: 'suggested' });
+    expect(await w.add('after.txt', 'Birch', '2024-01-01')).toMatchObject({ decidedBy: 'auto:earlier' });
+    expect(await w.add('return.txt', 'Birch', '2025-01-02')).toMatchObject({ status: 'suggested' });
   });
 
   it('undoes a human earlier decision without promoting it or replacing the current value', async () => {
@@ -586,14 +719,18 @@ describe('time-aware review', () => {
     expect(await w.add('more.txt', 'Birch', '2022-01-01')).toMatchObject({ decidedBy: 'auto:earlier' });
   });
 
-  it('requires a current value, an interval predicate and a reviewed token', async () => {
+  it('requires an interval predicate and a reviewed token even without a current value', async () => {
     const w = await setup();
     const job = await w.upload('job.txt');
     await w.record(job, reading('Designer', '2021-01-01', 'jobTitle'));
     const unopposed = await w.claims(job.id);
-    await expect(
-      w.human.invoke('drive/decide-graph-claims', { ...guarded(job.id, unopposed), decision: 'earlier' }),
-    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(reviewOptions(unopposed[0]!)).toMatchObject({ earlier: true, recommendAccept: true, recommendEarlier: false });
+    await expect(w.human.invoke('drive/decide-graph-claims', {
+      fileId: job.id, claimIds: [unopposed[0]!.id], decision: 'earlier',
+    })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(w.human.invoke('drive/decide-graph-claims', {
+      ...guarded(job.id, unopposed), decision: 'earlier',
+    })).resolves.toMatchObject({ changed: 1 });
     const proposal = await w.add('old.txt', 'Elm', '2022-01-01');
     await expect(
       w.human.invoke('drive/decide-graph-claims', { fileId: proposal.fileId, claimIds: [proposal.id], decision: 'earlier' }),
@@ -621,6 +758,7 @@ describe('time-aware review', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0]).toHaveLength(2);
     expect(claims.every((c) => c.replacementUnavailable && !c.replaces.length && !c.currentValidTime)).toBe(true);
+    expect(reviewOptions(claims[0]!)).toMatchObject({ recommendAccept: false, recommendEarlier: false });
     const selection = reviewSelection(groups[0]!)!;
     for (const decision of ['accept', 'earlier']) {
       await expect(
@@ -1492,6 +1630,15 @@ describe('address spellings', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({status:'accepted',addressGroup:{preferred}});
   });
+  it('uses the newest human date across linked historical spellings without a current address',async()=>{
+    const w=await setup();
+    const a=await w.add('Wren Holt','Calle del Prado 9',false,'2020-01-01');
+    const b=await w.add('Wren Holt','C/ Prado 9',false,'2021-01-01');
+    await w.run({edit:{action:'link',earlier:true,anchor:a.id,revision:a.addressGroup!.revision,
+      preferred:'Calle Prado 9',sources:[a,b].map(c=>({id:c.id,expected:c.reviewToken,revision:c.addressGroup!.revision}))}});
+    expect(await w.add('Wren Holt','Calle del Prado 9',false,'2021-01-01')).toMatchObject({decidedBy:'auto:earlier'});
+    expect(await w.add('Wren Holt','C/ Prado 9',false,'2021-01-02')).toMatchObject({status:'suggested'});
+  });
   it('links earlier variants without replacing current or suppressing a later move back',async()=>{
     const w=await setup();
     const old=await w.add('Alba Fern','Calle del Prado 9',false,'2020-01-01');
@@ -1771,6 +1918,20 @@ describe('employment across sources', () => {
     };
     return {...w,add,job:await add('team.txt','Fern Studio')};
   }
+  it('keeps unassigned title history separate from a current title at an employer', async () => {
+    const w = await setup();
+    const add = async (validTime: string) => {
+      const file = await w.upload(ulid() + '.txt');
+      await w.record(file, { ...title('Alba Fern', 'Designer', ''), validTime });
+      return (await w.claims(file.id))[0]!;
+    };
+    const past = await add('2022-01-01');
+    expect(past.replaces).toEqual([]);
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(past.fileId, [past]), decision: 'earlier' });
+    expect((await add('2022-01-01')).decidedBy).toBe('auto:earlier');
+    expect((await add('2022-01-02')).status).toBe('suggested');
+    expect((await w.claims(w.job.fileId)).find(c => c.id === w.job.id)?.status).toBe('accepted');
+  });
   it.each(['reassign', 'replace'] as const)('restores a previously inactive assignment after %s', async action => {
     const w = await world();
     const first = await w.upload('exhibition.txt');

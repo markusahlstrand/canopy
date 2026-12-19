@@ -87,7 +87,7 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
       Was true earlier
     </wa-button>
   );
-  const acceptFirst = address && !options.recommendEarlier;
+  const acceptFirst = !options.recommendEarlier;
   const accept = (
     <wa-button
       variant={options.recommendAccept ? 'brand' : 'neutral'}
@@ -108,6 +108,9 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
         <div>
           {label(claim.subject)} {predicateById(claim.predicate)?.label ?? claim.predicate} {label(claim.object)}
         </div>
+        {options.earlier && !options.conflict && !claim.replacementUnavailable && (
+          <small>“Was true earlier” saves this in history without setting a current value.</small>
+        )}
         {claim.replacementUnavailable && <small>Current evidence unavailable.</small>}
         {options.conflict && (
           <div>
@@ -135,7 +138,7 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
             <DocLink space={space} source={claimSource(source)} sources={group.map(claimSource)}>
               {source.fileName || 'Open evidence'}
             </DocLink>
-            {options.conflict && <small> · {source.validTime ?? 'date unknown'}</small>}
+            {(options.conflict || options.earlier) && <small> · {source.validTime ?? 'date unknown'}</small>}
             {source.canWrite === false && <small> · Read only</small>}
           </div>
         ))}
