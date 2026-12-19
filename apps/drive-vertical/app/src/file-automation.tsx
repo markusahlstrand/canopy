@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Button } from '@canopy/ui';
 import { getSpaceSettings, retrySourceSend, setFileCategory, type FileDetails } from './api';
+import { sourceLabel } from './source-notes';
 import type { SpaceCategory } from '../../src/space-settings';
 
 /**
  * What automation knows about a file, above its description: its category (Document AI's
- * choice, or a person's), a send to a3doc that failed or waits for a sign-in, and whether a flow
+ * choice, or a person's), a send to the space's source that failed or waits for a sign-in, and whether a flow
  * copied it here.
  */
 export function FileAutomation({ details, onChanged }: { details: FileDetails; onChanged: () => void }) {
@@ -34,21 +35,24 @@ export function FileAutomation({ details, onChanged }: { details: FileDetails; o
   const category = details.category ?? null;
   const nameOf = (id: string) => categories?.find((c) => c.id === id)?.name ?? prettyId(id);
 
+  const destination = sourceLabel(details.send?.provider);
+
   return (
     <div className="space-y-2">
       {error ? <p role="alert" className="text-destructive">{error}</p> : null}
       {details.send?.state === 'failed' ? (
         <div role="alert" className="space-y-1 rounded border border-destructive/40 p-2">
-          <p className="font-medium">Not sent to a3doc</p>
+          <p className="font-medium">The last send to {destination} failed</p>
+          <p className="text-xs">The version written in Canopy is saved here.</p>
           <p className="text-xs text-muted-foreground">{details.send.error ?? 'The last try failed.'}{details.send.attempts > 1 ? ` (${details.send.attempts} tries)` : ''}</p>
-          {details.canWrite ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void act(() => retrySourceSend(details.fileId))}>{busy ? 'Sending…' : 'Retry'}</Button> : null}
+          {details.canWrite && !details.send.inHistory ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void act(() => retrySourceSend(details.fileId))}>{busy ? 'Sending…' : 'Retry'}</Button> : null}
         </div>
       ) : details.send?.state === 'waiting' ? (
         <div role="status" className="space-y-1 rounded border p-2">
           <p className="font-medium">Waiting for sign-in</p>
-          <p className="text-xs text-muted-foreground">{details.send.error} This file is kept and goes to a3doc by itself after that.</p>
+          <p className="text-xs text-muted-foreground">{details.send.error} This file is kept and goes to {destination} by itself after that.</p>
         </div>
-      ) : details.send?.state === 'sending' ? <p role="status" className="text-xs text-muted-foreground">Sending to a3doc…</p> : null}
+      ) : details.send?.state === 'sending' ? <p role="status" className="text-xs text-muted-foreground">Sending to {destination}…</p> : null}
       {details.origin ? <p className="text-xs text-muted-foreground">Copied here by a flow.</p> : null}
       {category?.id || details.canWrite ? (
         <div className="space-y-1">

@@ -167,7 +167,7 @@ it('uploads with each conflict mode, and a retry whose answer was lost adopts it
   await w.dispatch(rename);
   await w.dispatch(rename); // redelivered: its own object, not a second copy
   expect([...w.s3.objects.keys()].sort()).toEqual(['in/Report (1).pdf', 'in/Report.pdf']);
-  await w.dispatch(w.event(S3_FILES_EVENT, { conflict: 'replace', files: files('att3') }));
+  await w.dispatch({ ...w.event(S3_FILES_EVENT, { conflict: 'replace', files: files('att3') }), entity: { entityType: 'file', entityId: 'in/Report.pdf' } });
   expect(w.s3.text('in/Report.pdf')).toBe('bytes of att3');
 });
 

@@ -119,8 +119,11 @@ export interface S3Client {
    * `size`: what the listing said. An answer with neither that ETag nor that size is not the object.
    */
   get(key: string, ifMatch?: string, size?: number): Promise<Uint8Array | null>;
-  /** `ifNoneMatch` makes it create-only; a taken key throws an {@link S3Error} with status 412. */
-  put(key: string, body: Uint8Array, opts?: { contentType?: string; ifNoneMatch?: boolean; meta?: Record<string, string> }): Promise<{ etag: string | null }>;
+  /**
+   * `ifNoneMatch` makes it create-only; a taken key throws an {@link S3Error} with status 412.
+   * `ifMatch`: only over the object with this ETag, on a server that honours it on a PUT. Not all do.
+   */
+  put(key: string, body: Uint8Array, opts?: { contentType?: string; ifNoneMatch?: boolean; ifMatch?: string; meta?: Record<string, string> }): Promise<{ etag: string | null }>;
   /** `size`: the source's, to find the copy by when the answer does not say that it was made. */
   copy(from: string, to: string, size: number): Promise<void>;
   delete(key: string): Promise<void>;
@@ -291,6 +294,7 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       const headers: Record<string, string> = {};
       if (o.contentType) headers['content-type'] = o.contentType;
       if (o.ifNoneMatch) headers['if-none-match'] = '*';
+      if (o.ifMatch) headers['if-match'] = `"${o.ifMatch}"`;
       for (const [k, v] of Object.entries(o.meta ?? {})) headers[`x-amz-meta-${k}`] = v;
       const res = await send('PUT', key, { headers, body });
       if (!res.ok) throw await failure(res, 'PUT');

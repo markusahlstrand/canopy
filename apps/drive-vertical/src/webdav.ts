@@ -234,8 +234,13 @@ async function* childFiles(scope: DavScope, folderId: string) {
   } while (after);
 }
 
+/** A file with no version here because its content is only on the space's own storage: not an empty one. */
+const onlyAtSource = async (scope: DavScope, file: DavFile) =>
+  !file.current_version_id && !!(await scope.invoke<{ atSource?: boolean }>('drive/file-details', { fileId: file.id })).atSource;
+
 /** Read a file's current bytes through the attachment gate. */
-async function readBytes(scope: DavScope, version: DavVersion | null): Promise<{ bytes: Uint8Array; mime: string }> {
+async function readBytes(scope: DavScope, file: DavFile, version: DavVersion | null): Promise<{ bytes: Uint8Array; mime: string }> {
+  if (await onlyAtSource(scope, file)) throw new DavError(501, 'This file lives in a connected source, which WebDAV cannot read yet');
   if (!version) return { bytes: new Uint8Array(), mime: 'application/octet-stream' };
   if (version.source !== 'blob' || !version.blob_ref) throw new DavError(501, 'This file lives in a connected source, which WebDAV cannot read yet');
   const opened = await scope.open(version.blob_ref);
@@ -243,8 +248,11 @@ async function readBytes(scope: DavScope, version: DavVersion | null): Promise<{
   return { bytes: new Uint8Array(await new Response(opened.body).arrayBuffer()), mime: opened.contentType || version.mime };
 }
 
-/** Write bytes as a new version of a (possibly new) file. Returns whether the file was created. */
-async function writeFile(scope: DavScope, parent: DavFolder, name: string, existing: DavFile | null, bytes: Uint8Array, mime: string): Promise<boolean> {
+/**
+ * Write bytes as a new version of a (possibly new) file. `onlyNew`: only where there is no content
+ * yet, also when someone else makes the file meanwhile. Returns whether the file was created.
+ */
+async function writeFile(scope: DavScope, parent: DavFolder, name: string, existing: DavFile | null, bytes: Uint8Array, mime: string, onlyNew = false): Promise<boolean> {
   let file = existing;
   if (!file) {
     try {
@@ -254,9 +262,12 @@ async function writeFile(scope: DavScope, parent: DavFolder, name: string, exist
       throw e;
     }
   }
+  // The client never saw this file's content, so what it saves would replace something unread.
+  if (await onlyAtSource(scope, file)) throw new DavError(409, `The content of '${file.name}' is only on this space's storage. Change it there, or save under another name.`);
   const blobRef = await scope.upload(file.id, name, mime, bytes);
   const written = await scope.invoke<{ id: string; current_version_id: string | null }>(
-    'drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef } },
+    // A file seen empty must still be: its content may have landed, here or at the source, meanwhile.
+    'drive/record-version', { fileId: file.id, ...(file.current_version_id && !onlyNew ? {} : { expectedCurrentVersion: null }), location: { source: 'blob', blobRef } },
   );
   if (written.current_version_id) await scope.afterWrite({ id: file.id, versionId: written.current_version_id, name, mime }, bytes);
   return !existing;
@@ -406,6 +417,7 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
     if (target.kind === 'missing') return text(404, 'Not found');
     if (target.kind === 'folder') return text(405, 'A collection has no content', { Allow: ALLOW });
     const version = target.version;
+    if (!version && await onlyAtSource(loc.space.scope, target.file)) return text(501, 'This file lives in a connected source, which WebDAV cannot read yet');
     const contentType = version?.mime ?? mimeFor(target.file.name);
     // Bytes are served from the app's own origin. A browser that has the Basic
     // credentials cached must not run an uploaded page as the app: everything is
@@ -514,14 +526,14 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
       // Overwrite becomes a new version of the destination, so its history is kept.
       // Editors that save by writing a temporary file and renaming it rely on this.
       if (!destination.canWrite) return text(403, 'Forbidden');
-      const { bytes, mime } = await readBytes(from.space.scope, source.version);
+      const { bytes, mime } = await readBytes(from.space.scope, source.file, source.version);
       await writeFile(to.space.scope, destination.parent, destination.file.name, destination.file, bytes, mime);
       if (mode === 'move') await from.space.scope.invoke('drive/trash-file', { fileId: source.file.id });
       return new Response(null, { status: 204 });
     }
     if (mode === 'copy') {
-      const { bytes, mime } = await readBytes(from.space.scope, source.version);
-      await writeFile(to.space.scope, destination.parent!, destination.name, null, bytes, mime);
+      const { bytes, mime } = await readBytes(from.space.scope, source.file, source.version);
+      await writeFile(to.space.scope, destination.parent!, destination.name, null, bytes, mime, true);
       return new Response(null, { status: 201 });
     }
     return relocate(from.space.scope, 'file', source.file.id, source.parent.id, source.file.name, destination.parent!.id, destination.name);

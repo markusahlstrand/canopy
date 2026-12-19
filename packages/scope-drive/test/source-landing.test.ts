@@ -327,6 +327,8 @@ it('lands an oversized S3 object that replaced a sent file before its first sync
   const original = await w.stub.invoke<{ current_version_id: string }>('drive/record-version',
     { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
   await w.stub.invoke('drive/send-s3-file', { fileId: file.id });
+  // It arrived: one that never did would outlive the object.
+  await w.stub.invoke('drive/source-write-journal', { key: `s3:send:${file.id}`, value: { attachmentId: attachment.id, error: null } });
 
   const oversized = { ...w.upsert('Pending.txt', 'Pending.txt'), size: FILE_SOURCE_MAX_FILE_BYTES + 1, content: 'too-large' as const };
   expect((await w.land(oversized)).entity.entityId).toBe(file.id);
@@ -340,7 +342,7 @@ it('bounds an S3 change request by the folder it was made in', async () => {
   const w = await world();
   const box = await w.human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Box' });
   const move0 = { op: 'move', kind: 'file', from: 'Box/a.txt', to: 'Box/b.txt' };
-  await expect(w.human.invoke('drive/request-s3-change', { folderId: box.id, request: move0 })).rejects.toThrow('not connected to S3 bucket');
+  await expect(w.human.invoke('drive/request-s3-change', { folderId: box.id, request: move0 })).rejects.toThrow('not connected to a source');
   await w.connect(true, 'connection', 'canopy.s3');
   await expect(w.human.invoke('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Later' })).rejects.toThrow("the drive can't create folders in it yet");
   const move = { op: 'move', kind: 'file', from: 'Box/a.txt', to: 'Box/b.txt' };
@@ -361,7 +363,8 @@ it('resends to the bucket after a send that failed for good, without a new versi
   await w.stub.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'fail' });
   // Say the connector refused that one ('fail' found the name taken): the same version goes again.
   expect(await w.stub.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'replace' })).toMatchObject({ conflict: 'replace', files: [{ attachmentId: one.id }] });
-  expect(await w.emitted('s3.files-requested')).toBe(2);
+  // The version asked for itself, then the two explicit sends.
+  expect(await w.emitted('s3.files-requested')).toBe(3);
 });
 
 const report = { connectionId: 'connection', folder: 'Facturas', at: '2026-11-06T22:00:00.000Z', complete: true, total: 4, read: 4, skipped: 4, skippedContainers: [99], files: 0 };

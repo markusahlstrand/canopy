@@ -180,12 +180,12 @@ it('keeps refreshing the listing while a live source status read is still pendin
 });
 
 it('shows a file held by the sign-in as waiting, with nothing to press, and a failed one with Retry', () => {
-  const details = { fileId: 'f', description: '', labels: [], revision: 0, canWrite: true, send: { state: 'waiting' as const, error: 'a3doc requires this user to confirm sign-in with MFA.', failedAt: signIn.since, attempts: 0 } };
+  const details = { fileId: 'f', description: '', labels: [], revision: 0, canWrite: true, send: { state: 'waiting' as const, error: 'a3doc requires this user to confirm sign-in with MFA.', failedAt: signIn.since, attempts: 0, provider: 'canopy.a3doc' } };
   const { rerender } = render(<FileAutomation details={details} onChanged={() => {}} />);
   expect(screen.getByRole('status').textContent).toContain('Waiting for sign-in');
   expect(screen.getByRole('status').textContent).toContain('goes to a3doc by itself after that');
   expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
   rerender(<FileAutomation details={{ ...details, send: { ...details.send, state: 'failed' } }} onChanged={() => {}} />);
-  expect(screen.getByRole('alert').textContent).toContain('Not sent to a3doc');
+  expect(screen.getByRole('alert').textContent).toContain('The last send to a3doc failed');
   expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
 });

@@ -5,7 +5,8 @@ import { landedMailAttachment, landMailChange, mailSummary } from './mail-landin
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
-import { allowS3Echo, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { sendToBucket, sourceWrite, sourceWrites, contentAtSource } from './source-writes.js';
+import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
@@ -35,7 +36,6 @@ import { messageHandlers } from './messages.js';
 import {
   dataSubjectId,
   fileSourceChange,
-  fileSourceWriteRequest,
   PROVISION_SIBLING_KIND,
   ARCHIVE_SCOPE_KIND,
   archiveScopePayload,
@@ -44,7 +44,6 @@ import {
   permissionKey,
   principalId,
   substratError,
-  type FileSourceConflict,
   type HandlerInput,
   type HandlerOutput,
   type Page,
@@ -130,9 +129,8 @@ const SYNC_REPORT_KEY = 'a3doc:sync-report';
 const SESSION_KEY = 'a3doc:session', RENEWAL_KEY = 'a3doc:renewal', UPLOAD_CUSTOMER_KEY = 'a3doc:upload-customer';
 const uploadCustomerOf = (ctx: OperationContext) =>
   (readWrite(ctx, UPLOAD_CUSTOMER_KEY) as { mark?: string | null } | null)?.mark;
-/** A folder path as a connector binds it: `/Facturas/ ` and `Facturas` are one folder. */
 const sameFolder = (a: string, b: string) => normalFolder(a) === normalFolder(b);
-export const normalFolder = (path: string) => path.split('/').map(s => s.trim()).filter(Boolean).join('/');
+export { normalFolder };
 
 /**
  * Content search reads the KERNEL's attachment text (#169), because the kernel already
@@ -191,10 +189,6 @@ function sourceOf(ctx: OperationContext): DriveSource | null {
   return row ? { provider: row.provider, connectionId: row.connection_id, account: row.account, ...(row.user_name ? { user: row.user_name } : {}), folder: row.folder, canUpload: row.can_upload === 1, boundAt: row.bound_at } : null;
 }
 
-/** What a provider is called in a refusal. */
-const SOURCE_NAMES: Record<string, string> = { 'canopy.a3doc': 'a3doc', 'canopy.s3': 'S3 bucket', 'canopy.qonto': 'Qonto' };
-const sourceName = (provider: string) => SOURCE_NAMES[provider] ?? provider;
-
 /**
  * A connected space mirrors its source's tree, so changing that tree here is refused. a3doc can
  * only add documents; an S3 bucket could do the rest, but the drive does not route its own
@@ -203,16 +197,14 @@ const sourceName = (provider: string) => SOURCE_NAMES[provider] ?? provider;
  */
 function refuseInConnected(ctx: OperationContext, what: string): void {
   const source = sourceOf(ctx);
-  if (!source) return;
-  if (source.provider === 'canopy.a3doc') throw substratError('conflict', `This space mirrors an a3doc folder, and a3doc can't ${what}.`);
-  if (source.provider === 'canopy.qonto') throw substratError('conflict', `This space mirrors a Qonto account, so you can't ${what} here.`);
-  throw substratError('conflict', `This space mirrors an ${sourceName(source.provider)} folder, and the drive can't ${what} in it yet.`);
+  if (source) throw substratError('conflict', sourceWrites(source.provider).cannot(what));
 }
 
-/** The bound source, which must be `provider`: a send only goes where the space is connected. */
+/** The bound source, which must be `provider`. The refusal names the space's own source, never the one asked for. */
 function sourceFor(ctx: OperationContext, provider: string): DriveSource {
   const source = sourceOf(ctx);
-  if (source?.provider !== provider) throw substratError('conflict', `this space is not connected to ${sourceName(provider)}`);
+  if (!source) throw substratError('conflict', 'this space is not connected to a source');
+  if (source.provider !== provider) throw substratError('conflict', `this space is connected to ${sourceWrites(source.provider).name}, which can't do this`);
   return source;
 }
 
@@ -285,15 +277,6 @@ const mySpaceRequests = (ctx: OperationContext): PlatformRequest[] =>
   ctx.platformRequests({ kind: PROVISION_SIBLING_KIND, limit: 100 })
     .filter((request: PlatformRequestEntry): request is PlatformRequest => !isUndecodablePlatformRequest(request))
     .filter(request => request.requestedBy === ctx.principal);
-
-/** A live file's current bytes as a write request into its own folder, for any file source. */
-function sourceWrite(ctx: OperationContext, file: { id: string; folder_id: string; name: string; current_version_id: string | null }, conflict: FileSourceConflict, source: string) {
-  const version = ctx.sql.query<VersionRow>('SELECT * FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0];
-  if (!version?.blob_ref) throw substratError('conflict', `upload the file before sending it to ${source}`);
-  const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [file.folder_id])[0]!;
-  const payload = fileSourceWriteRequest.parse({ directory: folder.path, files: [{ attachmentId: version.blob_ref, name: file.name, size: version.size }], conflict });
-  return { payload, attachmentId: version.blob_ref };
-}
 
 /** A file that waited for a sign-in, as it is asked for now; throws for one that is no longer there to send. */
 function waitingSend(ctx: OperationContext, fileId: string) {
@@ -464,10 +447,17 @@ const operations = {
   'drive/retry-source-send': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
-    sourceFor(ctx, 'canopy.a3doc');
+    const source = sourceOf(ctx);
+    if (!source) throw substratError('conflict', 'this space is not connected to a source');
     const pending = ctx.sql.query<{ attachment_id: string; last_error: string | null }>('SELECT attachment_id, last_error FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
     if (!pending) throw substratError('conflict', 'this file is not waiting to be sent');
     if (!pending.last_error) throw substratError('conflict', 'this file is still being sent; retry once it has failed');
+    if (sourceWrites(source.provider).send?.when === 'with-version') {
+      const shown = ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]?.blob_ref;
+      if (shown !== pending.attachment_id) throw substratError('conflict', KEPT_IN_HISTORY);
+      return { id: file.id, ...sendToBucket(ctx, file, source.connectionId, askedConflict(ctx, file.id)), alsoIn: [] };
+    }
+    sourceFor(ctx, 'canopy.a3doc');
     const { payload, attachmentId } = sourceWrite(ctx, file, 'rename', 'a3doc');
     if (attachmentId !== pending.attachment_id) throw substratError('conflict', 'this file changed since it was sent');
     // The failed request's ledger: the connector looks there first, so a document it did file is adopted, not filed again.
@@ -490,15 +480,7 @@ const operations = {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     const source = sourceFor(ctx, 'canopy.s3');
-    const { payload, attachmentId } = sourceWrite(ctx, file, input.conflict, 'the bucket');
-    // Every call sends: a bucket write is idempotent per event, and a send that failed for good
-    // (a 'fail' that found the name taken) must be retryable without a new version. The pending
-    // row follows the newest bytes, since a bucket can take a newer version.
-    ctx.sql.exec(`INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?) ON CONFLICT(file_id)
-      DO UPDATE SET attachment_id = excluded.attachment_id, last_error = NULL, failed_at = NULL, attempts = 0`, [file.id, attachmentId]);
-    allowS3Echo(ctx, file.id, source.connectionId);
-    ctx.emit({ type: 's3.files-requested', schemaVersion: 1, entity: fileRef(file.id), piiClass: 'none', payload });
-    return { id: file.id, ...payload };
+    return { id: file.id, ...sendToBucket(ctx, file, source.connectionId, input.conflict) };
   },
   'drive/request-s3-change': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
@@ -534,6 +516,12 @@ const operations = {
       }
       recordOutcome(ctx, input.key.slice('a3doc:failed:'.length), input.value);
       return { value: readWrite(ctx, input.key) };
+    }
+    // The same for a bucket: read before a delivery writes, and told how it went.
+    if (input.key.startsWith(BUCKET_SEND_PREFIX)) {
+      const fileId = input.key.slice(BUCKET_SEND_PREFIX.length);
+      if (input.value !== undefined) recordBucketOutcome(ctx, fileId, input.value);
+      return { value: readBucketSend(ctx, fileId) };
     }
     if (input.key === RENEWAL_KEY && input.value) return { value: claimRenewal(ctx, input.key, input.value) };
     if (input.key === SIGN_IN_KEY && input.value === undefined) return { value: signInMark(ctx) };
@@ -616,6 +604,8 @@ const operations = {
       ctx.sql.exec('DELETE FROM drive_source_items WHERE connection_id != ?', [input.connectionId]);
       if (prior?.provider !== 'canopy.a3doc' || input.provider !== 'canopy.a3doc') ctx.sql.exec('DELETE FROM drive_source_pending');
     }
+    // What was on its way to another place says nothing about this one.
+    if (input.provider !== 'canopy.a3doc' && (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder))) ctx.sql.exec('DELETE FROM drive_source_pending');
     // The same folder again keeps its report: its cursor survives too, so no new full read will replace it.
     if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
     // Connecting is the sign-in the old mark asked for.
@@ -632,6 +622,7 @@ const operations = {
   'drive/clear-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     if (sourceOf(ctx)?.provider === 'canopy.a3doc') stopSourceSends(ctx);
+    else ctx.sql.exec('DELETE FROM drive_source_pending');
     clearFolderNotices(ctx);
     ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
     ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY]);
@@ -804,10 +795,10 @@ const operations = {
     // Create-or-return, keyed by (folder, name) — the same identity the UNIQUE index
     // has, so writing the same name twice is a new VERSION of one file rather than a
     // second file. Idempotent, because the upload that follows it may be retried.
-    const existing = ctx.sql.query<FileRow>(
-      'SELECT * FROM drive_files WHERE folder_id = ? AND name = ?',
-      [input.folderId, input.name],
-    )[0];
+    const source = sourceOf(ctx);
+    const compose = !!source && sourceWrites(source.provider).composeNames;
+    const named = (name: string) => ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [input.folderId, name])[0];
+    const existing = named(input.name) ?? (compose ? named(input.name.normalize('NFC')) ?? named(input.name.normalize('NFD')) : undefined);
     // A trashed row still holds the name — the UNIQUE index does not care about state
     // — so writing over it would either resurrect it silently or fail on the insert.
     // Say which it is instead: the name is taken by something in the trash, and the
@@ -819,14 +810,13 @@ const operations = {
       );
     }
     if (existing) return existing;
-    const source = sourceOf(ctx);
-    if (source && !source.canUpload) throw substratError('forbidden', source.provider === 'canopy.qonto' ? "This space mirrors a Qonto account, so nothing can be uploaded here." : "This space mirrors an a3doc folder, and its a3doc user can't upload.");
+    if (source && !source.canUpload) throw substratError('forbidden', sourceWrites(source.provider).noUploads);
 
     const now = ctx.now();
     const row: FileRow = {
       id: ulid(),
       folder_id: input.folderId,
-      name: input.name,
+      name: compose ? input.name.normalize('NFC') : input.name,
       current_version_id: null,
       created_at: now,
       updated_at: now,
@@ -867,9 +857,13 @@ const operations = {
     if (input.expectedCurrentVersion !== undefined && input.expectedCurrentVersion !== file.current_version_id) {
       throw substratError('conflict', 'file changed — reload before saving');
     }
-    // a3doc keeps a document as it was sent, so only a new file's first bytes can go to it. A
-    // bucket takes a newer version (`drive/send-s3-file` replaces by default).
-    if (file.current_version_id && sourceOf(ctx)?.provider !== 'canopy.s3') refuseInConnected(ctx, 'replace a document');
+    // "Only if it has no content yet" is not met by a file whose content is at the source alone.
+    if (input.expectedCurrentVersion === null && contentAtSource(ctx, file)) {
+      throw substratError('conflict', `'${file.name}' already exists here: its content is on the connected storage, not in Canopy`);
+    }
+    // Some sources keep a document as it was sent, so only a new file's first bytes can go to them.
+    const source = sourceOf(ctx), writes = source && sourceWrites(source.provider);
+    if (file.current_version_id && writes && !writes.newVersions) refuseInConnected(ctx, 'replace a document');
 
     // One location, guaranteed by the declaration's discriminated union: the columns
     // the other source would use stay null because there is nothing to read them
@@ -957,6 +951,11 @@ const operations = {
       piiClass: 'none',
       payload: { id: written.id, folder_id: written.folder_id, current_version_id: version.id },
     });
+    // In the same transaction, so a version this space accepted is never left behind unsent.
+    if (source && version.blob_ref && writes?.send?.when === 'with-version') {
+      sendToBucket(ctx, written, source.connectionId);
+      return { ...written, queuedFor: source.provider };
+    }
     return written;
   },
 
@@ -1366,7 +1365,7 @@ const operations = {
     return {
       fileId: input.fileId, description: row?.description ?? '', labels: row ? JSON.parse(row.labels_json) as string[] : [],
       revision: row?.revision ?? 0, canWrite: (await ctx.check(DRIVE_PERM.write, fileRef(input.fileId))).allowed,
-      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), origin: readOrigin(ctx, input.fileId),
+      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: readOrigin(ctx, input.fileId),
     };
   },
 
@@ -1394,7 +1393,7 @@ const operations = {
       payload: { fileId: input.fileId, revision } });
     return {
       fileId: input.fileId, description: input.description, labels, revision, canWrite: true,
-      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), origin: readOrigin(ctx, input.fileId),
+      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: readOrigin(ctx, input.fileId),
     };
   },
 

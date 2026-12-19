@@ -389,6 +389,24 @@ describe('a file’s automation', () => {
     expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith('/files/file/retry-send') && init?.method === 'POST')).toBe(true);
   });
 
+  it('says the last send to S3 failed and the file is in Canopy, and never names another connector', () => {
+    const send = { state: 'failed' as const, error: "'Scan.pdf' already exists in the bucket", failedAt: null, attempts: 1, provider: 'canopy.s3' };
+    const { container, rerender } = render(<FileAutomation details={{ ...base, send }} onChanged={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('The last send to S3 failed');
+    expect(screen.getByRole('alert').textContent).toContain('The version written in Canopy is saved here.');
+    // After a name collision the file shown is S3's own: it must not be called missing there.
+    expect(screen.getByRole('alert').textContent).not.toMatch(/the file is/i);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    // The unsent version is in the history: only restoring it there can send it.
+    rerender(<FileAutomation details={{ ...base, send: { ...send, inHistory: true } }} onChanged={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(container.textContent).not.toMatch(/a3doc|qonto/i);
+    rerender(<FileAutomation details={{ ...base, send: { ...send, state: 'sending', error: null } }} onChanged={() => {}} />);
+    expect(screen.getByRole('status').textContent).toBe('Sending to S3…');
+    rerender(<FileAutomation details={{ ...base, send: { ...send, provider: 'canopy.someone-new' } }} onChanged={() => {}} />);
+    expect(screen.getByRole('alert').textContent).toContain('The last send to the source failed');
+  });
+
   it('says when the categories could not be loaded, and lets a person try again', async () => {
     let fail = true;
     vi.stubGlobal('fetch', vi.fn(async (url: string, _init?: RequestInit) => {

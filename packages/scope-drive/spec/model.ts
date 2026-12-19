@@ -450,6 +450,10 @@ export type FileCategory = z.infer<typeof fileCategory>;
  */
 export const sourceSend = z.object({
   state: z.enum(['sending', 'failed', 'waiting']), error: z.string().nullable(), failedAt: z.string().nullable(), attempts: z.number().int(),
+  /** The source it goes to: the one this space is connected to. */
+  provider: z.string().optional(),
+  /** The unsent version is in the file's history, behind the source's own: restoring it sends it, a retry can't. */
+  inHistory: z.boolean().optional(),
 });
 
 /** The file a flow copied this one from. */
@@ -458,6 +462,8 @@ export const fileOrigin = z.object({ flowId: z.string(), sourceScope: z.string()
 export const fileDetails = z.object({
   fileId: z.string(), description: z.string(), labels: z.array(z.string()), revision: z.number().int(), canWrite: z.boolean(),
   category: fileCategory.nullable().optional(), send: sourceSend.nullable().optional(), origin: fileOrigin.nullable().optional(),
+  /** Listed here, but its only content is at the space's source: it is not an empty file. */
+  atSource: z.boolean().optional(),
 });
 
 /** What the automation runner needs of one file: where it is, what it is, and its bytes' handle. */
@@ -567,7 +573,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -855,7 +861,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
         }),
       ]),
     }),
-    output: driveEntities.file.fields,
+    /** `queuedFor`: the connected source this very write asked a send to, in the same transaction. */
+    output: driveEntities.file.fields.extend({ queuedFor: z.string().optional() }),
     http: { method: 'POST', path: '/files/{fileId}/versions' },
     emits: {
       entity: 'file',
@@ -1273,7 +1280,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A file a flow is copying in: recorded before its bytes, so its arrival never starts another flow. Again with a later version, the same flow's mark moves to it. */
   'drive/record-file-origin': {
     summary: 'Record which flow copied a file in', permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
-    input: z.object({ fileId: z.string(), flowId: z.string(), sourceScope: z.string(), sourceFileId: z.string(), sourceVersionId: z.string() }),
+    input: z.object({
+      fileId: z.string(), flowId: z.string(), sourceScope: z.string(), sourceFileId: z.string(), sourceVersionId: z.string(),
+      /** Take the mark off again: someone else's content got to this file first. */
+      release: z.boolean().optional(),
+    }),
     output: z.object({ ok: z.literal(true) }),
   },
 

@@ -1,6 +1,7 @@
 /**
- * What a file's send to a3doc does between the request and its echo: fail, be retried, or wait for
+ * What a file's send to its source does between the request and its echo: fail, be retried, or wait for
  * someone to sign the space in again.
+ * The sign-in and the ledger below are a3doc's; a bucket's sends are the `bucket…` functions.
  *
  * - **Waiting is not failing.** The connector says a send found no session (`waiting`); the file then
  *   keeps its pending row, uses no attempt, and its request is over. Nothing is redelivered.
@@ -11,6 +12,7 @@
  *   upload, so a late redelivery is refused before it reaches a3doc. The new request starts from a
  *   copy of it (`retryOf`): an upload nobody answered is looked for in a3doc before it is repeated.
  */
+import type { FileSourceConflict } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 
 /** Stored JSON, or null when it is not: a row an older or interrupted writer left must read as absent. */
@@ -31,7 +33,13 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; refused?: boolean; arrived?: boolean; asked?: BucketRequest };
+/** What one send to the bucket was asked to do: with the content, what tells a late one from the newest. */
+type BucketRequest = { conflict: FileSourceConflict; directory: string; name: string };
+const sameRequest = (a: BucketRequest | undefined, b: unknown) => {
+  const { conflict, directory, name } = (b ?? {}) as Partial<BucketRequest>;
+  return !a || conflict === undefined || (a.conflict === conflict && a.directory === directory && a.name === name);
+};
 const outcomeOf = (ctx: OperationContext, fileId: string) => (readWrite(ctx, failedKey(fileId)) ?? {}) as Outcome;
 
 /** Mark the request before emitting it, so even a request without a recorded outcome can be closed. */
@@ -50,9 +58,101 @@ export function canAdoptPendingSend(ctx: OperationContext, fileId: string, conne
     && ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ?', [fileId]).length > 0;
 }
 
-/** A new bucket send can land while older a3doc deliveries remain fenced off. */
-export function allowS3Echo(ctx: OperationContext, fileId: string, connectionId: string) {
-  if (outcomeOf(ctx, fileId).requestId === null) putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId } satisfies Outcome);
+/** The journal keys a bucket delivery is read from and recorded under: one per file. */
+export const BUCKET_SEND_PREFIX = 's3:send:';
+/** What a file says when the bucket already had another one by its name: both are kept. */
+export const KEPT_IN_HISTORY = "Your storage already has another file by this name, so that one is shown here. Yours is kept in this file's version history: restore it from there to send it.";
+
+/** A folder path as a connector binds it: `/Facturas/ ` and `Facturas` are one folder. */
+export const normalFolder = (path: string) => path.split('/').map(s => s.trim()).filter(Boolean).join('/');
+
+/** The bound source's row, or undefined for an ordinary space. */
+export const readSourceRow = (ctx: OperationContext) =>
+  ctx.sql.query<{ provider: string; connection_id: string; folder: string; bound_at: string }>('SELECT provider, connection_id, folder, bound_at FROM drive_source WHERE id = 1')[0];
+
+/**
+ * A new bucket send can land; older a3doc deliveries stay fenced off (`requestId: null`).
+ *
+ * Nothing is kept here about what the bucket holds. Whether an object may be written over is decided
+ * where it is written, by the connector, from the object itself.
+ */
+export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string, asked: BucketRequest) {
+  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, asked } satisfies Outcome);
+}
+
+/** How the send still out was asked to treat a taken name: a retry keeps to it. */
+export const askedConflict = (ctx: OperationContext, fileId: string) => outcomeOf(ctx, fileId).asked?.conflict;
+
+/** Did the send still out reach the bucket? Its pending row stays until a sync has confirmed it. */
+export function sendArrived(ctx: OperationContext, fileId: string, connectionId: string) {
+  const outcome = outcomeOf(ctx, fileId);
+  return outcome.s3ConnectionId === connectionId && outcome.arrived === true;
+}
+
+/**
+ * What content the bucket holds means for a file whose own send is not confirmed yet.
+ *
+ * `older`: it is an earlier version this space sent, so the newer one on its way stays current.
+ * `other`: the bucket refused the send because it had other content by that name, and this is that.
+ * Null: nothing special, the ordinary rules hold.
+ */
+export function unconfirmedSend(ctx: OperationContext, fileId: string, connectionId: string, shown: string | null, incoming: string): 'older' | 'other' | null {
+  const source = readSourceRow(ctx);
+  if (source?.provider !== 'canopy.s3' || source.connection_id !== connectionId || !shown) return null;
+  if (!ctx.sql.query('SELECT file_id FROM drive_source_pending WHERE file_id = ? AND attachment_id = ?', [fileId, shown]).length) return null;
+  if (ctx.sql.query('SELECT id FROM drive_file_versions WHERE file_id = ? AND blob_ref = ?', [fileId, incoming]).length) return 'older';
+  const outcome = outcomeOf(ctx, fileId);
+  return outcome.s3ConnectionId === connectionId && outcome.refused ? 'other' : null;
+}
+
+/**
+ * The bucket's own file is shown now and the person's is a version of it: said on the file. The
+ * refusal is spent with that, so bringing theirs back is an ordinary new version, which replaces.
+ */
+export function keepInHistory(ctx: OperationContext, fileId: string) {
+  ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ? WHERE file_id = ?', [KEPT_IN_HISTORY, ctx.now(), fileId]);
+  putWrite(ctx, failedKey(fileId), { ...outcomeOf(ctx, fileId), refused: undefined } satisfies Outcome);
+}
+
+/** What a version kept in the history says once the bucket's file by its name is gone. */
+const NAME_FREE_AGAIN = "Your storage had another file by this name, and it is gone now. Retry to send yours.";
+
+/**
+ * The bucket's file by this name is gone: the version written here that never got there, or null.
+ *
+ * Canopy has the only copy of it, so it outlives the object it was refused for, and is shown again if
+ * that object was shown in its place. One that did arrive was deleted with the object.
+ */
+export function outlivesObject(ctx: OperationContext, fileId: string, connectionId: string): string | null {
+  const outcome = outcomeOf(ctx, fileId);
+  if (outcome.s3ConnectionId !== connectionId || outcome.arrived) return null;
+  const unsent = ctx.sql.query<{ id: string; current_version_id: string | null }>(
+    `SELECT v.id, f.current_version_id FROM drive_source_pending p JOIN drive_files f ON f.id = p.file_id
+      JOIN drive_file_versions v ON v.file_id = p.file_id AND v.blob_ref = p.attachment_id
+      WHERE p.file_id = ? ORDER BY v.id = f.current_version_id DESC, v.created_at DESC LIMIT 1`, [fileId])[0];
+  if (!unsent) return null;
+  if (unsent.id !== unsent.current_version_id) ctx.sql.exec('UPDATE drive_source_pending SET last_error = ? WHERE file_id = ?', [NAME_FREE_AGAIN, fileId]);
+  return unsent.id;
+}
+
+/** The send still out: its content, the folder it is for, and what was asked. What a delivery checks before it writes. */
+export function readBucketSend(ctx: OperationContext, fileId: string) {
+  const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
+  return { attachmentId: pending?.attachment_id ?? null, folder: normalFolder(readSourceRow(ctx)?.folder ?? ''), asked: outcomeOf(ctx, fileId).asked ?? null };
+}
+
+/** How one delivery to the bucket went. One for content a newer version has replaced says nothing. */
+export function recordBucketOutcome(ctx: OperationContext, fileId: string, value: unknown) {
+  const { error, attachmentId, refused, asked } = (value ?? {}) as { error?: unknown; attachmentId?: unknown; refused?: unknown; asked?: unknown };
+  const source = readSourceRow(ctx), outcome = outcomeOf(ctx, fileId);
+  if (!source || outcome.s3ConnectionId !== source.connection_id) return;
+  const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
+  if (!pending || pending.attachment_id !== attachmentId || !sameRequest(outcome.asked, asked)) return;
+  if (error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
+  else if (typeof error === 'string') {
+    ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + 1 WHERE file_id = ?', [error.slice(0, 500), ctx.now(), fileId]);
+  } else return;
+  putWrite(ctx, failedKey(fileId), { ...outcome, refused: error !== null && refused === true ? true : undefined, arrived: error === null ? true : undefined } satisfies Outcome);
 }
 
 /**
@@ -69,13 +169,20 @@ const COLUMNS = 'file_id, attachment_id, last_error, failed_at, attempts';
 
 /** A send to the source still out, and how its last try went. */
 export function readSend(ctx: OperationContext, fileId: string) {
+  // A space without a source sends nowhere: what was on its way when it was disconnected is an ordinary file.
+  const source = readSourceRow(ctx);
+  if (!source) return null;
   const row = ctx.sql.query<PendingRow>(`SELECT ${COLUMNS} FROM drive_source_pending WHERE file_id = ?`, [fileId])[0];
   if (!row) return null;
   const outcome = outcomeOf(ctx, fileId), waiting = isWaiting(row.last_error, outcome);
+  // The bucket's own file is current now: the unsent one is a version, and only restoring it sends it.
+  const inHistory = source.provider === 'canopy.s3' && !ctx.sql.query(
+    'SELECT f.id FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ? AND v.blob_ref = ?', [fileId, row.attachment_id]).length;
   return {
     state: waiting ? 'waiting' as const : row.last_error ? 'failed' as const : 'sending' as const,
     error: waiting && !outcome.waiting ? 'a3doc needs someone to sign in to this space again.' : row.last_error,
-    failedAt: row.failed_at, attempts: row.attempts,
+    failedAt: row.failed_at, attempts: row.attempts, provider: source.provider,
+    ...(inHistory ? { inHistory } : {}),
   };
 }
 

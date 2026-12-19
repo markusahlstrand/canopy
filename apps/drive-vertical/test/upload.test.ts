@@ -277,7 +277,7 @@ describe('drive_upload-file', () => {
     const w = await world();
     const storage = await w.tool('ada', 'drive_upload-file', { space: 'files', folderId: w.inFiles.id, name: 'a.pdf', contentBase64: b64(PDF), alsoIn: [w.inFiles.id] });
     expect(storage).toMatchObject({ isError: true });
-    expect(storage.text).toContain('only for a3doc spaces');
+    expect(storage.text).toContain('files a document in one folder');
     const missing = await w.tool('ada', 'drive_upload-file', { space: 'gestoria', folderId: w.emitidas, name: 'a.pdf', contentBase64: b64(PDF), alsoIn: ['no-such-folder'] });
     expect(missing).toMatchObject({ isError: true });
     expect(missing.text).toContain("no category folder 'no-such-folder'");
@@ -289,7 +289,7 @@ describe('drive_upload-file', () => {
     const w = await world();
     const refused = await w.tool('ada', 'drive_upload-file', { space: 'bank', folderId: ROOT_FOLDER_ID, name: 'receipt.pdf', contentBase64: b64(PDF) });
     expect(refused).toMatchObject({ isError: true });
-    expect(refused.text).toContain('mirrors a Qonto account and takes no uploads');
+    expect(refused.text).toContain('mirrors a Qonto account, so nothing can be uploaded here');
     expect(await w.files('bank')).toBe(0);
   });
 
