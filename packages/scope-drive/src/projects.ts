@@ -20,13 +20,13 @@ import { assertAllowed, ulid, type OperationContext, type OperationHandler } fro
 import { DRIVE_PERM } from './manifest.js';
 import { ALL_LISTS_LIMIT, canWrite, listCount, listsOf, OPEN_IN, PROJECT_LIMIT, sameRevision, taskOf, type TaskRow } from './scheduling.js';
 import {
-  gatherStore, OPEN_TASK_STATUSES, projectDatesProblem, SHOPPING_LIMIT, sortedTypes,
+  distinctLabels, gatherStore, OPEN_TASK_STATUSES, projectDatesProblem, SHOPPING_LIMIT, sortedTypes,
   type driveOperations, type Project, type ProjectStatus, type Store, type StoreType,
 } from '../spec/model.js';
 
 type ProjectRow = {
   id: string; name: string; description: string; notes: string; status: ProjectStatus;
-  start_date: string | null; target_date: string | null; emoji: string | null; color: string | null;
+  start_date: string | null; target_date: string | null; emoji: string | null; color: string | null; labels_json: string;
   folder_id: string | null; list_id: string | null;
   created_at: string; created_by: string; updated_at: string; updated_by: string; revision: number; deleted_at: string | null;
 };
@@ -36,9 +36,13 @@ type StoreRow = {
 };
 type Counts = { open_tasks: number; done_tasks: number; to_buy: number };
 
+/** A row nobody can read (an erased one) has no labels. */
+function labelsOf(json: string): string[] {
+  try { const labels: unknown = JSON.parse(json); return Array.isArray(labels) ? labels.filter(l => typeof l === 'string') : []; } catch { return []; }
+}
 const projectOf = (r: ProjectRow, counts: Counts): Project => ({
   id: r.id, name: r.name, description: r.description, notes: r.notes, status: r.status,
-  startDate: r.start_date, targetDate: r.target_date, emoji: r.emoji, color: r.color,
+  startDate: r.start_date, targetDate: r.target_date, emoji: r.emoji, color: r.color, labels: labelsOf(r.labels_json),
   folderId: r.folder_id, listId: r.list_id,
   openTasks: counts.open_tasks, doneTasks: counts.done_tasks, toBuy: counts.to_buy,
   createdAt: r.created_at, createdBy: r.created_by, updatedAt: r.updated_at, updatedBy: r.updated_by, revision: r.revision,
@@ -165,7 +169,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
       const listId = ulid();
       const row: ProjectRow = {
         id: ulid(), name: input.name, description: input.description ?? '', notes: '', status: input.status ?? 'planned',
-        start_date: start, target_date: target, emoji: input.emoji ?? null, color: input.color ?? null,
+        start_date: start, target_date: target, emoji: input.emoji ?? null, color: input.color ?? null, labels_json: JSON.stringify(distinctLabels(input.labels ?? [])),
         folder_id: makeFolder(ctx, input.name), list_id: listId,
         created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal, revision: 1, deleted_at: null,
       };
@@ -174,10 +178,10 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
         [listId, row.name, row.id, now, ctx.principal, now, ctx.principal],
       );
       ctx.sql.exec(
-        `INSERT INTO drive_projects (id, name, description, notes, status, start_date, target_date, emoji, color, folder_id, list_id,
+        `INSERT INTO drive_projects (id, name, description, notes, status, start_date, target_date, emoji, color, labels_json, folder_id, list_id,
            created_at, created_by, updated_at, updated_by, revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [row.id, row.name, row.description, row.notes, row.status, row.start_date, row.target_date, row.emoji, row.color, row.folder_id, row.list_id,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [row.id, row.name, row.description, row.notes, row.status, row.start_date, row.target_date, row.emoji, row.color, row.labels_json, row.folder_id, row.list_id,
           row.created_at, row.created_by, row.updated_at, row.updated_by, row.revision],
       );
       return projectOf(row, { open_tasks: 0, done_tasks: 0, to_buy: 0 });
@@ -198,13 +202,14 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
         target_date: input.targetDate === undefined ? before.target_date : input.targetDate,
         emoji: input.emoji === undefined ? before.emoji : input.emoji,
         color: input.color === undefined ? before.color : input.color,
+        labels_json: input.labels === undefined ? before.labels_json : JSON.stringify(distinctLabels(input.labels)),
         updated_at: now, updated_by: ctx.principal, revision: before.revision + 1,
       };
       datesFit(row.start_date, row.target_date);
       ctx.sql.exec(
-        `UPDATE drive_projects SET name = ?, description = ?, notes = ?, status = ?, start_date = ?, target_date = ?, emoji = ?, color = ?,
+        `UPDATE drive_projects SET name = ?, description = ?, notes = ?, status = ?, start_date = ?, target_date = ?, emoji = ?, color = ?, labels_json = ?,
            updated_at = ?, updated_by = ?, revision = ? WHERE id = ? AND revision = ?`,
-        [row.name, row.description, row.notes, row.status, row.start_date, row.target_date, row.emoji, row.color,
+        [row.name, row.description, row.notes, row.status, row.start_date, row.target_date, row.emoji, row.color, row.labels_json,
           row.updated_at, row.updated_by, row.revision, row.id, before.revision],
       );
       // Its list carries its name, so the list it leaves behind if it is removed says whose it was.

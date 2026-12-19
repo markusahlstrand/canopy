@@ -184,3 +184,82 @@
     margin-top: 3px;
   }
 }
+
+/* Labels on projects: in the form, on the row, on the project and as the filter. */
+.task-section {
+  .labels {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    box-sizing: border-box;
+    max-width: 14rem;
+    min-height: 24px;
+    padding: 1px 8px;
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: 999px;
+    background: var(--wa-color-surface-default);
+    color: var(--wa-color-neutral-on-normal);
+    font: inherit;
+    font-size: 0.8rem;
+    cursor: pointer;
+  }
+  .label > span:not([aria-hidden]) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .label:hover {
+    background: var(--wa-color-neutral-fill-normal);
+  }
+  .label[aria-pressed='true'],
+  .label.on {
+    border-color: transparent;
+    background: var(--wa-color-brand-fill-normal);
+    color: var(--wa-color-brand-on-normal);
+  }
+  .label small {
+    color: inherit;
+    font-size: 0.75rem;
+  }
+  .label-filter,
+  p + .labels {
+    margin-top: var(--wa-space-s);
+  }
+  .label-filter .label,
+  .label-field .label {
+    min-height: 32px;
+    padding-inline: 11px;
+  }
+  .label-field {
+    display: grid;
+    gap: var(--wa-space-xs);
+  }
+  .project-name {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 10px;
+  }
+  .project-name .open-task {
+    width: auto;
+    max-width: 100%;
+  }
+  .narrow .project-name {
+    padding-bottom: 6px;
+  }
+  .narrow .project-name .open-task {
+    width: 100%;
+  }
+}
+@media (pointer: coarse) {
+  .task-section :is(.label-filter, .label-field) .label {
+    min-height: 40px;
+  }
+}

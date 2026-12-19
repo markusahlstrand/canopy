@@ -18,7 +18,7 @@ const task = (over: Partial<Task> & { id: string; title: string }): Task => ({
 });
 const list = (over: Partial<TaskList> & { id: string; name: string }): TaskList => ({ kind: 'shopping', projectId: null, ...stamps, ...over } as TaskList);
 const project = (over: Partial<Project> & { id: string; name: string }): Project => ({
-  description: '', notes: '', status: 'active', startDate: null, targetDate: null, emoji: null, color: null, folderId: `f-${over.id}`, listId: `l-${over.id}`,
+  description: '', notes: '', status: 'active', startDate: null, targetDate: null, emoji: null, color: null, labels: [], folderId: `f-${over.id}`, listId: `l-${over.id}`,
   openTasks: 0, doneTasks: 0, toBuy: 0, ...stamps, ...over,
 });
 const store = (id: string, name: string, types: Store['types']): Store => ({ id, name, types, ...stamps });

@@ -1,5 +1,9 @@
-import { useState, type ReactNode } from 'react';
+import { useContext, useState, type ReactNode } from 'react';
 import {
+  distinctLabels,
+  labelKey,
+  MAX_LABELS,
+  MAX_LABEL_LENGTH,
   MAX_SHOW_DAYS_BEFORE,
   projectDatesProblem,
   STORE_TYPES,
@@ -7,10 +11,11 @@ import {
   type StoreType,
 } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
-import { Queue, type Change, type Space } from '../data';
+import { AllSpaces, Queue, reads, useReads, type Change, type Space } from '../data';
 import { Confirm, PageActions, SidePanel, WriteStatus } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { STATUS_NAMES } from '../../task-options';
+import { labelsUsed } from './labels';
 import type { TaskSpace } from './model';
 import type { Project, Store, TaskList } from '../../api';
 
@@ -102,6 +107,9 @@ type Form = {
   emoji: string;
   notes: string;
   color: string;
+  labels: string[];
+  /** Written but not added yet. Saving adds it. */
+  label: string;
 };
 function initial(source: Source): Form {
   const p = source.kind === 'project' ? source.row : undefined;
@@ -117,8 +125,12 @@ function initial(source: Source): Form {
     emoji: p?.emoji ?? '',
     notes: p?.notes ?? '',
     color: p?.color ?? '',
+    labels: p?.labels ?? [],
+    label: '',
   };
 }
+/** The labels the form would save: those added and what is still in the field, where a comma separates. */
+const labelsIn = (f: Form) => distinctLabels([...f.labels, ...f.label.split(',')]);
 function operation(f: Form, remove: boolean): Action {
   const { source, types, shopping, status, description, notes } = f;
   const name = f.name.trim();
@@ -144,6 +156,7 @@ function operation(f: Form, remove: boolean): Action {
     targetDate: f.target || null,
     emoji: f.emoji || null,
     color: f.color || null,
+    labels: labelsIn(f),
   };
   if (!row) return { method: 'createProject', input: project };
   return remove
@@ -274,6 +287,8 @@ function RecordForm({
     run(s, f.name, operation(f, remove), remove ? undefined : f);
     close();
   };
+  const labels = labelsIn(f);
+  const tooMany = labels.length > MAX_LABELS || labels.some((l) => l.length > MAX_LABEL_LENGTH);
   const dates = projectDatesProblem(f.start || null, f.target || null);
   return (
     <SidePanel title={(row ? 'Edit ' : 'New ') + kind} onClose={() => (dirty ? ask('discard') : close())}>
@@ -309,6 +324,12 @@ function RecordForm({
             value={f.description}
             onInput={(e) => set({ ...f, description: value(e) })}
           />
+          <LabelField f={f} set={set} />
+          {tooMany && (
+            <p role="alert">
+              Use at most {MAX_LABELS} labels, each at most {MAX_LABEL_LENGTH} characters.
+            </p>
+          )}
           <Select
             label="Project status"
             none=""
@@ -348,7 +369,7 @@ function RecordForm({
       <div className="tools">
         <wa-button
           variant="brand"
-          disabled={!dirty || !s?.writable || !!dates || !f.name.trim() || (kind === 'store' && !f.types.length)}
+          disabled={!dirty || !s?.writable || !!dates || tooMany || !f.name.trim() || (kind === 'store' && !f.types.length)}
           onClick={() => save()}
         >
           Save {kind}
@@ -371,6 +392,63 @@ function RecordForm({
         </Confirm>
       )}
     </SidePanel>
+  );
+}
+
+/** A project's labels, with the ones projects in any space already carry to pick from. */
+function LabelField({ f, set }: { f: Form; set: (f: Form) => void }) {
+  // Looked up while the form is open. A space that cannot answer only leaves its suggestions out.
+  const used = labelsUsed(
+    useReads(useContext(AllSpaces), reads.listProjects({})).flatMap((r) => r.data?.projects ?? []),
+  );
+  const typed = labelKey(f.label);
+  const on = new Set(f.labels.map(labelKey));
+  const offered = used.filter((l) => !on.has(l.key) && l.key !== typed && l.key.includes(typed)).slice(0, 8);
+  const add = () => f.label.trim() && set({ ...f, labels: labelsIn(f), label: '' });
+  return (
+    <div className="label-field">
+      <wa-input
+        label="Labels"
+        hint="Free words that gather projects, in every space. Press Enter after each."
+        value={f.label}
+        onInput={(e) => set({ ...f, label: value(e) })}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          add();
+        }}
+      />
+      {!!f.labels.length && (
+        <div className="labels" role="group" aria-label="Labels on this project">
+          {f.labels.map((l) => (
+            <button
+              key={l}
+              type="button"
+              className="label on"
+              aria-label={'Remove label ' + l}
+              onClick={() => set({ ...f, labels: f.labels.filter((x) => x !== l) })}
+            >
+              <span>{l}</span> <span aria-hidden>×</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {!!offered.length && (
+        <div className="labels" role="group" aria-label="Labels in use">
+          {offered.map((l) => (
+            <button
+              key={l.key}
+              type="button"
+              className="label"
+              aria-label={'Add label ' + l.name}
+              onClick={() => set({ ...f, labels: distinctLabels([...f.labels, l.name]), label: '' })}
+            >
+              <span aria-hidden>+</span> <span>{l.name}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

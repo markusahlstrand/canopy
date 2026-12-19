@@ -9,6 +9,8 @@ export { reads };
 export type SectionProps = { visible: Space[]; filter?: string; day: string; name?: string; email?: string; current?: Space };
 export const Active = createContext(true);
 export const useActive = () => useContext(Active);
+/** Every space the person can read, whatever the sidebar shows. For looking something up, not for listing. */
+export const AllSpaces = createContext<Space[]>([]);
 
 export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
 /** What a read answers when the person may not make it, rather than that it went wrong. */

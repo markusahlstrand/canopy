@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { v2Menu } from './support';
+import { signIn, v2Menu } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 // Invented spaces and projects.
@@ -16,12 +16,13 @@ const project = (id: string, name: string, status: string, more: object = {}): P
 const world = (): Record<string, Project[]> => ({
   // The IDs repeat on purpose: one space's project must never open another's.
   home: [
-    project('p1', 'Repaint the hall', 'planned', { emoji: '🎨', openTasks: 3, toBuy: 4 }),
-    project('p2', 'Vegetable beds', 'active', { emoji: '🌱', openTasks: 5, toBuy: 2, targetDate: '2026-09-12', description: 'Three raised beds behind the shed' }),
-    project('p3', 'Attic insulation', 'done', { targetDate: '2026-04-30' }),
+    project('p1', 'Repaint the hall', 'planned', { emoji: '🎨', openTasks: 3, toBuy: 4, labels: ['house', 'paint'] }),
+    project('p2', 'Vegetable beds', 'active', { emoji: '🌱', openTasks: 5, toBuy: 2, targetDate: '2026-09-12', labels: ['garden', 'house'], description: 'Three raised beds behind the shed' }),
+    project('p3', 'Attic insulation', 'done', { targetDate: '2026-04-30', labels: ['House'] }),
   ],
   studio: [
-    project('p1', 'Autumn exhibition', 'active', { openTasks: 8, toBuy: 1, targetDate: '2026-10-02', description: 'From first prints to opening day' }),
+    project('p1', 'Autumn exhibition', 'active', { openTasks: 8, toBuy: 1, targetDate: '2026-10-02', labels: ['print', 'garden'], description: 'From first prints to opening day' }),
+    // As an older copy has it, from before projects had labels.
     project('p2', 'New website', 'paused', { openTasks: 2 }),
   ],
   club: [],
@@ -108,6 +109,17 @@ for (const mode of ['light', 'dark'])
     await page.getByRole('button', { name: 'New project' }).first().click();
     await expect(field(page, 'Name')).toBeVisible();
     await shot('new');
+    await page.keyboard.press('Escape');
+    await page.goto('/v2/tasks/projects?label=garden');
+    await expect(names(page)).toHaveCount(2);
+    await shot('filtered');
+    await row(page, 'Vegetable beds').click();
+    await expect(button(page, 'Edit project')).toBeVisible();
+    await shot('project');
+    await button(page, 'Edit project').click();
+    await field(page, 'Labels').fill('p');
+    await expect(button(page, 'Add label paint')).toBeVisible();
+    await shot('edit');
   });
 
 test('one list over every space, in one order, each row with its space', async ({ page }, info) => {
@@ -244,4 +256,107 @@ test('a column header sorts across spaces', async ({ page }, info) => {
   await table.getByRole('button', { name: 'Target' }).click();
   // Those without a date come last.
   await expectInOrder(names(page), ['Attic insulation', '🌱 Vegetable beds', 'Autumn exhibition', '🎨 Repaint the hall', 'New website']);
+});
+
+const filter = (page: Page) => page.getByRole('group', { name: 'Filter by label' });
+test('a label gathers projects across spaces, whatever its case, and stays in the address', async ({ page }) => {
+  await mock(page);
+  await page.goto('/v2/tasks/projects');
+  await expectInOrder(names(page), ORDER);
+  await expect(filter(page).getByRole('button')).toHaveText(['house 3', 'garden 2', 'paint 1', 'print 1']);
+  await filter(page).getByRole('button', { name: /^garden/ }).click();
+  await expect(page).toHaveURL(/projects\?label=garden$/);
+  await expectInOrder(names(page), ['Autumn exhibition', '🌱 Vegetable beds']);
+  await page.reload();
+  await expectInOrder(names(page), ['Autumn exhibition', '🌱 Vegetable beds']);
+  await expect(filter(page).getByRole('button', { name: /^garden/ })).toHaveAttribute('aria-pressed', 'true');
+
+  // A label on a row filters too, and does not open the project.
+  await button(page, 'Show all projects').click();
+  await expect(page).toHaveURL(/projects$/);
+  await button(page, 'Projects labelled House').click();
+  await expect(page).toHaveURL(/projects\?label=House$/);
+  await expectInOrder(names(page), ['🌱 Vegetable beds', '🎨 Repaint the hall', 'Attic insulation']);
+
+  // Into a project and back finds the same list, by the button and by the browser.
+  await row(page, 'Repaint the hall').click();
+  await expect(page).toHaveURL(/space=home&id=p1&label=House$/);
+  await page.goBack();
+  await expectInOrder(names(page), ['🌱 Vegetable beds', '🎨 Repaint the hall', 'Attic insulation']);
+  await row(page, 'Repaint the hall').click();
+  await button(page, '← All projects').click();
+  await expect(page).toHaveURL(/projects\?label=House$/);
+
+  // The same label again lets go of it.
+  await filter(page).getByRole('button', { name: /^house/ }).click();
+  await expect(names(page)).toHaveCount(5);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('a label with the sidebar or ?space= that leaves nothing says so and shows the way back', async ({ page }) => {
+  await mock(page);
+  await page.goto('/v2/tasks/projects?label=print');
+  await expect(names(page)).toHaveCount(1);
+  await show(page, 'Personal');
+  await expect(page.getByText('No project here has the label “print”.')).toBeVisible();
+  await button(page, 'Show all projects').click();
+  await expect(names(page)).toHaveCount(3);
+  await page.goto('/v2/tasks/projects?space=studio&label=garden');
+  await expectInOrder(names(page), ['Autumn exhibition']);
+  await button(page, 'Show all projects').click();
+  await expect(page).toHaveURL(/projects\?space=studio$/);
+  await expect(names(page)).toHaveCount(2);
+});
+
+test('labels are typed or picked from those of every space, and saved with the project', async ({ page }) => {
+  const state = await mock(page);
+  // Suggestions come from spaces the sidebar hides as well.
+  await page.goto('/v2/tasks/projects');
+  await show(page, 'Personal');
+  await row(page, 'Attic insulation').click();
+  await button(page, 'Edit project').click();
+  const offered = page.getByRole('group', { name: 'Labels in use' }).getByRole('button');
+  await expect(offered).toHaveText(['+ garden', '+ paint', '+ print']);
+  await field(page, 'Labels').fill('pri');
+  await expect(offered).toHaveText(['+ print']);
+  await offered.click();
+  await field(page, 'Labels').fill('HOUSE');
+  await field(page, 'Labels').press('Enter');
+  await button(page, 'Remove label print').click();
+  // What is still in the field is saved too, and a comma separates.
+  await field(page, 'Labels').fill('warm, before winter');
+  await button(page, 'Save project').click();
+  await expect(page.getByRole('button', { name: 'Projects labelled warm' })).toBeVisible();
+  expect(state.writes).toMatchObject([{ slug: 'home', method: 'PATCH', path: '/api/projects/p3', body: { revision: 1, labels: ['House', 'warm', 'before winter'] } }]);
+
+  await button(page, 'Edit project').click();
+  await field(page, 'Labels').fill(Array.from({ length: 18 }, (_, i) => 'l' + i).join(','));
+  await expect(page.getByText('Use at most 20 labels, each at most 100 characters.')).toBeVisible();
+  await expect(button(page, 'Save project')).toBeDisabled();
+});
+
+test('labels on a real space survive a reload and an edit that does not name them', async ({ page }, info) => {
+  await signIn(page);
+  const name = info.project.name + ' Summer house';
+  const label = info.project.name + ' cabin';
+  await page.goto('/v2/tasks/projects');
+  await button(page, 'New project').click();
+  await field(page, 'Name').fill(name);
+  await field(page, 'Labels').fill(label);
+  await field(page, 'Labels').press('Enter');
+  await button(page, 'Save project').click();
+  await page.goto('/v2/tasks/projects?label=' + encodeURIComponent(label.toUpperCase()));
+  await expectInOrder(names(page), [name]);
+
+  const { projects } = (await (await page.request.get('/api/projects')).json()) as { projects: Project[] };
+  const made = projects.find((p) => p.name === name)!;
+  expect(made).toMatchObject({ labels: [label], revision: 1 });
+  // What v1 sends: the field that changed, and the revision it read.
+  const patch = (data: object) => page.request.patch('/api/projects/' + made.id, { data });
+  expect(await (await patch({ revision: 1, description: 'By the lake' })).json()).toMatchObject({ labels: [label], revision: 2 });
+  expect((await patch({ revision: 1, labels: [] })).status()).toBe(409);
+  await page.reload();
+  await row(page, name).click();
+  await expect(page.getByText('By the lake')).toBeVisible();
+  await expect(button(page, 'Projects labelled ' + label)).toBeVisible();
 });
