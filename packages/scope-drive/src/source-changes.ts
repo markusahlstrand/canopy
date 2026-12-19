@@ -103,10 +103,15 @@ const view = (ctx: OperationContext, change: Asked): SourceChange => ({
 });
 
 /** The changes on their way, and the failed ones nobody has answered yet. */
-export const listChanges = (ctx: OperationContext): SourceChange[] => changes(ctx)
+const open = (ctx: OperationContext) => changes(ctx)
   // One whose file or folder is gone has nothing to say or to try again.
-  .filter((change) => isSending(ctx, change) || (change.entityId ? !!placeOf(ctx, change.kind, change.entityId) : !!folderById(ctx, change.parentId)) && !isShown(ctx, change))
-  .map((change) => view(ctx, change));
+  .filter((change) => isSending(ctx, change) || (change.entityId ? !!placeOf(ctx, change.kind, change.entityId) : !!folderById(ctx, change.parentId)) && !isShown(ctx, change));
+export const listChanges = (ctx: OperationContext): SourceChange[] => open(ctx).map((change) => view(ctx, change));
+/** Is a file at this path in one of them? For whoever must leave it alone until a person has seen how it went. */
+export function inAChange(ctx: OperationContext): (path: string) => boolean {
+  const places = open(ctx).flatMap((change) => [change.from, change.to]).filter((at) => at !== null);
+  return (path) => places.some((at) => contains(at, path));
+}
 
 /** Whoever looks at these folders reads them again. */
 function tell(ctx: OperationContext, ...folders: (string | null)[]) {
@@ -141,8 +146,8 @@ export function refuseUnconfirmed(confirm: string | undefined) {
 /** What a folder holds, as a person is told before they change it. */
 export function folderContents(ctx: OperationContext, path: string) {
   const source = readSourceRow(ctx);
-  const files = ctx.sql.query<{ id: string; current_version_id: string | null; item: number; sending: number }>(
-    `SELECT f.id, f.current_version_id,
+  const files = ctx.sql.query<{ id: string; copy: number; item: number; sending: number }>(
+    `SELECT f.id, EXISTS (SELECT 1 FROM drive_file_versions v WHERE v.id = f.current_version_id AND v.source = 'blob') AS copy,
         EXISTS (SELECT 1 FROM drive_source_items i WHERE i.kind = 'file' AND i.entity_id = f.id AND i.connection_id = ? AND i.status NOT IN ('removed', 'claimed')) AS item,
         EXISTS (SELECT 1 FROM drive_source_pending p WHERE p.file_id = f.id AND p.last_error IS NULL) AS sending
        FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN}`, [source?.connection_id ?? '', ...within(path)]);
@@ -152,7 +157,7 @@ export function folderContents(ctx: OperationContext, path: string) {
   return {
     files: files.length, folders: folders.length - 1,
     /** Files Canopy holds a copy of: what the trash can keep. */
-    copies: files.filter((file) => file.current_version_id).length,
+    copies: files.filter((file) => file.copy).length,
     /** What the source counts: each file, and each empty folder, which is an object of its own there. */
     objects: files.length + folders.filter((folder) => folder.empty).length,
     onlyHere: files.filter((file) => !file.item).length, sending: files.filter((file) => file.sending).length,

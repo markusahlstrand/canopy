@@ -286,6 +286,42 @@ read-write one. Where it differs from a3doc:
   skipped item is never read as deleted, and its content never counts as known to a `replace`. More than
   50 newly refused in one pass fails the sync, as does any error that is not about one item.
 
+#### Copies Canopy lets go of (#512, built and switched off)
+
+Only the backup folders are meant to keep a copy in Canopy's storage. What is added in Canopy elsewhere has
+a copy there because it came in that way. It is removed once the storage holds the file. The rules are
+in `packages/scope-drive/src/source-copies.ts`, the work in `apps/drive-vertical/src/copy-removal.ts`.
+
+- **The switch** is the connector's `servesAgain`. While it is false, every door answers "nothing": no
+  copy is checked, counted or removed. It is false for every connector.
+- **Before a copy goes, in this order:** the connector finds the file outside every backup folder (until
+  then its text is not stored twice); the text read from it is stored by itself as a small text attachment, and
+  compared; the connector reads the object back, and size and SHA-256 must match; then one transaction (`drive/release-copy`) asks again that the
+  source can open a file, nothing else points at the bytes, no version is marked Keep, nothing of this
+  file waits to be sent or failed to, the file is live and confirmed, text extraction, labels, Memory and
+  flows are done, no rename, move or delete of it is on its way to the storage or failed there, and the storage's answer is under ten minutes old. Only then does it stop pointing at
+  the bytes, and only after that are they removed. Stopped anywhere, the next run carries on.
+- **Nothing cheaper than reading the object back is trusted.** A listing or a `HEAD` can be minutes old,
+  a write tag can be forgotten, and an ETag can be missing.
+- **By itself** only content goes that is shown now and was written since this began and since the backup
+  folders last changed. Everything else (old copies, earlier versions, a folder no longer backed up) is
+  counted first, and goes when a person agrees to exactly that count. A yes given for content the file
+  shows ends when the file shows something else: it may be the last copy then, and is counted again.
+- **A version says where its content is** in `source`: `blob` here, `external` at the source, `removed`
+  nowhere any more. History keeps a removed version's date and size, and offers no download, restore or Keep.
+- **A file replaced in the storage by one too large to copy** shows no version once its copy is gone: the old content
+  is nowhere any more. While Canopy still holds the old content, that version stays current, as for any source.
+- **A folder backed up again** gets its bytes back on the same version: the connector noted `offered`
+  before the first copy could go, and asks the drive whether it still holds it.
+- **A save after that** still knows the object as this file's, by the ETag, or by the hash and size kept
+  in the copy's record (`drive/copy-facts`).
+- **A file moved to another folder** keeps its copy until a person agrees, since a backup folder may have kept it.
+- **A delete** says what Canopy really holds: a version whose copy went is not counted, and the trash does not list it.
+
+To switch it on once substrat-run/substrat#4315 ships: first read `external` content through the connector in
+`file-content.ts`, `webdav.ts`, the previews, offline folders and flows, and only then set `servesAgain: true` in
+the connector's declaration. A test in `apps/drive-vertical/test/copy-removal.test.ts` pins today's value.
+
 **Changes made from Canopy (#510).** Rename, move, delete and new folder are routed to the source in any
 connected space whose connector declares them (`can`, `changes.event`, `limits`) and whose login may write:
 

@@ -72,7 +72,8 @@ export async function syncOfflineFolder(
         for (const file of page.entries) {
           if (!shouldContinue()) throw new Error('Offline download was stopped.');
           const version = await currentVersion(file, pin.space, source);
-          if (!version) continue;
+          // Content that is only at the source can't be opened from here.
+          if (!version || version.source !== 'blob') continue;
           const key = { principal: pin.principal, space: pin.space, fileId: file.id, versionId: version.id };
           const cached = await getOfflineVersion(key);
           if (!cached || !await retainOfflineVersion(key, pin.folderId, epoch, { name: file.name })) {

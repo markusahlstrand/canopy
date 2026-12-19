@@ -88,6 +88,8 @@ export const FOLDER_PAGES_PER_CHECK = 3;
 export const FOLDER_DOWNLOADS_PER_CALL = 15;
 /** Held children a folder check asks about one by one when the folder no longer lists them. */
 export const FOLDER_VERIFY_PER_CHECK = 10;
+/** Bytes one call reads back to confirm copies; what is left is asked again. */
+export const COPY_CHECK_BYTES = 50 * 1024 * 1024;
 /** How long a listing may go on showing what is gone, or not show what is new. */
 export const STALE_LISTING_MS = 10 * 60_000;
 /** How long a copy whose original is still there is taken for a move under way, and left to its next delivery. */
@@ -168,6 +170,11 @@ export interface ItemEntry {
   seenIn?: string;
   /** Written by the vertical and not landed yet: its own attachment, which is landed as the content. */
   echo?: AttachmentPick;
+  /**
+   * The vertical may have let go of its copy since: it is told the bucket holds the content only
+   * after a call that saved this note, so a folder backed up later always gets its copy back.
+   */
+  offered?: boolean;
   /** Moved through a write and not landed at its new path yet. */
   previousPath?: string;
   /** A folder Canopy made or moved here, and when: a listing may not have it yet. */
@@ -183,7 +190,7 @@ export interface Io {
   client: S3Client;
   prefix: string;
   journalOperation: string;
-  options: S3Options;
+  options: S3Options & Pick<S3SyncConfig, 'copyFactsOperation'>;
   /** Learned in this call: the server does not take a condition on a copy, or on a delete. */
   plainCopies?: boolean;
   plainDeletes?: boolean;
@@ -354,8 +361,11 @@ export interface S3FolderCheck {
  * carries on; without it nobody would see the refusal, so it fails the sync.
  */
 export interface S3ShowRefused { operation: string; rootFolderId: string; revisionKey?: string }
-/** What a vertical gives the sync. */
-export type S3SyncConfig = { journalOperation: string; showRefused?: S3ShowRefused } & S3Options;
+/**
+ * What a vertical gives the sync. `copyFactsOperation` answers `{ attachmentId, keep? }` with
+ * `{ facts: { fileId, sha256, size, held } | null }`, for a vertical that removes copies.
+ */
+export type S3SyncConfig = { journalOperation: string; showRefused?: S3ShowRefused; copyFactsOperation?: string } & S3Options;
 
 /** A refusal about one item, not the call: the vertical would not take it as it is. */
 export const aboutTheItem = (error: unknown) => !isScopeGateRefusal(error) && ['conflict', 'validation_failed'].includes(errorCodeOf(error) ?? '');
@@ -583,13 +593,22 @@ export async function syncS3Context(
     const version = obj.etag || `${obj.size}@${obj.lastModified}`;
     const tooLarge = obj.size > FILE_SOURCE_MAX_FILE_BYTES;
     const copy = backedUp(backup, path);
-    const unchanged = !!held && !held.echo && held.etag === version && !!held.tooLarge === tooLarge
+    let unchanged = !!held && !held.echo && held.etag === version && !!held.tooLarge === tooLarge
       && (tooLarge || !!held.attachmentId || (!copy && !!held.atSource));
-    if (unchanged && !held.previousPath) {
-      if (held.seenIn !== pass.id) await put(obj.key, { ...held, seenIn: pass.id });
+    // Backed up again, and the copy may have gone meanwhile: then it is fetched like a new one.
+    if (unchanged && copy && held!.offered && held!.attachmentId) {
+      const facts = await copyFacts(io, held!.attachmentId, true);
+      if (facts?.held) {
+        const { offered: _kept, ...rest } = held!;
+        await put(obj.key, rest);
+      } else unchanged = false;
+    }
+    const known = items.get(obj.key);
+    if (unchanged && !held!.previousPath) {
+      if (known!.seenIn !== pass.id) await put(obj.key, { ...known!, seenIn: pass.id });
       return true;
     }
-    if (unchanged) {
+    if (unchanged && held) {
       // Moved through a write: the same content at its new path.
       await land({
         change: 'upsert', connectionId: ctx.connection.id, itemId: held.itemId, kind: 'file', path, name: baseName(path),
@@ -597,7 +616,7 @@ export async function syncS3Context(
         content: tooLarge ? 'too-large' : held.attachmentId ? 'unchanged' : null,
       });
       changes++;
-      const { previousPath: _landed, ...rest } = held;
+      const { previousPath: _landed, ...rest } = known!;
       await put(obj.key, { ...rest, path, name: baseName(path), seenIn: pass.id });
       return true;
     }
@@ -664,7 +683,8 @@ export async function syncS3Context(
         // landed last. A call that failed after landing forgot what it landed, so the vertical's word
         // on that comes first; content it says a person wrote is never named here.
         const current = (answer as { current?: { attachmentId?: string | null; landed?: boolean } | null } | null)?.current;
-        const replaces = !echo && current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null;
+        // Where it says the file shows nothing, there is nothing to replace.
+        const replaces = current === null ? null : !echo && current?.landed ? current.attachmentId ?? null : held?.echo?.id ?? held?.attachmentId ?? null;
         await land({ change: 'content', connectionId: ctx.connection.id, itemId: entry.itemId, kind: 'file', path, name, attachment, replaces });
         entry.attachmentId = attachment.id;
         copied = true;
@@ -854,6 +874,14 @@ async function ownOrTaken(io: Io, key: string, tag: string) {
   return null;
 }
 
+interface CopyFacts { fileId: string; sha256: string; size: number; held: boolean }
+/** What the vertical knows of a content it has or had; null where it keeps no such record. */
+async function copyFacts(io: Io, attachmentId: string, keep = false): Promise<CopyFacts | null> {
+  const { copyFactsOperation } = io.options;
+  if (!copyFactsOperation) return null;
+  return (await io.ctx.invoke<{ facts: CopyFacts | null }>(copyFactsOperation, { attachmentId, ...(keep ? { keep } : {}) })).facts;
+}
+
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
 
 /**
@@ -882,24 +910,29 @@ async function ownAttachment(io: Io, id: string) {
  * Where the ETag can't say (the note of an earlier write was lost, or the server gives none) the
  * object itself is read and compared with the attachments that could be it: the one its write tag
  * names, and the held one. Only this file's own can be opened, so a match is a version in this file's
- * history. The tag alone proves nothing: an edit behind S3's back, on the NAS itself, may
+ * history. One whose bytes the vertical let go of is compared by the hash it kept. The tag alone proves nothing: an edit behind S3's back, on the NAS itself, may
  * leave it in place.
  */
 async function isKnown(io: Io, key: string, head: S3Head, file: string | undefined): Promise<boolean> {
   const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
   const landed = held && !held.tooLarge ? held.echo?.id ?? held.attachmentId : null;
   if (landed && head.etag && held!.etag === head.etag) {
-    return held!.file && file ? held!.file === file : (await ownAttachment(io, landed)) !== 'other';
+    if (held!.file && file) return held!.file === file;
+    const own = await ownAttachment(io, landed), facts = own ? null : await copyFacts(io, landed);
+    return own !== 'other' && (!facts || !file || facts.fileId === file);
   }
   if (head.size > FILE_SOURCE_MAX_FILE_BYTES) return false;
   const tagged = head.meta[WRITE_TAG]?.split(':')[1];
   let there: Uint8Array | null = null;
   for (const id of new Set([tagged, landed])) {
     const ours = id ? await ownAttachment(io, id) : null;
-    if (!ours || ours === 'other' || ours.body.length !== head.size) continue;
+    // Its bytes are gone here, not what they were.
+    const facts = id && !ours ? await copyFacts(io, id) : null;
+    if (facts && facts.fileId !== file) continue;
+    if (ours === 'other' || (ours ? ours.body.length : facts?.size) !== head.size) continue;
     there ??= await io.client.get(key, head.etag || undefined, head.size, head.lastModified);
     if (!there) throw new Error(`'${key}' changed in the bucket while it was being read; trying again`);
-    if (sameBytes(ours.body, there)) return true;
+    if (ours ? sameBytes(ours.body, there) : (await sha256Hex(there)) === facts!.sha256) return true;
   }
   return false;
 }
@@ -1010,6 +1043,52 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
       echo: { id: r.id, filename: r.filename, contentType: r.contentType, size: r.size, sha256: r.sha256 },
     } satisfies ItemEntry);
   }
+}
+
+// ── copies the vertical may let go of ────────────────────────────────────────
+
+/** A copy the vertical asks about: the bucket must hold the very same bytes before it goes. */
+export interface S3CopyCheck { attachmentId: string; itemId: string; sha256: string; size: number; shown: boolean }
+/** See the vertical's own words for these. Only `same` ever lets a copy go. */
+export type S3CopyAnswer = { attachmentId: string; answer: 'same' | 'again' | 'kept' | 'different'; etag?: string };
+
+/**
+ * Is each content in the bucket, outside every backup folder?
+ *
+ * The object itself is read back and hashed. Nothing less says so on every server: a listing or a
+ * HEAD may be minutes old, a write tag may be lost or left on other content, and an ETag may be
+ * missing. A binding that copies everything keeps every copy.
+ *
+ * An earlier version's content is in no bucket; for it the answer says only that the file's newest is.
+ */
+export async function checkS3CopiesContext(ctx: ScopedConnectionContext, copies: readonly S3CopyCheck[], config: S3SyncConfig): Promise<S3CopyAnswer[]> {
+  const io: Io = { ctx, client: clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), config), prefix: prefixOf(ctx), journalOperation: config.journalOperation, options: config };
+  const backup = backupOf(ctx), items = await readItems(io), answers: S3CopyAnswer[] = [];
+  const byId = new Map([...items].map(([key, entry]) => [entry.itemId, { key, entry }]));
+  let read = 0;
+  for (const copy of copies) {
+    if (read >= COPY_CHECK_BYTES) break;
+    const say = (answer: S3CopyAnswer['answer'], etag?: string) => answers.push({ attachmentId: copy.attachmentId, answer, ...(etag ? { etag } : {}) });
+    const held = byId.get(copy.itemId);
+    if (!held || held.entry.kind !== 'file' || held.entry.echo || held.entry.previousPath || held.entry.tooLarge) { say('different'); continue; }
+    const { key, entry } = held;
+    if (backedUp(backup, key.slice(io.prefix.length))) { say('kept'); continue; }
+    if (copy.shown ? entry.attachmentId !== copy.attachmentId : !entry.attachmentId && !entry.atSource) { say('different'); continue; }
+    if (copy.shown && !entry.offered) {
+      await ctx.state.put(itemKey(key), { ...entry, offered: true });
+      say('again');
+      continue;
+    }
+    const listed = await listedObject(io, key);
+    if (!listed || (copy.shown && listed.size !== copy.size)) { say('different'); continue; }
+    read += listed.size;
+    const bytes = await io.client.get(key, listed.etag || undefined, listed.size, listed.lastModified);
+    // Gone, or changed between the two answers.
+    if (!bytes) { say('different'); continue; }
+    if (copy.shown && (bytes.length !== copy.size || (await sha256Hex(bytes)) !== copy.sha256)) { say('different'); continue; }
+    say('same', listed.etag || undefined);
+  }
+  return answers;
 }
 
 // ── bytes ────────────────────────────────────────────────────────────────────

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
-import { connectSource, disconnectSource, getSourceStatus, isSourceMfa, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus } from './api';
+import { connectSource, countCopies, disconnectSource, getSourceStatus, isSourceMfa, removeCopies, setSourceBackup, syncSource, type OldCopies, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus } from './api';
 import { useUnsavedDraft } from './drafts';
+import { connectorOf } from './source-abilities';
+import { humanSize } from './version-content';
 import { emptyLogin, emptyQontoLogin, loginPayload, loginReady, qontoLoginReady } from './source-login';
 import { FIRST_SYNC_POLL_MS, signInNote, sourceLabel, sourceSyncNote, syncOutcomeNote, when } from './source-notes';
 export * from './source-login';
@@ -100,12 +102,12 @@ export function S3LoginFields({ value, disabled, onChange }: { value: S3LoginFor
       {extra.hint ? <p id={`s3-${key}-hint`} className="text-xs text-muted-foreground">{extra.hint}</p> : null}
     </div>;
   return <>
-    <p className="text-xs text-muted-foreground">An S3-compatible bucket, such as the S3 service on a Synology NAS. The space lists everything in it, and copies into Canopy’s storage only the files in the backup folders you name. The rest stays on your storage. Canopy reaches the bucket over the internet, so the endpoint needs a public address and a valid certificate.</p>
+    <p className="text-xs text-muted-foreground">An S3-compatible bucket, such as the S3 service on a Synology NAS. The space lists everything in it, and copies from it into Canopy’s storage only the files in the backup folders you name. {COPIES_FOR_NOW} Canopy reaches the bucket over the internet, so the endpoint needs a public address and a valid certificate.</p>
     {field('endpoint', 'Endpoint', { placeholder: 'https://nas.example.com:8443 (blank for AWS)' })}
     {field('bucket', 'Bucket')}{field('accessKeyId', 'Access key ID')}{field('secretAccessKey', 'Secret access key', { type: 'password' })}
     {field('region', 'Region (optional)', { placeholder: 'us-east-1' })}
     {field('folder', 'Folder in the bucket (optional)', { placeholder: 'Leave empty for the whole bucket' })}
-    {field('backup', 'Backup folders (optional)', { placeholder: 'Papers, Photos/2026', hint: 'Separate folders with commas (write \\, for a comma in a name). Leave this empty to copy nothing, or type / to copy everything.' })}
+    {field('backup', 'Backup folders (optional)', { placeholder: 'Papers, Photos/2026', hint: 'Separate folders with commas (write \\, for a comma in a name). Leave this empty to back up nothing, or type / to back up everything.' })}
   </>;
 }
 
@@ -116,41 +118,108 @@ export function LoginFormFields({ value, disabled, onChange }: { value: LoginFor
     : <SourceLoginFields value={value} disabled={disabled} onChange={onChange}/>;
 }
 
-/** What an S3 space's backup folders mean, in a sentence. */
+/** What happens to a file added in Canopy, whose first copy is here: it can go only once the storage can open the file again. */
+const removable = connectorOf(emptyS3Login.provider).servesAgain;
+const COPIES_FOR_NOW = removable
+  ? 'A file you add in Canopy elsewhere goes on to your storage, and its copy here is removed once your storage has it.'
+  : 'A file you add in Canopy elsewhere goes on to your storage, and for now keeps its copy here too.';
+
+/** What an S3 space's backup folders mean, in a sentence or two. */
 export function backupSummary(backup: string[] | null | undefined): string {
   if (backup == null) return 'Everything in the bucket is copied into Canopy’s storage: this space was connected before backup folders existed. Name folders to copy only those.';
-  if (!backup.length) return 'Nothing is copied into Canopy’s storage: every file stays on your S3 storage.';
+  if (!backup.length) return `Nothing is backed up to Canopy’s storage. ${COPIES_FOR_NOW}`;
   if (backup.includes('')) return 'Everything in the bucket is copied into Canopy’s storage.';
-  return `Only the files in ${backup.length === 1 ? 'this folder are' : 'these folders are'} copied into Canopy’s storage. Everything else stays on your S3 storage.`;
+  return `The files in ${backup.length === 1 ? 'this folder' : 'these folders'} are copied into Canopy’s storage. ${COPIES_FOR_NOW}`;
+}
+
+const copies = ({ count, bytes }: { count: number; bytes: number }) => `${count.toLocaleString()} ${count === 1 ? 'copy' : 'copies'} (${humanSize(bytes)})`;
+/** What removing these means, before anyone agrees to it. */
+export const copiesNote = (old: OldCopies) => [
+  `${copies(old)} in Canopy’s storage would be removed, each one only after your storage has given the same content back.`,
+  old.earlier.count ? `${old.earlier.count === old.count ? 'All of them are' : `${copies(old.earlier)} of these are`} earlier versions, which your storage does not have: their content is gone for good, and version history keeps only their date and size.` : '',
+  'Files waiting to be sent and versions marked Keep stay. Search text, Memory, names and links stay.',
+].filter(Boolean).join(' ');
+
+/** A count that takes longer than this has failed: nothing on the page may wait for it for ever. */
+const COUNT_MS = 20_000;
+const countInTime = (backup?: string[]) => {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([countCopies(backup), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('The count took too long.')), COUNT_MS); })]).finally(() => clearTimeout(timer));
+};
+
+/** Copies from before they were removed by themselves: counted first, and removed only when a person agrees to that count. */
+export function OldCopiesCard({ revision, disabled }: { revision: unknown; disabled: boolean }) {
+  const [old, setOld] = useState<OldCopies | null>(null), [uncounted, setUncounted] = useState(false), [asking, setAsking] = useState(false), [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null), [agreed, setAgreed] = useState(false);
+  const alive = useRef(true);
+  const count = () => countInTime().then(next => { if (alive.current) { setOld(next.old); setUncounted(false); } }, () => { if (alive.current) { setOld(null); setUncounted(true); } });
+  useEffect(() => { alive.current = true; setAsking(false); void count(); return () => { alive.current = false; }; }, [revision]);
+  const remove = async () => {
+    if (!old) return;
+    setBusy(true); setError(null);
+    try { await removeCopies(old); if (alive.current) setAgreed(true); }
+    catch (e) { if (alive.current) setError(message(e)); }
+    // Also after a refusal: the count changed, so the new one is shown before anyone agrees again.
+    await count();
+    if (alive.current) { setAsking(false); setBusy(false); }
+  };
+  // Never silent: an empty card would read as "nothing to remove".
+  if (uncounted) return <div role="group" aria-label="Old copies" className="space-y-2 rounded-lg border px-3 py-2.5">
+    {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+    <p role="status" className="text-sm">The old copies in Canopy’s storage could not be counted.{agreed ? '' : ' None is removed without your yes.'}</p>
+    <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => { setBusy(true); void count().finally(() => { if (alive.current) setBusy(false); }); }}>{busy ? 'Counting…' : 'Count again'}</Button>
+  </div>;
+  if (!old?.count) return agreed ? <p role="status" className="text-xs text-muted-foreground">The old copies are removed a few at a time, as your storage confirms each one.</p>
+    : error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
+  return <div role="group" aria-labelledby="settings-copies" className="space-y-2 rounded-lg border px-3 py-2.5">
+    <p id="settings-copies" className="text-sm font-medium">Old copies</p>
+    <p className="text-xs text-muted-foreground">{copiesNote(old)}</p>
+    {asking ? <div className="flex flex-wrap items-center gap-2"><span className="text-sm">Remove {copies(old)}?</span>
+      <Button type="button" variant="destructive" size="sm" disabled={disabled || busy} onClick={() => void remove()}>{busy ? 'Removing…' : 'Yes, remove'}</Button>
+      <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setAsking(false)}>Cancel</Button></div>
+      : <Button type="button" variant="outline" size="sm" disabled={disabled || busy} onClick={() => setAsking(true)}>Remove old copies</Button>}
+    {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
+  </div>;
 }
 
 /**
  * An S3 space's backup folders: each change binds the source again at once, and the next sync
- * copies what a newly backed-up folder holds. A folder taken off the list keeps the copies that
- * still match the bucket.
+ * copies what a newly backed-up folder holds. Taking a folder off the list first says which copies
+ * would go; where copies can't be removed yet, it says they stay.
  */
 export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] | null | undefined; disabled: boolean; onSaved: () => Promise<void> }) {
   const [adding, setAdding] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [stopping, setStopping] = useState<{ next: string[]; old: OldCopies } | null>(null), [left, setLeft] = useState<string | null>(null);
   const list = backup ?? [];
-  const save = async (next: string[]) => {
+  const work = async (doing: () => Promise<unknown>) => {
     setBusy(true); setError(null);
-    // Locked until the refreshed list is shown: a second change built on the old one would undo the first.
-    try { await setSourceBackup(next); setAdding(''); await onSaved(); }
-    catch (e) { setError(e instanceof Error ? e.message || 'Could not save the backup folders.' : String(e)); }
+    try { await doing(); } catch (e) { setError(e instanceof Error ? e.message || 'Could not save the backup folders.' : String(e)); }
     finally { setBusy(false); }
   };
+  // Locked until the refreshed list is shown: a second change built on the old one would undo the first.
+  const saved = async (next: string[], remove?: OldCopies) => { await setSourceBackup(next, remove); setAdding(''); setStopping(null); await onSaved(); };
+  const save = (next: string[]) => work(async () => { setLeft(null); await saved(next); });
+  const stop = (next: string[]) => work(async () => {
+    setLeft(null);
+    // A count that fails never stands in the way: the folder stops, and no copy goes without a yes.
+    const counted = await countInTime(next).catch(() => 'failed' as const);
+    if (counted !== 'failed' && counted.old?.count) { setStopping({ next, old: counted.old }); return; }
+    await saved(next);
+    setLeft(counted === 'failed' ? 'Nothing new is copied. The copies already in Canopy could not be counted, so they all stay.'
+      : counted.old ? null : 'Nothing new is copied. The copies already in Canopy stay for now, until its files can be opened straight from your storage.');
+  });
   const add = () => {
     const more = folderList(adding).map(folder => folder.split('/').map(part => part.trim()).filter(Boolean).join('/'));
     if (more.length) void save([...new Set([...list, ...more])]);
   };
-  const locked = disabled || busy;
+  const locked = disabled || busy || !!stopping;
   return <div role="group" aria-labelledby="settings-backup" className="space-y-2 rounded-lg border px-3 py-2.5">
     <p id="settings-backup" className="text-sm font-medium">Backup to Canopy</p>
     <p className="text-xs text-muted-foreground">{backupSummary(backup)}</p>
     {list.length ? <ul className="space-y-1">{list.map(folder =>
       <li key={folder} className="flex items-center gap-2 text-sm"><Icon name="folder" size={16} className="text-muted-foreground"/>
         <span className="min-w-0 flex-1 truncate">{folder || 'The whole space'}</span>
-        <Button type="button" variant="ghost" size="sm" disabled={locked} aria-label={`Stop backing up ${folder || 'the whole space'}`} onClick={() => void save(list.filter(other => other !== folder))}>Remove</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={locked} aria-label={`Stop backing up ${folder || 'the whole space'}`} onClick={() => void stop(list.filter(other => other !== folder))}>Remove</Button>
       </li>)}</ul> : null}
     <div className="flex gap-2">
       <Input aria-label="Folder to back up" placeholder="Papers, or / for everything" value={adding} disabled={locked} autoComplete="off"
@@ -158,7 +227,16 @@ export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] 
         onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); add(); } }}/>
       <Button type="button" variant="outline" size="sm" disabled={locked || !folderList(adding).length} onClick={add}>{busy ? 'Saving…' : 'Back up'}</Button>
     </div>
-    {backup === null ? <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void save([])}>Copy nothing</Button> : null}
+    {backup === null ? <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void stop([])}>Copy nothing</Button> : null}
+    {stopping ? <div role="group" aria-label="Copies to remove" className="space-y-2 rounded-md border p-2">
+      <p className="text-sm">{copiesNote(stopping.old)}</p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => void work(() => saved(stopping.next, stopping.old))}>Stop and remove the copies</Button>
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void work(() => saved(stopping.next))}>Stop and keep the copies</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => setStopping(null)}>Cancel</Button>
+      </div>
+    </div> : null}
+    {left ? <p role="status" className="text-xs text-muted-foreground">{left}</p> : null}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
   </div>;
 }
@@ -267,7 +345,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
           </div>
         </div>
         {signIn && !form ? <SourceSignInBanner signIn={signIn} provider={source.provider} waiting={status?.waiting} onSignIn={() => { if (!locked) openForm(again()); }}/> : null}
-        <p className="text-xs text-muted-foreground">Folders and documents here follow {sourceLabel(source.provider)}, so they can't be renamed, moved or deleted in Canopy. Disconnecting keeps every file, and the space becomes an ordinary one.</p>
+        <p className="text-xs text-muted-foreground">Folders and documents here follow {sourceLabel(source.provider)}, so they can't be renamed, moved or deleted in Canopy. {s3 ? 'Disconnecting makes the space an ordinary one. Canopy can then open only the files it has a copy of.' : 'Disconnecting keeps every file, and the space becomes an ordinary one.'}</p>
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" disabled={locked || !!signIn} onClick={() => void syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</Button>
           {signIn ? null : <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(again())}>Connect again</Button>}
@@ -282,6 +360,7 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
     )}
     {/* These fields sit inside the settings form, where Enter would save the space and not the login. */}
     {source && s3 && !form ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={async () => { await load(); onChanged(); }}/> : null}
+    {source && !form && connectorOf(source.provider).servesAgain ? <OldCopiesCard revision={status} disabled={locked}/> : null}
     {form ? <div ref={formBox} role="group" aria-label={`Connect ${loginFormName(form)}`} className="space-y-2 rounded-lg border px-3 py-2.5"
       onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); } }}>
       {mfa ? <A3docMfaStep url={mfa.url} value={mfa.address} disabled={locked} onChange={address => setMfa({ ...mfa, address })}/> : <>

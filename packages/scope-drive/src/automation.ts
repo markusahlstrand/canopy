@@ -64,12 +64,12 @@ export function readOrigin(ctx: OperationContext, fileId: string) {
 
 type FactsRow = {
   id: string; name: string; folder_id: string; state: string; current_version_id: string | null; path: string;
-  blob_ref: string | null; mime: string | null; size: number | null; version_created_at: string | null;
+  blob_ref: string | null; source: string | null; mime: string | null; size: number | null; version_created_at: string | null;
   labels_json: string | null; origin: string | null;
 };
 const FACTS_SQL = `
   SELECT f.id, f.name, f.folder_id, f.state, f.current_version_id, fo.path,
-         v.blob_ref, v.mime, v.size, v.created_at AS version_created_at,
+         v.blob_ref, v.source, v.mime, v.size, v.created_at AS version_created_at,
          d.labels_json, o.flow_id AS origin
     FROM drive_files f
     JOIN drive_folders fo ON fo.id = f.folder_id
@@ -82,7 +82,7 @@ function factsFrom(ctx: OperationContext, row: FactsRow): FileFactsRow {
   try { labels = row.labels_json ? (JSON.parse(row.labels_json) as string[]) : []; } catch { labels = []; }
   return {
     fileId: row.id, name: row.name, folderId: row.folder_id, folderPath: row.path, state: row.state,
-    versionId: row.current_version_id, blobRef: row.blob_ref, mime: row.mime, size: row.size, versionCreatedAt: row.version_created_at,
+    versionId: row.current_version_id, blobRef: row.source === 'blob' ? row.blob_ref : null, mime: row.mime, size: row.size, versionCreatedAt: row.version_created_at,
     labels, category: currentCategory(readCategory(ctx, row.id), row.current_version_id), copiedByFlow: row.origin !== null,
   };
 }

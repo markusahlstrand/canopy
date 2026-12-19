@@ -36,6 +36,8 @@ export class FakeS3 {
   packed = new Map<string, string>();
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
+  /** Answers instead of the bucket, where it gives an answer: a plain 500, a login page. */
+  answer: ((method: string, key: string | null) => Response | undefined) | undefined;
   private n = 0;
 
   put(key: string, content: string | Uint8Array, meta: Record<string, string> = {}) {
@@ -72,6 +74,8 @@ export class FakeS3 {
       this.faults.splice(fault, 1);
       throw new Error('connection reset');
     }
+    const instead = this.answer?.(method, key || null);
+    if (instead) return instead;
     if (!headers.authorization?.includes(`Credential=${ACCESS}/`)) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
     if (this.deny) return new Response('<Error><Code>InvalidAccessKeyId</Code><Message>no such key</Message></Error>', { status: 403 });
     if (decodeURIComponent(bucket ?? '') !== BUCKET) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });

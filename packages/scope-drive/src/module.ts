@@ -16,6 +16,7 @@ import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
 import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRefreshHandlers } from './folder-refresh.js';
 import { messageHandlers } from './messages.js';
+import { contentOf, copiesAsTheyAre, copyHandlers, keptText, leaveSource, TEXT_OF_VERSION } from './source-copies.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -147,7 +148,7 @@ const CONTENT_SEARCH_SQL = `
   SELECT f.id AS file_id, bm25(_substrat_search__attachments) AS rank
     FROM _substrat_search__attachments
     JOIN _substrat_search__attachment_text t ON t.rid = _substrat_search__attachments.rowid
-    JOIN drive_file_versions v ON v.blob_ref = t.attachment_id AND v.source = 'blob'
+    JOIN drive_file_versions v ON t.attachment_id = ${TEXT_OF_VERSION}
     JOIN drive_files f ON f.current_version_id = v.id AND f.state = 'live'
    WHERE _substrat_search__attachments MATCH ?
    ORDER BY rank
@@ -177,6 +178,9 @@ function currentText(ctx: OperationContext, fileId: string) {
   const version = file.current_version_id
     ? ctx.sql.query<VersionRow>('SELECT * FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]
     : undefined;
+  // Its content is at the source: the text read from it was stored by itself before the copy went.
+  const kept = version?.source === 'external' && version.blob_ref ? keptText(ctx, version.blob_ref) : null;
+  if (version && kept) return { file, version: { ...version, blob_ref: kept.id }, state: kept.state };
   if (!version?.blob_ref || version.source !== 'blob') return null;
   // The kernel's own reading of its extraction state, including a run that failed.
   const state = readAttachmentText(ctx, version.blob_ref);
@@ -627,6 +631,7 @@ const operations = {
       ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, connection_id = excluded.connection_id, account = excluded.account,
         user_name = excluded.user_name, folder = excluded.folder, can_upload = excluded.can_upload, bound_at = excluded.bound_at`,
       [input.provider, input.connectionId, input.account, input.user ?? null, input.folder, input.canUpload ? 1 : 0, boundAt]);
+    copiesAsTheyAre(ctx);
     // The same place again is the sign-in its waiting files waited for. Anywhere else is a person's call.
     if (sameBinding && sameCustomer && input.provider === 'canopy.a3doc') releaseWaiting(ctx, (id) => waitingSend(ctx, id));
     return { ...source, boundAt };
@@ -912,7 +917,8 @@ const operations = {
          WHERE id = ? AND entity_type = 'file'`,
         [loc.blobRef],
       )[0] ?? landedMailAttachment(ctx, file.id, loc.blobRef);
-      if (!attachment) throw substratError('not_found', `no attachment: ${loc.blobRef}`);
+      // Let go of, though its bytes may still be there for a moment.
+      if (!attachment || contentOf(ctx, loc.blobRef)?.held === false) throw substratError('not_found', `no attachment: ${loc.blobRef}`);
       if (attachment.entity_id !== file.id) {
         throw substratError(
           'validation_failed',
@@ -960,6 +966,7 @@ const operations = {
       'UPDATE drive_files SET current_version_id = ?, updated_at = ? WHERE id = ?',
       [version.id, now, file.id],
     );
+    leaveSource(ctx, file.id);
 
     const written: FileRow = { ...file, current_version_id: version.id, updated_at: now };
     queueArrival(ctx, file.id, version.id, ctx.principal);
@@ -1349,7 +1356,7 @@ const operations = {
     const limit = input.limit ?? 50;
     const scan = limit * 4;
     // A file whose content was only ever at the source went with it there: the trash holds nothing of it.
-    const kept = sourceOf(ctx) ? "state = 'trashed' AND current_version_id IS NOT NULL" : "state = 'trashed'";
+    const kept = sourceOf(ctx) ? "state = 'trashed' AND EXISTS (SELECT 1 FROM drive_file_versions v WHERE v.id = current_version_id AND v.source = 'blob')" : "state = 'trashed'";
     const rows = input.cursor
       ? ctx.sql.query<FileRow>(
           `SELECT * FROM drive_files WHERE ${kept} AND id > ? ORDER BY id LIMIT ?`,
@@ -1482,6 +1489,8 @@ const operations = {
     )[0];
     if (!version) throw substratError('not_found', 'version not found');
     const keep = input.keep ? 1 : 0;
+    // Keeping promises the content, which only bytes held here can.
+    if (keep && version.source !== 'blob') throw substratError('validation_failed', 'only stored versions can be kept');
     if (version.keep === keep) return version;
     ctx.sql.exec('UPDATE drive_file_versions SET keep = ? WHERE id = ? AND file_id = ?', [keep, version.id, input.fileId]);
     ctx.emit({
@@ -1619,7 +1628,7 @@ const operations = {
     if (attachmentIds.length) {
       const rows = ctx.sql.query<{ blob_ref: string; file_id: string }>(
         `SELECT DISTINCT blob_ref, file_id FROM drive_file_versions
-          WHERE source = 'blob' AND blob_ref IN (${attachmentIds.map(() => '?').join(', ')})`,
+          WHERE blob_ref IN (${attachmentIds.map(() => '?').join(', ')})`,
         attachmentIds,
       );
       for (const r of rows) if (!byAttachment.has(r.blob_ref)) byAttachment.set(r.blob_ref, r.file_id);
@@ -1999,7 +2008,7 @@ const operations = {
         // The text of the version that matched, which is the current one (the query joins on it).
         const text = ctx.sql.query<{ body: string }>(
           `SELECT substr(t.body, 1, ?) AS body FROM drive_file_versions v
-             JOIN _substrat_search__attachment_text t ON t.attachment_id = v.blob_ref
+             JOIN _substrat_search__attachment_text t ON t.attachment_id = ${TEXT_OF_VERSION}
             WHERE v.id = ? AND t.body IS NOT NULL`, [SNIPPET_SCAN_LIMIT, file.current_version_id],
         )[0];
         if (!text) continue;
@@ -2032,6 +2041,7 @@ const operations = {
   ...projectHandlers(projectFolder),
   ...folderRefreshHandlers,
   ...messageHandlers,
+  ...copyHandlers,
 } satisfies {
   [K in keyof typeof driveOperations]: OperationHandler<
     HandlerInput<(typeof driveOperations)[K]>,

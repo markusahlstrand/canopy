@@ -15,11 +15,11 @@
 import { FILE_SOURCE_MAX_FILE_BYTES, fileSourceChange, type DomainEvent } from '@substrat-run/contracts';
 import { ConnectorRefusal, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { NotStorageError, S3Error, type S3Object } from './client.js';
-import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
+import { clientFor, nowOf, s3Secret } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
 import {
   aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, ITEM, itemIdFor, itemKey, join, listedObject, matchForm, MOVES,
-  prefixOf, readItems, readJournal, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
+  prefixOf, readItems, readJournal, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves, type S3SyncConfig,
 } from './files.js';
 
 /** Objects a folder move may hold: each is a copy and a delete, inside one call's outbound ceiling. */
@@ -41,7 +41,7 @@ export class NameTaken extends ConnectorRefusal {
 export interface S3DispatchResult { more: boolean }
 const DONE: S3DispatchResult = { more: false }, MORE: S3DispatchResult = { more: true };
 
-export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: { journalOperation: string } & S3Options): Promise<S3DispatchResult> {
+export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: S3SyncConfig): Promise<S3DispatchResult> {
   const io: Io = { ctx, client: clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), config), prefix: prefixOf(ctx), journalOperation: config.journalOperation, options: config };
   if (event.type === S3_FILES_EVENT) return writeFiles(io, event).then(() => DONE);
   if (event.type !== S3_ITEMS_EVENT) throw new ConnectorRefusal(`s3 does not handle '${event.type}'`);

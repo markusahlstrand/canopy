@@ -222,7 +222,7 @@ const NO_CONTENT = 'No content yet';
  * folders), or one whose copy is still on its way; either way, the bucket holds it.
  */
 /** The preview's word for an S3 file Canopy holds no copy of. */
-export const S3_ONLY_MESSAGE = 'This file stays on your S3 storage: Canopy copies only the files in the space’s backup folders. Opening it straight from the bucket is coming; until then, open it on the NAS, or add its folder to the backups in space settings.';
+export const S3_ONLY_MESSAGE = 'This file’s content is on your S3 storage, and Canopy has no copy of it: only the space’s backup folders keep one. Opening it straight from the bucket is coming; until then, open it on the NAS, or add its folder to the backups in space settings.';
 export const emptyContentLabel = (provider: string | undefined) => provider === 'canopy.s3' ? 'On S3 only' : NO_CONTENT;
 
 const fileItem = (file: DriveFile, mime?: string | null, empty = NO_CONTENT): FileItem => ({

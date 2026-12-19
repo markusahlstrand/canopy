@@ -24,6 +24,7 @@ import { mountProcessing, type RunRecord } from './processing-routes.js';
 import { alreadyReadBy, EXTRACT_ENTITIES_JOB, extractEntitiesJob, manualExtractInstance, type ExtractPayload } from './entity-extraction.js';
 import { mountExtract } from './extract-routes.js';
 import { isLockedName } from './editable-text.js';
+import { copyRemovalJob, hasCopyWork, type CopiesNext } from './copy-removal.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
 import { mountFlows, type FlowAccess } from './flow-routes.js';
 import { mountTasks, refused } from './task-routes.js';
@@ -111,7 +112,7 @@ import { mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } 
 import { mountFileContent, type FileContentRecord } from './file-content.js';
 import { mountTextContent, type TextContentRecord } from './text-content.js';
 import { INVITABLE_ROLE_KEYS, MODULES, OWNER_ROLE_KEY, ROLES } from './provision.js';
-import { driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
+import { COPY_REMOVAL_JOB, driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
 
 
 /**
@@ -294,6 +295,10 @@ const sweeperConfig = {
     if (pending.queued || pending.legacyFlows || await scheduleDueIn(env, { tenantId: tenant, scopeId: scope })) {
       await kickAutomation(host, { tenantId: tenant, scopeId: scope });
     }
+    // Copies the space's own storage holds (#512): nothing in a space that has none.
+    if (hasCopyWork(await owner.invoke<CopiesNext>('drive/copies-next', {}))) {
+      await host.startJobRun(tenant, scope, { moduleId: DRIVE_MODULE_ID, job: COPY_REMOVAL_JOB, instance: 'space', payload: { tenantId: tenant, scopeId: scope } });
+    }
   },
   jobStartIntervalMs: 60_000,
 } satisfies Parameters<typeof defineScopeSweeperDO<Env>>[0];
@@ -448,6 +453,17 @@ function hostFor(env: Env): CloudflareScopeHost {
   host.registerJob(DRIVE_MODULE_ID, AUTOMATION_JOB, automationJob(automation));
   host.registerJob(DRIVE_MODULE_ID, FLOW_RUN_JOB, flowRunJob(automation));
   host.registerJob(DRIVE_MODULE_ID, FLOW_BACKFILL_JOB, flowBackfillJob(automation));
+  host.registerJob(DRIVE_MODULE_ID, COPY_REMOVAL_JOB, copyRemovalJob({
+    scope: (n) => ownerScopeFor(env, host, { tenantId: tenantId.parse(n.tenantId), scopeId: scopeId.parse(n.scopeId) }),
+    bytes: async (n) => {
+      const node: Node = { tenantId: tenantId.parse(n.tenantId), scopeId: scopeId.parse(n.scopeId) };
+      const owner = await identityDo(env, node).getOwnerOfRecord(node.scopeId);
+      if (!owner) throw new Error('this space has no owner');
+      const attachments = await host.attachments(principalId.parse(owner), node.tenantId, node.scopeId);
+      return { upload: (input) => attachments.upload({ ...input, visibility: 'internal' }), remove: (id) => attachments.remove(id) };
+    },
+    log: (event, fields) => console.error(event, fields),
+  }));
   envOf.set(host, env);
   return host;
 }

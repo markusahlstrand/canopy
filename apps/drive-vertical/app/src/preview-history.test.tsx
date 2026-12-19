@@ -109,6 +109,20 @@ describe('restoring from version history', () => {
 });
 
 
+it('says where a version\'s content is when Canopy has none, and offers nothing that needs it', async () => {
+  const there = { ...current, source: 'external' }, gone = { ...old, source: 'removed', size: 2048 };
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith('/versions') ? [there, gone] : { file, version: there, canWrite: true }))));
+  render(<PreviewPanel fileId="file" onClose={() => {}} onError={() => {}} />);
+  await screen.findByText(/content is in this space’s source/);
+  fireEvent.click(screen.getByRole('button', { name: 'Versions' }));
+  const row = (await screen.findByText(/Content removed from Canopy/)).closest('li')!;
+  expect(row.textContent).toContain('2.0 kB');
+  expect(row.textContent).toContain(new Date(old.created_at).toLocaleString());
+  expect(screen.getByText('Stored in this space’s source')).toBeTruthy();
+  for (const name of ['Keep', 'Restore', 'Compare text']) expect(screen.queryByRole('button', { name })).toBeNull();
+  expect(screen.queryByRole('link', { name: /Download/ })).toBeNull();
+});
+
 describe('paged history', () => {
   it('retires an older-page response when the preview changes files', async () => {
     let finishOlder!: (response: Response) => void;
