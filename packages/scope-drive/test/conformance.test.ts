@@ -226,6 +226,13 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
    * covers what it leaves out.
    */
   uncovered: {
+    // The change names its folder: apps/drive-vertical/test/source-changes.test.ts drives both by hand.
+    'drive/answer-source-change':
+      "declares 'resolved' (the folder the change is in; a retry is checked like the change itself)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/source-changes':
+      "declares 'resolved' (changes in folders the caller can read)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
     // messages.test.ts drives these by hand: the grant alone is not enough, the caller must also be
     // the person who connected the source, and a second person holding the same grant reads nothing.
     'drive/get-message-thread':

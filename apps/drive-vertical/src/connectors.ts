@@ -5,6 +5,8 @@ import { qontoConnectorDefinition, QONTO_VERTICAL_PROVIDER } from '@canopy/conne
 import { slackMessagesConnectorDefinition, SLACK_MESSAGES_PROVIDER } from '@canopy/connector-slack-messages';
 import { s3ConnectorDefinition, s3FolderChecks, S3_VERTICAL_PROVIDER } from '@canopy/connector-s3';
 import { FOLDER_NOTICE_REVISION_KEY, ROOT_FOLDER_ID } from '@canopy/scope-drive';
+import { connectorOf } from './connector-list.js';
+import { withSourceChanges } from './source-changes.js';
 import { withBucketOutcomes } from './source-sends.js';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from './folder-checks.js';
 
@@ -29,5 +31,5 @@ export const connectors = defineConnectors({
   [GITHUB_MESSAGES_PROVIDER]: githubMessagesConnectorDefinition(),
   [QONTO_VERTICAL_PROVIDER]: qontoConnectorDefinition({ folderCheckedOperation: FOLDER_CHECKED_OPERATION }),
   [SLACK_MESSAGES_PROVIDER]: slackMessagesConnectorDefinition(),
-  [S3_VERTICAL_PROVIDER]: withFolderChecks(withBucketOutcomes(s3ConnectorDefinition(fileSource), journalOperation), s3FolderChecks(fileSource)),
+  [S3_VERTICAL_PROVIDER]: withFolderChecks(withSourceChanges(withBucketOutcomes(s3ConnectorDefinition(fileSource), journalOperation), connectorOf(S3_VERTICAL_PROVIDER).changes!, journalOperation), s3FolderChecks(fileSource)),
 });

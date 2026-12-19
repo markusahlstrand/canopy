@@ -477,6 +477,7 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
     const target = await resolve(loc.space.scope, loc.base, loc.tail, true);
     if (target.kind !== 'missing') return text(405, 'Already exists');
     if (!target.parent) return text(409, 'The parent folder does not exist');
+    if (await livesElsewhere(loc.space.scope)) return text(403, ELSEWHERE);
     try {
       await loc.space.scope.invoke('drive/create-folder', { parentId: target.parent.id, name: target.name });
     } catch (e) {
@@ -492,6 +493,7 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
     const target = await resolve(loc.space.scope, loc.base, loc.tail, at.collection);
     if (target.kind === 'missing') return text(404, 'Not found');
     if (target.kind === 'folder') return text(403, 'Folders cannot be deleted over WebDAV. Move their files to Trash, or use the drive.');
+    if (await livesElsewhere(loc.space.scope)) return text(403, ELSEWHERE);
     await loc.space.scope.invoke('drive/trash-file', { fileId: target.file.id });
     return new Response(null, { status: 204 });
   }));
@@ -544,10 +546,18 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
 }
 
 /**
+ * In a space connected to a source, a change is sent on and made there later, or not. WebDAV can only
+ * say done or failed, so it is not asked for here.
+ */
+const livesElsewhere = async (scope: DavScope) => !!(await scope.invoke<{ source: unknown }>('drive/get-source', {})).source;
+const ELSEWHERE = 'The files in this space are in a connected source. Rename, move, delete and new folders are done in Canopy or at the source.';
+
+/**
  * A rename, a move, or both. The drive has no single operation for both, so the move runs
  * first and is undone if the rename then fails, leaving the item where it was.
  */
 async function relocate(scope: DavScope, kind: 'file' | 'folder', id: string, fromParent: string, fromName: string, toParent: string, toName: string): Promise<Response> {
+  if (await livesElsewhere(scope)) return text(403, ELSEWHERE);
   const idKey = kind === 'file' ? 'fileId' : 'folderId';
   const moved = fromParent !== toParent;
   if (moved) await scope.invoke(`drive/move-${kind}`, kind === 'file' ? { fileId: id, folderId: toParent } : { folderId: id, parentId: toParent });

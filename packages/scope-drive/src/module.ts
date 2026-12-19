@@ -6,6 +6,7 @@ import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
+import { askForChange, folderContents, listChanges, readChange, recordChange, refuseWhileChanging, SOURCE_CHANGE_PREFIX, takeChange, trashHere } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
@@ -65,7 +66,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource } from '../spec/model.js';
+import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
 
@@ -191,8 +192,8 @@ function sourceOf(ctx: OperationContext): DriveSource | null {
 }
 
 /**
- * A connected space mirrors its source's tree, so changing that tree here is refused, also where
- * the connector could do it: see `ROUTED_CHANGES` for what turns that on.
+ * A connected space mirrors its source's tree, so changing that tree only here is refused. What its
+ * source can carry out goes there instead: `source-changes.ts`.
  */
 function refuseInConnected(ctx: OperationContext, what: string): void {
   const source = sourceOf(ctx);
@@ -491,6 +492,7 @@ const operations = {
     const { request } = input;
     const paths = request.op === 'delete' ? request.items.map((i) => i.path) : request.op === 'move' ? [request.from, request.to] : [request.path];
     if (!paths.every(within)) throw substratError('forbidden', 'the request names a path outside the folder it was made in');
+    for (const path of paths) refuseWhileChanging(ctx, path);
     // The bucket would move, and the sync would then land the item onto a path the space already
     // holds and be refused on every pass. Refuse it here, before anything leaves.
     if (request.op === 'move') {
@@ -521,6 +523,12 @@ const operations = {
       const fileId = input.key.slice(BUCKET_SEND_PREFIX.length);
       if (input.value !== undefined) recordBucketOutcome(ctx, fileId, input.value);
       return { value: readBucketSend(ctx, fileId) };
+    }
+    // A change asked of the source: read before a delivery makes it, and told how it went.
+    if (input.key.startsWith(SOURCE_CHANGE_PREFIX)) {
+      const id = input.key.slice(SOURCE_CHANGE_PREFIX.length);
+      if (input.value !== undefined) recordChange(ctx, id, input.value);
+      return { value: readChange(ctx, id) };
     }
     if (input.key === RENEWAL_KEY && input.value) return { value: claimRenewal(ctx, input.key, input.value) };
     if (input.key === SIGN_IN_KEY && input.value === undefined) return { value: signInMark(ctx) };
@@ -758,8 +766,11 @@ const operations = {
       input.parentId,
     ])[0];
     if (!parent) throw substratError('not_found', `folder not found: ${input.parentId}`);
-    refuseInConnected(ctx, 'create folders');
-    return insertFolder(ctx, parent, input.name);
+    const source = sourceOf(ctx);
+    if (!source) return insertFolder(ctx, parent, input.name);
+    const change = askForChange(ctx, source, { op: 'create-folder', parent, name: input.name })!;
+    // No folder yet, so this id is the request's: the folder gets its own once the source has made it.
+    return { id: change.id, parent_id: parent.id, path: parent.path ? `${parent.path}/${change.name}` : change.name, name: change.name, created_at: change.at, created_by: ctx.principal, change };
   },
 
   'drive/ensure-folder-path': async (ctx, input) => {
@@ -777,7 +788,7 @@ const operations = {
       if (there) { at = there; continue; }
       // Some sources can't make folders, but their folder at this path takes this one up when it lands.
       const source = sourceOf(ctx);
-      if (source && !(source.canUpload && connectorOf(source.provider).uploads?.adoptsFolders)) refuseInConnected(ctx, 'create folders');
+      if (source && !(source.canUpload && connectorOf(source.provider).uploads?.adoptsFolders)) refuseInConnected(ctx, sourceAbilities(source).createFolder ? 'create missing folders along the way' : 'create folders');
       at = insertFolder(ctx, at, name);
     }
     // Where the caller is about to write: the folder it ends at may carry a narrower share.
@@ -810,6 +821,10 @@ const operations = {
     }
     if (existing) return existing;
     if (source && !sourceAbilities(source).upload) throw substratError('forbidden', connectorOf(source.provider).says.noUploads);
+    if (source) {
+      const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0]!;
+      refuseWhileChanging(ctx, folder.path ? `${folder.path}/${input.name}` : input.name);
+    }
 
     const now = ctx.now();
     const row: FileRow = {
@@ -975,7 +990,8 @@ const operations = {
     // other read of it. `restore-file` stays the only write that reaches through.
     const file = liveFile(ctx, input.fileId);
     if (file.name === input.name) return file;
-    refuseInConnected(ctx, 'rename documents');
+    const source = sourceOf(ctx);
+    if (source) return { ...file, change: askForChange(ctx, source, { op: 'rename', kind: 'file', id: file.id, name: input.name })! };
 
     const taken = ctx.sql.query<{ id: string }>(
       'SELECT id FROM drive_files WHERE folder_id = ? AND name = ? AND id != ?',
@@ -1036,8 +1052,9 @@ const operations = {
     if (folder.id === ROOT_FOLDER_ID) {
       throw substratError('validation_failed', 'the root folder has no name to change');
     }
-    refuseInConnected(ctx, 'rename folders');
     if (folder.name === input.name) return folder;
+    const source = sourceOf(ctx);
+    if (source) return { ...folder, change: askForChange(ctx, source, { op: 'rename', kind: 'folder', id: folder.id, name: input.name })! };
 
     const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
       folder.parent_id,
@@ -1092,12 +1109,13 @@ const operations = {
     // can only narrow onto one entity. The destination is the declared one because it is
     // the permission a caller is most likely to lack.
     assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(file.folder_id)));
-    refuseInConnected(ctx, 'move documents');
+    const source = sourceOf(ctx);
+    if (!sourceAbilities(source).move) refuseInConnected(ctx, 'move documents');
     if (file.folder_id === input.folderId) return file;
 
-    if (!ctx.sql.query<FolderRow>('SELECT id FROM drive_folders WHERE id = ?', [input.folderId])[0]) {
-      throw substratError('not_found', `folder not found: ${input.folderId}`);
-    }
+    const to = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
+    if (!to) throw substratError('not_found', `folder not found: ${input.folderId}`);
+    if (source) return { ...file, change: askForChange(ctx, source, { op: 'move', kind: 'file', id: file.id, to })! };
     // Every state, not just live: `(folder_id, name)` is unique regardless, so a trashed
     // file in the destination still holds the name. Filtering to live rows passed this
     // check and then hit the UNIQUE constraint — a raw database error where the caller
@@ -1140,7 +1158,8 @@ const operations = {
 
   'drive/move-folder': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.parentId)));
-    refuseInConnected(ctx, 'move folders');
+    const source = sourceOf(ctx);
+    if (!sourceAbilities(source).move) refuseInConnected(ctx, 'move folders');
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
       input.folderId,
     ])[0];
@@ -1155,6 +1174,7 @@ const operations = {
       input.parentId,
     ])[0];
     if (!parent) throw substratError('not_found', `folder not found: ${input.parentId}`);
+    if (source) return { ...folder, change: askForChange(ctx, source, { op: 'move', kind: 'folder', id: folder.id, to: parent })! };
 
     /**
      * A folder cannot move inside itself.
@@ -1208,7 +1228,13 @@ const operations = {
     const file = ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file) throw substratError('not_found', `file not found: ${input.fileId}`);
     if (file.state === 'trashed') return file;
-    refuseInConnected(ctx, 'delete documents');
+    const source = sourceOf(ctx);
+    if (source) {
+      const change = askForChange(ctx, source, { op: 'delete', kind: 'file', id: file.id });
+      if (change) return { ...file, change };
+      trashHere(ctx, file.id);
+      return ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [file.id])[0]!;
+    }
 
     // Both columns, in one statement: `state` is what reads filter on and
     // `deleted_at` is when it happened, and a row where they disagree is a row no
@@ -1227,6 +1253,44 @@ const operations = {
       payload: { id: trashed.id, folder_id: trashed.folder_id },
     });
     return trashed;
+  },
+
+  'drive/delete-folder': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
+    const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
+    if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
+    if (folder.id === ROOT_FOLDER_ID) throw substratError('validation_failed', 'the root folder cannot be deleted');
+    const source = sourceOf(ctx);
+    if (!source) throw substratError('conflict', 'this space is not connected to a source: move the files in the folder to the trash instead');
+    return { id: folder.id, change: askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id })! };
+  },
+
+  'drive/folder-contents': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
+    if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
+    const { files, folders, copies, objects } = folderContents(ctx, folder.path);
+    return { files, folders, copies, objects };
+  },
+
+  'drive/source-changes': async (ctx) => {
+    const changes: SourceChange[] = [], all = (await ctx.check(DRIVE_PERM.read)).allowed;
+    for (const change of listChanges(ctx)) if (all || (await ctx.check(DRIVE_PERM.read, folderRef(change.parentId))).allowed) changes.push(change);
+    return { changes };
+  },
+
+  'drive/answer-source-change': async (ctx, input): Promise<{ change: SourceChange | null }> => {
+    const { change, drop } = takeChange(ctx, input.changeId, input.answer);
+    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(change.parentId)));
+    drop();
+    if (input.answer === 'dismiss') return { change: null };
+    // Asked as if for the first time: the file or folder may have moved, and so may the caller's access.
+    const id = change.entityId!, file = change.kind === 'file', name = input.name ?? change.newName ?? change.name;
+    const again: unknown = change.op === 'create-folder' ? operations['drive/create-folder'](ctx, { parentId: change.parentId, name })
+      : change.op === 'rename' ? (file ? operations['drive/rename-file'](ctx, { fileId: id, name }) : operations['drive/rename-folder'](ctx, { folderId: id, name }))
+        : change.op === 'move' ? (file ? operations['drive/move-file'](ctx, { fileId: id, folderId: change.toParentId! }) : operations['drive/move-folder'](ctx, { folderId: id, parentId: change.toParentId! }))
+          : file ? operations['drive/trash-file'](ctx, { fileId: id }) : operations['drive/delete-folder'](ctx, { folderId: id });
+    return { change: ((await again) as { change?: SourceChange }).change ?? null };
   },
 
   'drive/restore-file': async (ctx, input) => {
@@ -1272,13 +1336,15 @@ const operations = {
     // the walk and a page filtered afterwards returns fewer than it asked for.
     const limit = input.limit ?? 50;
     const scan = limit * 4;
+    // A file whose content was only ever at the source went with it there: the trash holds nothing of it.
+    const kept = sourceOf(ctx) ? "state = 'trashed' AND current_version_id IS NOT NULL" : "state = 'trashed'";
     const rows = input.cursor
       ? ctx.sql.query<FileRow>(
-          "SELECT * FROM drive_files WHERE state = 'trashed' AND id > ? ORDER BY id LIMIT ?",
+          `SELECT * FROM drive_files WHERE ${kept} AND id > ? ORDER BY id LIMIT ?`,
           [input.cursor, scan],
         )
       : ctx.sql.query<FileRow>(
-          "SELECT * FROM drive_files WHERE state = 'trashed' ORDER BY id LIMIT ?",
+          `SELECT * FROM drive_files WHERE ${kept} ORDER BY id LIMIT ?`,
           [scan],
         );
 
@@ -1433,7 +1499,9 @@ const operations = {
 
   'drive/get-version': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
-    const file = liveFile(ctx, input.fileId);
+    // What a source deleted can't be restored here, so the copy the trash keeps is read from there.
+    const trashed = sourceOf(ctx) ? ctx.sql.query<FileRow>("SELECT * FROM drive_files WHERE id = ? AND state = 'trashed'", [input.fileId])[0] : undefined;
+    const file = trashed ?? liveFile(ctx, input.fileId);
     const version = ctx.sql.query<VersionRow>(
       'SELECT * FROM drive_file_versions WHERE id = ? AND file_id = ?',
       [input.versionId, file.id],
