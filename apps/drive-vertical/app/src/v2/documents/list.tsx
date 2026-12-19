@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, Folder, FolderInput, FolderOpen, MoreHorizontal, Pencil, Trash2, Users } from 'lucide-react';
+import { ExternalLink, Folder, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
@@ -10,13 +10,14 @@ import { navigate } from '../route';
 import { Loading, ReadError } from '../ui';
 import { usePaged } from './pages';
 import { Menu, PointMenu, type MenuItem } from './menu';
-import { Dialogs, MoveMany, TrashMany, parentOf, useDialog, type Item, type Mode } from './actions';
+import { changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
 import { useBulk } from './bulk';
 import { DocumentIcon, displayDate } from './display';
 import { Link, Names } from './index';
 import { url } from './links';
 import { DocLink, useDocPanel, type DocSource } from '../document-panel/context';
 import type { Abilities } from './abilities';
+import { changeNote, type Changes } from './changes';
 import type { File } from '../api.generated';
 
 type FolderItem = Extract<Item, { path: string }>;
@@ -52,6 +53,10 @@ function topmost(rows: Row[], known: ReadonlyMap<string, Row>) {
 const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
 const icon = { size: 16, 'aria-hidden': true } as const;
 
+function ChangeNote({ changes, row }: { changes: Changes; row: Row }) {
+  const note = changeNote(changes.of(row.id));
+  return note ? <small className="change-note">{note}</small> : null;
+}
 function useMedia(media: string) {
   const [matches, set] = useState(() => matchMedia(media).matches);
   useEffect(() => {
@@ -111,12 +116,14 @@ export function List({
   folderId,
   label,
   can,
+  changes,
   emptyText,
 }: {
   space: Space;
   folderId: string;
   label: string;
   can: Abilities;
+  changes: Changes;
   emptyText: string;
 }) {
   const table = useRef<Table>(null);
@@ -280,7 +287,9 @@ export function List({
     if (left) select(left);
   };
   const trash = async (what: Row[]) => {
-    const left = await bulk.run(what, 'moved to trash', '', (client, item) => client.trashFile({ fileId: item.id }));
+    const left = await bulk.run(what, can.elsewhere ? 'deleted' : 'moved to trash', '', (client, item) =>
+      can.elsewhere ? deleteForGood(client, item) : client.trashFile({ fileId: item.id }),
+    );
     if (left) select(left);
   };
 
@@ -289,18 +298,32 @@ export function List({
   const [many, setMany] = useState<{ mode: 'move' | 'trash'; items: Row[] }>();
   const [point, setPoint] = useState<{ row: Row; x: number; y: number; from: HTMLElement }>();
 
-  const several = (row: Row) => can.move && selected.length > 1 && chosen.has(row.id);
+  const pick = can.move || can.trash;
+  const most = can.limits?.deleteItems ?? Infinity;
+  // Why a selection can't go in one delete, where it can't.
+  const tooMuch = !can.trash
+    ? ''
+    : foldersChosen && !can.trashFolder
+      ? 'Folders cannot be moved to trash.'
+      : selected.length > most
+        ? `Up to ${most} items can be deleted at once.`
+        : '';
+  const several = (row: Row) => pick && selected.length > 1 && chosen.has(row.id);
   function menuFor(row: Row): MenuItem[] {
     if (several(row))
       return [
-        { value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, disabled: bulk.busy },
-        ...(can.trash && !foldersChosen
+        ...(can.move
+          ? [{ value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, disabled: bulk.busy }]
+          : []),
+        ...(can.trash && !(foldersChosen && !can.trashFolder)
           ? [
               {
                 value: 'trash-all',
-                label: `Move ${selected.length} items to trash`,
+                label: can.elsewhere
+                  ? `Delete ${selected.length} items${tooMuch ? ` (up to ${most} at once)` : ''}`
+                  : `Move ${selected.length} items to trash`,
                 icon: <Trash2 {...icon} />,
-                disabled: bulk.busy,
+                disabled: bulk.busy || !!tooMuch,
               },
             ]
           : []),
@@ -308,10 +331,7 @@ export function List({
     return [
       { value: 'open', label: 'Open', icon: <FolderOpen {...icon} /> },
       { value: 'tab', label: 'Open in new tab', icon: <ExternalLink {...icon} /> },
-      ...(can.rename ? [{ value: 'rename', label: 'Rename', icon: <Pencil {...icon} /> }] : []),
-      ...(can.move ? [{ value: 'move', label: 'Move', icon: <FolderInput {...icon} /> }] : []),
-      // There is no trash for folders.
-      ...(can.trash && !isFolder(row) ? [{ value: 'trash', label: 'Move to trash', icon: <Trash2 {...icon} /> }] : []),
+      ...changeItems(can, !isFolder(row), changes.busy(row.id)),
       { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> },
     ];
   }
@@ -446,7 +466,7 @@ export function List({
   }, [started, rows, space.saveVersion]);
 
   const failed = !!(folders.error || files.error);
-  const bar = can.move && selected.length >= (touch || ticked ? 1 : 2);
+  const bar = pick && selected.length >= (touch || ticked ? 1 : 2);
 
   return (
     <>
@@ -465,7 +485,7 @@ export function List({
           hidden={(failed && !rows.length) || undefined}
           label={label}
           paging="scroll"
-          selectable={can.move || undefined}
+          selectable={pick || undefined}
           row-select={!touch || undefined}
           row-open={!touch || undefined}
           row-click
@@ -479,22 +499,24 @@ export function List({
           {bar && !bulk.busy && (
             <>
               <strong>{selected.length} selected</strong>
-              <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
-                Move
-              </wa-button>
+              {can.move && (
+                <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
+                  Move
+                </wa-button>
+              )}
               {can.trash && (
                 <wa-button
                   size="small"
-                  disabled={foldersChosen || undefined}
+                  disabled={!!tooMuch || undefined}
                   onClick={() => setMany({ mode: 'trash', items: selected })}
                 >
-                  Move to trash
+                  {trashLabel(can)}
                 </wa-button>
               )}
               <wa-button size="small" appearance="plain" onClick={() => select([])}>
                 Clear selection
               </wa-button>
-              {can.trash && foldersChosen && <small>Folders cannot be moved to trash.</small>}
+              {tooMuch && <small>{tooMuch}</small>}
             </>
           )}
           <span role="status">{bulk.status}</span>
@@ -514,12 +536,15 @@ export function List({
                   <Folder size={19} aria-hidden />
                   <span className="grow">
                     <strong>{row.name}</strong>
+                    <ChangeNote changes={changes} row={row} />
                   </span>
                 </Link>
               ) : (
                 <DocLink space={space} source={{ fileId: row.id, listed: true }} sources={docs} current={row.id === openId}>
                   <DocumentIcon name={row.name} />
-                  <Names file={row} />
+                  <Names file={row}>
+                    <ChangeNote changes={changes} row={row} />
+                  </Names>
                 </DocLink>
               )}
             </div>
@@ -558,11 +583,12 @@ export function List({
           }}
         />
       )}
-      {subject && <Dialogs space={space} item={subject} mode={dialog.mode} close={dialog.close} />}
+      {subject && <Dialogs space={space} item={subject} can={can} mode={dialog.mode} close={dialog.close} />}
       {many?.mode === 'move' && (
         <MoveMany
           space={space}
           items={many.items}
+          can={can}
           close={() => setMany(undefined)}
           move={(id, path) => {
             setMany(undefined);
@@ -570,7 +596,18 @@ export function List({
           }}
         />
       )}
-      {many?.mode === 'trash' && (
+      {many?.mode === 'trash' && can.elsewhere && (
+        <Delete
+          space={space}
+          items={many.items}
+          close={() => setMany(undefined)}
+          confirm={() => {
+            setMany(undefined);
+            void trash(many.items);
+          }}
+        />
+      )}
+      {many?.mode === 'trash' && !can.elsewhere && (
         <TrashMany
           space={space}
           items={many.items}

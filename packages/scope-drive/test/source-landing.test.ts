@@ -344,7 +344,13 @@ it('bounds an S3 change request by the folder it was made in', async () => {
   const move0 = { op: 'move', kind: 'file', from: 'Box/a.txt', to: 'Box/b.txt' };
   await expect(w.human.invoke('drive/request-s3-change', { folderId: box.id, request: move0 })).rejects.toThrow('not connected to a source');
   await w.connect(true, 'connection', 'canopy.s3');
-  await expect(w.human.invoke('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Later' })).rejects.toThrow("the drive can't create folders in it yet");
+  // The drive's own operations go on to the bucket by the same event, and change nothing here yet.
+  const asked = await w.human.invoke<{ change: { state: string } }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Later' });
+  expect(asked.change.state).toBe('sending');
+  expect(await w.lastPayload('s3.items-requested')).toMatchObject({ request: { op: 'mkdir', path: 'Later' } });
+  expect(await w.human.invoke('drive/folder-by-path', { path: 'Later' })).toBeNull();
+  // A path something is being changed at is not changed a second way.
+  await expect(w.human.invoke('drive/request-s3-change', { folderId: ROOT_FOLDER_ID, request: { op: 'mkdir', path: 'Later/Sub' } })).rejects.toThrow('being changed');
   const move = { op: 'move', kind: 'file', from: 'Box/a.txt', to: 'Box/b.txt' };
   expect(await w.human.invoke('drive/request-s3-change', { folderId: box.id, request: move })).toMatchObject({ id: box.id, request: move });
   await expect(w.human.invoke('drive/request-s3-change', { folderId: box.id, request: { ...move, to: 'Elsewhere/b.txt' } })).rejects.toThrow('outside the folder');

@@ -83,7 +83,12 @@ export const driveWrites = {
   },
 };
 
-/** A change as the server answered it, ready to be folded into what the view holds. */
-export const landed = (patch: DrivePatch, answer: unknown): DrivePatch =>
+/**
+ * A change as the server answered it, ready to be folded into what the view holds. Null when it was
+ * only sent on to the storage the space is connected to (`change`): the row stays as it is until the
+ * storage has made it. v1 offers none there, but may not know yet that the space is connected.
+ */
+export const landed = (patch: DrivePatch, answer: unknown): DrivePatch | null =>
+  (answer as { change?: unknown } | null | undefined)?.change ? null :
   // Only a listing says a folder is empty, and a new one is: else "hide empty folders" would flash it.
   patch.kind === 'new-folder' && answer ? { kind: 'new-folder', folder: { empty: true, ...(answer as DriveFolder) } } : patch;

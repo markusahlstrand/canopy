@@ -1,14 +1,15 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Maximize2, Minimize2, X } from 'lucide-react';
 import { predicateById } from '@canopy/scope-drive/spec/model';
 import { PreviewResizeHandle, PREVIEW_WIDTH_VAR, clampPreviewWidth, usePreviewWidth } from '../../preview-resize';
 import { betterName, originalName } from '../../names';
-import { reads, useRead, type Space } from '../data';
+import { reads, useRead, useReads, type Space } from '../data';
 import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../loading';
 import { navigate, useLocation } from '../route';
 import { Preview } from '../documents/preview';
 import { Access } from '../documents/access';
+import { UnsavedText, useUnsavedText } from '../documents/drafts';
 import {
   Comments,
   FileFacts,
@@ -184,6 +185,27 @@ function Tabbed({ tab, seen, preview, ...props }: FileProps & { tab: Tab; seen: 
   );
 }
 
+/**
+ * A delete in a connected space is done by its storage, some time after the person said yes. Once it is, the panel
+ * has nothing to show and closes, unless it holds text about the file that was never saved.
+ */
+function useCloseOnceDeleted(space: Space, fileId: string, gone: boolean) {
+  const { close } = useDocPanel()!;
+  const connected = !!useRead(space, reads.getSource()).data?.source;
+  const asked = useReads(connected ? [space] : [], reads.sourceChanges({}))[0]?.data?.changes;
+  const unsaved = useUnsavedText(space, fileId).texts.length > 0;
+  const deleting = useRef('');
+  const change = asked?.find((c) => c.entityId === fileId && c.op === 'delete');
+  useEffect(() => {
+    if (change) deleting.current = change.state === 'sending' ? fileId : '';
+  }, [fileId, change?.id, change?.state]);
+  useEffect(() => {
+    if (!gone || unsaved || deleting.current !== fileId) return;
+    deleting.current = '';
+    close();
+  }, [gone, unsaved, fileId, change?.state]);
+}
+
 function Document({ space, target, source }: { space: Space; target: DocTarget; source?: DocSource }) {
   const read = useRead(space, reads.getFile({ fileId: target.fileId }));
   const panel = useDocPanel()!;
@@ -209,6 +231,7 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
   const data = read.data?.file ? read.data : undefined;
   const file = data?.file;
   const unavailable = !data && (!!error || !!read.data);
+  useCloseOnceDeleted(space, target.fileId, unavailable);
   const [name, original] = file ? [betterName(file), originalName(file)] : ['Document', ''];
   const [width, saveWidth] = usePreviewWidth();
   const here = panel.sources.findIndex((s) => sameTarget(s, target));
@@ -302,6 +325,7 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
         <div className="doc-body">
           {loading && <Loading as="detail">Loading document…</Loading>}
           {unavailable && <Unavailable space={space} />}
+          {unavailable && <UnsavedText space={space} id={target.fileId} />}
         </div>
       ) : (
         <Tabbed

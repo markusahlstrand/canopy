@@ -30,8 +30,12 @@
  *   ({@link replaceKnown}). Whoever asks for a replace need not know whether it is safe.
  *   Each object written carries `x-amz-meta-canopy-write: <event>:<attachment>`, so a retry whose
  *   answer was lost recognises its own object instead of failing or renaming again.
- *   `s3.items-requested` deletes, moves (rename is a move) and makes folders: the shared contract has
- *   no words for those yet, so this package names them in {@link s3ItemsRequest}.
+ *   `s3.items-requested` deletes, moves (rename is a move) and makes folders (`items.ts`): the shared
+ *   contract has no words for those yet, so this package names them in {@link s3ItemsRequest}.
+ * - **One id, one item.** A file moved from `a.txt` keeps `a.txt` as its id, so a new object at that
+ *   key is given another ({@link itemIdFor}); it would otherwise be taken for the file that left.
+ * - **A listing may be minutes old.** What Canopy itself just removed is not landed again because a
+ *   listing still has it ({@link isGhost}), nor is a folder it just made taken away for being absent.
  * - **No echo.** A file written from the vertical is recorded with the vertical's own attachment, so
  *   the sync adopts it by landing that attachment as its content instead of downloading the bytes
  *   it just wrote.
@@ -50,6 +54,7 @@ import {
 import { connectorUploadBody, ConnectorRefusal, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { NotStorageError, S3Error, type S3Client, type S3Head, type S3Object } from './client.js';
 import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
+import { S3_CONNECTOR } from './declaration.js';
 import { sha256Hex } from './sigv4.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
@@ -62,7 +67,7 @@ export const S3_ITEMS_EVENT = 's3.items-requested';
 const relPath = z.string().trim().min(1).max(1024);
 /** What a vertical asks of the bucket beyond adding files. Paths are relative to the bound prefix. */
 export const s3ItemsRequest = z.discriminatedUnion('op', [
-  z.object({ op: z.literal('delete'), items: z.array(z.object({ path: relPath, kind: z.enum(['file', 'folder']) })).min(1).max(20) }),
+  z.object({ op: z.literal('delete'), items: z.array(z.object({ path: relPath, kind: z.enum(['file', 'folder']) })).min(1).max(S3_CONNECTOR.limits.deleteItems) }),
   /** A rename is a move within one folder. */
   z.object({ op: z.literal('move'), kind: z.enum(['file', 'folder']), from: relPath, to: relPath }),
   z.object({ op: z.literal('mkdir'), path: relPath }),
@@ -83,10 +88,10 @@ export const FOLDER_PAGES_PER_CHECK = 3;
 export const FOLDER_DOWNLOADS_PER_CALL = 15;
 /** Held children a folder check asks about one by one when the folder no longer lists them. */
 export const FOLDER_VERIFY_PER_CHECK = 10;
-/** Objects a folder move may hold: each is a copy and a delete, inside one call's outbound ceiling. */
-export const MAX_MOVE_OBJECTS = 40;
-/** Objects one delivery of a folder delete removes; a bigger folder finishes over retries. */
-export const DELETES_PER_CALL = 80;
+/** How long a listing may go on showing what is gone, or not show what is new. */
+export const STALE_LISTING_MS = 10 * 60_000;
+/** How long a copy whose original is still there is taken for a move under way, and left to its next delivery. */
+export const MOVE_UNDER_WAY_MS = 60 * 60_000;
 /** More items newly refused in one pass than this is not about the items: the sync fails as a whole. */
 export const MAX_REFUSED = 50;
 /** Names `rename` tries before it gives up. */
@@ -97,9 +102,12 @@ export const WRITE_TAG = 'canopy-write';
 // ── state ────────────────────────────────────────────────────────────────────
 
 const BINDING = 's3:binding';
-const ITEM = 's3:item:';
+export const ITEM = 's3:item:';
 /** Durable (through the journal operation): new key → the item id it carries over. */
-const MOVES = 's3:moves';
+export const MOVES = 's3:moves';
+/** What Canopy just removed here: key (a folder's covers all under it) → when. */
+export const GONE = 's3:gone';
+export type Gone = Record<string, { at: number; etag?: string }>;
 const REFUSED = 's3:refused';
 
 interface Binding {
@@ -142,7 +150,7 @@ interface RefusedItem {
 
 type AttachmentPick = { id: string; filename: string; contentType: string; size: number; sha256: string };
 
-interface ItemEntry {
+export interface ItemEntry {
   kind: 'file' | 'folder';
   itemId: string;
   /** Relative to the prefix; a folder's without the trailing `/`. */
@@ -162,34 +170,65 @@ interface ItemEntry {
   echo?: AttachmentPick;
   /** Moved through a write and not landed at its new path yet. */
   previousPath?: string;
+  /** A folder Canopy made or moved here, and when: a listing may not have it yet. */
+  madeAt?: number;
 }
 
-type Moves = Record<string, { itemId: string; at: string }>;
+/** New key → the id it carries. `from`: the key it came from; `of` and `copy`: the ETag that was copied, and the copy's own. */
+export type Moves = Record<string, { itemId: string; at: string; from?: string; of?: string; copy?: string }>;
 
 /** Platform-fenced state plus the durable journal, for both the sweep and the dispatch. */
-interface Io {
+export interface Io {
   ctx: ScopedConnectionContext;
   client: S3Client;
   prefix: string;
   journalOperation: string;
   options: S3Options;
+  /** Learned in this call: the server does not take a condition on a copy, or on a delete. */
+  plainCopies?: boolean;
+  plainDeletes?: boolean;
 }
 
-const itemKey = (key: string) => `${ITEM}${key}`;
+export const itemKey = (key: string) => `${ITEM}${key}`;
 
-async function readJournal<T>(io: Io, key: string): Promise<T | undefined> {
+export async function readJournal<T>(io: Io, key: string): Promise<T | undefined> {
   const res = await io.ctx.invoke<{ value: unknown }>(io.journalOperation, { key });
   return (res?.value ?? undefined) as T | undefined;
 }
-const writeJournal = (io: Io, key: string, value: unknown) => io.ctx.invoke(io.journalOperation, { key, value });
+export const writeJournal = (io: Io, key: string, value: unknown) => io.ctx.invoke(io.journalOperation, { key, value });
 
-async function readItems(io: Io): Promise<Map<string, ItemEntry>> {
+export async function readItems(io: Io): Promise<Map<string, ItemEntry>> {
   const items = new Map<string, ItemEntry>();
   for (const row of await io.ctx.state.list(ITEM)) {
     const key = row.key.slice(ITEM.length);
     if (key.startsWith(io.prefix) && row.value && typeof row.value === 'object') items.set(key, row.value as ItemEntry);
   }
   return items;
+}
+
+/**
+ * The id for a key that has none: the key itself, unless the file that was there before has moved and
+ * kept it. The next free one then, which is the same each time this is asked of the same state.
+ */
+export function itemIdFor(key: string, items: ReadonlyMap<string, ItemEntry>, moves: Moves): string {
+  const used = new Set<string>();
+  for (const [k, e] of items) if (k !== key) used.add(e.itemId);
+  for (const [k, m] of Object.entries(moves)) if (k !== key) used.add(m.itemId);
+  // No key that lands has an empty segment, so this is never another key's.
+  let id = key;
+  for (let n = 2; used.has(id); n++) id = `${key}//${n}`;
+  return id;
+}
+
+/**
+ * Is this what Canopy just removed, in an answer from before that? Another ETag, or a later date,
+ * makes it something new. A storage whose clock is behind shows a new one when the note runs out.
+ */
+export function isGhost(gone: Gone, key: string, seen: { etag?: string; lastModified: string | null } | null, now: number): boolean {
+  return Object.entries(gone).some(([removed, { at, etag }]) => now - at < STALE_LISTING_MS
+    && (key === removed || (removed.endsWith('/') && key.startsWith(removed)))
+    && !(etag && seen?.etag && etag !== seen.etag)
+    && !(seen?.lastModified && Date.parse(seen.lastModified) + 1000 > at));
 }
 
 // ── naming ───────────────────────────────────────────────────────────────────
@@ -202,9 +241,9 @@ export function normalizePrefix(folder: string): string {
 
 const validSegment = (s: string) => s.trim().length > 0 && s !== '.' && s !== '..' && !s.includes('\\');
 const validPath = (path: string) => path.split('/').every(validSegment);
-const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
-const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+export const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 
 /** `Report.pdf` + `2` → `Report (2).pdf`. */
 export function withSuffix(name: string, suffix: string): string {
@@ -212,7 +251,7 @@ export function withSuffix(name: string, suffix: string): string {
   return dot > 0 ? `${name.slice(0, dot)} (${suffix})${name.slice(dot)}` : `${name} (${suffix})`;
 }
 
-function cleanRel(path: string, what: string): string {
+export function cleanRel(path: string, what: string): string {
   const clean = path.split('/').map((s) => s.trim()).filter(Boolean).join('/');
   if (!clean || !validPath(clean)) throw new ConnectorRefusal(`${what} '${path}' is not a valid path`);
   return clean;
@@ -241,13 +280,13 @@ export function normalizeBackup(raw: unknown): string[] {
 }
 
 /** Whether backup folder `folder` holds `path` (a file's or a folder's path in the space). */
-const covers = (folder: string, path: string) => folder === '' || path === folder || path.startsWith(`${folder}/`);
+export const covers = (folder: string, path: string) => folder === '' || path === folder || path.startsWith(`${folder}/`);
 /**
  * A path as backup folders are named: each segment trimmed. A key may hold ` Papers/` while the
  * folder is stored as `Papers`, so a listed path is matched in the same form; the key itself is
  * never changed.
  */
-const matchForm = (path: string) => path.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+export const matchForm = (path: string) => path.split('/').map((s) => s.trim()).filter(Boolean).join('/');
 
 /**
  * Whether a file's bytes are copied in. A binding made before backup folders existed names none
@@ -272,14 +311,14 @@ export async function bindS3Context(ctx: ScopedConnectionContext, options: S3Opt
   return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, ...(backup ? { backup } : {}) };
 }
 
-function prefixOf(ctx: ScopedConnectionContext): string {
+export function prefixOf(ctx: ScopedConnectionContext): string {
   const p = ctx.scope.options.prefix;
   if (typeof p !== 'string') throw new Error('s3 binding has no resolved prefix');
   return p;
 }
 
 /** The binding's backup folders as `bind` stored them; `undefined` = a binding from before them, copied whole. */
-function backupOf(ctx: ScopedConnectionContext): string[] | undefined {
+export function backupOf(ctx: ScopedConnectionContext): string[] | undefined {
   const b = ctx.scope.options.backup;
   return Array.isArray(b) ? b.filter((p): p is string => typeof p === 'string') : undefined;
 }
@@ -319,7 +358,7 @@ export interface S3ShowRefused { operation: string; rootFolderId: string; revisi
 export type S3SyncConfig = { journalOperation: string; showRefused?: S3ShowRefused } & S3Options;
 
 /** A refusal about one item, not the call: the vertical would not take it as it is. */
-const aboutTheItem = (error: unknown) => !isScopeGateRefusal(error) && ['conflict', 'validation_failed'].includes(errorCodeOf(error) ?? '');
+export const aboutTheItem = (error: unknown) => !isScopeGateRefusal(error) && ['conflict', 'validation_failed'].includes(errorCodeOf(error) ?? '');
 /** The vertical's reason, for the people who read the folder. */
 function refusalText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
@@ -363,8 +402,25 @@ export async function syncS3Context(
   /** The ids held when the call began: committed state, which a failed call cannot take back. */
   const committed = new Map([...items].map(([key, e]) => [key, e.itemId]));
   const moves = (await readJournal<Moves>(io, MOVES)) ?? {};
-  /** What a key is called to the vertical: the id it already has, one a move carried over, or the key. */
-  const idOf = (key: string) => items.get(key)?.itemId ?? moves[key]?.itemId ?? key;
+  const gone = ((await ctx.state.get(GONE)) ?? {}) as Gone;
+  const ghost = (key: string, seen: S3Object | null) => !items.has(key) && isGhost(gone, key, seen, nowOf(config).getTime());
+  const exists = async (key: string) =>
+    key.endsWith('/') ? (await io.client.list({ prefix: key, maxKeys: 1 })).objects.length > 0 : (await io.client.head(key)) !== null;
+  /**
+   * What a key is called to the vertical: the id it already has, one a move carried over, or a new
+   * one. Null while its move is under way, the original still there: the file stays where it was.
+   */
+  const idOf = async (key: string): Promise<string | null> => {
+    const held = items.get(key)?.itemId;
+    if (held) return held;
+    const move = moves[key];
+    if (move) {
+      const from = [...items].find(([, e]) => e.itemId === move.itemId)?.[0];
+      if (!from || !(await exists(from))) return move.itemId;
+      if (nowOf(config).getTime() - Date.parse(move.at) < MOVE_UNDER_WAY_MS) return null;
+    }
+    return itemIdFor(key, items, moves);
+  };
   let changes = 0;
 
   const land = (change: FileSourceChange) => ctx.land(fileSourceChange.parse(change));
@@ -455,7 +511,12 @@ export async function syncS3Context(
       await present(key);
       return false;
     }
-    const entry: ItemEntry = { kind: 'folder', itemId: idOf(key), path, name: baseName(path), attachmentId: null, seenIn: pass.id };
+    const itemId = await idOf(key);
+    if (itemId === null) {
+      blocked.add(path);
+      return false;
+    }
+    const entry: ItemEntry = { kind: 'folder', itemId, path, name: baseName(path), attachmentId: null, seenIn: pass.id };
     if (!held || held.previousPath) {
       try {
         await landFolder(entry, held?.previousPath ?? null);
@@ -484,12 +545,17 @@ export async function syncS3Context(
    */
   const landFile = async (obj: S3Object, path: string): Promise<boolean> => {
     const { key } = obj, dir = dirOf(path), attempt: Attempt = {};
+    if (ghost(key, obj)) return true;
+    // Asking whether its move is over costs a request, so it counts as one.
+    if (!items.has(key) && moves[key] && downloads++ >= maxDownloads) return false;
+    const itemId = await idOf(key);
+    if (itemId === null) return true;
     if (dir && !(await ensureFolder(dir))) {
       await present(key);
       return true;
     }
     try {
-      if (!(await tryFile(obj, path, attempt))) return false;
+      if (!(await tryFile(obj, path, itemId, attempt))) return false;
       delete refused.items[key];
     } catch (error) {
       refuse(key, path, error, errorCodeOf(error) === 'conflict' ? attempt.content : undefined);
@@ -511,7 +577,7 @@ export async function syncS3Context(
    * its folder was backed up stays as long as it is the bucket's current content; once the object
    * changes outside a backup folder, the new content stays in the bucket too.
    */
-  const tryFile = async (obj: S3Object, path: string, attempt: Attempt): Promise<boolean> => {
+  const tryFile = async (obj: S3Object, path: string, itemId: string, attempt: Attempt): Promise<boolean> => {
     const held = items.get(obj.key), before = refused.items[obj.key];
     // A server that lists no ETag still shows an edit by its size and date.
     const version = obj.etag || `${obj.size}@${obj.lastModified}`;
@@ -558,7 +624,7 @@ export async function syncS3Context(
     const name = baseName(path);
     const contentType = contentTypeOf(name);
     const entry: ItemEntry = {
-      kind: 'file', itemId: idOf(obj.key), path, name, etag: version, size: obj.size,
+      kind: 'file', itemId, path, name, etag: version, size: obj.size,
       // Its own write that another content has replaced by now is still what the vertical shows, until
       // that content lands: the next `content` replaces it.
       attachmentId: atSource ? null : held?.echo?.id ?? held?.attachmentId ?? null, tooLarge, seenIn: pass.id,
@@ -622,11 +688,21 @@ export async function syncS3Context(
   const verifyHeld = async (key: string) => {
     const e = items.get(key);
     if (!e) return;
+    if (e.madeAt !== undefined && nowOf(config).getTime() - e.madeAt < STALE_LISTING_MS) return;
     if (e.kind === 'file' && (await io.client.head(key)) !== null) return;
     // A HEAD's 404 has no body to show who answered (a tunnel whose service is down says the same),
     // so the delete lands only on a listing, which is S3's own word. The key itself sorts first.
     const { objects } = await io.client.list({ prefix: key, maxKeys: 1 });
     if (e.kind === 'file' ? objects.some((o) => o.key === key) : objects.length > 0) return;
+    // Moved, and the call that moved it lost its notes: the item is at its new key, not gone.
+    const movedTo = Object.keys(moves).find((k) => k !== key && moves[k]!.itemId === e.itemId);
+    if ([...items].some(([k, other]) => k !== key && other.itemId === e.itemId)) return put(key, null);
+    if (movedTo && (await exists(movedTo))) return;
+    // What comes to this key next is another item.
+    if (moves[key]) {
+      delete moves[key];
+      await writeJournal(io, MOVES, moves);
+    }
     await land({ change: 'delete', connectionId: ctx.connection.id, itemId: e.itemId, kind: e.kind, path: e.path, name: e.name, reason: 'deleted' });
     await put(key, null);
     delete refused.items[key];
@@ -648,7 +724,7 @@ export async function syncS3Context(
           const res = await io.client.list({ prefix: keyPrefix, delimiter: '/', maxKeys: config.pageSize ?? PAGE_SIZE, ...(token ? { continuationToken: token } : {}) });
           for (const sub of res.prefixes) {
             const rel = sub.slice(prefix.length, -1);
-            if (!rel || !validPath(rel)) continue;
+            if (!rel || !validPath(rel) || ghost(sub, null)) continue;
             presented.add(sub);
             await ensureFolder(rel);
           }
@@ -709,7 +785,7 @@ export async function syncS3Context(
         pass.startAfter = obj.key;
         continue;
       }
-      if (isFolder) await ensureFolder(path);
+      if (isFolder) { if (!ghost(obj.key, obj)) await ensureFolder(path); }
       else if (!(await landFile(obj, path))) {
         pass.changes += changes;
         await save({ pass });
@@ -742,8 +818,11 @@ export async function syncS3Context(
     return { changes, complete: false };
   }
 
-  // A move whose new key this scope already held when the call began needs the journal no longer.
-  const settled = Object.keys(moves).filter((key) => committed.get(key) === moves[key]!.itemId);
+  // A move whose new key this scope already held when the call began needs the journal no longer, once
+  // no delivery of it can come again; sooner when the journal, one value of limited size, fills up.
+  const age = (key: string) => nowOf(config).getTime() - Date.parse(moves[key]!.at);
+  const many = Object.keys(moves).length > 100;
+  const settled = Object.keys(moves).filter((key) => (committed.get(key) === moves[key]!.itemId && (many || age(key) > MOVE_UNDER_WAY_MS)) || age(key) > 24 * 60 * 60_000);
   if (settled.length) {
     for (const key of settled) delete moves[key];
     await writeJournal(io, MOVES, moves);
@@ -757,20 +836,8 @@ export async function syncS3Context(
 
 // ── writes ───────────────────────────────────────────────────────────────────
 
-export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: { journalOperation: string } & S3Options): Promise<void> {
-  const io: Io = { ctx, client: clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), config), prefix: prefixOf(ctx), journalOperation: config.journalOperation, options: config };
-  if (event.type === S3_FILES_EVENT) return writeFiles(io, event);
-  if (event.type === S3_ITEMS_EVENT) {
-    const req = s3ItemsPayload.parse(event.payload).request;
-    if (req.op === 'delete') return deleteItems(io, req.items);
-    if (req.op === 'mkdir') return makeFolder(io, cleanRel(req.path, 'folder'));
-    return req.kind === 'file' ? moveFile(io, cleanRel(req.from, 'source'), cleanRel(req.to, 'target')) : moveFolder(io, cleanRel(req.from, 'source'), cleanRel(req.to, 'target'));
-  }
-  throw new ConnectorRefusal(`s3 does not handle '${event.type}'`);
-}
-
 /** The object at `key` as S3 itself lists it. The key sorts before any other it begins. */
-async function listedObject(io: Io, key: string): Promise<S3Object | null> {
+export async function listedObject(io: Io, key: string): Promise<S3Object | null> {
   return (await io.client.list({ prefix: key, maxKeys: 1 })).objects.find((o) => o.key === key) ?? null;
 }
 
@@ -785,17 +852,6 @@ async function ownOrTaken(io: Io, key: string, tag: string) {
   const listed = await listedObject(io, key);
   if (head ? !listed || (head.etag && listed.etag ? head.etag !== listed.etag : head.size !== listed.size) : listed) throw new Error(`The storage gave two different answers about '${key}'; trying again`);
   return null;
-}
-
-/**
- * The object at `key`, or `null` when it is not in the bucket, for a decision that is final either
- * way. S3's listing has the word, since a HEAD's 404 or 200 may be a tunnel's or a login page's. A
- * HEAD must agree that it is gone, for a server whose listing lags behind.
- */
-async function findObject(io: Io, key: string): Promise<S3Object | null> {
-  const listed = await listedObject(io, key);
-  if (!listed && (await io.client.head(key))) throw new Error(`The storage gave two different answers about '${key}'; trying again`);
-  return listed;
 }
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i]);
@@ -899,7 +955,7 @@ async function replaceKnown(
   }
 }
 
-async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
+export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
   const payload = fileSourceWriteRequest.parse(event.payload);
   const directory = payload.directory.split('/').map((s) => s.trim()).filter(Boolean).join('/');
   if (directory && !validPath(directory)) throw new ConnectorRefusal(`'${payload.directory}' is not a valid folder`);
@@ -946,176 +1002,13 @@ async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
     const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
     const r = opened.record;
     await io.ctx.state.put(itemKey(key), {
-      kind: 'file', itemId: held?.itemId ?? key, path: join(directory, name), name, size: f.size,
+      kind: 'file', itemId: held?.itemId ?? itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {}), path: join(directory, name), name, size: f.size,
       attachmentId: held?.attachmentId ?? null,
       ...(event.entity ? { file: event.entity.entityId } : {}),
       ...(etag ? { etag } : {}),
       ...(held?.seenIn ? { seenIn: held.seenIn } : {}),
       echo: { id: r.id, filename: r.filename, contentType: r.contentType, size: r.size, sha256: r.sha256 },
     } satisfies ItemEntry);
-  }
-}
-
-async function makeFolder(io: Io, path: string): Promise<void> {
-  try {
-    await io.client.put(`${io.prefix}${path}/`, new Uint8Array(0), { ifNoneMatch: true });
-  } catch (e) {
-    // Already there is what was asked for.
-    if (!(e instanceof S3Error && e.status === 412)) throw e;
-  }
-}
-
-/** Every object under `keyPrefix`, up to `limit` (and whether there were more). */
-async function objectsUnder(io: Io, keyPrefix: string, limit: number) {
-  const objects: S3Object[] = [];
-  let token: string | undefined, truncated = false;
-  do {
-    const res = await io.client.list({ prefix: keyPrefix, maxKeys: Math.min(1000, limit + 1 - objects.length), ...(token ? { continuationToken: token } : {}) });
-    objects.push(...res.objects);
-    truncated = res.truncated;
-    token = truncated ? res.nextContinuationToken : undefined;
-  } while (token && objects.length <= limit);
-  return { objects: objects.slice(0, limit), more: objects.length > limit || truncated };
-}
-
-/**
- * Land the delete of a held item and forget it. Without the landing the vertical would keep the
- * item: the sync's verify step only asks about items it still holds.
- */
-async function landRemoved(io: Io, key: string) {
-  const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
-  if (!held) return;
-  await io.ctx.land(fileSourceChange.parse({ change: 'delete', connectionId: io.ctx.connection.id, itemId: held.itemId, kind: held.kind, path: held.path, name: held.name, reason: 'deleted' }));
-  await io.ctx.state.put(itemKey(key), null);
-}
-
-async function deleteItems(io: Io, list: { path: string; kind: 'file' | 'folder' }[]): Promise<void> {
-  let budget = DELETES_PER_CALL;
-  for (const item of list) {
-    const path = cleanRel(item.path, item.kind);
-    // What was removed stays removed; the redelivery carries on from what is left.
-    if (budget <= 0) throw new Error(`more items to delete; continuing on the next delivery`);
-    if (item.kind === 'file') {
-      const key = `${io.prefix}${path}`;
-      await io.client.delete(key);
-      await landRemoved(io, key);
-      budget--;
-      continue;
-    }
-    const folderKey = `${io.prefix}${path}/`;
-    const { objects, more } = await objectsUnder(io, folderKey, budget);
-    for (const { key } of objects) {
-      await io.client.delete(key);
-      await landRemoved(io, key);
-    }
-    budget -= objects.length;
-    if (more) throw new Error(`folder '${path}' has more objects to delete; continuing on the next delivery`);
-    // Folders implied by the keys (and any held item no longer in the bucket) go with it.
-    const held = (await io.ctx.state.list(itemKey(folderKey))).map((row) => row.key.slice(ITEM.length));
-    for (const key of held.sort((a, b) => b.length - a.length)) await landRemoved(io, key);
-  }
-}
-
-async function recordMoves(io: Io, pairs: [to: string, itemId: string][]) {
-  const moves = (await readJournal<Moves>(io, MOVES)) ?? {};
-  const at = nowOf(io.options).toISOString();
-  // A day-old entry has been through a sync long since; dropping it keeps the journal small.
-  const cutoff = Date.parse(at) - 24 * 60 * 60 * 1000;
-  for (const [key, m] of Object.entries(moves)) if (Date.parse(m.at) < cutoff) delete moves[key];
-  for (const [to, itemId] of pairs) moves[to] = { itemId, at };
-  await writeJournal(io, MOVES, moves);
-}
-
-/** Carry a held entry to its new key, keeping its id. */
-async function moveEntry(io: Io, from: string, to: string, path: string) {
-  const held = (await io.ctx.state.get(itemKey(from))) as ItemEntry | undefined;
-  if (!held) return;
-  await io.ctx.state.put(itemKey(to), { ...held, path, name: baseName(path), previousPath: held.previousPath ?? held.path });
-  await io.ctx.state.put(itemKey(from), null);
-}
-
-/** Did a move this connector began record `key` as the new home of `itemId`? */
-async function movedHere(io: Io, key: string, itemId: string) {
-  return ((await readJournal<Moves>(io, MOVES)) ?? {})[key]?.itemId === itemId;
-}
-
-/**
- * Is the object at `key` this connector's own copy of `itemId`? The journal says so until it is
- * pruned (after a day, or once a sync settles the key); from then on the held state does, since
- * the sync gave the copied key the id the journal carried over.
- */
-async function isOwnMove(io: Io, key: string, itemId: string) {
-  if (await movedHere(io, key, itemId)) return true;
-  const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
-  return held?.itemId === itemId;
-}
-
-async function idFor(io: Io, key: string) {
-  const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
-  return held?.itemId ?? key;
-}
-
-async function moveFile(io: Io, from: string, to: string): Promise<void> {
-  if (from === to) return;
-  const src = `${io.prefix}${from}`, dst = `${io.prefix}${to}`;
-  const [there, here] = await Promise.all([findObject(io, src), findObject(io, dst)]);
-  const id = await idFor(io, src);
-  if (!there && here) {
-    const held = (await io.ctx.state.get(itemKey(src))) as ItemEntry | undefined;
-    // Done by an earlier delivery, and the sync has carried the entry over already.
-    if (!held) return;
-    // Done by an earlier delivery whose answer was lost, or the source went and someone else's
-    // object is at the target: only this move's own record may carry the held entry there.
-    if (!(await isOwnMove(io, dst, id))) throw new ConnectorRefusal(`'${from}' is not in the bucket`);
-    return moveEntry(io, src, dst, to);
-  }
-  if (!there) throw new ConnectorRefusal(`'${from}' is not in the bucket`);
-  // Both there: an earlier delivery copied and then lost the delete, or someone else's object.
-  const resumed = !!here && (await isOwnMove(io, dst, id));
-  if (here && !resumed) throw new ConnectorRefusal(`'${to}' already exists in the bucket`);
-  // The copy keeps the source's ETag; a different one means the target was written since, and
-  // deleting the source would lose its content.
-  if (resumed && (!there.etag || here.etag !== there.etag || here.size !== there.size)) throw new ConnectorRefusal(`'${to}' changed in the bucket after the move copied it; '${from}' is kept`);
-  if (!resumed) {
-    await recordMoves(io, [[dst, id]]);
-    await io.client.copy(src, dst, there.size);
-  }
-  // Only reached with the copy in the bucket: `copy` resolves on nothing less.
-  await io.client.delete(src);
-  await moveEntry(io, src, dst, to);
-}
-
-async function moveFolder(io: Io, from: string, to: string): Promise<void> {
-  if (from === to) return;
-  if (to.startsWith(`${from}/`)) throw new ConnectorRefusal(`'${from}' cannot move into itself`);
-  const srcPrefix = `${io.prefix}${from}/`, dstPrefix = `${io.prefix}${to}/`;
-  const started = await movedHere(io, dstPrefix, await idFor(io, srcPrefix));
-  const { objects, more } = await objectsUnder(io, srcPrefix, MAX_MOVE_OBJECTS);
-  if (more) throw new ConnectorRefusal(`'${from}' holds more than ${MAX_MOVE_OBJECTS} objects; move it in the bucket itself`);
-  if (!started) {
-    if ((await io.client.list({ prefix: dstPrefix, maxKeys: 1 })).objects.length) throw new ConnectorRefusal(`'${to}' already exists in the bucket`);
-    // Every key the move will make, files and folders, keeps the id it had.
-    const pairs: [string, string][] = [[dstPrefix, await idFor(io, srcPrefix)]];
-    const folders = new Set<string>();
-    for (const { key } of objects) {
-      const rest = key.slice(srcPrefix.length);
-      pairs.push([`${dstPrefix}${rest}`, await idFor(io, key)]);
-      const parts = rest.split('/').slice(0, -1);
-      for (let i = 1; i <= parts.length; i++) folders.add(`${parts.slice(0, i).join('/')}/`);
-    }
-    for (const f of folders) pairs.push([`${dstPrefix}${f}`, await idFor(io, `${srcPrefix}${f}`)]);
-    await recordMoves(io, pairs);
-  }
-  for (const { key, size } of objects) {
-    const rest = key.slice(srcPrefix.length);
-    await io.client.copy(key, `${dstPrefix}${rest}`, size);
-    await io.client.delete(key);
-  }
-  // The folder's own entry (`a/`) is under its prefix too; its `rest` is empty.
-  for (const row of await io.ctx.state.list(itemKey(srcPrefix))) {
-    const key = row.key.slice(ITEM.length);
-    const rest = key.slice(srcPrefix.length).replace(/\/$/, '');
-    await moveEntry(io, key, `${dstPrefix}${key.slice(srcPrefix.length)}`, rest ? join(to, rest) : to);
   }
 }
 
@@ -1129,7 +1022,7 @@ const CONTENT_TYPES: Record<string, string> = {
   xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', zip: 'application/zip',
 };
-function contentTypeOf(name: string): string | null {
+export function contentTypeOf(name: string): string | null {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? (CONTENT_TYPES[name.slice(dot + 1).toLowerCase()] ?? null) : null;
 }

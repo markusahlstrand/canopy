@@ -12,7 +12,10 @@ import { Empty, Loading, Pending, ReadError } from '../ui';
 import { List } from './list';
 import { DocLink, useDocPanel } from '../document-panel/context';
 import { abilities } from './abilities';
+import { sourceAbilities } from '../../source-abilities';
 import { FolderTools } from './actions';
+import { ChangeStatus, useChanges } from './changes';
+import { UnsavedText } from './drafts';
 import { DropZone, Uploads } from './uploads';
 import './style.css';
 
@@ -32,7 +35,7 @@ export function Link({ href, children }: { href: string; children: ReactNode }) 
     </a>
   );
 }
-export function Names({ file }: { file: File }) {
+export function Names({ file, children }: { file: File; children?: ReactNode }) {
   const mode = useNameMode();
   const better = betterName(file),
     original = originalName(file);
@@ -48,6 +51,7 @@ export function Names({ file }: { file: File }) {
         </small>
       )}
       {file.name !== original && file.name !== better && file.name !== name && <small>{file.name}</small>}
+      {children}
     </span>
   );
 }
@@ -86,6 +90,7 @@ export function Crumbs({ space, id }: { space: Space; id: string }) {
 function Browse({ space, id }: { space: Space; id: string }) {
   const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
+  const changes = useChanges(space, !!source.data?.source);
   const { data, error, loading } = snapshot;
   if (!data)
     // Without the folder there is still a heading and the way back to the start page.
@@ -132,21 +137,23 @@ function Browse({ space, id }: { space: Space; id: string }) {
           name={name}
           root={id === root}
           // Who has access? does not wait for the source; what depends on it does.
-          mayFolder={can.create}
-          mayEdit={can.rename}
+          can={can}
+          busy={changes.busy(id)}
           // The trash is open to whoever can write somewhere in the space, not only here.
-          mayTrash={ready && !connection}
+          mayTrash={ready && (!connection || sourceAbilities(connection).delete)}
           upload={mayUpload ? { connection } : undefined}
         />
       </header>
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote compact space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
+      {connection && <ChangeStatus space={space} changes={changes} can={can} />}
       <List
         space={space}
         folderId={id}
         label={'Documents in ' + name}
         can={can}
+        changes={changes}
         emptyText={mayUpload ? 'This folder is empty. Drop files here or add them with New.' : 'This folder is empty.'}
       />
     </DropZone>
@@ -158,6 +165,7 @@ function Open({ space, id }: { space: Space; id: string }) {
     <>
       {loading && <Loading as="detail">Loading document…</Loading>}
       <ReadError space={space} error={error} name="File" />
+      {!data && !loading && <UnsavedText space={space} id={id} />}
       {data && (
         <>
           <nav>

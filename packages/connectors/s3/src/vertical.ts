@@ -2,7 +2,8 @@ import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors
 import { S3_CONNECTOR } from './declaration.js';
 import { probeS3Secret } from './connection.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
-import { bindS3Context, checkS3FoldersContext, dispatchS3Context, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck, type S3SyncConfig } from './files.js';
+import { bindS3Context, checkS3FoldersContext, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck, type S3SyncConfig } from './files.js';
+import { dispatchS3Context } from './items.js';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
 export const S3_VERTICAL_PROVIDER = S3_CONNECTOR.provider;
@@ -36,7 +37,8 @@ export function s3ConnectorDefinition(config: S3SyncConfig): ConnectorDefinition
       const result = await syncS3Context(ctx, config);
       return { landed: result.changes, more: !result.complete };
     },
-    dispatch: (ctx, event) => dispatchS3Context(ctx, event, config),
+    // Answers `{ more }` when the request has to be delivered again: the app's wrapper reads it.
+    dispatch: (ctx, event) => dispatchS3Context(ctx, event, config) as Promise<unknown> as Promise<void>,
   };
 }
 

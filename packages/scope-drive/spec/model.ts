@@ -512,6 +512,46 @@ export type SourceSignIn = z.infer<typeof sourceSignIn>;
 export const sourceSignInMark = sourceSignIn.extend({ connectionId: z.string(), needed: z.literal(true) });
 
 /**
+ * A rename, move, delete or new folder a person asked for in a space whose files live at a source.
+ * The space shows it once the source has made it. `sending` with an `error`: the storage failed to
+ * answer or to do it, and it is being tried again.
+ */
+export const sourceChange = z.object({
+  id: z.string(),
+  op: z.enum(['create-folder', 'rename', 'move', 'delete']),
+  kind: z.enum(['file', 'folder']),
+  /** The file or folder; null for one that is to be made. */
+  entityId: z.string().nullable(),
+  parentId: z.string(),
+  toParentId: z.string().nullable(),
+  name: z.string(),
+  newName: z.string().nullable(),
+  at: z.string(),
+  state: z.enum(['sending', 'failed']),
+  error: z.string().nullable(),
+  /** The name is taken at the source: another one would do. */
+  taken: z.boolean(),
+  canRetry: z.boolean(),
+});
+export type SourceChange = z.infer<typeof sourceChange>;
+/**
+ * Said by a caller that has shown a person what a delete in a connected space takes away, and got
+ * their yes. Without it such a delete is refused, whoever asks: it can't be undone. Canopy's own
+ * trash needs none. The assistant's endpoint never passes it on (`assistant-mcp.ts`).
+ */
+export const CONFIRM_ARG = 'confirm';
+export const DELETE_CONFIRMED = 'delete-for-good';
+const confirmed = { [CONFIRM_ARG]: z.literal(DELETE_CONFIRMED).optional() };
+const PERSON_DELETES = 'In a space connected to its own storage this is refused: a delete there is for good, so a person has to make it in Canopy.';
+
+/**
+ * `change`: the space's files live at a source, and this was sent on to it. The row is as it was: it
+ * changes once the source has made the change.
+ */
+const changedFile = driveEntities.file.fields.extend({ change: sourceChange.optional() });
+const changedFolder = driveEntities.folder.fields.extend({ change: sourceChange.optional() });
+
+/**
  * Where one folder of a connected space stands against its source: `checking` while a check asked
  * for is under way, then `checked` (or `failed`, with the source's reason) and when.
  */
@@ -565,7 +605,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** Ask the space's S3 bucket to delete, move or create items under a folder the caller may write. */
   'drive/request-s3-change': {
     summary: 'Delete, move or create items in the S3 bucket', permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
-    input: z.object({ folderId: z.string(), request: s3ItemsRequest }),
+    input: z.object({ folderId: z.string(), request: s3ItemsRequest, ...confirmed }),
+    mcp: { description: 'Move items or create a folder in the S3 bucket. `delete` is refused here: it is for good, so a person has to make it in Canopy.' },
     output: z.object({ id: z.string(), request: s3ItemsRequest }),
     http: { method: 'POST', path: '/folders/{folderId}/s3-change' },
     emits: { entity: 'folder', entityIdFrom: 'id', type: 's3.items-requested', schemaVersion: 1, piiClass: 'none', payload: ['request'] },
@@ -573,7 +614,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$|change:)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -761,7 +802,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Create a folder inside another',
     permission: { key: 'drive:write', entity: 'folder', idFrom: 'parentId' },
     input: z.object({ parentId: z.string(), name: segment }),
-    output: driveEntities.folder.fields,
+    output: changedFolder,
     http: { method: 'POST', path: '/folders/{parentId}/folders' },
     emits: {
       entity: 'folder',
@@ -900,7 +941,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Rename a file',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({ fileId: z.string(), name: segment }),
-    output: driveEntities.file.fields,
+    output: changedFile,
     http: { method: 'PATCH', path: '/files/{fileId}' },
     patchException: 'A rename is a single-field command: the new name is the change, so there is no field bag to leave optional.',
     emits: {
@@ -927,7 +968,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Rename a folder and re-derive the paths beneath it',
     permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
     input: z.object({ folderId: z.string(), name: segment }),
-    output: driveEntities.folder.fields,
+    output: changedFolder,
     http: { method: 'PATCH', path: '/folders/{folderId}' },
     patchException: 'A rename is a single-field command: the new name is the change, so there is no field bag to leave optional.',
     emits: {
@@ -983,7 +1024,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       checks: ['drive:write'],
     },
     input: z.object({ fileId: z.string(), folderId: z.string() }),
-    output: driveEntities.file.fields,
+    output: changedFile,
     http: { method: 'POST', path: '/files/{fileId}/move' },
     emits: {
       entity: 'file',
@@ -1014,7 +1055,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       checks: ['drive:write'],
     },
     input: z.object({ folderId: z.string(), parentId: z.string() }),
-    output: driveEntities.folder.fields,
+    output: changedFolder,
     http: { method: 'POST', path: '/folders/{folderId}/move' },
     emits: {
       entity: 'folder',
@@ -1026,11 +1067,57 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     },
   },
 
+  /**
+   * Delete a folder and all in it, in a space whose files live at a source that can. There is no such
+   * thing for a folder that lives here: its files are trashed one by one.
+   */
+  'drive/delete-folder': {
+    summary: 'Delete a folder from the storage the space is connected to',
+    mcp: { description: 'Delete a folder with all in it. ' + PERSON_DELETES },
+    permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
+    input: z.object({ folderId: z.string(), ...confirmed }),
+    output: z.object({ id: z.string(), change: sourceChange }),
+    http: { method: 'DELETE', path: '/folders/{folderId}' },
+    emits: { entity: 'folder', entityIdFrom: 'id', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['id'] },
+  },
+  /** What a folder holds at any depth, as a person is told before they move or delete it. */
+  'drive/folder-contents': {
+    summary: 'Count what a folder holds',
+    permission: { key: 'drive:read', entity: 'folder', idFrom: 'folderId' },
+    input: z.object({ folderId: z.string() }),
+    output: z.object({
+      files: z.number().int(), folders: z.number().int(),
+      /** Files Canopy holds a copy of. */
+      copies: z.number().int(),
+      /** Files and empty folders: what a source's limit counts. */
+      objects: z.number().int(),
+    }),
+    http: { method: 'GET', path: '/folders/{folderId}/contents' },
+  },
+  /** The changes on their way to the space's source, and the failed ones nobody has answered yet. */
+  'drive/source-changes': {
+    summary: 'List changes on their way to the space\'s source',
+    permission: { key: 'drive:read', entity: 'folder', resolved: 'each change by the file or folder it is about; a reason naming a folder the caller cannot read is left out' },
+    input: z.object({}),
+    output: z.object({ changes: z.array(sourceChange) }),
+    http: { method: 'GET', path: '/source/changes' },
+  },
+  /** Try a failed change again, under another name where one is given, or put it away. */
+  'drive/answer-source-change': {
+    summary: 'Try a failed change again, or put it away',
+    permission: { key: 'drive:write', entity: 'folder', resolved: 'the file or folder the change is about; a retry is checked like the change itself' },
+    input: z.object({ changeId: z.string(), answer: z.enum(['retry', 'dismiss']), name: segment.optional(), ...confirmed }),
+    mcp: { description: 'Try a failed rename, move or new folder in a connected space again, or put a failed change away. Trying a delete again is refused: a person has to do that in Canopy.' },
+    output: z.object({ change: sourceChange.nullable() }),
+    http: { method: 'POST', path: '/source/changes/{changeId}' },
+  },
+
   'drive/trash-file': {
-    summary: 'Move a file to the trash',
+    summary: 'Move a file to the trash; in a space connected to its own storage, delete it there for good',
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
-    input: z.object({ fileId: z.string() }),
-    output: driveEntities.file.fields,
+    input: z.object({ fileId: z.string(), ...confirmed }),
+    mcp: { description: 'Move a file to the trash, from which it can be restored. ' + PERSON_DELETES },
+    output: changedFile,
     http: { method: 'DELETE', path: '/files/{fileId}' },
     emits: {
       entity: 'file',

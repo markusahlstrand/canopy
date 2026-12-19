@@ -125,9 +125,14 @@ export interface S3Client {
    * `ifMatch`: only over the object with this ETag, on a server that honours it on a PUT. Not all do.
    */
   put(key: string, body: Uint8Array, opts?: { contentType?: string; ifNoneMatch?: boolean; ifMatch?: string; meta?: Record<string, string> }): Promise<{ etag: string | null }>;
-  /** `size`: the source's, to find the copy by when the answer does not say that it was made. */
-  copy(from: string, to: string, size: number): Promise<void>;
-  delete(key: string): Promise<void>;
+  /**
+   * `size`: the source's, to find the copy by when the answer does not say that it was made.
+   * `ifNoneMatch` makes it create-only, on a server that honours it on a copy. Not all do.
+   * Answers the copy's ETag, which is not the source's for one uploaded in parts, where it is given.
+   */
+  copy(from: string, to: string, size: number, opts?: { ifNoneMatch?: boolean }): Promise<string | null>;
+  /** `ifMatch`: only the object with this ETag, on a server that honours it on a DELETE. Not all do. */
+  delete(key: string, ifMatch?: string): Promise<void>;
 }
 
 const unquote = (etag: string) => etag.replace(/^(W\/)?"|"$/g, '');
@@ -329,22 +334,24 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       throw new NotStorageError(res.status);
     },
 
-    async copy(from, to, size) {
-      const res = await send('PUT', to, { headers: { 'x-amz-copy-source': `/${encodeRfc3986(config.bucket)}/${encodePath(from)}` } });
+    async copy(from, to, size, o = {}) {
+      const res = await send('PUT', to, { headers: { 'x-amz-copy-source': `/${encodeRfc3986(config.bucket)}/${encodePath(from)}`, ...(o.ifNoneMatch ? { 'if-none-match': '*' } : {}) } });
       if (!res.ok) throw await failure(res, 'PUT');
       // CopyObject can answer 200 and still have failed: the error is in the body.
       const body = await res.text();
       if (/<Error[\s>]/.test(body)) throw s3ErrorOf(500, body) ?? new S3Error(500, 'InternalError', 'The storage could not copy the object (InternalError).');
-      if (/<CopyObjectResult[\s/>]/.test(body)) return;
-      if ((await listed(to))?.size !== size) throw new NotStorageError(res.status);
+      if (/<CopyObjectResult[\s/>]/.test(body)) return unquote((/<ETag>([^<]*)<\/ETag>/.exec(body)?.[1] ?? '').replace(/&quot;|&#34;/g, '"')) || null;
+      const copy = await listed(to);
+      if (copy?.size !== size) throw new NotStorageError(res.status);
+      return copy.etag || null;
     },
 
-    async delete(key) {
-      const res = await send('DELETE', key);
+    async delete(key, ifMatch) {
+      const res = await send('DELETE', key, ifMatch ? { headers: { 'if-match': `"${ifMatch}"` } } : {});
       // S3 answers 204 for a key that was never there, so a repeat is harmless.
       if (res.status === 204) return;
       if (res.ok) {
-        if (await listed(key)) throw new NotStorageError(res.status);
+        if ((await listed(key)) && (await client.head(key))) throw new NotStorageError(res.status);
         return;
       }
       const e = await failure(res, 'DELETE');

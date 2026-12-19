@@ -7,6 +7,7 @@ import { Access } from './access';
 import { SourceNote } from './source';
 import { Actions } from './actions';
 import { abilities } from './abilities';
+import { ChangeStatus, useChanges } from './changes';
 import { timestamp } from './display';
 import { createContext, useContext, useRef, useState } from 'react';
 import { getSpaceSettings, versionContentUrl } from '../../api';
@@ -341,6 +342,9 @@ export function FileIntro({ space, file, canWrite }: Props) {
   const fileId = file.id;
   const details = useRead(space, reads.fileDetails({ fileId }));
   const source = useRead(space, reads.getSource());
+  const connection = source.data?.source ?? null;
+  const can = abilities({ known: !source.error && !!source.data, canWrite, connection });
+  const changes = useChanges(space, !!connection);
   return (
     <>
       <div className="tools">
@@ -357,9 +361,8 @@ export function FileIntro({ space, file, canWrite }: Props) {
         send={details.data?.send}
       />
       <ReadError name="Source" space={space} error={source.error} />
-      {abilities({ known: !source.error && !!source.data, canWrite, connection: source.data?.source ?? null }).rename && (
-        <Actions item={file} space={space} />
-      )}
+      {connection && <ChangeStatus space={space} changes={changes} can={can} only={fileId} />}
+      <Actions item={file} space={space} can={can} busy={changes.busy(fileId)} />
     </>
   );
 }

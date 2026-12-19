@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
-import { FolderInput, FolderPlus, MoreHorizontal, Pencil, Trash2, Upload as UploadIcon, Users } from 'lucide-react';
-import { ROOT_FOLDER_ID as root } from '../../api';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Download, FolderInput, FolderPlus, MoreHorizontal, Pencil, Trash2, Upload as UploadIcon, Users } from 'lucide-react';
+import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
+import { ROOT_FOLDER_ID as root, versionContentUrl } from '../../api';
 import { reads, useRead, type Space } from '../data';
 import { Confirm, ReadError, SidePanel } from '../ui';
 import { useLeaveWarning } from '../unsaved';
@@ -11,26 +12,38 @@ import { base, url } from './links';
 import { Menu, type MenuItem } from './menu';
 import { AccessPanel } from './access';
 import { useUploads, type Connection } from './uploads';
+import { useUnsavedText } from './drafts';
+import { useContents, useFolderLimit } from './changes';
+import type { Abilities } from './abilities';
+import type { DriveClient } from '../api.generated';
 
 export type Item =
   | { id: string; name: string; parent_id: string; path: string }
-  | { id: string; name: string; folder_id: string };
+  // The version is Canopy's copy of it: none where the content is only at the space's source.
+  | { id: string; name: string; folder_id: string; current_version_id?: string | null };
 export const parentOf = (item: Item) => ('folder_id' in item ? item.folder_id : item.parent_id);
-type Props = { space: Space; item: Item };
+const sr = (text: string) => <span className="sr-only">{text}</span>;
+const icon = { size: 16, 'aria-hidden': true } as const;
+/** What taking something away is called: the trash is Canopy's own, and a source has none of ours. */
+export const trashLabel = (can: Abilities) => (can.elsewhere ? 'Delete' : 'Move to trash');
+type Props = { space: Space; item: Item; can: Abilities };
 function Destination({
   space,
   items,
+  can,
   busy,
   move,
 }: {
   space: Space;
   items: Item[];
+  can: Abilities;
   busy: boolean;
   move: (id: string, path: string) => void;
 }) {
   const [id, open] = useState(root);
   const { data, error } = useRead(space, reads.getFolder({ folderId: id }));
   const what = items.length === 1 ? items[0]!.name : `${items.length} items`;
+  const limit = useFolderLimit(space, items, can, 'moved');
   return (
     <div className="editor">
       <ReadError name="Destination" space={space} error={error} />
@@ -55,9 +68,10 @@ function Destination({
             }
           </Pages>
           <small>Access inherited from the current folder will change to the destination’s access.</small>
+          {limit.note}
           <wa-button
             variant="brand"
-            disabled={busy || items.every((item) => parentOf(item) === id) || !data.canWrite || !!error}
+            disabled={busy || limit.stop || items.every((item) => parentOf(item) === id) || !data.canWrite || !!error}
             onClick={() => move(id, data.path)}
           >
             Move here
@@ -93,9 +107,30 @@ export function useDialog() {
     },
   };
 }
-function Name({ space, item, mode, close }: Props & { mode: 'new' | 'rename'; close: () => void }) {
-  const file = 'folder_id' in item;
-  const initial = mode === 'new' ? '' : item.name;
+/** One name, typed and saved. `save` may ask for the same name again: nothing here says it must be new. */
+export function Name({
+  space,
+  title,
+  where,
+  label,
+  initial,
+  confirm,
+  note,
+  stop = false,
+  save,
+  close,
+}: {
+  space: Space;
+  title: string;
+  where: string;
+  label: string;
+  initial: string;
+  confirm: string;
+  note?: ReactNode;
+  stop?: boolean;
+  save: (client: DriveClient, name: string) => Promise<unknown>;
+  close: () => void;
+}) {
   const [text, set] = useState(initial);
   const input = useRef<HTMLInputElement>(null);
   const { run, busy, status } = useWrite(space);
@@ -105,45 +140,53 @@ function Name({ space, item, mode, close }: Props & { mode: 'new' | 'rename'; cl
     const t = setTimeout(() => input.current?.select(), 0);
     return () => clearTimeout(t);
   }, []);
-  function save() {
+  function submit() {
     const name = text.trim();
-    if (!name || busy) return;
-    void run(
-      [mode, name],
-      (c) =>
-        mode === 'new'
-          ? c.createFolder({ parentId: item.id, name })
-          : file
-            ? c.renameFile({ fileId: item.id, name })
-            : c.renameFolder({ folderId: item.id, name }),
-      close,
-    );
+    if (!name || busy || stop) return;
+    void run([title, name], (c) => save(c, name), close);
   }
   return (
-    <SidePanel title={mode === 'new' ? 'New folder' : file ? 'Rename file' : 'Rename folder'} onClose={busy ? noop : close}>
-      <small>
-        {space.site.name} / {file ? item.name : item.path}
-      </small>
+    <SidePanel title={title} onClose={busy ? noop : close}>
+      <small>{where}</small>
       <form
         className="editor"
         onSubmit={(e) => {
           e.preventDefault();
-          save();
+          submit();
         }}
       >
         <label>
-          {mode === 'new' ? 'Folder name' : 'Name'}
+          {label}
           <input ref={input} disabled={busy} value={text} onChange={(e) => set(e.target.value)} />
         </label>
-        <wa-button variant="brand" disabled={busy || !text.trim()} onClick={save}>
-          {mode === 'new' ? 'Create folder' : 'Save name'}
+        {note}
+        <wa-button variant="brand" disabled={busy || stop || !text.trim()} onClick={submit}>
+          {confirm}
         </wa-button>
       </form>
       {status}
     </SidePanel>
   );
 }
-function Move({ space, item, close }: Props & { close: () => void }) {
+function Rename({ space, item, can, close }: Props & { close: () => void }) {
+  const file = 'folder_id' in item;
+  const limit = useFolderLimit(space, [item], can, 'renamed');
+  return (
+    <Name
+      space={space}
+      title={file ? 'Rename file' : 'Rename folder'}
+      where={`${space.site.name} / ${file ? item.name : item.path}`}
+      label="Name"
+      initial={item.name}
+      confirm="Save name"
+      note={limit.note}
+      stop={limit.stop}
+      save={(c, name) => (file ? c.renameFile({ fileId: item.id, name }) : c.renameFolder({ folderId: item.id, name }))}
+      close={close}
+    />
+  );
+}
+function Move({ space, item, can, close }: Props & { close: () => void }) {
   const file = 'folder_id' in item;
   const { run, busy, status } = useWrite(space);
   return (
@@ -151,6 +194,7 @@ function Move({ space, item, close }: Props & { close: () => void }) {
       <Destination
         space={space}
         items={[item]}
+        can={can}
         busy={busy}
         move={(target) =>
           run(
@@ -165,7 +209,17 @@ function Move({ space, item, close }: Props & { close: () => void }) {
     </SidePanel>
   );
 }
-function Trash({ space, item, close }: Props & { close: () => void }) {
+/** A page about something that is gone, or on its way out, goes to the folder it was in. */
+function leave(space: Space, item: Item) {
+  const params = new URLSearchParams(location.search);
+  if (
+    location.pathname === base &&
+    params.get('space') === space.site.slug &&
+    params.get('folder_id' in item ? 'file' : 'folder') === item.id
+  )
+    navigate(url(space, 'folder', parentOf(item)));
+}
+function Trash({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
   const { run, busy, status } = useWrite(space);
   if (!('folder_id' in item)) return null;
   return (
@@ -179,9 +233,7 @@ function Trash({ space, item, close }: Props & { close: () => void }) {
           'Trash',
           (c) => c.trashFile({ fileId: item.id }),
           () => {
-            const params = new URLSearchParams(location.search);
-            if (location.pathname === base && params.get('space') === space.site.slug && params.get('file') === item.id)
-              navigate(url(space, 'folder', item.folder_id));
+            leave(space, item);
             close();
           },
         )
@@ -195,11 +247,93 @@ function Trash({ space, item, close }: Props & { close: () => void }) {
   );
 }
 type Bulk = { space: Space; items: Item[]; close: () => void };
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
+/**
+ * Before files and folders are deleted at the space's source: that it is for good, what goes with a folder,
+ * and what Canopy's trash keeps, which is only what Canopy holds a copy of.
+ */
+export function Delete({
+  space,
+  items,
+  busy = false,
+  status,
+  close,
+  confirm,
+}: Bulk & { busy?: boolean; status?: ReactNode; confirm: () => void }) {
+  const folders = items.filter((item) => !('folder_id' in item));
+  const { counting, data, error } = useContents(
+    space,
+    folders.map((folder) => folder.id),
+  );
+  const sum = (key: 'files' | 'folders' | 'copies') => (data ?? []).reduce((total, held) => total + held[key], 0);
+  const inside = [sum('files') && count(sum('files'), 'file'), sum('folders') && count(sum('folders'), 'folder')].filter(Boolean);
+  const files = items.length - folders.length + sum('files');
+  const copies = items.filter((item) => 'folder_id' in item && item.current_version_id).length + sum('copies');
+  const one = items.length === 1;
+  const what = one ? `“${items[0]!.name}”` : count(items.length, 'item');
+  return (
+    <Confirm
+      title={`Delete ${what}`}
+      confirm="Delete from the storage"
+      disabled={busy || !data}
+      onClose={busy ? noop : close}
+      onConfirm={() => !busy && data && confirm()}
+    >
+      <p>
+        Delete {what} from the storage {space.site.name} is connected to?{' '}
+        {inside.length > 0 &&
+          `${folders.length === 1 ? (one ? 'It holds' : 'The folder holds') : 'The folders hold'} ${inside.join(' and ')}, deleted with ${folders.length === 1 ? 'it' : 'them'}. `}
+        {one ? 'It is' : 'They are'} removed there, and can’t be restored from Canopy’s trash.
+      </p>
+      {counting && <p role="status">Counting what is in {folders.length === 1 ? 'the folder' : 'the folders'}…</p>}
+      {error && <p role="alert">{error}</p>}
+      {data && files > 0 && (
+        <p>
+          {copies === 0
+            ? 'Canopy holds no copy, so nothing is kept.'
+            : copies === files
+              ? `Canopy’s own ${files === 1 ? 'copy goes' : 'copies go'} to the trash, where you can download ${files === 1 ? 'it' : 'them'} for at least 30 days.`
+              : `Canopy holds a copy of ${copies} of the ${files} files. ${copies === 1 ? 'It goes' : 'Those go'} to the trash, where you can download ${copies === 1 ? 'it' : 'them'} for at least 30 days. Nothing is kept of the rest.`}
+        </p>
+      )}
+      {status}
+    </Confirm>
+  );
+}
+/** Only after {@link Delete} has asked: this is the person's yes. */
+export const deleteForGood = (client: DriveClient, item: Item) =>
+  'folder_id' in item
+    ? client.trashFile({ fileId: item.id, confirm: DELETE_CONFIRMED })
+    : client.deleteFolder({ folderId: item.id, confirm: DELETE_CONFIRMED });
+function DeleteOne({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
+  const { run, busy, status } = useWrite(space);
+  const unsaved = useUnsavedText(space, item.id).texts.length > 0;
+  return (
+    <Delete
+      space={space}
+      items={[item]}
+      busy={busy}
+      status={status}
+      close={close}
+      confirm={() =>
+        void run(
+          'Delete',
+          (c) => deleteForGood(c, item),
+          () => {
+            // The file's page stays while it holds text that was never saved.
+            if (!unsaved) leave(space, item);
+            close();
+          },
+        )
+      }
+    />
+  );
+}
 /** Where to move a selection. The move itself is the list's: it outlives this panel and says how it went. */
-export function MoveMany({ space, items, close, move }: Bulk & { move: (id: string, path: string) => void }) {
+export function MoveMany({ space, items, can, close, move }: Bulk & { can: Abilities; move: (id: string, path: string) => void }) {
   return (
     <SidePanel title={`Move ${items.length} items`} onClose={close}>
-      <Destination space={space} items={items} busy={false} move={move} />
+      <Destination space={space} items={items} can={can} busy={false} move={move} />
     </SidePanel>
   );
 }
@@ -212,18 +346,32 @@ export function TrashMany({ space, items, close, trash }: Bulk & { trash: () => 
     </Confirm>
   );
 }
-function Bin({ space, close }: { space: Space; close: () => void }) {
+/** The trash holds a file from a source under a name that leaves its own free. */
+const trashedName = (file: { id: string; name: string }) => file.name.split(` (removed ${file.id})`)[0]!;
+function Bin({ space, elsewhere, close }: { space: Space; elsewhere: boolean; close: () => void }) {
   const { run, busy, status } = useWrite(space);
   return (
     <SidePanel title="Trash" onClose={busy ? noop : close}>
-      <small>Files moved to trash in {space.site.name}</small>
+      <small>
+        {elsewhere
+          ? `Canopy’s own copies of files deleted from the storage ${space.site.name} is connected to. They are not put back there: download one to keep it.`
+          : `Files moved to trash in ${space.site.name}`}
+      </small>
       <Pages space={space} label="trashed files" query={reads.listTrash({ limit: 30 })}>
         {(f) => (
           <div key={f.id} className="row">
-            <span className="grow">{f.name}</span>
-            <wa-button disabled={busy} onClick={() => run(['restore', f.id], (c) => c.restoreFile({ fileId: f.id }))}>
-              Restore
-            </wa-button>
+            <span className="grow">{trashedName(f)}</span>
+            {!elsewhere ? (
+              <wa-button disabled={busy} onClick={() => run(['restore', f.id], (c) => c.restoreFile({ fileId: f.id }))}>
+                Restore
+              </wa-button>
+            ) : (
+              f.current_version_id && (
+                <a href={versionContentUrl(f.id, f.current_version_id, space.site.slug)} download={trashedName(f)}>
+                  <Download {...icon} /> Download{sr(' ' + trashedName(f))}
+                </a>
+              )
+            )}
           </div>
         )}
       </Pages>
@@ -231,27 +379,48 @@ function Bin({ space, close }: { space: Space; close: () => void }) {
     </SidePanel>
   );
 }
-export function Dialogs({ space, item, mode, close }: Props & { mode: Mode; close: () => void }) {
-  if (mode === 'new' || mode === 'rename') return <Name space={space} item={item} mode={mode} close={close} />;
-  if (mode === 'move') return <Move space={space} item={item} close={close} />;
-  if (mode === 'trash') return <Trash space={space} item={item} close={close} />;
-  if (mode === 'bin') return <Bin space={space} close={close} />;
+export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode; close: () => void }) {
+  if (mode === 'new')
+    return (
+      <Name
+        space={space}
+        title="New folder"
+        where={`${space.site.name} / ${'path' in item ? item.path : item.name}`}
+        label="Folder name"
+        initial=""
+        confirm="Create folder"
+        save={(c, name) => c.createFolder({ parentId: item.id, name })}
+        close={close}
+      />
+    );
+  if (mode === 'rename') return <Rename space={space} item={item} can={can} close={close} />;
+  if (mode === 'move') return <Move space={space} item={item} can={can} close={close} />;
+  if (mode === 'trash')
+    return can.elsewhere ? (
+      <DeleteOne space={space} item={item} close={close} />
+    ) : (
+      <Trash space={space} item={item} close={close} />
+    );
+  if (mode === 'bin') return <Bin space={space} elsewhere={can.elsewhere} close={close} />;
   // A file has its folder's access, so that is what the panel is about.
   if (mode === 'access')
     return <AccessPanel space={space} id={'folder_id' in item ? item.folder_id : item.id} onClose={close} />;
   return null;
 }
-const sr = (text: string) => <span className="sr-only">{text}</span>;
-const icon = { size: 16, 'aria-hidden': true } as const;
 
+/** Rename, move and delete, each where it can be done. Not while the source is still making the last one. */
+export const changeItems = (can: Abilities, file: boolean, busy: boolean): MenuItem[] => [
+  ...(can.rename ? [{ value: 'rename', label: 'Rename', icon: <Pencil {...icon} />, disabled: busy }] : []),
+  ...(can.move ? [{ value: 'move', label: 'Move', icon: <FolderInput {...icon} />, disabled: busy }] : []),
+  ...((file ? can.trash : can.trashFolder)
+    ? [{ value: 'trash', label: trashLabel(can), icon: <Trash2 {...icon} />, disabled: busy }]
+    : []),
+];
 /** The file page's menu: rename, move and trash for a file in a space that takes writes. */
-export function Actions({ space, item }: Props) {
+export function Actions({ space, item, can, busy }: Props & { busy: boolean }) {
   const dialog = useDialog();
-  const items: MenuItem[] = [
-    { value: 'rename', label: 'Rename', icon: <Pencil {...icon} /> },
-    { value: 'move', label: 'Move', icon: <FolderInput {...icon} /> },
-    { value: 'trash', label: 'Move to trash', icon: <Trash2 {...icon} /> },
-  ];
+  const items = changeItems(can, true, busy);
+  if (!items.length) return null;
   return (
     <>
       <div className="file-actions">
@@ -259,7 +428,7 @@ export function Actions({ space, item }: Props) {
           Actions
         </Menu>
       </div>
-      <Dialogs space={space} item={item} mode={dialog.mode} close={dialog.close} />
+      <Dialogs space={space} item={item} can={can} mode={dialog.mode} close={dialog.close} />
     </>
   );
 }
@@ -273,36 +442,32 @@ export function FolderTools({
   folder,
   name,
   root: isRoot,
-  mayFolder,
+  can,
+  busy: changing,
   upload,
-  mayEdit,
   mayTrash,
 }: {
   space: Space;
   folder: Folder;
   name: string;
   root: boolean;
-  mayFolder: boolean;
+  can: Abilities;
+  /** The folder itself is being changed at its source. */
+  busy: boolean;
   /** Present where files may be uploaded; the connection is the one the folder was opened with. */
   upload?: { connection: Connection };
-  mayEdit: boolean;
   mayTrash: boolean;
 }) {
   const dialog = useDialog();
   const { busy, send } = useUploads();
   const picker = useRef<HTMLInputElement>(null);
   const folderItems: MenuItem[] = [
-    ...(mayEdit && !isRoot
-      ? [
-          { value: 'rename', label: 'Rename', icon: <Pencil {...icon} /> },
-          { value: 'move', label: 'Move', icon: <FolderInput {...icon} /> },
-        ]
-      : []),
+    ...(isRoot ? [] : changeItems(can, false, changing)),
     { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> },
     ...(mayTrash && isRoot ? [{ value: 'bin', label: 'View trash', icon: <Trash2 {...icon} /> }] : []),
   ];
   const newItems: MenuItem[] = [
-    ...(mayFolder ? [{ value: 'new', label: 'New folder', icon: <FolderPlus {...icon} /> }] : []),
+    ...(can.create ? [{ value: 'new', label: 'New folder', icon: <FolderPlus {...icon} /> }] : []),
     ...(upload ? [{ value: 'upload', label: 'Upload files', icon: <UploadIcon {...icon} />, disabled: busy }] : []),
   ];
   return (
@@ -333,7 +498,7 @@ export function FolderTools({
           }}
         />
       )}
-      <Dialogs space={space} item={folder} mode={dialog.mode} close={dialog.close} />
+      <Dialogs space={space} item={folder} can={can} mode={dialog.mode} close={dialog.close} />
     </>
   );
 }
