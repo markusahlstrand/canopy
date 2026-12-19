@@ -1,2 +1,4 @@
-if (/^\/v2(\/|$)/.test(location.pathname)) void import('./v2/main');
-else void import('./v1');
+import { stopped, watchPage } from './updated';
+
+watchPage();
+void (/^\/v2(\/|$)/.test(location.pathname) ? import('./v2/main') : import('./v1')).catch(stopped);
