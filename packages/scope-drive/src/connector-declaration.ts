@@ -1,0 +1,133 @@
+/**
+ * What a file source's connector declares about itself, and the one way to ask.
+ *
+ * Shared code never asks "is this a3doc?": it asks the space's OWN source, here. Each connector's
+ * package exports its declaration as plain data (`declaration.ts`), and the app hands them all over
+ * in one list. This package imports no connector, so adding one changes nothing here.
+ *
+ * A source nobody declared takes nothing, can do nothing and starts restricted. Every sentence a
+ * person can read is about the space's own source.
+ *
+ * No imports: the browser loads this too (`@canopy/scope-drive/connectors`).
+ */
+export interface ConnectorDeclaration {
+  /** The provider id its connections carry. */
+  readonly provider: string;
+  /** What the source is called in a sentence. */
+  readonly name: string;
+  /** What it is called on a screen with little room. */
+  readonly label: string;
+  /**
+   * `storage`: the space's files live there. `inflow`: it hands files in and the space owns them.
+   * What the connector is, not what a space does with it: until #514 lands an inflow in a folder,
+   * every connected space mirrors its source whole.
+   */
+  readonly kind: 'storage' | 'inflow';
+  /** Whether what it brings is for the space's owners alone at first. Nothing acts on it before restricted folders exist (#514). */
+  readonly restricted: boolean;
+  /** How a new file or version reaches the source. Null: it takes nothing from a space. */
+  readonly uploads: null | {
+    /**
+     * `with-version`: `drive/record-version` asks for it itself, in the version's own transaction.
+     * `after-version`: whoever wrote the version asks next, with `drive/send-source-file`.
+     */
+    readonly when: 'with-version' | 'after-version';
+    /** Whether a document the source already holds can be given newer content. */
+    readonly newVersions: boolean;
+    /** Whether one document can be filed in several folders at once. */
+    readonly alsoIn: boolean;
+    /** Whether a folder made here for an upload is taken up by the source's own folder at that path. */
+    readonly adoptsFolders: boolean;
+    /**
+     * Keep new names composed (NFC), and find a file by either form: macOS may send `é` as two
+     * characters, and a bucket would hold both as two files that look the same.
+     */
+    readonly composeNames: boolean;
+  };
+  /** What the connector carries out at the source when asked. Not yet what a person is offered: see {@link ROUTED_CHANGES}. */
+  readonly can: Readonly<Record<SourceChange, boolean>>;
+  /**
+   * Whether a file can be opened from the source when Canopy holds no copy of it. A copy may be
+   * dropped only where this is true (#512).
+   */
+  readonly servesAgain: boolean;
+  readonly says: {
+    /** Why something can't be done here; `{what}` is a verb phrase. */
+    readonly cannot: string;
+    /** Why nothing can be uploaded, when the binding says so. */
+    readonly noUploads: string;
+    /** What an empty folder says about how files arrive. */
+    readonly emptyFolder: string;
+  };
+}
+export type SourceChange = 'createFolder' | 'rename' | 'move' | 'delete';
+
+/**
+ * The changes the drive sends on to a source. None yet: its folder, rename, move and delete
+ * operations refuse in every connected space, because doing them only here would leave the space and
+ * its source apart.
+ *
+ * #510 turns one on by routing that operation to the source and setting it true here, in one change.
+ * It is then offered wherever the connector declares it can, and nowhere else.
+ */
+export const ROUTED_CHANGES: Readonly<Record<SourceChange, boolean>> = { createFolder: false, rename: false, move: false, delete: false };
+
+const UNDECLARED: ConnectorDeclaration = {
+  provider: '',
+  name: 'its source',
+  label: 'the source',
+  kind: 'inflow',
+  restricted: true,
+  uploads: null,
+  can: { createFolder: false, rename: false, move: false, delete: false },
+  servesAgain: false,
+  says: {
+    cannot: "This space mirrors a connected source, so you can't {what} here.",
+    noUploads: 'This space mirrors a connected source, so nothing can be uploaded here.',
+    emptyFolder: 'Documents added to this folder at the source appear here.',
+  },
+};
+
+const declared = new Map<string, ConnectorDeclaration>();
+
+/** Called once, with every connector the app has, before anything asks. */
+export function declareConnectors(connectors: readonly ConnectorDeclaration[]): void {
+  for (const connector of connectors) declared.set(connector.provider, connector);
+}
+
+/** What this source's connector declared; one nobody declared takes nothing and can do nothing. */
+export const connectorOf = (provider: string | undefined): ConnectorDeclaration => declared.get(provider ?? '') ?? UNDECLARED;
+
+/** Why `what` (a verb phrase) can't be done in a space with this source. */
+export const cannot = (provider: string, what: string): string => connectorOf(provider).says.cannot.replace('{what}', () => what);
+
+/** What a space's source lets a person do there, before their own access is asked. */
+export interface SourceAbilities extends Readonly<Record<SourceChange, boolean>> {
+  /** Add a file. */
+  readonly upload: boolean;
+  /** Give a file that is already there newer content. */
+  readonly newVersions: boolean;
+  /** File one upload in several folders. */
+  readonly alsoIn: boolean;
+  /** Whether what is added goes on to a source that can't delete it again. */
+  readonly permanent: boolean;
+}
+
+/**
+ * The one question about a space's source: `null` is a space that keeps its files in Canopy, where
+ * the source stands in no one's way. The binding can narrow what the connector declares, never widen
+ * it: `canUpload` is false where this login may only read.
+ */
+export function sourceAbilities(source: { provider: string; canUpload?: boolean } | null): SourceAbilities {
+  if (!source) return { upload: true, newVersions: true, alsoIn: false, permanent: false, createFolder: true, rename: true, move: true, delete: true };
+  const { uploads, can } = connectorOf(source.provider);
+  const upload = !!uploads && source.canUpload === true;
+  const offered = (change: SourceChange) => ROUTED_CHANGES[change] && can[change];
+  return {
+    upload,
+    newVersions: upload && uploads.newVersions,
+    alsoIn: upload && uploads.alsoIn,
+    permanent: upload && !can.delete,
+    createFolder: offered('createFolder'), rename: offered('rename'), move: offered('move'), delete: offered('delete'),
+  };
+}

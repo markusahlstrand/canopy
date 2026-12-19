@@ -1,9 +1,11 @@
 /** What a space's source is doing, in words. Shared by space settings (v1) and Connections (v2). */
 import type { SourceSignIn, SourceStatus, SourceSyncOutcome, SourceSyncReport } from './api';
+import { connectorOf } from './source-abilities';
 
 /** What a source is called to a person. One nobody listed is only "the source", never another connector's name. */
-const labels: Record<string, string> = { 'canopy.a3doc': 'a3doc', 'canopy.qonto': 'Qonto', 'canopy.s3': 'S3', 'canopy.synology': 'Synology NAS', 'canopy.github': 'GitHub repository' };
-export const sourceLabel = (provider: string | undefined) => labels[provider ?? ''] ?? 'the source';
+export const sourceLabel = (provider: string | undefined) => older[provider ?? ''] ?? connectorOf(provider).label;
+/** Sources the older drive had and this one has no connector for. */
+const older: Record<string, string> = { 'canopy.synology': 'Synology NAS', 'canopy.github': 'GitHub repository' };
 
 export const when = (iso: string) => new Date(iso).toLocaleString();
 const documents = (count: number) => `${count} ${count === 1 ? 'document' : 'documents'}`;

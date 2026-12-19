@@ -7,4 +7,5 @@ export * from './sigv4.js';
 export * from './client.js';
 export * from './connection.js';
 export * from './files.js';
+export * from './declaration.js';
 export * from './vertical.js';

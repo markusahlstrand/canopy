@@ -1,10 +1,11 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
+import { S3_CONNECTOR } from './declaration.js';
 import { probeS3Secret, type S3Options } from './connection.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { bindS3Context, checkS3FoldersContext, dispatchS3Context, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck } from './files.js';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
-export const S3_VERTICAL_PROVIDER = 'canopy.s3';
+export const S3_VERTICAL_PROVIDER = S3_CONNECTOR.provider;
 
 /**
  * Hosted definition: credentials, fetch and scope authority come only from the platform.

@@ -20,6 +20,10 @@
       "types": "./dist/src/routes.d.ts",
       "default": "./dist/src/routes.js"
     },
+    "./connectors": {
+      "types": "./dist/src/connector-declaration.d.ts",
+      "default": "./dist/src/connector-declaration.js"
+    },
     "./spec/model": {
       "types": "./dist/spec/model.d.ts",
       "default": "./dist/spec/model.js"

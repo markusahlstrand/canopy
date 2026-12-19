@@ -51,6 +51,7 @@ import { linkedFileId } from './file-links';
 import { CopyFolderLink } from './copy-folder-link';
 import { Sidebar, useSites, type NavId } from './sidebar';
 import { CreateSpaceDialog } from './create-space-dialog';
+import { connectorOf } from './source-abilities';
 import { sourceLabel, SourceSignInBanner, sourceSyncNote } from './source-settings';
 import { FolderFreshness, useFolderFreshness } from './folder-freshness';
 import { followSpace, forgetSourceLink, linkedToSource, openSpace, openSpaceFolder, spaceLabel } from './space-navigation';
@@ -1384,11 +1385,11 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     if (chosen.length === 0) return;
     if (!offline && !linkPending && !linkListingUnavailable) queueUpload(chosen);
   };
-  /** An a3doc space asks which other categories the files go under first; others queue at once. */
+  /** A source that files one document in several folders asks for the others first; the rest queue at once. */
   const queueUpload = (chosen: File[]) => {
     const spaceName = siteList.sites?.find(site => site.current)?.name ?? currentSite() ?? 'This space';
     const destination = [spaceName, ...crumbs.map(crumb => crumb.name)].join('/');
-    if (source?.provider === 'canopy.a3doc') setFiling({ folderId, path: crumbs.map(crumb => crumb.name).join('/') || spaceName, destination, files: chosen });
+    if (connectorOf(source?.provider).uploads?.alsoIn) setFiling({ folderId, path: crumbs.map(crumb => crumb.name).join('/') || spaceName, destination, files: chosen });
     else uploads.enqueue(folderId, destination, chosen);
   };
 
@@ -1453,7 +1454,7 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
     <EmptyList
       icon="folder"
       title={folderId === ROOT_FOLDER_ID ? activeSpaceName ? `${activeSpaceName} is empty` : 'Your drive is empty' : 'This folder is empty'}
-      description={mirrored ? syncNote?.text ?? (source?.provider === 'canopy.qonto' ? "New Qonto transactions and documents appear here." : source?.provider === 'canopy.s3' ? "Files added to this folder in the bucket appear here." : "Documents added to this a3doc folder appear here.") : "Create a folder or upload files to get started."}
+      description={mirrored ? syncNote?.text ?? connectorOf(source?.provider).says.emptyFolder : "Create a folder or upload files to get started."}
       actions={[
         ...(mirrored ? [] : [{ label: 'New folder', onClick: () => setCreating(true) }]),
         ...(canUpload ? [{ label: 'Upload files', onClick: () => uploadRef.current?.click() }] : []),

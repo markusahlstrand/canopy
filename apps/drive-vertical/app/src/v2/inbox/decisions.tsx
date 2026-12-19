@@ -186,7 +186,7 @@ function Details({ row, space }: { row: Proposal; space: Space }) {
           {action}
         </div>
       ))}
-      {row.a3doc && <small>Goes to a3doc. Can’t be undone there.</small>}
+      {row.keptBy && <small>Goes to {row.keptBy}. Can’t be undone there.</small>}
       {row.blocked && (
         <p>
           {row.blocked} <a href={evidence(d.space, d.fileId)}>Open in v1</a>

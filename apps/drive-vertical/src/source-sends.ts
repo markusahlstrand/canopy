@@ -4,7 +4,8 @@
  */
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
 import { isConnectorRefusal } from '@substrat-run/kernel';
-import { BUCKET_SEND_PREFIX, normalFolder, sourceWrites } from '@canopy/scope-drive';
+import { BUCKET_SEND_PREFIX, normalFolder } from '@canopy/scope-drive';
+import { connectorOf } from './connector-list.js';
 
 interface Scope { invoke<T = unknown>(operation: string, input?: unknown): Promise<T> }
 /** `error`: the source's send was refused. The file is in Canopy all the same. */
@@ -14,19 +15,19 @@ export interface Written { id: string; queuedFor?: string }
 
 /**
  * Send a file's new version on to the space's own source. Null when there is nowhere to send it: an
- * ordinary space, or a source that takes nothing. Which source takes what, and how, is the registry
- * in `@canopy/scope-drive` (`source-writes.ts`); a connector is added there and never here.
+ * ordinary space, or a source that takes nothing. Which source takes what, and how, is
+ * each connector's own declaration (`connector-list.ts`); a connector is added there and never here.
  *
  * A send that goes with the version is only ever reported from the version's own answer: the space
  * may have been connected since, and then nothing was asked for.
  */
 export async function sendOnward(scope: Scope, written: Written, alsoIn: string[] = []): Promise<SentOn | null> {
-  if (written.queuedFor && sourceWrites(written.queuedFor).send?.when === 'with-version') return { provider: written.queuedFor, alsoIn: [] };
+  if (written.queuedFor && connectorOf(written.queuedFor).uploads?.when === 'with-version') return { provider: written.queuedFor, alsoIn: [] };
   const { source } = await scope.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source');
-  const send = source && source.canUpload ? sourceWrites(source.provider).send : null;
-  if (!source || send?.when !== 'after-version') return null;
+  const uploads = source && source.canUpload ? connectorOf(source.provider).uploads : null;
+  if (!source || uploads?.when !== 'after-version') return null;
   try {
-    const sent = await scope.invoke<{ alsoIn?: string[] }>(send.operation, { fileId: written.id, ...(send.alsoIn && alsoIn.length ? { alsoIn } : {}) });
+    const sent = await scope.invoke<{ alsoIn?: string[] }>('drive/send-source-file', { fileId: written.id, ...(uploads.alsoIn && alsoIn.length ? { alsoIn } : {}) });
     return { provider: source.provider, alsoIn: sent.alsoIn ?? [] };
   } catch (error) {
     return { provider: source.provider, alsoIn: [], error };

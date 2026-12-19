@@ -18,6 +18,8 @@ const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERA
  * its folders are the connector's own year/month buckets, not anything Qonto can list, so a
  * folder check there runs its ordinary incremental pass, which reads what changed since the last.
  *
+ * What each file source takes and can do is its own declaration, in `connector-list.ts`.
+ *
  * GitHub and Slack are not drive sources: they land conversations into a person's message store
  * (`drive/land-message-changes`), so it has no folders and no folder checks.
  */

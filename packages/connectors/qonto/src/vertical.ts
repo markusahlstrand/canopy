@@ -1,10 +1,11 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
+import { QONTO_CONNECTOR } from './declaration.js';
 import type { QontoSecret } from './client.js';
 import { probeQontoSecret } from './probe.js';
 import { bindQontoContext, syncQontoContext, type QontoSyncOptions } from './sync.js';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
-export const QONTO_VERTICAL_PROVIDER = 'canopy.qonto';
+export const QONTO_VERTICAL_PROVIDER = QONTO_CONNECTOR.provider;
 
 /** Hosted definition: read-only, so it has no events and no dispatch. */
 export function qontoConnectorDefinition(config: Pick<QontoSyncOptions, 'apiBase' | 'now' | 'folderCheckedOperation'> = {}): ConnectorDefinition {

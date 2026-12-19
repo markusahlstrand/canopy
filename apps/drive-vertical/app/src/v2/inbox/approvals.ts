@@ -8,6 +8,8 @@ import {
   type FlowList,
 } from '../../api';
 import { DECIDE_BATCH_LIMIT } from '../../../../src/flow-contract';
+import { sourceAbilities } from '../../source-abilities';
+import { sourceLabel } from '../../source-notes';
 import { createClient, type DriveClient } from '../api.generated';
 
 export type Decision = 'approve' | 'dismiss';
@@ -18,7 +20,8 @@ export type Proposal = {
   graph: FlowGraph;
   delivery: DeliveryView;
   actions: string[];
-  a3doc?: boolean;
+  /** The source that keeps the copy and can't delete it again. */
+  keptBy?: string;
   blocked?: string;
 };
 export type Page = { rows: Proposal[]; errors: string[]; capped: boolean };
@@ -30,7 +33,7 @@ function identity({ space, flowId, fileId, versionId }: DeliveryView) {
 }
 
 // The route supplies templated paths only. Resolve fixed destinations once per
-// folder, including extra a3doc categories, using the destination's access.
+// folder, including the extra ones a document is also filed in, using the destination's access.
 function destinations(list: FlowList) {
   const sources = new Map<string, Promise<Source>>();
   function sourceFor(slug: string) {
@@ -80,19 +83,19 @@ function destinations(list: FlowList) {
         const site = list.spaces.find((s) => s.slug === node.space);
         if (!site) throw Error(unknown);
         const source = await sourceFor(node.space);
-        const external = source?.provider === 'canopy.a3doc' && source.canUpload;
+        const external = source !== undefined && sourceAbilities(source).permanent;
         if (
           source === undefined ||
           external !== site.a3doc ||
-          (external && (!source.connectionId || !source.account || typeof source.folder !== 'string'))
+          (external && (!source?.connectionId || !source.account || typeof source.folder !== 'string'))
         ) {
           throw Error(unknown);
         }
         row.destinations[node.space] = source;
         let target = site.name + ' (' + site.slug + ')';
         if (external) {
-          row.a3doc = true;
-          target += ' · a3doc ' + source.account + ' › ' + (source.folder || 'Account root');
+          row.keptBy = sourceLabel(source?.provider);
+          target += ' · ' + row.keptBy + ' ' + source?.account + ' › ' + (source?.folder || 'Account root');
         }
         if (node.subfolder?.trim() || node.alsoInPaths?.some((p) => p.trim())) {
           dynamic = true;

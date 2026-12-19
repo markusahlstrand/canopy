@@ -590,3 +590,23 @@ it('lists a file whose bytes stay at the source, and stops showing a copy the so
   expect(await w.lastPayload('drive.file-written')).toEqual({ id: listed.entity.entityId, folder_id: expect.any(String), current_version_id: null });
   expect(await get(listed.entity.entityId)).toMatchObject({ file: { id: listed.entity.entityId, current_version_id: null }, version: null });
 });
+
+it('lets a connector nobody declared bring files, and takes nothing and changes nothing for it', async () => {
+  const w = await world();
+  const { entity } = await w.land(w.upsert('doc', 'Tax.txt'));
+  // The binding says it takes uploads; only a declaration can.
+  await w.connect(true, 'connection', 'canopy.invented');
+  const fileId = entity.entityId, root = ROOT_FOLDER_ID;
+  const here = /^This space mirrors a connected source, so/;
+  const refused = async (operation: string, input: unknown) => {
+    const error = await w.human.invoke(operation, input).then(() => null, (e: Error) => e);
+    expect(error?.message, operation).toMatch(here);
+  };
+  await refused('drive/ensure-file', { folderId: root, name: 'New.txt' });
+  await refused('drive/create-folder', { parentId: root, name: 'New' });
+  await refused('drive/ensure-folder-path', { parentId: root, path: 'A/B' });
+  await refused('drive/rename-file', { fileId, name: 'Other.txt' });
+  await refused('drive/trash-file', { fileId });
+  // The source itself still lands.
+  await w.land(w.upsert('second', 'Second.txt'));
+});

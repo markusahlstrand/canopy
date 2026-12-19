@@ -84,7 +84,7 @@ it('checks fixed destinations once per folder and does not hide another flow on 
   expect(page.errors).toEqual(['unavailable · Access refused']);
   expect(folder).toHaveBeenCalledTimes(2);
   expect(source).toHaveBeenCalledTimes(1);
-  expect(page.rows[0]?.a3doc).toBe(true);
+  expect(page.rows[0]?.keptBy).toBe('a3doc');
   expect(page.rows[0]?.actions.join(' ')).toMatch(/June.*Tax/);
 });
 

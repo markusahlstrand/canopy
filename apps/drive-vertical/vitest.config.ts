@@ -20,6 +20,8 @@ export default defineConfig({
           name: 'worker',
           include: ['src/**/*.test.ts', 'test/**/*.test.ts', 'app/src/v2/**/*.test.ts'],
           environment: 'node',
+          // What the worker does at start: hand the drive every connector's declaration.
+          setupFiles: ['src/connector-list.ts'],
         },
       },
       {
