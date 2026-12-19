@@ -274,6 +274,31 @@ test.describe('Uploads', () => {
   });
 });
 
+test.describe('Names in the list', () => {
+  const asked = (log: Awaited<ReturnType<typeof mockDrive>>) =>
+    log.reads.filter((r) => r.operation === 'drive/list-folder').map((r) => r.input.names);
+  test('the server is asked to order by the name shown, better by default', async ({ page }) => {
+    const log = await mockDrive(page);
+    await open(page);
+    await expect(page.getByRole('row', { name: /Kitchen roof/ })).toBeVisible();
+    expect(asked(log)).toEqual(['better']);
+    await page.getByRole('columnheader', { name: 'Modified' }).getByRole('button').click();
+    await expect(page.getByRole('columnheader', { name: 'Modified' })).toHaveAttribute('aria-sort', 'descending');
+    expect(asked(log).at(-1)).toBe('better');
+  });
+
+  test('and by the original name when the person chose to see those', async ({ page }) => {
+    await page.addInitScript(() =>
+      localStorage.setItem('canopy.drive.view', JSON.stringify({ version: 1, layout: 'list', sort: { key: 'name', dir: 'asc' }, names: 'original' })),
+    );
+    const log = await mockDrive(page);
+    await open(page);
+    await expect(page.getByRole('row', { name: /Roof estimate.pdf/ })).toBeVisible();
+    await expect(page.getByRole('row', { name: /Kitchen roof/ })).toContainText('Pinned · Kitchen roof');
+    expect(asked(log)).toEqual(['original']);
+  });
+});
+
 test.describe('Review follow-ups', () => {
   test('who has access stays available when the source cannot be read, and what needs the source does not', async ({ page }) => {
     await mockDrive(page, { sourceRefused: true });

@@ -733,7 +733,12 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/list-folder': {
     summary: 'The files directly inside a folder',
     permission: { key: 'drive:read', entity: 'folder', idFrom: 'folderId' },
-    input: z.object({ folderId: z.string() }),
+    /**
+     * `names`: which name the person sees (`better` is a pin, else Document AI's suggestion, else the file's
+     * own; `original` is the name it arrived with). With it, `sort=name` orders by that name and not by the stored
+     * one, and pages by it too. Without it the order is the stored name, as before.
+     */
+    input: z.object({ folderId: z.string(), names: z.enum(['better', 'original']).optional() }),
     output: driveEntities.file.fields,
     // K-41: a read declares the columns a caller may sort and filter by, and the
     // kernel builds the index behind them. `folder_id` is the filter this read is,
@@ -742,7 +747,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       over: { entity: 'file', sortable: ['name', 'updated_at'], filterable: ['folder_id', 'state'] },
     },
     http: { method: 'GET', path: '/folders/{folderId}/files' },
-    authored: "The derived list pages every file row in the folder; this one returns live files only, so Trash stays out of the listing.",
+    // Authored, not derived: it returns live files only, so Trash stays out of the listing, and it orders by the
+    // shown name when asked to.
   },
 
   'drive/create-folder': {
