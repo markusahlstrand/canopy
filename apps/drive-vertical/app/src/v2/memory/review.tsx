@@ -1,3 +1,4 @@
+import { Identifier } from './identifier';
 import type { KeyboardEvent } from 'react';
 import {
   reviewSections,
@@ -81,7 +82,7 @@ function Proposal({
     <wa-button
       key="accept"
       variant={recommendAccept ? 'brand' : 'neutral'}
-      disabled={disabled || !ready}
+      disabled={disabled || !ready || !!proposal.identifier}
       onClick={() => decide('accept', [proposal])}
     >
       {conflict ? 'Replace current' : 'Accept'}
@@ -144,6 +145,7 @@ function Proposal({
           ))}
         </>
       )}
+      <Identifier space={space} claim={sources?.find(c => c.canWrite && c.reviewToken) ?? proposal} writable={canWrite && !disabled} />
       {proposal.replacementUnavailable && (
         <small>Current evidence unavailable. Acceptance requires readable evidence.</small>
       )}

@@ -1306,6 +1306,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({
       fileId: z.string(),
       edit: z.discriminatedUnion('action', [
+        z.object({ action: z.literal('moveIdentifier'), destination: z.string().min(1),
+          sources: z.array(z.object({ fileId: z.string(), claims: z.array(z.object({
+            id: z.string(), expected: z.string().length(64),
+          })).min(1) })).min(1).max(100) }),
+        z.object({ action: z.literal('reopenIdentifier'), claimId: z.string(), expected: z.string().length(64) }),
         z.object({ action: z.literal('employer'), claimId: z.string(), expected: z.string(), evidence: z.string().nullable(),
           replaceTitles: z.array(z.object({id: z.string(), expected: z.string()})).min(1).optional() }),
         z.object({ action: z.literal('add'), versionId: z.string(), fact: manualFact }),

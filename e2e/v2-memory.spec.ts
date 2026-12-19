@@ -1290,3 +1290,133 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
   await prior.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(prior).toContainText('Reject this title only at Fern Studio');
 });
+
+test('Identifier moves list editable evidence and undo the whole selection', async ({ page }, info) => {
+  const entity = { id: 'p', type: 'Person', name: 'Remy Finch', status: 'accepted' };
+  const holder = { ...entity, id: 'q', name: 'Wren Finch' };
+  let moved = false;
+  let masked = false;
+  const claims = () =>
+    ['Club roster', 'Library form', 'Studio application', 'Workshop registration']
+      .map((fileName, i) => ({
+        id: 'claim' + i,
+        fileId: 'file' + i,
+        fileName,
+        versionId: 'draft',
+        subject: { kind: 'entity', entity },
+        predicate: 'se:personnummer',
+        object: { kind: 'value', valueKind: 'se:personnummer', value: 'synthetic', display: '••••••-••••' },
+        status: 'suggested',
+        validTime: '2025-02-10',
+        ingestTime: '2026-03-10',
+        identifier: { state: 'check', holders: masked ? [] : [holder], canReopen: false },
+        canWrite: i > 0,
+        reviewToken: 'review' + i,
+        editToken: i ? 'edit' + i : undefined,
+        replaces: [],
+        confidence: null,
+        quote: 'Private quote',
+      }))
+      .filter((c) => !moved || !c.canWrite);
+  const capture = async (name: string) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+    if (process.env.MEMORY_SHOTS)
+      await page.screenshot({
+        path: process.env.MEMORY_SHOTS + '/' + info.project.name + '-' + name + '.png',
+        scale: 'css',
+        animations: 'disabled',
+        fullPage: true,
+      });
+  };
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'editor', user: { name: 'Avery Finch' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'library', name: 'Library', icon: 'folder' }] }));
+  await page.route('**/api/reads', (r) =>
+    r.fulfill({
+      json: {
+        answers: r
+          .request()
+          .postDataJSON()
+          .reads.map(
+            ({
+              operation,
+              input,
+              id,
+            }: {
+              operation: string;
+              input: { fileId: string; cursor?: string };
+              id: string;
+            }) => ({
+              id,
+              result:
+                operation === 'drive/graph-entities'
+                  ? {
+                      entities: input.cursor
+                        ? [holder, { ...entity, id: 'later', name: 'Lark Stone' }].map((entity) => ({
+                            entity,
+                            documents: 4,
+                          }))
+                        : [],
+                      canMerge: true,
+                      nextCursor: input.cursor ? undefined : 'next',
+                    }
+                  : operation === 'drive/graph-entity'
+                    ? { entity, claims: claims(), appearances: [], connections: [] }
+                    : {
+                        canWrite: true,
+                        claims: claims().filter((c) =>
+                          operation === 'drive/graph-suggestions'
+                            ? c.status === 'suggested'
+                            : c.fileId === input.fileId,
+                        ),
+                      },
+            }),
+          ),
+      },
+    }),
+  );
+  await page.route('**/api/files/*/graph/correct', (r) => {
+    const { edit } = r.request().postDataJSON();
+    if (edit.action === 'undo') {
+      expect(edit.groupId).toBe('movement');
+      moved = false;
+      return r.fulfill({ json: {} });
+    }
+    expect(edit).toEqual({
+      action: 'moveIdentifier',
+      destination: 'q',
+      sources: [1, 2, 3].map((i) => ({ fileId: 'file' + i, claims: [{ id: 'claim' + i, expected: 'edit' + i }] })),
+    });
+    moved = true;
+    return r.fulfill({ json: { undoId: 'movement' } });
+  });
+  await page.goto('/v2/memory/review');
+  const move = page.getByRole('button', { name: 'Belongs to someone else' });
+  await expect(move).toBeVisible();
+  await expect(page.getByText('Private quote')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Accept', exact: true })).toBeDisabled();
+  await capture('check');
+  await expect(page.getByText('Merge a duplicate in Library')).toBeVisible();
+  await move.click();
+  const select = page.getByLabel('New holder');
+  await expect(select.locator('option[value="q"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Next profiles' }).click();
+  await expect(select.locator('option[value="later"]')).toHaveCount(1);
+  await expect(select.locator('option[value="q"]')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Previous profiles' }).click();
+  await expect(select.locator('option[value="later"]')).toHaveCount(0);
+  await page.getByLabel('New holder').selectOption('q');
+  await expect(page.getByText(/Move evidence from 3 editable documents/)).toBeVisible();
+  await expect(page.getByText('Club roster · Read only')).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await capture('move');
+  await page.getByRole('button', { name: 'Move identifier', exact: true }).click();
+  await expect(move).toHaveCount(0);
+  await page.getByRole('button', { name: 'Undo', exact: true }).click();
+  await expect(move).toBeVisible();
+  masked = true;
+  await page.reload();
+  await expect(page.getByText('Needs checking', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Reject', exact: true })).toBeEnabled();
+  await expect(move).toHaveCount(0);
+  await expect(page.getByText('Wren Finch')).toHaveCount(0);
+});

@@ -1,3 +1,4 @@
+import { Identifier } from '../memory/identifier';
 import { Corrections, EditFact, SourceActions } from '../memory/corrections';
 import { dateLabel, label } from '../memory/evidence';
 import { keptEarlier, predicateById } from '@canopy/scope-drive/spec/model';
@@ -456,11 +457,12 @@ export function FileView(props: Props) {
                 </small>
                 <details className="source-details">
                   <summary>Source details</summary>
-                  {claim.quote && <q>{claim.quote}</q>}
+                  {claim.quote && !predicateById(claim.predicate)?.sensitive && <q>{claim.quote}</q>}
                   <small>
                     Version {claim.versionId} · Recorded {timestamp(claim.ingestTime)}
                   </small>
                 </details>
+                <Identifier space={space} claim={claim} writable={!!editable && !!claim.editToken} />
                 {editable && <SourceActions space={space} claim={claim} />}
               </div>
             );

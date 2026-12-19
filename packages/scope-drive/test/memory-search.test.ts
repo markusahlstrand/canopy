@@ -63,6 +63,39 @@ async function world() {
 const names = (r: MemorySearchResult) => r.matches.map((m) => m.name);
 
 describe('who sees what', () => {
+  it('omits misattributed history and keeps a name disagreement suggested without disclosing the holder', async () => {
+    const w = await world();
+    const vatID = 'ESDEMO8';
+    await w.says('Remy Finch', { email: 'remy@example.org' });
+    await w.says('Wren Finch', { email: 'wren@example.org' });
+    const old = await w.says('Remy Finch', { vatID }, { accept: false });
+    const holder = await w.says('Wren Finch', { vatID });
+    const pending = await w.says('Remy Finch', { vatID }, { accept: false });
+
+    // Verify the stored states and that the ordinary graph read does have holder details.
+    const marker = (fileId: string) => w.db.prepare('SELECT decided_by FROM graph_claims WHERE file_id=? AND predicate=?')
+      .get(fileId, 'vatID')?.decided_by;
+    expect(marker(old.fileId)).toBe('auto:holder');
+    expect(marker(pending.fileId)).toBe('check:name');
+    expect((await w.claimsOf(pending.fileId))[0]!.identifier?.holders[0]?.id).toBe(holder.entityId);
+
+    for (const hidden of [[], [holder.fileId]]) {
+      const result = await w.find('Remy', hidden);
+      const match = result.matches[0]!;
+      expect(match.accepted.map(f => f.predicate)).toEqual(['email']);
+      expect(match.earlier).toHaveLength(0);
+      expect(match.suggested.map(f => f.predicate)).toEqual(['vatID']);
+      const fact = match.suggested[0]!;
+      expect(fact.status).toBe('suggested: not confirmed');
+      expect(fact.withheld).toBeTruthy();
+      expect(fact.value).toBeUndefined();
+      expect(fact.sources.map(s => s.fileId)).toEqual([pending.fileId]);
+      const output = JSON.stringify(result);
+      for (const secret of [vatID, 'Wren Finch', holder.entityId, holder.fileId, old.fileId, '"identifier"', 'check:name', 'auto:holder'])
+        expect(output.includes(secret)).toBe(false);
+    }
+  });
+
   it('leaves out an entity, a fact and a source read only in files the caller cannot read', async () => {
     const w = await world();
     const letter = await w.says('Ena Brook', { address: 'Elm Street 4, 12345 Fernby' });
@@ -88,6 +121,22 @@ describe('who sees what', () => {
     // A hidden entity's id as a cursor answers what any wrong one does.
     const wrong = await w.find('ingrid', [people[1]!.fileId], { cursor: 'nope' }).catch((e: Error) => e.message);
     expect(await w.find('ingrid', [people[1]!.fileId], { cursor: people[1]!.entityId }).catch((e: Error) => e.message)).toBe(wrong);
+  });
+
+  it('finds a merged name through readable automatic holder history without treating it as an earlier value', async () => {
+    const w = await world();
+    const vatID = 'ESDEMO8';
+    const kept = await w.says('Wren Finch', { email: 'wren@example.org' });
+    const alias = await w.says('Remy Finch', { vatID }, { accept: false, quote: 'VAT on file' });
+    await w.says('Wren Finch', { vatID });
+    expect((await w.claimsOf(alias.fileId))[0]!.identifier?.state).toBe('belongs');
+    expect((await w.find('Remy')).matches[0]!.earlier).toHaveLength(0);
+    await w.merge(kept.entityId, [alias.entityId]);
+    const match = (await w.find('Remy')).matches[0]!;
+    expect(match.id).toBe(kept.entityId);
+    expect(match.foundAs).toBe('Remy Finch');
+    expect(match.earlier).toHaveLength(0);
+    expect((await w.find('Remy', [alias.fileId])).matches).toHaveLength(0);
   });
 
   it('matches a merged name only for those who can read a document that gave it', async () => {

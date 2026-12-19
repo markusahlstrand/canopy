@@ -149,7 +149,7 @@ export function SourceActions({ space, claim, evidence = [] }: { space: Space; c
   const [editing, set] = useState<{ mode: 'remove' | 'change'; snapshot: GraphClaim }>();
   const { save, busy, status } = useCorrection(space, claim.fileId);
   const close = () => set(undefined);
-  if (!claim.editToken) return null;
+  if (!claim.editToken || (claim.status === 'superseded' && claim.identifier)) return null;
   const snapshot = editing?.snapshot ?? claim;
   const spelling = snapshot.object.kind === 'value' ? snapshot.object.value : undefined;
   const otherAccepted = snapshot.addressGroup && evidence.some((c) =>
