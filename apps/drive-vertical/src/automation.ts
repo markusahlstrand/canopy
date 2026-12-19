@@ -47,7 +47,7 @@ import {
   type FlowDelivery,
   type LegacyFlow,
 } from '@canopy/scope-drive/spec/model';
-import { sendOnward } from './source-sends.js';
+import { sendOnward, type Written } from './source-sends.js';
 import { fenceSafe } from './document-ai.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
 import type { DeliveryDetail } from './flow-contract.js';
@@ -416,6 +416,9 @@ async function addLabel(scope: Scope, fileId: string, value: string) {
   return { label: value };
 }
 
+/** What a copy needs to know of a file holding the name it wants. */
+interface CopyDetails { atSource?: boolean; send?: { provider?: string } | null; origin?: { flowId: string; sourceFileId: string; sourceVersionId?: string | null } | null }
+
 /** A free name in a folder: the file's own, else with " (2)", " (3)" … before the extension. */
 function candidateName(name: string, n: number): string {
   if (n === 1) return name;
@@ -461,37 +464,49 @@ async function copy(
   const filed = folder || extra.length ? { folder: folder?.path ?? null, alsoIn: paths.alsoInPaths } : {};
 
   const origin = { flowId: flow.id, sourceScope: node.scopeId, sourceFileId: facts.fileId, sourceVersionId: facts.versionId };
-  let fileId: string | null = null, name = facts.name, earlier = false;
-  for (let n = 1; n <= 20 && !fileId; n++) {
-    name = candidateName(facts.name, n);
+  for (let n = 1; n <= 20; n++) {
+    const name = candidateName(facts.name, n);
     const file = await there.invoke<{ id: string; current_version_id: string | null }>('drive/ensure-file', { folderId: action.folderId, name });
-    const details = await there.invoke<{ atSource?: boolean; origin?: { flowId: string; sourceFileId: string; sourceVersionId?: string | null } | null }>('drive/file-details', { fileId: file.id });
+    const fileId = file.id;
+    const details = await there.invoke<CopyDetails>('drive/file-details', { fileId });
     const ours = details.origin?.flowId === flow.id && details.origin.sourceFileId === facts.fileId;
     if (ours && file.current_version_id && details.origin!.sourceVersionId === facts.versionId) {
       // The bytes made it on an earlier try; what may not have is the send on to the space's source.
-      const sent = await forward(there, file.id, action.alsoIn);
-      return { space: action.space, fileId: file.id, name, already: true, ...filed, ...(sent === null ? {} : { sent }) };
+      const sent = await forward(there, { id: fileId, queuedFor: details.send?.provider }, action.alsoIn);
+      return { space: action.space, fileId, name, already: true, ...filed, ...(sent === null ? {} : { sent }) };
     }
-    if (ours) { fileId = file.id; earlier = Boolean(file.current_version_id); }
-    // A file whose content is only at the source has no version here, and is not a free name.
-    else if (!file.current_version_id && !details.origin && !details.atSource) fileId = file.id;
-  }
-  if (!fileId) throw substratError('conflict', `no free name for '${facts.name}' in that folder`);
-  // A new file is marked as a flow's copy before its bytes, so its arrival never starts a flow.
-  // A copy that already has bytes is marked already; its mark moves to this version after them.
-  if (!earlier) await there.invoke('drive/record-file-origin', { fileId, ...origin });
+    // A copy of an earlier version gets this one. Otherwise the file must be empty: one whose content
+    // is only at the source has no version here either, and is not a free name.
+    const earlier = ours && Boolean(file.current_version_id);
+    if (!earlier && (file.current_version_id || details.atSource || (details.origin && !ours))) continue;
+    // A new file is marked as a flow's copy before its bytes, so its arrival never starts a flow.
+    // A copy that already has bytes is marked already; its mark moves to this version after them.
+    if (!earlier) await there.invoke('drive/record-file-origin', { fileId, ...origin });
 
-  const opened = await (await deps.bytesAs(node, author)).open(facts.blobRef);
-  if (!opened) throw substratError('not_found', 'the file\'s bytes are gone');
-  const attachment = await (await deps.bytesAs(target, writer)).upload({
-    entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: opened.contentType || facts.mime || 'application/octet-stream', body: opened.body,
-  });
-  await there.invoke('drive/record-version', { fileId, location: { source: 'blob', blobRef: attachment.id } });
-  if (earlier) await there.invoke('drive/record-file-origin', { fileId, ...origin });
-  const sent = await forward(there, fileId, action.alsoIn, true);
-  // The target's own automation sees the copy now rather than at the next sweep.
-  await deps.start(target, AUTOMATION_JOB, DISPATCH_INSTANCE, target as unknown as Record<string, unknown>).catch(() => {});
-  return { space: action.space, fileId, name, ...filed, sent: sent ?? false };
+    const opened = await (await deps.bytesAs(node, author)).open(facts.blobRef);
+    if (!opened) throw substratError('not_found', 'the file\'s bytes are gone');
+    const attachment = await (await deps.bytesAs(target, writer)).upload({
+      entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: opened.contentType || facts.mime || 'application/octet-stream', body: opened.body,
+    });
+    let written: Written;
+    try {
+      written = await there.invoke<Written>('drive/record-version', { fileId, ...(earlier ? {} : { expectedCurrentVersion: null }), location: { source: 'blob', blobRef: attachment.id } });
+    } catch (error) {
+      if (earlier || errorCodeOf(error) !== 'conflict') throw error;
+      // Not this flow's file after all. The mark must go, or a retry would take what is in it for the copy.
+      await there.invoke('drive/record-file-origin', { fileId, ...origin, release: true });
+      const { file: now } = await there.invoke<{ file: { current_version_id: string | null } }>('drive/get-file', { fileId });
+      const taken = now.current_version_id || (await there.invoke<CopyDetails>('drive/file-details', { fileId })).atSource;
+      if (!taken) throw error;
+      continue;
+    }
+    if (earlier) await there.invoke('drive/record-file-origin', { fileId, ...origin });
+    const sent = await forward(there, written, action.alsoIn, true);
+    // The target's own automation sees the copy now rather than at the next sweep.
+    await deps.start(target, AUTOMATION_JOB, DISPATCH_INSTANCE, target as unknown as Record<string, unknown>).catch(() => {});
+    return { space: action.space, fileId, name, ...filed, sent: sent ?? false };
+  }
+  throw substratError('conflict', `no free name for '${facts.name}' in that folder`);
 }
 
 /**
@@ -500,13 +515,11 @@ async function copy(
  * and a source that keeps what it was sent refuses a file it already holds, so on a resumed copy
  * (`fresh` false) that refusal means an earlier try got it there.
  */
-async function forward(there: Scope, fileId: string, alsoIn: string[], fresh = false): Promise<boolean | null> {
-  try {
-    return (await sendOnward(there, fileId, alsoIn)) && true;
-  } catch (error) {
-    if (fresh || errorCodeOf(error) !== 'conflict') throw error;
-    return true;
-  }
+async function forward(there: Scope, written: Written, alsoIn: string[], fresh = false): Promise<boolean | null> {
+  const sent = await sendOnward(there, written, alsoIn);
+  if (!sent) return null;
+  if (sent.error !== undefined && (fresh || errorCodeOf(sent.error) !== 'conflict')) throw sent.error;
+  return true;
 }
 
 const QUESTION_SYSTEM =

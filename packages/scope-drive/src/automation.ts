@@ -253,6 +253,10 @@ export const automationHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string }>('SELECT state FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
+    if (input.release) {
+      ctx.sql.exec('DELETE FROM drive_file_origins WHERE file_id = ? AND flow_id = ? AND source_file_id = ?', [input.fileId, input.flowId, input.sourceFileId]);
+      return { ok: true as const };
+    }
     ctx.sql.exec(`INSERT INTO drive_file_origins (file_id, flow_id, source_scope, source_file_id, source_version_id, created_at)
       VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(file_id) DO UPDATE SET source_version_id = excluded.source_version_id
       WHERE drive_file_origins.flow_id = excluded.flow_id AND drive_file_origins.source_file_id = excluded.source_file_id`,

@@ -539,7 +539,7 @@ export interface DriveClient {
    *
    * `GET /files/{fileId}/details` — `drive/file-details`
    */
-  fileDetails(input: { fileId: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
+  fileDetails(input: { fileId: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string; inHistory?: boolean } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
 
   /**
    * Read the graph claims read from a file
@@ -838,7 +838,7 @@ export interface DriveClient {
    *
    * `POST /files/{fileId}/versions` — `drive/record-version`
    */
-  recordVersion(input: { fileId: string; expectedCurrentVersion?: string | null; location: { source: "blob"; blobRef: string } | { source: "external"; externalKey: string; etag?: string | null; mime: string; size: number } }): Promise<File>;
+  recordVersion(input: { fileId: string; expectedCurrentVersion?: string | null; location: { source: "blob"; blobRef: string } | { source: "external"; externalKey: string; etag?: string | null; mime: string; size: number } }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; queuedFor?: string }>;
 
   /**
    * Remove an entity from Memory or undo its removal
@@ -1034,7 +1034,7 @@ export interface DriveClient {
    *
    * `PATCH /files/{fileId}/details` — `drive/update-file-details`
    */
-  updateFileDetails(input: { fileId: string; description: string; labels: string[]; expectedRevision: number; expectedVersionId?: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
+  updateFileDetails(input: { fileId: string; description: string; labels: string[]; expectedRevision: number; expectedVersionId?: string }): Promise<{ fileId: string; description: string; labels: string[]; revision: number; canWrite: boolean; category?: { id: string | null; confidence: number | null; source: "ai" | "person"; versionId: string | null } | null; send?: { state: "sending" | "failed" | "waiting"; error: string | null; failedAt: string | null; attempts: number; provider?: string; inHistory?: boolean } | null; origin?: { flowId: string; sourceScope: string; sourceFileId: string; sourceVersionId: string; createdAt: string } | null; atSource?: boolean }>;
 
   /**
    * Change a project, or its notes

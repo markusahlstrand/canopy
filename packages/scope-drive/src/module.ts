@@ -885,7 +885,10 @@ const operations = {
       payload: { id: written.id, folder_id: written.folder_id, current_version_id: version.id },
     });
     // In the same transaction, so a version this space accepted is never left behind unsent.
-    if (source && version.blob_ref && writes?.send?.when === 'with-version') sendToBucket(ctx, written, source.connectionId);
+    if (source && version.blob_ref && writes?.send?.when === 'with-version') {
+      sendToBucket(ctx, written, source.connectionId);
+      return { ...written, queuedFor: source.provider };
+    }
     return written;
   },
 

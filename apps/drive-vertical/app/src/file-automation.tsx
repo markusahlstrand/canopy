@@ -45,7 +45,7 @@ export function FileAutomation({ details, onChanged }: { details: FileDetails; o
           <p className="font-medium">Not sent to {destination}</p>
           <p className="text-xs">The version written in Canopy is saved here, but not on {destination}.</p>
           <p className="text-xs text-muted-foreground">{details.send.error ?? 'The last try failed.'}{details.send.attempts > 1 ? ` (${details.send.attempts} tries)` : ''}</p>
-          {details.canWrite ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void act(() => retrySourceSend(details.fileId))}>{busy ? 'Sending…' : 'Retry'}</Button> : null}
+          {details.canWrite && !details.send.inHistory ? <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void act(() => retrySourceSend(details.fileId))}>{busy ? 'Sending…' : 'Retry'}</Button> : null}
         </div>
       ) : details.send?.state === 'waiting' ? (
         <div role="status" className="space-y-1 rounded border p-2">

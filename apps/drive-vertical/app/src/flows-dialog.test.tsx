@@ -397,6 +397,9 @@ describe('a file’s automation', () => {
     // After a name collision the file shown is S3's own: it must not be called missing there.
     expect(screen.getByRole('alert').textContent).not.toMatch(/the file is/i);
     expect(screen.getByRole('button', { name: 'Retry' })).toBeTruthy();
+    // The unsent version is in the history: only restoring it there can send it.
+    rerender(<FileAutomation details={{ ...base, send: { ...send, inHistory: true } }} onChanged={() => {}} />);
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
     expect(container.textContent).not.toMatch(/a3doc|qonto/i);
     rerender(<FileAutomation details={{ ...base, send: { ...send, state: 'sending', error: null } }} onChanged={() => {}} />);
     expect(screen.getByRole('status').textContent).toBe('Sending to S3…');

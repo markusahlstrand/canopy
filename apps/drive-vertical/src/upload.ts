@@ -66,6 +66,8 @@ export async function uploadToFolder(
     existing: 'version' | 'refuse' | 'keep';
   },
 ): Promise<UploadOutcome> {
+  // Other folders are refused before anything is written, where the space files a document in one.
+  if (input.alsoIn?.length) await uploadPreflight(target.scope, { folderId: input.folderId, alsoIn: input.alsoIn });
   const file = await target.scope.invoke<UploadedFile>('drive/ensure-file', { folderId: input.folderId, name: input.name });
   if (file.current_version_id) {
     if (input.existing === 'refuse') throw new HTTPException(409, { message: `This folder already has a file named '${input.name}'.` });
@@ -78,9 +80,9 @@ export async function uploadToFolder(
   // version is never wanted (`keep`, `refuse`), the first is written only if the file still has none:
   // two uploads racing to a new name both see it empty, and only one may become its version.
   const firstOnly = created && input.existing !== 'version';
-  let written: UploadedFile;
+  let written: UploadedFile & { queuedFor?: string };
   try {
-    written = await target.scope.invoke<UploadedFile>('drive/record-version', {
+    written = await target.scope.invoke('drive/record-version', {
       fileId: file.id, ...(firstOnly ? { expectedCurrentVersion: null } : {}), location: { source: 'blob', blobRef },
     });
   } catch (error) {
@@ -95,11 +97,11 @@ export async function uploadToFolder(
   // In a connected space an upload goes on to the space's source; its echo adopts this row (#358).
   let source: UploadOutcome['source'] = null;
   try {
-    const sent = await sendOnward(target.scope, file.id, input.alsoIn);
-    if (sent) source = { ...sent, sent: true };
+    const sent = await sendOnward(target.scope, written, input.alsoIn);
+    if (sent) source = { ...sent, sent: sent.error === undefined };
   } catch (error) {
-    const own = (await target.scope.invoke<{ source: { provider: string } | null }>('drive/get-source')).source;
-    source = { provider: own?.provider ?? 'unknown', sent: false, alsoIn: [], error };
+    // Not even where it should go could be read. The file is uploaded, and the caller is told that.
+    source = { provider: 'unknown', sent: false, alsoIn: [], error };
   }
   // The write queued itself for automation (Document AI, flows); the dispatcher takes it now.
   if (written.current_version_id) await target.afterWrite();

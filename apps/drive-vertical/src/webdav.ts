@@ -263,7 +263,8 @@ async function writeFile(scope: DavScope, parent: DavFolder, name: string, exist
   if (await onlyAtSource(scope, file)) throw new DavError(409, `The content of '${file.name}' is only on this space's storage. Change it there, or save under another name.`);
   const blobRef = await scope.upload(file.id, name, mime, bytes);
   const written = await scope.invoke<{ id: string; current_version_id: string | null }>(
-    'drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef } },
+    // A file seen empty must still be: its content may have landed, here or at the source, meanwhile.
+    'drive/record-version', { fileId: file.id, ...(file.current_version_id ? {} : { expectedCurrentVersion: null }), location: { source: 'blob', blobRef } },
   );
   if (written.current_version_id) await scope.afterWrite({ id: file.id, versionId: written.current_version_id, name, mime }, bytes);
   return !existing;
@@ -413,6 +414,7 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
     if (target.kind === 'missing') return text(404, 'Not found');
     if (target.kind === 'folder') return text(405, 'A collection has no content', { Allow: ALLOW });
     const version = target.version;
+    if (!version && await onlyAtSource(loc.space.scope, target.file)) return text(501, 'This file lives in a connected source, which WebDAV cannot read yet');
     const contentType = version?.mime ?? mimeFor(target.file.name);
     // Bytes are served from the app's own origin. A browser that has the Basic
     // credentials cached must not run an uploaded page as the app: everything is

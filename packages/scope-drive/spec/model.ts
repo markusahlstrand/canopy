@@ -452,6 +452,8 @@ export const sourceSend = z.object({
   state: z.enum(['sending', 'failed', 'waiting']), error: z.string().nullable(), failedAt: z.string().nullable(), attempts: z.number().int(),
   /** The source it goes to: the one this space is connected to. */
   provider: z.string().optional(),
+  /** The unsent version is in the file's history, behind the source's own: restoring it sends it, a retry can't. */
+  inHistory: z.boolean().optional(),
 });
 
 /** The file a flow copied this one from. */
@@ -853,7 +855,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
         }),
       ]),
     }),
-    output: driveEntities.file.fields,
+    /** `queuedFor`: the connected source this very write asked a send to, in the same transaction. */
+    output: driveEntities.file.fields.extend({ queuedFor: z.string().optional() }),
     http: { method: 'POST', path: '/files/{fileId}/versions' },
     emits: {
       entity: 'file',
@@ -1271,7 +1274,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A file a flow is copying in: recorded before its bytes, so its arrival never starts another flow. Again with a later version, the same flow's mark moves to it. */
   'drive/record-file-origin': {
     summary: 'Record which flow copied a file in', permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
-    input: z.object({ fileId: z.string(), flowId: z.string(), sourceScope: z.string(), sourceFileId: z.string(), sourceVersionId: z.string() }),
+    input: z.object({
+      fileId: z.string(), flowId: z.string(), sourceScope: z.string(), sourceFileId: z.string(), sourceVersionId: z.string(),
+      /** Take the mark off again: someone else's content got to this file first. */
+      release: z.boolean().optional(),
+    }),
     output: z.object({ ok: z.literal(true) }),
   },
 

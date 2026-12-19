@@ -64,8 +64,11 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
   const me = people[s]!;
   const scope = await host.getScope(me, t, s), asConnection = await host.getScope(landing, t, s);
   const mine = await host.attachments(me, t, s), theirs = await host.attachments(landing, t, s);
+  /** Runs once, between a writer storing its bytes and recording the version. */
+  const between: { stored?: () => Promise<unknown> } = {};
+  const stored = async <T>(value: T) => { const run = between.stored; delete between.stored; await run?.(); return value; };
   const store = async (fileId: string, name: string, mime: string, body: Uint8Array) =>
-    (await mine.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
+    stored((await mine.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id);
 
   // ── the bucket, and the platform's side of it ──
   const s3 = new FakeS3(), conn = connectionId.parse(ulid()), state = new Map<string, unknown>();
@@ -153,7 +156,7 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
     scopeAs: (n, p) => host.getScope(principalId.parse(p), t, scopeId.parse(n.scopeId)),
     bytesAs: async (n, p) => {
       const a = await host.attachments(principalId.parse(p), t, scopeId.parse(n.scopeId));
-      return { open: (ref) => a.open(ref), upload: (input) => a.upload({ ...input, visibility: 'internal', body: input.body as Uint8Array }) };
+      return { open: (ref) => a.open(ref), upload: async (input) => stored(await a.upload({ ...input, visibility: 'internal', body: input.body as Uint8Array })) };
     },
     spaceBySlug: async (_t, slug) => slugs[slug] ?? null, queueLabel: async () => {},
     start: async (n, job, instance, payload) => { await host.startJobRun(t, scopeId.parse(n.scopeId), { moduleId: DRIVE, job, instance, payload }); },
@@ -193,7 +196,7 @@ async function world(kind: Kind, options: { folder?: string; backup?: string[] }
   const puts = () => s3.calls.filter((c) => c.method === 'PUT').length;
   /** Deliver and sync, twice: the second pass must find nothing left to do. */
   const settle = async () => { await deliver(); await sweep(); await deliver(); await sweep(); };
-  return { scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, dispatch, target, store };
+  return { scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, dispatch, target, store, between };
 }
 
 describe('a write in an S3 space reaches the bucket', () => {
@@ -474,6 +477,7 @@ describe('a send that fails', () => {
     await w.deliver();
     expect(w.s3.text('Report.txt')).toBe('theirs');
     expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('already exists') });
+    expect(await w.send(file.id)).not.toHaveProperty('inHistory');
     await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
     await w.deliver();
     expect(w.s3.text('Report.txt')).toBe('theirs');
@@ -481,7 +485,7 @@ describe('a send that fails', () => {
     // The storage's file is shown, the person's is a version of it, and nothing after it was held up.
     expect((await w.list()).map((f) => f.name).sort()).toEqual(['Report.txt', 'Zebra.txt']);
     expect(await w.text(file.id)).toBe('theirs');
-    expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('version history') });
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed', error: expect.stringContaining('version history'), inHistory: true });
     await expect(w.scope.invoke('drive/retry-source-send', { fileId: file.id })).rejects.toThrow('version history');
     await w.scope.invoke('drive/restore-version', { fileId: file.id, versionId: file.current_version_id });
     await w.settle();
@@ -525,14 +529,146 @@ describe('a file whose content is only on the storage', () => {
     await expect(w.upload('Deed.txt', 'assistant', ROOT_FOLDER_ID, 'keep')).rejects.toThrow('already exists here');
     expect((await w.dav('Deed.txt', 'PUT', 'saved blind')).status).toBe(409);
     expect((await w.dav('Deed.txt', 'COPY', undefined, { destination: 'https://canopy.test/dav/Space/Copy.txt' })).status).toBe(501);
+    for (const method of ['GET', 'HEAD']) expect((await w.dav('Deed.txt', method)).status).toBe(501);
     expect(await w.flowCopy('Deed.txt', 'from a flow')).toMatchObject({ state: 'done', detail: { done: { 'action-1': { name: 'Deed (2).txt' } } } });
     await w.settle();
     expect(w.s3.text('Deed.txt')).toBe('the only copy');
     expect(w.s3.text('Deed (2).txt')).toBe('from a flow');
   });
+
+  it('nor is one the sync has listed and not fetched yet', async () => {
+    const w = await world('s3');
+    w.s3.put('Deed.txt', 'the only copy');
+    await w.connect();
+    w.s3.faults.push((method, key) => method === 'GET' && key === 'Deed.txt');
+    await expect(w.sweep()).rejects.toThrow('connection reset');
+    expect((await w.list())[0]!.current_version_id).toBeNull();
+    expect((await w.dav('Deed.txt', 'PUT', 'saved blind')).status).toBe(409);
+    expect(await w.flowCopy('Deed.txt', 'from a flow')).toMatchObject({ state: 'done', detail: { done: { 'action-1': { name: 'Deed (2).txt' } } } });
+    await w.settle();
+    expect(w.s3.text('Deed.txt')).toBe('the only copy');
+  });
+});
+
+describe('a file that stops being empty while bytes for it are stored', () => {
+  it('keeps what got there first: a flow takes another name, and its retry does not claim that file', async () => {
+    const w = await world('ordinary');
+    w.between.stored = async () => { await w.upload('Invoice.txt', 'a person'); };
+    const done = await w.flowCopy('Invoice.txt', 'from a flow');
+    expect(done).toMatchObject({ state: 'done', detail: { done: { 'action-1': { name: 'Invoice (2).txt' } } } });
+    const files = await w.list();
+    expect(await Promise.all(files.map(async (f) => [f.name, await w.text(f.id)]))).toEqual(expect.arrayContaining([['Invoice.txt', 'a person'], ['Invoice (2).txt', 'from a flow']]));
+    const first = files.find((f) => f.name === 'Invoice.txt')!;
+    expect((await w.scope.invoke<{ origin: unknown }>('drive/file-details', { fileId: first.id })).origin).toBeNull();
+    expect(await w.versions(first.id)).toBe(1);
+  });
+
+  it('refuses a WebDAV save, and an ordinary empty file still takes one', async () => {
+    const w = await world('ordinary');
+    w.between.stored = async () => { await w.upload('Notes.txt', 'a person'); };
+    expect((await w.dav('Notes.txt', 'PUT', 'blind')).status).toBe(409);
+    expect(await w.text((await w.list())[0]!.id)).toBe('a person');
+    await w.scope.invoke('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Empty.txt' });
+    expect((await w.dav('Empty.txt', 'GET')).status).toBe(200);
+    expect((await w.dav('Empty.txt', 'PUT', 'text')).status).toBe(204);
+  });
+
+  it('leaves the source of an overwriting MOVE where it is', async () => {
+    const w = await world('ordinary');
+    await w.upload('From.txt', 'moving');
+    await w.scope.invoke('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'To.txt' });
+    w.between.stored = async () => { await w.upload('To.txt', 'a person'); };
+    expect((await w.dav('From.txt', 'MOVE', undefined, { destination: 'https://canopy.test/dav/Space/To.txt' })).status).toBe(409);
+    expect((await w.list()).map((f) => f.name).sort()).toEqual(['From.txt', 'To.txt']);
+  });
+});
+
+describe('what a writer says about the send', () => {
+  it('claims none for a version written before the space was connected', async () => {
+    const w = await world('s3');
+    const record = w.scope.invoke.bind(w.scope);
+    const scope = { invoke: async <T,>(operation: string, input?: unknown) => {
+      const answer = await record<T>(operation, input);
+      if (operation === 'drive/record-version') { w.clock.now += 1000; await w.connect(); }
+      return answer;
+    } };
+    const outcome = await uploadToFolder({ ...w.target, scope }, { folderId: ROOT_FOLDER_ID, name: 'Early.txt', mime: 'text/plain', body: async () => enc('x'), existing: 'version' });
+    expect(outcome.source).toBeNull();
+    expect(await w.requests()).toHaveLength(0);
+  });
+
+  it.each([['the send', 'drive/send-source-file', 'canopy.a3doc'], ['the lookup', 'drive/get-source', 'unknown']])('returns the saved file when %s fails', async (_what, failing, provider) => {
+    const w = await world('a3doc');
+    await w.connect();
+    const invoke = w.scope.invoke.bind(w.scope), afterWrite = vi.fn(async () => {});
+    let failed = false;
+    const scope = { invoke: async <T,>(operation: string, input?: unknown) => {
+      // Once the send has failed, nothing else about the source can be read either.
+      if (operation === failing || (failed && operation === 'drive/get-source')) { failed = true; throw new Error('the first reason'); }
+      return invoke<T>(operation, input);
+    } };
+    const outcome = await uploadToFolder({ ...w.target, scope, afterWrite }, { folderId: ROOT_FOLDER_ID, name: 'Kept.txt', mime: 'text/plain', body: async () => enc('x'), existing: 'version' });
+    expect(outcome).toMatchObject({ wrote: true, source: { provider, sent: false, error: expect.objectContaining({ message: 'the first reason' }) } });
+    expect(afterWrite).toHaveBeenCalledOnce();
+  });
+
+  it('refuses other folders before writing, where the space files a document in one', async () => {
+    const w = await world('s3');
+    const box = (await w.scope.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Box' })).id;
+    await w.connect();
+    await expect(w.upload('Scan.txt', 'x', ROOT_FOLDER_ID, 'version', [box])).rejects.toThrow('files a document in one folder');
+    expect((await w.list()).map((f) => f.name)).not.toContain('Scan.txt');
+  });
+});
+
+describe('a create-only send', () => {
+  it('someone asked for stays so, though the bucket holds an earlier one, and so does its retry', async () => {
+    const w = await world('s3');
+    await w.connect(); await w.sweep();
+    const { file } = await w.upload('Scan.txt', 'mine');
+    await w.deliver();
+    w.s3.put('Scan.txt', 'changed there');
+    await w.scope.invoke('drive/send-s3-file', { fileId: file.id, conflict: 'fail' });
+    await w.deliver();
+    expect(w.s3.text('Scan.txt')).toBe('changed there');
+    expect(await w.send(file.id)).toMatchObject({ state: 'failed' });
+    await w.scope.invoke('drive/retry-source-send', { fileId: file.id });
+    await w.deliver();
+    expect(w.s3.text('Scan.txt')).toBe('changed there');
+  });
+});
+
+describe('a name the connector would write differently', () => {
+  it('is refused for every send, so the bytes never reach the other object', async () => {
+    const w = await world('s3');
+    w.s3.put(' Note.txt', 'spaced'); w.s3.put('Note.txt', 'plain');
+    await w.connect(); await w.sweep();
+    const spaced = (await w.list()).find((f) => f.name === ' Note.txt')!;
+    expect((await w.save(spaced, 'edited')).status).toBe(409);
+    await expect(w.scope.invoke('drive/send-s3-file', { fileId: spaced.id })).rejects.toThrow('starts or ends with a space');
+    await w.settle();
+    expect([w.s3.text(' Note.txt'), w.s3.text('Note.txt')]).toEqual(['spaced', 'plain']);
+  });
 });
 
 describe('files uploaded before the drive sent them', () => {
+  it('one that can\'t be sent holds up neither the others nor the sync', async () => {
+    const w = await world('s3');
+    // Folders only a sync can name this way: first seen in the bucket, then left with the space.
+    w.s3.put('\tDocs/x.txt', 'x'); w.s3.put('\u00a0More/x.txt', 'x');
+    await w.connect(); await w.sweep();
+    const folders = await Promise.all(['\tDocs', '\u00a0More'].map((path) => w.folderAt(path)));
+    await w.scope.invoke('drive/clear-source');
+    w.clock.now += 10_000;
+    for (const [i, folder] of folders.entries()) for (let n = 0; n < 6; n++) await w.upload(`Stuck ${i} ${n}.txt`, 'x', folder);
+    await w.upload('Fine.txt', 'mine');
+    w.clock.now -= 5_000;
+    await w.connect();
+    w.clock.now += 10_000;
+    await w.sweep(); await w.settle();
+    expect(w.s3.text('Fine.txt')).toBe('mine');
+  });
+
   it('the next sync sends those written since the space was connected, and only those', async () => {
     const w = await world('s3');
     const { file: before } = await w.upload('From before.txt', 'ordinary');
@@ -568,7 +704,7 @@ describe('no message names a connector the space is not connected to', () => {
     w.clock.now += 1000;
     await w.connect();
     for (const existing of ['version', 'refuse', 'keep'] as const) for (const name of ['Early.txt', `New ${existing}.txt`]) {
-      const outcome = await tried(w.upload(name, 'two', box === ROOT_FOLDER_ID ? box : ROOT_FOLDER_ID, existing, existing === 'version' ? [box] : undefined));
+      const outcome = await tried(w.upload(name, 'two', box === ROOT_FOLDER_ID ? box : ROOT_FOLDER_ID, existing, existing === 'version' && kind === 'a3doc' ? [box] : undefined));
       if (outcome) {
         const { source } = uploadResult(outcome);
         expect(source?.provider).toBe(kind === 'ordinary' || !outcome.wrote ? undefined : PROVIDERS[kind]);
@@ -576,6 +712,7 @@ describe('no message names a connector the space is not connected to', () => {
         expect(outcome.source?.error).toBeUndefined();
       }
     }
+    await tried(w.upload('Also.txt', 'x', ROOT_FOLDER_ID, 'version', [box]));
     await tried(uploadPreflight(w.scope, { folderId: ROOT_FOLDER_ID }));
     await tried(uploadPreflight(w.scope, { folderId: ROOT_FOLDER_ID, alsoIn: [box] }));
     const current = (await w.scope.invoke<{ file: Listed }>('drive/get-file', { fileId: early.id })).file;
