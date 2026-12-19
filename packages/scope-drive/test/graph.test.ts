@@ -834,8 +834,43 @@ it('matches only current writable exact evidence and lets the reviewer reopen ea
   expect((await w.claims(fileId))[0]?.matchUndoId).toBeUndefined();
   for (const id of files.slice(2)) expect((await w.claims(id))[0]?.status).toBe('suggested');
   await w.reader.invoke('drive/correct-graph-fact', { fileId, edit: { action: 'undo', groupId: extra.matchUndoId } });
-  expect((await w.claims(fileId))[0]?.status).toBe('suggested');
+  const reopened = (await w.claims(fileId))[0]!;
+  expect(reopened).toMatchObject({ status: 'suggested', replaces: [], matchesCurrent: true });
+  expect(reviewOptions(reopened)).toMatchObject({ earlier: false, recommendAccept: true });
+  await expect(w.human.invoke('drive/decide-graph-claims', {
+    ...guarded(fileId, [reopened]), decision: 'earlier',
+  })).rejects.toMatchObject({ code: 'conflict' });
+  for (const id of files.slice(1)) expect((await w.claims(id))[0]?.status).toBe('suggested');
   expect((await w.claims(a.fileId))[0]?.status).toBe('accepted');
+});
+
+it('does not disclose a matching current value from an inaccessible document', async () => {
+  const w = await world();
+  const file = await w.upload('pending.txt', 'x', w.shared.id);
+  const hidden = await w.upload('private.txt');
+  const data = { entities: [{ ref: 'p', type: 'Person', name: 'Wren Hill' }],
+    claims: [{ subject: 'p', predicate: 'address', object: { value: 'Willow Yard' } }] };
+  await w.record(file, data);
+  await w.record(hidden, data);
+  await w.decide(hidden.id, [(await w.claims(hidden.id))[0]!.id], 'accept');
+  const matched = (await w.claims(file.id))[0]!;
+  await w.human.invoke('drive/correct-graph-fact', {
+    fileId: file.id, edit: { action: 'undo', groupId: matched.matchUndoId },
+  });
+  await w.allowWrite(file.id);
+  const { claims } = await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: file.id });
+  const proposal = claims.find(c => c.id === matched.id)!;
+  expect(proposal).toMatchObject({ replacementUnavailable: true, replaces: [] });
+  expect(proposal.matchesCurrent).toBeUndefined();
+  expect(proposal.currentDocuments).toBeUndefined();
+  expect(proposal.currentValidTime).toBeUndefined();
+  for (const decision of ['accept', 'earlier'])
+    await expect(w.reader.invoke('drive/decide-graph-claims', {
+      ...guarded(file.id, [proposal]), decision,
+    })).rejects.toMatchObject({ code: 'conflict' });
+  await expect(w.reader.invoke('drive/decide-graph-claims', {
+    ...guarded(file.id, [proposal]), decision: 'reject',
+  })).resolves.toMatchObject({ changed: 1 });
 });
 
 describe('geography and document roles', () => {
@@ -1563,6 +1598,40 @@ describe('address spellings', () => {
     const run = (input:unknown) => w.human.invoke<{changeId:string;revision:string}>(operation,input);
     return {...w,add,accepted,a,b,link,run};
   }
+  it('blocks earlier for a pending equivalent spelling, including a link to the current group', async () => {
+    const w = await setup();
+    await expect(w.run({ edit: { ...w.link.edit, earlier: true } })).rejects.toMatchObject({ code: 'conflict' });
+    const waiting = await w.add('Alba Fern', second);
+    await w.run(w.link);
+    const [linked] = await w.claims(w.b.fileId);
+    await w.human.invoke('drive/correct-graph-fact', {
+      fileId: w.b.fileId, edit: { action: 'source', claimId: linked!.id, expected: linked!.editToken },
+    });
+    const pending = (await w.claims(waiting.fileId))[0]!;
+    expect(pending).toMatchObject({ status: 'suggested', matchesCurrent: true, replaces: [] });
+    expect(reviewOptions(pending).earlier).toBe(false);
+    await expect(w.human.invoke('drive/decide-graph-claims', {
+      ...guarded(pending.fileId, [pending]), decision: 'earlier',
+    })).rejects.toMatchObject({ code: 'conflict' });
+    const revision = pending.addressGroup!.revision;
+    await expect(w.run({ edit: { action: 'link', anchor: pending.id, revision, preferred, earlier: true,
+      sources: [{ id: pending.id, expected: pending.reviewToken, revision }] } })).rejects.toMatchObject({ code: 'conflict' });
+    expect((await w.claims(waiting.fileId))[0]?.status).toBe('suggested');
+  });
+
+  it.each([true, false])('checks unreadable accepted addresses against the linked group (matches %s)', async matches => {
+    const w = await setup();
+    const accepted = await w.accepted(await w.add('Elm Dale', first));
+    const hidden = await w.add('Elm Dale', first);
+    if (!matches) w.database().prepare('UPDATE graph_claims SET object_value=? WHERE id=?').run('Juniper Road 72', hidden.id);
+    await w.human.invoke('drive/trash-file', { fileId: hidden.fileId });
+    const waiting = await w.add('Elm Dale', second);
+    await w.run(w.link);
+    const [result] = await w.claims(waiting.fileId);
+    expect(result?.subject).toEqual(accepted.subject);
+    expect(result?.status).toBe(matches ? 'accepted' : 'suggested');
+  });
+
   it('corrects and adds linked spellings with undo but rejects an unrelated address', async () => {
     const w = await setup();
     await w.run(w.link);

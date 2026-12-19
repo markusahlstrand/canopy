@@ -1,5 +1,5 @@
 import { useState, useContext, type ReactNode } from 'react';
-import { compareAddresses, dateOrder, type GraphClaim } from '@canopy/scope-drive/spec/model';
+import { compareAddresses, dateOrder, reviewOptions, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
 import { reads, useReads, type Space } from '../data';
 import { useWrite } from '../documents/write';
@@ -163,7 +163,7 @@ function Editor({ space, anchor, proposals = [], grouped, close }: Props & { clo
             {proposals.length ? 'Confirm same address' : 'Save spelling'}
           </wa-button>
         )}
-        {grouped && !relink && (
+        {grouped && !relink && chosen.length > 0 && chosen.every(c => reviewOptions(c).earlier) && (
           <wa-button disabled={disabled} onClick={() => save('link', undefined, true)}>
             Was true earlier
           </wa-button>

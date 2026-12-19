@@ -217,15 +217,33 @@ function titleGuard(ctx: OperationContext, changed: Iterable<{predicate: string;
   };
 }
 
-function replacements(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) }): ClaimRow[] {
-  if (row.status !== 'suggested' || predicateById(row.predicate)?.cardinality !== 'single') return [];
-  return ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()}
-       AND NOT (COALESCE(object_entity_id, '') = COALESCE(?, '') AND COALESCE(object_value, '') = COALESCE(?, ''))
-       ORDER BY id`,
-    [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value],
-  ).filter(c => !equivalents.includes(c.object_value ?? '') &&
-    employerId(ctx, c) === context.employer);
+// An empty replacement set can mean either a new value or more evidence for the current one.
+function currentEvidence(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) }) {
+  const prior: ClaimRow[] = [], matching: ClaimRow[] = [];
+  if (row.status === 'suggested' && predicateById(row.predicate)?.cardinality === 'single') {
+    for (const c of ctx.sql.query<ClaimRow>(
+      `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()}
+         ORDER BY id`,
+      [row.subject_type, row.subject_id, row.predicate],
+    )) {
+      if (employerId(ctx, c) !== context.employer) continue;
+      if ((c.object_entity_id === row.object_entity_id && c.object_value === row.object_value) ||
+          equivalents.includes(c.object_value ?? '')) matching.push(c);
+      else prior.push(c);
+    }
+  }
+  return { prior, matching };
+}
+
+function replacements(...args: Parameters<typeof currentEvidence>) {
+  return currentEvidence(...args).prior;
+}
+
+// A hidden match must look like any other unavailable current evidence, even on a direct write.
+async function matchState(matching: ClaimRow[], readable: ReturnType<typeof readability>) {
+  if (!matching.length || !changeable(matching[0]!.predicate)) return;
+  for (const row of matching) if (await readable(row.file_id)) return 'visible';
+  return 'unavailable';
 }
 
 function newestDate(rows: readonly ClaimRow[]) {
@@ -297,7 +315,8 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       (row.status === 'accepted' || row.status === 'suggested' || row.decided_by?.startsWith('earlier:') || row.decided_by === 'auto:earlier')
       && await book.supported(row.object_value) ? await book.group(row.object_value) : undefined;
     const employer = employerId(ctx, row);
-    const prior = mode === 'profile' ? [] : replacements(ctx, row, addressGroup?.spellings);
+    const { prior, matching } = mode === 'profile' ? { prior: [], matching: [] } : currentEvidence(ctx, row, addressGroup?.spellings);
+    const match = await matchState(matching, readable);
     const matchUndoId = editable && row.version_id === head && row.decided_by === 'auto:matched'
       ? ctx.sql.query<{ group_id: string }>(
         "SELECT group_id FROM graph_edits WHERE file_id=? AND claim_id=? AND actor=? AND action='match' AND undone_at IS NULL",
@@ -317,7 +336,8 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ...(matchUndoId ? { matchUndoId } : {}),
       ...(editable && (row.decided_by !== 'auto:holder' || identifier?.canReopen) ? { editToken: await reviewToken(ctx, row, [], head), currentVersionId: head } : {}),
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
-      ...(visible.length < prior.length ? { replacementUnavailable: true } : {}),
+      ...(match === 'visible' ? { matchesCurrent: true } : {}),
+      ...(match === 'unavailable' || visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
       ...(((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted')) ||
         (mode === 'profile' && editable && row.status === 'accepted' && addressGroup?.canManage)
@@ -691,19 +711,23 @@ async function reconcileAddress(ctx: OperationContext, row: ClaimRow, book: Retu
   const { spellings } = await book.group(row.object_value);
   if (spellings.length < 2) return false;
   const current: ClaimRow[] = [];
+  let hiddenCurrent = false;
   const history: ClaimRow[] = [];
   for (const other of ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate='address'
       AND (status='accepted' OR (status='superseded' AND decided_by LIKE 'earlier:%')) AND ${retained()}`,[row.subject_id])) {
     if (!await readable(other.file_id)) {
-      if (other.status === 'accepted') return false;
+      if (other.status === 'accepted') {
+        if (!spellings.includes(other.object_value!)) return false;
+        hiddenCurrent = true;
+      }
       continue;
     }
     if (other.status === 'accepted') current.push(other);
     else if (spellings.includes(other.object_value!)) history.push(other);
   }
   const matches = current.length && current.every(c => spellings.includes(c.object_value!));
-  if (!matches && !await inheritsHistory(row.valid_time, history, current, readable)) return false;
+  if (!matches && (hiddenCurrent || !await inheritsHistory(row.valid_time, history, current, readable))) return false;
   ctx.sql.exec('UPDATE graph_claims SET status=?, decided_by=?, decided_at=? WHERE id=?',
     [matches?'accepted':'superseded',matches?'auto:corroborates':'auto:earlier',ctx.now(),row.id]);
   return true;
@@ -1035,16 +1059,19 @@ export const graphHandlers = {
         for (const item of input.sources) {
           const {row,key,group} = await source(item.id,item.revision);
           for (const spelling of group.spellings) selected.add(spelling);
-          const prior = replacements(ctx,row,group.spellings);
+          const { prior, matching } = currentEvidence(ctx, row, group.spellings);
           if (before.has(row.id) || !item.expected || await reviewToken(ctx, row,prior) !== item.expected) throw editConflict();
           if (row.status === 'suggested') {
-            if (row.subject_id !== anchor.row.subject_id) throw editConflict();
+            if (row.subject_id !== anchor.row.subject_id || await matchState(matching, readable) === 'unavailable') throw editConflict();
             for (const p of prior) if (!await readable(p.file_id)) throw editConflict();
             if (!input.earlier && prior.some(p => !anchor.group.spellings.includes(p.object_value!))) throw editConflict();
             before.set(row.id,row);
           }
           if (key !== anchor.key && !anchor.group.spellings.includes(key)) links.set(key,row.id);
         }
+        // Linking makes every selected spelling equivalent, including the anchor's group.
+        if (input.earlier && currentEvidence(ctx, { ...anchor.row, status: 'suggested' }, [...selected]).matching.length)
+          throw editConflict();
         if (anchor.row.status === 'suggested' && !before.has(anchor.row.id)) throw editConflict();
         if (anchor.row.status === 'superseded' && !input.earlier) throw editConflict();
       }
@@ -1242,13 +1269,14 @@ export const graphHandlers = {
       // A legacy reversal of a rejection can replace a current fact too.
       const equivalents = row.predicate === 'address' && row.object_value && await book.supported(row.object_value)
         ? (await book.group(row.object_value)).spellings : [];
-      const prior = replacements(ctx, { ...row, status: 'suggested' }, equivalents);
+      const { prior, matching } = currentEvidence(ctx, { ...row, status: 'suggested' }, equivalents);
       replace.set(row.id, prior);
       if (expected && (row.status !== 'suggested' || row.version_id !== version ||
           expected[i] !== await reviewToken(ctx, row, prior) || selection.has(id))) throw conflict();
       // Reject leaves the current value alone, even when its date is hidden from the reviewer.
       const order = decision === 'reject' ? null : dateOrder(row.valid_time, newestDate(prior));
-      if (decision === 'earlier' && !changeable(row.predicate)) throw conflict();
+      if (decision === 'earlier' && (!changeable(row.predicate) || matching.length)) throw conflict();
+      if (decision === 'accept' && await matchState(matching, readable) === 'unavailable') throw conflict();
       if (decision !== 'reject' && prior.length) {
         for (const old of prior) if (!(await readable(old.file_id))) throw conflict();
         if (decision === 'accept' && !input.replaceCurrent)

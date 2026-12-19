@@ -61,6 +61,8 @@ export const graphClaim = z.object({
   currentValidTime: z.string().nullable().optional(),
   currentDocuments: z.number().int().optional(),
   replacementUnavailable: z.boolean().optional(),
+  /** Readable evidence already confirms this value in the same context. */
+  matchesCurrent: z.boolean().optional(),
   /** Opaque precondition for file and queue decisions. */
   reviewToken: z.string().optional(),
   editToken: z.string().optional(),
@@ -98,7 +100,7 @@ export function dateOrder(proposed?: string | null, current?: string | null) {
 
 export function reviewOptions(c: GraphClaim) {
   const conflict = !!c.replaces.length;
-  const earlier = changeable(c.predicate);
+  const earlier = changeable(c.predicate) && !c.matchesCurrent;
   const order = dateOrder(c.validTime, c.currentValidTime);
   return { conflict, earlier, recommendEarlier: conflict && earlier && !c.replacementUnavailable && order === 'older',
     recommendAccept: !c.replacementUnavailable && (!conflict || order === 'newer') };
