@@ -122,7 +122,10 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
       let link: HTMLElement | undefined;
       if (gone) {
         // The next one in the list that stays, or else the one before.
-        const shown = links().filter((e) => e.getClientRects().length);
+        // By where they are on screen: after a re-sort the table keeps its cells in the order it made them.
+        const shown = links()
+          .filter((e) => e.getClientRects().length)
+          .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
         const at = shown.findIndex((e) => e.dataset.docLink === gone);
         link = [...shown.slice(at + 1), ...shown.slice(0, Math.max(at, 0)).reverse()].find(
           (e) => e.dataset.docLink !== gone,

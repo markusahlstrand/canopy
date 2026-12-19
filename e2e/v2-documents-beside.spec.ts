@@ -253,6 +253,38 @@ test.describe('Trash from the panel', () => {
     await expect(table(page).locator(':focus')).toHaveCount(1);
   });
 
+  test('after a rename has moved a row, focus goes to the file that is next on screen', async ({ page }) => {
+    const files = sampleFiles.map((f) => ({ ...f }));
+    await mockDrive(page, { files: { root: files } });
+    await page.route(/\/api\/files\/f[14](\/rename)?$/, (r) => {
+      const method = r.request().method();
+      if (method === 'GET') return r.fallback();
+      if (method === 'DELETE') files.splice(files.findIndex((f) => f.id === 'f1'), 1);
+      else files.find((f) => f.id === 'f4')!.name = 'Zebra.xlsx';
+      return r.fulfill({ json: {} });
+    });
+    await open(page);
+    const choose = async (file: string, item: string) => {
+      await link(page, file).click();
+      await tab(page, 'Details').click();
+      await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
+      await page.getByRole('menuitem', { name: item }).click();
+    };
+    // Budget becomes Zebra and goes last, while its row stays the one made first.
+    await choose('Budget.xlsx', 'Rename');
+    const rename = page.getByRole('dialog', { name: 'Rename file' });
+    await rename.getByLabel('Name').fill('Zebra.xlsx');
+    await rename.getByRole('button', { name: 'Save name' }).click();
+    await expect(table(page).getByRole('row').last()).toHaveAccessibleName(/Zebra/);
+    await panel(page).getByRole('button', { name: 'Close' }).click();
+    // Kitchen roof is now just above it.
+    await choose('Kitchen roof', 'Move to trash');
+    await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
+    await expect(panel(page)).toHaveCount(0);
+    await expect(link(page, 'Kitchen roof')).toHaveCount(0);
+    await expect(link(page, 'Zebra.xlsx')).toBeFocused();
+  });
+
   test('keeps the panel, and says so, when it fails', async ({ page }) => {
     await mockDrive(page, { ...list, refuse: ['f4'] });
     await open(page);
