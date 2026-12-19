@@ -264,9 +264,16 @@ export function List({
   function menuFor(row: Row): MenuItem[] {
     if (several(row))
       return [
-        { value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} /> },
+        { value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, disabled: bulk.busy },
         ...(can.trash && !foldersChosen
-          ? [{ value: 'trash-all', label: `Move ${selected.length} items to trash`, icon: <Trash2 {...icon} /> }]
+          ? [
+              {
+                value: 'trash-all',
+                label: `Move ${selected.length} items to trash`,
+                icon: <Trash2 {...icon} />,
+                disabled: bulk.busy,
+              },
+            ]
           : []),
       ];
     return [
@@ -409,9 +416,9 @@ export function List({
           <p slot="empty">{failed ? '' : emptyText}</p>
         </sub-entity-table>
       )}
-      {(bar || bulk.progress || bulk.result) && (
+      {(bar || bulk.status) && (
         <div className="selection-bar">
-          {bar && !bulk.progress && (
+          {bar && !bulk.busy && (
             <>
               {!touch && <strong>{selected.length} selected</strong>}
               <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
@@ -434,8 +441,8 @@ export function List({
               {can.trash && foldersChosen && <small>Folders cannot be moved to trash.</small>}
             </>
           )}
-          <span role="status">{bulk.progress || bulk.result}</span>
-          {bulk.result && !bulk.progress && (
+          <span role="status">{bulk.status}</span>
+          {bulk.status && !bulk.busy && (
             <wa-button size="small" appearance="plain" onClick={bulk.dismiss}>
               Dismiss
             </wa-button>

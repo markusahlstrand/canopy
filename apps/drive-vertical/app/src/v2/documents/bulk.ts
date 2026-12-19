@@ -14,6 +14,8 @@ export function useBulk(space: Space) {
   const [progress, setProgress] = useState('');
   const [result, setResult] = useState('');
   const lock = useRef(false);
+  // What was asked for while a run was on its way, in words: it did not go, and that has to be said.
+  const [turnedAway, setTurnedAway] = useState('');
   // An answer that never came is retried under the same key.
   const keys = useRef(new Map<string, string>());
   useLeaveWarning(!!progress);
@@ -24,9 +26,17 @@ export function useBulk(space: Space) {
     to: string,
     write: (client: DriveClient, item: Item) => Promise<unknown>,
   ) {
-    if (lock.current || !what.length) return;
+    if (!what.length) return;
+    if (lock.current) {
+      const names = what.map((item) => item.name).join(', ');
+      setTurnedAway(
+        (said) => `${said} ${names} ${what.length > 1 ? 'were' : 'was'} not ${verb}: another move was still running.`,
+      );
+      return;
+    }
     lock.current = true;
     setResult('');
+    setTurnedAway('');
     const failed: { item: Item; why: string }[] = [];
     for (const [index, item] of what.entries()) {
       setProgress(`Moving ${index + 1} of ${what.length}…`);
@@ -52,5 +62,13 @@ export function useBulk(space: Space) {
     space.refresh();
     return failed.map((f) => f.item.id);
   }
-  return { progress, result, run, dismiss: () => setResult('') };
+  return {
+    busy: !!progress,
+    status: (progress || result) + turnedAway,
+    run,
+    dismiss: () => {
+      setResult('');
+      setTurnedAway('');
+    },
+  };
 }

@@ -270,6 +270,8 @@ test('a further page of an opened folder keeps the order the header shows', asyn
   await open(page, 'root');
   await page.getByRole('columnheader', { name: 'Name' }).getByRole('button').click();
   await expect(page.getByRole('columnheader', { name: 'Name' })).toHaveAttribute('aria-sort', 'descending');
+  // Focus comes back to the heading once the new order is drawn; only then is it free to move to a row.
+  await expect(page.getByRole('columnheader', { name: 'Name' }).getByRole('button')).toBeFocused();
   await row(page, 'Invoices').focus();
   await page.keyboard.press('ArrowRight');
   await expect(link(page, 'Box 59')).toBeVisible();
@@ -279,6 +281,31 @@ test('a further page of an opened folder keeps the order the header shows', asyn
   // The header row, the folder, its 60 folders, then its files, last name first.
   await expect(rows.nth(62)).toHaveAccessibleName(/Omega/);
   await expect(rows.nth(63)).toHaveAccessibleName(/Alpha/);
+});
+
+test('a move asked for while another is on its way is not dropped silently', async ({ page }, info) => {
+  test.skip(info.project.name === 'mobile', 'A mouse drag');
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => (release = resolve));
+  const log = await mockDrive(page, { ...list, hold });
+  await open(page, 'root');
+  const onto = (name: string, folder: string) => link(page, name).dragTo(row(page, folder).getByRole('gridcell').nth(1));
+  await onto('Budget.xlsx', 'Trips');
+  await expect(bar(page).getByRole('status')).toHaveText('Moving 1 of 1…');
+  await onto('Garden sketch', 'Invoices');
+  const said = 'Garden sketch.png was not moved: another move was still running.';
+  await expect(bar(page).getByRole('status')).toContainText(said);
+  // The menu does not offer what would be turned away.
+  await pick(page, 'Reading list');
+  await pick(page, 'Roof estimate', { modifiers: ['ControlOrMeta'] });
+  await pick(page, 'Roof estimate', { button: 'right' });
+  await expect(page.getByRole('menuitem', { name: 'Move 2 items', exact: true })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  release();
+  // Still said once the first has gone, and that one is reported as before.
+  await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
+  await expect(bar(page).getByRole('status')).toContainText(said);
+  expect(log.writes).toHaveLength(1);
 });
 
 test.describe('Selection across opened folders', () => {
