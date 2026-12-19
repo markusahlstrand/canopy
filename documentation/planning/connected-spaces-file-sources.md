@@ -276,6 +276,15 @@ read-write one. Where it differs from a3doc:
   (`S3Error`), and no answer. Only S3's own refusal counts against the key.
 - **A write is done when the storage says so**, not on any 2xx: a `CopyObjectResult`, an ETag and no
   body (PUT), a 204 (DELETE). Without that sign the bucket is asked before the write is retried.
+- **A download is stored only when it is confirmed as the listed object**, with or without an ETag in
+  the listing: by its size, its ETag or its date, or for a gzipped object by the headers of the packed
+  answer. Anything else fails the call and is asked for again. Without an ETag, a version sent from
+  Canopy is recognised by its content, read back once.
+- **An item the drive refuses is skipped, not the space.** The reason is kept in the connector's state
+  (`s3:refused`) and shown on the folder, through the same notice a3doc uses. Each pass tries it again,
+  without a new download while the object is the same. What is under a refused folder waits with it. A
+  skipped item is never read as deleted, and its content never counts as known to a `replace`. More than
+  50 newly refused in one pass fails the sync, as does any error that is not about one item.
 
 Still open for S3: the drive UI (the *Source* section, step 4) and routing the drive's own
 rename / move / trash / create-folder in a bound space through `drive/request-s3-change`.

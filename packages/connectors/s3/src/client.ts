@@ -116,9 +116,10 @@ export interface S3Client {
   /**
    * `ifMatch`: only the object with this ETag. Changed since (412) reads as `null`, as gone does: an
    * object that grew after its listing is never buffered past the size the listing was checked at.
-   * `size`: what the listing said. An answer with neither that ETag nor that size is not the object.
+   * `size` and `lastModified`: what the listing said. With `size`, an answer that is not confirmed as
+   * that object ({@link isListed}) is never returned: it throws a {@link NotStorageError}.
    */
-  get(key: string, ifMatch?: string, size?: number): Promise<Uint8Array | null>;
+  get(key: string, ifMatch?: string, size?: number, lastModified?: string | null): Promise<Uint8Array | null>;
   /**
    * `ifNoneMatch` makes it create-only; a taken key throws an {@link S3Error} with status 412.
    * `ifMatch`: only over the object with this ETag, on a server that honours it on a PUT. Not all do.
@@ -239,6 +240,22 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
   /** Gone is S3's `NoSuchKey`, never a bare 404: a tunnel whose service is down answers that too. */
   const isGone = (e: Error) => e instanceof S3Error && e.code === 'NoSuchKey';
 
+  /**
+   * Is this 200 the listed object, and not a login page? One sign will do, since a server may leave any
+   * header out. The size alone can't refuse: `fetch` unpacks a gzipped object, so its bytes outnumber
+   * the listed ones. Then the ETag or the date says so, or else the headers of the packed answer do. A
+   * login page may be packed too, so that alone is no sign.
+   */
+  function isListed(res: Response, length: number, object: { etag?: string; size: number; lastModified?: string | null }): boolean {
+    if (length === object.size) return true;
+    const etag = unquote(header(res, 'etag') ?? '');
+    if (etag && object.etag) return etag === object.etag;
+    // The header has whole seconds, the listing may have more.
+    const at = Date.parse(header(res, 'last-modified') ?? '');
+    if (object.lastModified && Math.abs(at - Date.parse(object.lastModified)) < 1000) return true;
+    return !!header(res, 'content-encoding') && (header(res, 'content-length') === String(object.size) || !!header(res, 'x-amz-request-id'));
+  }
+
   /** The object as S3 itself lists it, in one request: the key sorts before any other it begins. */
   const listed = async (key: string) => (await client.list({ prefix: key, maxKeys: 1 })).objects.find((o) => o.key === key);
 
@@ -276,7 +293,7 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       };
     },
 
-    async get(key, ifMatch, size) {
+    async get(key, ifMatch, size, lastModified) {
       const res = await send('GET', key, ifMatch ? { headers: { 'if-match': `"${ifMatch}"` } } : {});
       if (res.status === 412) return null;
       if (!res.ok) {
@@ -285,8 +302,7 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
         throw e;
       }
       const bytes = new Uint8Array(await res.arrayBuffer());
-      // Either will do: a server may leave the ETag out, and `fetch` unpacks a gzipped object.
-      if (ifMatch && size && bytes.length !== size && unquote(header(res, 'etag') ?? '') !== ifMatch) throw new NotStorageError(res.status);
+      if (size !== undefined && !isListed(res, bytes.length, { etag: ifMatch, size, lastModified })) throw new NotStorageError(res.status);
       return bytes;
     },
 

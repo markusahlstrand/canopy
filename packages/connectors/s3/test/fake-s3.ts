@@ -19,6 +19,8 @@ export class FakeS3 {
   ifMatch = true;
   /** Whether any answer carries an ETag. */
   etags = true;
+  /** Keys served packed: as `fetch` gives them, unpacked bytes under the packed object's headers. */
+  packed = new Map<string, string>();
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
   private n = 0;
@@ -57,6 +59,8 @@ export class FakeS3 {
       if (headers['if-match'] && headers['if-match'] !== `"${obj.etag}"`) return new Response(null, { status: 412 });
       const h: Record<string, string> = { ...(this.etags ? { etag: `"${obj.etag}"` } : {}), 'content-length': String(obj.body.length), 'last-modified': new Date(obj.modified).toUTCString(), 'content-type': obj.contentType };
       for (const [k, v] of Object.entries(obj.meta)) h[`x-amz-meta-${k}`] = v;
+      const unpacked = method === 'GET' ? this.packed.get(key) : undefined;
+      if (unpacked !== undefined) return new Response(unpacked, { status: 200, headers: { ...h, 'content-encoding': 'gzip' } });
       return new Response(method === 'GET' ? obj.body : null, { status: 200, headers: h });
     }
     if (method === 'DELETE') {

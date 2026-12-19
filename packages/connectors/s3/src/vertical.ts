@@ -1,8 +1,8 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
 import { S3_CONNECTOR } from './declaration.js';
-import { probeS3Secret, type S3Options } from './connection.js';
+import { probeS3Secret } from './connection.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
-import { bindS3Context, checkS3FoldersContext, dispatchS3Context, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck } from './files.js';
+import { bindS3Context, checkS3FoldersContext, dispatchS3Context, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck, type S3SyncConfig } from './files.js';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
 export const S3_VERTICAL_PROVIDER = S3_CONNECTOR.provider;
@@ -13,7 +13,7 @@ export const S3_VERTICAL_PROVIDER = S3_CONNECTOR.provider;
  * carries over there, because call-state is committed only when a call succeeds and a move that
  * copied half its objects must not lose them.
  */
-export function s3ConnectorDefinition(config: { journalOperation: string } & S3Options): ConnectorDefinition {
+export function s3ConnectorDefinition(config: S3SyncConfig): ConnectorDefinition {
   return {
     label: 'S3 bucket',
     description: 'Files in an S3-compatible bucket: AWS S3, Cloudflare R2, a Synology NAS, MinIO, Wasabi, Backblaze B2.',
@@ -44,6 +44,6 @@ export function s3ConnectorDefinition(config: { journalOperation: string } & S3O
  * The folder-check capability, for a vertical that checks a folder when someone opens it: each
  * path's own keys are listed one level deep and adds, edits and removals land, in one call.
  */
-export function s3FolderChecks(config: { journalOperation: string } & S3Options): (ctx: ScopedConnectionContext, paths: string[]) => Promise<S3FolderCheck[]> {
+export function s3FolderChecks(config: S3SyncConfig): (ctx: ScopedConnectionContext, paths: string[]) => Promise<S3FolderCheck[]> {
   return (ctx, paths) => checkS3FoldersContext(ctx, paths, config);
 }

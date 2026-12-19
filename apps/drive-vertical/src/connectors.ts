@@ -9,7 +9,8 @@ import { withBucketOutcomes } from './source-sends.js';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from './folder-checks.js';
 
 const journalOperation = 'drive/source-write-journal';
-const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID, revisionKey: FOLDER_NOTICE_REVISION_KEY } };
+/** For a source that can skip a file the drive refuses: where its folder then says so. */
+const fileSource = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERATION, rootFolderId: ROOT_FOLDER_ID, revisionKey: FOLDER_NOTICE_REVISION_KEY } };
 
 /**
  * Bundled by the worker and read by `substrat push` from the same entry.
@@ -24,9 +25,9 @@ const a3doc = { journalOperation, showRefused: { operation: FOLDER_CHECKED_OPERA
  * (`drive/land-message-changes`), so it has no folders and no folder checks.
  */
 export const connectors = defineConnectors({
-  [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition(a3doc), a3docFolderChecks(a3doc)),
+  [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition(fileSource), a3docFolderChecks(fileSource)),
   [GITHUB_MESSAGES_PROVIDER]: githubMessagesConnectorDefinition(),
   [QONTO_VERTICAL_PROVIDER]: qontoConnectorDefinition({ folderCheckedOperation: FOLDER_CHECKED_OPERATION }),
   [SLACK_MESSAGES_PROVIDER]: slackMessagesConnectorDefinition(),
-  [S3_VERTICAL_PROVIDER]: withFolderChecks(withBucketOutcomes(s3ConnectorDefinition({ journalOperation }), journalOperation), s3FolderChecks({ journalOperation })),
+  [S3_VERTICAL_PROVIDER]: withFolderChecks(withBucketOutcomes(s3ConnectorDefinition(fileSource), journalOperation), s3FolderChecks(fileSource)),
 });
