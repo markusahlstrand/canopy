@@ -6,9 +6,7 @@ import { storeCovers, itemKey, suggestStoreType, listedOnItsOwn, type StoreType 
 import type { Task, Project, Store, TaskList } from '../../api';
 import {
   boardColumn,
-  STATUS_NAMES,
   linksIn,
-  sortProjects,
   storesInOrder,
   whereToBuy,
   rhythmLabel,
@@ -26,6 +24,7 @@ import { type TaskEditor } from './index';
 import { TaskTable, type TaskColumn } from './table';
 import type { TaskSpace } from './model';
 import { Log } from './work';
+import { ProjectList } from './projects';
 
 const modes = ['Overview', 'Board', 'Lists', 'Shopping', 'Projects', 'Stores', 'Log'];
 export function Tabs() {
@@ -52,13 +51,25 @@ type Context = { s: TaskSpace; editor: TaskEditor; day: string };
 function link(mode: string, s: TaskSpace, id: string) {
   return '/v2/tasks/' + mode + '?' + new URLSearchParams({ space: s.site.slug, id });
 }
-export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; editor: TaskEditor; day: string }) {
+export function Workspace({
+  visible,
+  filter,
+  editor,
+  day,
+}: {
+  visible: TaskSpace[];
+  filter?: string;
+  editor: TaskEditor;
+  day: string;
+}) {
   const { path, query } = useRoute();
   const id = query.get('id'),
     slug = query.get('space'),
     mode = path[0]!;
   const all = visible.filter((s) => !slug || s.site.slug === slug);
   const spaces = all.filter((s) => s.settings);
+  // The projects of every space are one list; the rest still goes space by space.
+  const together = mode === 'projects' && !id;
   return (
     <>
       {slug && (
@@ -67,7 +78,8 @@ export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; edit
         </wa-button>
       )}
       {!all.length && <Empty>No spaces in this view.</Empty>}
-      {spaces.map((s) => {
+      {together && !!all.length && <ProjectList spaces={all} filter={slug ? undefined : filter} one={!!slug} />}
+      {!together && spaces.map((s) => {
         const context = { s, editor, day };
         const list = s.lists.find((l) => l.id === id);
         return (
@@ -107,7 +119,7 @@ export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; edit
             ) : mode === 'board' ? (
               <Collection {...context} board />
             ) : mode === 'projects' ? (
-              <Projects {...context} id={id} />
+              <OpenProject {...context} id={id!} />
             ) : mode === 'stores' ? (
               <Stores {...context} id={id} />
             ) : mode === 'shopping' ? (
@@ -118,9 +130,11 @@ export function Workspace({ visible, editor, day }: { visible: TaskSpace[]; edit
           </section>
         );
       })}
-      <Pending of={all} empty={!spaces.length} as="section" rows={3}>
-        Loading tasks…
-      </Pending>
+      {!together && (
+        <Pending of={all} empty={!spaces.length} as="section" rows={3}>
+          Loading tasks…
+        </Pending>
+      )}
     </>
   );
 }
@@ -410,49 +424,28 @@ function Shopping(props: Context & { after?: string }) {
     </>
   );
 }
-function Projects(props: Context & { id: string | null }) {
+function OpenProject(props: Context & { id: string }) {
   const { s, id } = props;
   const { data, error, loading } = useRead(s.space, reads.listProjects({}));
   const project = data?.projects.find((p) => p.id === id);
   return (
     <>
       <ReadError name="Projects" space={s.space} error={error} />
-      {loading && <Loading as={id ? 'detail' : 'rows'} />}
+      {loading && <Loading as="detail" />}
       {data &&
-        (id ? (
-          project ? (
-            <>
-              <div className="tools">
-                <strong>
-                  {project.emoji} {project.name}
-                </strong>
-                <Manage s={s} source={{ kind: 'project', row: project }} />
-              </div>
-              <p>{project.description}</p>
-              <Collection {...props} project={project} />
-            </>
-          ) : (
-            <Empty>Project unavailable.</Empty>
-          )
-        ) : (
+        (project ? (
           <>
-            <Manage s={s} source={{ kind: 'project' }} />
-            <div className="panel">
-              {sortProjects(data.projects).map((p) => (
-                <button key={p.id} className="record row" onClick={() => navigate(link('projects', s, p.id))}>
-                  <span className="grow">
-                    {p.emoji} {p.name}
-                    <br />
-                    <small>
-                      {STATUS_NAMES[p.status]} · {p.openTasks} open · {p.toBuy} to buy
-                    </small>
-                  </span>
-                  {p.targetDate && <small>{formatDay(p.targetDate)}</small>}
-                </button>
-              ))}
+            <div className="tools">
+              <strong>
+                {project.emoji} {project.name}
+              </strong>
+              <Manage s={s} source={{ kind: 'project', row: project }} />
             </div>
-            {!data.projects.length && <Empty>No projects yet.</Empty>}
+            <p>{project.description}</p>
+            <Collection {...props} project={project} />
           </>
+        ) : (
+          <Empty>Project unavailable.</Empty>
         ))}
     </>
   );

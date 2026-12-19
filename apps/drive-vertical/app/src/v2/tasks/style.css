@@ -160,3 +160,27 @@
     min-height: 2.75rem;
   }
 }
+
+/* Projects of every space in one table. The space is a tag in its own colour, as in the calendar. */
+.task-section .projects {
+  .task-table {
+    margin-top: var(--wa-space-m);
+  }
+  .space-tag {
+    display: inline-block;
+    max-width: 100%;
+    box-sizing: border-box;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+    padding: 1px 8px;
+    border-radius: 6px;
+    font-size: 0.8rem;
+    background: color-mix(in srgb, var(--space-color) 11%, var(--wa-color-surface-default));
+    color: color-mix(in srgb, var(--space-color), var(--wa-color-text-normal) 45%);
+  }
+  .narrow .task-meta {
+    margin-top: 3px;
+  }
+}

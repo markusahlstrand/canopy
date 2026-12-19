@@ -5,7 +5,8 @@ import type { Site } from '../api';
 export { reads };
 
 // `name` is the signed-in person's display name, for greetings only. `current` is the space v1 has open, whatever the sidebar shows.
-export type SectionProps = { visible: Space[]; day: string; name?: string; email?: string; current?: Space };
+// `filter` is that choice (All, Personal or Work), for saying why a list is empty.
+export type SectionProps = { visible: Space[]; filter?: string; day: string; name?: string; email?: string; current?: Space };
 export const Active = createContext(true);
 export const useActive = () => useContext(Active);
 
