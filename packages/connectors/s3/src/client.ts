@@ -103,6 +103,12 @@ export interface ListResult {
   nextContinuationToken?: string;
 }
 
+/**
+ * Any 2xx can be a login page's, so a write resolves only on a sign that the storage answered: a
+ * `CopyObjectResult`, an ETag and no body for a PUT, a 204 for a DELETE. An answer without its sign
+ * is not refused for that: the bucket is asked, and only what it does not confirm is a
+ * {@link NotStorageError}, which is retried.
+ */
 export interface S3Client {
   list(input: ListInput): Promise<ListResult>;
   /** `metaKeys`: the `x-amz-meta-*` names to read back (a response's headers can only be asked by name). */
@@ -110,11 +116,13 @@ export interface S3Client {
   /**
    * `ifMatch`: only the object with this ETag. Changed since (412) reads as `null`, as gone does: an
    * object that grew after its listing is never buffered past the size the listing was checked at.
+   * `size`: what the listing said. An answer with neither that ETag nor that size is not the object.
    */
-  get(key: string, ifMatch?: string): Promise<Uint8Array | null>;
+  get(key: string, ifMatch?: string, size?: number): Promise<Uint8Array | null>;
   /** `ifNoneMatch` makes it create-only; a taken key throws an {@link S3Error} with status 412. */
   put(key: string, body: Uint8Array, opts?: { contentType?: string; ifNoneMatch?: boolean; meta?: Record<string, string> }): Promise<{ etag: string | null }>;
-  copy(from: string, to: string): Promise<void>;
+  /** `size`: the source's, to find the copy by when the answer does not say that it was made. */
+  copy(from: string, to: string, size: number): Promise<void>;
   delete(key: string): Promise<void>;
 }
 
@@ -228,7 +236,10 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
   /** Gone is S3's `NoSuchKey`, never a bare 404: a tunnel whose service is down answers that too. */
   const isGone = (e: Error) => e instanceof S3Error && e.code === 'NoSuchKey';
 
-  return {
+  /** The object as S3 itself lists it, in one request: the key sorts before any other it begins. */
+  const listed = async (key: string) => (await client.list({ prefix: key, maxKeys: 1 })).objects.find((o) => o.key === key);
+
+  const client: S3Client = {
     async list(input) {
       const query: Record<string, string> = { 'list-type': '2' };
       if (input.prefix) query.prefix = input.prefix;
@@ -262,7 +273,7 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       };
     },
 
-    async get(key, ifMatch) {
+    async get(key, ifMatch, size) {
       const res = await send('GET', key, ifMatch ? { headers: { 'if-match': `"${ifMatch}"` } } : {});
       if (res.status === 412) return null;
       if (!res.ok) {
@@ -270,7 +281,10 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
         if (isGone(e)) return null;
         throw e;
       }
-      return new Uint8Array(await res.arrayBuffer());
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      // Either will do: a server may leave the ETag out, and `fetch` unpacks a gzipped object.
+      if (ifMatch && size && bytes.length !== size && unquote(header(res, 'etag') ?? '') !== ifMatch) throw new NotStorageError(res.status);
+      return bytes;
     },
 
     async put(key, body, o = {}) {
@@ -280,24 +294,42 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       for (const [k, v] of Object.entries(o.meta ?? {})) headers[`x-amz-meta-${k}`] = v;
       const res = await send('PUT', key, { headers, body });
       if (!res.ok) throw await failure(res, 'PUT');
-      const etag = header(res, 'etag');
-      return { etag: etag ? unquote(etag) : null };
+      const etag = unquote(header(res, 'etag') ?? '');
+      if (etag && !(await res.text()).trim()) return { etag };
+      // No sign of the storage. The metadata tells this write from what was there before; without
+      // any, the key and size must do.
+      const meta = Object.entries(o.meta ?? {});
+      if (meta.length) {
+        const head = await client.head(key, meta.map(([k]) => k));
+        if (head && meta.every(([k, v]) => head.meta[k] === v)) return { etag: head.etag || null };
+      } else {
+        const object = await listed(key);
+        if (object?.size === body.length) return { etag: object.etag || null };
+      }
+      throw new NotStorageError(res.status);
     },
 
-    async copy(from, to) {
+    async copy(from, to, size) {
       const res = await send('PUT', to, { headers: { 'x-amz-copy-source': `/${encodeRfc3986(config.bucket)}/${encodePath(from)}` } });
       if (!res.ok) throw await failure(res, 'PUT');
       // CopyObject can answer 200 and still have failed: the error is in the body.
       const body = await res.text();
       if (/<Error[\s>]/.test(body)) throw s3ErrorOf(500, body) ?? new S3Error(500, 'InternalError', 'The storage could not copy the object (InternalError).');
+      if (/<CopyObjectResult[\s/>]/.test(body)) return;
+      if ((await listed(to))?.size !== size) throw new NotStorageError(res.status);
     },
 
     async delete(key) {
       const res = await send('DELETE', key);
       // S3 answers 204 for a key that was never there, so a repeat is harmless.
-      if (res.ok) return;
+      if (res.status === 204) return;
+      if (res.ok) {
+        if (await listed(key)) throw new NotStorageError(res.status);
+        return;
+      }
       const e = await failure(res, 'DELETE');
       if (!isGone(e)) throw e;
     },
   };
+  return client;
 }

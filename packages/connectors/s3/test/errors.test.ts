@@ -26,7 +26,7 @@ describe('the platform refusing the host', () => {
   it('is told apart on every call, HEAD included, and carries no status to settle a write by', async () => {
     const { client } = answering(refusal);
     const bare = answering(() => new Response(null, { status: 403, headers: { 'x-substrat-egress': 'refused' } })).client;
-    for (const call of [() => client.list({}), () => client.get('a'), () => client.put('a', new Uint8Array(1)), () => client.copy('a', 'b'), () => client.delete('a'), () => bare.head('a')]) {
+    for (const call of [() => client.list({}), () => client.get('a'), () => client.put('a', new Uint8Array(1)), () => client.copy('a', 'b', 1), () => client.delete('a'), () => bare.head('a')]) {
       const e = await thrown(call());
       expect(e).toBeInstanceOf(EgressRefusedError);
       expect(e).not.toBeInstanceOf(S3Error);
@@ -99,8 +99,8 @@ describe('what S3 itself refuses', () => {
 });
 
 it('a copy answered 200 with an error in it has failed, whatever the error says', async () => {
-  expect(await thrown(answering(s3Error(200, 'SlowDown')).client.copy('a', 'b'))).toMatchObject({ status: 500, code: 'SlowDown' });
-  expect(await thrown(answering(() => new Response('<Error></Error>')).client.copy('a', 'b'))).toBeInstanceOf(S3Error);
+  expect(await thrown(answering(s3Error(200, 'SlowDown')).client.copy('a', 'b', 1))).toMatchObject({ status: 500, code: 'SlowDown' });
+  expect(await thrown(answering(() => new Response('<Error></Error>')).client.copy('a', 'b', 1))).toBeInstanceOf(S3Error);
 });
 
 describe('a self-hosted server', () => {

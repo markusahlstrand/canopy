@@ -393,7 +393,7 @@ export async function syncS3Context(
       let attachment: AttachmentPick | null = echo ?? null;
       if (!attachment) {
         downloads++;
-        const bytes = await io.client.get(obj.key, obj.etag);
+        const bytes = await io.client.get(obj.key, obj.etag, obj.size);
         // Gone or changed since the listing: the verify step, or the next pass, answers about it.
         if (bytes) {
           const record = await ctx.attachments.upload({
@@ -562,10 +562,39 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
   throw new ConnectorRefusal(`s3 does not handle '${event.type}'`);
 }
 
-/** A 412 on a create-only PUT: is the object there one this very write made? */
+/** Is the object there one this very write made? `null` may also be a bare 404 or a login page. */
 async function ownObject(io: Io, key: string, tag: string) {
   const head = await io.client.head(key, [WRITE_TAG]);
   return head && head.meta[WRITE_TAG] === tag ? head : null;
+}
+
+/** The object at `key` as S3 itself lists it. The key sorts before any other it begins. */
+async function listedObject(io: Io, key: string): Promise<S3Object | null> {
+  return (await io.client.list({ prefix: key, maxKeys: 1 })).objects.find((o) => o.key === key) ?? null;
+}
+
+/**
+ * After a 412 on a create-only PUT: this write's own object, or `null` for someone else's. What
+ * follows a `null` is final (a refusal, or another name), so a HEAD that does not carry the tag
+ * must describe the object S3 lists, and not be the word of something in front of the storage.
+ */
+async function ownOrTaken(io: Io, key: string, tag: string) {
+  const head = await io.client.head(key, [WRITE_TAG]);
+  if (head?.meta[WRITE_TAG] === tag) return head;
+  const listed = await listedObject(io, key);
+  if (head ? !listed || (head.etag !== listed.etag && head.size !== listed.size) : listed) throw new Error(`The storage gave two different answers about '${key}'; trying again`);
+  return null;
+}
+
+/**
+ * The object at `key`, or `null` when it is not in the bucket, for a decision that is final either
+ * way. S3's listing has the word, since a HEAD's 404 or 200 may be a tunnel's or a login page's. A
+ * HEAD must agree that it is gone, for a server whose listing lags behind.
+ */
+async function findObject(io: Io, key: string): Promise<S3Object | null> {
+  const listed = await listedObject(io, key);
+  if (!listed && (await io.client.head(key))) throw new Error(`The storage gave two different answers about '${key}'; trying again`);
+  return listed;
 }
 
 async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
@@ -603,7 +632,7 @@ async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
           break;
         } catch (e) {
           if (!(e instanceof S3Error && e.status === 412)) throw e;
-          const own = await ownObject(io, key, tag);
+          const own = await ownOrTaken(io, key, tag);
           if (own) {
             etag = own.etag;
             break;
@@ -636,17 +665,17 @@ async function makeFolder(io: Io, path: string): Promise<void> {
   }
 }
 
-/** Every key under `keyPrefix`, up to `limit` (and whether there were more). */
-async function keysUnder(io: Io, keyPrefix: string, limit: number) {
-  const keys: string[] = [];
+/** Every object under `keyPrefix`, up to `limit` (and whether there were more). */
+async function objectsUnder(io: Io, keyPrefix: string, limit: number) {
+  const objects: S3Object[] = [];
   let token: string | undefined, truncated = false;
   do {
-    const res = await io.client.list({ prefix: keyPrefix, maxKeys: Math.min(1000, limit + 1 - keys.length), ...(token ? { continuationToken: token } : {}) });
-    keys.push(...res.objects.map((o) => o.key));
+    const res = await io.client.list({ prefix: keyPrefix, maxKeys: Math.min(1000, limit + 1 - objects.length), ...(token ? { continuationToken: token } : {}) });
+    objects.push(...res.objects);
     truncated = res.truncated;
     token = truncated ? res.nextContinuationToken : undefined;
-  } while (token && keys.length <= limit);
-  return { keys: keys.slice(0, limit), more: keys.length > limit || truncated };
+  } while (token && objects.length <= limit);
+  return { objects: objects.slice(0, limit), more: objects.length > limit || truncated };
 }
 
 /**
@@ -674,12 +703,12 @@ async function deleteItems(io: Io, list: { path: string; kind: 'file' | 'folder'
       continue;
     }
     const folderKey = `${io.prefix}${path}/`;
-    const { keys, more } = await keysUnder(io, folderKey, budget);
-    for (const key of keys) {
+    const { objects, more } = await objectsUnder(io, folderKey, budget);
+    for (const { key } of objects) {
       await io.client.delete(key);
       await landRemoved(io, key);
     }
-    budget -= keys.length;
+    budget -= objects.length;
     if (more) throw new Error(`folder '${path}' has more objects to delete; continuing on the next delivery`);
     // Folders implied by the keys (and any held item no longer in the bucket) go with it.
     const held = (await io.ctx.state.list(itemKey(folderKey))).map((row) => row.key.slice(ITEM.length));
@@ -729,7 +758,7 @@ async function idFor(io: Io, key: string) {
 async function moveFile(io: Io, from: string, to: string): Promise<void> {
   if (from === to) return;
   const src = `${io.prefix}${from}`, dst = `${io.prefix}${to}`;
-  const [there, here] = await Promise.all([io.client.head(src), io.client.head(dst)]);
+  const [there, here] = await Promise.all([findObject(io, src), findObject(io, dst)]);
   const id = await idFor(io, src);
   if (!there && here) {
     const held = (await io.ctx.state.get(itemKey(src))) as ItemEntry | undefined;
@@ -746,11 +775,12 @@ async function moveFile(io: Io, from: string, to: string): Promise<void> {
   if (here && !resumed) throw new ConnectorRefusal(`'${to}' already exists in the bucket`);
   // The copy keeps the source's ETag; a different one means the target was written since, and
   // deleting the source would lose its content.
-  if (resumed && here.etag !== there.etag) throw new ConnectorRefusal(`'${to}' changed in the bucket after the move copied it; '${from}' is kept`);
+  if (resumed && (!there.etag || here.etag !== there.etag || here.size !== there.size)) throw new ConnectorRefusal(`'${to}' changed in the bucket after the move copied it; '${from}' is kept`);
   if (!resumed) {
     await recordMoves(io, [[dst, id]]);
-    await io.client.copy(src, dst);
+    await io.client.copy(src, dst, there.size);
   }
+  // Only reached with the copy in the bucket: `copy` resolves on nothing less.
   await io.client.delete(src);
   await moveEntry(io, src, dst, to);
 }
@@ -760,14 +790,14 @@ async function moveFolder(io: Io, from: string, to: string): Promise<void> {
   if (to.startsWith(`${from}/`)) throw new ConnectorRefusal(`'${from}' cannot move into itself`);
   const srcPrefix = `${io.prefix}${from}/`, dstPrefix = `${io.prefix}${to}/`;
   const started = await movedHere(io, dstPrefix, await idFor(io, srcPrefix));
-  const { keys, more } = await keysUnder(io, srcPrefix, MAX_MOVE_OBJECTS);
+  const { objects, more } = await objectsUnder(io, srcPrefix, MAX_MOVE_OBJECTS);
   if (more) throw new ConnectorRefusal(`'${from}' holds more than ${MAX_MOVE_OBJECTS} objects; move it in the bucket itself`);
   if (!started) {
     if ((await io.client.list({ prefix: dstPrefix, maxKeys: 1 })).objects.length) throw new ConnectorRefusal(`'${to}' already exists in the bucket`);
     // Every key the move will make, files and folders, keeps the id it had.
     const pairs: [string, string][] = [[dstPrefix, await idFor(io, srcPrefix)]];
     const folders = new Set<string>();
-    for (const key of keys) {
+    for (const { key } of objects) {
       const rest = key.slice(srcPrefix.length);
       pairs.push([`${dstPrefix}${rest}`, await idFor(io, key)]);
       const parts = rest.split('/').slice(0, -1);
@@ -776,9 +806,9 @@ async function moveFolder(io: Io, from: string, to: string): Promise<void> {
     for (const f of folders) pairs.push([`${dstPrefix}${f}`, await idFor(io, `${srcPrefix}${f}`)]);
     await recordMoves(io, pairs);
   }
-  for (const key of keys) {
+  for (const { key, size } of objects) {
     const rest = key.slice(srcPrefix.length);
-    await io.client.copy(key, `${dstPrefix}${rest}`);
+    await io.client.copy(key, `${dstPrefix}${rest}`, size);
     await io.client.delete(key);
   }
   // The folder's own entry (`a/`) is under its prefix too; its `rest` is empty.
