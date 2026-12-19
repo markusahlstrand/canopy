@@ -294,9 +294,9 @@ in `packages/scope-drive/src/source-copies.ts`, the work in `apps/drive-vertical
 
 - **The switch** is the connector's `servesAgain`. While it is false, every door answers "nothing": no
   copy is checked, counted or removed. It is false for every connector.
-- **Before a copy goes, in this order:** the text read from it is stored by itself as a small text
-  attachment, and compared; the connector finds the file outside every backup folder and reads the object
-  back, and size and SHA-256 must match; then one transaction (`drive/release-copy`) asks again that the
+- **Before a copy goes, in this order:** the connector finds the file outside every backup folder (until
+  then its text is not stored twice); the text read from it is stored by itself as a small text attachment, and
+  compared; the connector reads the object back, and size and SHA-256 must match; then one transaction (`drive/release-copy`) asks again that the
   source can open a file, nothing else points at the bytes, no version is marked Keep, nothing of this
   file waits to be sent or failed to, the file is live and confirmed, text extraction, labels, Memory and
   flows are done, no rename, move or delete of it is on its way to the storage or failed there, and the storage's answer is under ten minutes old. Only then does it stop pointing at

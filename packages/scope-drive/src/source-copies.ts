@@ -46,6 +46,8 @@ interface CopyRecord {
   agreedShown?: boolean;
   /** Its file was moved to another folder since. */
   moved?: true;
+  /** The storage said no backup folder holds it. Before that its text is not stored a second time. */
+  outside?: true;
   checked?: { at: string; connectionId: string; etag?: string };
   text?: KeptText;
   /** Not looked at again before this. */
@@ -234,7 +236,7 @@ export function leaveSource(ctx: OperationContext, fileId: string, except: strin
 export function movedCopies(ctx: OperationContext, fileIds: readonly string[]) {
   if (!servingSource(ctx)) return;
   for (const fileId of fileIds) for (const { blob_ref } of ctx.sql.query<{ blob_ref: string }>("SELECT DISTINCT blob_ref FROM drive_file_versions WHERE file_id = ? AND source = 'blob' AND blob_ref IS NOT NULL", [fileId])) {
-    note(ctx, blob_ref, { moved: true, checked: undefined, agreed: undefined });
+    note(ctx, blob_ref, { moved: true, outside: undefined, checked: undefined, agreed: undefined });
   }
 }
 
@@ -293,7 +295,7 @@ const ok = { ok: true as const };
 const COPY_RANGE = [COPY, `${COPY}~`];
 /** The folders that keep a copy may have changed: nothing confirmed before counts, and nothing there now goes by itself. */
 export function copiesAsTheyAre(ctx: OperationContext) {
-  ctx.sql.exec("UPDATE drive_source_writes SET value = json_remove(value, '$.checked') WHERE key >= ? AND key < ?", COPY_RANGE);
+  ctx.sql.exec("UPDATE drive_source_writes SET value = json_remove(value, '$.checked', '$.outside') WHERE key >= ? AND key < ?", COPY_RANGE);
   // What a backup folder held was kept on purpose, however new: it goes only once a person agrees.
   if (readWrite(ctx, SINCE) !== null) putWrite(ctx, SINCE, ctx.now());
 }
@@ -323,7 +325,10 @@ export const copyHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
     const copies: CopyToCheck[] = [];
     lookAt(ctx, (id, c, record) => {
-      if (confirmed(ctx, record, readSourceRow(ctx)!.connection_id) || textKept(ctx, id, c) !== 'kept') return true;
+      if (confirmed(ctx, record, readSourceRow(ctx)!.connection_id)) return true;
+      // Asked once before its text is stored, for whether a backup folder holds it, and then after.
+      const text = textKept(ctx, id, c);
+      if (text !== 'kept' && (text !== 'missing' || record.outside)) return true;
       // Put off until it is answered, so one that fails every time holds up no other.
       note(ctx, id, { notBefore: later(ctx, TAKEN_MS) });
       copies.push({ attachmentId: id, itemId: c.itemId, sha256: c.attachment.sha256, size: c.attachment.size, shown: c.shown });
@@ -335,17 +340,23 @@ export const copyHandlers = {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
     const source = servingSource(ctx), { attachmentId: id, answer } = input;
     if (!source || typeof candidate(ctx, id) === 'string') return ok;
-    if (answer === 'same') note(ctx, id, { checked: { at: ctx.now(), connectionId: source.connection_id, ...(input.etag ? { etag: input.etag } : {}) }, notBefore: undefined });
-    else if (answer === 'again') note(ctx, id, { checked: undefined, notBefore: undefined });
-    // In a backup folder again: what was agreed to is not what it is now.
-    else note(ctx, id, { checked: undefined, notBefore: later(ctx, REFUSED_MS), ...(answer === 'kept' ? { agreed: undefined } : {}) });
+    if (answer === 'same') note(ctx, id, { outside: true, checked: { at: ctx.now(), connectionId: source.connection_id, ...(input.etag ? { etag: input.etag } : {}) }, notBefore: undefined });
+    else if (answer === 'again') note(ctx, id, { outside: true, checked: undefined, notBefore: undefined });
+    else {
+      // In a backup folder: its text goes with it, and what was agreed to is not what it is now.
+      if (answer === 'kept') dropText(ctx, id);
+      note(ctx, id, { outside: undefined, checked: undefined, notBefore: later(ctx, REFUSED_MS), ...(answer === 'kept' ? { agreed: undefined } : {}) });
+    }
     return ok;
   },
   'drive/copy-facts': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
     const content = contentOf(ctx, input.attachmentId);
     if (!content) return { facts: null };
-    if (input.keep && content.held) note(ctx, input.attachmentId, { checked: undefined, agreed: undefined, notBefore: later(ctx, REFUSED_MS) });
+    if (input.keep && content.held) {
+      dropText(ctx, input.attachmentId);
+      note(ctx, input.attachmentId, { outside: undefined, checked: undefined, agreed: undefined, notBefore: later(ctx, REFUSED_MS) });
+    }
     return { facts: { fileId: content.entity_id, sha256: content.sha256, size: content.size, held: content.held } };
   },
   'drive/copies-next': async (ctx) => {
@@ -359,7 +370,7 @@ export const copyHandlers = {
         // It can't be stored by itself word for word, so the copy stays.
         dropText(ctx, id);
         note(ctx, id, { notBefore: later(ctx, 4 * REFUSED_MS) });
-      } else if (text === 'missing' && texts.length < TEXTS) {
+      } else if (text === 'missing' && record.outside && texts.length < TEXTS) {
         const row = ctx.sql.query<{ body: string; name: string }>(
           'SELECT t.body, f.name FROM _substrat_search__attachment_text t JOIN drive_files f ON f.id = ? WHERE t.attachment_id = ?', [c.fileId, id])[0];
         if (row) texts.push({ attachmentId: id, fileId: c.fileId, name: row.name, text: row.body });
@@ -378,8 +389,8 @@ export const copyHandlers = {
     const c = candidate(ctx, id), text = attachmentOf(ctx, textAttachmentId), state = readAttachmentText(ctx, id);
     if (text?.entity_type !== 'file' || textAttachmentId === id || ctx.sql.query('SELECT id FROM drive_file_versions WHERE blob_ref = ?', [textAttachmentId]).length) throw substratError('validation_failed', 'that is not a stored text');
     dropText(ctx, id);
-    // The file changed while its text was stored: nothing needs it.
-    if (typeof c === 'string' || !c.shown || text.entity_id !== c.fileId || state?.status !== 'indexed') { putWrite(ctx, DROP + textAttachmentId, ctx.now()); return ok; }
+    // The file changed while its text was stored, or is backed up now: nothing needs it.
+    if (typeof c === 'string' || !recordOf(ctx, id).outside || !c.shown || text.entity_id !== c.fileId || state?.status !== 'indexed') { putWrite(ctx, DROP + textAttachmentId, ctx.now()); return ok; }
     note(ctx, id, { text: { status: state.status, id: textAttachmentId, truncated: state.truncated, extractor: state.extractor, detail: state.detail, updatedAt: state.updatedAt } });
     return ok;
   },

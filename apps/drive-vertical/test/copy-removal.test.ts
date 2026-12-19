@@ -304,6 +304,49 @@ describe('a file written in Canopy', () => {
     const kept = await w.upload('In.txt', 'in', await w.folderAt('Docs')), gone = await w.upload('Out.txt', 'out', await w.folderAt('Docsier'));
     await w.settle(); await w.wait();
     expect([await w.sources(kept.id), await w.sources(gone.id)]).toEqual([['blob'], ['external']]);
+    // One copy and one text: nothing is stored twice for the one that stays.
+    expect(w.stored()).toBe(2);
+  });
+
+  it('stores no second text of what is backed up: landed there, or in a space that copies everything', async () => {
+    const w = await world({ backup: [''] });
+    await w.sweep(); w.clock.now += MINUTE;
+    w.s3.put('Landed.txt', 'landed'); await w.upload('Sent.txt', 'sent');
+    await w.settle();
+    for (let i = 0; i < 40; i++) { await w.minutes(1); expect(w.stored()).toBe(2); }
+    await w.wait(); await w.wait();
+    expect(w.stored()).toBe(2);
+  });
+
+  it('stores no text before the storage has said that no backup folder holds the file', async () => {
+    const w = await world();
+    await w.sweep(); w.clock.now += MINUTE;
+    const { blob_ref: attachmentId } = (await w.versions((await w.upload('Scan.txt', 'one')).id))[0]!;
+    await w.settle(); w.clock.now += 11 * MINUTE;
+    // The job runs before any sync: it stores nothing, and the file is still offered.
+    await w.job();
+    expect(w.stored()).toBe(1);
+    expect(await w.asConnection.invoke('drive/copies-to-check', { limit: 5 })).toMatchObject({ copies: [{ attachmentId }] });
+    await w.asConnection.invoke('drive/copy-checked', { attachmentId, answer: 'again' });
+    expect(await w.scope.invoke('drive/copies-next', {})).toMatchObject({ texts: [{ attachmentId, text: 'one' }] });
+  });
+
+  it('gives up a text already stored once a backup folder holds the file', async () => {
+    const w = await world(), { file, copy } = await w.confirmedCopy();
+    expect(w.stored()).toBe(2);
+    expect((await w.ask('PUT', '/api/source/backup', { backup: [''] })).status).toBe(200);
+    await w.minutes(3);
+    expect(await w.sources(file.id)).toEqual(['blob']);
+    expect(await w.bytes(copy)).toBe('a scanned orangutan');
+    expect(w.stored()).toBe(1);
+    expect(await w.found('orangutan')).toMatchObject([{ id: file.id }]);
+  });
+
+  it('gives it up too when the storage only then says a backup folder holds it', async () => {
+    const w = await world(), { copy } = await w.confirmedCopy();
+    await w.asConnection.invoke('drive/copy-checked', { attachmentId: copy, answer: 'kept' });
+    await w.job();
+    expect([w.stored(), await w.bytes(copy)]).toEqual([1, 'a scanned orangutan']);
   });
 
   it('never goes in a space that is not connected, or is connected to something that can\'t serve it', async () => {

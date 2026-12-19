@@ -12,8 +12,8 @@ export type OldCopies = z.infer<typeof oldCopies>;
 const keptIn = z.array(z.string()).max(200);
 
 /**
- * What the storage said of one file. `same`: read back, and byte for byte the copy. `again`: ask at
- * the next sync. `kept`: a backup folder holds it now. `different`: anything else, so nothing goes.
+ * What the storage said of one file. `same`: read back, and byte for byte the copy. `again`: no
+ * backup folder holds it; ask at the next sync. `kept`: a backup folder holds it now. `different`: anything else, so nothing goes.
  */
 export const copyAnswer = z.enum(['same', 'again', 'kept', 'different']);
 export type CopyAnswer = z.infer<typeof copyAnswer>;
