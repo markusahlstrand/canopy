@@ -201,7 +201,9 @@ describe('a write in an S3 space reaches the bucket', () => {
    * The file is in the bucket once, adopted: the same row, no extra version, nothing downloaded back.
    * Canopy's own copy is looked at only where it is meant to stay (`copied`: a backup folder).
    */
-  async function arrived(w: Awaited<ReturnType<typeof world>>, fileId: string, key: string, content: string, versions = 1, copied = true) {
+  async function arrived(w: Awaited<ReturnType<typeof world>>, fileId: string, key: string, content: string, versions = 1, copied = true, asked = true) {
+    // Asked for by the write itself: the sweep's recovery of files never sent must not be what saves it.
+    if (asked) expect(await w.send(fileId)).toMatchObject({ state: 'sending', provider: 'canopy.s3' });
     await w.settle();
     expect(w.s3.text(key)).toBe(content);
     expect(w.downloads()).toBe(0);
@@ -316,7 +318,7 @@ describe('a write in an S3 space reaches the bucket', () => {
     await w.dispatch(old!);
     for (const event of await w.requests()) await w.dispatch(event);
     expect(w.puts()).toBe(puts);
-    await arrived(w, file.id, 'Late.txt', 'two', 2);
+    await arrived(w, file.id, 'Late.txt', 'two', 2, true, false);
   });
 });
 
