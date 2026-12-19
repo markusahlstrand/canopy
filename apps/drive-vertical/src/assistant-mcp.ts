@@ -638,19 +638,33 @@ export function bearerOnly(request: Request): Headers {
   return headers;
 }
 
+/** The version served as {@link SERVED_AS}, and the one the platform then sees. */
+const RELABELLED = '2025-11-25';
+const SERVED_AS = '2025-06-18';
+
+/** A value for the log only when it has the shape it should; whatever else a client sent is `other`. */
+const loggable = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : 'other');
+const VERSION_SHAPE = /^\d{4}-\d{2}-\d{2}$/;
+const METHOD_SHAPE = /^[a-zA-Z]{1,20}(?:\/[a-zA-Z_]{1,20}){0,2}$/;
+
 /**
- * TEMPORARY, until substrat#4841 ships: let a client on a newer protocol version find the sign-in.
+ * TEMPORARY, until substrat#4841 ships: newer protocol versions than the platform speaks. It
+ * answers a request naming one with a 400, before it looks at the bearer.
  *
- * The platform refuses an `MCP-Protocol-Version` it does not speak with a 400 before it looks at
- * the bearer, so a client that is not signed in never sees the 401 challenge that starts its
- * sign-in. When that 400 is the answer, the same request without the header goes to a second
+ * 2025-11-25 is served as 2025-06-18. For a server with tools only, no sessions and no stream,
+ * what that revision adds is optional, and `initialize` still answers 2025-06-18. The header is all
+ * that changes, so every check is the one a 2025-06-18 request meets. No other version is relabelled.
+ *
+ * Any other version stays refused, but a caller who is not signed in must still find the sign-in.
+ * When the platform refuses the version, the same request without the header goes to a second
  * platform mount that has no tools. If that one answers 401, the caller gets its 401, challenge
  * and all. Anything else leaves the 400 as it was: a signed-in caller is told the truth about the
  * version. Nothing can run on the second mount, since its catalog is empty and its stub inert.
+ * Each refusal is logged, as the platform's own line does not say which version was asked for.
  *
- * A version the platform lists never gets here, so this stops acting when the platform learns it.
+ * A version the platform lists is passed on untouched, so this stops acting when it learns one.
  */
-function signInBeforeVersion<E extends object>(
+function bridgeVersions<E extends object>(
   path: string,
   basePath: string,
   authenticate: (c: Context<E>) => Promise<{ ids: Pick<ScopeStub, 'tenantId' | 'scopeId'> }>,
@@ -658,11 +672,21 @@ function signInBeforeVersion<E extends object>(
   return async (c, next) => {
     const asked = c.req.header(MCP_PROTOCOL_HEADER);
     if (c.req.method !== 'POST' || asked === undefined || (MCP_PROTOCOL_VERSIONS as readonly string[]).includes(asked)) return next();
+    if (asked === RELABELLED) {
+      const headers = new Headers(c.req.raw.headers);
+      headers.set(MCP_PROTOCOL_HEADER, SERVED_AS);
+      c.req.raw = new Request(c.req.raw, { headers });
+      return next();
+    }
     // Read first, and kept by Hono for the platform's own read: it can be read off the wire once.
     const body = await c.req.text();
     await next();
     if (c.res.status !== 400) return;
+    const refusal = await c.res.clone().json().catch(() => null) as { error?: { code?: unknown; data?: { supported?: unknown } } } | null;
+    // Malformed JSON and an empty batch are 400s too, with or without a version.
+    if (!Array.isArray(refusal?.error?.data?.supported)) return;
 
+    let accepted = false;
     const signIn = new Hono();
     // The same request to the log and in the answer's `requestId`.
     signIn.use(path, async (inner, go) => {
@@ -673,6 +697,7 @@ function signInBeforeVersion<E extends object>(
     });
     mountMcp(signIn, {}, async (inner) => {
       const { ids } = await authenticate(inner as unknown as Context<E>);
+      accepted = true;
       return { ...ids, invoke: async () => { throw new Error('nothing runs here'); } } as ScopeStub;
     }, { basePath });
     const headers = bearerOnly(c.req.raw);
@@ -681,6 +706,13 @@ function signInBeforeVersion<E extends object>(
     let executionCtx: Context['executionCtx'] | undefined;
     try { executionCtx = c.executionCtx; } catch { executionCtx = undefined; }
     const answer = await signIn.request(c.req.url, { method: 'POST', headers, body }, c.env, executionCtx);
+    // Never the token, the body, its arguments or who is calling.
+    console.log('drive.mcp.version-refused', {
+      version: loggable(asked, VERSION_SHAPE),
+      method: loggable((JSON.parse(body) as { method?: unknown } | null)?.method, METHOD_SHAPE),
+      signedIn: accepted ? 'yes' : answer.status === 401 ? 'no' : 'unknown',
+      code: typeof refusal?.error?.code === 'number' ? refusal.error.code : 'other',
+    });
     if (answer.status === 401) c.res = answer;
   };
 }
@@ -716,7 +748,7 @@ export function mountAssistantMcp<E extends object>(
     }
     await next();
   });
-  app.use(path, signInBeforeVersion(path, basePath, authenticate));
+  app.use(path, bridgeVersions(path, basePath, authenticate));
   return mountMcp(app, catalog, async (c) => {
     const { access, ids } = await authenticate(c as Context<E>);
     return assistantStub(access, driveOperations, ids);
