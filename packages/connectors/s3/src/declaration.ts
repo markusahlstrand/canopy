@@ -8,7 +8,8 @@ export const S3_CONNECTOR = {
   uploads: { when: 'with-version', newVersions: true, alsoIn: false, adoptsFolders: false, composeNames: true },
   // Carried out by `s3ItemsRequest`; a rename is a move.
   can: { createFolder: true, rename: true, move: true, delete: true },
-  changes: { event: 's3.items-requested' },
+  // A folder in a bucket is a prefix its objects share, so one can exist here before there is anything there.
+  changes: { event: 's3.items-requested', newFolders: 'here-first' },
   // A move is a copy and a delete of every object, inside what one call may ask of the storage.
   limits: { moveObjects: 40, deleteItems: 20 },
   // Opening a file straight from the bucket needs substrat-run/substrat#4315; canopy#512 turns this on after it.
