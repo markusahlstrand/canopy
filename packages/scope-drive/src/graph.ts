@@ -1744,8 +1744,18 @@ export const graphHandlers = {
     for (const c of live()) {
       const past = historical.get(tripleKey(c));
       if (c.status !== 'suggested' || !past || !changeable(c.predicate) || employerId(ctx,c)) continue;
-      const current = replacements(ctx,c);
-      if (await inheritsHistory(c.valid_time, past, current, readable))
+      // A person can return to an earlier address. Match the same spellings as the history lookup
+      // before applying either date cutoff, even when there are no competing values.
+      const spellings = c.predicate === 'address' && c.object_value
+        ? (await book.group(c.object_value)).spellings : [];
+      const { prior, matching } = currentEvidence(ctx, c, spellings);
+      if (matching.length) {
+        if (!prior.length && currentVersion(ctx, c) && await readable(c.file_id) &&
+            (await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed && await matchState(matching, readable) === 'visible')
+          settle(c, 'accepted', 'auto:corroborates');
+        continue;
+      }
+      if (await inheritsHistory(c.valid_time, past, prior, readable))
         settle(c, 'superseded', 'auto:earlier');
     }
 

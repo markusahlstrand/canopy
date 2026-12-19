@@ -1699,6 +1699,25 @@ describe('address spellings', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({status:'accepted',addressGroup:{preferred}});
   });
+  it('corroborates a returning address when a merged suggestion uses a linked spelling', async () => {
+    const w = await setup();
+    await w.run(w.link);
+    const past = await w.add('Willow Reed', first, false, '2020-01-01');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(past.fileId, [past]), decision: 'earlier' });
+    const current = await w.accepted(await w.add('Willow Reed', first, false, '2024-01-01'));
+    const copy = await w.add('W. Reed', second, false, '2019-01-01');
+    expect(copy.status).toBe('suggested');
+    if (current.subject.kind !== 'entity' || copy.subject.kind !== 'entity') throw Error('missing person');
+    await w.human.invoke('drive/merge-graph-entities', {
+      entityId: current.subject.entity.id, mergeIds: [copy.subject.entity.id],
+    });
+    expect((await w.claims(copy.fileId))[0]).toMatchObject({
+      status: 'accepted', decidedBy: 'auto:corroborates', subject: current.subject,
+    });
+    expect((await w.claims(current.fileId))[0]?.status).toBe('accepted');
+    expect((await w.claims(past.fileId))[0]?.decidedBy).toMatch(/^earlier:/);
+  });
+
   it('uses the newest human date across linked historical spellings without a current address',async()=>{
     const w=await setup();
     const a=await w.add('Wren Holt','Calle del Prado 9',false,'2020-01-01');
