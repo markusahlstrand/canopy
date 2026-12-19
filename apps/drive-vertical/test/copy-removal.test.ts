@@ -399,6 +399,7 @@ describe('what the storage must answer', () => {
   it.each<[string, (w: World) => void]>([
     ['other bytes of the same size, while its listing is minutes old', (w) => { w.s3.cached = { list: new Map(w.s3.objects), head: new Map(w.s3.objects) }; w.s3.put('Scan.txt', 'two'); }],
     ['the same, from a server that ignores conditions and gives no ETag', (w) => { w.s3.etags = false; w.s3.ifMatch = false; w.s3.cached = { list: new Map(w.s3.objects), head: new Map(w.s3.objects) }; w.s3.put('Scan.txt', 'two', { ...object(w).meta }); }],
+    ['other bytes under the same size, date and ETag, changed behind the server\'s back', (w) => { object(w).body = enc('two'); }],
     ['nothing, though the listing still shows it', (w) => { w.s3.cached = { list: new Map(w.s3.objects), head: new Map(w.s3.objects) }; w.s3.objects.delete('Scan.txt'); }],
     ['a login page', (w) => { w.s3.answer = (method, key) => (method === 'GET' && key === 'Scan.txt' ? login() : undefined); }],
     ['a plain 500', (w) => { w.s3.answer = (method, key) => (method === 'GET' && key === 'Scan.txt' ? new Response('', { status: 500 }) : undefined); }],
