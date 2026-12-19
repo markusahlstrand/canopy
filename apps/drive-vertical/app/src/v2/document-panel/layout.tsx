@@ -33,7 +33,8 @@ export function PanelLayout({ children }: { children: ReactNode }) {
     document.documentElement.classList.toggle('doc-cover', covering);
     const behind = [
       document.getElementById('page'),
-      ...Array.from(document.querySelectorAll('canopy-app-shell > :not(.split)')),
+      // But for the Undo of a delete, which is shown above the panel and is soon over.
+      ...Array.from(document.querySelectorAll('canopy-app-shell > :not(.split, .undo-notes)')),
     ];
     for (const element of behind) if (element) (element as HTMLElement).inert = covering;
     // The shell's own menu button is in its shadow DOM, which the loop above cannot reach.
