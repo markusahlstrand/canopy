@@ -36,6 +36,18 @@ const takes = (target: Row, dragged: Row[]) =>
       parentOf(row) !== target.id &&
       !(isFolder(row) && target.path.startsWith(row.path + '/')),
   );
+/** Without what another of them already takes along, however far down: that must not be moved on its own. */
+function topmost(rows: Row[], known: ReadonlyMap<string, Row>) {
+  const ids = new Set(rows.map((row) => row.id));
+  return rows.filter((row) => {
+    for (let id = parentOf(row); id; ) {
+      if (ids.has(id)) return false;
+      const up = known.get(id);
+      id = up ? parentOf(up) : '';
+    }
+    return true;
+  });
+}
 const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
 const icon = { size: 16, 'aria-hidden': true } as const;
 
@@ -179,10 +191,15 @@ export function List({
   }, [settled]);
 
   const [cells, setCells] = useState(new Map<string, { cell: HTMLElement; column: ColumnKey; row: Row }>());
+  // Every row that has been on screen: a closed folder's rows can still be selected, and dragged.
+  const known = useRef(new Map<string, Row>());
   const columns = useMemo<Column<Row, SortKey>[]>(() => {
     const mount = (column: ColumnKey) => (cell: HTMLElement, row: Row) => {
       const slot = cell.slot;
-      const set = (row: Row) => setCells((m) => new Map(m).set(slot, { cell, column, row }));
+      const set = (row: Row) => {
+        known.current.set(row.id, row);
+        setCells((m) => new Map(m).set(slot, { cell, column, row }));
+      };
       set(row);
       return {
         update: set,
@@ -210,24 +227,17 @@ export function List({
     ];
   }, [narrow]);
 
-  // Every row on screen, the ones in opened folders too.
-  const byId = new Map<string, Row>();
-  for (const { column, row } of cells.values()) if (column === 'name') byId.set(row.id, row);
-
   const [selection, setSelection] = useState<string[]>([]);
   const select = (keys: string[]) => {
     if (table.current) table.current.selection = keys;
     setSelection(keys);
   };
-  // A selected folder takes what is in it along, so that is not moved a second time.
   const chosen = new Set(selection);
-  const selected = selection
-    .map((id) => byId.get(id))
-    .filter((row): row is Row => {
-      if (!row) return false;
-      for (let up = byId.get(parentOf(row)); up; up = byId.get(parentOf(up))) if (chosen.has(up.id)) return false;
-      return true;
-    });
+  // A selected folder takes what is in it along.
+  const selected = topmost(
+    selection.flatMap((id) => known.current.get(id) ?? []),
+    known.current,
+  );
   const foldersChosen = selected.some(isFolder);
 
   const bulk = useBulk(space);
@@ -308,12 +318,7 @@ export function List({
       'sub-row-drop': (e) => {
         const { target, dragged } = detail<{ target: Row; dragged: Row[] }>(e);
         if (!events.current.can.move || !isFolder(target) || !takes(target, dragged)) return;
-        const ids = new Set(dragged.map((r) => r.id));
-        void events.current.moveTo(
-          dragged.filter((r) => !ids.has(parentOf(r))),
-          target.id,
-          target.path,
-        );
+        void events.current.moveTo(topmost(dragged, known.current), target.id, target.path);
       },
       'sub-query-change': (e) => {
         const { query } = detail<{ query: TableQuery<SortKey> }>(e);
@@ -477,7 +482,14 @@ export function List({
           at={point}
           label={'Actions for ' + point.row.name}
           onSelect={(action) => act(action, point.row, point.from)}
-          onClose={() => setPoint(undefined)}
+          onClose={() => {
+            setPoint(undefined);
+            // Once the menu has left the page, which drops focus: back to the row, unless a choice took it elsewhere.
+            setTimeout(() => {
+              const at = document.activeElement;
+              if (!at || at === document.body || at.closest('.point-menu')) point.from.focus();
+            });
+          }}
         />
       )}
       {subject && <Dialogs space={space} item={subject} mode={dialog.mode} close={dialog.close} />}

@@ -281,6 +281,64 @@ test('a further page of an opened folder keeps the order the header shows', asyn
   await expect(rows.nth(63)).toHaveAccessibleName(/Alpha/);
 });
 
+test.describe('Selection across opened folders', () => {
+  test.beforeEach(({}, info) => test.skip(info.project.name === 'mobile', 'A pointer and a keyboard'));
+  const nested = {
+    folders: {
+      root: [
+        { id: 'docs', name: 'Invoices' },
+        { id: 'trips', name: 'Trips' },
+      ],
+      docs: [{ id: 'deep', name: 'Archive' }],
+    },
+    files: { root: sampleFiles, deep: [{ id: 'n1', name: 'Old.pdf', updated_at: '2026-06-01T12:00:00Z' }] },
+  };
+  const openBoth = async (page: Page) => {
+    await open(page, 'root');
+    await row(page, 'Invoices').focus();
+    await page.keyboard.press('ArrowRight');
+    await row(page, 'Archive').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(link(page, 'Old.pdf')).toBeVisible();
+  };
+
+  test('a selected file stays selected, and counted, when its folder is closed', async ({ page }) => {
+    await mockDrive(page, nested);
+    await openBoth(page);
+    await pick(page, 'Old.pdf');
+    await pick(page, 'Budget.xlsx', { modifiers: ['ControlOrMeta'] });
+    await row(page, 'Archive').focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(link(page, 'Old.pdf')).toHaveCount(0);
+    await expect(bar(page)).toContainText('2 selected');
+    await bar(page).getByRole('button', { name: 'Move to trash' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Move 2 files to trash?');
+  });
+
+  test('a folder dragged with something deep inside it moves once, whole', async ({ page }) => {
+    const log = await mockDrive(page, nested);
+    await openBoth(page);
+    await pick(page, 'Invoices');
+    await pick(page, 'Old.pdf', { modifiers: ['ControlOrMeta'] });
+    await link(page, 'Invoices').dragTo(row(page, 'Trips').getByRole('gridcell').nth(1));
+    await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
+    expect(log.writes).toHaveLength(1);
+    expect(log.writes[0]).toContain('/api/folders/docs/move');
+  });
+
+  test('Escape on a right-click menu goes back to the row', async ({ page }) => {
+    await mockDrive(page, list);
+    await open(page, 'root');
+    await pick(page, 'Budget.xlsx', { button: 'right' });
+    await expect(page.getByRole('menuitem').first()).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menuitem')).toHaveCount(0);
+    await expect(row(page, 'Budget.xlsx')).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+    await expect(row(page, 'Garden sketch')).toBeFocused();
+  });
+});
+
 test.describe('Touch', () => {
   test.beforeEach(({}, info) => test.skip(info.project.name !== 'mobile', 'Touch only'));
 
