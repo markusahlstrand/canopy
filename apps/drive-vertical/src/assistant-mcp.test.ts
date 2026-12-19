@@ -225,6 +225,10 @@ describe('the assistant MCP endpoint', () => {
       expect(byName.get(name)?.inputSchema.required ?? [], name).toContain('space');
     }
     expect(byName.get('drive_store-view')!.inputSchema.required).toContain('storeId');
+    for (const name of ['drive_create-project', 'drive_update-project']) {
+      expect(byName.get(name)!.inputSchema.properties, name).toHaveProperty('labels');
+      expect(byName.get(name)!.inputSchema.required, name).not.toContain('labels');
+    }
     expect(Object.keys(byName.get('drive_list-tasks')!.inputSchema.properties)).toContain('projectId');
     for (const name of ['drive_create-task', 'drive_update-task']) {
       expect(Object.keys(byName.get(name)!.inputSchema.properties), name).toEqual(expect.arrayContaining(['projectId', 'milestone', 'storeType', 'storeId']));

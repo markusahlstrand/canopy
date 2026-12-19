@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
+import { labelKey } from '@canopy/scope-drive/spec/model';
 import type { Project } from '../../api';
 import { formatDay } from '../../schedule-dates';
 import { sortProjects, STATUS_NAMES, STATUS_ORDER } from '../../task-options';
@@ -9,6 +10,7 @@ import { navigate } from '../route';
 import { accent } from '../space-color';
 import { Empty, Pending, ReadError } from '../ui';
 import { NewProject } from './actions';
+import { labelsUsed } from './labels';
 import { sortRows, useCells, useLoadedRows, useNarrow } from './loaded-table';
 import type { TaskSpace } from './model';
 
@@ -16,16 +18,29 @@ import type { TaskSpace } from './model';
 type Row = Project & { s: TaskSpace; projectId: string };
 type Sort = 'name' | 'status' | 'open' | 'buy' | 'target' | 'space';
 
-const projectLink = (slug: string, id: string) =>
-  '/v2/tasks/projects?' + new URLSearchParams({ space: slug, id });
-const openRow = (p: Row) => navigate(projectLink(p.s.site.slug, p.projectId));
+/** Addresses of the list and of a project. The label chosen stays in both, so going back finds the same list. */
+export function projectsLink(to: { space?: string | null; id?: string; label?: string | null }) {
+  const query = new URLSearchParams(Object.entries(to).filter((e): e is [string, string] => !!e[1]));
+  return '/v2/tasks/projects' + (query.size ? '?' + query : '');
+}
 
 /**
  * The projects of every space given, as one list. Each space answers on its own: what has come is
  * shown, a space still to answer is named below it, and one that failed is named above.
- * `filter` is the sidebar's choice and `one` says the address named a space; an empty list then says so.
+ * `filter` is the sidebar's choice, `one` says the address named a space and `label` is the label it
+ * named; an empty list then says so.
  */
-export function ProjectList({ spaces, filter, one }: { spaces: TaskSpace[]; filter?: string; one: boolean }) {
+export function ProjectList({
+  spaces,
+  filter,
+  one,
+  label,
+}: {
+  spaces: TaskSpace[];
+  filter?: string;
+  one: boolean;
+  label: string | null;
+}) {
   const answers = useReads(
     spaces.map((s) => s.space),
     reads.listProjects({}),
@@ -40,21 +55,28 @@ export function ProjectList({ spaces, filter, one }: { spaces: TaskSpace[]; filt
       })),
     ),
   );
+  const shown = label ? rows.filter((p) => carries(p, label)) : rows;
+  const space = one ? spaces[0]!.site.slug : null;
+  const pick = (picked: string | null) =>
+    navigate(projectsLink({ space, label: picked && label && labelKey(picked) === labelKey(label) ? null : picked }));
   // A space that has not answered, or failed, may hold projects: nobody can say there are none.
-  const none = !rows.length && answers.every((a) => !a.loading && !a.error);
+  const none = !shown.length && answers.every((a) => !a.loading && !a.error);
   return (
     <div className="projects">
       <NewProject spaces={spaces} />
       {answers.map(({ space, error }) => (
         <ReadError key={space.site.slug} name="Projects" space={space} error={error} />
       ))}
-      {!!rows.length && <ProjectTable rows={rows} />}
-      <Pending of={answers} empty={!rows.length} as="table">
+      <LabelFilter rows={rows} label={label} onPick={pick} />
+      {!!shown.length && <ProjectTable rows={shown} label={label} onPick={pick} />}
+      <Pending of={answers} empty={!shown.length} as="table">
         Loading projects…
       </Pending>
       {none && (
         <Empty>
-          {one
+          {label && rows.length
+            ? `No project here has the label “${label}”.`
+            : one
             ? `No projects in ${spaces[0]!.site.name} yet.`
             : filter && filter !== 'All'
               ? `No projects in your ${filter} spaces. Choose All in the sidebar to see every space.`
@@ -62,6 +84,60 @@ export function ProjectList({ spaces, filter, one }: { spaces: TaskSpace[]; filt
         </Empty>
       )}
     </div>
+  );
+}
+
+const carries = (p: Pick<Project, 'labels'>, label: string) => (p.labels ?? []).some((l) => labelKey(l) === labelKey(label));
+/** How many labels the filter shows before it asks. */
+const FEW = 12;
+/** The labels of the projects listed, most used first. One is chosen at a time, and it is always among them. */
+function LabelFilter({ rows, label, onPick }: { rows: Row[]; label: string | null; onPick: (label: string | null) => void }) {
+  const [all, setAll] = useState(false);
+  const used = labelsUsed(rows);
+  const chosen = label ? labelKey(label) : null;
+  if (chosen && !used.some((l) => l.key === chosen)) used.unshift({ key: chosen, name: label!, count: 0 });
+  if (!used.length) return null;
+  const listed = used.filter((l, i) => all || i < FEW || l.key === chosen);
+  return (
+    <div className="labels label-filter" role="group" aria-label="Filter by label">
+      {listed.map((l) => (
+        <button key={l.key} type="button" className="label" aria-pressed={l.key === chosen} onClick={() => onPick(l.name)}>
+          <span>{l.name}</span> <small>{l.count}</small>
+        </button>
+      ))}
+      {listed.length < used.length && (
+        <wa-button size="small" appearance="plain" onClick={() => setAll(true)}>
+          All {used.length} labels
+        </wa-button>
+      )}
+      {chosen && (
+        <wa-button size="small" appearance="plain" onClick={() => onPick(null)}>
+          Show all projects
+        </wa-button>
+      )}
+    </div>
+  );
+}
+
+/** A project's labels, each leading to the projects that carry it. */
+export function Labels({ of, chosen, onPick }: { of: Pick<Project, 'labels'>; chosen?: string | null; onPick: (label: string) => void }) {
+  // A copy read before projects had labels has none.
+  if (!of.labels?.length) return null;
+  return (
+    <span className="labels">
+      {of.labels.map((l) => (
+        <button
+          key={l}
+          type="button"
+          className="label"
+          aria-label={'Projects labelled ' + l}
+          aria-pressed={!!chosen && labelKey(l) === labelKey(chosen)}
+          onClick={() => onPick(l)}
+        >
+          <span>{l}</span>
+        </button>
+      ))}
+    </span>
   );
 }
 
@@ -74,7 +150,7 @@ function SpaceTag({ s }: { s: TaskSpace }) {
 }
 
 const count = (n: number) => (n ? String(n) : '');
-function ProjectTable({ rows }: { rows: Row[] }) {
+function ProjectTable({ rows, label, onPick }: { rows: Row[]; label: string | null; onPick: (label: string) => void }) {
   const table = useRef<SubEntityTable<Row, Sort>>(null);
   const narrow = useNarrow();
   const byId = new Map(rows.map((r) => [r.id, r]));
@@ -119,9 +195,11 @@ function ProjectTable({ rows }: { rows: Row[] }) {
       }),
     JSON.stringify(rows.map((p) => [p.id, p.name, p.status, p.openTasks, p.toBuy, p.targetDate])),
   );
+  const open = useRef((_: Row) => {});
+  open.current = (p) => navigate(projectsLink({ space: p.s.site.slug, id: p.projectId, label }));
   useEffect(() => {
     const el = table.current!;
-    const click = (e: Event) => openRow((e as CustomEvent<{ row: Row }>).detail.row);
+    const click = (e: Event) => open.current((e as CustomEvent<{ row: Row }>).detail.row);
     el.addEventListener('sub-row-click', click);
     return () => el.removeEventListener('sub-row-click', click);
   }, []);
@@ -138,13 +216,20 @@ function ProjectTable({ rows }: { rows: Row[] }) {
       {draw((column, id) => {
         const p = byId.get(id);
         if (!p) return null;
-        return column === 'space' ? <SpaceTag s={p.s} /> : <Name p={p} narrow={narrow} />;
+        return column === 'space' ? (
+          <SpaceTag s={p.s} />
+        ) : (
+          <div className="project-name">
+            <Name p={p} narrow={narrow} onOpen={() => open.current(p)} />
+            <Labels of={p} chosen={label} onPick={onPick} />
+          </div>
+        );
       })}
     </>
   );
 }
 
-function Name({ p, narrow }: { p: Row; narrow: boolean }) {
+function Name({ p, narrow, onOpen }: { p: Row; narrow: boolean; onOpen: () => void }) {
   const meta = [
     STATUS_NAMES[p.status],
     p.openTasks && p.openTasks + ' open',
@@ -152,7 +237,7 @@ function Name({ p, narrow }: { p: Row; narrow: boolean }) {
     p.targetDate && formatDay(p.targetDate),
   ];
   return (
-    <button type="button" className="open-task open-project" onClick={() => openRow(p)}>
+    <button type="button" className="open-task open-project" onClick={onOpen}>
       <span className="title">
         <span className="name">
           {p.emoji && p.emoji + ' '}

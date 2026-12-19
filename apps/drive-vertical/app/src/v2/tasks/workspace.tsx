@@ -24,7 +24,7 @@ import { type TaskEditor } from './index';
 import { TaskTable, type TaskColumn } from './table';
 import type { TaskSpace } from './model';
 import { Log } from './work';
-import { ProjectList } from './projects';
+import { Labels, ProjectList, projectsLink } from './projects';
 
 const modes = ['Overview', 'Board', 'Lists', 'Shopping', 'Projects', 'Stores', 'Log'];
 export function Tabs() {
@@ -65,6 +65,7 @@ export function Workspace({
   const { path, query } = useRoute();
   const id = query.get('id'),
     slug = query.get('space'),
+    label = query.get('label'),
     mode = path[0]!;
   const all = visible.filter((s) => !slug || s.site.slug === slug);
   const spaces = all.filter((s) => s.settings);
@@ -73,12 +74,12 @@ export function Workspace({
   return (
     <>
       {slug && (
-        <wa-button appearance="plain" size="small" onClick={() => navigate('/v2/tasks/' + mode)}>
+        <wa-button appearance="plain" size="small" onClick={() => navigate(mode === 'projects' ? projectsLink({ label }) : '/v2/tasks/' + mode)}>
           ← All {mode}
         </wa-button>
       )}
       {!all.length && <Empty>No spaces in this view.</Empty>}
-      {together && !!all.length && <ProjectList spaces={all} filter={slug ? undefined : filter} one={!!slug} />}
+      {together && !!all.length && <ProjectList spaces={all} filter={slug ? undefined : filter} one={!!slug} label={label} />}
       {!together && spaces.map((s) => {
         const context = { s, editor, day };
         const list = s.lists.find((l) => l.id === id);
@@ -442,6 +443,7 @@ function OpenProject(props: Context & { id: string }) {
               <Manage s={s} source={{ kind: 'project', row: project }} />
             </div>
             <p>{project.description}</p>
+            <Labels of={project} onPick={(label) => navigate(projectsLink({ label }))} />
             <Collection {...props} project={project} />
           </>
         ) : (

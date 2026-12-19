@@ -14,6 +14,10 @@
  *  - what was found out for it (photos, quotes, PDFs, links) is in its own folder of the space's
  *    drive (`folderId`, `Projects/<name>`), beside a plain notes area.
  *
+ * A project may carry **labels**, free words such as "house", as a file does (`file_details`): they
+ * gather projects that belong together, here or across the spaces someone reads, and say nothing
+ * about who may see what. Nothing joins them in storage: each space keeps its own projects' words.
+ *
  * Removing a project takes nothing else with it: its tasks stay on their lists without it, its
  * list stays as an ordinary shopping list under its name, and its folder stays in the drive.
  *
@@ -48,6 +52,18 @@ const emoji = z.string().trim().min(1).max(16);
 const projectName = z.string().trim().min(1).max(100);
 const description = z.string().max(2_000);
 const projectNotes = z.string().max(50_000);
+/** As many and as long as a file's labels. */
+export const MAX_LABELS = 20, MAX_LABEL_LENGTH = 100;
+const labels = z.array(z.string().trim().min(1).max(MAX_LABEL_LENGTH)).max(MAX_LABELS);
+
+/** What two labels are compared by: "House" and "house" are one label. */
+export const labelKey = (label: string): string => label.trim().normalize('NFC').toLowerCase();
+/** The labels trimmed, each once, as first written. */
+export function distinctLabels(given: readonly string[]): string[] {
+  const seen = new Map<string, string>();
+  for (const label of given) if (label.trim() && !seen.has(labelKey(label))) seen.set(labelKey(label), label.trim());
+  return [...seen.values()];
+}
 
 export const project = z.object({
   id: z.string(),
@@ -61,6 +77,8 @@ export const project = z.object({
   targetDate: z.string().nullable(),
   emoji: z.string().nullable(),
   color: z.string().nullable(),
+  /** Free words it is found by, each once whatever its case. */
+  labels: z.array(z.string()),
   /** Its folder in the space's drive, or null where the space cannot make one (a connected space). */
   folderId: z.string().nullable(),
   /** Its own shopping list: what it needs bought. */
@@ -88,6 +106,7 @@ export const createProjectInput = z.object({
   targetDate: localDate.nullable().optional(),
   emoji: emoji.nullable().optional(),
   color: color.nullable().optional(),
+  labels: labels.optional().describe('Free words that gather projects, such as "house"'),
 });
 export const updateProjectInput = z.object({
   projectId: z.string(), revision: z.number().int(),
@@ -99,6 +118,7 @@ export const updateProjectInput = z.object({
   targetDate: localDate.nullable().optional(),
   emoji: emoji.nullable().optional(),
   color: color.nullable().optional(),
+  labels: labels.optional().describe('All its labels: the ones left out are taken off'),
 });
 
 // ---------------------------------------------------------------------------------------------

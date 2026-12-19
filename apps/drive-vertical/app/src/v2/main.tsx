@@ -9,7 +9,7 @@ import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
-import { Active, Space, type SectionProps } from './data';
+import { Active, AllSpaces, Space, type SectionProps } from './data';
 import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
@@ -94,6 +94,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
   return (
     <AppearanceContext.Provider value={appearance}>
+    <AllSpaces.Provider value={spaces}>
     <Frame
       page={page}
       // A section is returned to as it was, but without a document open beside it.
@@ -192,6 +193,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       // Search covers every space, so a result may be in one the sidebar has filtered away.
       onOpen={(slug) => slug && !visible.some((s) => s.site.slug === slug) && setFilter('All')}
     />
+    </AllSpaces.Provider>
     </AppearanceContext.Provider>
   );
 }
