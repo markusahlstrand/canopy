@@ -52,6 +52,39 @@
 .doc-title small {
   color: var(--wa-color-text-quiet);
 }
+.doc-window {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--wa-space-2xs);
+}
+.doc-size {
+  display: inline-grid;
+  place-items: center;
+  width: var(--canopy-touch, 2.25rem);
+  height: var(--canopy-touch, 2.25rem);
+  padding: 0;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  cursor: pointer;
+}
+.doc-size:hover {
+  background: var(--wa-color-neutral-fill-normal);
+  color: var(--wa-color-text-normal);
+}
+/* One line, whatever the width: the theme's tab bar has room around it that a header does not. */
+.doc-head .doc-tabs {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  margin-block: 0;
+  gap: 2px;
+}
+.doc-head .doc-tabs > button {
+  flex: none;
+  padding-inline: 9px;
+}
 .doc-actions {
   display: flex;
   align-items: center;
@@ -91,6 +124,13 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+.doc-body[hidden] {
+  display: none;
+}
+/* Sections keep their own height; only the body they are in scrolls. */
+.doc-body > :not(.preview) {
+  flex: none;
+}
 .doc-quote {
   margin: 0;
   padding: var(--wa-space-s) var(--wa-space-m);
@@ -115,6 +155,33 @@
 .doc-message {
   margin: 0;
   color: var(--wa-color-text-quiet);
+}
+/* Expanded: over the whole page, beside the sidebar. The page keeps its place underneath. */
+.split[data-full] > .page {
+  visibility: hidden;
+}
+.split[data-full] > .doc-panel {
+  position: fixed;
+  inset: 0 0 0 var(--canopy-sidebar, 15rem);
+  width: auto;
+  max-width: none;
+  height: auto;
+  border-left: 0;
+}
+.split[data-full] .doc-resize {
+  display: none;
+}
+/* Uploads go on behind it, and stay in sight. */
+.split[data-full] .documents .upload-panel {
+  visibility: visible;
+  right: 16px;
+}
+/* Text and forms stay at a width that can be read; a viewer takes it all. */
+.split[data-full] .doc-body > :not(.preview) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 56rem;
+  margin-inline: auto;
 }
 .doc-body .preview {
   display: flex;
@@ -185,7 +252,8 @@
     height: 100dvh;
     border-left: 0;
   }
-  .doc-resize {
+  .doc-resize,
+  .doc-size {
     display: none;
   }
   .doc-head {

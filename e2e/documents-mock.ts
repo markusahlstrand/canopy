@@ -118,10 +118,50 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
             const end = (input?.limit ?? 50) * (pages ?? 1);
             return { id, result: all.slice(0, end), more: end < all.length };
           }
-          return { id, result: results[operation] ?? [] };
+          const own = input?.fileId ? about(mock, operation, input.fileId, writable) : undefined;
+          return { id, result: own ?? results[operation] ?? [] };
         }),
       },
     });
   });
+  // What a file's preview shows: invented text, long enough to scroll.
+  await page.route('**/api/files/*/versions/*/content*', (r) => {
+    const id = r.request().url().split('/files/')[1]!.split('/')[0]!;
+    const name = sampleFiles.find((f) => f.id === id)?.name ?? id;
+    return r.fulfill({
+      body: `Notes for ${name}\n` + 'A synthetic line about the house and garden.\n'.repeat(60),
+      contentType: 'text/plain; charset=utf-8',
+    });
+  });
   return log;
+}
+
+/** One file's own reads: the file itself, and what the panel and the file page show about it. */
+function about(mock: Mock, operation: string, fileId: string, writable: boolean): unknown {
+  const all = [...Object.values(mock.files ?? {}).flat(), ...sampleFiles];
+  const file = all.find((f) => f.id === fileId);
+  const version = { id: 'v-' + fileId, mime: 'text/plain', size: 2600, source: 'blob', blob_ref: 'b', created_at: '2026-06-16T10:00:00Z' };
+  return {
+    'drive/get-file': file && { file: { folder_id: 'root', ...file }, version, canWrite: writable },
+    'drive/file-details': {
+      labels: ['House', 'Roof'],
+      description: 'Quote for the kitchen roof, spring.',
+      category: { id: 'Invoice', source: 'ai' },
+      revision: 0,
+      canWrite: writable,
+    },
+    'drive/file-tasks': {
+      tasks: [{ id: 't1', linkId: 'l1', title: 'Call the roofer', status: 'open', due: '2026-06-20' }],
+      canWrite: writable,
+    },
+    'drive/file-graph': {
+      claims: [],
+      canWrite: writable,
+      readings: [{ id: 'r1', versionId: 'v-' + fileId, predicate: 'invoiceNumber', value: 'INV-114', quote: 'Invoice INV-114' }],
+    },
+    'drive/list-comments': [
+      { id: 'c1', authorLabel: 'Ada Green', created_at: '2026-06-16T11:00:00Z', body: 'Looks right to me.', canDelete: false },
+    ],
+    'drive/file-versions': [{ ...version, created_by: 'Ada Green', keep: false }],
+  }[operation];
 }

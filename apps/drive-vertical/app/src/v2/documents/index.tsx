@@ -1,4 +1,3 @@
-import { FileDrafts } from './drafts';
 import { DocumentIcon, Spaces, displayDate } from './display';
 import { SourceNote } from './source';
 import { useEffect, useState, type ReactNode } from 'react';
@@ -11,6 +10,7 @@ import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, Pending, ReadError } from '../ui';
 import { List } from './list';
+import { DocLink, useDocPanel } from '../document-panel/context';
 import { abilities } from './abilities';
 import { FolderTools } from './actions';
 import { DropZone, Uploads } from './uploads';
@@ -53,13 +53,18 @@ export function Names({ file }: { file: File }) {
 }
 /** A search result: the name first, the date to the right, and which space it is in. */
 export function Row({ space, file }: { space: Space; file: File }) {
+  const target = useDocPanel()?.target;
   return (
     <div className="item">
       <div className="item-name">
-        <Link href={url(space, 'file', file.id)}>
+        <DocLink
+          space={space}
+          source={{ fileId: file.id }}
+          current={target?.space === space.site.slug && target.fileId === file.id}
+        >
           <DocumentIcon name={file.name} />
           <Names file={file} />
-        </Link>
+        </DocLink>
       </div>
       <div className="item-when">
         <small>{space.site.name}</small>
@@ -236,9 +241,7 @@ export default function Documents(props: SectionProps) {
   const names = useShownNames();
   return (
     <NameModeContext.Provider value={names}>
-      <FileDrafts>
-        <DocumentRoute {...props} />
-      </FileDrafts>
+      <DocumentRoute {...props} />
     </NameModeContext.Provider>
   );
 }

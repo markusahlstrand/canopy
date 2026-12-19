@@ -1,0 +1,208 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { mockDrive, sampleFiles } from './documents-mock';
+test.use({ locale: 'en-GB', timezoneId: 'UTC' });
+
+// Invented data only, from the Documents mock.
+const list = { files: { root: sampleFiles } };
+const open = (page: Page, more = '') => page.goto('/v2/documents?space=home&folder=root' + more);
+const panel = (page: Page) => page.getByRole('complementary', { name: 'Document' });
+const table = (page: Page) => page.locator('.documents-table');
+const row = (page: Page, name: string) => table(page).getByRole('row', { name: new RegExp(name) });
+const link = (page: Page, name: string) => table(page).getByRole('link', { name: new RegExp(name) });
+/** The Modified cell: part of the row that is not a link or a control. */
+const pick = (page: Page, name: string) => row(page, name).getByRole('gridcell').nth(-2);
+const title = (page: Page, name: string) => panel(page).getByRole('heading', { level: 2, name });
+const tab = (page: Page, name: string) =>
+  panel(page).getByRole('group', { name: 'Document sections' }).getByRole('button', { name, exact: true });
+const docIn = (page: Page) => new URL(page.url()).searchParams.get('doc');
+const phone = (info: TestInfo) => info.project.name === 'mobile';
+const shots = async (page: Page, name: string, info: TestInfo) => {
+  if (!process.env.V2_SHOTS) return;
+  for (const mode of ['light', 'dark'] as const) {
+    const background = () => page.locator('body').evaluate((e) => getComputedStyle(e).backgroundColor);
+    const before = await background();
+    await page.emulateMedia({ colorScheme: mode });
+    // The theme follows the system setting a moment later.
+    if (mode === 'dark') await expect.poll(background).not.toBe(before);
+    await page.screenshot({
+      path: `${process.env.V2_SHOTS}/${info.project.name}-${name}-${mode}.png`,
+      animations: 'disabled',
+      scale: 'css',
+    });
+  }
+  await page.emulateMedia({ colorScheme: 'light' });
+};
+
+test('a document opens beside the list, another swaps it, and Back closes', async ({ page }, info) => {
+  await mockDrive(page, list);
+  await open(page);
+  await expect(link(page, 'Budget.xlsx')).toHaveAttribute('href', '/v2/documents?space=home&file=f4');
+  await link(page, 'Budget.xlsx').click();
+  await expect(title(page, 'Budget.xlsx')).toBeFocused();
+  await expect(panel(page)).toContainText('Notes for Budget.xlsx');
+  expect(docIn(page)).toBe('f4');
+  if (phone(info)) {
+    expect((await panel(page).boundingBox())!.width).toBe(page.viewportSize()!.width);
+    await expect(page.locator('#page')).toHaveJSProperty('inert', true);
+    await expect(panel(page).getByRole('button', { name: 'Open full screen' })).toBeHidden();
+    await shots(page, 'open', info);
+  } else {
+    await expect(link(page, 'Budget.xlsx')).toHaveAttribute('aria-current', 'true');
+    // By the name, by the rest of the row: either way the panel follows, and the open row is the marked one.
+    await link(page, 'Winter reading').click();
+    await expect(title(page, 'Winter reading')).toBeVisible();
+    await expect(link(page, 'Winter reading')).toHaveAttribute('aria-current', 'true');
+    await expect(table(page).locator('[aria-current]')).toHaveCount(1);
+    await pick(page, 'Kitchen roof').click();
+    await expect(title(page, 'Kitchen roof')).toBeVisible();
+    expect(docIn(page)).toBe('f1');
+    // Previous and next are the files of the list, in its order.
+    await expect(panel(page).getByRole('group', { name: 'Files' })).toContainText('of 4');
+    await panel(page).getByRole('button', { name: 'Previous file' }).click();
+    await expect(title(page, 'Winter reading')).toBeVisible();
+    // Picking several leaves the panel as it is.
+    await pick(page, 'Budget.xlsx').click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.locator('.selection-bar')).toContainText('selected');
+    await expect(title(page, 'Winter reading')).toBeVisible();
+    await page.locator('.selection-bar').getByRole('button', { name: 'Clear selection' }).click();
+    await shots(page, 'split', info);
+  }
+  // However many were shown, one Back closes; Forward and a reload show the last one again.
+  const last = docIn(page);
+  await page.goBack();
+  await expect(panel(page)).toHaveCount(0);
+  await page.goForward();
+  await expect(panel(page)).toBeVisible();
+  expect(docIn(page)).toBe(last);
+  await page.reload();
+  await expect(panel(page)).toContainText('Notes for');
+  if (!phone(info)) await expect(panel(page).getByRole('group', { name: 'Files' })).toContainText('of 4');
+  await panel(page).getByRole('button', { name: 'Close' }).click();
+  await expect(panel(page)).toHaveCount(0);
+});
+
+test('expanding takes the whole page, docking brings the list back, and the choice is kept', async ({ page }, info) => {
+  test.skip(phone(info), 'A phone is covered already');
+  await mockDrive(page, list);
+  await open(page);
+  await link(page, 'Budget.xlsx').click();
+  const narrow = (await panel(page).boundingBox())!.width;
+  await panel(page).getByRole('button', { name: 'Open full screen' }).click();
+  await expect.poll(async () => (await panel(page).boundingBox())!.width).toBeGreaterThan(narrow + 300);
+  const box = (await panel(page).boundingBox())!;
+  expect(box.x + box.width).toBe(page.viewportSize()!.width);
+  await expect(link(page, 'Budget.xlsx')).toBeHidden();
+  await shots(page, 'full', info);
+  // A reload, and the next document, open the same size.
+  await page.reload();
+  await expect(title(page, 'Budget.xlsx')).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Dock to the side' })).toBeVisible();
+  await panel(page).getByRole('button', { name: 'Next file' }).click();
+  await expect(panel(page).getByRole('button', { name: 'Dock to the side' })).toBeVisible();
+  await page.goBack();
+  await expect(panel(page)).toHaveCount(0);
+  await expect(link(page, 'Budget.xlsx')).toBeVisible();
+  await page.goForward();
+  await panel(page).getByRole('button', { name: 'Dock to the side' }).click();
+  await expect(link(page, 'Budget.xlsx')).toBeVisible();
+  await expect.poll(async () => (await panel(page).boundingBox())!.width).toBe(narrow);
+});
+
+test('details are a tab away, and unsaved text outlives swapping, resizing and closing', async ({ page }, info) => {
+  await mockDrive(page, list);
+  await open(page);
+  await link(page, 'Budget.xlsx').click();
+  await expect(panel(page)).toContainText('Notes for Budget.xlsx');
+  await tab(page, 'Details').click();
+  await expect(panel(page)).toContainText('Quote for the kitchen roof');
+  await expect(panel(page)).toContainText('House · Roof');
+  await expect(panel(page)).toContainText('Category · Invoice (AI)');
+  await expect(panel(page)).toContainText('Call the roofer');
+  await expect(panel(page).getByText('Who has access?')).toBeVisible();
+  await shots(page, 'details', info);
+  await panel(page).getByRole('button', { name: 'Edit details' }).click();
+  await panel(page).getByLabel('Description').fill('Half a thought');
+  await tab(page, 'Facts').click();
+  await expect(panel(page)).toContainText('INV-114');
+  await tab(page, 'Versions').click();
+  await expect(panel(page)).toContainText('Current ·');
+  await tab(page, 'Comments').click();
+  await expect(panel(page)).toContainText('Looks right to me.');
+  await panel(page).getByLabel('New comment').fill('Ask about the gutter');
+
+  if (!phone(info)) {
+    await panel(page).getByRole('button', { name: 'Open full screen' }).click();
+    await expect(panel(page).getByLabel('New comment')).toHaveValue('Ask about the gutter');
+    await panel(page).getByRole('button', { name: 'Dock to the side' }).click();
+    await link(page, 'Winter reading').click();
+    // Another document starts on its preview, with nothing of this one's text.
+    await expect(tab(page, 'Preview')).toHaveAttribute('aria-pressed', 'true');
+    await tab(page, 'Comments').click();
+    await expect(panel(page).getByLabel('New comment')).toHaveValue('');
+  }
+  await panel(page).getByRole('button', { name: 'Close' }).click();
+  await link(page, 'Budget.xlsx').click();
+  await tab(page, 'Comments').click();
+  await expect(panel(page).getByLabel('New comment')).toHaveValue('Ask about the gutter');
+  await tab(page, 'Details').click();
+  await expect(panel(page).getByLabel('Description')).toHaveValue('Half a thought');
+});
+
+test('Enter opens, Escape closes, focus returns to the row, and a modified click opens a tab', async ({ page, context }, info) => {
+  test.skip(phone(info), 'A keyboard');
+  await mockDrive(page, list);
+  await open(page);
+  await row(page, 'Budget.xlsx').focus();
+  await page.keyboard.press('Enter');
+  await expect(title(page, 'Budget.xlsx')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await expect(row(page, 'Budget.xlsx')).toBeFocused();
+  // With focus still on a row, one Escape is enough.
+  await pick(page, 'Winter reading').click();
+  await expect(panel(page)).toHaveCount(0);
+  await page.keyboard.press('Enter');
+  await expect(title(page, 'Winter reading')).toBeVisible();
+  await pick(page, 'Budget.xlsx').click();
+  await expect(title(page, 'Budget.xlsx')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel(page)).toHaveCount(0);
+  await expect(row(page, 'Budget.xlsx')).toBeFocused();
+
+  for (const how of [{ modifiers: ['ControlOrMeta' as const] }, { button: 'middle' as const }]) {
+    const opened = context.waitForEvent('page');
+    await link(page, 'Budget.xlsx').click(how);
+    const tabbed = await opened;
+    await expect(tabbed).toHaveURL(/\/v2\/documents\?space=home&file=f4/);
+    await tabbed.close();
+    await expect(panel(page)).toHaveCount(0);
+  }
+});
+
+test('every row has a checkbox, and one ticked row can be moved', async ({ page }, info) => {
+  await mockDrive(page, list);
+  await open(page);
+  await expect(table(page).locator('tbody wa-checkbox')).toHaveCount(6);
+  await expect(row(page, 'Budget.xlsx').locator('wa-checkbox')).toBeVisible();
+  await row(page, 'Budget.xlsx').locator('wa-checkbox').click();
+  const bar = page.locator('.selection-bar');
+  await expect(bar).toContainText('1 selected');
+  await expect(bar.getByRole('button', { name: 'Move', exact: true })).toBeVisible();
+  await expect(panel(page)).toHaveCount(0);
+  await row(page, 'Garden sketch').locator('wa-checkbox').click();
+  await expect(bar).toContainText('2 selected');
+  // One count, in the bar below the list: nothing is added above the rows.
+  await expect(page.getByText('2 selected').filter({ visible: true })).toHaveCount(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
+  await shots(page, 'checkboxes', info);
+});
+
+test('a connected space opens beside the list the same way', async ({ page }) => {
+  await mockDrive(page, { ...list, source: { provider: 'canopy.any-source', canUpload: true } });
+  await open(page);
+  await link(page, 'Budget.xlsx').click();
+  await expect(panel(page)).toContainText('Notes for Budget.xlsx');
+  await tab(page, 'Details').click();
+  await expect(panel(page)).toContainText('studio@example.com');
+  await expect(panel(page).getByRole('button', { name: 'Actions', exact: true })).toHaveCount(0);
+});

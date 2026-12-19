@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { signIn } from './support';
+import { signIn, filePage } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 test('Memory keeps evidence and matching names in their own spaces', async ({ page }, info) => {
@@ -841,7 +841,7 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
   try {
     await page.goto('/v2/documents');
     await page.locator('.places').getByText('Acceptance Drive').click();
-    await page.getByRole('link', { name: new RegExp(name) }).click();
+    await filePage(page.getByRole('link', { name: new RegExp(name) }));
     const heading = page.getByText('Facts from this document', { exact: true });
     const panel = page.locator('details').filter({ has: heading });
     await heading.click();
