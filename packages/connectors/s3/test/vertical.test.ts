@@ -3,79 +3,12 @@ import { defineConnectors, runConnectorCall } from '@substrat-run/vertical-host/
 import { attachmentRecord, connectionId, domainEvent, scopeId, tenantId, undeclaredOutboundRefusal, type FileSourceChange } from '@substrat-run/contracts';
 import { isConnectorRefusal, ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { s3ConnectorDefinition, s3FolderChecks, S3_VERTICAL_PROVIDER } from '../src/vertical.js';
-import { S3_FILES_EVENT, S3_ITEMS_EVENT } from '../src/files.js';
+import { MOVE_UNDER_WAY_MS, S3_FILES_EVENT, S3_ITEMS_EVENT } from '../src/files.js';
+import { DELETES_PER_CALL } from '../src/items.js';
 import { signRequest, EMPTY_SHA256 } from '../src/sigv4.js';
 import { createS3Client } from '../src/client.js';
+import { JOURNAL, world } from './world.js';
 import { FakeS3, ENDPOINT, BUCKET, ACCESS, SECRET } from './fake-s3.js';
-
-const JOURNAL = 'drive/source-write-journal';
-
-function world() {
-  const s3 = new FakeS3();
-  const def = s3ConnectorDefinition({ journalOperation: JOURNAL });
-  const state = new Map<string, unknown>(), journal = new Map<string, unknown>();
-  const changes: FileSourceChange[] = [];
-  /** The vertical's side: what it holds, by item id. */
-  const drive = new Map<string, { path: string; content?: string }>();
-  const uploads = new Map<string, string>();
-  const t = tenantId.parse(ulid()), s = scopeId.parse(ulid()), id = connectionId.parse(ulid());
-  const record = (rid: string, filename: string, size: number) => attachmentRecord.parse({ id: rid, entity: { entityType: 'file', entityId: 'file' }, filename, contentType: 'application/pdf', size, sha256: 'a'.repeat(64), visibility: 'internal', createdBy: 'author', createdAt: '2026-10-31T09:00:00.000Z' });
-  const ctx: ScopedConnectionContext = {
-    connection: { id, tenantId: t, provider: S3_VERTICAL_PROVIDER, vertical: 'drive', externalAccountRef: null, expiresAt: null },
-    secret: { bucket: BUCKET, accessKeyId: ACCESS, secretAccessKey: SECRET, region: 'auto', endpoint: ENDPOINT },
-    fetch: s3.fetch as ScopedConnectionContext['fetch'],
-    state: {
-      get: async key => structuredClone(state.get(key)),
-      put: async (key, value) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
-      list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
-    },
-    scope: { tenantId: t, scopeId: s, operation: 'drive/land-source-change', options: {} },
-    land: async <O>(input: unknown) => {
-      const c = input as FileSourceChange;
-      changes.push(c);
-      if (c.change === 'upsert') drive.set(c.itemId, { ...drive.get(c.itemId), path: c.path });
-      if (c.change === 'content') drive.set(c.itemId, { path: c.path, content: uploads.get(c.attachment.id) ?? c.attachment.id });
-      if (c.change === 'delete') drive.delete(c.itemId);
-      return { entity: { entityType: 'file', entityId: c.itemId } } as O;
-    },
-    invoke: async <O>(operation: string, input?: unknown) => {
-      if (operation !== JOURNAL) throw new Error(`unexpected ${operation}`);
-      const { key, value } = input as { key: string; value?: unknown };
-      // The drive's `drive/source-write-journal` input refuses any other key.
-      if (!/^(a3doc:write:|s3:moves$)/.test(key)) throw new Error(`journal key '${key}' is not one the drive accepts`);
-      if (value !== undefined) journal.set(key, structuredClone(value));
-      return { value: structuredClone(journal.get(key) ?? null) } as O;
-    },
-    attachments: {
-      upload: async (input) => {
-        const rid = ulid();
-        const bytes = input.body instanceof Uint8Array ? input.body : await new Response(input.body.stream as ReadableStream).arrayBuffer();
-        uploads.set(rid, new TextDecoder().decode(bytes));
-        return { ...record(rid, input.filename, 1), entity: input.entity };
-      },
-      open: async (aid) => {
-        const text = `bytes of ${aid}`;
-        return { record: record(aid, `${aid}.pdf`, text.length), contentType: 'application/pdf', body: new TextEncoder().encode(text) };
-      },
-    },
-  };
-  const bind = async (folder = '', backup?: unknown) => {
-    ctx.scope.options = { folder, ...(backup === undefined ? {} : { backup }) };
-    ctx.scope.options = await def.bind!(ctx, ctx.scope.options);
-  };
-  /** Sweep until the pass completes, as the platform's poll would. */
-  const sweepAll = async () => { for (let i = 0; i < 50; i++) if (!(await def.sweep!(ctx))?.more) return; throw new Error('sweep never completed'); };
-  /** Run a call the way the platform does: its state writes are kept only when it succeeds. */
-  const call = async (fn: () => Promise<unknown>) => {
-    const before = structuredClone(state);
-    try { await fn(); } catch (e) { state.clear(); for (const [k, v] of before) state.set(k, v); throw e; }
-  };
-  const event = (type: string, payload: unknown, eid = ulid()) => domainEvent.parse({ id: eid, type, schemaVersion: 1, occurredAt: '2026-10-31T09:00:00.000Z', tenantId: t, scopeId: s, actor: ulid(), entity: { entityType: 'file', entityId: 'file' }, piiClass: 'none', payload });
-  const dispatch = (e: ReturnType<typeof event>) => call(() => def.dispatch!(ctx, e));
-  /** Put something between the connector and the bucket. */
-  const through = (fetch: (url: string, init?: never) => Promise<Response>) => { Object.assign(ctx, { fetch }); };
-  return { s3, def, ctx, through, state, journal, changes, drive, bind, sweepAll, call, event, dispatch };
-}
 
 it('signs the AWS SigV4 reference request (GET Object with Range)', async () => {
   const headers = await signRequest({
@@ -218,7 +151,7 @@ it('a delete made through a write leaves the vertical too, folder contents inclu
 
 it('deletes a folder of exactly one budget in a single delivery', async () => {
   const w = world();
-  for (let i = 0; i < 80; i++) w.s3.put(`full/${String(i).padStart(2, '0')}.txt`, `${i}`);
+  for (let i = 0; i < DELETES_PER_CALL; i++) w.s3.put(`full/${String(i).padStart(2, '0')}.txt`, `${i}`);
   await w.bind(); await w.sweepAll();
   await w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'delete', items: [{ kind: 'folder', path: 'full' }] } }));
   expect(w.s3.objects.size).toBe(0);
@@ -327,11 +260,17 @@ it('a resumed move keeps the source when the target changed, and resumes after t
   const later = w.event(S3_ITEMS_EVENT, { request: { op: 'move', kind: 'file', from: 'c.txt', to: 'd.txt' } });
   lostDelete('c.txt');
   await expect(w.dispatch(later)).rejects.toThrow('connection reset');
-  await w.sweepAll(); // lands d.txt under c.txt's id
-  await w.sweepAll(); // starts with d.txt committed, so prunes its journal entry
-  expect(w.journal.get('s3:moves')).not.toHaveProperty('d.txt');
+  await w.sweepAll(); // the original is still there, so the move is under way: d.txt waits
+  expect(w.drive.get('c.txt')?.path).toBe('c.txt');
   await w.dispatch(later);
   expect(w.s3.objects.has('c.txt')).toBe(false);
+  expect(w.drive.get('c.txt')).toEqual({ path: 'd.txt', content: 'c' });
+  await w.sweepAll();
+  expect(w.journal.get('s3:moves')).toHaveProperty('d.txt');
+  w.later(MOVE_UNDER_WAY_MS + 1);
+  await w.sweepAll(); // held, and no delivery of the move can come again: the journal entry goes
+  expect(w.journal.get('s3:moves')).not.toHaveProperty('d.txt');
+  expect(w.drive.get('c.txt')).toEqual({ path: 'd.txt', content: 'c' });
 });
 
 it('never carries a held entry onto someone else\'s object when the source is gone', async () => {
@@ -491,5 +430,5 @@ it('stops on a server that lists the same page again, and never half-deletes wha
   const real = w.s3.fetch;
   w.through(async (url, init) => (url.includes('list-type') ? new Response(page) : real(url, init)));
   await expect(w.sweepAll()).rejects.toThrow('keeps listing the same page');
-  await expect(w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'delete', items: [{ path: 'f', kind: 'folder' }] } }))).rejects.toThrow('more objects to delete');
+  await expect(w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'delete', items: [{ path: 'f', kind: 'folder' }] } }))).rejects.toThrow('more files than can be checked');
 });
