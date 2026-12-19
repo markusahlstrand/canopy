@@ -374,6 +374,21 @@ describe('a space moved to another folder of the same bucket', () => {
     expect(w.s3.text('a/Report.txt')).toBe('in a');
   });
 
+  it.each([false, true])('moved into one of its own folders (disconnected first: %s), a save before the next sync overwrites nothing', async (disconnect) => {
+    const w = await world('s3');
+    w.s3.put('a/Report.txt', 'known');
+    await w.connect(); await w.sweep();
+    const [file] = await w.list(await w.folderAt('a'));
+    // Until the sync has moved it to the root, the file's path names another object below the new folder.
+    w.s3.put('a/a/Report.txt', 'theirs');
+    if (disconnect) await w.scope.invoke('drive/clear-source');
+    await w.connect('a');
+    expect((await w.save(file!, 'mine')).status).toBe(201);
+    await w.deliver();
+    expect(w.s3.text('a/a/Report.txt')).toBe('theirs');
+    expect(w.s3.text('a/Report.txt')).toBe('known');
+  });
+
   it('writes the file there when the name is free, and then replaces its own', async () => {
     const { w, file } = await moved('again', 'synced');
     w.s3.objects.delete('b/Report.txt');
