@@ -28,7 +28,7 @@ const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull reque
 
 /** A link to Connections, where GitHub and Slack accounts are connected and disconnected. */
 const ConnectionsLink = ({ provider = 'github', children }: { provider?: string; children: ReactNode }) => (
-  <SectionLink href={'/v2/connections#connection-' + provider}>{children}</SectionLink>
+  <SectionLink href={'/v2/settings/connections#connection-' + provider}>{children}</SectionLink>
 );
 
 /**

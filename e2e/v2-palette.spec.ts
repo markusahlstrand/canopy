@@ -94,7 +94,7 @@ test('the shortcut opens it from inside a field in every section, and Escape giv
   await mock(page);
   await page.goto('/v2');
   const combo = await keys(page);
-  for (const section of ['', '/inbox', '/calendar', '/tasks', '/documents', '/memory', '/connections', '/settings']) {
+  for (const section of ['', '/inbox', '/calendar', '/tasks', '/documents', '/memory', '/settings/connections', '/settings']) {
     await page.goto('/v2' + section);
     await expect(opener(page)).toBeVisible();
     await page.keyboard.press(combo);
@@ -121,12 +121,13 @@ test('Connections is found by its name and by what can be connected', async ({ p
   await mock(page);
   await page.goto('/v2');
   await opener(page).click();
-  for (const word of ['conn', 'github', 'slack', 'a3doc', 'qonto', 's3']) {
-    await box(page).fill(word);
-    await expect(page.getByRole('group', { name: 'Go to' }).getByRole('option', { name: 'Connections' })).toBeVisible();
-  }
+  for (const [name, words] of [['Spaces', ['a3doc', 'qonto', 's3', 'spaces']], ['Connections', ['conn', 'github', 'slack']]] as const)
+    for (const word of words) {
+      await box(page).fill(word);
+      await expect(page.getByRole('group', { name: 'Go to' }).getByRole('option', { name })).toBeVisible();
+    }
   await page.getByRole('option', { name: 'Connections' }).click();
-  await expect(page).toHaveURL(/\/v2\/connections$/);
+  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
 });
 
 test('a visible button opens it, and it takes a phone screen whole', async ({ page }, info) => {

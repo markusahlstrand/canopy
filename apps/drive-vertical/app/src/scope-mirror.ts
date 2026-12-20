@@ -178,6 +178,12 @@ export async function offlineIdentity(siteKey: string): Promise<string | null> {
   return marker?.offlinePrincipal ?? null;
 }
 
+/** Who read a space in this browser, as noted when it was open; for clearing what that reader saved. */
+export async function savedPrincipal(siteKey: string): Promise<string | null> {
+  const marker = await (await db()).get('progress', `${IDENTITY_PREFIX}${siteKey}`);
+  return marker?.offlinePrincipal ?? null;
+}
+
 /** Consume every available page. The supplied store makes the cursor rule testable
  * without depending on a browser's IndexedDB implementation. */
 export async function syncFromSpine(
@@ -259,6 +265,21 @@ export async function clearMirror(broadcast = true): Promise<void> {
   ]);
   await progress.put({ principal: SESSION_KEY, cursor: null, ready: false,
     epoch: (session?.epoch ?? 0) + 1, revoked: true });
+  await tx.done;
+}
+
+/** One space was deleted: its rows go. A principal is one person in one space, so it names both. */
+export async function forgetMirrored(principal: string): Promise<void> {
+  generations.set(principal, (generations.get(principal) ?? 0) + 1);
+  inFlight.delete(principal);
+  const tx = (await db()).transaction(['files', 'folders', 'progress'], 'readwrite');
+  const rows = IDBKeyRange.bound([principal], [principal, []]);
+  await tx.objectStore('files').delete(rows);
+  await tx.objectStore('folders').delete(rows);
+  const progress = tx.objectStore('progress');
+  await progress.delete(principal);
+  for (let at = await progress.openCursor(); at; at = await at.continue())
+    if (at.value.principal.startsWith(IDENTITY_PREFIX) && at.value.offlinePrincipal === principal) await at.delete();
   await tx.done;
 }
 

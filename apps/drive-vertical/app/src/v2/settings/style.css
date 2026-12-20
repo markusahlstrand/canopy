@@ -1,7 +1,215 @@
 .settings-page {
   display: grid;
-  gap: 38px;
+  gap: 24px;
   max-width: 62rem;
+  > * {
+    min-width: 0;
+  }
+  .settings-group + .settings-group {
+    margin-top: 14px;
+  }
+
+  /* A link per tab. On a phone they share the width, and scroll if they ever can't. */
+  .settings-tabs {
+    display: flex;
+    gap: 4px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--wa-color-surface-border);
+  }
+  .settings-tabs a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--canopy-touch);
+    padding: 0 16px;
+    border-bottom: 2px solid transparent;
+    color: var(--wa-color-text-quiet);
+    font-weight: 500;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .attention {
+    width: 9px;
+    height: 9px;
+    margin-left: 7px;
+    border-radius: 50%;
+    background: var(--wa-color-warning-on-quiet);
+  }
+  .settings-tabs a[aria-current] {
+    border-bottom-color: var(--wa-color-brand-fill-loud);
+    color: var(--wa-color-text-normal);
+  }
+  .settings-tabs a:focus-visible {
+    outline: 2px solid var(--wa-color-focus);
+    outline-offset: -2px;
+  }
+
+  .space-icon {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--wa-border-radius-m);
+    background: color-mix(in srgb, var(--space-color) 16%, transparent);
+    color: var(--space-color);
+  }
+  .space-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    li + li {
+      border-top: 1px solid var(--wa-color-surface-border);
+    }
+    a {
+      flex-wrap: nowrap;
+      color: inherit;
+      text-decoration: none;
+    }
+    a:hover {
+      background: var(--wa-color-neutral-fill-quiet);
+    }
+    a:focus-visible {
+      outline: 2px solid var(--wa-color-focus);
+      outline-offset: -2px;
+    }
+    strong,
+    small {
+      display: block;
+      overflow-wrap: anywhere;
+    }
+    svg {
+      flex: none;
+    }
+    wa-badge {
+      flex: 0 1 auto;
+      white-space: normal;
+      text-align: center;
+    }
+  }
+
+  .space-page {
+    display: grid;
+    gap: 18px;
+    > * {
+      min-width: 0;
+    }
+    p {
+      margin: 0;
+    }
+    h3 {
+      margin: 0;
+      font-size: 1rem;
+    }
+  }
+  .back a {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: var(--canopy-touch);
+  }
+  .space-title {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    h2 {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+  .space-name,
+  .space-more,
+  .space-delete {
+    display: grid;
+    gap: var(--wa-space-m);
+    justify-items: start;
+    padding: var(--wa-space-m);
+  }
+  .space-name wa-input {
+    width: min(100%, 28rem);
+  }
+  .space-name fieldset {
+    margin: 0;
+  }
+  .space-name [role='status']:empty {
+    display: none;
+  }
+  [role='alert'] {
+    color: var(--wa-color-danger-on-quiet);
+  }
+  .picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    label {
+      position: relative;
+      cursor: pointer;
+    }
+    input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+    input + span {
+      display: grid;
+      place-items: center;
+      width: var(--canopy-touch);
+      height: var(--canopy-touch);
+      border: 1px solid var(--wa-color-surface-border);
+      border-radius: var(--wa-border-radius-m);
+    }
+    input:checked + span {
+      border-color: var(--wa-color-text-normal);
+      box-shadow: 0 0 0 1px var(--wa-color-text-normal);
+    }
+    input:focus-visible + span {
+      outline: 2px solid var(--wa-color-focus);
+      outline-offset: 2px;
+    }
+  }
+  .swatch {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+  }
+  .space-more {
+    dl {
+      display: grid;
+      gap: 2px;
+      margin: 0;
+    }
+    dt {
+      font-weight: 600;
+    }
+    dd {
+      margin: 0 0 8px;
+      color: var(--wa-color-text-quiet);
+    }
+    a {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      min-height: var(--canopy-touch);
+    }
+  }
+  .space-delete {
+    margin-top: 24px;
+    border-color: var(--wa-color-danger-border-normal);
+    .muted {
+      margin: 0;
+    }
+  }
+  .space-delete dialog {
+    max-width: min(34rem, 100% - 2rem);
+    wa-input {
+      margin-block: var(--wa-space-m);
+    }
+    .consequences {
+      display: grid;
+      gap: var(--wa-space-xs);
+      padding-inline-start: 1.2rem;
+    }
+  }
   .settings-group > h2 {
     display: flex;
     align-items: center;

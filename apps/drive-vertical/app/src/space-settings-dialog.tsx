@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Checkbox, Input, Icon, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@canopy/ui';
-import { currentSite, deleteSite, getSpaceSettings, selectSite, updateSpaceSettings } from './api';
+import { currentSite, deleteSite, getSpaceSettings, selectSite, updateSpaceSettings, whoami } from './api';
+import { announceRemoved, forgetSpace, readerOf } from './forget-space';
 import { defaultSpaceSettings, type SpaceSettings } from '../../src/space-settings';
 import { SpaceStyleFields } from './space-style-fields';
 import { SourceSettings } from './source-settings';
@@ -45,8 +46,12 @@ export function SpaceSettingsDialog({open,onOpenChange,onSaved,signIn=false}: {o
     const ticket = generation.current;
     setBusy(true); setError(null);
     try {
+      const principal = await whoami(slug).then(me => me.principal ?? undefined, () => undefined);
       await deleteSite(slug);
-      // The selected space is gone: drop the selection and land on the install's home space.
+      // The selected space is gone: drop the selection, its saved copy, and tell the other tabs.
+      const who = await readerOf(slug, principal);
+      announceRemoved(slug, who);
+      await forgetSpace(slug, who);
       selectSite(null);
       const url = new URL(window.location.href);
       for (const key of ['site', 'path', 'folder', 'file', 'view']) url.searchParams.delete(key);

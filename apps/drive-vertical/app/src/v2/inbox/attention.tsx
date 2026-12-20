@@ -150,7 +150,7 @@ export function Attention({ visible }: { visible: Space[] }) {
                       </>
                     )}
                   </div>
-                  <SectionLink href={'/v2/connections#source-' + space.site.slug}>See it in Connections</SectionLink>
+                  <SectionLink href={'/v2/settings/spaces/' + space.site.slug}>See it in Settings</SectionLink>
                 </div>
               </div>
             );

@@ -5,10 +5,20 @@ const at = () => location.pathname + location.search + location.hash;
 afterEach(() => history.replaceState(null, '', '/'));
 
 it.each([
-  ['/v2/settings#connection-github', '/v2/connections#connection-github'],
-  ['/v2/settings/#connection-slack', '/v2/connections#connection-slack'],
+  // Connections' own page, and its accounts and spaces.
+  ['/v2/connections', '/v2/settings/connections'],
+  ['/v2/connections/', '/v2/settings/connections'],
+  ['/v2/connections#connection-github', '/v2/settings/connections#connection-github'],
+  ['/v2/connections#source-family', '/v2/settings/spaces/family'],
+  ['/v2/connections#elsewhere', '/v2/settings/connections'],
+  // Where accounts were before that.
+  ['/v2/settings#connection-github', '/v2/settings/connections#connection-github'],
+  ['/v2/settings/#connection-slack', '/v2/settings/connections#connection-slack'],
+  ['/v2/settings#source-family', '/v2/settings/spaces/family'],
+  // Left alone.
   ['/v2/settings', '/v2/settings'],
   ['/v2/settings#account', '/v2/settings#account'],
+  ['/v2/settings/spaces/family', '/v2/settings/spaces/family'],
   ['/v2/inbox#connection-github', '/v2/inbox#connection-github'],
 ])('%s leads to %s, opened or followed', (from, to) => {
   history.replaceState({ kept: true }, '', from);

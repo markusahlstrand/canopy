@@ -2,7 +2,7 @@ import type { ComponentType } from 'react';
 import { GithubConnection, SlackConnection } from '../inbox/accounts';
 
 /**
- * The accounts a person connects for themselves, at the top of Connections. GitHub and Slack land in
+ * The accounts a person connects for themselves, on the Connections tab of Settings. GitHub and Slack land in
  * the person's inbox scope, not in a space, so they are listed per person.
  *
  * A connection draws its own panel: what is connected, and its connect and disconnect flow.

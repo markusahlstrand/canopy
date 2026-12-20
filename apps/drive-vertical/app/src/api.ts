@@ -58,6 +58,16 @@ if (!site) {
 
 export const currentSite = (): string | null => site;
 
+/** A space that is gone must not stay selected, in this tab or in what the next one reads. */
+export function unselectSite(slug: string): void {
+  if (site === slug) site = null;
+  try {
+    if (localStorage.getItem(SITE_KEY) === slug) localStorage.removeItem(SITE_KEY);
+  } catch {
+    // Storage that cannot be read holds no selection either.
+  }
+}
+
 /** The last verified principal is an offline hint for this routed site only. */
 export const offlineSiteKey = (slug = currentSite()): string => JSON.stringify([window.location.origin, slug]);
 
@@ -704,7 +714,8 @@ export const restoreVersion = (fileId: string, versionId: string) =>
   call<DriveFile>(`/files/${encodeURIComponent(fileId)}/versions/${encodeURIComponent(versionId)}/restore`, { method: 'POST' });
 
 /** The spaces this login is bound in, one of them flagged as the one in view. */
-export const listSites = () => call<Site[]>('/sites');
+/** `current` marks the space asked about: with `null`, the install's home space. */
+export const listSites = (selectedSite = site) => call<Site[]>('/sites', undefined, selectedSite);
 
 /** The folders directly inside a folder. Paged, so a bare array like the file listing. */
 export const listFolders = (folderId: string) =>
@@ -1017,7 +1028,7 @@ export const deleteEvent = (eventId: string, selectedSite = site) => call<{ ok: 
 export const getSpaceSettings = (selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', undefined, selectedSite);
 /** The space's saved metadata views, which any member may read and only an owner edits. */
 export const getSpaceViews = () => call<import('./space-views').SpaceViews>('/space-views');
-export const updateSpaceSettings = (settings: import('../../src/space-settings').SpaceSettings) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', {method:'PATCH',body:JSON.stringify(settings)});
+export const updateSpaceSettings = (settings: import('../../src/space-settings').SpaceSettings, selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', {method:'PATCH',body:JSON.stringify(settings)}, selectedSite);
 export type DriveSource = import('../../src/source-routes').DriveSource;
 /** The a3doc folder a space mirrors, or null; any member may read it, to know what the space allows. */
 /** Delete a space this login owns. The platform archives it; it leaves the switcher at once. */
