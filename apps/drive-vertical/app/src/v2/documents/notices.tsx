@@ -14,17 +14,20 @@ type Api = {
   again: (ids: string[]) => void;
   /** Something else lies along the bottom edge: the notifications stay above it. */
   under: (element: HTMLElement) => () => void;
-  claim: (key: string, owner: string) => () => void;
+  claim: (key: string, owner: string, preferred: boolean) => () => void;
   owns: (key: string, owner: string) => boolean;
 };
 const Context = createContext<Api | null>(null);
 export const useNotices = () => useContext(Context)!;
 
-/** True for one of the parts that show the same thing, so it is in the corner once. */
-export function useSole(key: string) {
+/**
+ * True for one of the parts that show the same thing, so it is in the corner once. A part that can do
+ * something about it comes before one that can only say it, however late it is drawn.
+ */
+export function useSole(key: string, preferred = false) {
   const { claim, owns } = useNotices();
   const owner = useId();
-  useEffect(() => claim(key, owner), [claim, key, owner]);
+  useEffect(() => claim(key, owner, preferred), [claim, key, owner, preferred]);
   return owns(key, owner);
 }
 
@@ -92,7 +95,7 @@ export function Notices({ children }: { children: ReactNode }) {
   const [corner, set] = useState<HTMLDivElement | null>(null);
   const [said, say] = useState<Done[]>([]);
   const told = useRef(new Set<string>());
-  const [claims, setClaims] = useState<ReadonlyMap<string, string[]>>(new Map());
+  const [claims, setClaims] = useState<ReadonlyMap<string, { owner: string; preferred: boolean }[]>>(new Map());
   const [heights, setHeights] = useState<ReadonlyMap<HTMLElement, number>>(new Map());
 
   const actions = useMemo(
@@ -107,11 +110,11 @@ export function Notices({ children }: { children: ReactNode }) {
       again(ids: string[]) {
         ids.forEach((id) => told.current.delete(id));
       },
-      claim(key: string, owner: string) {
-        const change = (to: (owners: string[]) => string[]) =>
+      claim(key: string, owner: string, preferred: boolean) {
+        const change = (to: (owners: { owner: string; preferred: boolean }[]) => { owner: string; preferred: boolean }[]) =>
           setClaims((all) => new Map(all).set(key, to(all.get(key) ?? [])));
-        change((owners) => [...owners, owner]);
-        return () => change((owners) => owners.filter((o) => o !== owner));
+        change((owners) => [...owners, { owner, preferred }]);
+        return () => change((owners) => owners.filter((o) => o.owner !== owner));
       },
       under(element: HTMLElement) {
         const measure = new ResizeObserver(() =>
@@ -131,7 +134,10 @@ export function Notices({ children }: { children: ReactNode }) {
     [],
   );
   const value = useMemo<Api>(
-    () => ({ ...actions, corner, owns: (key, owner) => claims.get(key)?.[0] === owner }),
+    () => ({ ...actions, corner, owns: (key, owner) => {
+        const all = claims.get(key) ?? [];
+        return (all.find((o) => o.preferred) ?? all[0])?.owner === owner;
+      } }),
     [actions, corner, claims],
   );
   const clear = Math.max(0, ...heights.values());

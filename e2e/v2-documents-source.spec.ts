@@ -303,6 +303,88 @@ test('a space of Canopy’s own keeps its trash, and asks for no changes', async
   expect(log.reads.some((r) => r.operation === 'drive/source-changes')).toBe(false);
 });
 
+test.describe('A change asked for while its file is still uploading', () => {
+  const uploading = { state: 'sending', error: null, attempts: 0 };
+  const waits = (over: Partial<Parameters<typeof change>[0]> = {}) =>
+    change({ op: 'move', name: 'Budget.xlsx', entityId: 'f4', toParentId: 'trips', waiting: true, ...over });
+
+  test('is shown as waiting, then as made, without anyone asking again', async ({ page }) => {
+    const mock: Mock = { source: storage, files: { docs: [...sampleFiles], trips: [] }, changes: [waits()] };
+    await mockDrive(page, mock);
+    await open(page);
+    await expect(link(page, 'Budget.xlsx')).toContainText('Move waits for the upload');
+    await expect(status(page)).toContainText('“Budget.xlsx” is still uploading. It is moved when the storage has it.');
+    await expect(status(page).locator('wa-spinner')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    mock.changes = [waits({ waiting: false })];
+    await expect(status(page)).toContainText('Moving “Budget.xlsx” on the storage…');
+    mock.files = { docs: sampleFiles.filter((f) => f.id !== 'f4'), trips: sampleFiles.filter((f) => f.id === 'f4') };
+    mock.changes = [];
+    await expect(corner(page)).toContainText('Moved “Budget.xlsx” on the storage.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+  });
+
+  test('can be cancelled, one or all of them', async ({ page }) => {
+    const mock: Mock = { source: storage, changes: [waits()] };
+    const log = await mockDrive(page, mock);
+    await open(page);
+    await status(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect.poll(() => log.writes).toEqual(['POST /api/source/changes/c-move-Budget.xlsx {"answer":"dismiss"}']);
+    await expect(link(page, 'Budget.xlsx')).not.toContainText('waits');
+    await expect(status(page)).not.toContainText('Moved');
+    mock.changes = [waits(), waits({ op: 'rename', name: 'Garden sketch.png', newName: 'Garden.png', entityId: 'f2', toParentId: null })];
+    await page.reload();
+    await expect(link(page, 'Garden sketch')).toContainText('Rename to Garden.png waits for the upload');
+    await expect(status(page)).toContainText('2 changes wait for their files to finish uploading.');
+    await status(page).getByRole('button', { name: 'Cancel them' }).click();
+    await expect.poll(() => log.writes).toHaveLength(3);
+    await expect(status(page)).not.toContainText('wait');
+  });
+
+  test('says why while the upload is tried again, and fails with it', async ({ page }) => {
+    const mock: Mock = { source: storage, changes: [waits({ error: 'Its upload did not reach the storage: no answer.' })] };
+    await mockDrive(page, mock);
+    await open(page);
+    await expect(status(page)).toContainText('The upload is being tried again: Its upload did not reach the storage: no answer.');
+    await expect(status(page).getByRole('button', { name: 'Cancel' })).toBeVisible();
+    mock.changes = [waits({ waiting: false, state: 'failed', canRetry: true, error: 'Its upload did not reach the storage: refused.' })];
+    await expect(status(page).getByRole('alert')).toContainText('“Budget.xlsx” was not moved. Its upload did not reach the storage: refused.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+  });
+
+  test('its own page says so, and stops saying it uploads once it has arrived', async ({ page }) => {
+    const mock: Mock = { source: storage, files: { docs: sampleFiles }, send: uploading, changes: [] };
+    await mockDrive(page, mock);
+    await page.goto('/v2/documents?space=home&file=f4');
+    await expect(page.getByText('Sending to source…')).toBeVisible();
+    mock.send = null;
+    await expect(page.getByText('Sending to source…')).toHaveCount(0);
+  });
+
+  test('someone who can only read cannot cancel it', async ({ page }) => {
+    await mockDrive(page, { source: storage, writable: false, changes: [waits()] });
+    await open(page);
+    await expect(status(page)).toContainText('is still uploading');
+    await expect(status(page).getByRole('button')).toHaveCount(0);
+  });
+});
+
+test('a file the storage never confirmed says so, and Retry sends it again', async ({ page }) => {
+  const mock: Mock = {
+    source: storage, files: { docs: sampleFiles },
+    send: { state: 'failed', error: 'The storage has not confirmed this file, so it may or may not be there.', attempts: 0, unconfirmed: true },
+  };
+  const log = await mockDrive(page, mock);
+  await page.goto('/v2/documents?space=home&file=f4');
+  await expect(page.getByRole('alert')).toContainText('The storage has not confirmed this file');
+  await expect(page.getByRole('alert')).not.toContainText('Send failed');
+  mock.send = { state: 'sending', error: null, attempts: 0 };
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByText('Sending to source…')).toBeVisible();
+  expect(log.writes).toHaveLength(1);
+  expect(log.writes[0]).toContain('/api/files/f4/');
+});
+
 test('a file that failed to reach any source can be sent again', async ({ page }) => {
   await mockDrive(page, { source: storage, send: { state: 'failed', error: 'The name is taken.', attempts: 1 } });
   await page.goto('/v2/documents?space=home&file=f4');

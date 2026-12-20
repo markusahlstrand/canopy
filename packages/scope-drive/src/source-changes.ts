@@ -8,13 +8,16 @@
  *   A change that fails leaves the space as it was, because nothing was changed.
  * - **Nobody is told it is done before it is.** A change is `sending` until the connector says how it
  *   went. One that failed stays, with the reason, until a person tries again or puts it away.
+ * - **One asked for a file still being uploaded waits for it.** It is checked and kept, and goes to the
+ *   source when the file has arrived ({@link askForArrived}). If the upload fails, so does the change.
  * - **A late delivery does nothing.** A connector asks whether its change still stands before it
  *   starts ({@link startChange}); one that was replaced, put away or given up on does not.
  * - **A folder can be here first.** Where the connector declares it, a new folder is an ordinary row
  *   at once, and the source is asked for an empty one in the background. Until the source has it or
  *   something in it ({@link isOnlyHere}), it is renamed, moved and deleted here alone.
  * - **One file's delete can wait for an Undo.** The wait is kept here and not in the browser: the
- *   connector is told how long is left, and asks the source nothing before it is over.
+ *   connector is told how long is left, and asks the source nothing before it is over. One that waits
+ *   for an upload too can be undone until the file has arrived and the time is over.
  *
  * Which changes a source can carry out, and how they reach it, is its connector's own declaration.
  */
@@ -23,7 +26,7 @@ import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow as Folder } from './folders.js';
 import { sendToBucket } from './source-writes.js';
-import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite } from './source-send.js';
+import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite, sendBegan, sendStands } from './source-send.js';
 import { DELETE_CONFIRMED, DELETE_UNDOABLE, segment, UNDO_MS, type DriveSource, type SourceChange } from '../spec/model.js';
 
 /** The journal keys a connector reads a change from and answers under: one per change. */
@@ -49,6 +52,8 @@ interface Asked {
   /** Its name when this was asked, and the one it is to get. */
   name: string; newName: string | null;
   at: string; heard: string; state: 'sending' | 'failed'; error: string | null; taken?: true; final?: true;
+  /** The file's upload has not arrived yet, and nothing has been asked of the source. */
+  waits?: true;
   /** A delete asks the source nothing before this. */
   until?: string;
   /** When the delivery at it now began, while nothing has been heard of it. */
@@ -125,15 +130,15 @@ function isShown(ctx: OperationContext, change: Asked): boolean {
   return change.op === 'delete' ? !place : place?.path === change.to;
 }
 
-/** Nothing has been asked of the source yet. */
-const canUndo = (ctx: OperationContext, change: Asked) => !!change.until && !change.trying && !change.error && isSending(ctx, change);
+/** Nothing has been asked of the source yet. While it waits for the upload that stays so, also when the 10 seconds are over. */
+const canUndo = (ctx: OperationContext, change: Asked) => !!change.until && isSending(ctx, change) && (!!change.waits || (!change.trying && !change.error));
 
 const view = (ctx: OperationContext, change: Asked): SourceChange => ({
   id: change.id, op: change.op, kind: change.kind, entityId: change.entityId, parentId: change.parentId, toParentId: change.toParentId,
   name: change.name, newName: change.newName, at: change.at,
   state: isSending(ctx, change) ? 'sending' : 'failed',
-  error: change.error ?? (isSending(ctx, change) ? null : 'The storage did not answer.'),
-  taken: !!change.taken, canRetry: !change.final && !isSending(ctx, change), made: !!change.final,
+  error: change.error ?? (isSending(ctx, change) ? null : change.waits ? 'The storage never confirmed its upload.' : 'The storage did not answer.'),
+  taken: !!change.taken, canRetry: !change.final && !isSending(ctx, change), waiting: !!change.waits && isSending(ctx, change), made: !!change.final,
   undo: change.until ? canUndo(ctx, change) : null,
 });
 
@@ -158,8 +163,10 @@ function tell(ctx: OperationContext, ...folders: (string | null)[]) {
 const beingChanged = (name: string) => substratError('conflict', `'${name}', or something in or around it, is being changed on the storage right now. Try again in a moment.`);
 /** Refuse to write at a path while something is being changed there: the write would go to where it no longer is. */
 export function refuseWhileChanging(ctx: OperationContext, path: string) {
-  // A folder that is here already takes files before the source has it.
-  const busy = changes(ctx).some((change) => isSending(ctx, change) && !isMarker(change) && [change.from, change.to].some((at) => at !== null && contains(at, path)));
+  // A folder that is here already takes files before the source has it. A change that waits for a file's upload
+  // has moved nothing yet, and a newer version is what it then waits for; a delete would take that one along.
+  const busy = changes(ctx).some((change) => isSending(ctx, change) && !isMarker(change) && !(change.waits && change.op !== 'delete')
+    && [change.from, change.to].some((at) => at !== null && contains(at, path)));
   if (busy) throw beingChanged(path.split('/').pop()!);
 }
 
@@ -191,6 +198,7 @@ export function folderContents(ctx: OperationContext, path: string) {
         EXISTS (SELECT 1 FROM drive_source_items i WHERE i.kind = 'file' AND i.entity_id = f.id AND i.connection_id = ? AND i.status NOT IN ('removed', 'claimed')) AS item,
         EXISTS (SELECT 1 FROM drive_source_pending p WHERE p.file_id = f.id AND p.last_error IS NULL) AS sending
        FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN}`, [source?.connection_id ?? '', ...within(path)]);
+  const stands = files.filter((file) => file.sending).map((file) => sendStands(ctx, file.id));
   const folders = ctx.sql.query<{ id: string; empty: number }>(
     `SELECT d.id, NOT EXISTS (SELECT 1 FROM drive_folders c WHERE c.parent_id = d.id) AND NOT EXISTS (SELECT 1 FROM drive_files f WHERE f.folder_id = d.id AND f.state = 'live') AS empty
        FROM drive_folders d WHERE ${WITHIN}`, within(path));
@@ -200,7 +208,7 @@ export function folderContents(ctx: OperationContext, path: string) {
     copies: files.filter((file) => file.current_version_id).length,
     /** What the source counts: each file, and each empty folder, which is an object of its own there. */
     objects: files.length + folders.filter((folder) => folder.empty).length,
-    onlyHere: files.filter((file) => !file.item).length, sending: files.filter((file) => file.sending).length,
+    onlyHere: files.filter((file) => !file.item).length, sending: stands.filter((s) => s === 'going').length, unconfirmed: stands.filter((s) => s === 'unconfirmed').length,
     here: foldersHereFirst(ctx) && isOnlyHere(ctx, path),
     seen: fingerprint(idsWithin(ctx, path)),
   };
@@ -240,9 +248,10 @@ const STILL_SENDING = "is still on its way to the storage. Try again when it has
 /**
  * Ask the space's source to make a change. Everything that can be known to fail is refused here,
  * before anything leaves. Answers the change on its way, or null when the source is not concerned: a
- * folder's change is then made here already, and a file's delete is left to the caller.
+ * folder's change is then made here already, and a file's delete is left to the caller. `waited`: the
+ * one kept for a file that has now arrived.
  */
-export function askForChange(ctx: OperationContext, source: DriveSource, ask: Ask): SourceChange | null {
+export function askForChange(ctx: OperationContext, source: DriveSource, ask: Ask, waited?: Asked): SourceChange | null {
   const { op } = ask, kind: Kind = ask.op === 'create-folder' ? 'folder' : ask.kind;
   refuseUnlessAble(source, op, kind);
   if (ask.op === 'delete') refuseUnconfirmed(ask.confirm, kind === 'file');
@@ -252,16 +261,18 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
   const place = ask.op === 'create-folder' ? null : placeOf(ctx, kind, ask.id);
   if (ask.op !== 'create-folder' && !place) throw substratError('not_found', `${kind} not found: ${ask.id}`);
 
+  /** Since when the file has been on its way, for a change that has to wait for it. */
+  let uploading: string | null = null;
   if (kind === 'file' && ask.op !== 'create-folder') {
-    const pending = ctx.sql.query<{ last_error: string | null }>('SELECT last_error FROM drive_source_pending WHERE file_id = ?', [ask.id])[0];
-    if (pending && !pending.last_error) throw substratError('conflict', `'${place!.name}' ${STILL_SENDING}`);
-    if (undoable && (pending || !atSource(ctx, ask.id, source.connectionId))) {
+    const stands = sendStands(ctx, ask.id);
+    if (stands === 'going') uploading = sendBegan(ctx, ask.id);
+    else if (undoable && (stands || !atSource(ctx, ask.id, source.connectionId))) {
       throw substratError('precondition_failed', `Nothing was deleted. '${place!.name}' has something the storage never got, so its delete has to be confirmed.`);
-    }
-    if (!atSource(ctx, ask.id, source.connectionId)) {
+    } else if (!atSource(ctx, ask.id, source.connectionId)) {
+      // One that is not confirmed may be there: the connector looks, and deletes it if it is this file's.
+      if (ask.op !== 'delete') throw substratError('conflict', stands === 'unconfirmed' ? `The storage has not confirmed '${place!.name}'. Retry its upload first, then ${ask.op} it.` : `'${place!.name}' is not on the storage yet. Send it first, then ${ask.op} it.`);
       // It never got there, so there is nothing there to change. Canopy's own file can still be deleted.
-      if (ask.op === 'delete') return null;
-      throw substratError('conflict', `'${place!.name}' is not on the storage yet. Send it first, then ${ask.op} it.`);
+      if (stands !== 'unconfirmed') return null;
     }
   }
 
@@ -305,6 +316,8 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
       throw substratError('precondition_failed', `Nothing was deleted. '${place!.name}' holds something else than when you confirmed. Look at it again.`);
     }
     if (held.sending) throw substratError('conflict', `A file in '${place!.name}' ${STILL_SENDING}`);
+    // The source may have it, at the old path. Only the source can then move it, or say that it is not there.
+    if (held.unconfirmed && (changesHere || (op === 'delete' && held.onlyHere))) throw substratError('conflict', `The storage has not confirmed a file in '${place!.name}'. Retry its upload or delete it first, then ${op} the folder.`);
     if (op === 'delete' && held.onlyHere) throw substratError('conflict', `'${place!.name}' holds ${held.onlyHere === 1 ? 'a file that is' : `${held.onlyHere} files that are`} only in Canopy. Send or delete ${held.onlyHere === 1 ? 'it' : 'them'} first.`);
     if (op !== 'delete' && limit && held.objects > limit) throw substratError('conflict', `'${place!.name}' holds ${held.objects} files and folders. One with more than ${limit} has to be ${op === 'move' ? 'moved' : 'renamed'} on the storage itself.`);
   }
@@ -321,17 +334,57 @@ export function askForChange(ctx: OperationContext, source: DriveSource, ask: As
     if (same || !current.has(old.id) || (!isSending(ctx, old) && old.entityId && !placeOf(ctx, old.kind, old.entityId))) forget(ctx, old.id);
   }
   if (ask.op === 'create-folder' && firstHere) return makeAtSource(ctx, source, insertFolder(ctx, folderById(ctx, parent.id)!, name).id);
-  const until = undoable ? new Date(Date.parse(now) + UNDO_MS).toISOString() : null;
+  // The time to undo it runs from when it was asked, not from when its file arrived.
+  const until = waited?.until ?? (undoable ? new Date(Date.parse(now) + UNDO_MS).toISOString() : null);
   const change: Asked = {
-    id: ulid(), op, kind, connectionId: source.connectionId, folder: normalFolder(source.folder), entityId: ask.op === 'create-folder' ? null : ask.id,
+    id: waited?.id ?? ulid(), op, kind, connectionId: source.connectionId, folder: normalFolder(source.folder), entityId: ask.op === 'create-folder' ? null : ask.id,
     parentId: place?.parentId ?? parent.id, toParentId: ask.op === 'move' ? parent.id : null,
-    from, to, name: place?.name ?? name, newName: place ? newName : null, at: now, heard: until ?? now, state: 'sending', error: null,
+    from, to, name: place?.name ?? name, newName: place ? newName : null, at: waited?.at ?? now, heard: until && until > now ? until : now, state: 'sending', error: null,
     ...(until ? { until } : {}), ...(op === 'delete' && kind === 'folder' ? { held: idsWithin(ctx, from!) } : {}),
+    // Given up on when its upload is, so that the two never tell a person different things.
+    ...(uploading ? { waits: true as const, heard: uploading } : {}),
   };
   keep(ctx, change);
-  send(ctx, change, event);
+  if (!uploading) send(ctx, change, event);
   tell(ctx, change.parentId, change.toParentId);
   return view(ctx, change);
+}
+
+const waitingFor = (ctx: OperationContext, fileId?: string) =>
+  changes(ctx).filter((change) => change.waits && isSending(ctx, change) && (!fileId || change.entityId === fileId));
+
+/**
+ * Ask the source for the changes whose file has arrived. Checked as if asked now, since the name may
+ * be taken or the folder gone by now; one that can't be made any more fails with the reason.
+ */
+export function askForArrived(ctx: OperationContext, source: DriveSource | null) {
+  for (const change of source ? waitingFor(ctx) : []) {
+    const id = change.entityId!;
+    if (sendStands(ctx, id)) continue;
+    forget(ctx, change.id);
+    try {
+      if (!atSource(ctx, id, change.connectionId)) throw substratError('conflict', 'Its upload did not reach the storage.');
+      const to = change.toParentId ? folderById(ctx, change.toParentId) : undefined;
+      if (change.op === 'move' && !to) throw substratError('conflict', 'The folder it was to go to is gone.');
+      askForChange(ctx, source!, change.op === 'move' ? { op: 'move', kind: 'file', id, to: to! }
+        : change.op === 'rename' ? { op: 'rename', kind: 'file', id, name: change.newName! } : { op: 'delete', kind: 'file', id, confirm: change.until ? DELETE_UNDOABLE : DELETE_CONFIRMED }, change);
+    } catch (error) {
+      if (!placeOf(ctx, 'file', id)) continue;
+      const { waits: _over, ...rest } = change;
+      keep(ctx, { ...rest, state: 'failed', error: (error instanceof Error ? error.message : String(error)).slice(0, 500) });
+      tell(ctx, change.parentId, change.toParentId);
+    }
+  }
+}
+
+/** The upload a change waits for failed: for good, and the change is over, or the platform tries it again. */
+export function uploadFailed(ctx: OperationContext, fileId: string, error: string, refused: boolean) {
+  for (const change of waitingFor(ctx, fileId)) {
+    const reason = `Its upload did not reach the storage: ${error}`.slice(0, 500);
+    const { waits: _over, ...rest } = change;
+    keep(ctx, refused ? { ...rest, state: 'failed', error: reason } : { ...change, error: reason });
+    tell(ctx, change.parentId, change.toParentId);
+  }
 }
 
 /** Ask the source for a folder that is here already, so that it shows there while it is empty too. */
@@ -398,7 +451,7 @@ function send(ctx: OperationContext, change: Asked, event: string) {
 export function readChange(ctx: OperationContext, id: string) {
   const change = changes(ctx).find((c) => c.id === id);
   return {
-    active: !!change && isSending(ctx, change) && !(isMarker(change) && !folderById(ctx, change.entityId!)), folder: normalFolder(readSourceRow(ctx)?.folder ?? ''),
+    active: !!change && isSending(ctx, change) && !change.waits && !(isMarker(change) && !folderById(ctx, change.entityId!)), folder: normalFolder(readSourceRow(ctx)?.folder ?? ''),
     waitMs: change?.until ? Math.max(0, Date.parse(change.until) - Date.parse(ctx.now())) : 0,
   };
 }
@@ -525,7 +578,7 @@ export function takeChange(ctx: OperationContext, id: string, answer: 'retry' | 
   const sending = isSending(ctx, change);
   // Also when an earlier delivery failed: the one at it now may be deleting already.
   if (sending && answer === 'dismiss' && change.op === 'delete' && (change.trying || (change.until && !change.error && !canUndo(ctx, change)))) throw substratError('conflict', `It is too late to undo: '${change.name}' is being deleted from the storage.`);
-  if (sending && (answer === 'retry' || (!change.error && !canUndo(ctx, change)))) throw substratError('conflict', 'this change is still on its way');
+  if (sending && (answer === 'retry' || (!change.error && !change.waits && !canUndo(ctx, change)))) throw substratError('conflict', 'this change is still on its way');
   if (answer === 'retry' && change.final) throw substratError('conflict', 'this change was made: there is nothing to try again');
   return { change, drop: () => { forget(ctx, id); tell(ctx, change.parentId, change.toParentId); } };
 }

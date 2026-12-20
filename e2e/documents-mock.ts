@@ -38,7 +38,7 @@ export type Mock = {
   tooLate?: boolean;
   trash?: { id: string; name: string; current_version_id?: string }[];
   /** The file page's last send to the source. */
-  send?: { state: string; error: string | null; attempts: number };
+  send?: { state: string; error: string | null; attempts: number; unconfirmed?: boolean } | null;
 };
 export type Change = {
   id: string;
@@ -54,6 +54,8 @@ export type Change = {
   error: string | null;
   taken: boolean;
   canRetry: boolean;
+  /** Kept until the file's upload has arrived. */
+  waiting: boolean;
   made: boolean;
   undo: boolean | null;
 };
@@ -69,6 +71,7 @@ export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Cha
   error: null,
   taken: false,
   canRetry: over.state === 'failed',
+  waiting: false,
   made: false,
   undo: null,
   ...over,

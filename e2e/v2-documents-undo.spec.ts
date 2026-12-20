@@ -100,6 +100,26 @@ test.describe('One file is deleted at once, with Undo', () => {
     expect(state.loads).toBe(0);
   });
 
+  for (const [how, over, button] of [
+    ['waits for its upload', {}, 'Undo deleting Budget.xlsx'],
+    ['waits for an upload that is tried again', { error: 'Its upload did not reach the storage: no answer.' }, 'Cancel'],
+  ] as const)
+    test(`nor the way back for a delete that ${how}, which still works after`, async ({ page }) => {
+      const { log } = await start(page, { changes: [change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true, waiting: true, ...over })] });
+      await open(page);
+      const back = (button === 'Cancel' ? status(page) : notes(page)).getByRole('button', { name: button });
+      await expect(back).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      const state = await deploy(page);
+      await link(page, 'Garden sketch').click();
+      await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+      expect(state.loads).toBe(0);
+      // On a phone the panel covers the list.
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await back.click();
+      await expect.poll(() => log.writes).toEqual([DISMISSED]);
+    });
+
   test('by keyboard: focus goes to Undo, and back to the row', async ({ page }) => {
     await start(page);
     await open(page);
@@ -185,6 +205,25 @@ test.describe('One file is deleted at once, with Undo', () => {
     await undo(page).click();
     await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
     expect(log.writes).toEqual([ASKED, DISMISSED]);
+  });
+
+  test('one still uploading has an Undo for as long as the upload takes, and no second way back', async ({ page }) => {
+    const waits = change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true, waiting: true });
+    const { mock, log } = await start(page, { changes: [waits] });
+    await open(page);
+    await expect(notes(page)).toContainText('“Budget.xlsx” is still uploading. It is deleted when the storage has it.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+    await expect(notes(page).getByRole('button')).toHaveCount(1);
+    await expect(status(page).getByRole('button')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await undo(page).click();
+    await expect.poll(() => log.writes).toEqual([DISMISSED]);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+    // One whose upload failed is on the list again, and says why it was not deleted.
+    mock.changes = [{ ...waits, state: 'failed', waiting: false, undo: false, canRetry: true, error: 'Its upload did not reach the storage: refused.' }];
+    await page.reload();
+    await expect(status(page).getByRole('alert')).toContainText('“Budget.xlsx” was not deleted. Its upload did not reach the storage: refused.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
   });
 
   test('an Undo that comes too late says so', async ({ page }) => {

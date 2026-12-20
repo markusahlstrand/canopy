@@ -3,7 +3,7 @@ import type { Space } from '../data';
 import { SectionLink } from '../ui';
 import { useWrite } from './write';
 type Source = Awaited<ReturnType<DriveClient['getSource']>> & { signIn?: unknown; waiting?: number };
-type Send = { state: string; error: string | null; attempts: number };
+type Send = { state: string; error: string | null; attempts: number; unconfirmed?: boolean };
 export function SourceNote({
   space,
   info,
@@ -23,7 +23,8 @@ export function SourceNote({
   const signIn = !!info?.signIn || send?.state === 'waiting';
   const readOnly = !!source && !source.canUpload && writable;
   const failed = send?.state === 'failed';
-  if (!signIn && !readOnly && !failed) return null;
+  const sending = send?.state === 'sending';
+  if (!signIn && !readOnly && !failed && !sending) return null;
   return (
     <div className="source-note">
       {signIn && (
@@ -32,10 +33,11 @@ export function SourceNote({
           <SectionLink href={'/v2/connections#source-' + space.site.slug}>Sign in</SectionLink>
         </p>
       )}
+      {sending && <p role="status">Sending to source…</p>}
       {readOnly && <p>Read only here: add and change files at the source.</p>}
       {failed && (
         <div role="alert">
-          Send failed · {send.error || 'The source did not accept the file.'}
+          {send.unconfirmed ? send.error : <>Send failed · {send.error || 'The source did not accept the file.'}</>}
           {writable && fileId && !info?.signIn && source?.canUpload && (
             <wa-button
               size="small"

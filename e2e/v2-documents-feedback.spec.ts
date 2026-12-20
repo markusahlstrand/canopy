@@ -164,3 +164,11 @@ for (const [how, source] of [['with', null], ['without', { provider: 'canopy.a3d
     expect(new Set(boxes).size).toBe(1);
     expect(boxes[0]).toContain('rgba(0, 0, 0, 0)');
   });
+
+test('a pending delete is in the corner once, with its Undo', async ({ page }) => {
+  const waits = change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true });
+  await mockDrive(page, { source: storage, files: { docs: [...sampleFiles] }, changes: [waits] });
+  await open(page);
+  await expect(corner(page).getByRole('button', { name: 'Undo deleting Budget.xlsx' })).toHaveCount(1);
+  await expect(corner(page).locator('.corner-note')).toHaveCount(1);
+});
