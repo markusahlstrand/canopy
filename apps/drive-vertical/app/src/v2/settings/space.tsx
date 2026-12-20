@@ -8,7 +8,7 @@ import { AllSpaces, reads, SpaceList, useActive, useReads, useSources, type Spac
 import { SpaceSource } from '../connections/source';
 import { navigate } from '../route';
 import { Confirm, Loading, ReadError, SectionLink } from '../ui';
-import { changed, deleting, looksOf, mergeLooks, type Looks } from './space-changes';
+import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './space-changes';
 import { SPACE_GLYPHS, SpaceIcon } from './space-icon';
 import '../connections/style.css';
 
@@ -152,7 +152,7 @@ function Name({ space, draft, setDrafts, saves }: { space: Space; draft?: Draft;
         change(space, looksOf(now));
         keep({
           base: looksOf(now),
-          mine,
+          mine: rebase(draft.base, mine, looksOf(now)),
           error: `Someone else changed the ${merged.conflict.join(' and ')} while you were editing${merged.conflict.includes('name') ? `; it is now “${now.name}”` : ''}. Nothing was saved. Save again to replace theirs, or cancel to keep it.`,
         });
         return;

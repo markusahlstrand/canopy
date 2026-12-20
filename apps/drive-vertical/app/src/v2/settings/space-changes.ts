@@ -26,6 +26,11 @@ export function mergeLooks(base: Looks, mine: Looks, now: SpaceSettings): { sett
   return { settings: { ...now, ...Object.fromEntries(mineNow.map((key) => [key, mine[key]])) } };
 }
 
+/** The person's own edits laid over what is there now, so what they left alone is not taken for an edit. */
+export function rebase(base: Looks, mine: Looks, now: Looks): Looks {
+  return { ...now, ...Object.fromEntries(changed(base, mine).map((key) => [key, mine[key]])) };
+}
+
 /** What deleting a space takes away and what it leaves, in the dialog's words. `read` is unset while unknown. */
 export function deleting(name: string, read?: SourceRead): string[] {
   const source = read?.source;
