@@ -286,12 +286,11 @@ test.describe('Trash from the panel', () => {
     await expect(link(page, 'Zebra.xlsx')).toBeFocused();
   });
 
-  test('keeps the panel, and says so, when it fails', async ({ page }) => {
+  test('puts the file back, and says why, when it fails', async ({ page }) => {
     await mockDrive(page, { ...list, refuse: ['f4'] });
     await open(page);
     await trash(page);
-    await expect(page.getByRole('dialog', { name: 'Move to trash' }).getByRole('alert')).toContainText('You may not change this');
-    await expect(panel(page)).toBeVisible();
-    expect(docIn(page)).toBe('f4');
+    await expect(page.locator('.corner-note', { hasText: 'was not moved to trash' })).toContainText('You may not change this');
+    await expect(link(page, 'Budget.xlsx')).toBeVisible();
   });
 });

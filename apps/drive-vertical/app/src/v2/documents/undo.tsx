@@ -9,6 +9,7 @@ import { navigate, readLocation } from '../route';
 import type { Item } from './actions';
 import { base, url } from './links';
 import { Notice, useNotices } from './notices';
+import { useHasUnsavedText } from './drafts';
 
 /** How long a word about how it went stays. An error stays until it is put away. */
 const SAID_MS = 4000;
@@ -29,6 +30,8 @@ type Note = {
   error?: boolean;
   /** Said while it is still being done, so it does not go yet. */
   working?: boolean;
+  /** What a delete that was refused can be asked again with. */
+  again?: FileItem;
 };
 type FileItem = Extract<Item, { folder_id: string }>;
 type Undo = {
@@ -80,6 +83,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   /** Per file: the change the drive made of it, once it has answered. Another one for another delete. */
   const asked = useRef(new Map<string, Round>());
   const { corner } = useNotices();
+  const hasText = useHasUnsavedText();
   const region = useRef(corner);
   region.current = corner;
   const timers = useRef(new Set<number>());
@@ -113,8 +117,8 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     (row || document.getElementById('page'))?.focus({ preventScroll: true });
   };
 
-  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false) => {
-    put({ key, space, fileId, name, phase: 'said', text, error });
+  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false, again?: FileItem) => {
+    put({ key, space, fileId, name, phase: 'said', text, error, again });
   };
 
   const remove: Undo['remove'] = async (space, file) => {
@@ -147,7 +151,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
       }
       // Only a refusal says that nothing was done. Without one, the drive may have got it.
       const refused = e instanceof ApiError && e.status < 500;
-      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true);
+      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true, refused ? file : undefined);
       return 'failed';
     }
     // Counted from before it was asked, so the offer is over here before it is at the drive.
@@ -262,9 +266,33 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
                 </wa-button>
               ) : (
                 note.error && (
-                  <wa-button size="small" onClick={() => drop(note.key)}>
-                    Dismiss
-                  </wa-button>
+                  <>
+                    {note.again && (
+                      <wa-button
+                        size="small"
+                        variant="brand"
+                        onClick={() => {
+                          const file = note.again!;
+                          // Asked as when it was first deleted: text that was never saved, or a fact being written, is asked about.
+                          const visible = (selector: string) => Array.from(document.querySelectorAll(selector)).some((form) => form.getClientRects().length);
+                          const shown = panel?.target?.space === note.space.site.slug && panel.target.fileId === file.id;
+                          const writing = (shown && visible('.doc-panel .fact-form')) || (isPageOf(note.space, file) && visible('#page .fact-form'));
+                          if (hasText(note.space, file.id) || writing)
+                            return said(note, `“${file.name}” has text that is not saved. Open it and delete it from there, where you are asked first.`, true);
+                          drop(note.key);
+                          void remove(note.space, file).then((went) => {
+                            if (went === 'confirm')
+                              said(note, `“${file.name}” has a version that never reached the storage. Open it and delete it from there, where you are asked first.`, true);
+                          });
+                        }}
+                      >
+                        Try again
+                      </wa-button>
+                    )}
+                    <wa-button size="small" appearance="plain" onClick={() => drop(note.key)}>
+                      Dismiss
+                    </wa-button>
+                  </>
                 )
               )}
             </Notice>

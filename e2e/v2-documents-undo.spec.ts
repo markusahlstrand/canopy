@@ -390,11 +390,13 @@ test('a folder delete that failed is asked about again, with what the folder hol
   await expect(dialog(page)).toContainText('It holds 3 files, deleted with it.');
   expect(log.writes).toEqual([]);
   await shot(page, 'folder-again');
-  // Refused, as when it holds something else by then: nothing goes, and the dialog stays.
+  // Refused: the folder is back on the list, the reason is in the corner, and the same yes can be given again.
   await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('You may not change this');
+  await expect(dialog(page)).toHaveCount(0);
+  const refused = page.locator('.corner-note', { hasText: 'was not deleted' });
+  await expect(refused).toContainText('You may not change this');
   mock.refuse = [];
-  await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+  await refused.getByRole('button', { name: 'Try again' }).click();
   await expect.poll(() => log.writes).toEqual(['DELETE /api/folders/trips?confirm=delete-for-good&seen=now ']);
 });
 
@@ -406,6 +408,9 @@ test('and where it holds something else by the time of the yes, the new count is
   await page.route('**/api/folders/trips?*', (r) => r.fulfill({ status: 412, contentType: 'application/problem+json', json: { detail: 'Nothing was deleted. ‘Trips’ holds something else than when you confirmed.' } }));
   mock.contents!.trips = { files: 4, folders: 0, copies: 0, objects: 4, seen: 'now' };
   await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('Nothing was deleted.');
+  // The folder is back, and the new count is asked about before anything goes.
+  const note = page.locator('.corner-note', { hasText: 'Nothing was deleted.' });
+  await expect(note).toBeVisible();
+  await note.getByRole('button', { name: 'Count again' }).click();
   await expect(dialog(page)).toContainText('It holds 4 files');
 });

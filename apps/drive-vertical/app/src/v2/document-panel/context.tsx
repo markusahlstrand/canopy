@@ -70,6 +70,14 @@ const arrived = 'docPanel';
  * closes; switching documents replaces it; a reload reads it again. Only the extras the address does not
  * carry (the other sources to step between, the quote, the link to give focus back to) live here.
  */
+/** The file that follows this one on screen, or else the one before it. By where they are: after a re-sort the table keeps its cells in the order it made them. */
+function neighbour(gone: string) {
+  const shown = Array.from(document.querySelectorAll<HTMLElement>('[data-doc-link]'))
+    .filter((e) => e.getClientRects().length)
+    .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+  const at = shown.findIndex((e) => e.dataset.docLink === gone);
+  return [...shown.slice(at + 1), ...shown.slice(0, Math.max(at, 0)).reverse()].find((e) => e.dataset.docLink !== gone)?.dataset.docLink ?? '';
+}
 export function DocPanelProvider({ spaces, children }: { spaces: Space[]; children: ReactNode }) {
   const { query } = useLocation();
   const target = useMemo(() => readTarget(query), [query.toString()]);
@@ -104,12 +112,15 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
     const next = withTarget(here(), source);
     if (next !== here()) setAddress(next, opened, opened ? history.state : { [arrived]: true });
   }, []);
+  const next = useRef('');
   const close = useCallback<Panel['close']>((gone) => {
     // Buttons pass their event here, so only these two mean gone.
     if (gone !== true && gone !== 'undo' && !mayLeave()) return;
     elsewhere.current = gone === 'undo';
     const shown = readTarget(readLocation().query);
     removed.current = gone === true && shown ? linkKey(shown) : '';
+    // Chosen now, while the row is still drawn: a delete that is drawn at once takes it off the list before the panel has closed.
+    next.current = removed.current ? neighbour(removed.current) : '';
     // An entry this panel made is stepped back out of, so Back is not left with a panel that is gone.
     if (history.state?.[arrived]) history.back();
     else setAddress(withTarget(here(), null), true);
@@ -125,7 +136,10 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
       removed.current = '';
       const links = () => Array.from(document.querySelectorAll<HTMLElement>('[data-doc-link]'));
       let link: HTMLElement | undefined;
-      if (gone) {
+      const after = next.current;
+      next.current = '';
+      if (gone && after && links().some((e) => e.dataset.docLink === after)) link = links().find((e) => e.dataset.docLink === after);
+      else if (gone) {
         // The next one in the list that stays, or else the one before.
         // By where they are on screen: after a re-sort the table keeps its cells in the order it made them.
         const shown = links()

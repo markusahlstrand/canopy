@@ -7,6 +7,7 @@ import { useUndo } from './undo';
 import { createPortal } from 'react-dom';
 import { Notice, useNotices, useSole } from './notices';
 import { useWrite } from './write';
+import { docs } from './queue';
 
 export type SourceChange = Awaited<ReturnType<DriveClient['sourceChanges']>>['changes'][number];
 export type Contents = Awaited<ReturnType<DriveClient['folderContents']>>;
@@ -44,8 +45,14 @@ async function isMade(space: Space, change: SourceChange) {
 export function useChanges(space: Space, connected: boolean, uploading = false) {
   const active = useActive();
   const { settle } = useUndo();
-  const data = useReads(connected ? [space] : [], reads.sourceChanges({}))[0]?.data;
+  const result = useReads(connected ? [space] : [], reads.sourceChanges({}))[0];
+  const data = result?.data;
   const list = data?.changes ?? [];
+  const asked = result?.asOf;
+  // The lists are told what the storage is doing, so what was asked of it stays drawn until it has done it.
+  useEffect(() => {
+    if (data) docs(space).seeing(data.changes ?? [], asked);
+  }, [space, data, asked]);
   const notices = useNotices();
   const seen = useRef<SourceChange[]>([]);
   const sending = list.some((change) => change.state === 'sending');
@@ -86,6 +93,9 @@ export function useChanges(space: Space, connected: boolean, uploading = false) 
     /** What is being asked about one file or folder. */
     of: (id: string) => list.find((change) => change.entityId === id),
     busy: (id: string) => list.some((change) => change.entityId === id && change.state === 'sending' && !inBackground(change)),
+    /** What the storage is doing is already drawn on the lists, so it has no line of its own. */
+    quiet: (change?: SourceChange) =>
+      !!change && change.state === 'sending' && !change.waiting && !change.error && docs(space).covers(change.id),
     /** A file whose delete waits for its Undo, or is past it: the space does not list it. */
     leaving: (id: string) => list.some((change) => change.entityId === id && change.state === 'sending' && change.undo !== null),
   };
@@ -289,7 +299,9 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
   const undoable = list.filter((change) => change.undo && !change.error && !undo.shown(space, change.entityId!));
   // What has no Undo says what is waiting for what.
   const waiting = list.filter((change) => change.waiting && !change.error && !change.undo);
-  const going = list.filter((change) => change.state === 'sending' && !change.error && !change.undo && !change.waiting && !inBackground(change));
+  const going = list.filter(
+    (change) => change.state === 'sending' && !change.error && !change.undo && !change.waiting && !inBackground(change) && !changes.quiet(change),
+  );
   return (
     <div className="source-changes">
       {list
