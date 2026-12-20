@@ -561,3 +561,56 @@ test('Settings in every theme', async ({ page }, info) => {
       await shot(page, `theme-${theme}-${mode}-space`);
     }
 });
+
+test('a sign-in half done in a space is still there after looking at other tabs, the list and another space', async ({ page }) => {
+  const now: Record<string, object> = {};
+  await world(page, { sources: now, inbox: true });
+  const sent = await server(page, now, [mfa(1), () => {
+    now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: null } };
+    return { json: source('canopy.a3doc', 'birch-books', 'Invoices') };
+  }]);
+  await open(page, 'books');
+  await button(page, 'Birch Books', 'Connect a source').click();
+  const row = files(page);
+  await row.getByRole('button', { name: 'Connect a3doc' }).click();
+  await row.getByLabel('Company code').fill('birch-books');
+  await row.getByLabel('User').fill('ada@birch.example');
+  await row.getByLabel('Password').fill('not-a-real-password');
+  await row.getByRole('textbox', { name: 'a3doc folder' }).fill('Invoices');
+  await row.getByRole('textbox', { name: 'a3doc folder' }).press('Enter');
+  const address = row.getByLabel('Address of a3doc’s last page');
+  await expect(address).toBeVisible();
+  await address.fill(LAST_PAGE);
+
+  // Another tab, the list, another space, then back by the list.
+  await tab(page, 'Appearance').click();
+  await expect(files(page)).toHaveCount(0);
+  await tab(page, 'Connections').click();
+  await tab(page, 'Spaces').click();
+  await expect(page).toHaveURL(/\/v2\/settings\/spaces$/);
+  await page.getByRole('link', { name: /Maple Studio/ }).first().click();
+  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/studio$/);
+  await tab(page, 'Spaces').click();
+  await page.getByRole('link', { name: /Birch Books/ }).first().click();
+  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
+  await expect(address).toHaveValue(LAST_PAGE);
+  await row.getByRole('button', { name: 'Finish signing in' }).click();
+  await expect(row).toContainText('a3doc · birch-books · Invoices');
+  expect(sent.map((s) => s.body?.attempt)).toEqual([undefined, 'attempt-1']);
+});
+
+test('a delete answered "not found" keeps the space and what this browser saved of it', async ({ page }) => {
+  await world(page);
+  let asked = 0;
+  await page.route('**/api/sites/books', (r) => (r.request().method() === 'DELETE' ? (asked++, r.fulfill({ status: 404, json: { detail: 'Space not found.' } })) : r.fallback()));
+  await open(page, 'books');
+  await page.getByRole('button', { name: 'Delete space…' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Delete Birch Books' });
+  await dialog.getByRole('textbox').fill('Birch Books');
+  await dialog.getByRole('button', { name: 'Delete this space' }).click();
+  await expect(page.getByRole('alert')).toContainText('Could not confirm that it was deleted');
+  expect(asked).toBe(1);
+  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
+  await tab(page, 'Spaces').click();
+  await expect(region(page, 'Spaces').getByRole('listitem').filter({ hasText: 'Birch Books' })).toHaveCount(1);
+});

@@ -32,6 +32,10 @@ export default function Settings({ visible, current, name, email }: SectionProps
   // An account or space already visited keeps what was opened there: its form, its progress.
   const [seen, setSeen] = useState(() => new Set([tab]));
   useEffect(() => setSeen((was) => (was.has(tab) ? was : new Set(was).add(tab))), [tab]);
+  // Spaces opened keep their page behind the others, so a sign-in half done there is not lost by looking elsewhere.
+  const here = tab === 'spaces' && slug ? decodeURIComponent(slug) : undefined;
+  const [opened, setOpened] = useState<string[]>([]);
+  useEffect(() => setOpened((was) => (here && !was.includes(here) ? [...was, here] : was.filter((s) => existing.some((x) => x.site.slug === s)))), [here, existing]);
   const known = TABS.some(([id]) => id === tab) && !rest.length && (!slug || tab === 'spaces');
   return (
     <div className="settings-page">
@@ -71,7 +75,14 @@ export default function Settings({ visible, current, name, email }: SectionProps
           </Active.Provider>
         </div>
       )}
-      {known && tab === 'spaces' && (slug ? <SpacePage slug={decodeURIComponent(slug)} drafts={drafts} setDrafts={setDrafts} /> : <Spaces visible={visible} />)}
+      {known && tab === 'spaces' && !slug && <Spaces visible={visible} />}
+      {(here && !opened.includes(here) ? [...opened, here] : opened).map((s) => (
+        <div key={s} hidden={!known || s !== here}>
+          <Active.Provider value={active && known && s === here}>
+            <SpacePage slug={s} drafts={drafts} setDrafts={setDrafts} />
+          </Active.Provider>
+        </div>
+      ))}
     </div>
   );
 }

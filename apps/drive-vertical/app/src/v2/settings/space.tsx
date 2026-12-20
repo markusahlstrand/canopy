@@ -21,7 +21,7 @@ const COLOR_NAMES: Record<string, string> = {
 };
 const GONE = 'This space isn’t there any more. Someone may have deleted it.';
 function why(error: unknown) {
-  if (!(error instanceof ApiError)) return error instanceof Error && error.message === GONE ? GONE : 'Could not reach Canopy. Try again.';
+  if (!(error instanceof ApiError)) return error instanceof Error && error.message ? error.message : 'Could not reach Canopy. Try again.';
   if (error.status === 401) return 'You are signed out of Canopy. Sign in again in another tab, then try again here.';
   return error.message || 'Something went wrong. Try again.';
 }
@@ -290,8 +290,10 @@ function Delete({ space, source }: { space: Space; source?: Parameters<typeof de
       try {
         await deleteSite(slug);
       } catch (e) {
-        // Deleted by someone else already: the same end.
-        if (!(e instanceof ApiError && e.status === 404)) throw e;
+        // A 404 also comes from a space that could not be read for a moment, so it proves nothing: keep it all.
+        if (e instanceof ApiError && e.status === 404)
+          throw new Error('Could not confirm that it was deleted. It may already be gone: reload to check.');
+        throw e;
       }
       toList();
       await remove(slug, principal);
