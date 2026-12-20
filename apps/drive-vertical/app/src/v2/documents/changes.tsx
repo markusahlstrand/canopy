@@ -143,7 +143,8 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
       : { id: change.entityId, name: change.name, parent_id: change.parentId, path: change.name };
   const may = change.op === 'create-folder' ? can.create : change.op === 'delete' ? can.trash : can[change.op];
   return (
-    <wa-callout variant={failed && !change.made ? 'danger' : 'warning'}>
+    // A delete whose upload is tried again has its way back here.
+    <wa-callout variant={failed && !change.made ? 'danger' : 'warning'} data-holds-reload={change.undo || undefined}>
       <div className="tools">
         <span role={failed ? 'alert' : 'status'}>
           {failed && !change.canRetry ? (
@@ -269,7 +270,7 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
         ))}
       <div role="status">
         {undoable.map((change) => (
-          <span className="row" key={change.id}>
+          <span className="row" key={change.id} data-holds-reload>
             {change.waiting
               ? `“${change.name}” is still uploading. It is deleted when the storage has it.`
               : `“${change.name}” is being deleted from the storage.`}

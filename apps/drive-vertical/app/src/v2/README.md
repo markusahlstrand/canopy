@@ -72,3 +72,7 @@ Build @canopy/scope-drive and @canopy/drive-vertical, then run
 Choose a free base per worktree (default 8987). Reserve base through base+3.
 Each run creates a fresh temporary store. Test keyboard, desktop, phone, two
 spaces, refusal and failed writes in Chromium. Use invented data for captures.
+
+A deploy removes the code an open tab has not fetched yet. Load split code with `lazy(fetched(load))`
+and put a `PageGuard` around it (`page-guard.tsx`). It reloads for a new version only when nothing
+typed is unsaved and no write is on its way, which it learns from the leave warnings and from `fetch`.

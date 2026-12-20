@@ -1,6 +1,8 @@
 /** A file deleted at once with an Undo, a folder that is here before the storage has it, and a folder delete tried again. */
 import { expect, test, type Page } from '@playwright/test';
+import { deploy } from './deploy';
 import { change, mockDrive, sampleFiles, type Mock } from './documents-mock';
+import { v2Menu } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
 const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
@@ -46,6 +48,77 @@ test.describe('One file is deleted at once, with Undo', () => {
     expect(log.writes).toEqual([ASKED, DISMISSED]);
     await shot(page, 'undone');
   });
+
+  test('a new version does not reload the offer away', async ({ page }) => {
+    await start(page);
+    await open(page);
+    await page.waitForLoadState('networkidle');
+    const state = await deploy(page);
+    await remove(page);
+    await expect(undo(page)).toBeVisible();
+    await v2Menu(page);
+    await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+    expect(state.loads).toBe(0);
+    await expect(undo(page)).toBeVisible();
+  });
+
+  test('nor an Undo still finding out which delete it is', async ({ page }) => {
+    await start(page);
+    let deleted = () => {};
+    const slow = new Promise<void>((done) => (deleted = done));
+    await page.route('**/api/files/f4?*', async (r) => {
+      if (r.request().method() !== 'DELETE') return r.fallback();
+      await slow;
+      await r.fulfill({ json: {} });
+    });
+    await open(page);
+    await page.waitForLoadState('networkidle');
+    const state = await deploy(page);
+    await remove(page);
+    await page.route('**/api/source/changes', () => {});
+    const looked = page.waitForRequest('**/api/source/changes');
+    await undo(page).click();
+    await looked;
+    const answered = page.waitForResponse((r) => r.request().method() === 'DELETE');
+    deleted();
+    await answered;
+    await v2Menu(page);
+    await page.getByRole('link', { name: 'Calendar', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+    expect(state.loads).toBe(0);
+  });
+
+  test('nor the way back shown in the folder', async ({ page }) => {
+    await start(page, { changes: [change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true })] });
+    await open(page);
+    await expect(status(page).getByRole('button', { name: 'Undo deleting Budget.xlsx' })).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    const state = await deploy(page);
+    await link(page, 'Garden sketch').click();
+    await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+    expect(state.loads).toBe(0);
+  });
+
+  for (const [how, over, button] of [
+    ['waits for its upload', {}, 'Undo deleting Budget.xlsx'],
+    ['waits for an upload that is tried again', { error: 'Its upload did not reach the storage: no answer.' }, 'Cancel'],
+  ] as const)
+    test(`nor the way back for a delete that ${how}, which still works after`, async ({ page }) => {
+      const { log } = await start(page, { changes: [change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true, waiting: true, ...over })] });
+      await open(page);
+      const back = status(page).getByRole('button', { name: button });
+      await expect(back).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      const state = await deploy(page);
+      await link(page, 'Garden sketch').click();
+      await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+      expect(state.loads).toBe(0);
+      // On a phone the panel covers the list.
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await back.click();
+      await expect.poll(() => log.writes).toEqual([DISMISSED]);
+    });
 
   test('by keyboard: focus goes to Undo, and back to the row', async ({ page }) => {
     await start(page);
