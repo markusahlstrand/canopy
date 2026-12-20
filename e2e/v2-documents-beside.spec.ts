@@ -206,7 +206,8 @@ test('a connected space opens beside the list the same way', async ({ page }) =>
   await link(page, 'Budget.xlsx').click();
   await expect(panel(page)).toContainText('Notes for Budget.xlsx');
   await tab(page, 'Details').click();
-  await expect(panel(page)).toContainText('studio@example.com');
+  // Where the files come from is in Connections, not beside the document.
+  await expect(panel(page)).not.toContainText('studio@example.com');
   await expect(panel(page).getByRole('button', { name: 'Actions', exact: true })).toHaveCount(0);
 });
 
@@ -285,12 +286,11 @@ test.describe('Trash from the panel', () => {
     await expect(link(page, 'Zebra.xlsx')).toBeFocused();
   });
 
-  test('keeps the panel, and says so, when it fails', async ({ page }) => {
+  test('puts the file back, and says why, when it fails', async ({ page }) => {
     await mockDrive(page, { ...list, refuse: ['f4'] });
     await open(page);
     await trash(page);
-    await expect(page.getByRole('dialog', { name: 'Move to trash' }).getByRole('alert')).toContainText('You may not change this');
-    await expect(panel(page)).toBeVisible();
-    expect(docIn(page)).toBe('f4');
+    await expect(page.locator('.corner-note', { hasText: 'was not moved to trash' })).toContainText('You may not change this');
+    await expect(link(page, 'Budget.xlsx')).toBeVisible();
   });
 });

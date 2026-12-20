@@ -24,9 +24,10 @@ test.describe('Folder view', () => {
     await open(page);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
     await expect(page.getByRole('heading', { name: 'Documents', exact: true })).toHaveCount(0);
-    const crumbs = page.getByRole('navigation', { name: 'Breadcrumb' });
-    await expect(crumbs.getByRole('link', { name: 'Documents' })).toBeVisible();
-    await expect(crumbs.getByRole('link', { name: 'Home' })).toBeVisible();
+    // A phone has the step up only; a wider window the whole path beside it.
+    await expect(page.getByRole('link', { name: 'Up to Home' })).toBeVisible();
+    if (info.project.name !== 'mobile')
+      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link')).toHaveText(['Documents', 'Home']);
     // Nothing about uploads or access above the list; the first row is near the top.
     await expect(page.getByText('Upload to')).toHaveCount(0);
     await expect(page.getByText('Or drop files here')).toHaveCount(0);
@@ -76,9 +77,11 @@ test.describe('Folder view', () => {
   test('a connected space keeps waiting and read-only visible without opening anything', async ({ page }, info) => {
     await mockDrive(page, { source: { provider: 'canopy.a3doc' }, signIn: true });
     await open(page);
-    await expect(page.getByText(/a3doc · studio@example.com/)).toBeVisible();
-    await expect(page.getByText('Source files are read only')).toBeVisible();
+    await expect(page.getByText('Read only here: add and change files at the source.')).toBeVisible();
     await expect(page.getByText(/Waiting for sign-in · 2 queued/)).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/v2/connections#source-home');
+    // Where the files come from is in Connections, not here.
+    await expect(page.getByText(/studio@example.com/)).toHaveCount(0);
     await expect(menu(page, 'New')).toHaveCount(0);
     await menu(page, 'Actions for Invoices').click();
     await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
@@ -320,7 +323,7 @@ test.describe('Review follow-ups', () => {
     await open(page);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
     await expect(page.getByText(/Access refused/).first()).toBeVisible();
-    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link', { name: 'Documents' }).click();
+    await page.getByRole('link', { name: 'Up to Documents' }).click();
     await expect(page.getByRole('heading', { name: 'Spaces' })).toBeVisible();
   });
 
@@ -347,7 +350,7 @@ test.describe('Review follow-ups', () => {
     await expect(button).toBeFocused();
   });
 
-  test('a panel does not close while its write is on its way', async ({ page }) => {
+  test('a folder is on the list at once, while its write is on its way', async ({ page }) => {
     let release!: () => void;
     const hold = new Promise<void>((resolve) => (release = resolve));
     const log = await mockDrive(page, { hold });
@@ -357,12 +360,10 @@ test.describe('Review follow-ups', () => {
     const dialog = page.getByRole('dialog', { name: 'New folder' });
     await dialog.getByLabel('Folder name').fill('Receipts');
     await dialog.getByRole('button', { name: 'Create folder' }).click();
-    await page.keyboard.press('Escape');
-    await dialog.getByRole('button', { name: 'Close' }).click();
-    await expect(dialog).toBeVisible();
-    release();
     await expect(dialog).toBeHidden();
-    expect(log.writes.join('\n')).toContain('Receipts');
+    await expect(page.locator('.item-name').getByRole('link', { name: /Receipts/ })).toBeVisible();
+    release();
+    await expect.poll(() => log.writes.join('\n')).toContain('Receipts');
   });
 });
 

@@ -1,9 +1,11 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { uploadFile } from '../../api';
 import { useLeaveWarning } from '../unsaved';
 import type { Space } from '../data';
 import { useDocPanel } from '../document-panel/context';
+import { docs, uploadTo } from './queue';
 type Transfer = { file: File; state: string; error?: string };
 export type Connection = Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
 type Target = { space: Space; id: string; path: string; connection: Connection };
@@ -64,15 +66,23 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     working(true);
     stop.current = false;
     const batch = files.map((file): Transfer => ({ file, state: 'Waiting' }));
+    // Each is on the folder's list at once, and off it again if it does not go.
+    const queue = docs(space);
+    const drawn = files.map((file) => {
+      const change = uploadTo({ id, path: to.path }, file, async () => ({ id: '' }));
+      queue.begin(change);
+      return change.id;
+    });
     const update = () => set(batch.map((row) => ({ ...row })));
     try {
-      for (const row of batch) {
+      for (const [at, row] of batch.entries()) {
         if (hold.current)
           await new Promise<void>((resolve) => {
             resume.current = resolve;
           });
         if (stop.current) {
           row.state = 'Cancelled';
+          queue.drop(drawn[at]!);
           continue;
         }
         row.state = 'Uploading';
@@ -89,16 +99,19 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
             folder.path !== to.path
           )
             throw Error('Destination changed or access refused. Reopen this folder.');
-          await uploadFile(id, row.file, space.site.slug, undefined, connected);
-          row.state = connected ? 'Uploaded · check file for send status' : 'Uploaded';
+          const made = await uploadFile(id, row.file, space.site.slug, undefined, connected);
+          queue.finish(drawn[at]!, made);
           space.saved();
+          row.state = connected ? 'Uploaded · check file for send status' : 'Uploaded';
         } catch (e) {
+          queue.drop(drawn[at]!);
           row.state = 'Failed';
           row.error = e instanceof Error ? e.message : 'Upload failed';
         }
         update();
       }
     } finally {
+      drawn.forEach((one) => queue.drop(one));
       update();
       lock.current = false;
       working(false);
@@ -107,6 +120,8 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     }
   }
 
+  // Notifications stack above it, and above the bar of what is picked.
+  const under = useUnder();
   const done = rows.filter((r) => r.state.startsWith('Uploaded')).length;
   const failed = rows.filter((r) => r.error).length;
   const summary = busy
@@ -116,6 +131,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     <Context.Provider value={{ busy, send }}>
       {target && visible.includes(target.space) && (
         <section
+          ref={under}
           className="upload-panel"
           aria-label="Uploads"
           style={open ? ({ '--doc-w': docWidth + 'px' } as CSSProperties) : undefined}

@@ -20,21 +20,11 @@ import { DropZone, Uploads } from './uploads';
 import './style.css';
 
 import { base, url } from './links';
-export function Link({ href, children }: { href: string; children: ReactNode }) {
-  return (
-    <a
-      href={href}
-      onClick={(e) => {
-        if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
-          e.preventDefault();
-          navigate(href);
-        }
-      }}
-    >
-      {children}
-    </a>
-  );
-}
+import { Link } from './link';
+import { Path } from './path';
+import { recall, remember } from './known';
+import { docs, isPending } from './queue';
+export { Link };
 export function Names({ file, children }: { file: File; children?: ReactNode }) {
   const mode = useNameMode();
   const better = betterName(file),
@@ -77,32 +67,25 @@ export function Row({ space, file }: { space: Space; file: File }) {
     </div>
   );
 }
-export function Crumbs({ space, id }: { space: Space; id: string }) {
-  const { data } = useRead(space, reads.getFolder({ folderId: id }));
-  if (!data) return null;
-  return (
-    <>
-      {id !== root && data.parent_id && data.parent_id !== id && <Crumbs space={space} id={data.parent_id} />} /{' '}
-      <Link href={url(space, 'folder', id)}>{id === root ? space.site.name : data.name}</Link>
-    </>
-  );
-}
 function Browse({ space, id }: { space: Space; id: string }) {
   const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
   const changes = useChanges(space, !!source.data?.source);
   const { data, error, loading } = snapshot;
+  useEffect(() => {
+    if (data) remember(space, [data]);
+  }, [space, data]);
+  // What a list has shown of this folder names it, and the way to it, before it has answered.
+  const seen = data ?? recall(space, id);
+  // One that may not be read says nothing about what is above it.
+  const above = id === root || (error && !seen) ? null : seen?.parent_id && seen.parent_id !== id ? seen.parent_id : undefined;
   if (!data)
     // Without the folder there is still a heading and the way back to the start page.
     return (
       <>
         <header className="docs-head">
-          <div className="crumbs">
-            <nav aria-label="Breadcrumb">
-              <Link href={base}>Documents</Link>
-            </nav>
-            <h1>{space.site.name}</h1>
-          </div>
+          <Path space={space} upTo={above} />
+          <h1>{id === root || error ? space.site.name : (seen?.name ?? '\u00a0')}</h1>
         </header>
         {loading ? <Loading as="rows">Loading folder…</Loading> : <ReadError space={space} name="Folder" error={error} />}
       </>
@@ -124,13 +107,8 @@ function Browse({ space, id }: { space: Space; id: string }) {
   return (
     <DropZone target={{ space, id, path: data.path, connection }} name={name} refusal={mayUpload ? undefined : refusal}>
       <header className="docs-head">
-        <div className="crumbs">
-          <nav aria-label="Breadcrumb">
-            <Link href={base}>Documents</Link>
-            {id !== root && data.parent_id && data.parent_id !== id && <Crumbs space={space} id={data.parent_id} />}
-          </nav>
-          <h1>{name}</h1>
-        </div>
+        <Path space={space} upTo={above} />
+        <h1>{name}</h1>
         <FolderTools
           space={space}
           folder={data}
@@ -145,7 +123,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
         />
       </header>
       <ReadError space={space} name="Folder" error={error} />
-      <SourceNote compact space={space} info={source.data} writable={data.canWrite} />
+      <SourceNote space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
       {connection && <ChangeStatus space={space} changes={changes} can={can} />}
       <List
@@ -159,18 +137,44 @@ function Browse({ space, id }: { space: Space; id: string }) {
     </DropZone>
   );
 }
+/**
+ * A folder that was asked for and is not made yet. It can be opened and looked at; once Canopy has made it
+ * the address changes to the folder itself. One that was refused leaves the way up.
+ */
+function Placeholder({ space, id }: { space: Space; id: string }) {
+  const queue = docs(space);
+  const made = queue.real(id);
+  const there = queue.placeholder(id);
+  useEffect(() => {
+    if (made) navigate(url(space, 'folder', made), true);
+  }, [made]);
+  return (
+    <>
+      <header className="docs-head">
+        <Path space={space} upTo={there?.parentId ?? root} />
+        <h1>{there?.name ?? '\u00a0'}</h1>
+      </header>
+      {there?.failed || !there ? (
+        <Empty>
+          This folder was not made.{' '}
+          <Link href={url(space, 'folder', there?.parentId ?? root)}>Back to where it was to be</Link>
+        </Empty>
+      ) : (
+        <p className="muted">This folder is empty.</p>
+      )}
+    </>
+  );
+}
 function Open({ space, id }: { space: Space; id: string }) {
   const { data, error, loading } = useRead(space, reads.getFile({ fileId: id }));
   return (
     <>
+      <Path space={space} upTo={data?.file.folder_id} />
       {loading && <Loading as="detail">Loading document…</Loading>}
       <ReadError space={space} error={error} name="File" />
       {!data && !loading && <UnsavedText space={space} id={id} />}
       {data && (
         <>
-          <nav>
-            <Crumbs space={space} id={data.file.folder_id} />
-          </nav>
           <h2>
             <Names file={data.file} />
           </h2>
@@ -265,7 +269,7 @@ function DocumentRoute(props: SectionProps) {
           <Start {...props} />
         ) : (
           <>
-            {(!space || file) && (
+            {!space && (
               <nav>
                 <Link href={base}>Documents</Link>
               </nav>
@@ -275,6 +279,8 @@ function DocumentRoute(props: SectionProps) {
               <Empty>Space unavailable in this view</Empty>
             ) : file ? (
               <Open key={url(space, 'file', file)} space={space} id={file} />
+            ) : isPending(folder) ? (
+              <Placeholder key={url(space, 'folder', folder)} space={space} id={folder} />
             ) : (
               <Browse key={url(space, 'folder', folder)} space={space} id={folder} />
             )}

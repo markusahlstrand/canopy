@@ -58,14 +58,15 @@ section.documents {
 .documents .top-folders + a {
   border-top: 1px solid var(--wa-color-surface-border);
 }
-.documents .sheet {
-  color: var(--wa-color-success-on-quiet);
-  margin-inline: 5px;
-}
-.documents .file-icon > div {
+.documents .item-icon {
   display: grid;
   place-items: center;
-  border-radius: var(--wa-border-radius-s);
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.documents .sheet {
+  color: var(--wa-color-success-on-quiet);
 }
 .documents .panel > a {
   display: block;
@@ -152,7 +153,7 @@ section.documents {
   border: 0;
 }
 
-/* One header row: the breadcrumb is the heading, the folder's menu beside it, New at the end. */
+/* The way up on a row of its own, then the folder's name, its menu, and New at the end. */
 .documents .docs-head {
   display: flex;
   flex-wrap: wrap;
@@ -160,32 +161,90 @@ section.documents {
   gap: var(--wa-space-xs) var(--wa-space-s);
   padding-top: var(--wa-space-xl);
 }
-.documents .crumbs {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 var(--wa-space-xs);
-  min-width: 0;
-}
-.documents .crumbs nav {
-  min-width: 0;
-  color: var(--wa-color-text-quiet);
-  font-size: var(--wa-font-size-s);
-}
-.documents .crumbs nav a {
-  color: var(--wa-color-text-quiet);
-  text-decoration: none;
-}
-.documents .crumbs nav a:hover {
-  text-decoration: underline;
-}
-.documents .crumbs nav::after {
-  content: ' /';
-}
-.documents .crumbs h1 {
+.documents .docs-head h1 {
   font: 600 1.4rem/1.3 var(--wa-font-family-heading);
   letter-spacing: -0.03em;
   min-width: 0;
+  /* As high as with its menu and New beside it, so nothing moves when they arrive. */
+  min-height: var(--wa-form-control-height);
+  display: flex;
+  align-items: center;
+}
+.documents .path {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-xs);
+  min-width: 0;
+  min-height: 2.25rem;
+}
+.documents .path .up {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--wa-space-2xs);
+  box-sizing: border-box;
+  min-width: 2.25rem;
+  min-height: 2.25rem;
+  max-width: 100%;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  color: var(--wa-color-text-normal);
+  text-decoration: none;
+}
+.documents .path .up:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+/* Beside the path the arrow is enough; on a phone it is the path, and says where it goes. */
+.documents .path .up span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.documents .path nav {
+  min-width: 0;
+}
+.documents .path ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.documents .path li {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.documents .path li + li::before {
+  content: '/';
+  padding-inline: var(--wa-space-xs);
+  color: var(--wa-color-text-quiet);
+}
+.documents .path :is(li a, li button) {
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-block: var(--wa-space-2xs);
+  color: var(--wa-color-text-normal);
+  text-decoration: none;
+}
+.documents .path li button {
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  padding-inline: var(--wa-space-2xs);
+}
+.documents .path :is(li a, li button):hover {
+  text-decoration: underline;
 }
 .documents .new-menu {
   margin-inline-start: auto;
@@ -195,15 +254,10 @@ section.documents {
 }
 .documents .source-note {
   display: grid;
-  gap: var(--wa-space-xs);
+  gap: var(--wa-space-2xs);
 }
-.documents .source-note {
-  grid-auto-flow: row;
-}
-.documents .source-note > small {
-  display: block;
-}
-.documents .source-note > a {
+.documents .source-note p {
+  margin: 0;
   font-size: var(--wa-font-size-s);
 }
 
@@ -361,11 +415,6 @@ section.documents {
 .documents .item-when small {
   display: block;
 }
-.documents .item-name .file-icon svg {
-  width: 26px;
-  height: 26px;
-}
-
 /* Dropping files: the whole folder view takes them. */
 .documents .dropzone {
   position: relative;
@@ -466,18 +515,21 @@ section.documents {
   .documents .docs-head {
     padding-top: var(--wa-space-m);
   }
-  /* The path on a line of its own; the name, its menu and New share the next. */
-  .documents .crumbs {
-    display: contents;
+  /* Back, with the name of what is above. */
+  .documents .path nav {
+    display: none;
   }
-  .documents .crumbs nav {
-    flex-basis: 100%;
+  .documents .path .up {
+    min-height: var(--canopy-touch, 2.75rem);
+    padding-inline: var(--wa-space-s);
   }
-  .documents .crumbs nav::after {
-    content: none;
-  }
-  .documents .crumbs h1 {
-    min-width: 0;
+  .documents .path .up span {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .documents .item {
     grid-template-columns: minmax(0, 1fr) 4.5rem;

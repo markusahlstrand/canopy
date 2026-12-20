@@ -34,7 +34,7 @@ export const failedKey = (fileId: string) => `a3doc:failed:${fileId}`;
 export const alsoInKey = (fileId: string) => `a3doc:also-in:${fileId}`;
 
 /** The newest request known to have failed or waited, and whether it waits. */
-type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; refused?: boolean; arrived?: boolean; asked?: BucketRequest };
+type Outcome = { eventId?: string; waiting?: true; requestId?: string | null; retryOf?: string; s3ConnectionId?: string; refused?: boolean; arrived?: boolean; asked?: BucketRequest; at?: string };
 /** What one send to the bucket was asked to do: with the content, what tells a late one from the newest. */
 type BucketRequest = { conflict: FileSourceConflict; directory: string; name: string };
 const sameRequest = (a: BucketRequest | undefined, b: unknown) => {
@@ -83,13 +83,36 @@ const sendsWithVersion = (source: SourceRow | undefined, connectionId = source?.
  * where it is written, by the connector, from the object itself.
  */
 export function beginBucketSend(ctx: OperationContext, fileId: string, connectionId: string, asked: BucketRequest) {
-  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, asked } satisfies Outcome);
+  putWrite(ctx, failedKey(fileId), { requestId: null, s3ConnectionId: connectionId, asked, at: ctx.now() } satisfies Outcome);
+}
+
+/** How long a send may go without a word from its connector. The platform may have ended it, and never says so. */
+export const SEND_GIVEN_UP_MS = 20 * 60_000;
+const NOT_CONFIRMED = 'The storage has not confirmed this file, so it may or may not be there. Retry sends it again, and makes no second copy.';
+
+/** When the send still out was asked for. One from before that was noted is as old as its version. */
+export function sendBegan(ctx: OperationContext, fileId: string): string {
+  return outcomeOf(ctx, fileId).at ?? ctx.sql.query<{ at: string }>(
+    `SELECT v.created_at AS at FROM drive_source_pending p JOIN drive_file_versions v ON v.file_id = p.file_id AND v.blob_ref = p.attachment_id
+      WHERE p.file_id = ? ORDER BY v.created_at DESC LIMIT 1`, [fileId])[0]?.at ?? new Date(0).toISOString();
+}
+
+/**
+ * Where a file's send to its source stands: `going`, `failed`, or `unconfirmed`, which is one nothing
+ * has been heard of for too long. Null when there is none. Only a send that goes with its version can
+ * be unconfirmed: asked again, it finds what it wrote. Other sources may file a document twice.
+ */
+export function sendStands(ctx: OperationContext, fileId: string): 'going' | 'failed' | 'unconfirmed' | null {
+  const row = ctx.sql.query<{ last_error: string | null }>('SELECT last_error FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
+  if (!row) return null;
+  if (row.last_error) return 'failed';
+  return sendsWithVersion(readSourceRow(ctx)) && Date.parse(ctx.now()) - Date.parse(sendBegan(ctx, fileId)) >= SEND_GIVEN_UP_MS ? 'unconfirmed' : 'going';
 }
 
 /** How the send still out was asked to treat a taken name: a retry keeps to it. */
 export const askedConflict = (ctx: OperationContext, fileId: string) => outcomeOf(ctx, fileId).asked?.conflict;
 
-/** Did the send still out reach the bucket? Its pending row stays until a sync has confirmed it. */
+/** Did the send still out reach the bucket? Its pending row stays until the file has landed. */
 export function sendArrived(ctx: OperationContext, fileId: string, connectionId: string) {
   const outcome = outcomeOf(ctx, fileId);
   return outcome.s3ConnectionId === connectionId && outcome.arrived === true;
@@ -143,22 +166,27 @@ export function outlivesObject(ctx: OperationContext, fileId: string, connection
 
 /** The send still out: its content, the folder it is for, and what was asked. What a delivery checks before it writes. */
 export function readBucketSend(ctx: OperationContext, fileId: string) {
-  const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  return { attachmentId: pending?.attachment_id ?? null, folder: normalFolder(readSourceRow(ctx)?.folder ?? ''), asked: outcomeOf(ctx, fileId).asked ?? null };
+  const pending = ctx.sql.query<{ attachment_id: string; name: string; path: string }>(
+    'SELECT p.attachment_id, f.name, d.path FROM drive_source_pending p JOIN drive_files f ON f.id = p.file_id JOIN drive_folders d ON d.id = f.folder_id WHERE p.file_id = ?', [fileId])[0];
+  const asked = outcomeOf(ctx, fileId).asked ?? null;
+  // Renamed or moved since it was asked for: written there now, it would be a second file. Retry sends it to where it is.
+  const there = !!pending && (!asked || (asked.name === pending.name && asked.directory === pending.path));
+  return { attachmentId: there ? pending.attachment_id : null, folder: normalFolder(readSourceRow(ctx)?.folder ?? ''), asked };
 }
 
-/** How one delivery to the bucket went. One for content a newer version has replaced says nothing. */
-export function recordBucketOutcome(ctx: OperationContext, fileId: string, value: unknown) {
+/** How one delivery to the bucket went, and whether it failed for good. One for content a newer version has replaced says nothing: null. */
+export function recordBucketOutcome(ctx: OperationContext, fileId: string, value: unknown): { error: string | null; refused: boolean } | null {
   const { error, attachmentId, refused, asked } = (value ?? {}) as { error?: unknown; attachmentId?: unknown; refused?: unknown; asked?: unknown };
   const source = readSourceRow(ctx), outcome = outcomeOf(ctx, fileId);
-  if (!source || outcome.s3ConnectionId !== source.connection_id) return;
+  if (!source || outcome.s3ConnectionId !== source.connection_id) return null;
   const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [fileId])[0];
-  if (!pending || pending.attachment_id !== attachmentId || !sameRequest(outcome.asked, asked)) return;
+  if (!pending || pending.attachment_id !== attachmentId || !sameRequest(outcome.asked, asked)) return null;
   if (error === null) ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [fileId]);
   else if (typeof error === 'string') {
     ctx.sql.exec('UPDATE drive_source_pending SET last_error = ?, failed_at = ?, attempts = attempts + 1 WHERE file_id = ?', [error.slice(0, 500), ctx.now(), fileId]);
-  } else return;
+  } else return null;
   putWrite(ctx, failedKey(fileId), { ...outcome, refused: error !== null && refused === true ? true : undefined, arrived: error === null ? true : undefined } satisfies Outcome);
+  return { error, refused: refused === true };
 }
 
 /**
@@ -180,15 +208,15 @@ export function readSend(ctx: OperationContext, fileId: string) {
   if (!source) return null;
   const row = ctx.sql.query<PendingRow>(`SELECT ${COLUMNS} FROM drive_source_pending WHERE file_id = ?`, [fileId])[0];
   if (!row) return null;
-  const outcome = outcomeOf(ctx, fileId), waiting = isWaiting(row.last_error, outcome);
+  const outcome = outcomeOf(ctx, fileId), waiting = isWaiting(row.last_error, outcome), unconfirmed = sendStands(ctx, fileId) === 'unconfirmed';
   // The bucket's own file is current now: the unsent one is a version, and only restoring it sends it.
   const inHistory = sendsWithVersion(source) && !ctx.sql.query(
     'SELECT f.id FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ? AND v.blob_ref = ?', [fileId, row.attachment_id]).length;
   return {
-    state: waiting ? 'waiting' as const : row.last_error ? 'failed' as const : 'sending' as const,
-    error: waiting && !outcome.waiting ? 'a3doc needs someone to sign in to this space again.' : row.last_error,
+    state: waiting ? 'waiting' as const : row.last_error || unconfirmed ? 'failed' as const : 'sending' as const,
+    error: waiting && !outcome.waiting ? 'a3doc needs someone to sign in to this space again.' : unconfirmed ? NOT_CONFIRMED : row.last_error,
     failedAt: row.failed_at, attempts: row.attempts, provider: source.provider,
-    ...(inHistory ? { inHistory } : {}),
+    ...(inHistory ? { inHistory } : {}), ...(unconfirmed ? { unconfirmed } : {}),
   };
 }
 

@@ -12,7 +12,7 @@ const menu = (page: Page, name: string) => page.getByRole('button', { name: 'Act
 const choose = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true }).click();
 const dialog = (page: Page) => page.getByRole('dialog');
 const status = (page: Page) => page.locator('.source-changes');
-const notes = (page: Page) => page.locator('.undo-notes');
+const notes = (page: Page) => page.locator('.corner-notes');
 const undo = (page: Page, name = 'Budget.xlsx') => notes(page).getByRole('button', { name: `Undo deleting ${name}` });
 const panel = (page: Page) => page.getByRole('complementary', { name: 'Document' });
 const ASKED = 'DELETE /api/files/f4?confirm=delete-after-undo ';
@@ -92,13 +92,33 @@ test.describe('One file is deleted at once, with Undo', () => {
   test('nor the way back shown in the folder', async ({ page }) => {
     await start(page, { changes: [change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true })] });
     await open(page);
-    await expect(status(page).getByRole('button', { name: 'Undo deleting Budget.xlsx' })).toBeVisible();
+    await expect(undo(page)).toBeVisible();
     await page.waitForLoadState('networkidle');
     const state = await deploy(page);
     await link(page, 'Garden sketch').click();
     await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
     expect(state.loads).toBe(0);
   });
+
+  for (const [how, over, button] of [
+    ['waits for its upload', {}, 'Undo deleting Budget.xlsx'],
+    ['waits for an upload that is tried again', { error: 'Its upload did not reach the storage: no answer.' }, 'Cancel'],
+  ] as const)
+    test(`nor the way back for a delete that ${how}, which still works after`, async ({ page }) => {
+      const { log } = await start(page, { changes: [change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true, waiting: true, ...over })] });
+      await open(page);
+      const back = (button === 'Cancel' ? status(page) : notes(page)).getByRole('button', { name: button });
+      await expect(back).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      const state = await deploy(page);
+      await link(page, 'Garden sketch').click();
+      await expect(page.getByRole('alert').filter({ hasText: 'Canopy has been updated.' })).toBeVisible();
+      expect(state.loads).toBe(0);
+      // On a phone the panel covers the list.
+      await page.getByRole('button', { name: 'Close', exact: true }).click();
+      await back.click();
+      await expect.poll(() => log.writes).toEqual([DISMISSED]);
+    });
 
   test('by keyboard: focus goes to Undo, and back to the row', async ({ page }) => {
     await start(page);
@@ -129,7 +149,7 @@ test.describe('One file is deleted at once, with Undo', () => {
     mock.gone = ['f4'];
     mock.changes = [];
     await page.clock.runFor(5_000);
-    await expect(status(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
+    await expect(notes(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
     await page.clock.runFor(80_000);
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     expect(log.writes).toEqual([ASKED]);
@@ -182,9 +202,28 @@ test.describe('One file is deleted at once, with Undo', () => {
     await page.reload();
     await expect(row(page, 'Garden sketch')).toHaveCount(1);
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
-    await status(page).getByRole('button', { name: 'Undo deleting Budget.xlsx' }).click();
+    await undo(page).click();
     await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
     expect(log.writes).toEqual([ASKED, DISMISSED]);
+  });
+
+  test('one still uploading has an Undo for as long as the upload takes, and no second way back', async ({ page }) => {
+    const waits = change({ id: 'undo-f4', op: 'delete', name: 'Budget.xlsx', entityId: 'f4', undo: true, waiting: true });
+    const { mock, log } = await start(page, { changes: [waits] });
+    await open(page);
+    await expect(notes(page)).toContainText('“Budget.xlsx” is still uploading. It is deleted when the storage has it.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+    await expect(notes(page).getByRole('button')).toHaveCount(1);
+    await expect(status(page).getByRole('button')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await undo(page).click();
+    await expect.poll(() => log.writes).toEqual([DISMISSED]);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+    // One whose upload failed is on the list again, and says why it was not deleted.
+    mock.changes = [{ ...waits, state: 'failed', waiting: false, undo: false, canRetry: true, error: 'Its upload did not reach the storage: refused.' }];
+    await page.reload();
+    await expect(status(page).getByRole('alert')).toContainText('“Budget.xlsx” was not deleted. Its upload did not reach the storage: refused.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
   });
 
   test('an Undo that comes too late says so', async ({ page }) => {
@@ -195,7 +234,7 @@ test.describe('One file is deleted at once, with Undo', () => {
     await expect(notes(page).getByRole('alert')).toContainText('“Budget.xlsx” could not be kept. It is too late to undo.');
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     await notes(page).getByRole('button', { name: 'Dismiss' }).click();
-    await expect(notes(page)).toBeEmpty();
+    await expect(notes(page).getByRole('alert')).toHaveCount(0);
   });
 
   test('when Canopy can’t be reached the file is back, and it is said', async ({ page }) => {
@@ -351,11 +390,13 @@ test('a folder delete that failed is asked about again, with what the folder hol
   await expect(dialog(page)).toContainText('It holds 3 files, deleted with it.');
   expect(log.writes).toEqual([]);
   await shot(page, 'folder-again');
-  // Refused, as when it holds something else by then: nothing goes, and the dialog stays.
+  // Refused: the folder is back on the list, the reason is in the corner, and the same yes can be given again.
   await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('You may not change this');
+  await expect(dialog(page)).toHaveCount(0);
+  const refused = page.locator('.corner-note', { hasText: 'was not deleted' });
+  await expect(refused).toContainText('You may not change this');
   mock.refuse = [];
-  await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
+  await refused.getByRole('button', { name: 'Try again' }).click();
   await expect.poll(() => log.writes).toEqual(['DELETE /api/folders/trips?confirm=delete-for-good&seen=now ']);
 });
 
@@ -367,6 +408,9 @@ test('and where it holds something else by the time of the yes, the new count is
   await page.route('**/api/folders/trips?*', (r) => r.fulfill({ status: 412, contentType: 'application/problem+json', json: { detail: 'Nothing was deleted. ‘Trips’ holds something else than when you confirmed.' } }));
   mock.contents!.trips = { files: 4, folders: 0, copies: 0, objects: 4, seen: 'now' };
   await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('Nothing was deleted.');
+  // The folder is back, and the new count is asked about before anything goes.
+  const note = page.locator('.corner-note', { hasText: 'Nothing was deleted.' });
+  await expect(note).toBeVisible();
+  await note.getByRole('button', { name: 'Count again' }).click();
   await expect(dialog(page)).toContainText('It holds 4 files');
 });

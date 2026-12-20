@@ -29,6 +29,20 @@ describe.each([['no ETag in the listing', undefined], ['an ETag in the listing',
   });
 });
 
+it.each([['"tag-gzip"', 'gzip'], ['W/"tag-gzip"', 'gzip'], ['"tag-br"', 'br'], ['"tag-zstd"', 'zstd'], ['"tag--gzip"', 'gzip']])('an ETag a proxy marked as packed (%s) is still the listed one, with or without S3\u2019s request id', async (etag, encoding) => {
+  for (const id of [{}, { 'x-amz-request-id': 'r1' }] as Record<string, string>[]) {
+    for (const body of ['text', 'unpacked text']) expect(await get(body, { etag, 'content-encoding': encoding, ...id }, 'tag')).toHaveLength(body.length);
+  }
+});
+
+it.each<[string, Record<string, string>]>([
+  ['not packed', { etag: '"tag-gzip"' }],
+  ['packed, of another version', { etag: '"other-gzip"', 'content-encoding': 'gzip' }],
+  ['packed, with an ending no packing gives', { etag: '"tag-2"', 'content-encoding': 'gzip' }],
+])('an ETag that only looks like the listed one is another: %s', async (_what, headers) => {
+  expect(await get('text', { ...headers, 'x-amz-request-id': 'r1' }, 'tag')).toBeNull();
+});
+
 it('the listed ETag confirms a gzipped object, and another one refuses it', async () => {
   expect(await get('unpacked text', { etag: '"tag"' }, 'tag')).toHaveLength(13);
   await expect(get('unpacked text', { etag: '"other"', 'last-modified': HTTP_DATE }, 'tag')).rejects.toBeInstanceOf(NotStorageError);

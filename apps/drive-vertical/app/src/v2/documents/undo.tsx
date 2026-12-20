@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { DELETE_UNDOABLE, UNDO_MS } from '@canopy/scope-drive/spec/model';
 import { ApiError } from '../api.generated';
 import { linkKey, readTarget } from '../document-panel/address';
@@ -7,7 +8,8 @@ import type { Space } from '../data';
 import { navigate, readLocation } from '../route';
 import type { Item } from './actions';
 import { base, url } from './links';
-import './undo.css';
+import { Notice, useNotices } from './notices';
+import { useHasUnsavedText } from './drafts';
 
 /** How long a word about how it went stays. An error stays until it is put away. */
 const SAID_MS = 4000;
@@ -26,6 +28,10 @@ type Note = {
   phase: 'open' | 'said';
   text: string;
   error?: boolean;
+  /** Said while it is still being done, so it does not go yet. */
+  working?: boolean;
+  /** What a delete that was refused can be asked again with. */
+  again?: FileItem;
 };
 type FileItem = Extract<Item, { folder_id: string }>;
 type Undo = {
@@ -76,7 +82,10 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   const [keeping, setKeeping] = useState(0);
   /** Per file: the change the drive made of it, once it has answered. Another one for another delete. */
   const asked = useRef(new Map<string, Round>());
-  const region = useRef<HTMLDivElement>(null);
+  const { corner } = useNotices();
+  const hasText = useHasUnsavedText();
+  const region = useRef(corner);
+  region.current = corner;
   const timers = useRef(new Set<number>());
   useEffect(() => () => timers.current.forEach(clearTimeout), []);
   const later = (ms: number, run: () => void) => {
@@ -108,9 +117,8 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     (row || document.getElementById('page'))?.focus({ preventScroll: true });
   };
 
-  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false) => {
-    put({ key, space, fileId, name, phase: 'said', text, error });
-    if (!error) later(SAID_MS, () => setNotes((all) => all.filter((n) => n.key !== key || n.text !== text)));
+  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false, again?: FileItem) => {
+    put({ key, space, fileId, name, phase: 'said', text, error, again });
   };
 
   const remove: Undo['remove'] = async (space, file) => {
@@ -143,7 +151,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
       }
       // Only a refusal says that nothing was done. Without one, the drive may have got it.
       const refused = e instanceof ApiError && e.status < 500;
-      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true);
+      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true, refused ? file : undefined);
       return 'failed';
     }
     // Counted from before it was asked, so the offer is over here before it is at the drive.
@@ -190,7 +198,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   async function keep(note: Note) {
     const { key, space, name } = note;
     const round = asked.current.get(key);
-    setNotes((all) => all.map((n) => (n.key === key ? { ...n, phase: 'said', text: `Keeping “${name}”…` } : n)));
+    setNotes((all) => all.map((n) => (n.key === key ? { ...n, phase: 'said', text: `Keeping “${name}”…`, working: true } : n)));
     const change = await changeOf(note, round);
     // The delete itself failed, and that has been said.
     if (!change) return;
@@ -237,25 +245,60 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   return (
     <UndoContext.Provider value={value}>
       {children}
-      {/* Always there: a screen reader reads what is put into it. */}
-      <div className="undo-notes" ref={region} role="status" data-holds-reload={keeping > 0 || undefined}>
-        {notes.map((note) => (
-          <div key={note.key} className="undo-note" data-note={note.key} data-holds-reload={note.phase === 'open' || undefined} data-error={note.error || undefined} role={note.error ? 'alert' : undefined}>
-            <span>{note.text}</span>
-            {note.phase === 'open' ? (
-              <wa-button size="small" variant="brand" onClick={() => void undo(note)}>
-                Undo<span className="sr-only"> deleting {note.name}</span>
-              </wa-button>
-            ) : (
-              note.error && (
-                <wa-button size="small" onClick={() => drop(note.key)}>
-                  Dismiss
+      {/* An Undo asked for and not yet sent: a reload for a new version would drop it. */}
+      {corner && keeping > 0 && createPortal(<span className="sr-only" data-holds-reload />, corner)}
+      {corner &&
+        createPortal(
+          notes.map((note) => (
+            <Notice
+              key={note.key}
+              id={note.key}
+              error={note.error}
+              holds={note.phase === 'open'}
+              text={note.text}
+              // The Undo ends when the drive's time does; only what is said afterwards waits for a pointer.
+              lasts={note.phase === 'said' && !note.error && !note.working ? SAID_MS : undefined}
+              onEnd={() => drop(note.key, 'said')}
+            >
+              {note.phase === 'open' ? (
+                <wa-button size="small" variant="brand" onClick={() => void undo(note)}>
+                  Undo<span className="sr-only"> deleting {note.name}</span>
                 </wa-button>
-              )
-            )}
-          </div>
-        ))}
-      </div>
+              ) : (
+                note.error && (
+                  <>
+                    {note.again && (
+                      <wa-button
+                        size="small"
+                        variant="brand"
+                        onClick={() => {
+                          const file = note.again!;
+                          // Asked as when it was first deleted: text that was never saved, or a fact being written, is asked about.
+                          const visible = (selector: string) => Array.from(document.querySelectorAll(selector)).some((form) => form.getClientRects().length);
+                          const shown = panel?.target?.space === note.space.site.slug && panel.target.fileId === file.id;
+                          const writing = (shown && visible('.doc-panel .fact-form')) || (isPageOf(note.space, file) && visible('#page .fact-form'));
+                          if (hasText(note.space, file.id) || writing)
+                            return said(note, `“${file.name}” has text that is not saved. Open it and delete it from there, where you are asked first.`, true);
+                          drop(note.key);
+                          void remove(note.space, file).then((went) => {
+                            if (went === 'confirm')
+                              said(note, `“${file.name}” has a version that never reached the storage. Open it and delete it from there, where you are asked first.`, true);
+                          });
+                        }}
+                      >
+                        Try again
+                      </wa-button>
+                    )}
+                    <wa-button size="small" appearance="plain" onClick={() => drop(note.key)}>
+                      Dismiss
+                    </wa-button>
+                  </>
+                )
+              )}
+            </Notice>
+          )),
+          corner,
+        )}
     </UndoContext.Provider>
   );
 }

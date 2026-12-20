@@ -16,6 +16,10 @@ export type Mock = {
   /** Per folder id. */
   files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
+  /** Per folder id, the folder it is in. The top one unless said. */
+  parents?: Record<string, string>;
+  /** Folder reads wait for this. */
+  slowFolders?: Promise<void>;
   /** Writes to these ids are refused. */
   refuse?: string[];
   /** Files that were there and are no more. */
@@ -34,7 +38,7 @@ export type Mock = {
   tooLate?: boolean;
   trash?: { id: string; name: string; current_version_id?: string }[];
   /** The file page's last send to the source. */
-  send?: { state: string; error: string | null; attempts: number };
+  send?: { state: string; error: string | null; attempts: number; unconfirmed?: boolean } | null;
 };
 export type Change = {
   id: string;
@@ -50,6 +54,8 @@ export type Change = {
   error: string | null;
   taken: boolean;
   canRetry: boolean;
+  /** Kept until the file's upload has arrived. */
+  waiting: boolean;
   made: boolean;
   undo: boolean | null;
 };
@@ -65,6 +71,7 @@ export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Cha
   error: null,
   taken: false,
   canRetry: over.state === 'failed',
+  waiting: false,
   made: false,
   undo: null,
   ...over,
@@ -182,7 +189,8 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     // A connected space answers that it asked its source, which is all it knows.
     return r.fulfill({ json: source?.canUpload ? { change: { state: 'sending' } } : {} });
   });
-  await page.route('**/api/reads', (r) => {
+  await page.route('**/api/reads', async (r) => {
+    if (r.request().postData()?.includes('drive/get-folder')) await mock.slowFolders;
     const body = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: any; pages?: number }[] };
     return r.fulfill({
       json: {
@@ -194,7 +202,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
           const folder = input?.folderId ?? 'root';
           const meta = (folder === 'root'
             ? { id: 'root', name: 'Root', path: '', parent_id: null }
-            : { id: folder, name: nameOf(folder), path: nameOf(folder), parent_id: 'root' }) as Record<string, unknown>;
+            : { id: folder, name: nameOf(folder), path: nameOf(folder), parent_id: mock.parents?.[folder] ?? 'root' }) as Record<string, unknown>;
           const results: Record<string, unknown> = {
             'drive/get-folder': { ...meta, canWrite: writable, canManage: writable },
             'drive/get-source': sourceJson(),

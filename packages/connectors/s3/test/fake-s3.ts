@@ -1,3 +1,5 @@
+import { createHash, createHmac } from 'node:crypto';
+
 /** An in-memory S3 behind `fetch`, path-style at {@link ENDPOINT}: just the calls the connector makes. */
 export const ENDPOINT = 'http://s3.test';
 export const BUCKET = 'family';
@@ -10,7 +12,7 @@ const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 export class FakeS3 {
   objects = new Map<string, Obj>();
-  calls: { method: string; key: string | null }[] = [];
+  calls: { method: string; key: string | null; look?: true }[] = [];
   /** Answer 403 to everything: a wrong key. */
   deny = false;
   /** One-shot faults: the first matching request fails as a lost connection. */
@@ -34,8 +36,18 @@ export class FakeS3 {
   etags = true;
   /** Keys served packed: as `fetch` gives them, unpacked bytes under the packed object's headers. */
   packed = new Map<string, string>();
+  /**
+   * A proxy in front, which fetches what it can cache itself: a HEAD or GET for a key that matches
+   * reaches the storage as a GET without `Range` or any condition. The storage checks signatures, so
+   * a HEAD, or a GET that signed one of those headers, is refused. `age`: it answers from its cache.
+   * `packs`: it packs what it sends on and marks the ETag with it, without S3's request id; the bytes
+   * are as `fetch` unpacks them. `signs`: it also changes a header that has to be signed, so that no read gets through.
+   */
+  proxy: { files: RegExp; age?: number; packs?: true; signs?: true | undefined } | null = null;
   /** Every Host the requests were addressed to. */
   hosts: string[] = [];
+  /** The proxy dropped the sign that a read is only a look at the object. */
+  private looking = false;
   private n = 0;
 
   put(key: string, content: string | Uint8Array, meta: Record<string, string> = {}) {
@@ -58,14 +70,43 @@ export class FakeS3 {
     return o ? new TextDecoder().decode(o.body) : undefined;
   }
 
+  /** SigV4 as the storage works it out, from the method and headers that reached it. */
+  private signed(method: string, input: string, headers: Record<string, string>): boolean {
+    const [, scope, names = '', signature] = /Credential=[^/]+\/([^,]+), SignedHeaders=([^,]+), Signature=(\w+)/.exec(headers.authorization ?? '') ?? [];
+    if (!scope) return false;
+    const [, host = '', path = '/', query = ''] = /^https?:\/\/([^/]+)([^?]*)\??(.*)$/.exec(input) ?? [];
+    const sent: Record<string, string | undefined> = { ...headers, host };
+    const request = [method, path, query.split('&').sort().join('&'), ...names.split(';').map((n) => `${n}:${sent[n] ?? ''}`), '', names, headers['x-amz-content-sha256']].join('\n');
+    const toSign = ['AWS4-HMAC-SHA256', headers['x-amz-date'], scope, createHash('sha256').update(request).digest('hex')].join('\n');
+    const key = scope.split('/').reduce<string | Buffer>((k, part) => createHmac('sha256', k).update(part).digest(), `AWS4${SECRET}`);
+    return createHmac('sha256', key).update(toSign).digest('hex') === signature;
+  }
+
   fetch = async (input: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): Promise<Response> => {
+    const asked = init.method ?? 'GET';
+    if (!this.proxy || !['HEAD', 'GET'].includes(asked) || !this.proxy.files.test(new URL(input).pathname)) return this.origin(input, init);
+    this.looking = asked === 'HEAD' || !!init.headers?.range;
+    const { range: _r, 'if-match': _m, 'if-none-match': _n, ...headers } = init.headers ?? {};
+    const answer = await this.origin(input, { method: 'GET', headers: this.proxy.signs ? { ...headers, 'x-amz-date': 'changed' } : headers });
+    this.looking = false;
+    const out = new Headers(answer.headers);
+    if (this.proxy.age && answer.ok) out.set('age', String(this.proxy.age));
+    const own = out.get('etag');
+    if (this.proxy.packs && answer.ok && own) {
+      out.set('etag', own.replace(/"$/, '-gzip"')); out.set('content-encoding', 'gzip');
+      for (const name of ['content-length', 'content-range', 'x-amz-request-id']) out.delete(name);
+    }
+    return new Response(asked === 'HEAD' ? null : answer.body, { status: answer.status, headers: out });
+  };
+
+  private origin = async (input: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): Promise<Response> => {
     const url = new URL(input);
     const method = init.method ?? 'GET';
     const headers = init.headers ?? {};
     const [, bucket, ...rest] = url.pathname.split('/');
     const asked = rest.length ? rest.map(decodeURIComponent).join('/') : null;
     const key = asked && this.named(asked);
-    this.calls.push({ method, key: key || null });
+    this.calls.push({ method, key: key || null, ...(headers.range || this.looking ? { look: true as const } : {}) });
     this.hosts.push(url.host);
     const fault = this.faults.findIndex((f) => f(method, key || null));
     if (fault >= 0) {
@@ -73,7 +114,8 @@ export class FakeS3 {
       throw new Error('connection reset');
     }
     if (!headers.authorization?.includes(`Credential=${ACCESS}/`)) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
-    if (this.deny) return new Response('<Error><Code>InvalidAccessKeyId</Code><Message>no such key</Message></Error>', { status: 403 });
+    if (this.deny) return new Response(method === 'HEAD' ? null : '<Error><Code>InvalidAccessKeyId</Code><Message>no such key</Message></Error>', { status: 403 });
+    if (!this.signed(method, input, headers)) return new Response(method === 'HEAD' ? null : '<Error><Code>SignatureDoesNotMatch</Code></Error>', { status: 403 });
     if (decodeURIComponent(bucket ?? '') !== BUCKET) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });
 
     if (!key) return this.list(url.searchParams);
@@ -86,6 +128,10 @@ export class FakeS3 {
       for (const [k, v] of Object.entries(obj.meta)) h[`x-amz-meta-${k}`] = v;
       const unpacked = method === 'GET' ? this.packed.get(key) : undefined;
       if (unpacked !== undefined) return new Response(unpacked, { status: 200, headers: { ...h, 'content-encoding': 'gzip' } });
+      if (method === 'GET' && headers.range === 'bytes=0-0') {
+        if (!obj.body.length) return new Response('<Error><Code>InvalidRange</Code></Error>', { status: 416 });
+        return new Response(obj.body.slice(0, 1), { status: 206, headers: { ...h, 'content-length': '1', 'content-range': `bytes 0-0/${obj.body.length}` } });
+      }
       return new Response(method === 'GET' ? obj.body : null, { status: 200, headers: h });
     }
     const condition = (held: boolean) => {

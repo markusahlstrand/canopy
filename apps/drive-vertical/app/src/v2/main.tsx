@@ -24,7 +24,9 @@ import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
 import { DocPanelProvider } from './document-panel/context';
 import { FileDrafts } from './documents/drafts';
+import { Notices } from './documents/notices';
 import { UndoDeletes } from './documents/undo';
+import { DocumentChanges } from './documents/failures';
 import { PanelLayout } from './document-panel/layout';
 import { withTarget } from './document-panel/address';
 import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
@@ -144,6 +146,8 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
     [spaceList],
   );
   const unsaved = spaces.some((s) => s.unsaved);
+  // A change that is on its way is left without a line of its own where its queue says so.
+  const lingering = spaces.some((s) => s.lingering);
   useLeaveWarning(unsaved);
   const groups = useGroups();
   const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
@@ -210,14 +214,16 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
       {/* One set of unsaved text for the file page and the panel beside any section. */}
       <FileDrafts>
       <DocPanelProvider spaces={spaces}>
+      <Notices>
       <UndoDeletes>
+      <DocumentChanges spaces={spaces} />
       <PanelLayout>
       <div className="page" id="page" tabIndex={-1}>
         <PageHead page={page} />
-        {(sorting || unsaved || !titles.has(page)) && (
+        {(sorting || lingering || !titles.has(page)) && (
           <div className="wrap notices">
             {sorting && <SpaceGroups spaces={spaces} groupsForViewer={groups} />}
-            {unsaved && (
+            {lingering && (
               <p className="muted" role="status">
                 Leaving now will lose unsaved changes.
               </p>
@@ -245,6 +251,7 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
       </div>
       </PanelLayout>
       </UndoDeletes>
+      </Notices>
       </DocPanelProvider>
       </FileDrafts>
     </Frame>

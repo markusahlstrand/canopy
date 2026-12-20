@@ -12,6 +12,8 @@ const choose = (page: Page, name: string) => page.getByRole('menuitem', { name, 
 const dialog = (page: Page) => page.getByRole('dialog');
 const bar = (page: Page) => page.locator('.selection-bar');
 const status = (page: Page) => page.locator('.source-changes');
+/** Where it is said that something was done. */
+const corner = (page: Page) => page.locator('.corner-notes');
 const many = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: 'm' + i, name: `Photo ${i + 10}.jpg`, updated_at: '2026-06-01T12:00:00Z' }));
 /** Both projects: ticks on a phone, clicks on a desk. */
@@ -39,7 +41,7 @@ test('a file is renamed on the storage first, and shows its new name once that i
   await page.keyboard.press('Escape');
   mock.files!.docs = sampleFiles.map((f) => (f.id === 'f4' ? { ...f, name: 'Budget 2027.xlsx' } : f));
   mock.changes = [];
-  await expect(status(page)).toContainText('Renamed “Budget.xlsx” to “Budget 2027.xlsx” on the storage.');
+  await expect(corner(page)).toContainText('Renamed “Budget.xlsx” to “Budget 2027.xlsx” on the storage.');
   await expect(link(page, 'Budget 2027.xlsx')).not.toContainText('Renaming');
 });
 
@@ -50,7 +52,7 @@ test('a change stopped elsewhere is not called done', async ({ page }) => {
   await expect(link(page, 'Budget.xlsx')).toContainText('Moving…');
   mock.changes = [];
   await expect(link(page, 'Budget.xlsx')).not.toContainText('Moving…');
-  await expect(status(page)).not.toContainText('Moved');
+  await expect(corner(page)).not.toContainText('Moved');
 });
 
 test('a new folder the storage has to make first shows once it has', async ({ page }) => {
@@ -66,14 +68,18 @@ test('a new folder the storage has to make first shows once it has', async ({ pa
   expect(log.writes).toEqual(['POST /api/folders/docs/folders {"name":"2027"}']);
 });
 
-test('a name that is taken is refused in the dialog, where another can be typed', async ({ page }) => {
+test('a name that is taken is refused, and another can be picked', async ({ page }) => {
   await mockDrive(page, { source: storage, refuse: ['f4'] });
   await open(page);
   await menu(page, 'Budget.xlsx');
   await choose(page, 'Rename');
   await dialog(page).getByLabel('Name').fill('Garden sketch.png');
   await dialog(page).getByRole('button', { name: 'Save name' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('You may not change this');
+  // Put back as it was, with the reason, and the name that was typed offered again.
+  const note = page.locator('.corner-note', { hasText: 'was not renamed' });
+  await expect(note).toContainText('You may not change this');
+  await expect(page.getByRole('row', { name: /Budget/ })).toBeVisible();
+  await note.getByRole('button', { name: 'Pick another name' }).click();
   await expect(dialog(page).getByLabel('Name')).toHaveValue('Garden sketch.png');
   await expect(dialog(page).getByLabel('Name')).toBeEnabled();
 });
@@ -96,7 +102,7 @@ test.describe('Deleting says what is lost', () => {
     expect(log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-for-good ']);
     mock.files!.docs = [];
     mock.changes = [];
-    await expect(status(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
   });
 
@@ -175,8 +181,8 @@ test.describe('Limits are the source’s own, and shown first', () => {
     await bar(page).getByRole('button', { name: 'Delete' }).click();
     await expect(dialog(page)).toContainText('Delete 20 items from the storage');
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect(bar(page)).toContainText('Asked the storage for 20 items to be deleted.');
-    expect(log.writes).toHaveLength(20);
+    await expect(dialog(page)).toHaveCount(0);
+    await expect.poll(() => log.writes).toHaveLength(20);
   });
 });
 
@@ -301,6 +307,88 @@ test('a space of Canopy’s own keeps its trash, and asks for no changes', async
   expect(log.reads.some((r) => r.operation === 'drive/source-changes')).toBe(false);
 });
 
+test.describe('A change asked for while its file is still uploading', () => {
+  const uploading = { state: 'sending', error: null, attempts: 0 };
+  const waits = (over: Partial<Parameters<typeof change>[0]> = {}) =>
+    change({ op: 'move', name: 'Budget.xlsx', entityId: 'f4', toParentId: 'trips', waiting: true, ...over });
+
+  test('is shown as waiting, then as made, without anyone asking again', async ({ page }) => {
+    const mock: Mock = { source: storage, files: { docs: [...sampleFiles], trips: [] }, changes: [waits()] };
+    await mockDrive(page, mock);
+    await open(page);
+    await expect(link(page, 'Budget.xlsx')).toContainText('Move waits for the upload');
+    await expect(status(page)).toContainText('“Budget.xlsx” is still uploading. It is moved when the storage has it.');
+    await expect(status(page).locator('wa-spinner')).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    mock.changes = [waits({ waiting: false })];
+    await expect(status(page)).toContainText('Moving “Budget.xlsx” on the storage…');
+    mock.files = { docs: sampleFiles.filter((f) => f.id !== 'f4'), trips: sampleFiles.filter((f) => f.id === 'f4') };
+    mock.changes = [];
+    await expect(corner(page)).toContainText('Moved “Budget.xlsx” on the storage.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+  });
+
+  test('can be cancelled, one or all of them', async ({ page }) => {
+    const mock: Mock = { source: storage, changes: [waits()] };
+    const log = await mockDrive(page, mock);
+    await open(page);
+    await status(page).getByRole('button', { name: 'Cancel' }).click();
+    await expect.poll(() => log.writes).toEqual(['POST /api/source/changes/c-move-Budget.xlsx {"answer":"dismiss"}']);
+    await expect(link(page, 'Budget.xlsx')).not.toContainText('waits');
+    await expect(status(page)).not.toContainText('Moved');
+    mock.changes = [waits(), waits({ op: 'rename', name: 'Garden sketch.png', newName: 'Garden.png', entityId: 'f2', toParentId: null })];
+    await page.reload();
+    await expect(link(page, 'Garden sketch')).toContainText('Rename to Garden.png waits for the upload');
+    await expect(status(page)).toContainText('2 changes wait for their files to finish uploading.');
+    await status(page).getByRole('button', { name: 'Cancel them' }).click();
+    await expect.poll(() => log.writes).toHaveLength(3);
+    await expect(status(page)).not.toContainText('wait');
+  });
+
+  test('says why while the upload is tried again, and fails with it', async ({ page }) => {
+    const mock: Mock = { source: storage, changes: [waits({ error: 'Its upload did not reach the storage: no answer.' })] };
+    await mockDrive(page, mock);
+    await open(page);
+    await expect(status(page)).toContainText('The upload is being tried again: Its upload did not reach the storage: no answer.');
+    await expect(status(page).getByRole('button', { name: 'Cancel' })).toBeVisible();
+    mock.changes = [waits({ waiting: false, state: 'failed', canRetry: true, error: 'Its upload did not reach the storage: refused.' })];
+    await expect(status(page).getByRole('alert')).toContainText('“Budget.xlsx” was not moved. Its upload did not reach the storage: refused.');
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(1);
+  });
+
+  test('its own page says so, and stops saying it uploads once it has arrived', async ({ page }) => {
+    const mock: Mock = { source: storage, files: { docs: sampleFiles }, send: uploading, changes: [] };
+    await mockDrive(page, mock);
+    await page.goto('/v2/documents?space=home&file=f4');
+    await expect(page.getByText('Sending to source…')).toBeVisible();
+    mock.send = null;
+    await expect(page.getByText('Sending to source…')).toHaveCount(0);
+  });
+
+  test('someone who can only read cannot cancel it', async ({ page }) => {
+    await mockDrive(page, { source: storage, writable: false, changes: [waits()] });
+    await open(page);
+    await expect(status(page)).toContainText('is still uploading');
+    await expect(status(page).getByRole('button')).toHaveCount(0);
+  });
+});
+
+test('a file the storage never confirmed says so, and Retry sends it again', async ({ page }) => {
+  const mock: Mock = {
+    source: storage, files: { docs: sampleFiles },
+    send: { state: 'failed', error: 'The storage has not confirmed this file, so it may or may not be there.', attempts: 0, unconfirmed: true },
+  };
+  const log = await mockDrive(page, mock);
+  await page.goto('/v2/documents?space=home&file=f4');
+  await expect(page.getByRole('alert')).toContainText('The storage has not confirmed this file');
+  await expect(page.getByRole('alert')).not.toContainText('Send failed');
+  mock.send = { state: 'sending', error: null, attempts: 0 };
+  await page.getByRole('button', { name: 'Retry' }).click();
+  await expect(page.getByText('Sending to source…')).toBeVisible();
+  expect(log.writes).toHaveLength(1);
+  expect(log.writes[0]).toContain('/api/files/f4/');
+});
+
 test('a file that failed to reach any source can be sent again', async ({ page }) => {
   await mockDrive(page, { source: storage, send: { state: 'failed', error: 'The name is taken.', attempts: 1 } });
   await page.goto('/v2/documents?space=home&file=f4');
@@ -334,8 +422,8 @@ test.describe('Ticking rows', () => {
     await expect(dialog(page)).toContainText('can’t be restored from Canopy’s trash');
     expect(log.writes).toEqual([]);
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect(bar(page)).toContainText('Asked the storage for 2 items to be deleted.');
-    expect([...log.writes].sort()).toEqual(['DELETE /api/files/f2?confirm=delete-for-good ', 'DELETE /api/files/f4?confirm=delete-for-good ']);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+    await expect.poll(() => [...log.writes].sort()).toEqual(['DELETE /api/files/f2?confirm=delete-for-good ', 'DELETE /api/files/f4?confirm=delete-for-good ']);
   });
 
   test('a ticked folder too big to move says so, and nothing is asked', async ({ page }) => {
@@ -390,7 +478,7 @@ test.describe('In the panel beside the list', () => {
     mock.files!.docs = sampleFiles.map((f) => (f.id === 'f4' ? { ...f, name: 'Plan.xlsx', original_name: undefined } : f));
     mock.changes = [];
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Plan.xlsx');
-    await expect(panel(page).locator('.source-changes')).toContainText('Renamed “Budget.xlsx” to “Plan.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Renamed “Budget.xlsx” to “Plan.xlsx” on the storage.');
     await tab(page, 'Comments').click();
     await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
     expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}']);
@@ -407,7 +495,7 @@ test.describe('In the panel beside the list', () => {
     expect(log.writes).toHaveLength(1);
     mock.files = { docs: sampleFiles.filter((f) => f.id !== 'f4'), trips: [sampleFiles[3]!] };
     mock.changes = [];
-    await expect(panel(page).locator('.source-changes')).toContainText('Moved “Budget.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Moved “Budget.xlsx” on the storage.');
     if (!phone(page)) await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
     await tab(page, 'Comments').click();
