@@ -2497,8 +2497,35 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       ])),
       cursor: z.string().nullable(),
       hasMore: z.boolean(),
+      /** Who was answered, so a page is kept only for the person it was read for. */
+      viewer: z.string(),
+      /** Events after the cursor asked from may be gone: read `drive/list-tree` again, this is not all of it. */
+      reset: z.boolean(),
     }),
     http: { method: 'GET', path: '/changes' },
+  },
+  /**
+   * Every folder and live file as they are now, names and dates only, for a browser to keep. Read
+   * until `next` is null, then follow `drive/changes` from the FIRST page's `cursor`: the pages are
+   * read one after another, and the feed puts right what changed meanwhile.
+   */
+  'drive/list-tree': {
+    summary: 'Every folder and live file of the space, page by page, with where to follow changes from',
+    permission: 'drive:read',
+    input: z.object({
+      after: z.string().max(64).optional(),
+      limit: z.number().int().min(1).max(1000).optional(),
+    }),
+    output: z.object({
+      viewer: z.string(),
+      folders: z.array(driveEntities.folder.fields),
+      files: z.array(driveEntities.file.fields),
+      next: z.string().nullable(),
+      cursor: z.string(),
+    }),
+    http: { method: 'GET', path: '/tree' },
+    // Thousands of rows for a program to keep. An assistant has `drive/folder-contents` and search.
+    mcp: false,
   },
 });
 

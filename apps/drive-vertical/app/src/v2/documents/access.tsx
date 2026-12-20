@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ROOT_FOLDER_ID as root, sharesByPerson, type Share, type PersonShare } from '../../api';
 import { useRead, reads, type Space } from '../data';
-import { ReadError, SidePanel } from '../ui';
+import { Loading, ReadError, SidePanel } from '../ui';
 import { useWrite } from './write';
 
 type Props = { space: Space; id: string; /** Told when an access write starts and settles. */ onBusy?: (busy: boolean) => void };
@@ -65,9 +65,15 @@ function SpaceAudience(props: Props & { inherited?: boolean }) {
 }
 type WithPeople = Props & { people: import('../api.generated').Person[] };
 function Grants({ space, id, people, inherited = false, onBusy }: WithPeople & { inherited?: boolean }) {
-  const { data, error } = useRead(space, reads.getFolder({ folderId: id }));
+  const { data, error, cached } = useRead(space, reads.getFolder({ folderId: id }));
   if (id === root) return null;
-  if (!data) return <ReadError name="Inherited access" space={space} error={error} />;
+  // This browser's copy does not know who manages what: that is for the space to say.
+  if (!data || cached !== undefined)
+    return error ? (
+      <ReadError name="Inherited access" space={space} error={error} />
+    ) : (
+      <Loading as="rows" rows={1}>Loading folder grants…</Loading>
+    );
   return (
     <>
       {data.canManage && !error ? (
