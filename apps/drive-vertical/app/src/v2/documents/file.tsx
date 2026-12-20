@@ -344,7 +344,7 @@ export function FileIntro({ space, file, canWrite }: Props) {
   const source = useRead(space, reads.getSource());
   const connection = source.data?.source ?? null;
   const can = abilities({ known: !source.error && !!source.data, canWrite, connection });
-  const changes = useChanges(space, !!connection);
+  const changes = useChanges(space, !!connection, details.data?.send?.state === 'sending');
   return (
     <>
       <div className="tools">

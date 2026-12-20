@@ -7,9 +7,9 @@ import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow } from './folders.js';
-import { askForChange, changeById, folderContents, listChanges, readChange, makeAtSource, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, startChange, takeChange, trashHere } from './source-changes.js';
+import { askForArrived, askForChange, changeById, folderContents, listChanges, readChange, makeAtSource, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, startChange, takeChange, trashHere, uploadFailed } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
-import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
@@ -410,9 +410,9 @@ const operations = {
     const file = liveFile(ctx, input.fileId);
     const source = sourceOf(ctx);
     if (!source) throw substratError('conflict', 'this space is not connected to a source');
-    const pending = ctx.sql.query<{ attachment_id: string; last_error: string | null }>('SELECT attachment_id, last_error FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
+    const pending = ctx.sql.query<{ attachment_id: string }>('SELECT attachment_id FROM drive_source_pending WHERE file_id = ?', [file.id])[0];
     if (!pending) throw substratError('conflict', 'this file is not waiting to be sent');
-    if (!pending.last_error) throw substratError('conflict', 'this file is still being sent; retry once it has failed');
+    if (sendStands(ctx, file.id) === 'going') throw substratError('conflict', 'this file is still being sent; retry once it has failed');
     if (connectorOf(source.provider).uploads?.when === 'with-version') {
       const shown = ctx.sql.query<{ blob_ref: string | null }>('SELECT blob_ref FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0]?.blob_ref;
       if (shown !== pending.attachment_id) throw substratError('conflict', KEPT_IN_HISTORY);
@@ -483,7 +483,8 @@ const operations = {
     // The same for a bucket: read before a delivery writes, and told how it went.
     if (input.key.startsWith(BUCKET_SEND_PREFIX)) {
       const fileId = input.key.slice(BUCKET_SEND_PREFIX.length);
-      if (input.value !== undefined) recordBucketOutcome(ctx, fileId, input.value);
+      const told = input.value === undefined ? null : recordBucketOutcome(ctx, fileId, input.value);
+      if (told?.error) uploadFailed(ctx, fileId, told.error, told.refused);
       return { value: readBucketSend(ctx, fileId) };
     }
     // A change asked of the source: read before a delivery makes it, and told how it went.
@@ -513,7 +514,11 @@ const operations = {
     const row = ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [input.key])[0];
     return { value: row ? JSON.parse(row.value) as unknown : null };
   },
-  'drive/land-source-change': (ctx, input) => landSourceChange(ctx, fileSourceChange.parse(input)),
+  'drive/land-source-change': async (ctx, input) => {
+    const landed = await landSourceChange(ctx, fileSourceChange.parse(input));
+    askForArrived(ctx, sourceOf(ctx));
+    return landed;
+  },
   'drive/receive-mail': (ctx, input) => landMailChange(ctx, input),
   'drive/mail-access': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));

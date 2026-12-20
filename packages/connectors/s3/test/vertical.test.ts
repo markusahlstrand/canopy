@@ -104,6 +104,20 @@ it('uploads with each conflict mode, and a retry whose answer was lost adopts it
   expect(w.s3.text('in/Report.pdf')).toBe('bytes of att3');
 });
 
+it.each(['fail', 'rename'])('a file asked for a second time (%s) is not written twice, and one changed there since is left alone', async (conflict) => {
+  const w = world();
+  await w.bind(''); await w.sweepAll();
+  const ask = () => w.event(S3_FILES_EVENT, { conflict, files: [{ attachmentId: 'att', name: 'Report.pdf', size: 'bytes of att'.length }] });
+  await w.dispatch(ask());
+  await w.dispatch(ask()); // Retry: another request for the same attachment
+  expect([...w.s3.objects.keys()]).toEqual(['Report.pdf']);
+  w.s3.put('Report.pdf', 'theirs');
+  const again = w.dispatch(ask());
+  if (conflict === 'fail') await expect(again).rejects.toThrow('already exists');
+  else await again;
+  expect(w.s3.text('Report.pdf')).toBe('theirs');
+});
+
 it("adopts the vertical's own upload as content without downloading it back", async () => {
   const w = world();
   await w.bind();

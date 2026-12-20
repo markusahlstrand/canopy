@@ -70,9 +70,15 @@ describe('something in front of the storage', () => {
     expect(await thrown(answering(s3Error(404, 'NoSuchBucket')).client.get('a'))).toMatchObject({ code: 'NoSuchBucket' });
   });
 
-  it('is not claimed for a HEAD, which has no body to tell by', async () => {
-    const e = await thrown(answering(() => new Response(null, { status: 403 })).client.head('a'));
-    expect(e).toMatchObject({ status: 403, message: 'The storage’s address answered 403 without a reason.' });
+  it('is told from a refused key also for a HEAD, whose own answer says nothing', async () => {
+    const nobody = await thrown(answering(() => new Response(null, { status: 403 })).client.head('a'));
+    expect(nobody).toBeInstanceOf(NotStorageError);
+    expect(nobody.message).toContain('The answer (403) did not come from the storage');
+    expect(await thrown(answering(s3Error(403, 'InvalidAccessKeyId')).client.head('a'))).toMatchObject({ status: 403, code: 'InvalidAccessKeyId', message: expect.stringContaining('does not know this access key ID') });
+    // A storage that is down is not asked a second way.
+    const down = answering(() => new Response(null, { status: 503 }));
+    expect(await thrown(down.client.head('a'))).toMatchObject({ status: 503 });
+    expect(down.urls).toHaveLength(1);
   });
 });
 

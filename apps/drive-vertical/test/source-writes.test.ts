@@ -23,7 +23,7 @@ describe('a write in an S3 space reaches the bucket', () => {
    */
   async function arrived(w: Awaited<ReturnType<typeof world>>, fileId: string, key: string, content: string, versions = 1, copied = true, asked = true) {
     // Asked for by the write itself: the sweep's recovery of files never sent must not be what saves it.
-    if (asked) expect(await w.send(fileId)).toMatchObject({ state: 'sending', provider: 'canopy.s3' });
+    if (asked) expect(await w.send(fileId)).toMatchObject({ attempts: 0, provider: 'canopy.s3' });
     await w.settle();
     expect(w.s3.text(key)).toBe(content);
     expect(w.downloads()).toBe(0);
@@ -452,7 +452,11 @@ describe('a send that fails', () => {
     await w.upload('Plan.txt', 'two');
     await w.deliver();
     w.s3.objects.delete('Plan.txt');
+    // It may be an old listing at first, which must not undo an upload that was just confirmed.
     await w.sweep();
+    expect(await w.list()).toHaveLength(1);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 11 * 60_000 });
+    await w.sweep().finally(() => vi.useRealTimers());
     expect(await w.list()).toEqual([]);
   });
 
