@@ -352,7 +352,8 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       (row) => this.file(row, asOf, views),
       (view) => {
         const row = view.row as File;
-        return { ...row, name: view.name ?? row.name, folder_id: view.parent ?? row.folder_id };
+        const name = view.name ?? row.name;
+        return { ...row, name, folder_id: view.parent ?? row.folder_id, pinned_name: name !== row.name ? name : row.pinned_name };
       },
     );
   }

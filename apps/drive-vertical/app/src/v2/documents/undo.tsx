@@ -274,11 +274,16 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
                         onClick={() => {
                           const file = note.again!;
                           // Asked as when it was first deleted: text that was never saved, or a fact being written, is asked about.
-                          const writing = Array.from(document.querySelectorAll('.doc-panel .fact-form, #page .fact-form')).some((form) => form.getClientRects().length);
+                          const visible = (selector: string) => Array.from(document.querySelectorAll(selector)).some((form) => form.getClientRects().length);
+                          const shown = panel?.target?.space === note.space.site.slug && panel.target.fileId === file.id;
+                          const writing = (shown && visible('.doc-panel .fact-form')) || (isPageOf(note.space, file) && visible('#page .fact-form'));
                           if (hasText(note.space, file.id) || writing)
                             return said(note, `“${file.name}” has text that is not saved. Open it and delete it from there, where you are asked first.`, true);
                           drop(note.key);
-                          void remove(note.space, file);
+                          void remove(note.space, file).then((went) => {
+                            if (went === 'confirm')
+                              said(note, `“${file.name}” has a version that never reached the storage. Open it and delete it from there, where you are asked first.`, true);
+                          });
                         }}
                       >
                         Try again
