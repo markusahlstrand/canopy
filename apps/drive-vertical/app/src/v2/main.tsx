@@ -15,6 +15,8 @@ import { followMoved, navigate, readLocation, useLocation, RouteContext } from '
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
 import { Unavailable } from './ui';
+import { PageGuard } from './page-guard';
+import { fetched } from '../updated';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
@@ -36,7 +38,7 @@ const sections = {
   memory: () => import('./memory'),
   settings: () => import('./settings'),
 };
-const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(load)] as const);
+const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(fetched(load))] as const);
 // The pages search can open, with what people look for when they mean one of them.
 const places = [
   ...Array.from(titles, ([path, label]) => ({ path, label })),
@@ -220,9 +222,11 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
             <div key={name} className={name === 'my-day' ? name : name + ' wrap'} hidden={page !== name}>
               <Active.Provider value={page === name}>
                 <RouteContext.Provider value={saved}>
-                  <Suspense fallback={<SectionLoading section={name} />}>
-                    <Section visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
-                  </Suspense>
+                  <PageGuard active={page === name} resetKey={saved.href} waiting={<SectionLoading section={name} />}>
+                    <Suspense fallback={<SectionLoading section={name} />}>
+                      <Section visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
+                    </Suspense>
+                  </PageGuard>
                 </RouteContext.Provider>
               </Active.Provider>
             </div>
@@ -265,7 +269,13 @@ if (titles.has(section)) sections[section as keyof typeof sections]().catch(() =
 whoami(null)
   .then(async (login) => {
     const sites = await listSites();
-    root.render(<App login={login} spaces={sites.map((site) => new Space(site))} />);
+    const spaces = sites.map((site) => new Space(site));
+    // Around the frame as well, so a failure outside a section still leaves words and a button.
+    root.render(
+      <PageGuard frame={(message) => <main className="stopped">{message}</main>}>
+        <App login={login} spaces={spaces} />
+      </PageGuard>,
+    );
   })
   .catch((error) =>
     root.render(

@@ -3,6 +3,7 @@ import { ArrowLeft, ExternalLink } from 'lucide-react';
 import { ApiError, deleteSite, getSpaceSettings, listSites, updateSpaceSettings, whoami } from '../../api';
 import { SPACE_COLORS, SPACE_ICONS } from '../../../../src/space-settings';
 import { spaceLink } from '../../space-navigation';
+import { holdReload } from '../../updated';
 import { AllSpaces, reads, SpaceList, useActive, useReads, useSources, type Space } from '../data';
 import { SpaceSource } from '../connections/source';
 import { navigate } from '../route';
@@ -134,6 +135,8 @@ function Name({ space, draft, setDrafts }: { space: Space; draft?: Draft; setDra
     const before = looksOf(space.site);
     setBusy(true);
     say('');
+    // Reads come before the write, and the edit is no longer marked unsaved: a new version must wait.
+    const letGo = holdReload();
     // Shown at once, and taken back if it does not go through.
     change(space, mine);
     keep(null);
@@ -157,6 +160,7 @@ function Name({ space, draft, setDrafts }: { space: Space; draft?: Draft; setDra
       // Kept with the edit, so it is still said to someone who has looked elsewhere meanwhile.
       keep({ base: draft.base, mine, error: `Not saved. ${why(e)}` });
     } finally {
+      letGo();
       setBusy(false);
     }
   }
@@ -274,6 +278,8 @@ function Delete({ space, source }: { space: Space; source?: Parameters<typeof de
   async function destroy() {
     setBusy(true);
     setError('');
+    // Until the saved copies in this browser are cleared too.
+    const letGo = holdReload();
     try {
       // Who the reader is there, which the browser's saved copy is kept under. Gone once it is deleted.
       const principal = space.viewer ?? (await whoami(slug).then((me) => me.principal ?? undefined, () => undefined));
@@ -289,6 +295,8 @@ function Delete({ space, source }: { space: Space; source?: Parameters<typeof de
       setError(`Not deleted. ${why(e)}`);
       setBusy(false);
       setAsking(false);
+    } finally {
+      letGo();
     }
   }
 
