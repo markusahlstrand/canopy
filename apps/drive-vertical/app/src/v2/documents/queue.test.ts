@@ -62,6 +62,18 @@ describe('what was asked is drawn over the lists', () => {
     expect(q.sending).toBe(true);
   });
 
+  it('a rename leads over a suggested name, and the list stays in the order of the names shown', () => {
+    const s = space();
+    const q = docs(s);
+    const a = { ...file('1', 'Roof estimate.pdf'), pinned_name: 'Kitchen roof' };
+    const b = { ...file('2', 'Reading list.txt'), suggested_name: 'Winter reading' };
+    void q.ask({ ...renameTo(b, 'Alpha.txt'), act: never });
+    const out = s.drawn(reads.listFolder({ folderId: 'a', sort: 'name', order: 'asc', names: 'better' }), [a, b]);
+    expect(out.map((f) => f.pinned_name ?? f.suggested_name ?? f.name)).toEqual(['Alpha.txt', 'Kitchen roof']);
+    // Without a change, the server's order is left alone.
+    expect(docs(space()).files('a', [b, a], { key: 'name', order: 'asc' })).toEqual([b, a]);
+  });
+
   it('a refusal says why and the change can be asked again under a new key', async () => {
     const s = space();
     const q = docs(s);

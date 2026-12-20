@@ -142,20 +142,23 @@ test.describe('Several at once', () => {
   };
 
   test('trash says how many went, and keeps what was refused selected', async ({ page }, info) => {
-    const log = await mockDrive(page, { ...list, refuse: ['f2'] });
+    let release = () => {};
+    const hold = new Promise<void>((done) => (release = done));
+    const log = await mockDrive(page, { ...list, refuse: ['f2'], hold });
     await open(page, 'root');
     await expect(link(page, 'Budget.xlsx')).toBeVisible();
     await pickTwoFilesAndOne(page, info.project.name === 'mobile');
     await bar(page).getByRole('button', { name: 'Move to trash' }).click();
     await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
-    await expect(bar(page).getByRole('status')).toHaveText(
-      '2 of 3 moved to trash. Not moved to trash: Garden sketch.png (You may not change this)',
-    );
-    await expect(selected(page)).toHaveCount(1);
-    await expect(selected(page)).toHaveAccessibleName(/Garden sketch/);
-    expect(log.writes.filter((w) => w.startsWith('DELETE'))).toHaveLength(2);
-    await bar(page).getByRole('button', { name: 'Dismiss' }).click();
-    await expect(page.getByText(/2 of 3 moved/)).toHaveCount(0);
+    // Two are gone at once; the refused one is back, and says why in the corner.
+    await expect(link(page, 'Budget.xlsx')).toHaveCount(0);
+    release();
+    const note = page.locator('.corner-note', { hasText: 'was not moved to trash' });
+    await expect(note).toContainText('“Garden sketch.png” was not moved to trash. You may not change this');
+    await expect(link(page, 'Garden sketch')).toBeVisible();
+    await expect.poll(() => log.writes.filter((w) => w.startsWith('DELETE')).length).toBe(2);
+    await note.getByRole('button', { name: 'Dismiss' }).click();
+    await expect(note).toHaveCount(0);
   });
 
   test('move goes to the chosen folder', async ({ page }, info) => {
@@ -168,7 +171,8 @@ test.describe('Several at once', () => {
     await expect(dialog.getByRole('button', { name: 'Move here' })).toBeDisabled();
     await dialog.getByRole('button', { name: 'Trips' }).click();
     await dialog.getByRole('button', { name: 'Move here' }).click();
-    await expect(bar(page).getByRole('status')).toContainText('3 items moved to Invoices');
+    await expect(link(page, 'Budget.xlsx')).toHaveCount(0);
+    await expect.poll(() => log.writes.filter((w) => /\/api\/files\/f[234]\/move .*"trips"/.test(w))).toHaveLength(3);
     expect(log.writes.filter((w) => /\/api\/files\/f[234]\/move .*"trips"/.test(w))).toHaveLength(3);
   });
 });
@@ -177,11 +181,14 @@ test.describe('Drag', () => {
   test.beforeEach(({}, info) => test.skip(info.project.name === 'mobile', 'A mouse drag'));
 
   test('a row dropped on a folder moves it, and is not an upload', async ({ page }) => {
-    const log = await mockDrive(page, list);
+    let release = () => {};
+    const hold = new Promise<void>((done) => (release = done));
+    const log = await mockDrive(page, { ...list, hold });
     await open(page, 'root');
     await link(page, 'Budget.xlsx').dragTo(row(page, 'Trips').getByRole('gridcell').nth(-2));
+    await expect(link(page, 'Budget.xlsx')).toHaveCount(0);
+    release();
     await expect.poll(() => log.writes.join()).toContain('/api/files/f4/move {"folderId":"trips"}');
-    await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
     await expect(page.locator('.drop-overlay')).toHaveCount(0);
     expect(log.uploads).toEqual([]);
   });
@@ -283,7 +290,7 @@ test('a further page of an opened folder keeps the order the header shows', asyn
   await expect(rows.nth(63)).toHaveAccessibleName(/Alpha/);
 });
 
-test('a move asked for while another is on its way is not dropped silently', async ({ page }, info) => {
+test('a move asked for while another is on its way is drawn at once and sent after it', async ({ page }, info) => {
   test.skip(info.project.name === 'mobile', 'A mouse drag');
   let release!: () => void;
   const hold = new Promise<void>((resolve) => (release = resolve));
@@ -291,21 +298,12 @@ test('a move asked for while another is on its way is not dropped silently', asy
   await open(page, 'root');
   const onto = (name: string, folder: string) => link(page, name).dragTo(row(page, folder).getByRole('gridcell').nth(-2));
   await onto('Budget.xlsx', 'Trips');
-  await expect(bar(page).getByRole('status')).toHaveText('Moving 1 of 1…');
+  await expect(link(page, 'Budget.xlsx')).toHaveCount(0);
   await onto('Garden sketch', 'Invoices');
-  const said = 'Garden sketch.png was not moved: another move was still running.';
-  await expect(bar(page).getByRole('status')).toContainText(said);
-  // The menu does not offer what would be turned away.
-  await pick(page, 'Reading list');
-  await pick(page, 'Roof estimate', { modifiers: ['ControlOrMeta'] });
-  await pick(page, 'Roof estimate', { button: 'right' });
-  await expect(page.getByRole('menuitem', { name: 'Move 2 items', exact: true })).toBeDisabled();
-  await page.keyboard.press('Escape');
+  await expect(link(page, 'Garden sketch')).toHaveCount(0);
+  expect(log.writes).toHaveLength(0);
   release();
-  // Still said once the first has gone, and that one is reported as before.
-  await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
-  await expect(bar(page).getByRole('status')).toContainText(said);
-  expect(log.writes).toHaveLength(1);
+  await expect.poll(() => log.writes).toHaveLength(2);
 });
 
 test.describe('Selection across opened folders', () => {
@@ -348,8 +346,7 @@ test.describe('Selection across opened folders', () => {
     await pick(page, 'Invoices');
     await pick(page, 'Old.pdf', { modifiers: ['ControlOrMeta'] });
     await link(page, 'Invoices').dragTo(row(page, 'Trips').getByRole('gridcell').nth(-2));
-    await expect(bar(page).getByRole('status')).toContainText('1 item moved to Trips');
-    expect(log.writes).toHaveLength(1);
+    await expect.poll(() => log.writes).toHaveLength(1);
     expect(log.writes[0]).toContain('/api/folders/docs/move');
   });
 

@@ -3,6 +3,7 @@ import { Queue, type Change, type Layer, type Space } from '../data';
 import type { DriveClient, File } from '../api.generated';
 import type { SourceChange } from './changes';
 import type { Item } from './actions';
+import { shownName, type NameMode } from '../../names';
 
 export type FolderRow = Awaited<ReturnType<DriveClient['listFolders']>>['entries'][number];
 type Row = File | FolderRow;
@@ -181,8 +182,10 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       [...this.settled.keys()].join(),
       [...this.settled.values()].map((s) => s.gone ?? '').join(),
       [...this.uploads.keys()].join(),
-      this.source.asOf,
-      this.source.list.map((c) => c.id + c.state + (c.waiting ? 'w' : '')).join(),
+      // What the storage is doing only matters while a change of ours is waiting on it.
+      ...([...this.settled.values()].some((s) => s.via)
+        ? [this.source.asOf, this.source.list.map((c) => c.id + c.state + (c.waiting ? 'w' : '')).join()]
+        : []),
     ].join('|');
   }
   /** Is a settled change still to be drawn, for a read that is as of `asOf`? */
@@ -276,6 +279,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
           data as File[],
           { key: input.sort === 'updated_at' ? 'updated_at' : 'name', order: input.order === 'desc' ? 'desc' : 'asc' },
           asOf,
+          input.names === 'original' ? 'original' : 'better',
         );
       case 'drive/get-folder': {
         const folder = data as { id: string; name: string; parent_id: string };
@@ -312,6 +316,8 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       name,
       folder_id: folder,
       original_name: name !== file.name ? (file.original_name ?? file.name) : file.original_name,
+      // A rename pins the name, as the server does, so it leads whatever was suggested.
+      pinned_name: name !== file.name ? name : file.pinned_name,
     };
   }
   folders(parent: string, rows: FolderRow[], dir: 'asc' | 'desc', asOf?: number) {
@@ -334,7 +340,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       },
     );
   }
-  files(parent: string, rows: File[], sort: { key: 'name' | 'updated_at'; order: 'asc' | 'desc' }, asOf?: number) {
+  files(parent: string, rows: File[], sort: { key: 'name' | 'updated_at'; order: 'asc' | 'desc' }, asOf?: number, names: NameMode = 'better') {
     const views = this.view(asOf);
     return this.list<File>(
       'file',
@@ -342,7 +348,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       rows,
       asOf,
       (all) =>
-        all.sort((a, b) => (sort.order === 'asc' ? 1 : -1) * (sort.key === 'name' ? order(a.name, b.name) : order(a.updated_at, b.updated_at))),
+        all.sort((a, b) => (sort.order === 'asc' ? 1 : -1) * (sort.key === 'name' ? order(shownName(a, names), shownName(b, names)) : order(a.updated_at, b.updated_at))),
       (row) => this.file(row, asOf, views),
       (view) => {
         const row = view.row as File;

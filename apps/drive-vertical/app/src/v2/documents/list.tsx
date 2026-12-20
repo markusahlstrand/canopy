@@ -85,36 +85,39 @@ function levelSource(
   const client = space.client();
   const queue = queueOf(space);
   // What was asked for is drawn here too, as it is on the page's own lists.
-  const staying = <P extends { entries: File[] }>(page: P, by: Sort) => ({
+  // Counted before each read is asked, so a change answered since is drawn until the read is as new as it.
+  const staying = <P extends { entries: File[] }>(page: P, by: Sort, asOf: number) => ({
     ...page,
-    entries: queue.files(folderId, page.entries.filter((file) => !leaving(file.id)), by),
+    entries: queue.files(folderId, page.entries.filter((file) => !leaving(file.id)), by, asOf, names),
   });
-  const files = async (sort: Sort) =>
-    staying(await client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }), sort);
+  const files = async (sort: Sort, asOf: number) =>
+    staying(await client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }), sort, asOf);
   let sort = initial;
   const after = (kind: 'folders' | 'files', next: string | null) => next && `${kind} ${next}`;
   return {
     async read(query) {
       sort = { key: query.sort ?? 'name', order: query.order };
+      const asOf = space.saveVersion;
       const [folders, first] = await Promise.all([
         client.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
-        files(sort),
+        files(sort, asOf),
       ]);
-      const named = queue.folders(folderId, folders.entries, sort.key === 'name' ? sort.order : 'asc');
+      const named = queue.folders(folderId, folders.entries, sort.key === 'name' ? sort.order : 'asc', asOf);
       return folders.next
         ? { entries: named, next: after('folders', folders.next), total: null }
         : { entries: [...named, ...first.entries], next: after('files', first.next), total: null };
     },
     async follow(cursor) {
       const [kind, next] = [cursor.slice(0, cursor.indexOf(' ')), cursor.slice(cursor.indexOf(' ') + 1)];
+      const asOf = space.saveVersion;
       const page = await client.follow<Row>(next);
       page.entries =
         kind === 'files'
-          ? (queue.files(folderId, (page.entries as File[]).filter((row) => !leaving(row.id)), sort) as Row[])
-          : (queue.folders(folderId, page.entries as never, sort.key === 'name' ? sort.order : 'asc') as Row[]);
+          ? (queue.files(folderId, (page.entries as File[]).filter((row) => !leaving(row.id)), sort, asOf, names) as Row[])
+          : (queue.folders(folderId, page.entries as never, sort.key === 'name' ? sort.order : 'asc', asOf) as Row[]);
       if (kind === 'files' || page.next)
         return { entries: page.entries, next: after(kind as 'folders' | 'files', page.next), total: null };
-      const first = await files(sort);
+      const first = await files(sort, asOf);
       return { entries: [...page.entries, ...first.entries], next: after('files', first.next), total: null };
     },
   };
@@ -265,7 +268,7 @@ export function List({
   const slug = space.site.slug;
   const openId = panel.target?.space === slug ? panel.target.fileId : null;
   const docs = useMemo<DocSource[]>(
-    () => rows.filter((row) => !isFolder(row)).map((row) => ({ space: slug, fileId: row.id, listed: true })),
+    () => rows.filter((row) => !isFolder(row) && !isPending(row.id)).map((row) => ({ space: slug, fileId: row.id, listed: true })),
     [rows, slug],
   );
   useEffect(() => {
@@ -483,6 +486,8 @@ export function List({
 
   // The list was read again, or something here was saved: the element reads again, open folders included.
   const saves = useRef(space.saveVersion);
+  const drawing = queueOf(space).signature();
+  const drawn = useRef(drawing);
   const first = useRef(true);
   useEffect(() => {
     if (!started) return;
@@ -492,10 +497,13 @@ export function List({
     }
     const saved = saves.current !== space.saveVersion;
     saves.current = space.saveVersion;
-    if (!saved && served.current === rows) return;
+    // What was asked for is drawn on the folders opened in place too, which only a reload reads again.
+    const drew = drawn.current !== drawing;
+    drawn.current = drawing;
+    if (!saved && !drew && served.current === rows) return;
     const el = table.current;
     if (el) void el.updateComplete.then(() => el.reload());
-  }, [started, rows, space.saveVersion]);
+  }, [started, rows, space.saveVersion, drawing]);
 
   const failed = !!(folders.error || files.error);
   const bar = pick && selected.length >= (touch || ticked ? 1 : 2);

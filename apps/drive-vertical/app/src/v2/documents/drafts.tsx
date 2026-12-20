@@ -54,6 +54,18 @@ export function useFileDraft<K extends keyof Fields>(space: Space, id: string, f
   return [value, change] as const;
 }
 
+/** Is there text typed about this file that was never saved? For one that is asked about after the page it was typed on has gone. */
+export function useHasUnsavedText() {
+  const store = useContext(Context);
+  return (space: Space, id: string) =>
+    (['comment', 'details', 'pin'] as const).some((field) => {
+      const value = store?.values.get(JSON.stringify([space.site.slug, id, field])) as
+        | { body?: string; description?: string; labels?: string }
+        | string
+        | undefined;
+      return typeof value === 'string' ? !!value.trim() : !!(value?.body?.trim() || value?.description?.trim() || value?.labels?.trim());
+    });
+}
 /** What a person has typed about a file and not saved, as text they can still take with them. */
 export function useUnsavedText(space: Space, id: string) {
   const store = useContext(Context);

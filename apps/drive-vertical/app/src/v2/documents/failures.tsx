@@ -24,29 +24,8 @@ export function DocumentChanges({ spaces }: { spaces: Space[] }) {
   const notes = queues.flatMap(({ space, queue }) => {
     const failed = queue.failed;
     const prefix = spaces.length > 1 ? space.site.name + ' · ' : '';
-    if (failed.length > MOST_SEPARATE)
-      return [
-        <Notice key={space.site.slug + ' many'} id={space.site.slug + ' many'} error holds text={`${prefix}${failed.length} changes were not made.`}>
-          <wa-button size="small" onClick={() => failed.forEach((change) => void queue.again(change))}>
-            Try them again
-          </wa-button>
-          <wa-button size="small" appearance="plain" onClick={() => showAll(all === space.site.slug ? undefined : space.site.slug)}>
-            {all === space.site.slug ? 'Hide' : 'Why'}
-          </wa-button>
-          <wa-button size="small" appearance="plain" onClick={() => failed.forEach((change) => queue.discard(change.id))}>
-            Dismiss
-          </wa-button>
-          {all === space.site.slug && (
-            <ul>
-              {failed.map((change) => (
-                <li key={change.id}>{reason(change)}</li>
-              ))}
-            </ul>
-          )}
-        </Notice>,
-      ];
-    return failed.map((change) => (
-      <Notice key={change.id} id={change.id} error holds text={prefix + reason(change)}>
+    const actions = (change: DocChange) => (
+      <>
         {change.refusal === 412 && change.review ? (
           <wa-button size="small" variant="brand" onClick={() => again({ space, change })}>
             Count again
@@ -66,6 +45,34 @@ export function DocumentChanges({ spaces }: { spaces: Space[] }) {
         <wa-button size="small" appearance="plain" onClick={() => queue.discard(change.id)}>
           Dismiss
         </wa-button>
+      </>
+    );
+    if (failed.length > MOST_SEPARATE)
+      return [
+        <Notice key={space.site.slug + ' many'} id={space.site.slug + ' many'} error holds text={`${prefix}${failed.length} changes were not made.`}>
+          <wa-button size="small" onClick={() => failed.forEach((change) => void queue.again(change))}>
+            Try them again
+          </wa-button>
+          <wa-button size="small" appearance="plain" onClick={() => showAll(all === space.site.slug ? undefined : space.site.slug)}>
+            {all === space.site.slug ? 'Hide' : 'Why'}
+          </wa-button>
+          <wa-button size="small" appearance="plain" onClick={() => failed.forEach((change) => queue.discard(change.id))}>
+            Dismiss
+          </wa-button>
+          {all === space.site.slug && (
+            <ul className="failed-list">
+              {failed.map((change) => (
+                <li key={change.id}>
+                  {reason(change)} <span className="tools">{actions(change)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Notice>,
+      ];
+    return failed.map((change) => (
+      <Notice key={change.id} id={change.id} error holds text={prefix + reason(change)}>
+        {actions(change)}
       </Notice>
     ));
   });

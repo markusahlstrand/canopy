@@ -9,6 +9,7 @@ import { navigate, readLocation } from '../route';
 import type { Item } from './actions';
 import { base, url } from './links';
 import { Notice, useNotices } from './notices';
+import { useHasUnsavedText } from './drafts';
 
 /** How long a word about how it went stays. An error stays until it is put away. */
 const SAID_MS = 4000;
@@ -82,6 +83,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
   /** Per file: the change the drive made of it, once it has answered. Another one for another delete. */
   const asked = useRef(new Map<string, Round>());
   const { corner } = useNotices();
+  const hasText = useHasUnsavedText();
   const region = useRef(corner);
   region.current = corner;
   const timers = useRef(new Set<number>());
@@ -270,8 +272,13 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
                         size="small"
                         variant="brand"
                         onClick={() => {
+                          const file = note.again!;
+                          // Asked as when it was first deleted: text that was never saved, or a fact being written, is asked about.
+                          const writing = Array.from(document.querySelectorAll('.doc-panel .fact-form, #page .fact-form')).some((form) => form.getClientRects().length);
+                          if (hasText(note.space, file.id) || writing)
+                            return said(note, `“${file.name}” has text that is not saved. Open it and delete it from there, where you are asked first.`, true);
                           drop(note.key);
-                          void remove(note.space, note.again!);
+                          void remove(note.space, file);
                         }}
                       >
                         Try again

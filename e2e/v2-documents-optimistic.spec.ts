@@ -80,7 +80,8 @@ test('a refused change can be tried again, or put away', async ({ page }) => {
 });
 
 test('a move leaves the list at once and is back where it was when refused', async ({ page }) => {
-  const mock: Mock = { files: { docs: [...sampleFiles] }, refuse: ['f2'] };
+  const gate = held();
+  const mock: Mock = { files: { docs: [...sampleFiles] }, refuse: ['f2'], hold: gate.hold };
   await mockDrive(page, mock);
   await open(page);
   await menu(page, 'Garden sketch.png');
@@ -88,6 +89,7 @@ test('a move leaves the list at once and is back where it was when refused', asy
   await page.getByRole('button', { name: 'Trips', exact: true }).click();
   await page.getByRole('button', { name: 'Move here' }).click();
   await expect(row(page, /Garden sketch/)).toHaveCount(0);
+  gate.release();
   await expect(corner(page)).toContainText('“Garden sketch.png” was not moved');
   await expect(row(page, /Garden sketch/)).toBeVisible();
 });
