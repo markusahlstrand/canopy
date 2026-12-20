@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { uploadFile } from '../../api';
 import { useLeaveWarning } from '../unsaved';
@@ -107,6 +108,8 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     }
   }
 
+  // Notifications stack above it, and above the bar of what is picked.
+  const under = useUnder();
   const done = rows.filter((r) => r.state.startsWith('Uploaded')).length;
   const failed = rows.filter((r) => r.error).length;
   const summary = busy
@@ -116,6 +119,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     <Context.Provider value={{ busy, send }}>
       {target && visible.includes(target.space) && (
         <section
+          ref={under}
           className="upload-panel"
           aria-label="Uploads"
           style={open ? ({ '--doc-w': docWidth + 'px' } as CSSProperties) : undefined}

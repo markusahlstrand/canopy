@@ -12,6 +12,8 @@ const choose = (page: Page, name: string) => page.getByRole('menuitem', { name, 
 const dialog = (page: Page) => page.getByRole('dialog');
 const bar = (page: Page) => page.locator('.selection-bar');
 const status = (page: Page) => page.locator('.source-changes');
+/** Where it is said that something was done. */
+const corner = (page: Page) => page.locator('.corner-notes');
 const many = (n: number) =>
   Array.from({ length: n }, (_, i) => ({ id: 'm' + i, name: `Photo ${i + 10}.jpg`, updated_at: '2026-06-01T12:00:00Z' }));
 /** Both projects: ticks on a phone, clicks on a desk. */
@@ -39,7 +41,7 @@ test('a file is renamed on the storage first, and shows its new name once that i
   await page.keyboard.press('Escape');
   mock.files!.docs = sampleFiles.map((f) => (f.id === 'f4' ? { ...f, name: 'Budget 2027.xlsx' } : f));
   mock.changes = [];
-  await expect(status(page)).toContainText('Renamed “Budget.xlsx” to “Budget 2027.xlsx” on the storage.');
+  await expect(corner(page)).toContainText('Renamed “Budget.xlsx” to “Budget 2027.xlsx” on the storage.');
   await expect(link(page, 'Budget 2027.xlsx')).not.toContainText('Renaming');
 });
 
@@ -50,7 +52,7 @@ test('a change stopped elsewhere is not called done', async ({ page }) => {
   await expect(link(page, 'Budget.xlsx')).toContainText('Moving…');
   mock.changes = [];
   await expect(link(page, 'Budget.xlsx')).not.toContainText('Moving…');
-  await expect(status(page)).not.toContainText('Moved');
+  await expect(corner(page)).not.toContainText('Moved');
 });
 
 test('a new folder the storage has to make first shows once it has', async ({ page }) => {
@@ -96,7 +98,7 @@ test.describe('Deleting says what is lost', () => {
     expect(log.writes).toEqual(['DELETE /api/files/f4?confirm=delete-for-good ']);
     mock.files!.docs = [];
     mock.changes = [];
-    await expect(status(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Deleted “Budget.xlsx” on the storage.');
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
   });
 
@@ -318,7 +320,7 @@ test.describe('A change asked for while its file is still uploading', () => {
     await expect(status(page)).toContainText('Moving “Budget.xlsx” on the storage…');
     mock.files = { docs: sampleFiles.filter((f) => f.id !== 'f4'), trips: sampleFiles.filter((f) => f.id === 'f4') };
     mock.changes = [];
-    await expect(status(page)).toContainText('Moved “Budget.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Moved “Budget.xlsx” on the storage.');
     await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
   });
 
@@ -472,7 +474,7 @@ test.describe('In the panel beside the list', () => {
     mock.files!.docs = sampleFiles.map((f) => (f.id === 'f4' ? { ...f, name: 'Plan.xlsx', original_name: undefined } : f));
     mock.changes = [];
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Plan.xlsx');
-    await expect(panel(page).locator('.source-changes')).toContainText('Renamed “Budget.xlsx” to “Plan.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Renamed “Budget.xlsx” to “Plan.xlsx” on the storage.');
     await tab(page, 'Comments').click();
     await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
     expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}']);
@@ -489,7 +491,7 @@ test.describe('In the panel beside the list', () => {
     expect(log.writes).toHaveLength(1);
     mock.files = { docs: sampleFiles.filter((f) => f.id !== 'f4'), trips: [sampleFiles[3]!] };
     mock.changes = [];
-    await expect(panel(page).locator('.source-changes')).toContainText('Moved “Budget.xlsx” on the storage.');
+    await expect(corner(page)).toContainText('Moved “Budget.xlsx” on the storage.');
     if (!phone(page)) await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
     await tab(page, 'Comments').click();

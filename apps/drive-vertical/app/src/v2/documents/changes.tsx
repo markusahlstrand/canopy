@@ -4,6 +4,8 @@ import { ApiError, type DriveClient } from '../api.generated';
 import { Dialogs, Name, useDialog, type Item } from './actions';
 import type { Abilities } from './abilities';
 import { useUndo } from './undo';
+import { createPortal } from 'react-dom';
+import { Notice, useNotices, useSole } from './notices';
 import { useWrite } from './write';
 
 export type SourceChange = Awaited<ReturnType<DriveClient['sourceChanges']>>['changes'][number];
@@ -44,7 +46,7 @@ export function useChanges(space: Space, connected: boolean, uploading = false) 
   const { settle } = useUndo();
   const data = useReads(connected ? [space] : [], reads.sourceChanges({}))[0]?.data;
   const list = data?.changes ?? [];
-  const [done, setDone] = useState<SourceChange[]>([]);
+  const notices = useNotices();
   const seen = useRef<SourceChange[]>([]);
   const sending = list.some((change) => change.state === 'sending');
   const asking = sending || uploading;
@@ -60,23 +62,27 @@ export function useChanges(space: Space, connected: boolean, uploading = false) 
     seen.current = now;
     // It did not go, so it is on the lists again.
     for (const change of now) if (change.op === 'delete' && change.state === 'failed') settle(space, change);
-    // What finished earlier has been read by the time something new is asked for.
-    if (!before.length && now.some((change) => change.state === 'sending')) setDone([]);
+    notices.again(now.filter((change) => change.state === 'sending').map((change) => change.id));
     const over = before.filter((change) => !inBackground(change) && !now.some(({ id }) => id === change.id));
     if (!over.length) return;
     // Folders opened in place are read again only after a save.
     space.saved();
     space.refresh();
     void Promise.all(over.map((change) => isMade(space, change))).then((made) => {
-      setDone((earlier) => [...earlier, ...over.filter((_, i) => made[i])]);
+      const went = over.filter((_, i) => made[i]);
+      notices.done(
+        went.map((change) => change.id),
+        (fresh) => {
+          const only = fresh.length === 1 && went.find((change) => change.id === fresh[0]);
+          return `${only ? said[only.op].done(only) : `${fresh.length} changes made`} on the storage.`;
+        },
+      );
       // Undone somewhere else.
       over.forEach((change, i) => !made[i] && change.op === 'delete' && settle(space, change));
     });
   }, [space, data]);
   return {
     list,
-    done,
-    clear: () => setDone([]),
     /** What is being asked about one file or folder. */
     of: (id: string) => list.find((change) => change.entityId === id),
     busy: (id: string) => list.some((change) => change.entityId === id && change.state === 'sending' && !inBackground(change)),
@@ -219,6 +225,30 @@ function Trouble({ space, change, can }: { space: Space; change: SourceChange; c
   );
 }
 
+/** The way back from a delete whose message is gone, or was never here: after a reload, say. In the corner, once. */
+function UndoNote({ space, change, can }: { space: Space; change: SourceChange; can: Abilities }) {
+  const { run, busy, status } = useWrite(space);
+  const { corner } = useNotices();
+  const sole = useSole('undo ' + change.id, can.trash);
+  if (!sole || !corner) return null;
+  return createPortal(
+    <Notice id={'undo ' + change.id} holds text={change.waiting ? `“${change.name}” is still uploading. It is deleted when the storage has it.` : `“${change.name}” is being deleted from the storage.`}>
+      {can.trash && (
+        <wa-button
+          size="small"
+          variant="brand"
+          disabled={busy}
+          onClick={() => void run([change.id, 'undo'], (client) => client.answerSourceChange({ changeId: change.id, answer: 'dismiss' }))}
+        >
+          Undo<span className="sr-only"> deleting {change.name}</span>
+        </wa-button>
+      )}
+      {status}
+    </Notice>,
+    corner,
+  );
+}
+
 /** Changes kept until their files have been uploaded: what will happen, and the way to call it off. */
 function Waiting({ space, list, may }: { space: Space; list: SourceChange[]; may: boolean }) {
   const { run, busy, status } = useWrite(space);
@@ -249,18 +279,17 @@ function Waiting({ space, list, may }: { space: Space; list: SourceChange[]; may
   );
 }
 
-/** What is on its way to the space's storage, what did not work, and what has just been done. */
+/** What is on its way to the space's storage, and what did not work. */
 export function ChangeStatus({ space, changes, can, only }: { space: Space; changes: Changes; can: Abilities; only?: string }) {
   const about = (change: SourceChange) => !only || change.entityId === only;
   const list = changes.list.filter(about);
   const undo = useUndo();
-  const { run, busy, status } = useWrite(space);
+  const active = useActive();
   // Its message may be gone, or on another page: the way back is here for as long as there is one.
   const undoable = list.filter((change) => change.undo && !change.error && !undo.shown(space, change.entityId!));
-  // What has an Undo says so there.
+  // What has no Undo says what is waiting for what.
   const waiting = list.filter((change) => change.waiting && !change.error && !change.undo);
   const going = list.filter((change) => change.state === 'sending' && !change.error && !change.undo && !change.waiting && !inBackground(change));
-  const done = changes.done.filter(about);
   return (
     <div className="source-changes">
       {list
@@ -268,24 +297,8 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
         .map((change) => (
           <Trouble key={change.id} space={space} change={change} can={can} />
         ))}
+      {active && undoable.map((change) => <UndoNote key={change.id} space={space} change={change} can={can} />)}
       <div role="status">
-        {undoable.map((change) => (
-          <span className="row" key={change.id} data-holds-reload>
-            {change.waiting
-              ? `“${change.name}” is still uploading. It is deleted when the storage has it.`
-              : `“${change.name}” is being deleted from the storage.`}
-            {can.trash && (
-              <wa-button
-                size="small"
-                disabled={busy}
-                onClick={() => void run([change.id, 'undo'], (client) => client.answerSourceChange({ changeId: change.id, answer: 'dismiss' }))}
-              >
-                Undo<span className="sr-only"> deleting {change.name}</span>
-              </wa-button>
-            )}
-          </span>
-        ))}
-        {status}
         {going.length > 0 && (
           <span className="row">
             <wa-spinner />
@@ -294,14 +307,6 @@ export function ChangeStatus({ space, changes, can, only }: { space: Space; chan
         )}
         {waiting.length > 0 && (
           <Waiting space={space} list={waiting} may={waiting.every(({ op }) => (op === 'delete' ? can.trash : op === 'create-folder' ? can.create : can[op]))} />
-        )}
-        {done.length > 0 && (
-          <span className="row">
-            {done.length === 1 ? said[done[0]!.op].done(done[0]!) : `${done.length} changes made`} on the storage.
-            <wa-button size="small" appearance="plain" onClick={changes.clear}>
-              Dismiss
-            </wa-button>
-          </span>
         )}
       </div>
     </div>

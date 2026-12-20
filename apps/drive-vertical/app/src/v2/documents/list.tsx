@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ExternalLink, Folder, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
+import { ExternalLink, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
@@ -12,7 +12,9 @@ import { usePaged } from './pages';
 import { Menu, PointMenu, type MenuItem } from './menu';
 import { changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
 import { useBulk } from './bulk';
-import { DocumentIcon, displayDate } from './display';
+import { DocumentIcon, FolderIcon, displayDate } from './display';
+import { remember } from './known';
+import { useUnder } from './notices';
 import { Link, Names } from './index';
 import { url } from './links';
 import { DocLink, useDocPanel, type DocSource } from '../document-panel/context';
@@ -216,6 +218,7 @@ export function List({
       const slot = cell.slot;
       const set = (row: Row) => {
         known.set(row.id, row);
+        if (isFolder(row)) remember(space, [row]);
         setCells((m) => new Map(m).set(slot, { cell, column, row }));
       };
       set(row);
@@ -303,6 +306,7 @@ export function List({
     if (left) select(left);
   };
 
+  const under = useUnder();
   const dialog = useDialog();
   const [subject, setSubject] = useState<Row>();
   const [many, setMany] = useState<{ mode: 'move' | 'trash'; items: Row[] }>();
@@ -511,7 +515,7 @@ export function List({
         </sub-entity-table>
       )}
       {(bar || bulk.status) && (
-        <div className="selection-bar">
+        <div className="selection-bar" ref={under}>
           {bar && !bulk.busy && (
             <>
               <strong>{selected.length} selected</strong>
@@ -549,7 +553,7 @@ export function List({
             <div className="item-name" draggable={can.move || undefined}>
               {isFolder(row) ? (
                 <Link href={hrefOf(space, row)}>
-                  <Folder size={19} aria-hidden />
+                  <FolderIcon />
                   <span className="grow">
                     <strong>{row.name}</strong>
                     <ChangeNote changes={changes} row={row} />

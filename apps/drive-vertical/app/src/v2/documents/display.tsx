@@ -1,12 +1,13 @@
-import { Fragment } from 'react';
+import { Fragment, useEffect } from 'react';
 import { ROOT_FOLDER_ID } from '../../api';
-import { FileSpreadsheet, Folder, Cloud, ChevronRight } from 'lucide-react';
-import { kindForName } from '../../items';
-import { FileIcon } from '../../file-icon';
+import { FileSpreadsheet, Folder, Cloud, ChevronRight, type LucideIcon } from 'lucide-react';
+import { FILE_KIND_COLOR, kindForName } from '../../items';
+import { KIND_ICON } from '../../file-icon';
 import { shortDate, formatTime, localDateOf } from '../../schedule-dates';
 import { reads, useReads, type SectionProps } from '../data';
 import { Empty, Loading, ReadError } from '../ui';
-import { Link } from './index';
+import { Link } from './link';
+import { remember } from './known';
 import { url } from './links';
 
 export const providers: Record<string, string> = {
@@ -19,13 +20,19 @@ export function displayDate(instant: string) {
   return shortDate(localDateOf(new Date(instant)));
 }
 export const timestamp = (instant: string) => displayDate(instant) + ' · ' + formatTime(instant);
-export function DocumentIcon({ name }: { name: string }) {
-  if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return <FileSpreadsheet className="sheet" size={22} aria-hidden />;
+/** One box for every row's icon, a folder's and a file's, so they line up. */
+function ItemIcon({ icon: Icon, className, color }: { icon: LucideIcon; className?: string; color?: string }) {
   return (
-    <span className="file-icon" aria-hidden>
-      <FileIcon kind={kindForName(name)} size={32} />
+    <span className={'item-icon' + (className ? ' ' + className : '')} style={color ? { color } : undefined} aria-hidden>
+      <Icon size={22} strokeWidth={1.75} />
     </span>
   );
+}
+export const FolderIcon = () => <ItemIcon icon={Folder} />;
+export function DocumentIcon({ name }: { name: string }) {
+  if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return <ItemIcon icon={FileSpreadsheet} className="sheet" />;
+  const kind = kindForName(name);
+  return <ItemIcon icon={KIND_ICON[kind]} color={`hsl(${FILE_KIND_COLOR[kind]})`} />;
 }
 export function Spaces({ visible }: SectionProps) {
   const sources = useReads(visible, reads.getSource());
@@ -35,6 +42,9 @@ export function Spaces({ visible }: SectionProps) {
     reads.listFolders({ folderId: ROOT_FOLDER_ID, limit: 3, sort: 'name', order: 'asc' }),
   );
   const shared = useReads(visible, reads.listSharedFolders({}));
+  useEffect(() => {
+    for (const root of roots) if (root.data) remember(root.space, root.data);
+  });
   const folders = shared.flatMap((r) =>
     r.error ? [] : (r.data?.folders?.map((folder) => ({ folder, space: r.space })) ?? []),
   );
