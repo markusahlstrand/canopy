@@ -316,6 +316,21 @@ test.describe('What is on screen from the copy goes', () => {
           expect(await page.evaluate(() => (window as any).seenAgain)).toBeUndefined();
           await expect(link(page, 'Note ')).toHaveCount(0);
         });
+  test('also from a dialog opened on a row of the copy, after the list has answered', async ({ page, context }) => {
+    const { state, answer } = await listed(page, 'list');
+    await page.getByRole('button', { name: 'Actions for Note 000.txt' }).click();
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('Note 000');
+    // The list answers, without that file, and is then held again.
+    state.mock.files!.y26 = state.mock.files!.y26!.slice(1);
+    answer();
+    await expect(link(page, 'Note 001')).toBeVisible();
+    await expect(link(page, 'Note 000')).toHaveCount(0);
+    state.reads = never;
+    await lose(context, 'refused');
+    await expect(page.locator('body')).not.toContainText('Note 000');
+  });
   test('also when the list cannot be read: that is said, and Refresh brings it back', async ({ page, context }) => {
     const { state, answer } = await listed(page, 'more');
     state.listStatus = 500;

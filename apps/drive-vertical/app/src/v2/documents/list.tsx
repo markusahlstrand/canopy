@@ -148,8 +148,9 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
   );
   const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
   const fromCopy = folders.cached ?? files.cached;
+  // Kept once set: a dialog, a selection or a menu can hold a row of the copy after the list has answered.
   useLayoutEffect(() => {
-    copy.current = fromCopy;
+    if (fromCopy !== undefined) copy.current = fromCopy;
   }, [fromCopy]);
   // A file on its way out is off the list at once, and back if it is kept after all.
   const undo = useUndo();
