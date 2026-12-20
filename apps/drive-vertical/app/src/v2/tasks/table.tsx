@@ -98,7 +98,7 @@ export function TaskTable({
 
   // A changed set of rows (added, done, moved to another section) or changed text in a plain column.
   const signature = JSON.stringify(
-    rows.map((r) => [keyOf(r), r.t.due, r.t.listId, r.t.projectId, r.t.assignee, names.current.where(r), names.current.who(r)]),
+    rows.map((r) => [keyOf(r), r.t.due, r.t.listId, r.t.projectId, r.t.assignee, names.current.where(r), names.current.who(r), r.s.site.name]),
   );
   useLoadedRows(
     table,

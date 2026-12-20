@@ -394,16 +394,25 @@ export function DriveScreen({ onError, auth, onSignIn, onSignOut }: DriveScreenP
   const relistSpaces = useRef(siteList.retry);
   relistSpaces.current = siteList.retry;
   // Another tab deleted a space. The one on screen is left for the home space; any other leaves the list.
-  useEffect(() => onSpaceRemoved((slug, principal) => {
+  useEffect(() => {
+    // Set when this screen is gone: an answer that comes after it must not act for a screen that is no longer there.
+    let left = false;
+    const stop = onSpaceRemoved((slug, principal) => {
     const here = slug === (shownSpace.current ?? currentSite());
     void forgetSpace(slug, principal).then(() => {
+      if (left) return;
       if (!here) return relistSpaces.current();
       const url = new URL(window.location.href);
       for (const key of ['site', 'path', 'folder', 'file', 'view']) url.searchParams.delete(key);
       url.hash = '';
       window.location.replace(url);
     });
-  }), []);
+    });
+    return () => {
+      left = true;
+      stop();
+    };
+  }, []);
   // A space mirroring an a3doc folder follows a3doc's tree (#358): no new folders, renames, moves
   // or deletes, and uploads only when its a3doc user may make them. The operations refuse the
   // rest; this hides what would only be refused.

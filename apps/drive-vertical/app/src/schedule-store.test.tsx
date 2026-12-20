@@ -5,7 +5,7 @@ import { selectSite, type CalendarEvent, type Task, type TaskList } from './api'
 import { resetWrites } from './pending-writes';
 import { patchTasks, scheduleWrites } from './schedule-writes';
 import {
-  activityWritten, clearSchedule, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, readTask, refreshActivity, refreshAllTasks,
+  activityWritten, clearSchedule, forgetScheduleSpace, hasRead, listChanged, openSchedule, prefetchSchedule, readPeople, readTask, refreshActivity, refreshAllTasks,
   refreshCalendar, refreshTasks, savedSchedules, scheduleStored, settingsChanged, showScheduleOf, spaceKey, stepsReordered, tasksOn, writeOrigin,
 } from './schedule-store';
 import { clearMirror } from './scope-mirror';
@@ -702,6 +702,19 @@ describe('steps in the copy', () => {
     activityWritten(origin, { ...note, id: '01JNOTE0000000000000000001' });
     expect(here()?.steps ?? []).toEqual([]);
     expect(here()?.activity ?? []).toEqual([]);
+  });
+
+  it('keeps nothing of a write whose space was deleted while its answer was on its way', async () => {
+    const note = { id: '01JNOTE0000000000000000000', taskId: 't1', kind: 'note' as const, actor: 'me', at: '2026-12-01T10:00:00Z',
+      field: null, from: null, to: null, refId: null, linkKind: null, ref: null, title: null, body: 'Called', readable: true };
+    const sent = writeOrigin('maple');
+    const other = writeOrigin('oak');
+    await forgetScheduleSpace('maple');
+    activityWritten(sent, note);
+    expect(savedSchedules().spaces.get(sent.key)?.activity ?? []).toEqual([]);
+    // Another space's answer is still kept.
+    activityWritten(other, note);
+    expect(savedSchedules().spaces.get(other.key)?.activity.map(e => e.body)).toEqual(['Called']);
   });
 
   it('keeps a space whose log is not found, and forgets one that turns the reader away', async () => {

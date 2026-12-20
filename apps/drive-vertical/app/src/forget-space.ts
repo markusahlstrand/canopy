@@ -1,8 +1,8 @@
 /** A deleted space, taken out of everything this browser saved of it, and told to the other tabs. */
-import { unselectSite } from './api';
+import { offlineSiteKey, unselectSite } from './api';
 import { forgetOfflineSpace } from './offline-content';
 import { forgetScheduleSpace } from './schedule-store';
-import { forgetMirrored } from './scope-mirror';
+import { forgetMirrored, savedPrincipal } from './scope-mirror';
 
 type Removed = { slug: string; principal?: string };
 const CHANNEL = 'canopy-space-removed';
@@ -12,13 +12,16 @@ const channel = () => (typeof BroadcastChannel === 'undefined' ? null : (shared 
 
 /** `principal` is who the reader was in the space, which its saved names and tasks are kept under. */
 export async function forgetSpace(slug: string, principal?: string): Promise<void> {
-  unselectSite(slug);
+  // Without an answer from the network, the browser's own note of who read this space tells.
+  const who = principal ?? (await savedPrincipal(offlineSiteKey(slug)).catch(() => null)) ?? undefined;
   // Each store on its own: one that is blocked must not keep the others' copy.
   await Promise.allSettled([
-    principal ? forgetMirrored(principal) : null,
+    who ? forgetMirrored(who) : null,
     forgetOfflineSpace(slug),
-    forgetScheduleSpace(slug, principal),
+    forgetScheduleSpace(slug, who),
   ]);
+  // Last: until then the screen still showing the space sends what it does to that space, not to home.
+  unselectSite(slug);
 }
 
 export function announceRemoved(slug: string, principal?: string): void {

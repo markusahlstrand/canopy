@@ -177,6 +177,12 @@ export async function offlineIdentity(siteKey: string): Promise<string | null> {
   return marker?.offlinePrincipal ?? null;
 }
 
+/** Who read a space in this browser, as noted when it was open; for clearing what that reader saved. */
+export async function savedPrincipal(siteKey: string): Promise<string | null> {
+  const marker = await (await db()).get('progress', `${IDENTITY_PREFIX}${siteKey}`);
+  return marker?.offlinePrincipal ?? null;
+}
+
 /** Consume every available page. The supplied store makes the cursor rule testable
  * without depending on a browser's IndexedDB implementation. */
 export async function syncFromSpine(

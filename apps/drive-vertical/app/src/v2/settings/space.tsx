@@ -66,6 +66,8 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
   const draft = drafts[slug];
   const editing = useRef(false);
   editing.current = !!draft;
+  /** Counts the saves begun: a read started before one may be older than what was saved. */
+  const saves = useRef(0);
 
   // Arriving from the list or an old link puts the keyboard on the space it is about.
   useEffect(() => {
@@ -77,10 +79,11 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
   useEffect(() => {
     if (!active || !canManage) return;
     let left = false;
+    const began = saves.current;
     void stillThere(slug)
       .then(() => getSpaceSettings(slug))
       .then(
-        (now) => !left && !editing.current && change(space, looksOf(now)),
+        (now) => !left && !editing.current && saves.current === began && change(space, looksOf(now)),
         () => {},
       );
     return () => void (left = true);
@@ -98,7 +101,7 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
       <ReadError space={space} name="Access" error={access?.error} />
       {canManage === false && <p className="muted">You can look, but only someone who manages this space can change it.</p>}
       {access?.loading && <Loading as="rows" rows={2}>Checking what you may change…</Loading>}
-      {canManage && <Name space={space} draft={draft} setDrafts={setDrafts} />}
+      {canManage && <Name space={space} draft={draft} setDrafts={setDrafts} saves={saves} />}
       <div className="connections-page">
         <div className="panel">
           {read?.data || read?.error ? (
@@ -114,7 +117,7 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
   );
 }
 
-function Name({ space, draft, setDrafts }: { space: Space; draft?: Draft; setDrafts: Props['setDrafts'] }) {
+function Name({ space, draft, setDrafts, saves }: { space: Space; draft?: Draft; setDrafts: Props['setDrafts']; saves: { current: number } }) {
   const { slug } = space.site;
   const { change } = useContext(SpaceList);
   const [busy, setBusy] = useState(false);
@@ -135,6 +138,7 @@ function Name({ space, draft, setDrafts }: { space: Space; draft?: Draft; setDra
     const before = looksOf(space.site);
     setBusy(true);
     say('');
+    saves.current++;
     // Reads come before the write, and the edit is no longer marked unsaved: a new version must wait.
     const letGo = holdReload();
     // Shown at once, and taken back if it does not go through.

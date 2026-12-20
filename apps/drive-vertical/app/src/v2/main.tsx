@@ -99,7 +99,16 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
     const drop = (slug: string) => {
       all.current.find((s) => s.site.slug === slug)?.close();
       setSpaces((list) => list.filter((s) => s.site.slug !== slug));
-      setVisited((was) => new Map([...was].filter(([, at]) => ![...at.path, ...at.query.values()].includes(slug))));
+      // Settings keeps its place, and the drafts in it, but not a way back into the space.
+      setVisited(
+        (was) =>
+          new Map(
+            [...was].flatMap(([name, at]) => {
+              if (![...at.path, ...at.query.values()].includes(slug)) return [[name, at] as const];
+              return name === 'settings' ? [[name, { ...at, href: '/v2/settings/spaces', path: ['spaces'], query: new URLSearchParams() }] as const] : [];
+            }),
+          ),
+      );
       // Which space v1 has selected may have been this one.
       void listSites().then(
         (sites) => {

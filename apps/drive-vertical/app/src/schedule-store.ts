@@ -117,10 +117,16 @@ export const savedSchedules = (): ScheduleCopy => copy;
  * The space on screen and the session it is read in, taken when a write is sent: its answer is
  * kept in that space's copy, and in none once the session has ended or the copy was dropped.
  */
-export interface WriteOrigin { key: string; generation: number }
-export const writeOrigin = (slug: string | null = currentSite()): WriteOrigin => ({ key: spaceKey(slug), generation });
+export interface WriteOrigin { key: string; generation: number; removals: number }
+/** Counts the times a space's copy was removed because the space was deleted, for each key it is kept under. */
+const removed = new Map<string, number>();
+export const writeOrigin = (slug: string | null = currentSite()): WriteOrigin => {
+  const key = spaceKey(slug);
+  return { key, generation, removals: removed.get(key) ?? 0 };
+};
 /** Whether a write's answer may still be kept where it was sent from. */
-export const stillHeld = (origin: WriteOrigin): boolean => origin.generation === generation;
+export const stillHeld = (origin: WriteOrigin): boolean =>
+  origin.generation === generation && origin.removals === (removed.get(origin.key) ?? 0);
 /** Whether the space on screen is still the one a write was sent from, in the same session. */
 export const stillShown = (origin: WriteOrigin): boolean => stillHeld(origin) && spaceKey() === origin.key;
 export const useSchedule = (): ScheduleCopy => useSyncExternalStore(subscribe, savedSchedules);
@@ -580,7 +586,7 @@ function forgetSpace(key: string): void {
 export async function forgetScheduleSpace(slug: string, principal?: string): Promise<void> {
   const keys = new Set([principal, readers.get(slug), copy.all?.find(space => space.slug === slug)?.key, slug]);
   const others = copy.all?.filter(space => space.slug !== slug);
-  for (const key of keys) if (key) refusedAt.set(key, asks);
+  for (const key of keys) if (key) { refusedAt.set(key, asks); removed.set(key, (removed.get(key) ?? 0) + 1); }
   keep([...keys].flatMap(key => (key ? [[key, null] as const] : [])), others);
   readers.delete(slug);
   await writing;

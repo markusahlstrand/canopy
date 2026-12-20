@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Active, useActive, type SectionProps } from '../data';
+import { useContext, useEffect, useState } from 'react';
+import { Active, AllSpaces, useActive, type SectionProps } from '../data';
 import Connections from '../connections';
 import { navigate, useRoute } from '../route';
 import { Unavailable } from '../ui';
@@ -21,6 +21,12 @@ export default function Settings({ visible, current, name, email }: SectionProps
   const active = useActive();
   // Edits not saved yet stay while another tab or section is looked at.
   const [drafts, setDrafts] = useState<Drafts>({});
+  // A space that is gone has nothing left to save. One only hidden by a filter is still in this list.
+  const existing = useContext(AllSpaces);
+  useEffect(() => {
+    const gone = Object.keys(drafts).filter((slug) => !existing.some((s) => s.site.slug === slug));
+    if (gone.length) setDrafts((now) => Object.fromEntries(Object.entries(now).filter(([slug]) => !gone.includes(slug))));
+  }, [existing, drafts]);
   const unsaved = Object.keys(drafts).length > 0;
   useLeaveWarning(unsaved);
   // An account or space already visited keeps what was opened there: its form, its progress.
