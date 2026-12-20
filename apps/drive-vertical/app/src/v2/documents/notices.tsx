@@ -145,7 +145,10 @@ export function Notices({ children }: { children: ReactNode }) {
     // Focus that was in it has nowhere to be once it goes.
     if (from?.contains(document.activeElement)) {
       const other = from.nextElementSibling ?? from.previousElementSibling;
-      (other?.querySelector<HTMLElement>('wa-button') ?? document.getElementById('page'))?.focus({ preventScroll: true });
+      const page = document.getElementById('page');
+      // A panel that covers the page makes it inert: focus goes into the panel then.
+      const fallback = page?.inert ? document.querySelector<HTMLElement>('aside[aria-label="Document"] :is(button, wa-button, a[href])') : page;
+      (other?.querySelector<HTMLElement>('wa-button') ?? fallback)?.focus({ preventScroll: true });
     }
     say((all) => all.filter((n) => n.key !== key));
   };

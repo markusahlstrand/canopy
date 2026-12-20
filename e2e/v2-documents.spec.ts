@@ -291,7 +291,9 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await page.getByRole('button', { name: 'Save name' }).click();
   await expect(page.getByRole('heading', { name: new RegExp(changed) })).toBeVisible();
   await choose('Actions', 'Move to trash');
+  const trashed = page.waitForResponse((r) => r.request().method() === 'DELETE' && r.url().includes('/api/files/'));
   await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
+  await trashed;
   // The file was in a folder: on a phone the top is two steps up, so it is opened by its address.
   await page.goto('/v2/documents?space=local-drive&folder=root');
   await choose('Actions for Acceptance Drive', 'View trash');

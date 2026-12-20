@@ -15,11 +15,14 @@ function Walk({
   space,
   id,
   below,
+  seen = [],
   children,
 }: {
   space: Space;
   id: string;
   below: Level[];
+  /** The folders already walked, so a loop in what was remembered ends the walk. */
+  seen?: string[];
   children: (levels: Level[], whole: boolean) => ReactNode;
 }) {
   const { data, error } = useRead(space, reads.getFolder({ folderId: id }));
@@ -31,9 +34,9 @@ function Walk({
   if (!folder) return children(below, !!error);
   const levels = [{ name: folder.name, href: url(space, 'folder', id) }, ...below];
   const up = folder.parent_id;
-  if (!up || up === root || up === id) return children(levels, true);
+  if (!up || up === root || up === id || seen.includes(up)) return children(levels, true);
   return (
-    <Walk key={up} space={space} id={up} below={levels}>
+    <Walk key={up} space={space} id={up} below={levels} seen={[...seen, id]}>
       {children}
     </Walk>
   );
