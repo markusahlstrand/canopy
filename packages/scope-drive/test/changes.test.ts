@@ -110,23 +110,6 @@ describe('file changes over the scope spine', () => {
     ]);
   });
 
-  // Known gap: the kernel prunes a drained event once a newer one about the same file exists, of ANY
-  // type, and the feed reads only its own types. A copy made from the start then lacks a file that is
-  // there. Until the space can be read whole some other way, such a copy is never complete.
-  it.fails('still names every file after the kernel has pruned old events', async () => {
-    const writer = await host.getScope(ada, tenant, scope);
-    const commented = await writer.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'commented.txt' });
-    await writer.invoke('drive/add-comment', { fileId: commented.id, body: 'Looks right' });
-    await writer.invoke('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'later.txt' });
-    const events = await host.admin.readUndrainedEvents(staff, tenant, scope, 200);
-    await host.admin.markEventsDrained(staff, tenant, scope, events.map((event) => event.id));
-    await new Promise((done) => setTimeout(done, 5));
-    await host.admin.pruneDrainedEvents!(staff, tenant, scope, { drainedBefore: new Date().toISOString() as never, limit: 1000 });
-    const feed = await writer.invoke<Feed>('drive/changes', { limit: 100 });
-    expect(feed.hasMore).toBe(false);
-    expect(feed.changes.map((change) => change.entityId)).toContain(commented.id);
-  });
-
   it('refuses a caller without scope read before touching the spine', async () => {
     await expect(
       host.getScope(outsider, tenant, scope).then((stub) => stub.invoke('drive/changes', {})),

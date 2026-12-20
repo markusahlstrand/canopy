@@ -421,7 +421,7 @@ export interface DriveClient {
    *
    * `GET /changes` — `drive/changes`
    */
-  changes(input: { after?: string; limit?: number }): Promise<{ changes: ({ id: string; type: string; entityType: "file"; entityId: string; file: File | null } | { id: string; type: string; entityType: "folder"; entityId: string; folder: Folder | null })[]; cursor: string | null; hasMore: boolean }>;
+  changes(input: { after?: string; limit?: number }): Promise<{ changes: ({ id: string; type: string; entityType: "file"; entityId: string; file: File | null } | { id: string; type: string; entityType: "folder"; entityId: string; folder: Folder | null })[]; cursor: string | null; hasMore: boolean; viewer: string; reset: boolean }>;
 
   /**
    * Correct a fact from a document or undo a correction
@@ -805,6 +805,13 @@ export interface DriveClient {
    * Paged: walk it with `follow(page.next)` until `next` is `null`.
    */
   listTrash(input?: { limit?: number; order?: "asc" | "desc" }): Promise<Paged<File>>;
+
+  /**
+   * Every folder and live file of the space, page by page, with where to follow changes from
+   *
+   * `GET /tree` — `drive/list-tree`
+   */
+  listTree(input: { after?: string; limit?: number }): Promise<{ viewer: string; folders: Folder[]; files: File[]; next: string | null; cursor: string }>;
 
   /**
    * Link, label or unlink address spellings in this space or undo a change
@@ -1196,6 +1203,8 @@ export const reads = {
   listTasks: read("drive/list-tasks", "listTasks"),
   /** The files in the trash */
   listTrash: read("drive/list-trash", "listTrash", { paged: true }),
+  /** Every folder and live file of the space, page by page, with where to follow changes from */
+  listTree: read("drive/list-tree", "listTree"),
   /** The caller's own message sources, with what each has copied */
   messageSources: read("drive/message-sources", "messageSources"),
   /** Whether the caller may manage the people in this space */
@@ -1432,6 +1441,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/tasks", "GET", undefined, input),
     listTrash: (input?: Args) =>
       page("/trash", "GET", undefined, input),
+    listTree: (input: Args) =>
+      send("/tree", "GET", undefined, input),
     manageAddressAliases: (input: Args) =>
       send("/graph/addresses", "POST", input, undefined),
     mergeGraphEntities: (input: Args) =>

@@ -68,8 +68,8 @@ export interface MirrorStore {
   folder(principal: string, folderId: string): Promise<{ files: DriveFile[]; folders: DriveFolder[] } | null>;
 }
 
-export class CursorAdvanced extends Error {}
-export class SessionEnded extends Error {}
+class CursorAdvanced extends Error {}
+class SessionEnded extends Error {}
 
 async function applyIndexed(
   principal: string,

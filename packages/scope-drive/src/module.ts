@@ -1,5 +1,6 @@
 import { sha256 as sourceDigest, web as pluginWeb } from './digest.js';
 import { newestHandlers } from './newest.js';
+import { cursorLost, treeHandlers } from './tree.js';
 import { landSourceChange } from './source-landing.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
@@ -708,6 +709,8 @@ const operations = {
       changes,
       cursor: page.at(-1)?.id ?? input.after ?? null,
       hasMore: events.length > limit,
+      viewer: ctx.principal,
+      reset: cursorLost(ctx, input.after),
     };
   },
 
@@ -1915,6 +1918,7 @@ const operations = {
     return { hits };
   },
   ...newestHandlers,
+  ...treeHandlers,
   ...automationHandlers,
   ...modelUsageHandlers,
   ...graphHandlers,

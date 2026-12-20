@@ -3,7 +3,7 @@ import { connect, type ReadOf } from '@substrat-run/app-client';
 import { ApiError, createClient, reads, type DriveClient } from './api.generated';
 import type { Site } from '../api';
 import { cached, isTree } from './tree';
-import { clearTree, followTree, forgetFolder, forgetSpace } from '../tree-store';
+import { clearTree, followTree, forgetFolder, forgetSpace, onTree, treeCursor } from '../tree-store';
 export { reads };
 
 // `name` is the signed-in person's display name, for greetings only. `current` is the space v1 has open, whatever the sidebar shows.
@@ -25,10 +25,29 @@ export type Result<T> = {
   hasMore?: boolean;
   total?: number;
   loading: boolean;
-  /** From this browser's copy, before the space has answered: for looking at, not for acting on. */
-  cached?: boolean;
+  /**
+   * From this browser's copy, while the space is still answering: for looking at, not for acting on.
+   * The value is the space's `losses` when it was read. Once that has moved on it is not shown.
+   */
+  cached?: number;
   error?: string;
 };
+
+/** What changed since the copy was last followed, asked while the page was still finding out who is signed in. */
+let early: { slug: string; after: string; answer: ReturnType<DriveClient['changes']> } | undefined;
+/** Ask that for the space the address names. The answer says who it was for, so nothing is taken on trust. */
+export async function askEarly(slug: string) {
+  const after = await treeCursor(slug);
+  if (!after) return;
+  const answer = clientOf(slug).changes({ limit: 100, after });
+  answer.catch(() => {});
+  early = { slug, after, answer };
+}
+function clientOf(slug: string, key?: string) {
+  const headers: Record<string, string> = { 'x-site': slug };
+  if (key) headers['Idempotency-Key'] = key;
+  return createClient({ headers: () => headers });
+}
 
 export class Space {
   private connection;
@@ -56,12 +75,22 @@ export class Space {
   constructor(readonly site: Site) {
     // A browser socket cannot send the x-site header used by HTTP reads.
     this.connection = connect(this.client(), { signals: '/api/reads?site=' + encodeURIComponent(site.slug) });
+    this.offTree = onTree((slug, lost) => {
+      if (slug !== site.slug) return;
+      if (lost) {
+        this.losses++;
+        // What was drawn from the copy is gone; let the space say for itself.
+        this.refresh();
+      }
+      this.emit();
+    });
   }
   client(key?: string) {
-    const headers: Record<string, string> = { 'x-site': this.site.slug };
-    if (key) headers['Idempotency-Key'] = key;
-    return createClient({ headers: () => headers });
+    return clientOf(this.site.slug, key);
   }
+  private offTree;
+  /** How often this browser's copy of the space was taken away: access refused, signed out, or someone else signed in. */
+  losses = 0;
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
     return () => {
@@ -84,11 +113,19 @@ export class Space {
   follow = async () => {
     this.followed = Date.now();
     const saves = this.saves;
-    const read = (after: string | null) => this.client().changes({ limit: 100, ...(after ? { after } : {}) });
-    if (await followTree(this.site.slug, read)) this.caught = Math.max(this.caught, saves);
+    const { slug } = this.site;
+    const changes = async (after: string) => {
+      const asked = early?.slug === slug ? early : undefined;
+      if (asked) early = undefined;
+      const first = asked?.after === after ? await asked.answer.catch(() => null) : null;
+      return first ?? this.client().changes({ limit: 100, after });
+    };
+    const tree = (after: string | null) => this.client().listTree(after ? { after } : {});
+    if (await followTree(slug, { tree, changes })) this.caught = Math.max(this.caught, saves);
   };
   private refused(status: number, query: ReadOf<unknown>) {
-    const gone = status === 401 ? clearTree() : !isTree(query) ? undefined
+    // Refused something else, the person may still read the folders: the feed says.
+    const gone = status === 401 ? clearTree() : !isTree(query) ? (status === 403 ? this.follow() : undefined)
       : status === 403 ? forgetSpace(this.site.slug)
       : query.operation === 'drive/get-folder' ? forgetFolder(this.site.slug, (query.input as { folderId: string }).folderId) : undefined;
     void gone?.catch(() => {});
@@ -167,6 +204,7 @@ export class Space {
     };
   }
   close() {
+    this.offTree();
     this.connection.close();
   }
 }
@@ -192,32 +230,40 @@ export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
         (result) => {
           // A page shown again watches anew, with no answer of its own to fall back on. One that then
           // fails leaves what was read before on screen, beside the error. A refusal does not.
-          const { data, asOf, hasMore, total } = results[i]!;
+          const { data, asOf, hasMore, total, cached } = results[i]!;
           results[i] =
             result.error && !result.denied && result.data === undefined
-              ? { ...result, data, asOf, hasMore, total }
+              ? { ...result, data, asOf, hasMore, total, cached }
               : result;
         },
         pages,
       ),
     );
     let stopped = false;
-    results.forEach((asked, i) => {
-      if (asked.data !== undefined || !isTree(query) || asked.space.behind) return;
-      void cached(asked.space.site.slug, query, pages).then((copy) => {
+    const draw = (i: number) => {
+      const asked = results[i]!, { space } = asked, { losses } = space;
+      if (!isTree(query) || !unlessLost(asked).loading || space.behind) return;
+      void cached(space.site.slug, query, pages).then((copy) => {
         // Whatever the space has answered meanwhile, a refusal included, is newer.
-        if (!copy || stopped || asked.space.behind || results[i] !== asked) return;
-        results[i] = { space: asked.space, ...copy, loading: false, cached: true };
-        asked.space.emit();
+        if (!copy || stopped || space.behind || results[i] !== asked || losses !== space.losses) return;
+        results[i] = { space, ...copy, loading: false, cached: losses };
+        space.emit();
       }, () => {});
-    });
+    };
+    results.forEach((_, i) => draw(i));
+    // The space may only now have said that this person still reads it.
+    const off = onTree((slug, lost) => lost || results.forEach((r, i) => r.space.site.slug === slug && draw(i)));
     return () => {
       stopped = true;
+      off();
       stop.forEach((f) => f());
     };
   }, [results, active]);
-  return results.slice();
+  return results.map(unlessLost);
 }
+/** Also where nobody is looking: a section kept behind another must not bring back what was lost. */
+const unlessLost = <T,>(result: Result<T>): Result<T> =>
+  result.cached === undefined || result.cached === result.space.losses ? result : { space: result.space, loading: true };
 export function useRead<T>(space: Space, query: ReadOf<T>, pages = 1) {
   return useReads([space], query, pages)[0]!;
 }

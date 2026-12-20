@@ -521,3 +521,42 @@ it('has WebDAV refuse what it could only call done: the files stay, and nothing 
   expect(await w.asks()).toEqual([]);
   expect([w.s3.text('a.txt'), w.s3.text('Docs/b.txt')]).toEqual(['a', 'b']);
 });
+
+describe('a browser\u2019s copy of a connected space', () => {
+  type Row = { id: string; name: string; folder_id?: string; parent_id?: string; current_version_id?: string | null };
+  type Tree = { folders: Row[]; files: Row[]; next: string | null; cursor: string };
+  type Feed = { changes: { entityId: string; file?: Row | null; folder?: Row | null }[]; cursor: string; hasMore: boolean; reset: boolean };
+  it('ends up as the space is, whatever its source and the people in it change while it is read', async () => {
+    const w = await space({ 'Docs/Tax/a.txt': 'a', 'Docs/b.txt': 'b', 'Archive/c.txt': 'c', 'Old/Deep/d.txt': 'd', 'e.txt': 'e', 'f.txt': 'f' });
+    const docs = await w.folderAt('Docs'), tax = await w.folderAt('Docs/Tax'), archive = await w.folderAt('Archive');
+    const steps = [
+      async () => { w.s3.put('New/g.txt', 'g'); w.s3.put('e.txt', 'changed there'); await w.settle(); },
+      async () => { await w.invoke('rename-folder', { folderId: docs, name: 'Papers' }); await w.deliver(); },
+      async () => { await w.invoke('move-folder', { folderId: tax, parentId: archive }); await w.deliver(); },
+      async () => { await w.invoke('delete-folder', { folderId: await w.folderAt('Old') }); await w.deliver(); },
+      async () => { w.s3.objects.delete('f.txt'); await w.settle(); },
+      async () => { await w.invoke('create-folder', { parentId: archive, name: 'Made here' }); await w.deliver(); },
+      async () => { await w.invoke('trash-file', { fileId: (await w.file('b.txt', 'Papers')).id }); await w.deliver(); await w.settle(); },
+    ];
+    const rows = new Map<string, Row>();
+    let next: string | null = null, cursor = '', page = 0;
+    do {
+      const got: Tree = await w.scope.invoke<Tree>('drive/list-tree', { limit: 1, ...(next ? { after: next } : {}) });
+      cursor ||= got.cursor;
+      for (const row of [...got.folders, ...got.files]) rows.set(row.id, row);
+      next = got.next;
+      await steps[page++]?.();
+    } while (next);
+    expect(page).toBeGreaterThanOrEqual(steps.length);
+    for (let more = true; more; ) {
+      const got: Feed = await w.scope.invoke<Feed>('drive/changes', { after: cursor, limit: 100 });
+      expect(got.reset).toBe(false);
+      for (const { entityId, file, folder } of got.changes) (file ?? folder) ? rows.set(entityId, (file ?? folder)!) : rows.delete(entityId);
+      ({ cursor, hasMore: more } = got);
+    }
+    const said = (list: Iterable<Row>) => [...list].map((r) => [r.id, r.name, r.folder_id ?? r.parent_id, r.current_version_id].join(' ')).sort();
+    const now = await w.scope.invoke<Tree>('drive/list-tree', {});
+    expect(said(rows.values())).toEqual(said([...now.folders, ...now.files]));
+    expect(now.files).toHaveLength((await w.paths()).filter((path) => !path.endsWith('/')).length);
+  });
+});
