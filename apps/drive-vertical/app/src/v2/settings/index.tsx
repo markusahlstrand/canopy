@@ -16,6 +16,15 @@ const TABS = [
 ] as const;
 
 /** Settings in three tabs, each with an address of its own. A space's page is under Spaces. */
+/** A bad percent sign in an address is not a space, rather than an error. */
+function decoded(slug: string) {
+  try {
+    return decodeURIComponent(slug);
+  } catch {
+    return undefined;
+  }
+}
+
 export default function Settings({ visible, current, name, email }: SectionProps) {
   const [tab = 'appearance', slug, ...rest] = useRoute().path;
   const active = useActive();
@@ -33,10 +42,11 @@ export default function Settings({ visible, current, name, email }: SectionProps
   const [seen, setSeen] = useState(() => new Set([tab]));
   useEffect(() => setSeen((was) => (was.has(tab) ? was : new Set(was).add(tab))), [tab]);
   // Spaces opened keep their page behind the others, so a sign-in half done there is not lost by looking elsewhere.
-  const here = tab === 'spaces' && slug ? decodeURIComponent(slug) : undefined;
+  const named = tab === 'spaces' && slug && !rest.length ? decoded(slug) : undefined;
+  const here = named;
   const [opened, setOpened] = useState<string[]>([]);
   useEffect(() => setOpened((was) => (here && !was.includes(here) ? [...was, here] : was.filter((s) => existing.some((x) => x.site.slug === s)))), [here, existing]);
-  const known = TABS.some(([id]) => id === tab) && !rest.length && (!slug || tab === 'spaces');
+  const known = TABS.some(([id]) => id === tab) && !rest.length && (!slug || (tab === 'spaces' && named !== undefined));
   return (
     <div className="settings-page">
       <nav className="settings-tabs" aria-label="Settings">

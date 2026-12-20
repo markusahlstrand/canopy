@@ -10,7 +10,7 @@ import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
 import { Active, AllSpaces, Space, SpaceList, type SectionProps } from './data';
-import { announceRemoved, forgetSpace, onSpaceRemoved } from '../forget-space';
+import { announceRemoved, forgetSpace, onSpaceRemoved, readerOf } from '../forget-space';
 import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
@@ -129,8 +129,9 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
       drop,
       remove: async (slug: string, principal?: string) => {
         drop(slug);
-        announceRemoved(slug, principal);
-        await forgetSpace(slug, principal);
+        const who = await readerOf(slug, principal);
+        announceRemoved(slug, who);
+        await forgetSpace(slug, who);
       },
     };
   }, []);

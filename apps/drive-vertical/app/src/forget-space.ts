@@ -10,10 +10,16 @@ const CHANNEL = 'canopy-space-removed';
 let shared: BroadcastChannel | undefined;
 const channel = () => (typeof BroadcastChannel === 'undefined' ? null : (shared ??= new BroadcastChannel(CHANNEL)));
 
-/** `principal` is who the reader was in the space, which its saved names and tasks are kept under. */
+/**
+ * Who the reader was in the space, which its saved names and tasks are kept under. Without an answer
+ * from the network, the browser's own note tells. Ask before telling the other tabs, so they get it too.
+ */
+export async function readerOf(slug: string, principal?: string): Promise<string | undefined> {
+  return principal ?? (await savedPrincipal(offlineSiteKey(slug)).catch(() => null)) ?? undefined;
+}
+
 export async function forgetSpace(slug: string, principal?: string): Promise<void> {
-  // Without an answer from the network, the browser's own note of who read this space tells.
-  const who = principal ?? (await savedPrincipal(offlineSiteKey(slug)).catch(() => null)) ?? undefined;
+  const who = await readerOf(slug, principal);
   // Each store on its own: one that is blocked must not keep the others' copy.
   await Promise.allSettled([
     who ? forgetMirrored(who) : null,

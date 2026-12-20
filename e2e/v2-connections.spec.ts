@@ -614,3 +614,21 @@ test('a delete answered "not found" keeps the space and what this browser saved 
   await tab(page, 'Spaces').click();
   await expect(region(page, 'Spaces').getByRole('listitem').filter({ hasText: 'Birch Books' })).toHaveCount(1);
 });
+
+test('a space address with a broken percent sign says it is not available, rather than failing', async ({ page }) => {
+  await world(page);
+  await page.goto('/v2/settings/spaces');
+  // The browser tidies an address typed into it, so it is set the way a stray link or script would.
+  for (const path of ['/v2/settings/spaces/%E0%A4%A', '/v2/settings/spaces/%E0%A4%A/extra', '/v2/settings/spaces/%/extra']) {
+    await page.evaluate((to) => {
+      history.pushState({}, '', to);
+      dispatchEvent(new PopStateEvent('popstate'));
+    }, path);
+    expect(await page.evaluate(() => location.pathname)).not.toContain('%25');
+    await expect(page.getByText('This section isn’t available in v2 yet.')).toBeVisible();
+    await expect(page.locator('.space-page')).toHaveCount(0);
+  }
+  // A real percent sign in a slug is still a space address.
+  await page.goto('/v2/settings/spaces/%25');
+  await expect(page.getByText('This space isn’t there any more.')).toBeVisible();
+});

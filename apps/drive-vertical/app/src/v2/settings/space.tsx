@@ -165,6 +165,8 @@ function Name({ space, draft, setDrafts, saves }: { space: Space; draft?: Draft;
       keep({ base: draft.base, mine, error: `Not saved. ${why(e)}` });
     } finally {
       letGo();
+      // A read begun while it was on its way may have seen the old settings.
+      saves.current++;
       setBusy(false);
     }
   }
