@@ -29,6 +29,8 @@ type Note = {
   error?: boolean;
   /** Said while it is still being done, so it does not go yet. */
   working?: boolean;
+  /** What a delete that was refused can be asked again with. */
+  again?: FileItem;
 };
 type FileItem = Extract<Item, { folder_id: string }>;
 type Undo = {
@@ -113,8 +115,8 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
     (row || document.getElementById('page'))?.focus({ preventScroll: true });
   };
 
-  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false) => {
-    put({ key, space, fileId, name, phase: 'said', text, error });
+  const said = ({ space, key, fileId, name }: Pick<Note, 'space' | 'key' | 'fileId' | 'name'>, text: string, error = false, again?: FileItem) => {
+    put({ key, space, fileId, name, phase: 'said', text, error, again });
   };
 
   const remove: Undo['remove'] = async (space, file) => {
@@ -147,7 +149,7 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
       }
       // Only a refusal says that nothing was done. Without one, the drive may have got it.
       const refused = e instanceof ApiError && e.status < 500;
-      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true);
+      said(about, refused ? `“${file.name}” was not deleted. ${e.message}` : `Canopy did not answer, so “${file.name}” may still be deleted. Look whether it is still here.`, true, refused ? file : undefined);
       return 'failed';
     }
     // Counted from before it was asked, so the offer is over here before it is at the drive.
@@ -262,9 +264,23 @@ export function UndoDeletes({ children }: { children: ReactNode }) {
                 </wa-button>
               ) : (
                 note.error && (
-                  <wa-button size="small" onClick={() => drop(note.key)}>
-                    Dismiss
-                  </wa-button>
+                  <>
+                    {note.again && (
+                      <wa-button
+                        size="small"
+                        variant="brand"
+                        onClick={() => {
+                          drop(note.key);
+                          void remove(note.space, note.again!);
+                        }}
+                      >
+                        Try again
+                      </wa-button>
+                    )}
+                    <wa-button size="small" appearance="plain" onClick={() => drop(note.key)}>
+                      Dismiss
+                    </wa-button>
+                  </>
                 )
               )}
             </Notice>

@@ -23,6 +23,7 @@ import { base, url } from './links';
 import { Link } from './link';
 import { Path } from './path';
 import { recall, remember } from './known';
+import { docs, isPending } from './queue';
 export { Link };
 export function Names({ file, children }: { file: File; children?: ReactNode }) {
   const mode = useNameMode();
@@ -134,6 +135,34 @@ function Browse({ space, id }: { space: Space; id: string }) {
         emptyText={mayUpload ? 'This folder is empty. Drop files here or add them with New.' : 'This folder is empty.'}
       />
     </DropZone>
+  );
+}
+/**
+ * A folder that was asked for and is not made yet. It can be opened and looked at; once Canopy has made it
+ * the address changes to the folder itself. One that was refused leaves the way up.
+ */
+function Placeholder({ space, id }: { space: Space; id: string }) {
+  const queue = docs(space);
+  const made = queue.real(id);
+  const there = queue.placeholder(id);
+  useEffect(() => {
+    if (made) navigate(url(space, 'folder', made), true);
+  }, [made]);
+  return (
+    <>
+      <header className="docs-head">
+        <Path space={space} upTo={there?.parentId ?? root} />
+        <h1>{there?.name ?? '\u00a0'}</h1>
+      </header>
+      {there?.failed || !there ? (
+        <Empty>
+          This folder was not made.{' '}
+          <Link href={url(space, 'folder', there?.parentId ?? root)}>Back to where it was to be</Link>
+        </Empty>
+      ) : (
+        <p className="muted">This folder is empty.</p>
+      )}
+    </>
   );
 }
 function Open({ space, id }: { space: Space; id: string }) {
@@ -250,6 +279,8 @@ function DocumentRoute(props: SectionProps) {
               <Empty>Space unavailable in this view</Empty>
             ) : file ? (
               <Open key={url(space, 'file', file)} space={space} id={file} />
+            ) : isPending(folder) ? (
+              <Placeholder key={url(space, 'folder', folder)} space={space} id={folder} />
             ) : (
               <Browse key={url(space, 'folder', folder)} space={space} id={folder} />
             )}

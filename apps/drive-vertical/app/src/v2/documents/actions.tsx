@@ -16,8 +16,9 @@ import { useUploads, type Connection } from './uploads';
 import { useUnsavedText } from './drafts';
 import { useContents, useFolderLimit, type Contents } from './changes';
 import type { Abilities } from './abilities';
-import { ApiError, type DriveClient } from '../api.generated';
+import type { DriveClient } from '../api.generated';
 import { isPageOf, leave, useUndo } from './undo';
+import { docs, isPending, makeFolder, moveTo, renameTo, takeAway } from './queue';
 
 export type Item =
   | { id: string; name: string; parent_id: string; path: string }
@@ -61,8 +62,8 @@ function Destination({
           )}
           <Pages key={id} space={space} label="destinations" query={reads.listFolders({ folderId: id, limit: 30 })}>
             {(f) =>
-              // Nothing goes into itself.
-              items.some((item) => item.id === f.id) ? null : (
+              // Nothing goes into itself, or into a folder that is not made yet.
+              items.some((item) => item.id === f.id) || isPending(f.id) ? null : (
                 <wa-button key={f.id} disabled={busy} onClick={() => open(f.id)}>
                   {f.name}
                 </wa-button>
@@ -121,6 +122,7 @@ export function Name({
   note,
   stop = false,
   save,
+  queued,
   close,
 }: {
   space: Space;
@@ -131,7 +133,10 @@ export function Name({
   confirm: string;
   note?: ReactNode;
   stop?: boolean;
-  save: (client: DriveClient, name: string) => Promise<unknown>;
+  /** Asked for and awaited here. */
+  save?: (client: DriveClient, name: string) => Promise<unknown>;
+  /** Asked for at once: this closes, and what comes of it is said where it is. */
+  queued?: (name: string) => void;
   close: () => void;
 }) {
   const [text, set] = useState(initial);
@@ -146,7 +151,11 @@ export function Name({
   function submit() {
     const name = text.trim();
     if (!name || busy || stop) return;
-    void run([title, name], (c) => save(c, name), close);
+    if (queued) {
+      queued(name);
+      return close();
+    }
+    void run([title, name], (c) => save!(c, name), close);
   }
   return (
     <SidePanel title={title} onClose={busy ? noop : close}>
@@ -184,62 +193,48 @@ function Rename({ space, item, can, close }: Props & { close: () => void }) {
       confirm="Save name"
       note={limit.note}
       stop={limit.stop}
-      save={(c, name) => (file ? c.renameFile({ fileId: item.id, name }) : c.renameFolder({ folderId: item.id, name }))}
+      queued={(name) => name !== item.name && void docs(space).ask(renameTo(item, name))}
       close={close}
     />
   );
 }
 function Move({ space, item, can, close }: Props & { close: () => void }) {
   const file = 'folder_id' in item;
-  const { run, busy, status } = useWrite(space);
   return (
-    <SidePanel title={file ? 'Move file' : 'Move folder'} onClose={busy ? noop : close}>
+    <SidePanel title={file ? 'Move file' : 'Move folder'} onClose={close}>
       <Destination
         space={space}
         items={[item]}
         can={can}
-        busy={busy}
-        move={(target) =>
-          run(
-            ['Move', target],
-            (c) =>
-              file ? c.moveFile({ fileId: item.id, folderId: target }) : c.moveFolder({ folderId: item.id, parentId: target }),
-            close,
-          )
-        }
+        busy={false}
+        move={(target, path) => {
+          void docs(space).ask(moveTo(item, { id: target, path }));
+          close();
+        }}
       />
-      {status}
     </SidePanel>
   );
 }
 function Trash({ space, item, close }: Omit<Props, 'can'> & { close: () => void }) {
-  const { run, busy, status } = useWrite(space);
   const panel = useDocPanel();
   if (!('folder_id' in item)) return null;
   return (
     <Confirm
       title="Move to trash"
       confirm="Move to trash"
-      onClose={busy ? noop : close}
-      onConfirm={() =>
-        !busy &&
-        run(
-          'Trash',
-          (c) => c.trashFile({ fileId: item.id }),
-          () => {
-            leave(space, item);
-            close();
-            // Read now, not when this was drawn: Back may have closed the panel while the write was out.
-            const shown = readTarget(readLocation().query);
-            if (shown?.space === space.site.slug && shown.fileId === item.id) panel?.close(true);
-          },
-        )
-      }
+      onClose={close}
+      onConfirm={() => {
+        // It is off the lists at once. If it is not moved after all, it is back, and why is said.
+        void docs(space).ask(takeAway(item, (c) => c.trashFile({ fileId: item.id }), false));
+        leave(space, item);
+        close();
+        const shown = readTarget(readLocation().query);
+        if (shown?.space === space.site.slug && shown.fileId === item.id) panel?.close(true);
+      }}
     >
       <p>
         Move {item.name} to trash? It can be restored from View trash in {space.site.name}.
       </p>
-      {status}
     </Confirm>
   );
 }
@@ -325,34 +320,20 @@ export const deleteForGood = (client: DriveClient, item: Item, seen: Seen) =>
     ? client.trashFile({ fileId: item.id, confirm: DELETE_CONFIRMED })
     : client.deleteFolder({ folderId: item.id, confirm: DELETE_CONFIRMED, seen: seen.get(item.id) });
 function DeleteOne({ space, item, note, close }: Omit<Props, 'can'> & { note?: ReactNode; close: () => void }) {
-  const { run, busy, status } = useWrite(space);
   const unsaved = useUnsavedText(space, item.id).texts.length > 0;
-  const [attempt, again] = useState(0);
   return (
     <Delete
       space={space}
       items={[item]}
-      busy={busy}
-      status={status}
       note={note}
-      attempt={attempt}
       close={close}
-      confirm={(seen) =>
-        void run(
-          ['Delete', ...seen],
-          (c) =>
-            deleteForGood(c, item, seen).catch((e) => {
-              // It holds something else by now: the dialog stays, and shows what.
-              if (e instanceof ApiError && e.status === 412) again((n) => n + 1);
-              throw e;
-            }),
-          () => {
-            // The file's page stays while it holds text that was never saved.
-            if (!unsaved) leave(space, item);
-            close();
-          },
-        )
-      }
+      confirm={(seen) => {
+        // Asked for after the person's yes to what was shown. A folder that holds something else by now is asked about again.
+        void docs(space).ask(takeAway(item, (c) => deleteForGood(c, item, seen), true));
+        // The file's page stays while it holds text that was never saved.
+        if (!unsaved) leave(space, item);
+        close();
+      }}
     />
   );
 }
@@ -446,7 +427,7 @@ export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode;
         label="Folder name"
         initial=""
         confirm="Create folder"
-        save={(c, name) => c.createFolder({ parentId: item.id, name })}
+        queued={(name) => void docs(space).ask(makeFolder({ id: item.id, path: 'path' in item ? item.path : '' }, name))}
         close={close}
       />
     );

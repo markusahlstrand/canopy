@@ -1,0 +1,83 @@
+import { describe, expect, it } from 'vitest';
+import { docs, isPending, makeFolder, moveTo, renameTo, takeAway, uploadTo } from './queue';
+import { Space } from '../data';
+import { reads } from '../data';
+import type { File } from '../api.generated';
+
+const space = () => {
+  const s = new Space({ slug: 'home', name: 'Home' } as never);
+  return s;
+};
+const file = (id: string, name: string, folder = 'a'): File =>
+  ({ id, name, folder_id: folder, updated_at: '2026-01-01', created_at: '', state: 'live', current_version_id: null, deleted_at: null, suggested_name: null, suggested_version_id: null, pinned_name: null, original_name: null }) as File;
+const list = (folder = 'a') => reads.listFolder({ folderId: folder, sort: 'name', order: 'asc' });
+const never = () => new Promise<never>(() => {});
+
+describe('what was asked is drawn over the lists', () => {
+  it('shows a rename, a move and a delete at once, and puts them back when refused', async () => {
+    const s = space();
+    const q = docs(s);
+    const rows = [file('1', 'b.txt'), file('2', 'c.txt'), file('3', 'a.txt')];
+    void q.ask({ ...renameTo(rows[0]!, 'z.txt'), act: never });
+    void q.ask({ ...moveTo(rows[1]!, { id: 'b', path: 'B' }), act: never });
+    void q.ask({ ...takeAway(rows[2]!, never, false) });
+    expect(s.drawn(list(), rows).map((f) => f.name)).toEqual(['z.txt']);
+    // The destination gets the file that moved.
+    expect(s.drawn(list('b'), []).map((f) => f.name)).toEqual(['c.txt']);
+    const failing = [...q.pending.values()][0]!;
+    q.pending.set(failing.id, { ...failing, error: 'No' });
+    expect(s.drawn(list(), rows).map((f) => f.name)).toEqual(['b.txt']);
+  });
+
+  it('draws a new folder with an id of its own, in order', () => {
+    const s = space();
+    const q = docs(s);
+    void q.ask({ ...makeFolder({ id: 'a', path: 'A' }, 'Beta'), act: never });
+    const out = s.drawn(reads.listFolders({ folderId: 'a', sort: 'name', order: 'asc' }), [
+      { id: 'x', name: 'Alpha', parent_id: 'a', path: 'A/Alpha' } as never,
+      { id: 'y', name: 'Gamma', parent_id: 'a', path: 'A/Gamma' } as never,
+    ]);
+    expect(out.map((f) => f.name)).toEqual(['Alpha', 'Beta', 'Gamma']);
+    expect(isPending(out[1]!.id)).toBe(true);
+  });
+
+  it('keeps a change drawn after it is answered, until a read that came after it', async () => {
+    const s = space();
+    const q = docs(s);
+    const rows = [file('1', 'b.txt')];
+    await q.ask({ ...renameTo(rows[0]!, 'z.txt'), act: async () => ({}) });
+    expect(q.pending.size).toBe(0);
+    const before = s.saveVersion - 1;
+    expect(s.drawn(list(), rows, before)[0]!.name).toBe('z.txt');
+    expect(s.drawn(list(), rows, s.saveVersion)[0]!.name).toBe('b.txt');
+  });
+
+  it('an upload that adds a version adds no row, and a new one adds one', () => {
+    const s = space();
+    const q = docs(s);
+    const send = async () => ({ id: 'n' });
+    q.begin(uploadTo({ id: 'a', path: 'A' }, new globalThis.File(['x'], 'b.txt'), send));
+    q.begin(uploadTo({ id: 'a', path: 'A' }, new globalThis.File(['x'], 'new.txt'), send));
+    expect(s.drawn(list(), [file('1', 'b.txt')]).map((f) => f.name)).toEqual(['b.txt', 'new.txt']);
+    expect(q.sending).toBe(true);
+  });
+
+  it('a refusal says why and the change can be asked again under a new key', async () => {
+    const s = space();
+    const q = docs(s);
+    const { ApiError } = await import('../api.generated');
+    let calls = 0;
+    const change = {
+      ...renameTo(file('1', 'b.txt'), 'c.txt'),
+      act: async () => {
+        if (!calls++) throw new ApiError(409, 'That name is taken', null);
+      },
+    };
+    await q.ask(change);
+    const failed = q.failed[0]!;
+    expect(failed.error).toBe('That name is taken');
+    await q.again(failed);
+    expect(q.failed).toHaveLength(0);
+    expect(calls).toBe(2);
+  });
+});
