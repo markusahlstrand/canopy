@@ -11,7 +11,6 @@ import { Loading, ReadError } from '../ui';
 import { usePaged } from './pages';
 import { Menu, PointMenu, type MenuItem } from './menu';
 import { changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
-import { useBulk } from './bulk';
 import { DocumentIcon, FolderIcon, displayDate } from './display';
 import { remember } from './known';
 import { useUnder } from './notices';
@@ -21,6 +20,7 @@ import { DocLink, useDocPanel, type DocSource } from '../document-panel/context'
 import type { Abilities } from './abilities';
 import { changeNote, type Changes } from './changes';
 import { useUndo } from './undo';
+import { docs as queueOf, isPending, moveTo as moveItem, takeAway } from './queue';
 import type { File } from '../api.generated';
 
 type FolderItem = Extract<Item, { path: string }>;
@@ -35,9 +35,11 @@ const isFolder = (row: Row): row is FolderItem => !('folder_id' in row);
 /** A folder may not go into itself or anything under it, and nothing moves to where it already is. */
 const takes = (target: Row, dragged: Row[]) =>
   isFolder(target) &&
+  !isPending(target.id) &&
   dragged.every(
     (row) =>
       row.id !== target.id &&
+      !isPending(row.id) &&
       parentOf(row) !== target.id &&
       !(isFolder(row) && target.path.startsWith(row.path + '/')),
   );
@@ -57,7 +59,7 @@ const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' :
 const icon = { size: 16, 'aria-hidden': true } as const;
 
 function ChangeNote({ changes, row }: { changes: Changes; row: Row }) {
-  const note = changeNote(changes.of(row.id));
+  const note = changeNote(changes.quiet(changes.of(row.id)) ? undefined : changes.of(row.id));
   return note ? <small className="change-note">{note}</small> : null;
 }
 function useMedia(media: string) {
@@ -81,29 +83,41 @@ function levelSource(
   leaving: (id: string) => boolean,
 ): TableSource<Row, SortKey> {
   const client = space.client();
-  const staying = <P extends { entries: File[] }>(page: P) => ({ ...page, entries: page.entries.filter((file) => !leaving(file.id)) });
-  const files = async (sort: Sort) =>
-    staying(await client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
+  const queue = queueOf(space);
+  // What was asked for is drawn here too, as it is on the page's own lists.
+  // Counted before each read is asked, so a change answered since is drawn until the read is as new as it.
+  const staying = <P extends { entries: File[] }>(page: P, by: Sort, asOf: number) => ({
+    ...page,
+    entries: queue.files(folderId, page.entries.filter((file) => !leaving(file.id)), by, asOf, names),
+  });
+  const files = async (sort: Sort, asOf: number) =>
+    staying(await client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }), sort, asOf);
   let sort = initial;
   const after = (kind: 'folders' | 'files', next: string | null) => next && `${kind} ${next}`;
   return {
     async read(query) {
       sort = { key: query.sort ?? 'name', order: query.order };
+      const asOf = space.saveVersion;
       const [folders, first] = await Promise.all([
         client.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
-        files(sort),
+        files(sort, asOf),
       ]);
+      const named = queue.folders(folderId, folders.entries, sort.key === 'name' ? sort.order : 'asc', asOf);
       return folders.next
-        ? { entries: folders.entries, next: after('folders', folders.next), total: null }
-        : { entries: [...folders.entries, ...first.entries], next: after('files', first.next), total: null };
+        ? { entries: named, next: after('folders', folders.next), total: null }
+        : { entries: [...named, ...first.entries], next: after('files', first.next), total: null };
     },
     async follow(cursor) {
       const [kind, next] = [cursor.slice(0, cursor.indexOf(' ')), cursor.slice(cursor.indexOf(' ') + 1)];
+      const asOf = space.saveVersion;
       const page = await client.follow<Row>(next);
-      page.entries = page.entries.filter((row) => !leaving(row.id));
+      page.entries =
+        kind === 'files'
+          ? (queue.files(folderId, (page.entries as File[]).filter((row) => !leaving(row.id)), sort, asOf, names) as Row[])
+          : (queue.folders(folderId, page.entries as never, sort.key === 'name' ? sort.order : 'asc', asOf) as Row[]);
       if (kind === 'files' || page.next)
         return { entries: page.entries, next: after(kind as 'folders' | 'files', page.next), total: null };
-      const first = await files(sort);
+      const first = await files(sort, asOf);
       return { entries: [...page.entries, ...first.entries], next: after('files', first.next), total: null };
     },
   };
@@ -264,7 +278,7 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
   const slug = space.site.slug;
   const openId = panel.target?.space === slug ? panel.target.fileId : null;
   const docs = useMemo<DocSource[]>(
-    () => rows.filter((row) => !isFolder(row)).map((row) => ({ space: slug, fileId: row.id, listed: true })),
+    () => rows.filter((row) => !isFolder(row) && !isPending(row.id)).map((row) => ({ space: slug, fileId: row.id, listed: true })),
     [rows, slug],
   );
   useEffect(() => {
@@ -279,6 +293,8 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
   };
   const openRow = (row: Row, from = rowElement(row.id)) => {
     if (isFolder(row)) return navigate(hrefOf(space, row));
+    // A file that is still on its way has nothing to open yet.
+    if (isPending(row.id)) return;
     const source = { space: slug, fileId: row.id, listed: true };
     panel.open(source, docs.some((d) => d.fileId === row.id) ? docs : [source], from);
   };
@@ -294,26 +310,23 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
   const chosen = new Set(selection);
   // A selected folder takes what is in it along.
   const selected = topmost(
-    selection.flatMap((id) => (leaving(id) ? [] : (known.get(id) ?? []))),
+    selection.flatMap((id) => (leaving(id) || isPending(id) ? [] : (known.get(id) ?? []))),
     known,
   );
   const foldersChosen = selected.some(isFolder);
 
-  const bulk = useBulk(space);
-  const moveTo = async (what: Row[], id: string, path: string) => {
-    const moving = what.filter((row) => parentOf(row) !== id);
-    const left = await bulk.run(moving, 'moved', path || space.site.name, (client, item) =>
-      'folder_id' in item
-        ? client.moveFile({ fileId: item.id, folderId: id })
-        : client.moveFolder({ folderId: item.id, parentId: id }),
-    );
-    if (left) select(left);
+  const queue = queueOf(space);
+  // Each goes at once, one after another to the storage. What is refused is back where it was, and says why.
+  const moveTo = (what: Row[], id: string, path: string) => {
+    for (const row of what) if (parentOf(row) !== id && !isPending(row.id)) void queue.ask(moveItem(row, { id, path }));
+    select([]);
   };
-  const trash = async (what: Row[], seen: Parameters<typeof deleteForGood>[2] = new Map()) => {
-    const left = await bulk.run(what, can.elsewhere ? 'deleted' : 'moved to trash', '', (client, item) =>
-      can.elsewhere ? deleteForGood(client, item, seen) : client.trashFile({ fileId: item.id }),
-    );
-    if (left) select(left);
+  const trash = (what: Row[], seen: Parameters<typeof deleteForGood>[2] = new Map()) => {
+    for (const row of what)
+      void queue.ask(
+        takeAway(row, can.elsewhere ? (client) => deleteForGood(client, row, seen) : (client) => client.trashFile({ fileId: row.id }), !!can.elsewhere),
+      );
+    select([]);
   };
 
   const under = useUnder();
@@ -337,7 +350,7 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
     if (several(row))
       return [
         ...(can.move
-          ? [{ value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, disabled: bulk.busy }]
+          ? [{ value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, }]
           : []),
         ...(can.trash && !(foldersChosen && !can.trashFolder)
           ? [
@@ -347,11 +360,13 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
                   ? `Delete ${selected.length} items${tooMuch ? ` (up to ${most} at once)` : ''}`
                   : `Move ${selected.length} items to trash`,
                 icon: <Trash2 {...icon} />,
-                disabled: bulk.busy || !!tooMuch,
+                disabled: !!tooMuch,
               },
             ]
           : []),
       ];
+    // Not made yet: it can be looked into, and nothing else is done to it.
+    if (isPending(row.id)) return isFolder(row) ? [{ value: 'open', label: 'Open', icon: <FolderOpen {...icon} /> }] : [];
     return [
       { value: 'open', label: 'Open', icon: <FolderOpen {...icon} /> },
       { value: 'tab', label: 'Open in new tab', icon: <ExternalLink {...icon} /> },
@@ -442,7 +457,7 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
     el.doubleClickMs = 0;
     for (const [type, handler] of Object.entries(on)) el.addEventListener(type, handler);
     el.rowRank = (row) => (isFolder(row) ? 0 : 1);
-    el.canExpand = isFolder;
+    el.canExpand = (row) => isFolder(row) && !isPending(row.id);
     el.canDrop = takes;
     el.dragLabel = (rows) => (rows.length === 1 ? rows[0]!.name : `${rows.length} items`);
     el.selection = [];
@@ -481,6 +496,8 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
 
   // The list was read again, or something here was saved: the element reads again, open folders included.
   const saves = useRef(space.saveVersion);
+  const drawing = queueOf(space).signature();
+  const drawn = useRef(drawing);
   const first = useRef(true);
   useEffect(() => {
     if (!started) return;
@@ -490,10 +507,13 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
     }
     const saved = saves.current !== space.saveVersion;
     saves.current = space.saveVersion;
-    if (!saved && served.current === rows) return;
+    // What was asked for is drawn on the folders opened in place too, which only a reload reads again.
+    const drew = drawn.current !== drawing;
+    drawn.current = drawing;
+    if (!saved && !drew && served.current === rows) return;
     const el = table.current;
     if (el) void el.updateComplete.then(() => el.reload());
-  }, [started, rows, space.saveVersion]);
+  }, [started, rows, space.saveVersion, drawing]);
 
   const failed = !!(folders.error || files.error);
   const bar = pick && selected.length >= (touch || ticked ? 1 : 2);
@@ -524,37 +544,23 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
           <p slot="empty">{failed ? '' : emptyText}</p>
         </sub-entity-table>
       )}
-      {(bar || bulk.status) && (
+      {bar && (
         <div className="selection-bar" ref={under}>
-          {bar && !bulk.busy && (
-            <>
-              <strong>{selected.length} selected</strong>
-              {can.move && (
-                <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
-                  Move
-                </wa-button>
-              )}
-              {can.trash && (
-                <wa-button
-                  size="small"
-                  disabled={!!tooMuch || undefined}
-                  onClick={() => setMany({ mode: 'trash', items: selected })}
-                >
-                  {trashLabel(can)}
-                </wa-button>
-              )}
-              <wa-button size="small" appearance="plain" onClick={() => select([])}>
-                Clear selection
-              </wa-button>
-              {tooMuch && <small>{tooMuch}</small>}
-            </>
-          )}
-          <span role="status">{bulk.status}</span>
-          {bulk.status && !bulk.busy && (
-            <wa-button size="small" appearance="plain" onClick={bulk.dismiss}>
-              Dismiss
+          <strong>{selected.length} selected</strong>
+          {can.move && (
+            <wa-button size="small" onClick={() => setMany({ mode: 'move', items: selected })}>
+              Move
             </wa-button>
           )}
+          {can.trash && (
+            <wa-button size="small" disabled={!!tooMuch || undefined} onClick={() => setMany({ mode: 'trash', items: selected })}>
+              {trashLabel(can)}
+            </wa-button>
+          )}
+          <wa-button size="small" appearance="plain" onClick={() => select([])}>
+            Clear selection
+          </wa-button>
+          {tooMuch && <small>{tooMuch}</small>}
         </div>
       )}
       {[...cells.entries()].map(([slot, { cell, column, row }]) =>
@@ -570,12 +576,20 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
                   </span>
                 </Link>
               ) : (
-                <DocLink space={space} source={{ fileId: row.id, listed: true }} sources={docs} current={row.id === openId}>
-                  <DocumentIcon name={row.name} />
-                  <Names file={row}>
-                    <ChangeNote changes={changes} row={row} />
-                  </Names>
-                </DocLink>
+                isPending(row.id) ? (
+                  // On its way: shown where it will be, and opened once it is there.
+                  <span className="pending-file" data-pending>
+                    <DocumentIcon name={row.name} />
+                    <Names file={row} />
+                  </span>
+                ) : (
+                  <DocLink space={space} source={{ fileId: row.id, listed: true }} sources={docs} current={row.id === openId}>
+                    <DocumentIcon name={row.name} />
+                    <Names file={row}>
+                      <ChangeNote changes={changes} row={row} />
+                    </Names>
+                  </DocLink>
+                )
               )}
             </div>
           ) : column === 'modified' ? (
@@ -583,14 +597,16 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
               {'updated_at' in row && !isFolder(row) ? displayDate(row.updated_at) : ''}
             </span>
           ) : (
-            <Menu
-              items={menuFor(row)}
-              appearance="plain"
-              onSelect={(action, trigger) => act(action, row, trigger)}
-            >
-              <MoreHorizontal {...icon} />
-              <span className="sr-only">Actions for {row.name}</span>
-            </Menu>
+            menuFor(row).length > 0 && (
+              <Menu
+                items={menuFor(row)}
+                appearance="plain"
+                onSelect={(action, trigger) => act(action, row, trigger)}
+              >
+                <MoreHorizontal {...icon} />
+                <span className="sr-only">Actions for {row.name}</span>
+              </Menu>
+            )
           ),
           cell,
           slot,

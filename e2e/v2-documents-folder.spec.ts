@@ -350,7 +350,7 @@ test.describe('Review follow-ups', () => {
     await expect(button).toBeFocused();
   });
 
-  test('a panel does not close while its write is on its way', async ({ page }) => {
+  test('a folder is on the list at once, while its write is on its way', async ({ page }) => {
     let release!: () => void;
     const hold = new Promise<void>((resolve) => (release = resolve));
     const log = await mockDrive(page, { hold });
@@ -360,12 +360,10 @@ test.describe('Review follow-ups', () => {
     const dialog = page.getByRole('dialog', { name: 'New folder' });
     await dialog.getByLabel('Folder name').fill('Receipts');
     await dialog.getByRole('button', { name: 'Create folder' }).click();
-    await page.keyboard.press('Escape');
-    await dialog.getByRole('button', { name: 'Close' }).click();
-    await expect(dialog).toBeVisible();
-    release();
     await expect(dialog).toBeHidden();
-    expect(log.writes.join('\n')).toContain('Receipts');
+    await expect(page.locator('.item-name').getByRole('link', { name: /Receipts/ })).toBeVisible();
+    release();
+    await expect.poll(() => log.writes.join('\n')).toContain('Receipts');
   });
 });
 

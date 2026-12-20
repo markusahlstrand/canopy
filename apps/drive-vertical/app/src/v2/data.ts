@@ -14,7 +14,21 @@ export const useActive = () => useContext(Active);
 /** Every space the person can read, whatever the sidebar shows. For looking something up, not for listing. */
 export const AllSpaces = createContext<Space[]>([]);
 
-export type Change = { key: string; id: string; title: string; error?: string; refusal?: number };
+export type Change = {
+  key: string;
+  id: string;
+  title: string;
+  error?: string;
+  refusal?: number;
+  /** A refusal is shown as the server worded it, a conflict included. */
+  says?: boolean;
+};
+/** Something drawn over what a read answered: what is being saved, as if it had been. Returns `data` itself when nothing applies. */
+export type Layer = {
+  /** Changes whenever what the layer draws does. */
+  signature(): string;
+  apply(query: ReadOf<unknown>, data: unknown, asOf: number | undefined): unknown;
+};
 /** What a read answers when the person may not make it, rather than that it went wrong. */
 export const REFUSED = 'Access refused';
 export type Result<T> = {
@@ -54,14 +68,29 @@ export class Space {
   private saves = 0;
   private version = 0;
   private listeners = new Set<() => void>();
-  private queues = new Map<string, { pending: ReadonlyMap<string, Change> }>();
+  private queues = new Map<string, { pending: ReadonlyMap<string, Change>; quiet?: boolean }>();
+  private layers: Layer[] = [];
   viewer?: string;
   /** Its file source needs a person to sign in again, as last read by any section. */
   needsSignIn = false;
   get unsaved() {
     return [...this.queues.values()].some((q) => q.pending.size);
   }
-  queue<Q extends { pending: ReadonlyMap<string, Change> }>(name: string, make: () => Q): Q {
+  /** Leaving would lose something, or something needs a person: a change that failed always does, one that is on its way only when its queue is not quiet. */
+  get lingering() {
+    return [...this.queues.values()].some((q) => (q.quiet ? [...q.pending.values()].some((c) => c.error) : q.pending.size));
+  }
+  draw(layer: Layer) {
+    this.layers.push(layer);
+  }
+  /** What the reads answered, with what is being saved drawn over it. */
+  drawn<T>(query: ReadOf<T>, data: T, asOf?: number): T {
+    return this.layers.reduce((now, layer) => layer.apply(query as ReadOf<unknown>, now, asOf) as T, data);
+  }
+  layerSignature() {
+    return this.layers.map((layer) => layer.signature()).join('|');
+  }
+  queue<Q extends { pending: ReadonlyMap<string, Change>; quiet?: boolean }>(name: string, make: () => Q): Q {
     if (!this.queues.has(name)) this.queues.set(name, make());
     return this.queues.get(name) as Q;
   }
@@ -228,6 +257,7 @@ export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
   const active = useActive();
   const asked = JSON.stringify([query, pages]);
   const key = JSON.stringify([spaces.map((s) => s.site.slug), asked]);
+  const shown = useRef(new WeakMap<Result<T>, { signature: string; out: Result<T> }>());
   // Showing more or fewer spaces asks the same of the ones that stay, so their answers stay too.
   const last = useRef<{ asked: string; results: Result<T>[] }>(undefined);
   const results = useMemo<Result<T>[]>(() => {
@@ -272,7 +302,18 @@ export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
       stop.forEach((f) => f());
     };
   }, [results, active]);
-  return results.map(unlessLost);
+  // What is being saved is drawn over each answer, once for as long as neither changes. Not over what
+  // was lost: that has no data left to draw over.
+  return results.map(unlessLost).map((result) => {
+    if (result.data === undefined) return result;
+    const signature = result.space.layerSignature?.() ?? '';
+    const hit = shown.current.get(result);
+    if (hit?.signature === signature) return hit.out;
+    const data = result.space.drawn?.(query, result.data, result.asOf) ?? result.data;
+    const out = data === result.data ? result : { ...result, data };
+    shown.current.set(result, { signature, out });
+    return out;
+  });
 }
 /**
  * Also where nobody is looking: a section kept behind another must not bring back what was lost.
@@ -338,7 +379,9 @@ export class Queue<C extends Change> {
         error: !refusal
           ? retryMessage
           : status === 409
-            ? 'Changed elsewhere. Discard and reopen to edit.'
+            ? change.says
+              ? (error instanceof Error && error.message) || 'The server refused this change.'
+              : 'Changed elsewhere. Discard and reopen to edit.'
             : (error instanceof Error && error.message) || 'The server refused this change.',
       });
     } finally {

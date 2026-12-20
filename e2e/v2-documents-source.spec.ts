@@ -68,14 +68,18 @@ test('a new folder the storage has to make first shows once it has', async ({ pa
   expect(log.writes).toEqual(['POST /api/folders/docs/folders {"name":"2027"}']);
 });
 
-test('a name that is taken is refused in the dialog, where another can be typed', async ({ page }) => {
+test('a name that is taken is refused, and another can be picked', async ({ page }) => {
   await mockDrive(page, { source: storage, refuse: ['f4'] });
   await open(page);
   await menu(page, 'Budget.xlsx');
   await choose(page, 'Rename');
   await dialog(page).getByLabel('Name').fill('Garden sketch.png');
   await dialog(page).getByRole('button', { name: 'Save name' }).click();
-  await expect(dialog(page).getByRole('alert')).toContainText('You may not change this');
+  // Put back as it was, with the reason, and the name that was typed offered again.
+  const note = page.locator('.corner-note', { hasText: 'was not renamed' });
+  await expect(note).toContainText('You may not change this');
+  await expect(page.getByRole('row', { name: /Budget/ })).toBeVisible();
+  await note.getByRole('button', { name: 'Pick another name' }).click();
   await expect(dialog(page).getByLabel('Name')).toHaveValue('Garden sketch.png');
   await expect(dialog(page).getByLabel('Name')).toBeEnabled();
 });
@@ -177,8 +181,8 @@ test.describe('Limits are the source’s own, and shown first', () => {
     await bar(page).getByRole('button', { name: 'Delete' }).click();
     await expect(dialog(page)).toContainText('Delete 20 items from the storage');
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect(bar(page)).toContainText('Asked the storage for 20 items to be deleted.');
-    expect(log.writes).toHaveLength(20);
+    await expect(dialog(page)).toHaveCount(0);
+    await expect.poll(() => log.writes).toHaveLength(20);
   });
 });
 
@@ -418,8 +422,8 @@ test.describe('Ticking rows', () => {
     await expect(dialog(page)).toContainText('can’t be restored from Canopy’s trash');
     expect(log.writes).toEqual([]);
     await dialog(page).getByRole('button', { name: 'Delete from the storage' }).click();
-    await expect(bar(page)).toContainText('Asked the storage for 2 items to be deleted.');
-    expect([...log.writes].sort()).toEqual(['DELETE /api/files/f2?confirm=delete-for-good ', 'DELETE /api/files/f4?confirm=delete-for-good ']);
+    await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
+    await expect.poll(() => [...log.writes].sort()).toEqual(['DELETE /api/files/f2?confirm=delete-for-good ', 'DELETE /api/files/f4?confirm=delete-for-good ']);
   });
 
   test('a ticked folder too big to move says so, and nothing is asked', async ({ page }) => {
