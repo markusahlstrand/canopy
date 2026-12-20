@@ -1,4 +1,4 @@
-import { expect, test, type Page, type Route } from '@playwright/test';
+import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { mockDrive, sampleFiles, type Mock } from './documents-mock';
 
 /** Invented data. `docs` (Invoices) holds a folder `y26` (2026), which holds the sample files, and an empty one. */
@@ -18,6 +18,12 @@ async function setup(page: Page, more: Partial<Mock> = {}) {
     me: 'ada',
     /** Holds the reads of what is on screen. */
     reads: undefined as Promise<void> | undefined,
+    /** Holds only what a folder lists; the folder itself is answered. */
+    lists: undefined as Promise<void> | undefined,
+    listStatus: 0,
+    readStatus: 0,
+    /** How held reads asked from now on are answered. The ones already on their way keep theirs. */
+    next: 0,
     /** Holds the space's word on who reads it. */
     changes: undefined as Promise<void> | undefined,
     sessionStatus: 0,
@@ -45,8 +51,11 @@ async function setup(page: Page, more: Partial<Mock> = {}) {
     return status ? refuse(r, status) : r.fulfill({ json }).catch(() => {});
   });
   await page.route('**/api/reads', async (r) => {
+    const listing = /drive\/list-folder/.test(r.request().postData() ?? '');
+    const judged = state.reads || (listing && state.lists) ? state.next : 0;
     await state.reads;
-    const status = state.sessionStatus || state.spaceStatus;
+    if (listing) await state.lists;
+    const status = judged || state.sessionStatus || state.spaceStatus || state.readStatus || (listing && state.listStatus);
     return status ? refuse(r, status) : r.fallback().catch(() => {});
   });
   await page.route('**/api/me', (r) =>
@@ -231,6 +240,123 @@ test.describe('What is on screen from the copy goes', () => {
     await expect(roof(page)).toHaveCount(0);
     await expect.poll(() => kept(page)).toBe(0);
   });
+
+  /** A folder whose 120 files are drawn from the copy while reads are held: all of them, or only its list's once the folder has answered. */
+  async function listed(page: Page, what: 'folder' | 'list' | 'more') {
+    const { state } = await setup(page);
+    state.mock.files!.y26 = Array.from({ length: 120 }, (_, i) => ({ id: 'n' + i, name: `Note ${String(i).padStart(3, '0')}.txt`, updated_at: '2026-06-01T12:00:00Z' }));
+    await open(page, 'docs');
+    await expect.poll(() => kept(page)).toBe(121);
+    const { held, open: answer } = gate();
+    state[what === 'folder' ? 'reads' : 'lists'] = held;
+    await link(page, '2026').click();
+    await expect(link(page, 'Note 000')).toBeVisible();
+    // Only the folder's own answer says what may be added.
+    if (what !== 'folder') await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+    if (what === 'more')
+      await expect(async () => {
+        await page.locator('sub-entity-table a').last().scrollIntoViewIfNeeded();
+        await expect(link(page, 'Note 060')).toHaveCount(1, { timeout: 500 });
+      }).toPass();
+    return { state, answer };
+  }
+  /** Another tab of this browser, where the space or the session is lost. */
+  async function lose(context: BrowserContext, how: 'refused' | 'signed out' | 'another login') {
+    const other = await context.newPage();
+    const { state } = await setup(other);
+    if (how === 'refused') state.spaceStatus = 403;
+    if (how === 'another login') state.me = 'bo';
+    await other.goto('/v2/documents?space=home&folder=y26');
+    if (how !== 'signed out') return;
+    await expect(roof(other)).toBeVisible();
+    await other.locator('sub-user-menu').first().evaluate((el) => el.dispatchEvent(new CustomEvent('sub-sign-out', { cancelable: true })));
+  }
+  /** Whether a name of the copy is on the page at any moment from now on, however briefly. */
+  const watchFor = (page: Page, names: string[]) =>
+    page.evaluate((names) => {
+      const seen = () => {
+        const name = names.find((name) => document.body.textContent!.includes(name));
+        if (name) (window as any).seenAgain = name;
+      };
+      new MutationObserver(seen).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+      seen();
+    }, names);
+  const held = { folder: 'all its reads are', list: 'the read of its list is', more: 'the read of more of its list is' };
+  for (const how of ['refused', 'signed out', 'another login'] as const)
+    for (const where of ['this tab', 'a tab already open'] as const)
+      for (const what of ['folder', 'list', 'more'] as const)
+        test(`${how}, in ${where}, while ${held[what]} held: gone at once, and not back with the late answer`, async ({ page, context }) => {
+          const { state, answer } = await listed(page, what);
+          // What was asked before is still answered with the names, only too late. What is asked from now on is refused.
+          state.next = how === 'signed out' ? 401 : 403;
+          if (where === 'a tab already open') {
+            // The session is the browser's, so it has ended for this tab too: it goes to the sign-in page.
+            if (how === 'signed out') state.sessionStatus = 401;
+            await lose(context, how);
+          } else if (how === 'refused') {
+            state.spaceStatus = 403;
+            await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+          } else if (how === 'signed out') {
+            // Leaves the page open, where late answers can still reach it.
+            await page.evaluate(() => (window as any).navigation.addEventListener('navigate', (e: Event) => e.preventDefault()));
+            await page.locator('sub-user-menu').first().evaluate((el) => el.dispatchEvent(new CustomEvent('sub-sign-out', { cancelable: true })));
+          } else {
+            // Signing in as someone else loads the page anew. This one may not read the space.
+            state.me = 'bo';
+            state.spaceStatus = 403;
+            await page.reload();
+          }
+          await expect(link(page, 'Note ')).toHaveCount(0);
+          // Where the folder itself had been answered, its own name is not from the copy.
+          const names = what === 'folder' ? ['Note 0', '2026', 'Invoices'] : ['Note 0'];
+          for (const name of names) await expect(page.locator('body')).not.toContainText(name);
+          await watchFor(page, names);
+          answer();
+          await page.waitForTimeout(600);
+          expect(await page.evaluate(() => (window as any).seenAgain)).toBeUndefined();
+          await expect(link(page, 'Note ')).toHaveCount(0);
+        });
+  test('also when the list cannot be read: that is said, and Refresh brings it back', async ({ page, context }) => {
+    const { state, answer } = await listed(page, 'more');
+    state.listStatus = 500;
+    answer();
+    const refresh = page.getByRole('button', { name: 'Refresh' }).first();
+    await expect(refresh).toBeVisible();
+    // Nothing was refused, so what the copy said is still there.
+    await expect(link(page, 'Note 000')).toHaveCount(1);
+    await lose(context, 'refused');
+    await expect(link(page, 'Note ')).toHaveCount(0);
+    await expect(refresh).toBeVisible();
+    // Still so once the reads that the loss asked for have failed as well.
+    await page.waitForTimeout(500);
+    await expect(refresh).toBeVisible();
+    await expect(link(page, 'Note ')).toHaveCount(0);
+    state.listStatus = 0;
+    await refresh.click();
+    await expect(link(page, 'Note 000')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Refresh' })).toHaveCount(0);
+  });
+  test('also when nothing of the folder can be read: that is said, and Refresh brings it back', async ({ page, context }) => {
+    const { state } = await setup(page);
+    await open(page, 'docs');
+    await ready(page, state);
+    const { held, open: answer } = gate();
+    state.reads = held;
+    await link(page, '2026').click();
+    await expect(roof(page)).toBeVisible();
+    state.readStatus = 500;
+    answer();
+    const refresh = page.getByRole('button', { name: 'Refresh' }).first();
+    await expect(refresh).toBeVisible();
+    await expect(roof(page)).toBeVisible();
+    await lose(context, 'refused');
+    await expect(roof(page)).toHaveCount(0);
+    await page.waitForTimeout(500);
+    await expect(refresh).toBeVisible();
+    state.readStatus = 0;
+    await refresh.click();
+    await expect(roof(page)).toBeVisible();
+  });
   test('when someone else signs in in another tab', async ({ page, context }) => {
     await drawn(page);
     const other = await context.newPage();
@@ -250,6 +376,50 @@ test.describe('What is on screen from the copy goes', () => {
     await expect(roof(page)).toHaveCount(0);
     await expect.poll(() => kept(page).catch(() => -1)).toBeLessThanOrEqual(0);
   });
+});
+
+test('who has access waits for the space to say who manages the folder', async ({ page }) => {
+  const { state } = await setup(page);
+  await open(page, 'docs');
+  await ready(page, state);
+  const { held, open: answer } = gate();
+  state.reads = held;
+  await link(page, '2026').click();
+  await page.getByRole('button', { name: 'Actions for 2026' }).click();
+  await page.getByRole('menuitem', { name: 'Who has access?' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Who has access?' });
+  await expect(dialog.getByText('Loading folder grants…')).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(dialog.getByText(/Only managers/)).toHaveCount(0);
+  answer();
+  await expect(dialog.getByText(/^Direct on/)).toBeVisible();
+  await expect(dialog.getByText(/^Inherited from/)).toBeVisible();
+  await expect(dialog.getByText('Loading folder grants…')).toHaveCount(0);
+  await expect(dialog.getByText(/Only managers/)).toHaveCount(0);
+});
+
+test('a folder opened right after a save is drawn once the copy has heard of it', async ({ page }) => {
+  const { state } = await setup(page);
+  await open(page, 'docs');
+  await ready(page, state);
+  const { held, open: hear } = gate();
+  state.changes = held;
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'New folder' }).click();
+  const dialog = page.getByRole('dialog', { name: 'New folder' });
+  await dialog.getByRole('textbox').fill('2028');
+  const asked = state.asked;
+  state.reads = never;
+  await page.keyboard.press('Enter');
+  await expect.poll(() => state.asked).toBeGreaterThan(asked);
+  await expect(dialog).toHaveCount(0);
+  await link(page, '2026').click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('2026');
+  // Long enough for the copy to have been drawn, had it been used.
+  await page.waitForTimeout(500);
+  await expect(roof(page)).toHaveCount(0);
+  hear();
+  await expect(roof(page)).toBeVisible();
 });
 
 test('without storage, Documents works as before', async ({ page }) => {

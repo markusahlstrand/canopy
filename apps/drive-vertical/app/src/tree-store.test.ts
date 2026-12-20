@@ -216,6 +216,18 @@ describe('following it', () => {
     await forgetFolder('home', 'a');
     expect(await treeFolder('home', 'a')).toBeNull();
   });
+
+  it('orders names as the server does, also where JavaScript would not', async () => {
+    await openTree('ada', ['home']);
+    const space = server('ada@home', 500);
+    const all = ['\u{1F600}.txt', '\uFF21.txt', '\uE000', 'a', 'ab', 'B', '\u00e5', '\u{1F600}', '\u{20000}', '\uFFFD'];
+    all.forEach((name, i) => space.file('f' + i, name));
+    await followTree('home', space.read);
+    // SQLite compares the UTF-8 bytes.
+    const bytes = [...all].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+    const order = async (order: 'asc' | 'desc') => (await cached('home', reads.listFolder({ folderId: 'root', order }), 1))?.data.map((f) => f.name);
+    expect([await order('asc'), await order('desc')]).toEqual([bytes, [...bytes].reverse()]);
+  });
 });
 
 describe('shown only when the server has said so', () => {

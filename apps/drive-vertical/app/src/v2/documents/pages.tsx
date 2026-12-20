@@ -1,20 +1,23 @@
 import { useState, type ReactNode } from 'react';
 import type { ReadOf } from '@substrat-run/app-client';
-import { useRead, type Space } from '../data';
+import { unlessLost, useRead, type Result, type Space } from '../data';
 import { Loading, ReadError } from '../ui';
 
 /**
  * A paged read, live, as deep as has been asked for. The rows already read stay while the next page loads,
- * and when that page cannot be read.
+ * and when that page cannot be read. Not those of this browser's copy, once it was taken away.
  */
 export function usePaged<T>(space: Space, query: ReadOf<T[]>) {
   const key = JSON.stringify(query);
-  const [state, set] = useState<{ key: string; depth: number; previous?: T[] }>({ key, depth: 1 });
+  const [state, set] = useState<{ key: string; depth: number; previous?: Result<T[]> }>({ key, depth: 1 });
   // Another question starts from its first page.
   const page = state.key === key ? state : { key, depth: 1, previous: undefined };
-  const { data, loading, error, denied, hasMore, asOf } = useRead(space, query, page.depth);
-  const rows = data ?? (loading || (error && !denied) ? page.previous : undefined);
-  const paging = loading && page.previous !== undefined;
+  const result = useRead(space, query, page.depth);
+  const { data, loading, error, denied, hasMore, asOf } = result;
+  const before = page.previous && unlessLost(page.previous);
+  const shown = data === undefined && (loading || (error && !denied)) ? before : result;
+  const rows = shown?.data;
+  const paging = loading && before?.data !== undefined;
   return {
     rows,
     loading: loading && !paging,
@@ -22,8 +25,10 @@ export function usePaged<T>(space: Space, query: ReadOf<T[]>) {
     error,
     hasMore: paging || (!!hasMore && !error),
     asOf,
+    /** As `Result.cached`, for the rows. */
+    cached: shown?.cached,
     more: () => {
-      if (!loading) set({ key, depth: page.depth + 1, previous: data });
+      if (!loading) set({ key, depth: page.depth + 1, previous: result });
     },
   };
 }

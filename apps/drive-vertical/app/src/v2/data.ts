@@ -81,7 +81,7 @@ export class Space {
         this.losses++;
         // What was drawn from the copy is gone; let the space say for itself.
         this.refresh();
-      }
+      } else this.redraw();
       this.emit();
     });
   }
@@ -109,6 +109,13 @@ export class Space {
   get behind() {
     return this.saves !== this.caught;
   }
+  private waiting = new Set<() => void>();
+  /** Told when this browser's copy may have more to show than when it was last asked. */
+  onCopy(fn: () => void) {
+    this.waiting.add(fn);
+    return () => void this.waiting.delete(fn);
+  }
+  private redraw = () => this.waiting.forEach((fn) => fn());
   /** Bring this browser's copy of the folders and files up to date, behind what is on screen. */
   follow = async () => {
     this.followed = Date.now();
@@ -121,7 +128,11 @@ export class Space {
       return first ?? this.client().changes({ limit: 100, after });
     };
     const tree = (after: string | null) => this.client().listTree(after ? { after } : {});
-    if (await followTree(slug, { tree, changes })) this.caught = Math.max(this.caught, saves);
+    if (!(await followTree(slug, { tree, changes }))) return;
+    const { behind } = this;
+    this.caught = Math.max(this.caught, saves);
+    // A folder opened since the save was not drawn from the copy.
+    if (behind && !this.behind) this.redraw();
   };
   private refused(status: number, query: ReadOf<unknown>) {
     // Refused something else, the person may still read the folders: the feed says.
@@ -132,7 +143,8 @@ export class Space {
   }
 
   // Only one read in flight per source. A save invalidates even a response
-  // already on its way, including its token.
+  // already on its way, including its token. So does losing the space: what was
+  // asked before that may answer for a person who can no longer read it.
   watch<T>(query: ReadOf<T>, land: (value: Result<T>) => void, pages = 1) {
     let data: T | undefined;
     let hasMore = false,
@@ -151,11 +163,12 @@ export class Space {
       busy = true;
       do {
         again = false;
-        const before = this.saves;
+        const before = this.saves,
+          { losses } = this;
         try {
           const result = await live.read({ pages, have: before === tokenForSave ? token : undefined });
           if (stopped) return;
-          if (before !== this.saves) {
+          if (before !== this.saves || losses !== this.losses) {
             again = true;
             continue;
           }
@@ -251,19 +264,24 @@ export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
       }, () => {});
     };
     results.forEach((_, i) => draw(i));
-    // The space may only now have said that this person still reads it.
-    const off = onTree((slug, lost) => lost || results.forEach((r, i) => r.space.site.slug === slug && draw(i)));
+    // The space may only now have said that this person still reads it, or the copy have heard of a save.
+    const off = isTree(query) ? results.map((r, i) => r.space.onCopy(() => draw(i))) : [];
     return () => {
       stopped = true;
-      off();
+      off.forEach((f) => f());
       stop.forEach((f) => f());
     };
   }, [results, active]);
   return results.map(unlessLost);
 }
-/** Also where nobody is looking: a section kept behind another must not bring back what was lost. */
-const unlessLost = <T,>(result: Result<T>): Result<T> =>
-  result.cached === undefined || result.cached === result.space.losses ? result : { space: result.space, loading: true };
+/**
+ * Also where nobody is looking: a section kept behind another must not bring back what was lost.
+ * That the space could not be read meanwhile still is so, and is still said.
+ */
+export const unlessLost = <T,>(result: Result<T>): Result<T> => {
+  const { space, cached, error, asOf } = result;
+  return cached === undefined || cached === space.losses ? result : { space, error, asOf, loading: !error };
+};
 export function useRead<T>(space: Space, query: ReadOf<T>, pages = 1) {
   return useReads([space], query, pages)[0]!;
 }

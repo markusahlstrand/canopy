@@ -16,6 +16,18 @@ function look(slug: string, id: string) {
   return found;
 }
 
+/** Text as the server's SQLite orders it: by code point, where JavaScript goes by UTF-16 unit and puts an emoji too early. */
+function compare(a: string, b: string) {
+  const end = Math.min(a.length, b.length);
+  for (let i = 0; i < end; i++) {
+    const x = a.charCodeAt(i), y = b.charCodeAt(i);
+    if (x === y) continue;
+    const pair = (unit: number) => unit >= 0xd800 && unit <= 0xdfff;
+    return pair(x) === pair(y) ? x - y : pair(x) ? 1 : -1;
+  }
+  return a.length - b.length;
+}
+
 /** What the copy says to a read, shaped as the server's answer, or nothing where it does not know. */
 export async function cached<T>(slug: string, query: ReadOf<T>, pages: number): Promise<{ data: T; hasMore: boolean } | undefined> {
   const { folderId, limit = 50, sort = 'name', order = 'asc', names } = query.input as Asked;
@@ -31,6 +43,6 @@ export async function cached<T>(slug: string, query: ReadOf<T>, pages: number): 
       ? contents.folders.map((row) => ({ row, key: row.name }))
       : contents.files.map((row) => ({ row, key: sort === 'updated_at' ? row.updated_at : names ? shownName(row, names) : row.name }));
   const way = order === 'desc' ? -1 : 1;
-  keyed.sort((a, b) => (a.key < b.key ? -way : a.key > b.key ? way : a.row.id < b.row.id ? -way : way));
+  keyed.sort((a, b) => way * (compare(a.key, b.key) || compare(a.row.id, b.row.id)));
   return { data: keyed.slice(0, limit * pages).map(({ row }) => row) as T, hasMore: keyed.length > limit * pages };
 }

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
@@ -117,21 +117,26 @@ function levelSource(
  * The open folder's rows are the live reads v2 has, and the element is served from them a page at a time.
  * A folder opened in place is read directly, and read again whenever the list is.
  */
-export function List({
-  space,
-  folderId,
-  label,
-  can,
-  changes,
-  emptyText,
-}: {
+export function List(props: ListProps) {
+  // The element, the selection and an open dialog hold rows of their own. Where those came from this
+  // browser's copy and it was taken away, the list starts over without them.
+  const copy = useRef<number>(undefined);
+  const round = useRef(0);
+  if (copy.current !== undefined && copy.current !== props.space.losses) {
+    copy.current = undefined;
+    round.current++;
+  }
+  return <Level key={round.current} {...props} copy={copy} />;
+}
+type ListProps = {
   space: Space;
   folderId: string;
   label: string;
   can: Abilities;
   changes: Changes;
   emptyText: string;
-}) {
+};
+function Level({ space, folderId, label, can, changes, emptyText, copy }: ListProps & { copy: RefObject<number | undefined> }) {
   const table = useRef<Table>(null);
   const names = useContext(NameModeContext);
   const touch = useMedia('(pointer: coarse)');
@@ -142,6 +147,10 @@ export function List({
     reads.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
   );
   const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
+  const fromCopy = folders.cached ?? files.cached;
+  useLayoutEffect(() => {
+    copy.current = fromCopy;
+  }, [fromCopy]);
   // A file on its way out is off the list at once, and back if it is kept after all.
   const undo = useUndo();
   const leaving = (id: string) => undo.hidden(space, id) || changes.leaving(id);
