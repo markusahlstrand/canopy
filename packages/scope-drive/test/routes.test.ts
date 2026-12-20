@@ -75,6 +75,7 @@ describe('the derived route table', () => {
       'GET /api/tasks',
       'GET /api/tasks/:taskId',
       'GET /api/trash',
+      'GET /api/tree',
       'PATCH /api/events/:eventId',
       'PATCH /api/files/:fileId',
       'PATCH /api/files/:fileId/details',

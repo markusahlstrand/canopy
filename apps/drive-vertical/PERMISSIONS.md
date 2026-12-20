@@ -158,6 +158,7 @@ shapes.
 | `drive/list-suggestions` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-tasks` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-trash` | `drive:read` | each row, by a proof walk: Returns only trashed files the caller may read | `@canopy/scope-drive` |
+| `drive/list-tree` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/mail-access` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/manage-address-aliases` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/merge-graph-entities` | `drive:write` | the scope | `@canopy/scope-drive` |

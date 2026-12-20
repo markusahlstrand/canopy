@@ -9,7 +9,7 @@ import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
-import { Active, AllSpaces, Space, type SectionProps } from './data';
+import { Active, AllSpaces, askEarly, Space, type SectionProps } from './data';
 import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
@@ -18,6 +18,7 @@ import { PageGuard } from './page-guard';
 import { fetched } from '../updated';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
+import { clearTree, lapse, openTree } from '../tree-store';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
@@ -41,12 +42,22 @@ const sections = {
   settings: () => import('./settings'),
 };
 const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(fetched(load))] as const);
+/** Sections whose code is here. Drawn through `lazy`, one would show its waiting state first, and React keeps that up for 300 ms. */
+const here = new Map<string, ComponentType<SectionProps>>();
+function Loaded({ section, Waiting, ...props }: SectionProps & { section: string; Waiting: ComponentType<SectionProps> }) {
+  // Chosen once: another component in its place would start the section over.
+  const [Section] = useState<ComponentType<SectionProps>>(() => here.get(section) ?? Waiting);
+  return <Section {...props} />;
+}
 // What people look for when they mean Connections.
 const ALSO: Record<string, string[]> = {
   connections: ['Connect', 'Data sources', 'GitHub', 'Slack', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS'],
 };
 const places = Array.from(titles, ([path, label]) => ({ path, label, also: ALSO[path] }));
 type Login = Awaited<ReturnType<typeof whoami>>;
+
+/** This browser's copy of the folders, once it is this person's. Nothing waits for it, and nothing of it is shown before the space has answered. */
+let copy: Promise<unknown> = Promise.resolve();
 
 function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const signingOut = useRef(false);
@@ -70,6 +81,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   useSyncExternalStore(watch, () => spaces.map((s) => s.revision()).join(','));
   useEffect(() => {
     for (const space of spaces) {
+      void copy.then(space.follow);
       // "current" follows the v1 site selection, while login uses the hostname default.
       void whoami(space.site.slug).then(
         (me) => {
@@ -80,6 +92,18 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
       );
     }
     const refresh = () => setDay(today());
+    // What others changed while nobody looked, and whether the person may still see it.
+    const seen = () => {
+      if (document.visibilityState === 'visible') spaces.forEach((space) => void space.follow());
+    };
+    // A page the browser had put away heard nothing of a sign-out.
+    const back = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      lapse();
+      seen();
+    };
+    document.addEventListener('visibilitychange', seen);
+    addEventListener('pageshow', back);
     const timer = setInterval(refresh, 60000);
     document.addEventListener('visibilitychange', refresh);
     const off = onMirrorLogout(() => {
@@ -88,7 +112,8 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     return () => {
       off();
       clearInterval(timer);
-
+      document.removeEventListener('visibilitychange', seen);
+      removeEventListener('pageshow', back);
       document.removeEventListener('visibilitychange', refresh);
       spaces.forEach((s) => s.close());
     };
@@ -187,7 +212,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                 <RouteContext.Provider value={saved}>
                   <PageGuard active={page === name} resetKey={saved.href} waiting={<SectionLoading section={name} />}>
                     <Suspense fallback={<SectionLoading section={name} />}>
-                      <Section visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
+                      <Loaded section={name} Waiting={Section} visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
                     </Suspense>
                   </PageGuard>
                 </RouteContext.Provider>
@@ -227,11 +252,14 @@ if (still && getComputedStyle(still).opacity !== '0') handOver();
 const root = createRoot(document.getElementById('root')!);
 root.render(<Opening />);
 // The section is wanted whoever signs in, so its code need not wait for that.
-const { section } = readLocation();
-if (titles.has(section)) sections[section as keyof typeof sections]().catch(() => {});
+const { section, query } = readLocation();
+if (titles.has(section)) sections[section as keyof typeof sections]().then((module) => void here.set(section, module.default), () => {});
+const opened = query.get('space');
+if (section === 'documents' && opened) void askEarly(opened).catch(() => {});
 whoami(null)
   .then(async (login) => {
     const sites = await listSites();
+    copy = openTree(login.user?.email ?? login.principal ?? '', sites.map((site) => site.slug)).catch(() => {});
     const spaces = sites.map((site) => new Space(site));
     // Around the frame as well, so a failure outside a section still leaves words and a button.
     root.render(
@@ -240,7 +268,8 @@ whoami(null)
       </PageGuard>,
     );
   })
-  .catch((error) =>
+  .catch((error) => {
+    if (error.status === 401) void clearTree().catch(() => {});
     root.render(
       <main className="stopped">
         <img src="/favicon.svg" width="48" height="48" alt="" />
@@ -254,5 +283,5 @@ whoami(null)
           </p>
         )}
       </main>,
-    ),
-  );
+    );
+  });
