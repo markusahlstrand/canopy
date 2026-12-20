@@ -7,6 +7,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import { changes, type DriveChange, type DriveChanges, type DriveFile, type DriveFolder } from './api';
 import { clearOfflineContent, resumeOfflineContent } from './offline-content';
 import { clearSchedule } from './schedule-store';
+import { clearTree } from './tree-store';
 
 interface SavedFile extends DriveFile { principal: string }
 interface SavedFolder extends DriveFolder { principal: string }
@@ -67,8 +68,8 @@ export interface MirrorStore {
   folder(principal: string, folderId: string): Promise<{ files: DriveFile[]; folders: DriveFolder[] } | null>;
 }
 
-class CursorAdvanced extends Error {}
-class SessionEnded extends Error {}
+export class CursorAdvanced extends Error {}
+export class SessionEnded extends Error {}
 
 async function applyIndexed(
   principal: string,
@@ -242,9 +243,11 @@ export async function clearMirror(broadcast = true): Promise<void> {
   inFlight.clear();
   // Tasks and events leave memory as this is called; their stored copy is awaited below.
   const schedules = clearSchedule().catch(() => {});
+  const tree = clearTree().catch(() => {});
   // A blocked content store must not prevent the metadata identity from being revoked.
   await clearOfflineContent().catch(() => {});
   await schedules;
+  await tree;
   const database = await db();
   const tx = database.transaction(['files', 'folders', 'progress'], 'readwrite');
   const progress = tx.objectStore('progress');

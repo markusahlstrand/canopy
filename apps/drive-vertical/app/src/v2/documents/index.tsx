@@ -90,11 +90,13 @@ function Browse({ space, id }: { space: Space; id: string }) {
       </>
     );
   const name = id === root ? space.site.name : data.name;
-  const ready = !error && !source.error && !!source.data;
+  const ready = !error && !snapshot.cached && !source.error && !!source.data;
   const connection = source.data?.source ?? null;
   const can = abilities({ known: ready, canWrite: data.canWrite, connection });
   const mayUpload = ready && data.canWrite && (!connection || connection.canUpload);
-  const refusal = !data.canWrite
+  const refusal = snapshot.cached
+    ? 'Uploads are unavailable until the space has answered.'
+    : !data.canWrite
     ? 'You can only read this folder.'
     : connection && !connection.canUpload
       ? 'This connected space does not take uploads.'

@@ -2,6 +2,8 @@ import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { connect, type ReadOf } from '@substrat-run/app-client';
 import { ApiError, createClient, reads, type DriveClient } from './api.generated';
 import type { Site } from '../api';
+import { cached, isTree } from './tree';
+import { clearTree, followTree, forgetFolder, forgetSpace } from '../tree-store';
 export { reads };
 
 // `name` is the signed-in person's display name, for greetings only. `current` is the space v1 has open, whatever the sidebar shows.
@@ -23,6 +25,8 @@ export type Result<T> = {
   hasMore?: boolean;
   total?: number;
   loading: boolean;
+  /** From this browser's copy, before the space has answered: for looking at, not for acting on. */
+  cached?: boolean;
   error?: string;
 };
 
@@ -47,6 +51,7 @@ export class Space {
   }
   saved() {
     this.saves++;
+    void this.follow();
   }
   constructor(readonly site: Site) {
     // A browser socket cannot send the x-site header used by HTTP reads.
@@ -69,6 +74,25 @@ export class Space {
     this.listeners.forEach((fn) => fn());
   }
   refresh = () => this.connection.stale();
+  private followed = 0;
+  private caught = 0;
+  /** This browser's copy has not heard of everything saved here, so drawing it would take a save back. */
+  get behind() {
+    return this.saves !== this.caught;
+  }
+  /** Bring this browser's copy of the folders and files up to date, behind what is on screen. */
+  follow = async () => {
+    this.followed = Date.now();
+    const saves = this.saves;
+    const read = (after: string | null) => this.client().changes({ limit: 100, ...(after ? { after } : {}) });
+    if (await followTree(this.site.slug, read)) this.caught = Math.max(this.caught, saves);
+  };
+  private refused(status: number, query: ReadOf<unknown>) {
+    const gone = status === 401 ? clearTree() : !isTree(query) ? undefined
+      : status === 403 ? forgetSpace(this.site.slug)
+      : query.operation === 'drive/get-folder' ? forgetFolder(this.site.slug, (query.input as { folderId: string }).folderId) : undefined;
+    void gone?.catch(() => {});
+  }
 
   // Only one read in flight per source. A save invalidates even a response
   // already on its way, including its token.
@@ -102,6 +126,8 @@ export class Space {
             data = result.data as T;
             hasMore = result.hasMore;
             total = result.total;
+            // Changed since it was last read here, or a while since anything was: not for every folder opened.
+            if (isTree(query) && (token !== undefined || Date.now() - this.followed > 60_000)) void this.follow();
           }
           tokenForSave = before;
           token = result.token;
@@ -111,6 +137,7 @@ export class Space {
           const { status } = error as { status: number };
           const denied = [401, 403, 404, 410].includes(status);
           if (denied) {
+            this.refused(status, query);
             token = undefined;
             data = undefined;
           }
@@ -174,7 +201,20 @@ export function useReads<T>(spaces: Space[], query: ReadOf<T>, pages = 1) {
         pages,
       ),
     );
-    return () => stop.forEach((f) => f());
+    let stopped = false;
+    results.forEach((asked, i) => {
+      if (asked.data !== undefined || !isTree(query) || asked.space.behind) return;
+      void cached(asked.space.site.slug, query, pages).then((copy) => {
+        // Whatever the space has answered meanwhile, a refusal included, is newer.
+        if (!copy || stopped || asked.space.behind || results[i] !== asked) return;
+        results[i] = { space: asked.space, ...copy, loading: false, cached: true };
+        asked.space.emit();
+      }, () => {});
+    });
+    return () => {
+      stopped = true;
+      stop.forEach((f) => f());
+    };
   }, [results, active]);
   return results.slice();
 }

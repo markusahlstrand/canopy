@@ -18,6 +18,7 @@ import { PageGuard } from './page-guard';
 import { fetched } from '../updated';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
+import { bindTree, clearTree, openTree, savedShell, type Shell } from '../tree-store';
 import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
 import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
@@ -40,12 +41,23 @@ const sections = {
   settings: () => import('./settings'),
 };
 const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(fetched(load))] as const);
+/** Sections whose code is here. Drawn through `lazy`, one would show its waiting state first, and React keeps that up for 300 ms. */
+const here = new Map<string, ComponentType<SectionProps>>();
+function Loaded({ section, Waiting, ...props }: SectionProps & { section: string; Waiting: ComponentType<SectionProps> }) {
+  // Chosen once: another component in its place would start the section over.
+  const [Section] = useState<ComponentType<SectionProps>>(() => here.get(section) ?? Waiting);
+  return <Section {...props} />;
+}
 // What people look for when they mean Connections.
 const ALSO: Record<string, string[]> = {
   connections: ['Connect', 'Data sources', 'GitHub', 'Slack', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS'],
 };
 const places = Array.from(titles, ([path, label]) => ({ path, label, also: ALSO[path] }));
 type Login = Awaited<ReturnType<typeof whoami>>;
+
+/** Settled once the server has said who is signed in. Until then nothing new is kept in this browser. */
+let verify: () => void;
+const verified = new Promise<void>((resolve) => (verify = resolve));
 
 function App({ login, spaces }: { login: Login; spaces: Space[] }) {
   const signingOut = useRef(false);
@@ -74,11 +86,16 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
         (me) => {
           space.viewer = me.principal ?? undefined;
           space.emit();
+          return verified.then(() => bindTree(space.site.slug, me.principal)).then(space.follow);
         },
-        () => {},
-      );
+      ).catch(() => {});
     }
     const refresh = () => setDay(today());
+    // What others changed while nobody looked.
+    const seen = () => {
+      if (document.visibilityState === 'visible') spaces.forEach((space) => void space.follow());
+    };
+    document.addEventListener('visibilitychange', seen);
     const timer = setInterval(refresh, 60000);
     document.addEventListener('visibilitychange', refresh);
     const off = onMirrorLogout(() => {
@@ -87,7 +104,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
     return () => {
       off();
       clearInterval(timer);
-
+      document.removeEventListener('visibilitychange', seen);
       document.removeEventListener('visibilitychange', refresh);
       spaces.forEach((s) => s.close());
     };
@@ -183,7 +200,7 @@ function App({ login, spaces }: { login: Login; spaces: Space[] }) {
                 <RouteContext.Provider value={saved}>
                   <PageGuard active={page === name} resetKey={saved.href} waiting={<SectionLoading section={name} />}>
                     <Suspense fallback={<SectionLoading section={name} />}>
-                      <Section visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
+                      <Loaded section={name} Waiting={Section} visible={visible} filter={filter} current={spaces.find((s) => s.site.current)} day={day} name={session.display} email={session.email ?? undefined} />
                     </Suspense>
                   </PageGuard>
                 </RouteContext.Provider>
@@ -224,19 +241,43 @@ const root = createRoot(document.getElementById('root')!);
 root.render(<Opening />);
 // The section is wanted whoever signs in, so its code need not wait for that.
 const { section } = readLocation();
-if (titles.has(section)) sections[section as keyof typeof sections]().catch(() => {});
-whoami(null)
-  .then(async (login) => {
-    const sites = await listSites();
-    const spaces = sites.map((site) => new Space(site));
-    // Around the frame as well, so a failure outside a section still leaves words and a button.
-    root.render(
-      <PageGuard frame={(message) => <main className="stopped">{message}</main>}>
-        <App login={login} spaces={spaces} />
-      </PageGuard>,
-    );
+const code = titles.has(section)
+  ? sections[section as keyof typeof sections]().then((module) => void here.set(section, module.default), () => {})
+  : undefined;
+const draw = (shell: Shell) => {
+  const spaces = shell.sites.map((site) => new Space(site));
+  // Around the frame as well, so a failure outside a section still leaves words and a button.
+  root.render(
+    // Another person, or other spaces, start from nothing.
+    <PageGuard key={JSON.stringify(shell)} frame={(message) => <main className="stopped">{message}</main>}>
+      <App login={shell.me} spaces={spaces} />
+    </PageGuard>,
+  );
+};
+let answered = false;
+let drawn: string | undefined;
+// What this browser last saw, at once. The server's answer replaces it unless it says the same.
+void Promise.all([savedShell(), code])
+  .then(([shell]) => {
+    if (!shell || answered) return;
+    drawn = JSON.stringify(shell);
+    draw(shell);
   })
-  .catch((error) =>
+  .catch(() => {});
+whoami(null)
+  .then(async (me) => {
+    const shell = { me, sites: await listSites() };
+    answered = true;
+    // Before a new frame is drawn: another login's copy must be gone by then.
+    await openTree(me.user?.email ?? me.principal ?? '', shell).catch(() => clearTree().catch(() => {}));
+    if (drawn !== JSON.stringify(shell)) draw(shell);
+    verify();
+  })
+  .catch((error) => {
+    answered = true;
+    if (error.status === 401) void clearTree().catch(() => {});
+    // Not reached, rather than refused: what was drawn stays, and its reads say they could not refresh.
+    else if (drawn && !error.status) return;
     root.render(
       <main className="stopped">
         <img src="/favicon.svg" width="48" height="48" alt="" />
@@ -250,5 +291,5 @@ whoami(null)
           </p>
         )}
       </main>,
-    ),
-  );
+    );
+  });

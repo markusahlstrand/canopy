@@ -32,6 +32,7 @@ import { publishPlugins } from './installed-plugins';
 import { folderLoginUrl } from './folder-links';
 import { DriveScreen } from './drive';
 import { bindSitesToLogin } from './sidebar';
+import { endOtherTree } from './tree-store';
 import { clearMirror, offlineIdentity, onMirrorLogout, rememberOfflineIdentity, resumeMirror } from './scope-mirror';
 import { openSchedule, showScheduleOf, useSchedulePrefetch } from './schedule-store';
 
@@ -298,6 +299,7 @@ export default function App() {
           // Before the drive is drawn, so Tasks and Calendar open on what this device holds.
           // Whether or not the file mirror opened, but never for a session signed out meanwhile.
           .then(() => (signedOut ? undefined : openSchedule(user?.email ?? principal)))
+          .then(() => endOtherTree(user?.email ?? principal).catch(() => {}))
           .finally(() => {
             stopWatching();
             // Nothing of a session signed out of is drawn or read ahead.
