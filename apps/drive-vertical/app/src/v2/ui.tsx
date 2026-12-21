@@ -96,7 +96,8 @@ export function WriteStatus<C extends Change>({
 }
 
 type ModalProps = { title: string; onClose: () => void; children: ReactNode };
-function Modal({ title, onClose, children, panel }: { panel?: boolean } & ModalProps) {
+/** A dialog over the page, closed by Escape or its Close button. */
+export function Modal({ title, onClose, children, panel }: { panel?: boolean } & ModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const active = useActive();
   useEffect(() => {

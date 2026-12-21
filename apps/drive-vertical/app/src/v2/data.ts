@@ -20,7 +20,9 @@ export const SpaceList = createContext<{
   change: (space: Space, patch: Partial<Site>) => void;
   /** The space was deleted: it leaves this page and every other tab. */
   remove: (slug: string, principal?: string) => Promise<void>;
-}>({ change: () => {}, remove: async () => {} });
+  /** A space that was just made: it joins this page and every other tab, and is not hidden by a filter. */
+  add: (site: Site) => void;
+}>({ change: () => {}, remove: async () => {}, add: () => {} });
 
 export type Change = {
   key: string;
