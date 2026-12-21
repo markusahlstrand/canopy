@@ -848,8 +848,15 @@ const formerValue = (row: ClaimRow) => row.status === 'superseded' && !!row.deci
  * because of it; nothing is deleted. A reading a person has decided since is left alone.
  */
 function undoSame(ctx: OperationContext, change: string) {
-  const aliases = ctx.sql.query<{ id: string }>(
-    'SELECT id FROM graph_fact_aliases WHERE change_id=? AND revoked_at IS NULL', [change]).map(a => a.id);
+  const aliases: string[] = [];
+  for (const { id } of ctx.sql.query<{ id: string }>('SELECT id FROM graph_fact_aliases WHERE change_id=? AND revoked_at IS NULL', [change])) {
+    // Another person's "Same meaning" that still stands carries the wording on: it becomes theirs to undo.
+    const other = ctx.sql.query<{ change_id: string }>(`SELECT m.change_id FROM graph_claim_meaning m JOIN graph_claims c ON c.id = m.claim_id
+      WHERE m.alias_id=? AND m.how='person' AND m.change_id<>? AND c.status='accepted' AND c.decided_by LIKE 'same:%'
+      ORDER BY m.recorded_at, m.claim_id LIMIT 1`, [id, change])[0];
+    if (other) ctx.sql.exec('UPDATE graph_fact_aliases SET change_id=? WHERE id=?', [other.change_id, id]);
+    else aliases.push(id);
+  }
   if (!aliases.length) return;
   const now = ctx.now();
   ctx.sql.exec(`UPDATE graph_fact_aliases SET revoked_at=?, revoked_by=?, revocation_id=?

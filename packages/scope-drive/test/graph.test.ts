@@ -53,9 +53,17 @@ async function world() {
     human.invoke<{ changed: number; claims: GraphClaim[] }>('drive/decide-graph-claims', { fileId, claimIds, decision });
   const allowWrite = (id: string) => host.admin.grant(staff, { principalId: narrow, permission: DRIVE_PERM.write,
     node: { tenantId: t, scopeId: s }, entity: { entityType: 'file', entityId: id }, grantedBy: owner });
+  // Someone who reads and writes these folders only.
+  const memberOf = async (...folderIds: string[]) => {
+    const who = principalId.parse(ulid());
+    for (const folderId of folderIds) for (const permission of [DRIVE_PERM.read, DRIVE_PERM.write])
+      await host.admin.grant(staff, { principalId: who, permission, node: { tenantId: t, scopeId: s },
+        entity: { entityType: 'folder', entityId: folderId }, grantedBy: owner });
+    return host.getScope(who, t, s);
+  };
   // Inspect the adapter's actual writer connection, not a separately opened database.
   const database = () => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s);
-  return { human, reader, shared, upload, record, claims, decide, secondWriter, allowWrite, database };
+  return { human, reader, shared, upload, record, claims, decide, secondWriter, allowWrite, memberOf, database };
 }
 
 const triple = (c: GraphClaim) => {
@@ -3182,6 +3190,40 @@ describe('same meaning', () => {
     expect(await w.claim(waiting)).toMatchObject({ status: 'accepted' });
     expect(w.meaning(waiting.id)).toBeUndefined();
     expect(w.db.prepare('SELECT status FROM graph_claims WHERE id=?').get(current.id)).toEqual({ status: 'superseded' });
+  });
+
+  it('keeps a wording another person confirmed too when the first undoes theirs', async () => {
+    const w = await setup(null);
+    const folder = async (name: string) => (await w.human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name })).id;
+    const [common, mine, theirs] = [await folder('Common'), await folder('Mine'), await folder('Theirs')];
+    const current = await w.add('Administrador Unico', '2021-03-02', common);
+    await w.decide(current.fileId, [current.id], 'accept');
+    const [a, r] = [await w.memberOf(common, mine), await w.memberOf(common, theirs)];
+    const first = await w.add('Administrador', '2025-06-30', mine);
+    const second = await w.add('Administrador', '2025-07-01', theirs);
+    const sameAs = async (as: typeof a, c: GraphClaim) => {
+      const seen = (await as.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: c.fileId })).claims[0]!;
+      return as.invoke<{ undoId: string }>('drive/decide-graph-claims', { fileId: c.fileId, claimIds: [c.id], expected: [seen.reviewToken], decision: 'same' });
+    };
+    const mineUndo = (await sameAs(a, first)).undoId;
+    // The wording reached them only through a document they cannot open, so it was not filed for them.
+    expect((await w.claim(second)).status).toBe('suggested');
+    // While the owner has taken that document out as a source, the other person confirms the same wording;
+    // the owner then puts it back, so both confirmations stand.
+    const taken = await w.claim(first);
+    const { undoId: putBack } = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', {
+      fileId: taken.fileId, edit: { action: 'source', claimId: taken.id, expected: taken.editToken } });
+    const theirsUndo = (await sameAs(r, second)).undoId;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: taken.fileId, edit: { action: 'undo', groupId: putBack } });
+    expect(await w.claim(first)).toMatchObject({ status: 'accepted' });
+    const alias = w.db.prepare('SELECT id FROM graph_fact_aliases').get() as { id: string };
+    expect(w.meaning(second.id)).toMatchObject({ alias_id: alias.id, how: 'person' });
+    await a.invoke('drive/correct-graph-fact', { fileId: first.fileId, edit: { action: 'undo', groupId: mineUndo } });
+    // Their confirmation still carries the wording, and it is now theirs to undo.
+    expect(w.db.prepare('SELECT revoked_at, change_id FROM graph_fact_aliases WHERE id=?').get(alias.id)).toEqual({ revoked_at: null, change_id: theirsUndo });
+    expect(await w.add('Administrador', '2026-01-01', theirs)).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    await r.invoke('drive/correct-graph-fact', { fileId: second.fileId, edit: { action: 'undo', groupId: theirsUndo } });
+    expect(w.db.prepare('SELECT revoked_at FROM graph_fact_aliases WHERE id=?').get(alias.id)).not.toEqual({ revoked_at: null });
   });
 
   it.each([['an assigned', 'employer-1', 'suggested'], ['the unassigned', null, 'accepted']])(
