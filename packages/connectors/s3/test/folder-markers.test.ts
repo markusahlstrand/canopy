@@ -72,7 +72,7 @@ describe('a folder made in Canopy is kept in Canopy only, until a file is put in
     expect(w.held()).toEqual({ 'Kvitton/': 'Kvitton', 'Kvitton/2026/': 'Kvitton/2026' });
   });
 
-  it('renames, moves and deletes an empty one without asking the storage', async () => {
+  it('renames, moves and deletes an empty one with no more than a look at the storage', async () => {
     const w = await world();
     await w.mkdir('A');
     await w.mkdir('A/Inner');
@@ -83,7 +83,7 @@ describe('a folder made in Canopy is kept in Canopy only, until a file is put in
     expect(w.held()).toEqual({ 'A/': 'B/A2', 'A/Inner/': 'B/A2/Inner', 'B/': 'B' });
     await w.remove('folder', 'B');
     expect(w.held()).toEqual({});
-    expect(w.s3.calls).toEqual([]);
+    expect(w.s3.calls.filter((c) => c.method !== 'GET')).toEqual([]);
     await w.sweepAll();
     expect(w.held()).toEqual({});
   });
@@ -383,5 +383,35 @@ describe('what is kept, and what is asked of the storage, in the cases a review 
     await w.move('folder', 'A', 'B');
     await w.move('folder', 'A', 'B');
     expect(w.held()).toEqual({ 'A/': 'B' });
+  });
+});
+
+describe('an empty folder Canopy made before, with a marker at the storage', () => {
+  /** As made before markers stopped: `Old/` at the storage, the entry `madeAt` long ago. */
+  async function made() {
+    const w = await world();
+    w.s3.put('Old/', '');
+    await w.sweepAll();
+    w.state.set('s3:item:Old/', { ...(w.state.get('s3:item:Old/') as object), madeAt: 0 });
+    w.later(TWIN_RECHECK_MS);
+    return w;
+  }
+
+  it('takes its marker away when it is deleted, so no later sync brings it back', async () => {
+    const w = await made();
+    await w.remove('folder', 'Old');
+    expect([...w.s3.objects.keys()]).toEqual([]);
+    w.later(TWIN_RECHECK_MS);
+    await w.sweepAll();
+    expect(w.held()).toEqual({});
+  });
+
+  it('leaves no marker of its old name when it is renamed', async () => {
+    const w = await made();
+    await w.move('folder', 'Old', 'New');
+    expect([...w.s3.objects.keys()]).not.toContain('Old/');
+    w.later(TWIN_RECHECK_MS);
+    await w.sweepAll();
+    expect(Object.values(w.held())).toEqual(['New']);
   });
 });

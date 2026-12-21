@@ -341,15 +341,17 @@ async function deleteItems(io: Io, list: { path: string; kind: 'file' | 'folder'
 }
 
 /**
- * The folder at `folderKey` when it is {@link isKept} and holds no file Canopy knows of, with the folders
- * in it: such a folder may have no key at the storage, so it is renamed, moved and deleted in Canopy
- * alone. What the storage may hold there that Canopy has not read stays where it is, and the next sync
- * shows it.
+ * The folder at `folderKey` when it is {@link isKept}, holds no file Canopy knows of, and the storage has
+ * nothing under it, with the folders in it: such a folder has no key at the storage, so it is renamed,
+ * moved and deleted in Canopy alone, after one look. One the storage has anything under is not this.
  */
 async function emptyKept(io: Io, folderKey: string): Promise<{ key: string; entry: ItemEntry }[] | null> {
   if (!isKept(await stateOf(io, folderKey))) return null;
   const rows = (await io.ctx.state.list(itemKey(folderKey))).map((row) => ({ key: row.key.slice(ITEM.length), entry: row.value as ItemEntry }));
-  return rows.some((row) => row.entry?.kind !== 'folder') ? null : rows;
+  if (rows.some((row) => row.entry?.kind !== 'folder')) return null;
+  // Anything at the storage under it, a marker `name/` Canopy wrote before or another tool's, goes the
+  // usual way: left behind, it would be listed again once its note is old, and the folder come back.
+  return (await io.client.list({ prefix: folderKey, maxKeys: 1 })).objects.length ? null : rows;
 }
 
 /** Tidy the empty files of folders that are leaving: one left behind would show as a file there. Best effort. */
