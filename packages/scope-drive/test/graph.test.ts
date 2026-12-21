@@ -2973,6 +2973,21 @@ describe('same meaning', () => {
     return { ...w, add, current, db, count, meaning, claim, entityId, profile, queue, same };
   }
 
+  it('undoing the waiting copy that a "same" filed leaves it waiting and unbound', async () => {
+    const w = await setup();
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    const copy = await w.add('Administrador', '2025-07-01');
+    await w.same(suggestion);
+    const filed = await w.claim(copy);
+    expect(filed).toMatchObject({ status: 'accepted', decidedBy: 'auto:same', factValue: 'Administrador Unico', matchUndoId: expect.any(String) });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: copy.fileId, edit: { action: 'undo', groupId: filed.matchUndoId } });
+    expect(w.meaning(copy.id)).toBeUndefined();
+    // Waiting again, like an undone exact match: it matches the fact through the confirmed wording, and is bound to nothing.
+    const waiting = await w.claim(copy);
+    expect(waiting).toMatchObject({ status: 'suggested', decidedBy: null, matchesCurrent: true, replaces: [] });
+    expect(waiting.factValue).toBeUndefined();
+  });
+
   it('keeps the current value and adds the document as a source (the trigger case)', async () => {
     const w = await setup();
     const suggestion = await w.add('Administrador', '2025-06-30');
