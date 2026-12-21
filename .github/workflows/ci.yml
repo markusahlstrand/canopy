@@ -59,6 +59,11 @@ jobs:
       # pushed at the platform.
       - run: pnpm -r --if-present lint:model
       - run: pnpm --filter @canopy/drive-vertical exec substrat client --check
+      # The platform warns once a pushed app holds more than 60 MB of JavaScript heap after its modules
+      # load, and Cloudflare may then refuse the upload (error 10021). That arrives after the push; this
+      # builds the worker the way a push does, measures it the way the platform does, and fails over a
+      # budget, so the PR that adds the weight is the one that sees it. See scripts/startup-heap.mjs.
+      - run: pnpm --filter @canopy/drive-vertical lint:startup-heap
       # The Playwright browser acceptance suite (`pnpm test:e2e`) is run locally,
       # not here; hosted runs were slow and flaky. Keep the specs compiling though.
       - run: pnpm typecheck:e2e

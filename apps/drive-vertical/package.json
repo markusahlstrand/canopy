@@ -9,6 +9,7 @@
     "test": "vitest run",
     "model:emit": "node scripts/emit-model.mjs",
     "lint:model": "node scripts/emit-model.mjs --check",
+    "lint:startup-heap": "node scripts/startup-heap.mjs",
     "dev": "wrangler dev --var ALLOW_DEV_NODE:true",
     "dev:web": "vite",
     "check": "substrat push --check",

@@ -9,7 +9,7 @@ import { useUnsavedDraft, confirmDiscardDrafts } from './drafts';
 import type { PluginInstall } from './api';
 import { effectivePlugins, installedPluginMatchesSearch, installedViewerMatchesSearch, refreshPlugins, useInstalledPlugins, pluginManifest } from './installed-plugins';
 import { installedPluginManifest } from '@canopy/scope-drive/spec/model';
-import { resolveZipBytes } from '@canopy/plugin-sources';
+import { resolveZipBytes } from '@canopy/plugin-sources/zip';
 import type { PluginProvenance } from './api';
 function validateManifest(text: string) {
   if (!text.trim()) return { manifest: null, error: null };

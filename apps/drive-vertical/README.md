@@ -27,6 +27,20 @@ registers the permission surface under the workspace tenant, and hands the platf
 **No wrangler config is involved in that path**: anything in `wrangler.jsonc` is invisible
 to a pushed install, by design.
 
+### Startup heap budget
+
+The platform warns when a pushed app holds more than 60 MB of JavaScript heap once its modules
+have loaded, and Cloudflare may then refuse the upload for taking too long to start (error
+10021). `pnpm lint:startup-heap` (also a CI step) bundles the worker the way a push does,
+imports it in a clean Node process and fails above the budget in `scripts/startup-heap.mjs`.
+`--report` shows roughly which package's module scope built what.
+
+Most of the number is the platform's own packages (their schemas, and the bundle's source text,
+which V8 keeps on the heap). What this app controls: do not build large things at import, and put
+a library that is only needed on a rare path behind `await import(...)`. `@canopy/plugin-sources`
+does that for `fflate` (4.4 MB), through its `./zip` entry, which only the browser and the zip
+branch of `resolvePlugin` load.
+
 ## Hosts this app may call
 
 The platform refuses any request to a host that is not in `substrat.outbound` in

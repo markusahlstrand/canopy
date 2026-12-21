@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { strToU8, zipSync } from 'fflate';
-import { resolvePlugin, resolveZipBytes } from './index';
+import { resolvePlugin } from './index';
+import { resolveZipBytes } from './zip';
 const source = { type: 'zip' as const, key: 'upload' };
 const manifest = (entry?: unknown) => JSON.stringify({ id: 'demo', name: 'Demo', version: '1.0.0', capabilities: [], ...(entry === undefined ? {} : { entry }) });
 const zip = (files: Record<string, string>) => zipSync(Object.fromEntries(Object.entries(files).map(([key, value]) => [key, strToU8(value)])));
