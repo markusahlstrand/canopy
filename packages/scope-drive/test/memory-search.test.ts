@@ -266,3 +266,14 @@ describe('the plain list', () => {
     await expect(list(ctx, { cursor: 'nope' })).rejects.toMatchObject({ code: 'validation_failed' });
   });
 });
+
+describe('one fact, several wordings', () => {
+  it('answers with the shown value and counts a spelling variant as another source of it', async () => {
+    const w = await world();
+    await w.says('Lars Field', { jobTitle: 'Administrador Unico' }, { date: '2021-03-02' });
+    await w.says('Lars Field', { jobTitle: 'ADMINISTRADOR  ÚNICO.' }, { date: '2025-06-30' });
+    const [match] = (await w.find('lars field')).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ predicate: 'jobTitle', value: 'Administrador Unico', documents: 2 })]);
+    expect(match!.suggested).toEqual([]);
+  });
+});

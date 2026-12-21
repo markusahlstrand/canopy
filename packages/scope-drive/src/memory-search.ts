@@ -17,7 +17,7 @@ import { addressBook } from './address-book.js';
 import { canonicalEntity, employerId, entityVisible, readability, retained, reviewPolicy, visibleClaim, type ClaimRow, type EntityRow } from './graph.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  FACT_STATUS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
+  allowsAliases, FACT_STATUS, foldLetters, meaningKey, LETTERS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
   type driveOperations, type MemoryMatch, type ValueKind,
 } from '../spec/model.js';
 
@@ -25,9 +25,8 @@ type Op = (typeof driveOperations)['drive/find-in-memory'];
 type Standing = keyof typeof FACT_STATUS;
 type Readable = (fileId: string) => Promise<boolean>;
 
-/** Letters Unicode does not take apart into a base letter and an accent, so `name_key` keeps them. */
-const LETTERS = [['ø', 'o'], ['æ', 'ae'], ['œ', 'oe'], ['ß', 'ss'], ['ł', 'l'], ['đ', 'd'], ['ð', 'd'], ['þ', 'th'], ['ı', 'i']] as const;
-const fold = (key: string) => LETTERS.reduce((s, [from, to]) => s.replaceAll(from, to), key);
+// `name_key` keeps the letters Unicode does not take apart (`LETTERS`), so the search folds them on both sides.
+const fold = foldLetters;
 const FOLDED_KEY = LETTERS.reduce((sql, [from, to]) => `replace(${sql}, '${from}', '${to}')`, 'name_key');
 
 /** How well a name answers the words asked for, 0 (the whole name) to 4 (inside its words). */
@@ -92,11 +91,12 @@ const newestFirst = (a: Sourced, b: Sourced) =>
 async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
   readable: Readable; book: ReturnType<typeof addressBook>; policy: ReturnType<typeof reviewPolicy>;
 }) {
-  type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[] };
+  // `direct`: when the shown value came from a reading given directly, not one bound to the fact.
+  type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: string };
   const facts = { accepted: new Map<string, Fact>(), suggested: new Map<string, Fact>(), earlier: new Map<string, Fact>() };
   const nameOf = (id: string) => ctx.sql.query<{ name: string }>('SELECT name FROM graph_entities WHERE id = ?', [id])[0]?.name;
-  const rows = ctx.sql.query<ClaimRow & { file_name: string }>(
-    `SELECT c.*, f.name AS file_name FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+  const rows = ctx.sql.query<ClaimRow & { file_name: string; meaning_key: string | null; meaning_text: string | null }>(
+    `SELECT c.*, f.name AS file_name FROM graph_claim_facts c JOIN drive_files f ON f.id = c.file_id
       WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.status <> 'rejected' AND f.state = 'live' AND ${retained('c.')}`, [entity.id],
   );
   for (const c of rows) {
@@ -116,16 +116,23 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
         const spelled = await at.book.group(key);
         key = spelled.spellings[0]!;
         shown = { value: spelled.preferred };
-      } else shown = { value: normalizeValue(c.object_kind as ValueKind, key)?.display ?? key };
-      if (c.object_kind === 'text') key = key.normalize('NFC').toLowerCase();
+      } else shown = { value: normalizeValue(c.object_kind as ValueKind, c.meaning_text ?? key)?.display ?? c.meaning_text ?? key };
+      // The value the reading counts as: its bound fact, its wording as "Same meaning" compares it, or as written.
+      if (c.meaning_key) key = c.meaning_key;
+      else if (allowsAliases(c.predicate)) key = meaningKey(key);
+      else if (c.object_kind === 'text') key = key.normalize('NFC').toLowerCase();
     }
     const id = JSON.stringify([c.predicate, key, employer]);
     const source: Sourced = { fileId: c.file_id, name: c.file_name, documentDate: c.valid_time, recordedAt: c.ingest_time };
     const fact = facts[standing].get(id);
-    if (fact) fact.sources.push(source);
-    else {
+    // A fact shows the wording of its newest direct reading; a bound one only until there is one.
+    const direct = c.meaning_key ? undefined : `${c.valid_time ?? ''}|${c.ingest_time}|${c.id}`;
+    if (fact) {
+      fact.sources.push(source);
+      if (direct && (!fact.direct || direct > fact.direct)) Object.assign(fact, shown, { direct });
+    } else {
       const company = employer && nameOf(employer);
-      facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source] });
+      facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source], ...(direct ? { direct } : {}) });
     }
   }
   // A value that holds now is not also history, or an open question.
@@ -136,7 +143,7 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
     const all = [...facts[standing].values()].map((fact) => {
       const byFile = new Map<string, Sourced>();
       for (const s of fact.sources.sort(newestFirst)) if (!byFile.has(s.fileId)) byFile.set(s.fileId, s);
-      const { sources: _all, ...rest } = fact;
+      const { sources: _all, direct: _direct, ...rest } = fact;
       return { status: FACT_STATUS[standing], ...rest, sources: [...byFile.values()].slice(0, MOST_SOURCES), documents: byFile.size };
     }).sort((a, b) => (ORDER.get(a.predicate) ?? 0) - (ORDER.get(b.predicate) ?? 0) || newestFirst(a.sources[0]!, b.sources[0]!));
     if (all.length > MOST[standing]) more = true;

@@ -714,4 +714,44 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   CREATE INDEX drive_model_usage_waiting ON drive_model_usage (queued_at) WHERE intent_id IS NULL;` },
   // A project's labels, as a file's are kept (`drive_file_details.labels_json`). Every project there is has none.
   { version: '0037', sql: `ALTER TABLE drive_projects ADD COLUMN labels_json TEXT NOT NULL DEFAULT '[]';` },
+  /**
+   * "Same meaning" (`src/graph.ts`). Additive: no claim row changes, nothing is backfilled.
+   *
+   * - `graph_fact_aliases`: a person said that a wording means the same as one fact — one
+   *   person's job title in one employer context (NULL = unassigned), keyed by value, not by a
+   *   claim, so a value that goes away and comes back gets its wordings back. Revoked, never
+   *   deleted. `source_claim_id` is provenance only (no FK, as 0034).
+   * - `graph_claim_meaning`: one reading counts as that fact. The claim keeps what the document
+   *   said; this side row (like `graph_job_context`) says which fact it is a source of, and goes
+   *   with the claim.
+   * - `graph_claim_facts`: every claim with the fact it counts as, so each place that compares
+   *   accepted values asks the same question. `fact_value` is the bound fact's shown value, else
+   *   the claim's own.
+   * - `graph_merges.aliases`: the alias rows a merge re-keyed, as JSON, so a merge stays logged.
+   */
+  { version: '0038', sql: `CREATE TABLE graph_fact_aliases (
+    id TEXT PRIMARY KEY NOT NULL,
+    subject_type TEXT NOT NULL, subject_id TEXT NOT NULL, predicate TEXT NOT NULL,
+    employer_entity_id TEXT,
+    fact_key TEXT NOT NULL, alias_key TEXT NOT NULL, alias_text TEXT NOT NULL,
+    source_claim_id TEXT NOT NULL,
+    actor TEXT NOT NULL, created_at TEXT NOT NULL, change_id TEXT NOT NULL,
+    revoked_by TEXT, revoked_at TEXT, revocation_id TEXT
+  );
+  CREATE UNIQUE INDEX graph_fact_alias_live ON graph_fact_aliases
+    (subject_type, subject_id, predicate, COALESCE(employer_entity_id, ''), fact_key, alias_key)
+    WHERE revoked_at IS NULL;
+  CREATE INDEX graph_fact_alias_match ON graph_fact_aliases (subject_id, predicate, alias_key, revoked_at);
+  CREATE TABLE graph_claim_meaning (
+    claim_id TEXT PRIMARY KEY NOT NULL REFERENCES graph_claims(id) ON DELETE CASCADE,
+    fact_key TEXT NOT NULL, fact_text TEXT NOT NULL, alias_id TEXT,
+    how TEXT NOT NULL CHECK (how IN ('person', 'auto', 'merge')),
+    actor TEXT NOT NULL, recorded_at TEXT NOT NULL, change_id TEXT NOT NULL
+  );
+  CREATE INDEX graph_claim_meaning_alias ON graph_claim_meaning (alias_id);
+  CREATE VIEW graph_claim_facts AS
+    SELECT c.*, m.fact_key AS meaning_key, m.fact_text AS meaning_text, m.alias_id AS meaning_alias,
+      COALESCE(m.fact_text, c.object_value) AS fact_value
+    FROM graph_claims c LEFT JOIN graph_claim_meaning m ON m.claim_id = c.id;
+  ALTER TABLE graph_merges ADD COLUMN aliases TEXT;` },
 ];
