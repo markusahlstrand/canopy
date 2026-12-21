@@ -10,7 +10,7 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import type { DriveClient } from '../api.generated';
 import { reads, useActive, useRead, useReads, type Space } from '../data';
-import { Confirm, Empty, Loading, ReadError, SpaceLabel } from '../ui';
+import { Confirm, Empty, Loading, ReadError, SectionLink, SpaceLabel } from '../ui';
 import {
   decide,
   outcome,
@@ -27,7 +27,7 @@ import { useCurrentEvidence } from '../memory/current-evidence';
 import { Spellings } from '../memory/spellings';
 import './style.css';
 
-type Props = { visible: Space[]; limit?: number; addressReview?: boolean };
+type Props = { visible: Space[]; limit?: number; addressReview?: boolean; /** Only this flow's proposals. */ flow?: string };
 type Claim = Awaited<ReturnType<DriveClient['graphSuggestions']>>['claims'][number];
 const evidence = (site: string, file: string) => '/?' + new URLSearchParams({ site, file });
 const label = (n: Claim['subject']) =>
@@ -201,7 +201,7 @@ export function Decisions(props: Props) {
   return active ? <List key={JSON.stringify(props.visible.map((s) => s.site.slug))} {...props} /> : null;
 }
 
-function List({ visible, limit, addressReview }: Props) {
+function List({ visible, limit, addressReview, flow }: Props) {
   const status = useSyncExternalStore(subscribe, outcome);
   const [page, setPage] = useState<Page>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -233,12 +233,14 @@ function List({ visible, limit, addressReview }: Props) {
       document.removeEventListener('visibilitychange', load);
     };
   }, [refresh, status.revision]);
-  const all = page?.rows.filter(outstanding) ?? [];
+  const all = page?.rows.filter((r) => outstanding(r) && (!flow || r.delivery.flowId === flow)) ?? [];
+  const flowName = flow ? page?.rows.find((r) => r.delivery.flowId === flow)?.delivery.flowName : undefined;
   const rows = all.slice(0, limit);
   const chosen = rows.filter((r) => selected.includes(r.id));
   const batch = chosen.length ? chosen : rows;
   const space = (r: Proposal) => visible.find((s) => s.site.slug === r.delivery.space)!;
-  const claims = suggestions
+  // Suggested facts are not any flow's.
+  const claims = (flow ? [] : suggestions)
     .flatMap((r) => reviewGroups(r.data?.claims ?? []).map((group) => ({ group, space: r.space, stale: !!r.error })))
     .slice(0, limit === undefined ? undefined : limit - rows.length);
   const busy = status.running;
@@ -255,6 +257,12 @@ function List({ visible, limit, addressReview }: Props) {
         )}{' '}
         {limit && <a href="/v2/inbox">See all in Inbox</a>}
       </h2>
+      {flow && (
+        <p role="status">
+          Showing what {flowName ? '“' + flowName + '”' : 'one flow'} waits on. <SectionLink href="/v2/inbox">Show everything</SectionLink>{' '}
+          · <SectionLink href="/v2/flows">Flows</SectionLink>
+        </p>
+      )}
       {suggestions.map((r) => (
         <ReadError key={r.space.site.slug} space={r.space} name="Suggestions" error={r.error} />
       ))}
