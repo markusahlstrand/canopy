@@ -3001,6 +3001,15 @@ describe('same meaning', () => {
     expect(waiting.factValue).toBeUndefined();
   });
 
+  it('"This is not true" on the fact also rejects the readings in a confirmed wording', async () => {
+    const w = await setup();
+    const wording = await w.add('Administrador', '2025-06-30');
+    await w.same(wording);
+    const current = await w.claim(w.current!);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: current.fileId, edit: { action: 'false', claimId: current.id, expected: current.editToken } });
+    expect([(await w.claim(current)).status, (await w.claim(wording)).status]).toEqual(['rejected', 'rejected']);
+  });
+
   it('keeps the current value and adds the document as a source (the trigger case)', async () => {
     const w = await setup();
     const suggestion = await w.add('Administrador', '2025-06-30');
