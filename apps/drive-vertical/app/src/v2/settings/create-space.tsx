@@ -1,6 +1,6 @@
-import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Plus } from 'lucide-react';
-import { listSites, peopleAccess } from '../../api';
+import { listSites, peopleAccess, type Site } from '../../api';
 import { STORAGE_CHOICES, storageChoice, useCreateSpace, type CreateSpace as Flow } from '../../create-space-flow';
 import { SpaceList } from '../data';
 import { navigate } from '../route';
@@ -41,7 +41,7 @@ export function CreateSpace() {
   const [may, setMay] = useState(false);
   const connected = useSyncExternalStore(watchOnline, online);
   const [open, setOpen] = useState(false);
-  const [created, setCreated] = useState<{ slug: string; name: string } | null>(null);
+  const [created, setCreated] = useState<Site | null>(null);
   useEffect(() => {
     let alive = true;
     // Not knowing is the same as not being allowed: no button.
@@ -52,11 +52,14 @@ export function CreateSpace() {
     return () => void (alive = false);
   }, []);
   const onCreated = useCallback(
+    /** Whether the space is in the list now. Until it is, the dialog stays and the way into it is not offered. */
     async (slug: string) => {
       const site = await made(slug);
-      if (site) list.add(site);
-      setCreated({ slug, name: site?.name ?? slug });
+      if (!site) return false;
+      list.add(site);
+      setCreated(site);
       setOpen(false);
+      return true;
     },
     [list],
   );
@@ -70,6 +73,8 @@ export function CreateSpace() {
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
               e.preventDefault();
+              // A filter chosen since may leave it out of what Documents can open.
+              list.add(created);
               navigate(e.currentTarget.href);
             }}
           >
@@ -92,9 +97,25 @@ export function CreateSpace() {
   );
 }
 
-function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => void; onClose: () => void }) {
-  const flow = useCreateSpace({ open: true, onCreated });
-  const onClose = () => !flow.busy && !flow.holdingLogin && close();
+function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Promise<boolean>; onClose: () => void }) {
+  // From the platform saying it is done until the space is in the list, nothing else may be started or closed.
+  const [finishing, setFinishing] = useState(false);
+  const [missing, setMissing] = useState<string | null>(null);
+  const alive = useRef(true);
+  useEffect(() => () => void (alive.current = false), []);
+  const finish = useCallback(
+    async (slug: string) => {
+      setFinishing(true);
+      setMissing(null);
+      const found = await onCreated(slug).catch(() => false);
+      if (!alive.current) return;
+      setFinishing(false);
+      if (!found) setMissing(slug);
+    },
+    [onCreated],
+  );
+  const flow = useCreateSpace({ open: true, onCreated: finish });
+  const onClose = () => !flow.busy && !flow.holdingLogin && !finishing && close();
   const { storage, mfa, locked, loginLocked, connecting } = flow;
   const choice = storageChoice(storage);
   const held = flow.held as unknown as Record<string, string | undefined>;
@@ -184,11 +205,24 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => vo
         )}
         <p className="muted">After the space opens, invite members and choose plugins for everyone in its space settings.</p>
         <Status flow={flow} />
+        {missing !== null && (
+          <div role="alert" className="status">
+            <p>The space was created, but it is not in your list yet.</p>
+            <div className="actions">
+              <wa-button appearance="outlined" size="small" disabled={finishing} onClick={() => void finish(missing)}>
+                Check again
+              </wa-button>
+              <wa-button appearance="outlined" size="small" onClick={() => location.reload()}>
+                Reload Canopy
+              </wa-button>
+            </div>
+          </div>
+        )}
         <div className="actions">
-          <wa-button variant="brand" type="submit" disabled={flow.submitDisabled}>
+          <wa-button variant="brand" type="submit" disabled={flow.submitDisabled || finishing || missing !== null}>
             {flow.submitLabel}
           </wa-button>
-          <wa-button appearance="outlined" disabled={flow.busy || flow.holdingLogin} onClick={onClose}>
+          <wa-button appearance="outlined" disabled={flow.busy || flow.holdingLogin || finishing} onClick={onClose}>
             Close
           </wa-button>
         </div>

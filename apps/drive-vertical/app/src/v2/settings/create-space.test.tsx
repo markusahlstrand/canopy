@@ -141,3 +141,25 @@ it('starts empty and editable when opened again after a space was made', async (
   expect(name.hasAttribute('disabled')).toBe(false);
   expect(screen.queryByText('Space created.')).toBeNull();
 });
+
+it('keeps the dialog and offers another look when the new space is not in the list yet', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    platform({ canManage: true }, []);
+    const add = vi.fn();
+    mount(add);
+    fireEvent.click(await screen.findByText('Create space'));
+    type('Space name', 'Family');
+    const submit = document.querySelector('wa-button[type="submit"]')!;
+    await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+    fireEvent.submit(document.querySelector('form.create-space')!);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    await screen.findByText('The space was created, but it is not in your list yet.');
+    expect(add).not.toHaveBeenCalled();
+    expect(screen.queryByText(/is ready/)).toBeNull();
+    expect(screen.getByText('Check again')).toBeTruthy();
+    expect(document.querySelector('form.create-space')).not.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
