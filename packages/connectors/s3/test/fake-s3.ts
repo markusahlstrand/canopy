@@ -34,6 +34,21 @@ export class FakeS3 {
   foldersAsFiles = false;
   /** rclone `serve s3` 1.76: a folder's `name/` marker is listed only while nothing else is in the folder. */
   markersWhileEmpty = false;
+  /** What a write under a file answers, with {@link onDisk}: rclone before 1.76 says 500, 1.76 says 400. */
+  underFile: 400 | 500 = 500;
+
+  /**
+   * rclone `serve s3` as measured: before 1.76 a marker is saved as an empty file and `If-Match` on a
+   * DELETE is ignored (it deletes whatever is there); 1.76 keeps directories and honours it.
+   */
+  rclone(version: '1.75' | '1.76') {
+    this.onDisk = true;
+    this.foldersAsFiles = version === '1.75';
+    this.markersWhileEmpty = version === '1.76';
+    this.conditions = version === '1.75' ? 'ignore' : 'honour';
+    this.underFile = version === '1.75' ? 500 : 400;
+    return this;
+  }
   /** Names are told apart without regard to case. */
   foldsCase = false;
   /** Milliseconds its clock is ahead of the real one, and whether dates are real at all. */
@@ -152,7 +167,9 @@ export class FakeS3 {
       return new Response(null, { status: 204 });
     }
     if (method === 'PUT') {
-      if (this.onDisk && [...this.objects.keys()].some((k) => k.startsWith(`${key}/`) || (!k.endsWith('/') && key.startsWith(`${k}/`)))) return new Response(null, { status: 500 });
+      if (this.onDisk && [...this.objects.keys()].some((k) => k.startsWith(`${key}/`) || (!k.endsWith('/') && key.startsWith(`${k}/`)))) {
+        return this.underFile === 400 ? new Response('<Error><Code>InvalidRequest</Code></Error>', { status: 400 }) : new Response(null, { status: 500 });
+      }
       const source = headers['x-amz-copy-source'];
       if (source) {
         const from = source.split('/').slice(2).map(decodeURIComponent).join('/');

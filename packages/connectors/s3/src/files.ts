@@ -11,7 +11,9 @@
  *   recorded in a durable moves journal before the copy, and the sync reads it for a key it does
  *   not hold yet.
  * - **Folders** are key prefixes. One is landed before the first file under it, and for every
- *   zero-byte `name/` marker object (which is also how {@link S3_ITEMS_EVENT} `mkdir` makes one).
+ *   zero-byte `name/` marker object another tool made. Canopy writes no marker: a folder made here is
+ *   Canopy's alone until a file is put in it, and one Canopy made or filled is kept whatever a listing
+ *   says ({@link isKept}).
  * - **Backup folders.** The binding's `backup` names the folders whose bytes are copied in; every
  *   other file lands with `content: null` and its bytes stay in the bucket, so a NAS or a cheap
  *   bucket stays the storage and the space pays only for what it backs up. A binding without the
@@ -94,6 +96,8 @@ export const STALE_LISTING_MS = 10 * 60_000;
 export const MOVE_UNDER_WAY_MS = 60 * 60_000;
 /** More items newly refused in one pass than this is not about the items: the sync fails as a whole. */
 export const MAX_REFUSED = 50;
+/** Empty files where Canopy keeps a folder that one sync call tries to remove ({@link tidyFolderTwin}). */
+const TWINS_PER_CALL = 3;
 /** Names `rename` tries before it gives up. */
 const MAX_RENAME = 20;
 /** The metadata header (after `x-amz-meta-`) that says which write made an object. */
@@ -109,6 +113,12 @@ export const MOVES = 's3:moves';
 export const GONE = 's3:gone';
 export type Gone = Record<string, { at: number; etag?: string; modified?: string }>;
 const REFUSED = 's3:refused';
+/** Empty files removed where Canopy holds a folder of that name ({@link removeFolderTwin}): the latest, for whoever asks why. */
+export const CLEANED = 's3:cleaned';
+/** What each twin's last clean-up found, by key, so that one which can't be removed is not asked about again and again. */
+const TWINS = 's3:twins';
+/** Whether the storage honours `If-Match` on a DELETE, as last measured ({@link conditionalDeletes}). */
+const CONDITIONAL_DELETE = 's3:conditional-delete';
 
 interface Binding {
   prefix: string;
@@ -174,7 +184,20 @@ export interface ItemEntry {
   madeAt?: number;
   /** The ETags written over since a listing last agreed: an old listing may still have one of them. */
   replaced?: string[];
+  /**
+   * A folder a person made or filled in Canopy. The storage may have no key for it (an empty folder is
+   * kept in Canopy only), so it stays until a person deletes it, whatever a listing says ({@link isKept}).
+   */
+  kept?: true;
+  /** The storage has an empty file of this folder's name that could not be removed yet ({@link removeFolderTwin}). */
+  twin?: true;
 }
+
+/**
+ * Is this a folder Canopy keeps whether or not the storage lists it? Folders it made or moved before
+ * `kept` existed carry `madeAt`, which a listing never sets on a folder.
+ */
+export const isKept = (e: ItemEntry | undefined) => e?.kind === 'folder' && (!!e.kept || e.madeAt !== undefined);
 
 /** New key → the id it carries. `from`: the key it came from; `of` and `copy`: the ETag that was copied, and the copy's own. */
 export type Moves = Record<string, { itemId: string; at: string; from?: string; of?: string; copy?: string }>;
@@ -189,6 +212,8 @@ export interface Io {
   /** Learned in this call: the server does not take a condition on a copy, or on a delete. */
   plainCopies?: boolean;
   plainDeletes?: boolean;
+  /** Learned in this call or kept from an earlier one: whether a DELETE honours `If-Match` ({@link conditionalDeletes}). */
+  conditionalDeletes?: boolean;
 }
 
 export const itemKey = (key: string) => `${ITEM}${key}`;
@@ -563,8 +588,24 @@ export async function syncS3Context(
       delete refused.items[obj.key];
       changes++;
     }
-    await ensureFolder(path);
+    if (!(await ensureFolder(path))) return;
+    // Canopy's own folder, which the storage has no key for once the empty file is gone.
+    const key = `${obj.key}/`, folder = items.get(key);
+    if (!folder) return;
+    if (!folder.kept || !folder.twin) await put(key, { ...folder, kept: true, twin: true });
+    if (twinsTidied >= TWINS_PER_CALL) return;
+    twinsTidied++;
+    try {
+      if ((await tidyFolderTwin(io, obj)) === 'removed') {
+        const { twin: _removed, ...rest } = items.get(key)!;
+        await put(key, rest);
+      }
+    } catch (error) {
+      // Tidying up is never in the way of reading: the next sync tries again.
+      if (!(error instanceof S3Error || error instanceof NotStorageError)) throw error;
+    }
   };
+  let twinsTidied = 0;
 
   let downloads = 0;
   const maxDownloads =config.maxDownloads ?? (config.folders ? FOLDER_DOWNLOADS_PER_CALL : SYNC_DOWNLOADS_PER_CALL);
@@ -726,6 +767,8 @@ export async function syncS3Context(
     const e = items.get(key);
     if (!e) return;
     if (e.madeAt !== undefined && nowOf(config).getTime() - e.madeAt < STALE_LISTING_MS) return;
+    // Made or filled in Canopy: it may have no key at the storage, and goes only when a person deletes it.
+    if (isKept(e)) return;
     if (e.kind === 'file') {
       try {
         if ((await io.client.head(key)) !== null) return;
@@ -893,6 +936,96 @@ export async function syncS3Context(
 /** The object at `key` as S3 itself lists it. The key sorts before any other it begins. */
 export async function listedObject(io: Io, key: string): Promise<S3Object | null> {
   return (await io.client.list({ prefix: key, maxKeys: 1 })).objects.find((o) => o.key === key) ?? null;
+}
+
+// ── a folder's empty twin ────────────────────────────────────────────────────
+
+/** How long what was learned about the storage, or about one twin, is trusted before it is asked again. */
+export const TWIN_RECHECK_MS = 60 * 60_000;
+/** Kept in {@link CLEANED}. */
+const CLEANED_KEPT = 50;
+
+/**
+ * Does the storage honour `If-Match` on a DELETE? Measured on an object of Canopy's own, made for the
+ * purpose under a name nobody else knows: a delete on a wrong ETag must be refused with a 412. rclone
+ * `serve s3` before 1.76 deletes it all the same, and so would delete a file that changed since it was
+ * looked at. Kept for an hour, so that a storage server that is updated is soon taken at its word.
+ */
+export async function conditionalDeletes(io: Io): Promise<boolean> {
+  if (io.conditionalDeletes !== undefined) return io.conditionalDeletes;
+  const at = nowOf(io.options).getTime();
+  const known = (await io.ctx.state.get(CONDITIONAL_DELETE)) as { honoured: boolean; at: number } | undefined;
+  if (known && at - known.at < TWIN_RECHECK_MS) return (io.conditionalDeletes = known.honoured);
+  const key = `${io.prefix}.canopy-check-${crypto.randomUUID()}`;
+  const { etag } = await io.client.put(key, new TextEncoder().encode('canopy'), { ifNoneMatch: true });
+  let honoured = false;
+  if (etag) {
+    try {
+      await io.client.delete(key, etag === '0'.repeat(32) ? '1'.repeat(32) : '0'.repeat(32));
+    } catch (e) {
+      if (!(e instanceof S3Error && [400, 412, 501].includes(e.status))) throw e;
+      honoured = e.status === 412;
+    }
+  }
+  // Gone already where the condition was ignored. No one else knows the name, so no condition is needed.
+  if (honoured) await io.client.delete(key, etag!);
+  else if (await io.client.head(key)) await io.client.delete(key);
+  await io.ctx.state.put(CONDITIONAL_DELETE, { honoured, at });
+  return (io.conditionalDeletes = honoured);
+}
+
+/**
+ * - `removed`: it was an empty file and is gone.
+ * - `unsafe`: the storage does not honour a condition on a delete, so nothing was asked of it.
+ * - `changed`: it changed between the look and the delete, which the storage refused.
+ * - `left`: it is not an empty file (any more), or a folder of that name holds something too.
+ */
+export type TwinOutcome = 'removed' | 'unsafe' | 'changed' | 'left';
+
+/**
+ * Remove the empty file at `key` (no trailing `/`), which stands where Canopy holds a folder of that name.
+ * rclone `serve s3` before 1.76 saved a folder marker `name/` as such a file, and nothing can then be put
+ * in the folder. Only an object of exactly 0 bytes goes, only with `If-Match` on the ETag just read, and
+ * only on a storage that is known to honour that ({@link conditionalDeletes}). What was removed is kept
+ * in {@link CLEANED}. A folder of that name lives on in Canopy: Canopy keeps it, empty or not.
+ */
+export async function removeFolderTwin(io: Io, key: string): Promise<TwinOutcome> {
+  if (!(await conditionalDeletes(io))) return 'unsafe';
+  const head = await io.client.head(key);
+  if (!head || head.size !== 0 || !head.etag) return 'left';
+  if ((await io.client.list({ prefix: `${key}/`, maxKeys: 1 })).objects.length) return 'left';
+  try {
+    await io.client.delete(key, head.etag);
+  } catch (e) {
+    if (e instanceof S3Error && e.status === 412) return 'changed';
+    if (e instanceof S3Error && [400, 501].includes(e.status)) return 'unsafe';
+    throw e;
+  }
+  const at = nowOf(io.options).getTime();
+  // A listing from before may still have it: it is not landed again for that.
+  const gone = ((await io.ctx.state.get(GONE)) ?? {}) as Gone;
+  await io.ctx.state.put(GONE, { ...gone, [key]: { at, etag: head.etag, ...(head.lastModified ? { modified: head.lastModified } : {}) } });
+  const cleaned = ((await io.ctx.state.get(CLEANED)) ?? []) as { key: string; etag: string; at: string }[];
+  await io.ctx.state.put(CLEANED, [...cleaned, { key, etag: head.etag, at: new Date(at).toISOString() }].slice(-CLEANED_KEPT));
+  console.info(`s3: removed the empty file '${key}' that stood where Canopy keeps a folder of that name (ETag ${head.etag})`);
+  return 'removed';
+}
+
+/**
+ * {@link removeFolderTwin}, at most once an hour for a twin that stays: one that can't be removed is not
+ * asked about at every sync. A twin that changed is a new one.
+ */
+export async function tidyFolderTwin(io: Io, obj: S3Object): Promise<TwinOutcome | null> {
+  const at = nowOf(io.options).getTime();
+  const twins = ((await io.ctx.state.get(TWINS)) ?? {}) as Record<string, { etag: string; at: number; outcome: TwinOutcome }>;
+  const last = twins[obj.key];
+  if (last && last.etag === obj.etag && at - last.at < TWIN_RECHECK_MS) return null;
+  const outcome = await removeFolderTwin(io, obj.key);
+  for (const [key, twin] of Object.entries(twins)) if (at - twin.at >= TWIN_RECHECK_MS) delete twins[key];
+  if (outcome === 'removed') delete twins[obj.key];
+  else twins[obj.key] = { etag: obj.etag, at, outcome };
+  await io.ctx.state.put(TWINS, Object.keys(twins).length ? twins : null);
+  return outcome;
 }
 
 /**
@@ -1104,7 +1237,7 @@ export async function landParents(io: Io, path: string): Promise<boolean> {
       if (!aboutTheItem(error)) throw error;
       return false;
     }
-    await io.ctx.state.put(itemKey(key), { kind: 'folder', itemId, path: folder, name: baseName(folder), attachmentId: null, madeAt: nowOf(io.options).getTime() } satisfies ItemEntry);
+    await io.ctx.state.put(itemKey(key), { kind: 'folder', itemId, path: folder, name: baseName(folder), attachmentId: null, madeAt: nowOf(io.options).getTime(), kept: true } satisfies ItemEntry);
   }
   return true;
 }

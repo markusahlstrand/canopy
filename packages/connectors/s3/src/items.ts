@@ -1,6 +1,7 @@
 /**
  * Changes a person makes to what is already in the bucket: delete, move (a rename is a move) and new
- * folder. S3 has no rename: a move is a copy and a delete, so each of them is made sure of.
+ * folder. S3 has no rename: a move is a copy and a delete, so each of them is made sure of. A new folder,
+ * and an empty one Canopy keeps, is Canopy's alone: the storage is not asked ({@link makeFolder}).
  *
  * - **Nothing Canopy does not know is lost.** A delete takes an object only when it is the one the
  *   space holds, unchanged since; a folder holding anything else is refused before the first delete.
@@ -18,8 +19,9 @@ import { NotStorageError, S3Error, type S3Object } from './client.js';
 import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
 import {
-  aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, ITEM, itemIdFor, itemKey, join, landParents, listedObject, matchForm, MOVES,
-  prefixOf, readItems, readJournal, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, WRITE_TAG, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
+  aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, isKept, ITEM, itemIdFor, itemKey, join, landParents, listedObject, matchForm, MOVES,
+  prefixOf, readItems, readJournal, removeFolderTwin, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
+  type TwinOutcome,
 } from './files.js';
 
 /** Objects a folder move may hold: each is a copy and a delete, inside one call's outbound ceiling. */
@@ -38,41 +40,81 @@ export class NameTaken extends ConnectorRefusal {
   readonly taken = true;
 }
 /** `more`: this delivery did its share and kept what it learned; the same request again does the next. */
-export interface S3DispatchResult { more: boolean; /** The folder asked for was there already, holding what Canopy had not read. */ existed?: boolean }
+export interface S3DispatchResult { more: boolean }
 const DONE: S3DispatchResult = { more: false }, MORE: S3DispatchResult = { more: true };
 
 export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: { journalOperation: string } & S3Options): Promise<S3DispatchResult> {
   const io: Io = { ctx, client: clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), config), prefix: prefixOf(ctx), journalOperation: config.journalOperation, options: config };
-  if (event.type === S3_FILES_EVENT) return writeFiles(io, event).then(() => DONE);
-  if (event.type !== S3_ITEMS_EVENT) throw new ConnectorRefusal(`s3 does not handle '${event.type}'`);
-  const req = s3ItemsPayload.parse(event.payload).request;
-  try {
-    if (req.op === 'delete') return await deleteItems(io, req.items);
-    if (req.op === 'mkdir') return { ...DONE, existed: await makeFolder(io, cleanRel(req.path, 'folder'), `${event.id}:mkdir`) };
+  if (event.type !== S3_FILES_EVENT && event.type !== S3_ITEMS_EVENT) throw new ConnectorRefusal(`s3 does not handle '${event.type}'`);
+  const req = event.type === S3_ITEMS_EVENT ? s3ItemsPayload.parse(event.payload).request : null;
+  const run = async (): Promise<S3DispatchResult> => {
+    if (!req) return writeFiles(io, event).then(() => DONE);
+    if (req.op === 'delete') return deleteItems(io, req.items);
+    if (req.op === 'mkdir') return makeFolder(io, cleanRel(req.path, 'folder')).then(() => DONE);
     const from = cleanRel(req.from, 'source'), to = cleanRel(req.to, 'target');
-    return await (req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to));
+    return req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to);
+  };
+  try {
+    return await run();
   } catch (e) {
-    // A write into a folder the storage keeps as an empty file is refused with a bare 500: say that, not "no rights".
-    const into = req.op === 'move' ? cleanRel(req.to, 'target') : req.op === 'mkdir' ? cleanRel(req.path, 'folder') : null;
-    throw (into !== null && (await folderKeptAsFile(io, e, into))) || explained(e);
+    // A write into a folder the storage keeps as a file of its name is refused with a bare 500 or 400.
+    // Where that file is an empty one, it is taken away and the change made once more.
+    const into = req === null ? filesInto(event) : req.op === 'move' ? cleanRel(req.to, 'target') : null;
+    const twin = into !== null ? await twinInTheWay(io, e, into) : null;
+    if (!twin) throw explained(e);
+    // An empty file the space shows as a file is the person's, unless the space holds the folder of its name as well.
+    const shownAsFile = (await stateOf(io, twin.key))?.kind === 'file' && !(await stateOf(io, `${twin.key}/`));
+    const outcome = twin.size === 0 && !shownAsFile ? await removeFolderTwin(io, twin.key) : 'left';
+    if (outcome !== 'removed') throw twinRefusal(twin.folder, twin.size, outcome);
+    await keepFolder(io, twin.folder);
+    try {
+      return await run();
+    } catch (again) {
+      throw explained(again);
+    }
   }
 }
 
+/** A path under the folder an upload writes into, for {@link twinInTheWay}; null when the payload is not one. */
+function filesInto(event: DomainEvent): string | null {
+  const directory = (event.payload as { directory?: unknown } | null)?.directory;
+  if (typeof directory !== 'string') return null;
+  const clean = directory.split('/').map((s) => s.trim()).filter(Boolean).join('/');
+  return clean ? `${clean}/-` : null;
+}
+
 /**
- * Some servers (rclone serve s3 before 1.76) keep the marker of a folder as an empty file of that name, and then
- * answer a bare 500 to anything written under it. When that is what a 500 on `path` came from, say which folder.
+ * Was `e` a write under a folder the storage keeps as a file of its name? Answers the outermost such
+ * folder of `path` (whose own name is never asked about) and the file there. rclone `serve s3` before
+ * 1.76 saved folder markers that way and refuses with a 500; 1.76 refuses a write under a file with a 400.
  */
-async function folderKeptAsFile(io: Io, e: unknown, path: string): Promise<ConnectorRefusal | null> {
-  if (!((e instanceof NotStorageError && e.answered === 500) || (e instanceof S3Error && e.status === 500))) return null;
+async function twinInTheWay(io: Io, e: unknown, path: string): Promise<{ folder: string; key: string; size: number } | null> {
+  if (!((e instanceof NotStorageError && e.answered === 500) || (e instanceof S3Error && (e.status === 500 || e.status === 400)))) return null;
   const parts = path.split('/');
   for (let i = 1; i < parts.length; i++) {
-    const folder = parts.slice(0, i).join('/');
-    const there = await io.client.head(`${io.prefix}${folder}`).catch(() => null);
-    if (there && there.size === 0) {
-      return new ConnectorRefusal(`The storage keeps the folder '${folder}' as an empty file, so nothing can be put in it. On the storage server, delete that empty file and make a real folder with the same name, then try again`);
-    }
+    const folder = parts.slice(0, i).join('/'), key = `${io.prefix}${folder}`;
+    const there = await io.client.head(key).catch(() => null);
+    if (there) return { folder, key, size: there.size };
   }
   return null;
+}
+
+/** Why a file of a folder's name is still in the way. S3 wording: this is the S3 connector's own. */
+function twinRefusal(folder: string, size: number, outcome: TwinOutcome): ConnectorRefusal {
+  if (size > 0 || outcome === 'left') {
+    return new ConnectorRefusal(`The storage has a file called '${folder}' where this folder should be, so nothing can be put in it. Rename or move that file on the storage server, then try again`);
+  }
+  if (outcome === 'changed') return new ConnectorRefusal(`The storage has a file called '${folder}' where this folder should be, and it changed while Canopy was removing it, so it was kept. Try again, or remove it on the storage server`);
+  return new ConnectorRefusal(`The storage keeps the folder '${folder}' as an empty file, so nothing can be put in it. Canopy did not remove that file itself, because this storage deletes files without checking that they are unchanged (rclone serve s3 before version 1.76 does this). Update rclone on the server and try again, or delete that empty file on the storage server yourself`);
+}
+
+/** Mark the folder at `path` as Canopy's own, so that the next sync keeps it although the storage has no key for it. */
+async function keepFolder(io: Io, path: string) {
+  const key = `${io.prefix}${path}/`, held = await stateOf(io, key);
+  if (held?.kind === 'folder') {
+    const { twin: _removed, ...rest } = held;
+    await io.ctx.state.put(itemKey(key), { ...rest, kept: true });
+  }
 }
 
 /** A storage without rights per key may refuse a write with a bare 500: say that it can mean this. */
@@ -225,87 +267,18 @@ async function idFor(io: Io, key: string) {
 // ── new folder ───────────────────────────────────────────────────────────────
 
 /**
- * Is there anything under `prefix` that Canopy has not read? Stops at the first, so only a folder full of
- * what Canopy knows is read further, and that one is no news to anyone: past the last page it says no.
+ * A new folder is Canopy's alone: nothing is written to the storage. A folder there is no more than the
+ * path its objects share, so it reaches the storage with the first file put in it. An empty marker
+ * object (`name/`) is not written: some storages save one as an empty file `name` (rclone `serve s3`
+ * before 1.76), which nothing can then be put under. The folder is held as {@link isKept}, so that no
+ * sync takes it away for not being listed.
  */
-async function holdsUnread(io: Io, prefix: string): Promise<boolean> {
-  const gone = await goneOf(io);
-  let token: string | undefined, held: Map<string, ItemEntry> | undefined;
-  for (let page = 0; page < UNREAD_PAGES; page++) {
-    const { objects, truncated, nextContinuationToken } = await io.client.list({ prefix, maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
-    const others = objects.filter((o) => o.key !== prefix && !isGhost(gone, o.key, o, now(io)));
-    if (others.length) held ??= await readItems(io);
-    if (others.some((o) => !held!.has(o.key))) return true;
-    token = truncated ? nextContinuationToken : undefined;
-    if (!token) break;
-  }
-  return false;
-}
-const UNREAD_PAGES = 5;
-
-/**
- * Answers whether a folder by that name already held something Canopy has not read. `tag`: this
- * delivery's own, written with the marker, so that a delivery again knows the object it left.
- */
-async function makeFolder(io: Io, path: string, tag: string): Promise<boolean> {
+async function makeFolder(io: Io, path: string): Promise<void> {
   const key = `${io.prefix}${path}/`;
-  if (await objectAt(io, key.slice(0, -1))) {
-    // This very delivery's marker, kept as an empty file, from a try that stopped before it was taken away.
-    if (await ownEmptyFile(io, key.slice(0, -1), tag)) await refuseFolderKeptAsFile(io, key, path, tag);
-    throw new NameTaken(`A file called '${path}' already exists in the bucket`);
-  }
-  // Looked at first: once the marker is written, nothing may fail before Canopy has heard of it.
-  const existed = await holdsUnread(io, key);
-  try {
-    await io.client.put(key, new Uint8Array(0), { ifNoneMatch: true, meta: { [WRITE_TAG]: tag } });
-  } catch (e) {
-    // Already there is what was asked for.
-    if (!(e instanceof S3Error && e.status === 412)) throw e;
-  }
-  if (!(await io.client.list({ prefix: key, maxKeys: 1 })).objects.length) await refuseFolderKeptAsFile(io, key, path, tag);
-  await noteGone(io, [], [key]);
   const held = await stateOf(io, key);
-  await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io) });
-  return existed;
-}
-
-/** The empty object at `key`, when it carries this delivery's tag: only then is it known to be its own. */
-async function ownEmptyFile(io: Io, key: string, tag: string) {
-  const head = await io.client.head(key, [WRITE_TAG]);
-  return head && head.size === 0 && head.meta[WRITE_TAG] === tag ? head : null;
-}
-
-/**
- * Delete this write's own empty object, on the condition that it is still the version just looked at;
- * never without one. False when that can't be asked (no ETag) or the storage would not take it. A
- * storage that ignores the condition (rclone before 1.76 does, as for every delete there) leaves the
- * one request between the look and the delete.
- */
-async function removeOwn(io: Io, key: string, etag: string): Promise<boolean> {
-  if (!etag) return false;
-  try {
-    await io.client.delete(key, etag);
-    return true;
-  } catch (e) {
-    if (onCondition(e)) return false;
-    throw e;
-  }
-}
-
-/**
- * Nothing is listed under the folder just made. Some storages write a `name/` marker as an empty file
- * called `name` (rclone `serve s3` before 1.76 does), and then nothing can be put in the folder. The
- * folder is refused, and that file is taken away again when it is known to be this write's own.
- */
-async function refuseFolderKeptAsFile(io: Io, key: string, path: string, tag: string) {
-  const file = await listedObject(io, key.slice(0, -1));
-  // A storage that lists a new marker late: the folder is there all the same.
-  if (!file || file.size !== 0) return;
-  const own = await ownEmptyFile(io, file.key, tag);
-  const removed = !!own && (await removeOwn(io, file.key, own.etag));
-  if (removed) await noteGone(io, [{ ...file, etag: own!.etag }]);
-  const left = removed ? '' : ` The empty file '${path}' is still in the bucket: Canopy could not make sure it was removing only its own, so it left it.`;
-  throw new ConnectorRefusal(`The storage saved the folder '${path}' as an empty file, so nothing could be put in it, and it was not made. rclone serve s3 before version 1.76 does this: update rclone on the server, then make the folder again.${left}`);
+  // The folders above it may be Canopy's alone as well.
+  if (!(await landParents(io, path))) return;
+  await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io), kept: true });
 }
 
 // ── delete ───────────────────────────────────────────────────────────────────
@@ -342,8 +315,33 @@ async function deleteItems(io: Io, list: { path: string; kind: 'file' | 'folder'
   return DONE;
 }
 
+/**
+ * The folder at `folderKey` when it is {@link isKept} and holds no file Canopy knows of, with the folders
+ * in it: such a folder may have no key at the storage, so it is renamed, moved and deleted in Canopy
+ * alone. What the storage may hold there that Canopy has not read stays where it is, and the next sync
+ * shows it.
+ */
+async function emptyKept(io: Io, folderKey: string): Promise<{ key: string; entry: ItemEntry }[] | null> {
+  if (!isKept(await stateOf(io, folderKey))) return null;
+  const rows = (await io.ctx.state.list(itemKey(folderKey))).map((row) => ({ key: row.key.slice(ITEM.length), entry: row.value as ItemEntry }));
+  return rows.some((row) => row.entry?.kind !== 'folder') ? null : rows;
+}
+
+/** Tidy the empty files of folders that are leaving: one left behind would show as a file there. Best effort. */
+async function removeTwins(io: Io, folders: { key: string; entry: ItemEntry }[]) {
+  for (const { key, entry } of folders) if (entry.twin) await removeFolderTwin(io, key.slice(0, -1)).catch(() => 'left');
+}
+
 async function deleteFolder(io: Io, path: string, held: Map<string, ItemEntry>, budget: { left: number }): Promise<S3DispatchResult> {
   const folderKey = `${io.prefix}${path}/`;
+  const kept = await emptyKept(io, folderKey);
+  if (kept) {
+    await removeTwins(io, kept);
+    for (const { key } of kept.sort((a, b) => b.key.length - a.key.length)) await landRemoved(io, key);
+    await noteGone(io, [{ key: folderKey }]);
+    await forgetMoves(io, (key) => key.startsWith(folderKey));
+    return DONE;
+  }
   const gone = await goneOf(io);
   const begun = Object.keys(gone).some((key) => key.startsWith(folderKey) && !key.endsWith('/'));
   const refuse = (e: ConnectorRefusal) => (begun ? new ConnectorRefusal(`${e.message}. What was deleted before this stays deleted`) : e);
@@ -434,7 +432,9 @@ async function forgetMoves(io: Io, under: (key: string) => boolean) {
 async function moveEntry(io: Io, from: string, to: string, path: string) {
   const held = await stateOf(io, from);
   if (!held) return undefined;
-  const moved: ItemEntry = { ...held, path, name: baseName(path), previousPath: held.previousPath ?? held.path, ...(held.kind === 'folder' ? { madeAt: now(io) } : {}) };
+  const { twin: _left, ...rest } = held;
+  // A folder moved in Canopy is Canopy's to keep; the empty file of its old name stays behind with that name.
+  const moved: ItemEntry = { ...rest, path, name: baseName(path), previousPath: held.previousPath ?? held.path, ...(held.kind === 'folder' ? { madeAt: now(io), kept: true as const } : {}) };
   await io.ctx.state.put(itemKey(to), moved);
   await io.ctx.state.put(itemKey(from), null);
   return moved;
@@ -542,6 +542,13 @@ async function moveFolder(io: Io, from: string, to: string): Promise<S3DispatchR
   const backup = (backupOf(io.ctx) ?? []).find((folder) => folder && covers(matchForm(from), folder));
   if (backup) throw new ConnectorRefusal(`'${backup}' is one of this space's backup folders, and those are kept by name. Take it out of the backup first, then move or rename it`);
   const srcPrefix = `${io.prefix}${from}/`, dstPrefix = `${io.prefix}${to}/`, target = (key: string) => `${dstPrefix}${key.slice(srcPrefix.length)}`;
+  const kept = await emptyKept(io, srcPrefix);
+  if (kept) {
+    if (await stateOf(io, dstPrefix)) throw new NameTaken(`'${to}' already exists in the bucket`);
+    await removeTwins(io, kept);
+    await carryFolder(io, srcPrefix, dstPrefix, to);
+    return DONE;
+  }
   const gone = await goneOf(io);
   const real = (objects: S3Object[]) => objects.filter((o) => !isGhost(gone, o.key, o, now(io)));
   const started = await isOwnMove(io, srcPrefix, dstPrefix);
@@ -615,16 +622,21 @@ async function moveFolder(io: Io, from: string, to: string): Promise<S3DispatchR
   // A storage that keeps real folders may leave them behind, empty.
   const empty = (await objectsUnder(io, srcPrefix, MARKERS_PER_CALL)).objects.filter((o) => isMarker(o) && !objects.some((was) => was.key === o.key));
   for (const { key } of empty.sort((a, b) => b.key.length - a.key.length)) await io.client.delete(key);
+  await carryFolder(io, srcPrefix, dstPrefix, to);
+  return DONE;
+}
+
+/** Carry the held entries under `srcPrefix` to `dstPrefix`, and land the folder at `to`. */
+async function carryFolder(io: Io, srcPrefix: string, dstPrefix: string, to: string) {
   // The folder's own entry (`a/`) is under its prefix too; its `rest` is empty.
   let folder: ItemEntry | undefined;
   for (const row of await io.ctx.state.list(itemKey(srcPrefix))) {
     const key = row.key.slice(ITEM.length);
     const rest = key.slice(srcPrefix.length).replace(/\/$/, '');
-    const moved = await moveEntry(io, key, target(key), rest ? join(to, rest) : to);
+    const moved = await moveEntry(io, key, `${dstPrefix}${key.slice(srcPrefix.length)}`, rest ? join(to, rest) : to);
     if (!rest) folder = moved;
   }
   await noteGone(io, [{ key: srcPrefix }], [dstPrefix]);
   // The folder takes what is in it along; the next sync confirms each of them at its new path.
   if (folder) await landEntry(io, dstPrefix, folder);
-  return DONE;
 }
