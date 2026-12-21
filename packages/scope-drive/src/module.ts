@@ -14,6 +14,7 @@ import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readB
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
+import { contactHandlers } from './contacts.js';
 import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
 import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRefreshHandlers } from './folder-refresh.js';
@@ -1925,6 +1926,7 @@ const operations = {
   ...memorySearchHandlers,
   ...schedulingHandlers,
   ...taskWorkHandlers,
+  ...contactHandlers,
   ...projectHandlers(projectFolder),
   ...folderRefreshHandlers,
   ...messageHandlers,

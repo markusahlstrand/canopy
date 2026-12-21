@@ -1071,6 +1071,7 @@ describe('graph suggestions', () => {
           version_id DEFAULT 'v', ingest_time DEFAULT '2026-03-19');
         CREATE TABLE drive_files (id, name, state, current_version_id DEFAULT 'v');
         CREATE TABLE graph_entities (id, type, name, status, merged_into, name_key);
+        CREATE TABLE drive_contacts (id, deleted_at);
         INSERT INTO drive_files (id, name, state) VALUES ('doc', 'Guide.pdf', 'live');
         INSERT INTO graph_entities (id, type, name, status) VALUES ('a','Place','Fir Park','accepted'), ('b','Place','Elm Park','suggested'),
           ('c','Place','Oak Park','suggested');

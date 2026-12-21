@@ -19,6 +19,7 @@ describe('the derived route table', () => {
     // declaration carries `/folders/{folderId}/files` and the mount decides how that
     // reaches a router. Pinning what it actually mounted is the point.
     expect(mounted.map((r) => `${r.method} ${r.path}`).sort()).toEqual([
+      'DELETE /api/contacts/:contactId',
       'DELETE /api/events/:eventId',
       'DELETE /api/files/:fileId',
       'DELETE /api/files/:fileId/comments/:commentId',
@@ -33,6 +34,8 @@ describe('the derived route table', () => {
       'DELETE /api/tasks/:taskId/notes/:noteId',
       'GET /api/calendar',
       'GET /api/changes',
+      'GET /api/contacts',
+      'GET /api/contacts/:contactId',
       'GET /api/files/:fileId',
       'GET /api/files/:fileId/comments',
       'GET /api/files/:fileId/details',
@@ -76,6 +79,7 @@ describe('the derived route table', () => {
       'GET /api/tasks/:taskId',
       'GET /api/trash',
       'GET /api/tree',
+      'PATCH /api/contacts/:contactId',
       'PATCH /api/events/:eventId',
       'PATCH /api/files/:fileId',
       'PATCH /api/files/:fileId/details',
@@ -86,6 +90,7 @@ describe('the derived route table', () => {
       'PATCH /api/stores/:storeId',
       'PATCH /api/task-lists/:listId',
       'PATCH /api/tasks/:taskId',
+      'POST /api/contacts',
       'POST /api/events',
       'POST /api/files/:fileId/comments',
       'POST /api/files/:fileId/graph/correct',
