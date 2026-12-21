@@ -1,6 +1,7 @@
 /** A folder made on the spot, and a photo put in it at once. On the real worker: what the app and the server agree on is the point. */
 import { expect, test, type Page } from '@playwright/test';
 import { signIn } from './support';
+import { openFolder } from './documents-mock';
 
 // A one-pixel PNG.
 const PHOTO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
@@ -26,13 +27,13 @@ test('a photo goes into a folder that was just made, and into one made in that',
   await page.goto(`/v2/documents?space=${site!.slug}&folder=root`);
   const outer = `Photos ${info.project.name} ${Date.now()}`;
   await newFolder(page, outer);
-  await link(page, outer).click();
+  await openFolder(link(page, outer));
   await expect(page.getByRole('heading', { level: 1, name: outer })).toBeVisible();
   await pick(page, 'IMG_0001.png');
   await expect(page.getByRole('region', { name: 'Uploads' })).toContainText('1 of 1 uploaded');
   await expect(link(page, 'IMG_0001.png')).toBeVisible();
   await newFolder(page, 'Inner');
-  await link(page, 'Inner').click();
+  await openFolder(link(page, 'Inner'));
   await expect(page.getByRole('heading', { level: 1, name: 'Inner' })).toBeVisible();
   await pick(page, 'IMG_0002.png');
   await expect(page.getByRole('region', { name: 'Uploads' })).toContainText('1 of 1 uploaded');

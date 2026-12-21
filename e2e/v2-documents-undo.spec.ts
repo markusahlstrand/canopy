@@ -1,7 +1,7 @@
 /** A file deleted at once with an Undo, a folder that is here before the storage has it, and a folder delete tried again. */
 import { expect, test, type Page } from '@playwright/test';
 import { deploy } from './deploy';
-import { change, mockDrive, sampleFiles, type Mock } from './documents-mock';
+import { change, mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
 import { v2Menu } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
@@ -322,7 +322,7 @@ test.describe('A new folder is in Canopy at once', () => {
     mock.folders!.root = [{ id: 'trip', name: 'Trip photos' }];
     mock.changes = [made()];
     await dialog(page).getByRole('button', { name: 'Create folder' }).click();
-    await link(page, 'Trip photos').click();
+    await openFolder(link(page, 'Trip photos'));
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Trip photos');
     // Nothing is in the way of it, and nobody is told to wait.
     await expect(status(page)).toHaveText('');

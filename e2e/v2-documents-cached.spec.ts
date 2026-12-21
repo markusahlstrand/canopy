@@ -1,5 +1,5 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
-import { mockDrive, sampleFiles, type Mock } from './documents-mock';
+import { mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
 
 /** Invented data. `docs` (Invoices) holds a folder `y26` (2026), which holds the sample files, and an empty one. */
 const tree = (): Mock => ({
@@ -100,8 +100,8 @@ for (const [kind, source] of [['an ordinary space', null], ['a connected space',
     const { held, open: answer } = gate();
     state.reads = held;
     const before = log.reads.length;
-    await link(page, 'Invoices').click();
-    await link(page, '2026').click();
+    await link(page, 'Invoices').dblclick();
+    await openFolder(link(page, '2026'));
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('2026');
     await expect(roof(page)).toBeVisible();
     // A phone has the step up only, a wider page every level.
@@ -122,7 +122,7 @@ test('an empty folder is said to be empty, and takes no files yet', async ({ pag
   await open(page, 'docs');
   await ready(page, state);
   state.reads = never;
-  await link(page, '2027').click();
+  await openFolder(link(page, '2027'));
   await expect(page.getByText('This folder is empty.', { exact: true })).toBeVisible();
 });
 
@@ -218,7 +218,7 @@ test.describe('What is on screen from the copy goes', () => {
     await open(page, 'docs');
     await ready(page, state);
     state.reads = never;
-    await link(page, '2026').click();
+    await openFolder(link(page, '2026'));
     await expect(roof(page)).toBeVisible();
     return state;
   }
@@ -249,7 +249,7 @@ test.describe('What is on screen from the copy goes', () => {
     await expect.poll(() => kept(page)).toBe(121);
     const { held, open: answer } = gate();
     state[what === 'folder' ? 'reads' : 'lists'] = held;
-    await link(page, '2026').click();
+    await openFolder(link(page, '2026'));
     await expect(link(page, 'Note 000')).toBeVisible();
     // Only the folder's own answer says what may be added.
     if (what !== 'folder') await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
@@ -357,7 +357,7 @@ test.describe('What is on screen from the copy goes', () => {
     await ready(page, state);
     const { held, open: answer } = gate();
     state.reads = held;
-    await link(page, '2026').click();
+    await openFolder(link(page, '2026'));
     await expect(roof(page)).toBeVisible();
     state.readStatus = 500;
     answer();
@@ -399,7 +399,7 @@ test('who has access waits for the space to say who manages the folder', async (
   await ready(page, state);
   const { held, open: answer } = gate();
   state.reads = held;
-  await link(page, '2026').click();
+  await openFolder(link(page, '2026'));
   await page.getByRole('button', { name: 'Actions for 2026' }).click();
   await page.getByRole('menuitem', { name: 'Who has access?' }).click();
   const dialog = page.getByRole('dialog', { name: 'Who has access?' });
@@ -428,7 +428,7 @@ test('a folder opened right after a save is drawn once the copy has heard of it'
   await page.keyboard.press('Enter');
   await expect.poll(() => state.asked).toBeGreaterThan(asked);
   await expect(dialog).toHaveCount(0);
-  await link(page, '2026').click();
+  await openFolder(link(page, '2026'));
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('2026');
   // Long enough for the copy to have been drawn, had it been used.
   await page.waitForTimeout(500);
@@ -441,8 +441,8 @@ test('without storage, Documents works as before', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(window, 'indexedDB', { get: () => undefined }));
   await setup(page);
   await open(page);
-  await link(page, 'Invoices').click();
-  await link(page, '2026').click();
+  await link(page, 'Invoices').dblclick();
+  await openFolder(link(page, '2026'));
   await expect(roof(page)).toBeVisible();
   await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
 });
@@ -462,7 +462,7 @@ test('on the worker: the space is read whole once, followed after a change, and 
   await page.route('**/api/reads', async (r) => (await held, r.continue().catch(() => {})));
   await page.reload();
   await expect(link(page, name)).toBeVisible();
-  await link(page, name).click();
+  await openFolder(link(page, name));
   await expect(page.getByText('This folder is empty.', { exact: true })).toBeVisible();
   expect(asked.filter((a) => a === '200 /api/tree')).toHaveLength(1);
   answer();

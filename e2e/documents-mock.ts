@@ -274,3 +274,10 @@ function about(mock: Mock, operation: string, fileId: string, writable: boolean)
     'drive/file-versions': [{ ...version, created_by: 'Ada Green', keep: false }],
   }[operation];
 }
+
+/** Opens a folder from its name: a double-click with a mouse (one click only picks it), a tap on touch. */
+export async function openFolder(target: import('@playwright/test').Locator) {
+  const touch = await target.page().evaluate(() => matchMedia('(pointer: coarse)').matches);
+  if (touch) await target.click();
+  else await target.dblclick();
+}

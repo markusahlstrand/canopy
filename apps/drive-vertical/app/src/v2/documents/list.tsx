@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
@@ -14,7 +14,7 @@ import { changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trash
 import { DocumentIcon, FolderIcon, displayDate } from './display';
 import { remember } from './known';
 import { useUnder } from './notices';
-import { Link, Names } from './index';
+import { Names } from './index';
 import { url } from './links';
 import { DocLink, useDocPanel, type DocSource } from '../document-panel/context';
 import type { Abilities } from './abilities';
@@ -55,6 +55,29 @@ function topmost(rows: Row[], known: ReadonlyMap<string, Row>) {
     return true;
   });
 }
+/**
+ * A folder's name. Not an anchor: the table leaves clicks on anchors to the anchor, and here a click picks the row
+ * and a double-click, Enter or a tap opens it. New tab by cmd/ctrl-click or middle-click, as a link would.
+ */
+function FolderName({ href, children }: { href: string; children: ReactNode }) {
+  const tab = (event: MouseEvent | React.MouseEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    window.open(href, '_blank', 'noopener');
+  };
+  return (
+    <span
+      role="link"
+      className="folder-name"
+      data-href={href}
+      onClickCapture={(e) => (e.metaKey || e.ctrlKey) && tab(e)}
+      onAuxClick={(e) => e.button === 1 && tab(e)}
+    >
+      {children}
+    </span>
+  );
+}
+
 const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
 const icon = { size: 16, 'aria-hidden': true } as const;
 
@@ -568,13 +591,13 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
           column === 'name' ? (
             <div className="item-name" draggable={can.move || undefined}>
               {isFolder(row) ? (
-                <Link href={hrefOf(space, row)}>
+                <FolderName href={hrefOf(space, row)}>
                   <FolderIcon />
                   <span className="grow">
                     <strong>{row.name}</strong>
                     <ChangeNote changes={changes} row={row} />
                   </span>
-                </Link>
+                </FolderName>
               ) : (
                 isPending(row.id) ? (
                   // On its way: shown where it will be, and opened once it is there.

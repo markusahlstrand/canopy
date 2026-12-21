@@ -1,6 +1,6 @@
 /** What was asked of the documents is there at once, and put back, with why, when it is refused. Synthetic data. */
 import { expect, test, type Page } from '@playwright/test';
-import { mockDrive, sampleFiles, type Mock } from './documents-mock';
+import { mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
 
 const SHOTS = process.env.V2_SHOTS;
 async function shot(page: Page, info: { project: { name: string } }, name: string) {
@@ -125,7 +125,7 @@ test('a new folder is on the list at once, opens while it is being made, and tak
   const link = page.locator('.item-name').getByRole('link', { name: /Receipts/ });
   await expect(link).toBeVisible();
   await shot(page, info, 'new-folder');
-  await link.click();
+  await openFolder(link);
   await expect(page.getByRole('heading', { level: 1, name: 'Receipts' })).toBeVisible();
   await expect(page.getByText('Saving in')).toHaveCount(0);
   gate.release();
