@@ -1658,8 +1658,9 @@ export const graphHandlers = {
       // A statement accepted about an entity makes the entity real.
       const ids = [row.subject_type === 'entity' ? row.subject_id : null, row.object_entity_id].filter((id): id is string => !!id);
       for (const id of ids) ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [id]);
-      // A reading in a confirmed wording of the current fact is accepted as a source of that fact.
-      if (decision === 'accept') bindThroughAlias(ctx, { ...row, status: 'accepted' }, ulid(), now, 'person');
+      // A reading in a confirmed wording of the current fact is accepted as a source of that fact. Never
+      // one accepted to replace it: the reviewer chose a new value, perhaps past a wording they cannot see.
+      if (decision === 'accept' && !replace.get(claimId)?.length) bindThroughAlias(ctx, { ...row, status: 'accepted' }, ulid(), now, 'person');
       if (decision === 'same') {
         // The current value stays as it is. The wording becomes an alias of that one fact, and the reading a source of it.
         const fact = sameAs.get(claimId)!;

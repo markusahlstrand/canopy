@@ -3162,6 +3162,28 @@ describe('same meaning', () => {
     expect((await w.profile()).find(c => c.id === shared.id)!.aliases).toMatchObject([{ text: 'Administrador' }]);
   });
 
+  it('does not bind a reading accepted to replace the title through a wording the reviewer cannot see', async () => {
+    const w = await setup(null);
+    const current = await w.add('Administrador Unico', '2021-03-02', w.shared.id);
+    await w.decide(current.fileId, [current.id], 'accept');
+    const waiting = await w.add('Administrador', '2025-07-01', w.shared.id);
+    // The wording is confirmed from a document only the owner can open; the copy the reader can open is sent back to waiting.
+    const hiddenSource = await w.add('Administrador', '2025-06-30');
+    await w.same(hiddenSource);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: waiting.fileId, edit: { action: 'undo', groupId: (await w.claim(waiting)).matchUndoId } });
+    // That document stops being a source of the title; the wording it gave stays confirmed.
+    const gone = await w.claim(hiddenSource);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: gone.fileId, edit: { action: 'source', claimId: gone.id, expected: gone.editToken } });
+    const seen = (await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: waiting.fileId })).claims[0]!;
+    expect(seen).toMatchObject({ status: 'suggested', replaces: ['Administrador Unico'] });
+    await w.allowWrite(waiting.fileId);
+    await w.reader.invoke('drive/decide-graph-claims', { fileId: waiting.fileId, claimIds: [seen.id], decision: 'accept',
+      replaceCurrent: true, expected: [seen.reviewToken] });
+    expect(await w.claim(waiting)).toMatchObject({ status: 'accepted' });
+    expect(w.meaning(waiting.id)).toBeUndefined();
+    expect(w.db.prepare('SELECT status FROM graph_claims WHERE id=?').get(current.id)).toEqual({ status: 'superseded' });
+  });
+
   it.each([['an assigned', 'employer-1', 'suggested'], ['the unassigned', null, 'accepted']])(
     'matches an alias kept in %s context only in that context (Q4)', async (_, employer, status) => {
       const w = await setup();
