@@ -592,13 +592,14 @@ export async function syncS3Context(
     // Canopy's own folder, which the storage has no key for once the empty file is gone.
     const key = `${obj.key}/`, folder = items.get(key);
     if (!folder) return;
-    if (!folder.kept || !folder.twin) await put(key, { ...folder, kept: true, twin: true });
-    if (twinsTidied >= TWINS_PER_CALL) return;
-    twinsTidied++;
+    // Whose the folder is stays as it was: one the storage has by its own key still goes with that key.
+    if (!folder.twin) await put(key, { ...folder, twin: true });
     try {
-      if ((await tidyFolderTwin(io, obj)) === 'removed') {
+      // Only a twin that is asked about counts against this call's few; one tried within the hour is not.
+      if ((await tidyFolderTwin(io, obj, () => twinsTidied < TWINS_PER_CALL && ++twinsTidied > 0)) === 'removed') {
+        // The storage has nothing of it now: Canopy keeps it until a person deletes it.
         const { twin: _removed, ...rest } = items.get(key)!;
-        await put(key, rest);
+        await put(key, { ...rest, kept: true });
       }
     } catch (error) {
       // Tidying up is never in the way of reading: the next sync tries again.
@@ -766,9 +767,13 @@ export async function syncS3Context(
   const verifyHeld = async (key: string) => {
     const e = items.get(key);
     if (!e) return;
-    if (e.madeAt !== undefined && nowOf(config).getTime() - e.madeAt < STALE_LISTING_MS) return;
     // Made or filled in Canopy: it may have no key at the storage, and goes only when a person deletes it.
-    if (isKept(e)) return;
+    // Bound to another prefix since, it is at another path: no listing presents it there, so it lands here.
+    if (isKept(e)) {
+      if (e.previousPath) await ensureFolder(e.path);
+      return;
+    }
+    if (e.madeAt !== undefined && nowOf(config).getTime() - e.madeAt < STALE_LISTING_MS) return;
     if (e.kind === 'file') {
       try {
         if ((await io.client.head(key)) !== null) return;
@@ -839,7 +844,8 @@ export async function syncS3Context(
         let complete = !stopped;
         // Only a complete listing says which held children the folder no longer has.
         if (listed) {
-          const gone = [...items.entries()].filter(([key, e]) => !e.previousPath && dirOf(e.path) === path && e.path !== path && !presented.has(key)).map(([key]) => key);
+          // A kept folder is not asked about: it stays whatever the storage says, and would hold up the check.
+          const gone = [...items.entries()].filter(([key, e]) => !e.previousPath && !isKept(e) && dirOf(e.path) === path && e.path !== path && !presented.has(key)).map(([key]) => key);
           for (const key of gone.slice(0, FOLDER_VERIFY_PER_CHECK)) await verifyHeld(key);
           complete = gone.length <= FOLDER_VERIFY_PER_CHECK;
           // Of one never held there is only the warning to take away.
@@ -958,18 +964,30 @@ export async function conditionalDeletes(io: Io): Promise<boolean> {
   if (known && at - known.at < TWIN_RECHECK_MS) return (io.conditionalDeletes = known.honoured);
   const key = `${io.prefix}.canopy-check-${crypto.randomUUID()}`;
   const { etag } = await io.client.put(key, new TextEncoder().encode('canopy'), { ifNoneMatch: true });
-  let honoured = false;
-  if (etag) {
+  let honoured = false, failed = false;
+  try {
+    if (etag) {
+      try {
+        await io.client.delete(key, etag === '0'.repeat(32) ? '1'.repeat(32) : '0'.repeat(32));
+      } catch (e) {
+        if (!(e instanceof S3Error && [400, 412, 501].includes(e.status))) throw e;
+        honoured = e.status === 412;
+      }
+    }
+  } catch (e) {
+    failed = true;
+    throw e;
+  } finally {
+    // The check's own object never stays: a later listing would show it as a file. Gone already where the
+    // condition was ignored. No one else knows the name, so no condition is needed. When the check itself
+    // failed, its error is the one told, and what this leaves is tried again by the next check.
     try {
-      await io.client.delete(key, etag === '0'.repeat(32) ? '1'.repeat(32) : '0'.repeat(32));
+      if (honoured) await io.client.delete(key, etag!);
+      else if (await io.client.head(key)) await io.client.delete(key);
     } catch (e) {
-      if (!(e instanceof S3Error && [400, 412, 501].includes(e.status))) throw e;
-      honoured = e.status === 412;
+      if (!failed) throw e;
     }
   }
-  // Gone already where the condition was ignored. No one else knows the name, so no condition is needed.
-  if (honoured) await io.client.delete(key, etag!);
-  else if (await io.client.head(key)) await io.client.delete(key);
   await io.ctx.state.put(CONDITIONAL_DELETE, { honoured, at });
   return (io.conditionalDeletes = honoured);
 }
@@ -1015,11 +1033,13 @@ export async function removeFolderTwin(io: Io, key: string): Promise<TwinOutcome
  * {@link removeFolderTwin}, at most once an hour for a twin that stays: one that can't be removed is not
  * asked about at every sync. A twin that changed is a new one.
  */
-export async function tidyFolderTwin(io: Io, obj: S3Object): Promise<TwinOutcome | null> {
+export async function tidyFolderTwin(io: Io, obj: S3Object, mayAsk: () => boolean = () => true): Promise<TwinOutcome | null> {
   const at = nowOf(io.options).getTime();
   const twins = ((await io.ctx.state.get(TWINS)) ?? {}) as Record<string, { etag: string; at: number; outcome: TwinOutcome }>;
   const last = twins[obj.key];
   if (last && last.etag === obj.etag && at - last.at < TWIN_RECHECK_MS) return null;
+  // Asked only now, so that a twin tried within the hour does not use up what a call may ask.
+  if (!mayAsk()) return null;
   const outcome = await removeFolderTwin(io, obj.key);
   for (const [key, twin] of Object.entries(twins)) if (at - twin.at >= TWIN_RECHECK_MS) delete twins[key];
   if (outcome === 'removed') delete twins[obj.key];
@@ -1193,7 +1213,11 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
     }
     // Written under another name ('rename' found the name taken), the object is not the vertical's
     // file: the sync lands it as a new item from its own bytes, never with this file's attachment.
-    if (name !== wanted) continue;
+    // The folders it was put in are filled in Canopy all the same.
+    if (name !== wanted) {
+      await landParents(io, join(directory, name));
+      continue;
+    }
     const key = `${io.prefix}${join(directory, name)}`;
     const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
     const r = opened.record;
@@ -1214,6 +1238,7 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
     };
     await io.ctx.state.put(itemKey(key), entry);
     if (event.entity) await landWrite(io, entry, entry.echo!, held);
+    else await landParents(io, entry.path);
   }
 }
 
@@ -1226,7 +1251,12 @@ export async function landParents(io: Io, path: string): Promise<boolean> {
   const parts = path.split('/').slice(0, -1);
   for (let n = 1; n <= parts.length; n++) {
     const folder = parts.slice(0, n).join('/'), key = `${io.prefix}${folder}/`;
-    if (await io.ctx.state.get(itemKey(key))) continue;
+    const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
+    if (held) {
+      // Filled in Canopy: from now on it stays when the storage has nothing of it, until a person deletes it.
+      if (held.kind === 'folder' && !isKept(held)) await io.ctx.state.put(itemKey(key), { ...held, kept: true } satisfies ItemEntry);
+      continue;
+    }
     const itemId = itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {});
     try {
       await io.ctx.land(fileSourceChange.parse({

@@ -292,3 +292,96 @@ it('keeps an empty file a file where no folder of its name is held, on any serve
   expect(w.changes.filter((c) => c.change === 'upsert').map((c) => `${c.kind} ${c.path}`)).toEqual(['folder Docs', 'file empty']);
   expect(w.asked('DELETE')).toEqual([]);
 });
+
+describe('what is kept, and what is asked of the storage, in the cases a review found', () => {
+  it('lets a folder found at the storage go with it, even beside an empty file of its name that holds something too (1.76)', async () => {
+    const w = await world();
+    w.s3.rclone('1.76');
+    w.s3.objects.clear();
+    w.s3.put('A', '');
+    w.s3.put('A/x.txt', 'x');
+    await w.sweepAll();
+    await w.sweepAll();
+    expect(w.held()).toMatchObject({ 'A/': 'A' });
+    // A folder that holds something is not the empty file's to take away.
+    expect([...w.s3.objects.keys()].sort()).toEqual(['A', 'A/x.txt']);
+    w.s3.objects.clear();
+    w.later(TWIN_RECHECK_MS * 2);
+    await w.sweepAll();
+    expect(w.held()).toEqual({});
+  });
+
+  it('does not count a twin tried within the hour against the few a sync asks about (1.76)', async () => {
+    const w = await landed('1.76', ['P1', 'P2', 'P3', 'P4']);
+    // The first three hold something under their name too, so they stay.
+    for (const p of ['P1', 'P2', 'P3']) w.s3.put(`${p}/c.txt`, 'c');
+    await w.sweepAll();
+    expect([...w.s3.objects.keys()]).toContain('P4');
+    await w.sweepAll();
+    expect(cleaned(w)).toEqual(['P4']);
+    expect([...w.s3.objects.keys()].filter((k) => !k.includes('/')).sort()).toEqual(['P1', 'P2', 'P3']);
+  });
+
+  it('completes a folder check that holds more empty kept folders than a check verifies', async () => {
+    const w = await world();
+    await w.mkdir('Box');
+    for (let i = 0; i < 12; i++) await w.mkdir(`Box/F${i}`);
+    w.later(TWIN_RECHECK_MS);
+    const [check] = await w.checks(['Box']);
+    expect(check).toMatchObject({ path: 'Box', complete: true });
+    expect(Object.keys(w.held())).toHaveLength(13);
+  });
+
+  it('moves an empty kept folder to its new path when the space is bound higher up', async () => {
+    const w = bare();
+    await w.bind('a/b');
+    await w.sweepAll();
+    await w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'mkdir', path: 'Empty' } }));
+    w.later(TWIN_RECHECK_MS);
+    await w.bind('a');
+    await w.sweepAll();
+    await w.sweepAll();
+    expect(Object.values(Object.fromEntries([...w.drive].map(([id, item]) => [id, item.path])))).toContain('b/Empty');
+    expect(w.state.get('s3:item:a/b/Empty/')).toMatchObject({ path: 'b/Empty', kept: true });
+    expect((w.state.get('s3:item:a/b/Empty/') as { previousPath?: string }).previousPath).toBeUndefined();
+  });
+
+  it('takes away its check object even when the check itself fails on the way (1.76)', async () => {
+    const w = await landed('1.76', ['Projects']);
+    w.s3.faults.push((method, key) => method === 'DELETE' && !!key?.includes('.canopy-check-'));
+    await w.failed(w.sweepAll());
+    expect([...w.s3.objects.keys()].filter((k) => k.includes('.canopy-check-'))).toEqual([]);
+  });
+
+  it('keeps a folder found at the storage once Canopy has put a file in it, also under another name', async () => {
+    const w = await world();
+    w.s3.put('Found/f.txt', 'f');
+    w.s3.put('Other/up.pdf', 'other');
+    await w.sweepAll();
+    await w.upload('Found');
+    await w.dispatch(w.event(S3_FILES_EVENT, { conflict: 'rename', directory: 'Other', files: [{ attachmentId: 'att', name: 'up.pdf', size: 'bytes of att'.length }] }));
+    w.s3.objects.clear();
+    w.later(TWIN_RECHECK_MS);
+    await w.sweepAll();
+    await w.sweepAll();
+    expect(w.held()).toEqual({ 'Found/': 'Found', 'Other/': 'Other' });
+  });
+
+  it('never removes an empty file in the way of an upload when the space holds no folder of its name (1.76)', async () => {
+    const w = await world();
+    w.s3.rclone('1.76');
+    w.s3.put('Unseen', '');
+    const e = await w.failed(w.upload('Unseen'));
+    expect(e?.message).toMatch(/file called 'Unseen' where this folder should be/);
+    expect([...w.s3.objects.keys()]).toEqual(['Unseen']);
+    expect(w.writes().filter((c) => c.method === 'DELETE')).toEqual([]);
+  });
+
+  it('takes a move of an empty kept folder delivered again as done', async () => {
+    const w = await world();
+    await w.mkdir('A');
+    await w.move('folder', 'A', 'B');
+    await w.move('folder', 'A', 'B');
+    expect(w.held()).toEqual({ 'A/': 'B' });
+  });
+});

@@ -62,9 +62,9 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
     const into = req === null ? filesInto(event) : req.op === 'move' ? cleanRel(req.to, 'target') : null;
     const twin = into !== null ? await twinInTheWay(io, e, into) : null;
     if (!twin) throw explained(e);
-    // An empty file the space shows as a file is the person's, unless the space holds the folder of its name as well.
-    const shownAsFile = (await stateOf(io, twin.key))?.kind === 'file' && !(await stateOf(io, `${twin.key}/`));
-    const outcome = twin.size === 0 && !shownAsFile ? await removeFolderTwin(io, twin.key) : 'left';
+    // Only the twin of a folder the space holds goes: an empty file with no such folder is someone's file.
+    const heldFolder = (await stateOf(io, `${twin.key}/`))?.kind === 'folder';
+    const outcome = twin.size === 0 && heldFolder ? await removeFolderTwin(io, twin.key) : 'left';
     if (outcome !== 'removed') throw twinRefusal(twin.folder, twin.size, outcome);
     await keepFolder(io, twin.folder);
     try {
@@ -571,9 +571,13 @@ async function moveFolder(io: Io, from: string, to: string): Promise<S3DispatchR
   if (kept) {
     if (await stateOf(io, dstPrefix)) throw new NameTaken(`'${to}' already exists in the bucket`);
     await removeTwins(io, kept);
+    // Noted as any move is, so that this request delivered again is known to be done.
+    await recordMoves(io, kept.map(({ key, entry }) => ({ ...(key === srcPrefix ? { from: key } : {}), to: target(key), itemId: entry.itemId })), kept.map(({ key }) => key));
     await carryFolder(io, srcPrefix, dstPrefix, to);
     return DONE;
   }
+  // A kept folder moved before has nothing at the storage to list: its notes say it was done.
+  if (await isDone(io, srcPrefix, dstPrefix)) return DONE;
   const gone = await goneOf(io);
   const real = (objects: S3Object[]) => objects.filter((o) => !isGhost(gone, o.key, o, now(io)));
   const started = await isOwnMove(io, srcPrefix, dstPrefix);
