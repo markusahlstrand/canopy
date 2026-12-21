@@ -1160,10 +1160,14 @@ export const graphHandlers = {
       // each claim, so check every exclusive key before making that choice.
       const identities = new Map<typeof valid[number], string | undefined>();
       const confirmed = new Set<string>();
+      // Whether an identity was decided by a confirmed holder or a disagreement, not only the exact
+      // name a tax id nobody holds falls back to: only a decision outranks a contact's email.
+      let decided = false;
       for (const c of keys) {
         if ('ref' in c.object || !holderIdentifier(c.predicate)) continue;
         const { ids, holder, proof } = ownership(ctx,{subject_id:'',predicate:c.predicate,object_value:c.object.value});
         for (const subject of ids) confirmed.add(subject);
+        if (ids.size > 1 || holder) decided = true;
         if (ids.size > 1) {
           disagreements.add(c);
           identities.set(c, exact);
@@ -1179,18 +1183,21 @@ export const graphHandlers = {
           } else identities.set(c, holder);
         } else if (exact) identities.set(c, exact);
       }
+      const contact = contactByEmail(ctx, keys.flatMap((c) => c.predicate === 'email' && !('ref' in c.object) ? [c.object.value] : []), e.type);
       // Conflicting holders cannot choose a profile by extraction order.
       // Keep other facts with an exact name, or create a pending profile.
       if (confirmed.size > 1) {
         for (const c of identities.keys()) disagreements.add(c);
         id = exact;
-      } else if (identities.size) {
+      } else if (decided) {
         // Even an explicit decision to keep the profile separate (undefined)
         // takes precedence over a pending match on another key.
         id = identities.values().next().value;
-      } else if ((id = contactByEmail(ctx, keys.flatMap((c) => c.predicate === 'email' && !('ref' in c.object) ? [c.object.value] : []), e.type))
-          && !removed(ctx, id)) {
-        // A contact's own email outranks a claim: the card is what a person wrote down.
+      } else if (contact && !removed(ctx, contact)) {
+        // A contact's own email outranks a claim and a name: the card is what a person wrote down.
+        id = contact;
+      } else if (identities.size) {
+        id = identities.values().next().value;
       } else for (const c of keys) {
         if ('ref' in c.object) continue;
         const candidate = ctx.sql.query<{ id: string }>(

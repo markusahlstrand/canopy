@@ -41,8 +41,12 @@ export type ContactLabel = (typeof CONTACT_LABELS)[number];
 
 /** How many of each a card holds through this API: an address book, not a CRM. */
 export const MAX_CONTACT_ENTRIES = 20;
+/** How many words a contact search takes; a longer one is refused rather than cut. */
+export const MAX_CONTACT_QUERY_WORDS = 8;
 
 const label = z.enum(CONTACT_LABELS);
+/** `mobile` is a phone's feature in JSContact; an email, address or website is home, work or other. */
+const entryLabel = z.enum(['home', 'work', 'other']);
 const entries = <T extends z.ZodType>(item: T) => z.array(item).max(MAX_CONTACT_ENTRIES);
 
 export const contactEmail = z.object({ address: z.string(), label });
@@ -96,15 +100,17 @@ export type ContactDetail = z.infer<typeof contactDetail>;
 
 const text = (max: number) => z.string().trim().max(max);
 const emailInput = z.object({
-  address: z.string().trim().max(254).refine((v) => normalizeValue('email', v) !== null, { message: 'an email address' }),
-  label: label.default('other'),
+  // A card holds an addr-spec (RFC 9553 §2.3.1): a `mailto:` someone pasted is taken off.
+  address: z.string().trim().max(261).transform((v) => v.replace(/^mailto:/i, '').trim())
+    .refine((v) => v.length <= 254 && normalizeValue('email', v) !== null, { message: 'an email address' }),
+  label: entryLabel.default('other'),
 });
 const phoneInput = z.object({
   number: z.string().trim().min(1).max(50).refine((v) => /\d/.test(v), { message: 'a phone number' }),
   label: label.default('other'),
 });
-const addressInput = z.object({ full: z.string().trim().min(1).max(500), label: label.default('other') });
-const urlInput = z.object({ uri: z.string().trim().min(1).max(2000), label: label.default('other') });
+const addressInput = z.object({ full: z.string().trim().min(1).max(500), label: entryLabel.default('other') });
+const urlInput = z.object({ uri: z.string().trim().min(1).max(2000), label: entryLabel.default('other') });
 
 /** What a form or an assistant writes. Each property left out stays as the card has it; an empty one removes it. */
 const contactFields = {
@@ -134,8 +140,10 @@ export const createContactInput = z.object({
 });
 export const updateContactInput = z.object({ contactId: z.string(), revision: z.number().int(), ...contactFields });
 export const listContactsInput = z.object({
-  /** Words to find in a name, organisation, email or phone. */
-  query: z.string().trim().max(200).optional(),
+  /** Words to find in a name, organisation, email or phone: at most `MAX_CONTACT_QUERY_WORDS`, every one must match. */
+  query: z.string().trim().max(200)
+    .refine((v) => v.split(/\s+/).filter(Boolean).length <= MAX_CONTACT_QUERY_WORDS, { message: `at most ${MAX_CONTACT_QUERY_WORDS} words` })
+    .optional(),
   limit: z.number().int().min(1).max(1000).optional(),
 });
 

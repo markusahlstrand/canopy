@@ -158,7 +158,8 @@ type ContactOp = 'drive/list-contacts' | 'drive/get-contact' | 'drive/create-con
 export const contactHandlers = {
   'drive/list-contacts': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.read));
-    const words = searchFold(input.query ?? '').split(' ').filter(Boolean).slice(0, 8);
+    // The input already refuses more than MAX_CONTACT_QUERY_WORDS words; none is dropped here.
+    const words = searchFold(input.query ?? '').split(' ').filter(Boolean);
     const like = (w: string) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     const rows = ctx.sql.query<ContactRow>(
       `SELECT * FROM drive_contacts WHERE deleted_at IS NULL ${words.map(() => "AND search_text LIKE ? ESCAPE '\\'").join(' ')}

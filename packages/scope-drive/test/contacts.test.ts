@@ -319,4 +319,44 @@ describe('a contact beside what Memory learned since', () => {
     });
     expect(entityIds(await w.claims(later.id))).toEqual(new Set([anna.id]));
   });
+
+  it('lets a contact email win over the exact name a tax id nobody holds falls back to', async () => {
+    const w = await world();
+    const first = await w.upload('invoice-1.pdf');
+    await w.record(first, {
+      entities: [{ ref: 'o', type: 'Organization', name: 'Acme SL' }],
+      claims: [{ subject: 'o', predicate: 'telephone', object: { value: '+34 600 000 000' } }],
+    });
+    const acme = entityNamed(await w.claims(first.id), 'Acme SL')!;
+    const agency = await w.create({ kind: 'org', name: 'Gestoría Norte', emails: [{ address: 'shared@norte.es' }] });
+    const second = await w.upload('invoice-2.pdf');
+    await w.record(second, {
+      entities: [{ ref: 'o', type: 'Organization', name: 'Acme SL' }],
+      claims: [
+        { subject: 'o', predicate: 'vatID', object: { value: 'ESB58818501' } },
+        { subject: 'o', predicate: 'email', object: { value: 'shared@norte.es' } },
+      ],
+    });
+    expect(entityIds(await w.claims(second.id))).toEqual(new Set([agency.id]));
+    expect(acme).not.toBe(agency.id);
+  });
+});
+
+describe('what a contact input accepts', () => {
+  it('stores an email, not a mailto: link, and keeps mobile for phones only', async () => {
+    const w = await world();
+    const anna = await w.create({ name: 'Anna', emails: [{ address: 'MAILTO:Anna@Acme.se', label: 'work' }] });
+    expect(anna.emails).toEqual([{ address: 'Anna@Acme.se', label: 'work' }]);
+    expect(JSON.stringify(anna.card)).not.toMatch(/mailto/i);
+    await expect(w.create({ name: 'Bo', emails: [{ address: 'bo@ek.se', label: 'mobile' }] })).rejects.toBeTruthy();
+    await expect(w.create({ name: 'Bo', urls: [{ uri: 'https://ek.se', label: 'mobile' }] })).rejects.toBeTruthy();
+    expect((await w.create({ name: 'Bo', phones: [{ number: '+46 70 1', label: 'mobile' }] })).phones).toEqual([{ number: '+46 70 1', label: 'mobile' }]);
+  });
+
+  it('refuses a search longer than it can apply instead of dropping words', async () => {
+    const w = await world();
+    await w.create({ name: 'a b c d e f g h' });
+    expect((await w.list('a b c d e f g h')).contacts).toHaveLength(1);
+    await expect(w.list('a b c d e f g h missing')).rejects.toBeTruthy();
+  });
 });
