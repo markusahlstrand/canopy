@@ -88,7 +88,11 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     return run;
   }
   private record(change: DocChange, answer: Answer) {
-    const make = change.op === 'create-folder' && answer?.id;
+    // Where the space has its own storage the answer can be the request, not a folder: its id is the
+    // request's and no folder has it (the storage makes the folder later, under an id of its own).
+    // That is not a place anything can be moved into, so it is never taken for the folder.
+    const requested = !!answer?.change && answer.id === answer.change.id;
+    const make = change.op === 'create-folder' && answer?.id && !requested;
     if (make) this.made.set(change.entityId, answer.id!);
     this.settled.set(change.id, {
       change,
@@ -191,6 +195,8 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
   /** Is a settled change still to be drawn, for a read that is as of `asOf`? */
   private drawnFrom(one: Settled, asOf: number | undefined) {
     if (asOf === undefined) return false;
+    // Whatever was not heard, a settled change is not drawn for ever: the lists answer for it by then.
+    if (Date.now() - one.at > KEEP_MS) return false;
     if (asOf < one.version) return true;
     if (!one.via) return false;
     // The storage has not done it yet: Canopy's lists say what they said.
@@ -426,6 +432,7 @@ export function moveTo(item: Item, to: { id: string; path: string }): Omit<DocCh
     toPath: to.path,
     row: isFile(item) ? file(item) : folder(item),
     not: `“${item.name}” was not moved`,
+    missing: `“${item.name}” or the folder you chose is no longer there. Reload the page and try again.`,
     act: (api) => (isFile(item) ? api.moveFile({ fileId: item.id, folderId: to.id }) : api.moveFolder({ folderId: item.id, parentId: to.id })),
   };
 }
