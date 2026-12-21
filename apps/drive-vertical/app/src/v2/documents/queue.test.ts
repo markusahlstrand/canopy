@@ -137,7 +137,7 @@ describe('a move to a folder that is gone', () => {
     const move = moveTo(file('1', 'b.txt'), { id: 'gone', path: 'Gone' });
     await q.ask({ ...move, act: async () => { throw new ApiError(404, 'folder not found: gone', null); } });
     const failed = q.failed[0]!;
-    expect(failed.error).toBe('The folder you chose is no longer there. Choose another folder and try again.');
+    expect(failed.error).toBe('“b.txt” or the folder you chose is no longer there. Reload the page and try again.');
     expect(failed.error).not.toMatch(/not found|01M/);
   });
 });

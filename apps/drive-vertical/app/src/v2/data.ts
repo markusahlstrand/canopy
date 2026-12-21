@@ -388,8 +388,8 @@ export class Queue<C extends Change> {
         refusal,
         error: !refusal
           ? retryMessage
-          : status === 404
-            ? change.missing ?? 'It is no longer there. Reload the page and try again.'
+          : status === 404 && change.missing
+            ? change.missing
             : status === 409
             ? change.says
               ? (error instanceof Error && error.message) || 'The server refused this change.'

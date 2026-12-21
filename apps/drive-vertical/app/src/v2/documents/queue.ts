@@ -432,7 +432,7 @@ export function moveTo(item: Item, to: { id: string; path: string }): Omit<DocCh
     toPath: to.path,
     row: isFile(item) ? file(item) : folder(item),
     not: `“${item.name}” was not moved`,
-    missing: `The folder you chose is no longer there. Choose another folder and try again.`,
+    missing: `“${item.name}” or the folder you chose is no longer there. Reload the page and try again.`,
     act: (api) => (isFile(item) ? api.moveFile({ fileId: item.id, folderId: to.id }) : api.moveFolder({ folderId: item.id, parentId: to.id })),
   };
 }
