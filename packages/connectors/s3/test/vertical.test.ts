@@ -147,9 +147,10 @@ it('moves a file and a folder keeping their item ids, makes folders, and deletes
 
   await w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'mkdir', path: 'new' } }));
   await w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'mkdir', path: 'new' } }));
-  expect(w.s3.objects.has('new/')).toBe(true);
+  expect(w.s3.objects.has('new/')).toBe(false);
+  expect(w.drive.get('new/')?.path).toBe('new');
   await w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'delete', items: [{ kind: 'folder', path: 'b' }] } }));
-  expect([...w.s3.objects.keys()]).toEqual(['new/']);
+  expect([...w.s3.objects.keys()]).toEqual([]);
   await expect(w.dispatch(w.event(S3_ITEMS_EVENT, { request: { op: 'move', kind: 'file', from: 'gone.txt', to: 'x.txt' } }))).rejects.toThrow('not in the bucket');
 });
 

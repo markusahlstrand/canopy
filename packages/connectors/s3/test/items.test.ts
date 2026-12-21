@@ -204,7 +204,7 @@ describe('a move that can’t be finished', () => {
     expect(e!.message).toContain('may not change files');
     expect(w.s3.text('a.txt')).toBe('a');
     w.s3.failing = ['PUT', 'DELETE'];
-    for (const run of [w.run({ op: 'mkdir', path: 'n' }), w.remove('a.txt'), w.move('a.txt', 'c.txt')]) expect((await run.error())!.message).toContain('may not change files');
+    for (const run of [w.remove('a.txt'), w.move('a.txt', 'c.txt')]) expect((await run.error())!.message).toContain('may not change files');
     expect(w.s3.text('a.txt')).toBe('a');
     expect(w.changes).toEqual([]);
   });
@@ -213,12 +213,14 @@ describe('a move that can’t be finished', () => {
     const asFile = async () => {
       const w = await world({ 'img.heic': 'pic', 'f/x.txt': 'x', Test: '' });
       w.s3.onDisk = true;
+      // It deletes whatever If-Match says, so Canopy removes nothing there.
+      w.s3.conditions = 'ignore';
       return w;
     };
     const plain = (e: Error | undefined, folder: string) => {
       expect(e).toBeDefined();
       expect(isConnectorRefusal(e)).toBe(true);
-      expect(e!.message).toContain(`'${folder}' as an empty file`);
+      expect(e!.message).toMatch(new RegExp(`'${folder}' as an empty file|file called '${folder}' where this folder should be`));
       expect(e!.message).not.toContain('may not change files');
     };
 
@@ -229,10 +231,9 @@ describe('a move that can’t be finished', () => {
       expect(w.keys()).not.toContain('Test/img.heic');
     });
 
-    it('refuses a folder move into it, and a folder made in it', async () => {
+    it('refuses a folder move into it', async () => {
       const w = await asFile();
       plain(await w.move('f', 'Test/f', 'folder').error(), 'Test');
-      plain(await w.run({ op: 'mkdir', path: 'Test/sub' }).error(), 'Test');
       expect(w.s3.text('f/x.txt')).toBe('x');
     });
 
@@ -313,7 +314,8 @@ describe('a folder', () => {
     await w.sweepAll();
     expect(w.held()).toEqual({ 'a.txt': 'a.txt', 'new/': 'new' });
     await w.run({ op: 'mkdir', path: 'new' }).all();
-    expect(w.keys()).toEqual(['a.txt', 'new/']);
+    // Canopy's alone until a file is put in it.
+    expect(w.keys()).toEqual(['a.txt']);
   });
 });
 

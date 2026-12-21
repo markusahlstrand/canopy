@@ -55,17 +55,18 @@ async function space(files: Record<string, string> = {}, options: { backup?: str
   const contents = (folderId: string) => w.scope.invoke<{ files: number; here: boolean; seen: string }>('drive/folder-contents', { folderId });
   const remove = async (folderId: string) => invoke('delete-folder', { folderId, confirm: DELETE_CONFIRMED, seen: (await contents(folderId)).seen });
   const keys = () => [...w.s3.objects.keys()].sort();
-  /** Deliver with the bucket refusing every write. */
+  /** Deliver with the bucket refusing every write, and every look at one key (a new folder only looks). */
   const deny = (status: number) => {
     const real = w.s3.fetch;
-    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => (init?.method === 'PUT' || init?.method === 'DELETE' ? new Response(`<Error><Code>SlowDown</Code><Message>not allowed</Message></Error>`, { status }) : real(url, init)) });
+    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => (init?.method === 'HEAD' ? new Response(null, { status })
+      : init?.method === 'PUT' || init?.method === 'DELETE' ? new Response(`<Error><Code>SlowDown</Code><Message>not allowed</Message></Error>`, { status }) : real(url, init)) });
     return () => { Object.assign(w.ctx, { fetch: real }); };
   };
-  /** Run `during` while the next write is on its way to the bucket. */
+  /** Run `during` while the next write, or look at one key, is on its way to the bucket. */
   const inFlight = (during: () => Promise<unknown>) => {
     const real = w.s3.fetch;
     Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => {
-      if (init?.method === 'PUT') { Object.assign(w.ctx, { fetch: real }); await during(); }
+      if (init?.method === 'PUT' || init?.method === 'HEAD') { Object.assign(w.ctx, { fetch: real }); await during(); }
       return real(url, init);
     } });
   };
@@ -83,7 +84,8 @@ describe('a new folder is here at once', () => {
     await w.upload('IMG_2.jpg', 'two', beach.id, 'refuse');
     expect(w.keys()).toEqual(['a.txt']);
     await w.settle();
-    expect(w.keys()).toEqual(['Trip/', 'Trip/Beach/', 'Trip/Beach/IMG_2.jpg', 'Trip/IMG_1.jpg', 'a.txt']);
+    // No folder is written: each reaches the storage with its first file.
+    expect(w.keys()).toEqual(['Trip/Beach/IMG_2.jpg', 'Trip/IMG_1.jpg', 'a.txt']);
     expect(await w.changes()).toEqual([]);
     expect([await w.folders(), await w.folders(trip.id)]).toEqual([[{ id: trip.id, name: 'Trip' }], [{ id: beach.id, name: 'Beach' }]]);
     expect((await w.list(trip.id)).map((f) => f.id)).toEqual([file.id]);
@@ -155,7 +157,7 @@ describe('while only Canopy has the folder', () => {
     expect(await w.folders()).toEqual([{ id: docs, name: 'Docs' }]);
     expect((await w.asks()).map((e) => (e.payload as { request: { op: string } }).request.op)).not.toContain('move');
     await w.settle();
-    expect(w.keys()).toEqual(['Docs/Holiday/', 'Docs/Holiday/Beach/', 'Docs/a.txt']);
+    expect(w.keys()).toEqual(['Docs/a.txt']);
     expect([await w.folderAt('Docs/Holiday'), await w.folderAt('Docs/Holiday/Beach')]).toEqual([trip.id, inner.id]);
     expect(await w.changes()).toEqual([]);
   });
@@ -177,11 +179,11 @@ describe('while only Canopy has the folder', () => {
     w.inFlight(async () => { refused = await ask().catch((e: Error) => e.message); });
     await w.deliver();
     expect(refused).toBe("'Trip' is being made on the storage right now. Try again in a moment.");
-    expect(w.keys()).toEqual(['Docs/a.txt', 'Trip/']);
-    // The storage has it now, so now it is the storage that changes.
+    expect(w.keys()).toEqual(['Docs/a.txt']);
+    // The connector holds it now, so now it is the connector that changes it, still without a write.
     expect((await ask()).change).toMatchObject({ state: 'sending' });
     await w.settle();
-    expect(w.keys()).toEqual(['Docs/a.txt', ...(op === 'delete-folder' ? [] : [op === 'rename-folder' ? 'Holiday/' : 'Docs/Trip/'])].sort());
+    expect(w.keys()).toEqual(['Docs/a.txt']);
     expect((await w.folders()).some((f) => f.name === 'Trip')).toBe(false);
   });
 
@@ -193,7 +195,8 @@ describe('while only Canopy has the folder', () => {
     w.clock.now += 6 * 60_000;
     expect((await w.invoke('rename-folder', { folderId: trip.id, name: 'Holiday' })).change).toBeUndefined();
     await w.settle();
-    expect(w.keys()).toEqual(['Holiday/']);
+    expect(w.keys()).toEqual([]);
+    expect((await w.folders()).map((f) => f.name)).toEqual(['Holiday']);
   });
 
   it('a file on its way into it holds it where it is, and then goes with it', async () => {
@@ -204,7 +207,7 @@ describe('while only Canopy has the folder', () => {
     await w.settle();
     expect((await w.invoke('rename-folder', { folderId: trip.id, name: 'Holiday' })).change).toMatchObject({ state: 'sending' });
     await w.settle();
-    expect(w.keys()).toEqual(['Holiday/', 'Holiday/a.jpg']);
+    expect(w.keys()).toEqual(['Holiday/a.jpg']);
     expect((await w.list(trip.id)).map((f) => f.id)).toEqual([file.id]);
   });
 
@@ -219,7 +222,7 @@ describe('while only Canopy has the folder', () => {
     allow();
     // The platform still has the first request for each.
     await w.settle();
-    expect(w.keys()).toEqual(['Holiday/', 'Holiday/a.jpg']);
+    expect(w.keys()).toEqual(['Holiday/a.jpg']);
     expect([await w.send(file.id), await w.text(file.id)]).toEqual([null, 'one']);
   });
 
@@ -260,7 +263,7 @@ describe('a name that turns out to be taken on the storage', () => {
     await w.deliver();
     await w.invoke('answer-source-change', { changeId: (await w.changes())[0]!.id, answer: 'retry', name: 'Holiday' });
     await w.settle();
-    expect([w.keys(), await w.changes(), await w.folderAt('Holiday')]).toEqual([['Holiday/', 'Trip'], [], trip.id]);
+    expect([w.keys(), await w.changes(), await w.folderAt('Holiday')]).toEqual([['Trip'], [], trip.id]);
   });
 
   it('by a folder with things in it: they are one folder, nothing in it is touched, and it is said until put away', async () => {
@@ -290,7 +293,8 @@ describe('a name that turns out to be taken on the storage', () => {
     Object.assign(w.ctx, { fetch: real });
     await w.invoke('rename-folder', { folderId: trip.id, name: 'Tour' });
     await w.settle();
-    expect(w.keys()).toEqual(['Tour/']);
+    expect(w.keys()).toEqual([]);
+    expect((await w.folders()).map((f) => f.name)).toEqual(['Tour']);
   });
 
   it('and a file there by the name of one put in it is never written over', async () => {
@@ -312,7 +316,7 @@ describe('a folder on the storage, changed around one that is not there yet', ()
     await w.deliver();
     await w.invoke('rename-folder', { folderId: docs, name: 'Papers' });
     await w.settle();
-    expect(w.keys()).toEqual(['Papers/New/', 'Papers/a.txt']);
+    expect(w.keys()).toEqual(['Papers/a.txt']);
     expect(await w.folderAt('Papers/New')).toBe(inner.id);
   });
 
@@ -326,7 +330,7 @@ describe('a folder on the storage, changed around one that is not there yet', ()
     expect(await w.folderAt('Papers/New')).toBe(inner.id);
     await w.invoke('answer-source-change', { changeId: (await w.changes())[0]!.id, answer: 'retry' });
     await w.settle();
-    expect(w.keys()).toEqual(['Papers/New/', 'Papers/a.txt']);
+    expect(w.keys()).toEqual(['Papers/a.txt']);
   });
 
   it('is not tried again at a place that is being left, and a request from before is not made there', async () => {
@@ -341,7 +345,7 @@ describe('a folder on the storage, changed around one that is not there yet', ()
     await w.deliver();
     await again();
     await w.settle();
-    expect(w.keys()).toEqual(['Papers/New/', 'Papers/a.txt']);
+    expect(w.keys()).toEqual(['Papers/a.txt']);
   });
 
   it('a folder its first file made there is not held up by the marker that failed', async () => {
@@ -361,7 +365,7 @@ describe('a folder on the storage, changed around one that is not there yet', ()
     const trip = await w.make('Trip'), [a] = await w.list();
     await w.invoke('move-file', { fileId: a!.id, folderId: trip.id });
     await w.settle();
-    expect(w.keys()).toEqual(['Trip/', 'Trip/a.txt']);
+    expect(w.keys()).toEqual(['Trip/a.txt']);
     expect((await w.list(trip.id)).map((f) => f.id)).toEqual([a!.id]);
   });
 });

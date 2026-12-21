@@ -139,7 +139,7 @@ it('makes no copy in Canopy’s storage for any change, where the space keeps no
   await w.invoke('trash-file', { fileId: (await w.file('c.txt', 'Papers')).id });
   await w.settle();
   expect(await w.paths()).toEqual(['New/', 'New/b.txt', 'Papers/', 'z.txt']);
-  expect(w.keys()).toEqual(['New/', 'New/b.txt', 'z.txt']);
+  expect(w.keys()).toEqual(['New/b.txt', 'z.txt']);
   expect(await stored()).toBe(0);
   expect(w.downloads()).toBe(0);
 });
@@ -323,7 +323,8 @@ it('makes a folder, also one inside another, and only where the name is free', a
   expect(await w.paths()).toEqual(['Café/', 'a.txt']);
   await w.invoke('create-folder', { parentId: await w.folderAt('Café'), name: 'In' });
   await w.settle();
-  expect(w.keys()).toEqual(['Café/', 'Café/In/', 'a.txt']);
+  // Made in Canopy only: a folder reaches the storage with its first file.
+  expect(w.keys()).toEqual(['a.txt']);
   expect(await w.paths()).toEqual(['Café/', 'Café/In/', 'a.txt']);
   await expect(w.invoke('create-folder', { parentId: ROOT_FOLDER_ID, name: 'Cafe\u0301' })).rejects.toThrow('already exists');
 });

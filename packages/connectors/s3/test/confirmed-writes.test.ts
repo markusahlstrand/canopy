@@ -83,13 +83,14 @@ describe('a login page answering 200', () => {
     retried(await w.deliver(w.upload('replace')));
   });
 
-  it('to a new folder or a delete, of a file or a whole folder, is retried and changes nothing', async () => {
+  it('to a delete, of a file or a whole folder, is retried and changes nothing; a new folder asks nothing of the storage', async () => {
     const w = world();
     w.s3.put('a.txt', 'a'); w.s3.put('f/b.txt', 'b');
     await w.sweep();
     w.landed.length = 0;
     w.front((c) => (c.method === 'PUT' || c.method === 'DELETE' ? loginPage() : undefined));
-    retried(await w.deliver(w.items({ op: 'mkdir', path: 'new' })));
+    expect(await w.deliver(w.items({ op: 'mkdir', path: 'new' }))).toBeUndefined();
+    w.landed.length = 0;
     retried(await w.deliver(w.items({ op: 'delete', items: [{ kind: 'file', path: 'a.txt' }] })));
     retried(await w.deliver(w.items({ op: 'delete', items: [{ kind: 'folder', path: 'f' }] })));
     expect(w.landed).toEqual([]);
@@ -183,7 +184,7 @@ describe('a server that answers correctly but says less than AWS', () => {
     expect(await w.deliver(w.items({ op: 'mkdir', path: 'f' }))).toBeUndefined();
     expect(await w.deliver(w.move('up.pdf', 'f/up.pdf'))).toBeUndefined();
     expect(await w.deliver(w.move('f', 'g', 'folder'))).toBeUndefined();
-    expect(w.keys()).toEqual(['g/', 'g/up.pdf']);
+    expect(w.keys()).toEqual(['g/up.pdf']);
     expect(await w.deliver(w.items({ op: 'delete', items: [{ kind: 'folder', path: 'g' }] }))).toBeUndefined();
     expect(w.keys()).toEqual([]);
   });

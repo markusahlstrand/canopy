@@ -11,3 +11,5 @@ declare const crypto: {
   randomUUID(): string;
 };
 declare class TextEncoder { encode(input: string): Uint8Array }
+/** A line in the platform's log: what the connector removed at the storage on its own (`files.ts`). */
+declare const console: { info(message: string): void };

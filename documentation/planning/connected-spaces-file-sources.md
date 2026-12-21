@@ -318,6 +318,16 @@ connected space whose connector declares them (`can`, `changes.event`, `limits`)
   anything in it has a link to the source; what is on its way there is waited for. A listing without it never
   removes it, and a folder that turns up by its path joins the row. Sources with folder ids of their own make
   the folder first, as before.
+- **S3 writes no folder marker** (owner decision, 2026-12-21). A new folder is Canopy's alone: `mkdir` lands it
+  and asks the storage nothing, and it reaches the storage with its first file (`name/file`). A folder Canopy
+  made or filled is *kept*: no listing takes it away, also once its last file is gone; only a person deleting
+  it does. An empty kept folder is renamed, moved and deleted without asking the storage. Markers were dropped
+  because rclone `serve s3` before 1.76 saved `name/` as an empty file `name`, which nothing could be put under.
+  Those empty files are removed where Canopy holds a folder of that name: at the next sync (a few per call) or
+  at the first write into the folder, which is then made once more. Only an object of exactly 0 bytes, only
+  with `If-Match` on the ETag just read, and only on a storage measured to honour that on a DELETE (a probe on
+  an object of Canopy's own, kept an hour); rclone 1.75 does not, so there the file stays and the person is
+  told to update rclone. What was removed is kept in the connector's `s3:cleaned`.
 - **Limits come from the declaration** (S3: 40 objects in a folder move, 20 items in one delete).
 - **An upload is done when the storage confirms the write**, not at the next sync: the connector lands the
   file as soon as its `PUT` is confirmed. A listing from before that (a cached one, or one already being
