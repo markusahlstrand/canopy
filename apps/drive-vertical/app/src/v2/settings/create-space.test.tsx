@@ -125,3 +125,19 @@ it('keeps the form and says what went wrong when the platform refuses', async ()
   await screen.findByRole('alert');
   expect((document.querySelector('[label="Space name"]') as HTMLInputElement).value).toBe('Family');
 });
+
+it('starts empty and editable when opened again after a space was made', async () => {
+  platform({ canManage: true }, [{ slug: 'family-1', name: 'Family', current: false }]);
+  mount();
+  fireEvent.click(await screen.findByText('Create space'));
+  type('Space name', 'Family');
+  const submit = document.querySelector('wa-button[type="submit"]')!;
+  await waitFor(() => expect(submit.hasAttribute('disabled')).toBe(false));
+  fireEvent.submit(document.querySelector('form.create-space')!);
+  await screen.findByText('Open Family', undefined, { timeout: 5000 });
+  fireEvent.click(screen.getByText('Create space'));
+  const name = document.querySelector('[label="Space name"]') as HTMLInputElement;
+  expect(name.value ?? '').toBe('');
+  expect(name.hasAttribute('disabled')).toBe(false);
+  expect(screen.queryByText('Space created.')).toBeNull();
+});

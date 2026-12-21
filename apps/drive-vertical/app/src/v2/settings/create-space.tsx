@@ -60,7 +60,6 @@ export function CreateSpace() {
     },
     [list],
   );
-  const flow = useCreateSpace({ open, onCreated });
   return (
     <div className="spaces-head">
       {created && (
@@ -87,12 +86,15 @@ export function CreateSpace() {
           {!connected && <small className="muted">You are offline. Reconnect to create a space.</small>}
         </div>
       )}
-      {open && <Dialog flow={flow} onClose={() => !flow.busy && !flow.holdingLogin && setOpen(false)} />}
+      {/* The dialog owns the flow: closing it discards what was typed, held logins included, and opening it asks again. */}
+      {open && <Dialog onCreated={onCreated} onClose={() => setOpen(false)} />}
     </div>
   );
 }
 
-function Dialog({ flow, onClose }: { flow: Flow; onClose: () => void }) {
+function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => void; onClose: () => void }) {
+  const flow = useCreateSpace({ open: true, onCreated });
+  const onClose = () => !flow.busy && !flow.holdingLogin && close();
   const { storage, mfa, locked, loginLocked, connecting } = flow;
   const choice = storageChoice(storage);
   const held = flow.held as unknown as Record<string, string | undefined>;
