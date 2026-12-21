@@ -541,8 +541,33 @@ export async function syncS3Context(
     return true;
   };
 
+  /**
+   * A folder the storage keeps as an empty file of its name. rclone `serve s3` before 1.76 writes a
+   * `name/` marker as a zero-byte file `name`, and lists that from then on; it is the folder the space
+   * holds, never a file. Only a key beside a held folder is read so, and never one Canopy wrote.
+   */
+  const keptAsFile = (obj: S3Object) => {
+    if (obj.key.endsWith('/') || obj.size !== 0 || items.get(`${obj.key}/`)?.kind !== 'folder') return false;
+    const held = items.get(obj.key);
+    return !held || (held.kind === 'file' && !held.echo);
+  };
+  /**
+   * Present that folder, and take away a file the space was given for it. Only the space's row goes:
+   * nothing is asked of the bucket, where the folder stays as it is.
+   */
+  const landKeptFolder = async (obj: S3Object, path: string) => {
+    const twin = items.get(obj.key);
+    if (twin) {
+      await land({ change: 'delete', connectionId: ctx.connection.id, itemId: twin.itemId, kind: 'file', path: twin.path, name: twin.name, reason: 'deleted' });
+      await put(obj.key, null);
+      delete refused.items[obj.key];
+      changes++;
+    }
+    await ensureFolder(path);
+  };
+
   let downloads = 0;
-  const maxDownloads = config.maxDownloads ?? (config.folders ? FOLDER_DOWNLOADS_PER_CALL : SYNC_DOWNLOADS_PER_CALL);
+  const maxDownloads =config.maxDownloads ?? (config.folders ? FOLDER_DOWNLOADS_PER_CALL : SYNC_DOWNLOADS_PER_CALL);
   const backup = backupOf(ctx);
   /** How far {@link tryFile} got with a file the vertical then refused. */
   interface Attempt { landed?: ItemEntry; content?: RefusedItem['content'] }
@@ -715,6 +740,8 @@ export async function syncS3Context(
     // so the delete lands only on a listing, which is S3's own word. The key itself sorts first.
     const { objects } = await io.client.list({ prefix: key, maxKeys: 1 });
     if (e.kind === 'file' ? objects.some((o) => o.key === key) : objects.length > 0) return;
+    // A folder kept as an empty file of its name ({@link keptAsFile}) is still there.
+    if (e.kind === 'folder' && (await listedObject(io, key.slice(0, -1)))?.size === 0) return;
     // Moved, and the call that moved it lost its notes: the item is at its new key, not gone.
     const movedTo = Object.keys(moves).find((k) => k !== key && moves[k]!.itemId === e.itemId);
     if ([...items].some(([k, other]) => k !== key && other.itemId === e.itemId)) return put(key, null);
@@ -753,6 +780,11 @@ export async function syncS3Context(
             const rel = obj.key.slice(prefix.length);
             // The folder's own marker object (`path/`): the folder itself, not a child of it.
             if (!rel || rel.endsWith('/') || !validPath(rel)) continue;
+            if (keptAsFile(obj)) {
+              await landKeptFolder(obj, rel);
+              presented.add(`${obj.key}/`);
+              continue;
+            }
             if (!(await landFile(obj, rel))) { stopped = true; break; }
             presented.add(obj.key);
           }
@@ -807,6 +839,7 @@ export async function syncS3Context(
         continue;
       }
       if (isFolder) { if (!ghost(obj.key, obj)) await ensureFolder(path); }
+      else if (keptAsFile(obj)) await landKeptFolder(obj, path);
       else if (!(await landFile(obj, path))) {
         pass.changes += changes;
         await save({ pass });

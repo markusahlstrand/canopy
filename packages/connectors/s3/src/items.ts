@@ -19,7 +19,7 @@ import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
 import {
   aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, ITEM, itemIdFor, itemKey, join, landParents, listedObject, matchForm, MOVES,
-  prefixOf, readItems, readJournal, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
+  prefixOf, readItems, readJournal, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, WRITE_TAG, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
 } from './files.js';
 
 /** Objects a folder move may hold: each is a copy and a delete, inside one call's outbound ceiling. */
@@ -48,7 +48,7 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
   const req = s3ItemsPayload.parse(event.payload).request;
   try {
     if (req.op === 'delete') return await deleteItems(io, req.items);
-    if (req.op === 'mkdir') return { ...DONE, existed: await makeFolder(io, cleanRel(req.path, 'folder')) };
+    if (req.op === 'mkdir') return { ...DONE, existed: await makeFolder(io, cleanRel(req.path, 'folder'), `${event.id}:mkdir`) };
     const from = cleanRel(req.from, 'source'), to = cleanRel(req.to, 'target');
     return await (req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to));
   } catch (e) {
@@ -224,22 +224,69 @@ async function holdsUnread(io: Io, prefix: string): Promise<boolean> {
 }
 const UNREAD_PAGES = 5;
 
-/** Answers whether a folder by that name already held something Canopy has not read. */
-async function makeFolder(io: Io, path: string): Promise<boolean> {
+/**
+ * Answers whether a folder by that name already held something Canopy has not read. `tag`: this
+ * delivery's own, written with the marker, so that a delivery again knows the object it left.
+ */
+async function makeFolder(io: Io, path: string, tag: string): Promise<boolean> {
   const key = `${io.prefix}${path}/`;
-  if (await objectAt(io, key.slice(0, -1))) throw new NameTaken(`A file called '${path}' already exists in the bucket`);
+  if (await objectAt(io, key.slice(0, -1))) {
+    // This very delivery's marker, kept as an empty file, from a try that stopped before it was taken away.
+    if (await ownEmptyFile(io, key.slice(0, -1), tag)) await refuseFolderKeptAsFile(io, key, path, tag);
+    throw new NameTaken(`A file called '${path}' already exists in the bucket`);
+  }
   // Looked at first: once the marker is written, nothing may fail before Canopy has heard of it.
   const existed = await holdsUnread(io, key);
   try {
-    await io.client.put(key, new Uint8Array(0), { ifNoneMatch: true });
+    await io.client.put(key, new Uint8Array(0), { ifNoneMatch: true, meta: { [WRITE_TAG]: tag } });
   } catch (e) {
     // Already there is what was asked for.
     if (!(e instanceof S3Error && e.status === 412)) throw e;
   }
+  if (!(await io.client.list({ prefix: key, maxKeys: 1 })).objects.length) await refuseFolderKeptAsFile(io, key, path, tag);
   await noteGone(io, [], [key]);
   const held = await stateOf(io, key);
   await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io) });
   return existed;
+}
+
+/** The empty object at `key`, when it carries this delivery's tag: only then is it known to be its own. */
+async function ownEmptyFile(io: Io, key: string, tag: string) {
+  const head = await io.client.head(key, [WRITE_TAG]);
+  return head && head.size === 0 && head.meta[WRITE_TAG] === tag ? head : null;
+}
+
+/**
+ * Delete this write's own empty object, on the condition that it is still the version just looked at;
+ * never without one. False when that can't be asked (no ETag) or the storage would not take it. A
+ * storage that ignores the condition (rclone before 1.76 does, as for every delete there) leaves the
+ * one request between the look and the delete.
+ */
+async function removeOwn(io: Io, key: string, etag: string): Promise<boolean> {
+  if (!etag) return false;
+  try {
+    await io.client.delete(key, etag);
+    return true;
+  } catch (e) {
+    if (onCondition(e)) return false;
+    throw e;
+  }
+}
+
+/**
+ * Nothing is listed under the folder just made. Some storages write a `name/` marker as an empty file
+ * called `name` (rclone `serve s3` before 1.76 does), and then nothing can be put in the folder. The
+ * folder is refused, and that file is taken away again when it is known to be this write's own.
+ */
+async function refuseFolderKeptAsFile(io: Io, key: string, path: string, tag: string) {
+  const file = await listedObject(io, key.slice(0, -1));
+  // A storage that lists a new marker late: the folder is there all the same.
+  if (!file || file.size !== 0) return;
+  const own = await ownEmptyFile(io, file.key, tag);
+  const removed = !!own && (await removeOwn(io, file.key, own.etag));
+  if (removed) await noteGone(io, [{ ...file, etag: own!.etag }]);
+  const left = removed ? '' : ` The empty file '${path}' is still in the bucket: Canopy could not make sure it was removing only its own, so it left it.`;
+  throw new ConnectorRefusal(`The storage saved the folder '${path}' as an empty file, so nothing could be put in it, and it was not made. rclone serve s3 before version 1.76 does this: update rclone on the server, then make the folder again.${left}`);
 }
 
 // ── delete ───────────────────────────────────────────────────────────────────
