@@ -1347,10 +1347,13 @@ export const graphHandlers = {
       if (row.status !== 'accepted' && (row.status !== 'suggested' || !currentVersion(ctx, row))) throw editConflict();
       before.set(row.id, withMeaning(ctx, row));
       if (edit.action === 'false') {
+        // Every reading of the fact goes, not only the exact wording: other spellings filed as its sources count too.
+        const key = allowsAliases(row.predicate) && !row.object_entity_id ? factKey(ctx, row) : undefined;
         const matches = ctx.sql.query<ClaimRow>(
           `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
-            AND object_entity_id IS ? AND object_value IS ? AND status IN ('suggested','accepted')`,
-          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]);
+            AND object_entity_id IS ? AND ${key === undefined ? 'object_value IS ? AND' : ''} status IN ('suggested','accepted')`,
+          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, ...(key === undefined ? [row.object_value] : [])])
+          .filter(other => key === undefined || factKey(ctx, other) === key);
         const employer = employerId(ctx,row);
         for (const other of matches) {
           const otherEmployer = employerId(ctx,other);

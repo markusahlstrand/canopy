@@ -2905,6 +2905,19 @@ describe('fact keys (same meaning)', () => {
     expect(w.meaning(b.id)).toBeUndefined();
   });
 
+  it('"This is not true" rejects every spelling of the fact, and undo brings them back', async () => {
+    const w = await setup();
+    const variant = await w.add('ADMINISTRADOR ÚNICO.', '2025-06-30');
+    expect(variant).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    const current = (await w.claims(w.current!.fileId)).find(c => c.id === w.current!.id)!;
+    const { undoId } = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', {
+      fileId: current.fileId, edit: { action: 'false', claimId: current.id, expected: current.editToken } });
+    for (const c of [current, variant]) expect((await w.claims(c.fileId)).find(x => x.id === c.id)).toMatchObject({ status: 'rejected' });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: current.fileId, edit: { action: 'undo', groupId: undoId } });
+    expect((await w.claims(variant.fileId)).find(x => x.id === variant.id)).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    expect(w.meaning(variant.id)).toMatchObject({ fact_key: 'administrador unico' });
+  });
+
   it('files an older spelling of an earlier title as earlier, and a newer one as a change (Q7)', async () => {
     const w = await setup('CEO', '2024-01-01');
     const old = await w.add('Administrador Unico', '2021-03-02');
