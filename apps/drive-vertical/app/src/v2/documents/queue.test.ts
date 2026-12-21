@@ -104,6 +104,7 @@ describe('a folder asked for where the space has its own storage', () => {
     const made = makeFolder({ id: 'a', path: 'A' }, 'Elsystem');
     await q.ask({ ...made, act: async () => ({ id: 'req-1', change: { id: 'req-1' } }) });
     const out = s.drawn(folders, [], s.saveVersion - 1) as { id: string }[];
+    expect(out).toHaveLength(1);
     expect(out.map((f) => f.id)).not.toContain('req-1');
     expect(out.every((f) => isPending(f.id))).toBe(true);
     expect(q.real(made.entityId)).toBeUndefined();
