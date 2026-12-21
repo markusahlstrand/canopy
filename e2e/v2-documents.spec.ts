@@ -1,3 +1,4 @@
+import { openFolder } from './documents-mock';
 import { filePage, signIn, v2Menu } from './support';
 import { test, expect } from '@playwright/test';
 
@@ -188,7 +189,7 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   const { id } = await folder.json();
   await page.goto('/v2/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
-  await page.getByRole('link', { name, exact: true }).click();
+  await openFolder(page.getByRole('link', { name, exact: true }));
   await expect(page).toHaveURL(new RegExp('folder=' + id));
   await page.reload();
   await expect(page.getByRole('heading', { name })).toBeVisible();
@@ -213,7 +214,7 @@ test('Preview CSV with generic MIME as a table', async ({ page }, info) => {
   expect(response.ok()).toBeTruthy();
   await page.goto('/v2/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
-  await page.getByRole('link', { name: new RegExp(name) }).click();
+  await openFolder(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.locator('.preview table')).toContainText('Sketch');
 });
 
@@ -273,7 +274,7 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await choose('New', 'New folder');
   await page.getByRole('dialog', { name: 'New folder' }).getByLabel('Folder name').fill(folder);
   await page.getByRole('button', { name: 'Create folder' }).click();
-  await page.getByRole('link', { name: folder, exact: true }).click();
+  await openFolder(page.getByRole('link', { name: folder, exact: true }));
   await page
     .locator('.documents input[type=file]')
     .setInputFiles({ name, buffer: Buffer.from('Paper boats'), mimeType: 'text/plain' });
@@ -302,7 +303,7 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await expect(trash.getByText(changed)).toHaveCount(0);
   await trash.getByRole('button', { name: 'Close' }).click();
   await expect(page.getByRole('button', { name: 'Actions for Acceptance Drive' })).toBeFocused();
-  await page.getByRole('link', { name: folder, exact: true }).click();
+  await openFolder(page.getByRole('link', { name: folder, exact: true }));
   await expect(page.getByRole('link', { name: new RegExp(changed) })).toBeVisible();
 });
 

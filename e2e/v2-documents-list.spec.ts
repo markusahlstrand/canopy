@@ -37,15 +37,34 @@ test.describe('One list', () => {
     await expect(link(page, 'Invoice 12.pdf')).toHaveCount(0);
   });
 
-  test('one click on a name opens it, back returns, and the link opens a new tab', async ({ page }) => {
+  test('one click on a folder name picks it, a double-click or Enter opens it, back returns', async ({ page }, info) => {
+    test.skip(info.project.name === 'mobile', 'Pointer only');
     await mockDrive(page, list);
     await open(page, 'root');
-    await expect(link(page, 'Trips')).toHaveAttribute('href', '/v2/documents?space=home&folder=trips');
+    await expect(link(page, 'Trips')).toHaveAttribute('data-href', '/v2/documents?space=home&folder=trips');
     await link(page, 'Trips').click();
+    await expect(selected(page)).toHaveCount(1);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
+    await expect(page).toHaveURL(/folder=root|space=home$/);
+    await link(page, 'Trips').dblclick();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
     await page.goBack();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
     await expect(link(page, 'Budget.xlsx')).toBeVisible();
+    // Enter on the focused name opens too.
+    await row(page, 'Trips').focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
+  });
+
+  test('cmd/ctrl-click on a folder name opens a new tab', async ({ page, context }, info) => {
+    test.skip(info.project.name === 'mobile', 'Pointer only');
+    await mockDrive(page, list);
+    await open(page, 'root');
+    const popup = context.waitForEvent('page');
+    await link(page, 'Trips').click({ modifiers: ['ControlOrMeta'] });
+    expect((await popup).url()).toContain('folder=trips');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
   });
 });
 
@@ -376,6 +395,13 @@ test.describe('Touch', () => {
     await expect(bar(page).getByRole('button', { name: 'Move', exact: true })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     await pick(page, 'Trips');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
+  });
+
+  test('a tap on a folder name opens it directly', async ({ page }) => {
+    await mockDrive(page, list);
+    await open(page, 'root');
+    await link(page, 'Trips').tap();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
   });
 });
