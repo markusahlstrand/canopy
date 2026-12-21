@@ -130,6 +130,7 @@ describe('the Memory tools', () => {
     const init = await w.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '0' } });
     expect(init.result.instructions).toBe(ASSISTANT_INSTRUCTIONS);
     expect(init.result.instructions).toMatch(/drive_search-memory before searching files/);
+    expect(init.result.instructions).toMatch(/`alsoWrittenAs`.*not other values/);
   });
 });
 
@@ -167,6 +168,19 @@ describe('drive_search-memory', () => {
     expect(said(tove.accepted)).toEqual([['accepted', 'Cedar Way 8, 12345 Fernby', '2025-01-01']]);
     expect(said(tove.suggested)).toEqual([['suggested: not confirmed', 'Pine Hill 5, 12345 Fernby', '2026-01-01']]);
     expect(said(tove.earlier)).toEqual([['earlier: no longer current', 'Birch Lane 2, 12345 Fernby', '2021-01-01']]);
+  });
+
+  it('takes a second wording as the same fact and lists it beside the value, with an undo', async () => {
+    await w.home.says('Wilma Rask', { jobTitle: 'Administrador Unico' }, { date: '2021-03-02' });
+    const later = await w.home.says('Wilma Rask', { jobTitle: 'Administrador' }, { date: '2025-06-30', decision: 'suggest' });
+    const read = await w.tool('drive_file-graph', { space: 'home', fileId: later.fileId });
+    const [title] = (read.value.claims as GraphClaim[]).filter((c) => c.predicate === 'jobTitle');
+    expect(title!.sameMeaning).toMatchObject({ allowed: true, current: 'Administrador Unico' });
+    const same = await w.tool('drive_decide-graph-claims', { space: 'home', fileId: later.fileId, claimIds: [title!.id], decision: 'same', expected: [title!.reviewToken] });
+    expect(same.isError).toBe(false);
+    expect(same.value.undoId).toEqual(expect.any(String));
+    const [wilma] = (await w.search('wilma')).value.matches;
+    expect(wilma.accepted.map((f: any) => [f.value, f.alsoWrittenAs])).toEqual([['Administrador Unico', ['Administrador']]]);
   });
 
   it('says a personal identification number is recorded, without the number', async () => {

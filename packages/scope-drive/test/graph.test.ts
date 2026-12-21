@@ -2921,3 +2921,264 @@ describe('fact keys (same meaning)', () => {
       .rejects.toMatchObject({ code: 'conflict' });
   });
 });
+
+describe('same meaning', () => {
+  const title = (value: string, validTime: string | null, predicate = 'jobTitle') => ({
+    validTime, entities: [{ ref: 'p', type: 'Person', name: 'Lars Markus Field' }],
+    claims: [{ subject: 'p', predicate, object: { value }, quote: 'en calidad de ' + value }],
+  });
+  async function setup(first: string | null = 'Administrador Unico', options: { folder?: string; predicate?: string } = {}) {
+    const w = await world();
+    const add = async (value: string, validTime: string | null, folder?: string, predicate = options.predicate ?? 'jobTitle') => {
+      const file = await w.upload(ulid() + '.txt', 'x', folder);
+      await w.record(file, title(value, validTime, predicate));
+      return (await w.claims(file.id)).find(c => c.predicate === predicate && c.versionId === file.versionId)!;
+    };
+    const current = first ? await add(first, '2021-03-02', options.folder) : undefined;
+    if (current) await w.decide(current.fileId, [current.id], 'accept');
+    const db = w.database();
+    const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n;
+    const meaning = (id: string) => db.prepare('SELECT * FROM graph_claim_meaning WHERE claim_id=?').get(id) as Record<string, unknown> | undefined;
+    const claim = async (c: GraphClaim) => (await w.claims(c.fileId)).find(x => x.id === c.id)!;
+    const entityId = () => (current!.subject as { entity: { id: string } }).entity.id;
+    const profile = async (as = w.human) =>
+      (await as.invoke<{ claims: GraphClaim[] }>('drive/graph-entity', { entityId: entityId(), profile: true })).claims.filter(c => c.predicate === (options.predicate ?? 'jobTitle'));
+    const queue = async () => (await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {})).claims;
+    const same = (c: GraphClaim, extra: object = {}, as = w.human) => as.invoke<{ changed: number; claims: GraphClaim[]; undoId?: string }>(
+      'drive/decide-graph-claims', { fileId: c.fileId, claimIds: [c.id], expected: [c.reviewToken], decision: 'same', ...extra });
+    return { ...w, add, current, db, count, meaning, claim, entityId, profile, queue, same };
+  }
+
+  it('keeps the current value and adds the document as a source (the trigger case)', async () => {
+    const w = await setup();
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    expect(suggestion).toMatchObject({ status: 'suggested', replaces: ['Administrador Unico'],
+      sameMeaning: { allowed: true, hint: true, current: 'Administrador Unico' } });
+    const answer = await w.same(suggestion);
+    expect(answer.undoId).toMatch(/^[0-9A-Z]{26}$/);
+    const kept = await w.claim(suggestion);
+    // The reading keeps what the document said; only the decision columns change.
+    expect(kept).toMatchObject({ status: 'accepted', object: { value: 'Administrador' }, quote: 'en calidad de Administrador',
+      factValue: 'Administrador Unico' });
+    expect(kept.decidedBy).toMatch(/^same:/);
+    const alias = w.db.prepare('SELECT * FROM graph_fact_aliases').get() as Record<string, unknown>;
+    expect(alias).toMatchObject({ subject_id: w.entityId(), predicate: 'jobTitle', employer_entity_id: null, fact_key: 'administrador unico',
+      alias_key: 'administrador', alias_text: 'Administrador', source_claim_id: suggestion.id, change_id: answer.undoId, revoked_at: null });
+    expect(w.meaning(suggestion.id)).toMatchObject({ fact_key: 'administrador unico', fact_text: 'Administrador Unico', alias_id: alias.id, how: 'person' });
+    expect(w.db.prepare('SELECT action, group_id FROM graph_edits WHERE claim_id=?').all(suggestion.id)).toEqual([{ action: 'same', group_id: answer.undoId }]);
+    // The current value is untouched, and it now has one more document and a wording.
+    const current = (await w.profile()).find(c => c.id === w.current!.id)!;
+    expect(current).toMatchObject({ status: 'accepted', decidedBy: w.current!.subject.kind && expect.any(String),
+      aliases: [{ id: alias.id, text: 'Administrador', documents: 1, removable: true }] });
+    expect(current.aliasRevision).toMatch(/^[0-9a-f]{64}$/);
+    expect(groupFacts((await w.profile()).filter(c => c.status === 'accepted'))).toMatchObject([{ documents: 2 }]);
+  });
+
+  it('refuses without a current value, against two, outside job titles, on stale tokens and unreadable evidence, writing nothing', async () => {
+    const none = await setup(null);
+    const alone = await none.add('Administrador', '2025-06-30');
+    expect(alone.sameMeaning).toBeUndefined();
+    await expect(none.same(alone)).rejects.toMatchObject({ code: 'conflict' });
+
+    const w = await setup();
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    await expect(w.same(suggestion, { expected: undefined })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(w.same(suggestion, { expected: ['0'.repeat(64)] })).rejects.toMatchObject({ code: 'conflict' });
+    await expect(w.same(suggestion, { sourceFiles: [w.current!.fileId] })).rejects.toMatchObject({ code: 'conflict' });
+    // Somebody else's reader cannot change the document.
+    await expect(w.same(suggestion, {}, w.reader)).rejects.toMatchObject({ code: 'permission_denied' });
+
+    const addresses = await setup('Pine Road 1', { predicate: 'address' });
+    const moved = await addresses.add('Birch Road 2', '2025-06-30');
+    expect(moved.sameMeaning).toBeUndefined();
+    await expect(addresses.same(moved)).rejects.toMatchObject({ code: 'conflict' });
+
+    // A legacy conflict: two current titles. Resolve it first.
+    const legacy = await w.add('Gerente', '2024-01-01');
+    w.db.prepare("UPDATE graph_claims SET status='accepted', decided_by='legacy' WHERE id=?").run(legacy.id);
+    const fresh = await w.claim(suggestion);
+    expect(fresh.sameMeaning?.allowed).toBe(false);
+    await expect(w.same(fresh)).rejects.toMatchObject({ code: 'conflict' });
+    for (const table of ['graph_fact_aliases', 'graph_claim_meaning']) expect(w.count(table)).toBe(0);
+    expect((await w.claim(suggestion)).status).toBe('suggested');
+  });
+
+  it('refuses when the current value is in a document the reviewer cannot read', async () => {
+    const w = await setup();
+    const suggestion = await w.add('Administrador', '2025-06-30', w.shared.id);
+    await w.allowWrite(suggestion.fileId);
+    const seen = (await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: suggestion.fileId })).claims[0]!;
+    expect(seen).toMatchObject({ replacementUnavailable: true });
+    expect(seen.sameMeaning).toBeUndefined();
+    await expect(w.same(seen, {}, w.reader)).rejects.toMatchObject({ code: 'conflict' });
+    expect(w.count('graph_fact_aliases')).toBe(0);
+  });
+
+  it('files later documents and waiting suggestions through the alias, but not another form of the word', async () => {
+    const w = await setup();
+    const waiting = await w.add('administrador', '2024-02-01');
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    await w.same(suggestion);
+    expect(await w.claim(waiting)).toMatchObject({ status: 'accepted', decidedBy: 'auto:same', factValue: 'Administrador Unico' });
+    const later = await w.add('ADMINISTRADOR', '2026-01-10');
+    expect(later).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    expect(w.meaning(later.id)).toMatchObject({ how: 'auto', alias_id: w.meaning(suggestion.id)!.alias_id });
+    expect((await w.queue()).map(c => c.id)).not.toContain(later.id);
+    const other = await w.add('Administradora', '2026-02-01');
+    // Not alike by the fixed rule (no word in common, more than two letters apart): offered, not highlighted.
+    expect(other).toMatchObject({ status: 'suggested', sameMeaning: { allowed: true, hint: false } });
+    // Bound sources are never competing titles, and the queue does not see the fact as in conflict.
+    expect(w.db.prepare(`SELECT COUNT(DISTINCT fact_value) AS n FROM graph_claim_facts WHERE predicate='jobTitle' AND status='accepted'`).get()).toEqual({ n: 1 });
+    expect(groupFacts((await w.profile()).filter(c => c.status === 'accepted'))).toMatchObject([{ documents: 4 }]);
+  });
+
+  it('undoes the decision with everything filed through its alias, and refuses once the document changed', async () => {
+    const w = await setup();
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    const { undoId } = await w.same(suggestion);
+    const later = await w.add('ADMINISTRADOR', '2026-01-10');
+    expect(later.status).toBe('accepted');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: suggestion.fileId, edit: { action: 'undo', groupId: undoId } });
+    expect(await w.claim(suggestion)).toMatchObject({ status: 'suggested', decidedBy: null });
+    expect(await w.claim(later)).toMatchObject({ status: 'suggested', decidedBy: null });
+    expect(w.count('graph_claim_meaning')).toBe(0);
+    expect(w.db.prepare('SELECT revoked_at IS NOT NULL AS revoked, revocation_id FROM graph_fact_aliases').get()).toEqual({ revoked: 1, revocation_id: undoId });
+    expect((await w.add('Administrador', '2026-03-01')).status).toBe('suggested');
+
+    const again = await w.claim(suggestion);
+    const second = await w.same(again);
+    await w.upload(again.fileName!, 'new text');
+    await expect(w.human.invoke('drive/correct-graph-fact', { fileId: again.fileId, edit: { action: 'undo', groupId: second.undoId } }))
+      .rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('moves the whole fact to history on a change of title, and the value coming back revives its wordings', async () => {
+    const w = await setup();
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    await w.same(suggestion);
+    const ceo = await w.add('CEO', '2026-01-01');
+    expect(ceo.replaces).toEqual(['Administrador Unico']);
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(ceo.fileId, [ceo]), replaceCurrent: true });
+    const history = (await w.profile()).filter(c => c.status === 'superseded');
+    expect(history.map(c => c.id).sort()).toEqual([w.current!.id, suggestion.id].sort());
+    expect(history.find(c => c.id === w.current!.id)!.aliases).toMatchObject([{ text: 'Administrador' }]);
+    // An older document gets the earlier fact's wording through an explicit earlier decision's date rules.
+    const back = await w.add('Administrador Unico', '2026-06-01');
+    await w.human.invoke('drive/decide-graph-claims', { ...guarded(back.fileId, [back]), replaceCurrent: true });
+    expect((await w.profile()).find(c => c.id === back.id)!.aliases).toMatchObject([{ text: 'Administrador' }]);
+    expect((await w.add('Administrador', '2026-07-01'))).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+  });
+
+  it('files an older wording of an earlier title as earlier (Q7), and the current alias wins over an exact earlier value', async () => {
+    const w = await setup('CEO');
+    w.db.prepare("UPDATE graph_claims SET valid_time='2024-01-01' WHERE id=?").run(w.current!.id);
+    const old = await w.add('Administrador Unico', '2021-03-02');
+    await w.human.invoke('drive/decide-graph-claims', { fileId: old.fileId, claimIds: [old.id], expected: [old.reviewToken], decision: 'earlier' });
+    // A person says an older document's "Administrador" was the same as that earlier title, by hand on the row.
+    const older = await w.add('Administrador', '2019-05-01');
+    w.db.prepare(`INSERT INTO graph_fact_aliases (id,subject_type,subject_id,predicate,employer_entity_id,fact_key,alias_key,alias_text,
+      source_claim_id,actor,created_at,change_id) VALUES ('a1','entity',?,'jobTitle',NULL,'administrador unico','administrador','Administrador',?,'p','2026-01-01','c1')`)
+      .run(w.entityId(), older.id);
+    expect(await w.add('ADMINISTRADOR', '2018-01-01')).toMatchObject({ status: 'superseded', decidedBy: 'auto:earlier' });
+    const newer = await w.add('ADMINISTRADOR', '2025-01-01');
+    expect(newer).toMatchObject({ status: 'suggested', replaces: ['CEO'] });
+  });
+
+  it('hides an alias carried only by an unreadable document, and keeps it per employer context (Q4)', async () => {
+    const w = await setup('Administrador Unico', { folder: undefined });
+    // The current value is readable to the reader; the wording only comes from a document they cannot open.
+    const shared = await w.add('Administrador Unico', '2022-01-01', w.shared.id);
+    expect(shared.status).toBe('accepted');
+    const suggestion = await w.add('Administrador', '2025-06-30');
+    await w.same(suggestion);
+    const forReader = (await w.reader.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId: shared.fileId })).claims[0]!;
+    expect(forReader).toMatchObject({ id: shared.id, aliases: [] });
+    expect((await w.profile()).find(c => c.id === shared.id)!.aliases).toMatchObject([{ text: 'Administrador' }]);
+  });
+
+  it.each([['an assigned', 'employer-1', 'suggested'], ['the unassigned', null, 'accepted']])(
+    'matches an alias kept in %s context only in that context (Q4)', async (_, employer, status) => {
+      const w = await setup();
+      w.db.prepare(`INSERT INTO graph_fact_aliases (id,subject_type,subject_id,predicate,employer_entity_id,fact_key,alias_key,alias_text,
+        source_claim_id,actor,created_at,change_id) VALUES ('a1','entity',?,'jobTitle',?,'administrador unico','administrador','Administrador',?,'p','2026-01-01','c1')`)
+        .run(w.entityId(), employer, w.current!.id);
+      expect((await w.add('Administrador', '2026-01-01')).status).toBe(status);
+    });
+});
+
+describe('same meaning across a merge', () => {
+  async function setup() {
+    const w = await world();
+    const db = w.database();
+    const add = async (person: string, value: string, validTime: string) => {
+      const file = await w.upload(ulid() + '.txt');
+      await w.record(file, { validTime, entities: [{ ref: 'p', type: 'Person', name: person }],
+        claims: [{ subject: 'p', predicate: 'jobTitle', object: { value }, quote: value }] });
+      return (await w.claims(file.id)).find(c => c.predicate === 'jobTitle')!;
+    };
+    const accept = (c: GraphClaim) => w.decide(c.fileId, [c.id], 'accept');
+    const same = (c: GraphClaim) => w.human.invoke('drive/decide-graph-claims', { fileId: c.fileId, claimIds: [c.id], expected: [c.reviewToken], decision: 'same' });
+    const id = (c: GraphClaim) => (c.subject as { entity: { id: string } }).entity.id;
+    const merge = (into: GraphClaim, other: GraphClaim) => w.human.invoke('drive/merge-graph-entities', { entityId: id(into), mergeIds: [id(other)] });
+    const aliases = () => db.prepare('SELECT id, subject_id, revoked_at, revoked_by FROM graph_fact_aliases ORDER BY created_at, id').all() as Record<string, unknown>[];
+    const logged = () => JSON.parse((db.prepare('SELECT aliases FROM graph_merges').get() as { aliases: string }).aliases);
+    const claim = async (c: GraphClaim) => (await w.claims(c.fileId)).find(x => x.id === c.id)!;
+    // A person with a title and a confirmed second wording of it.
+    const withWording = async (person: string) => {
+      const current = await add(person, 'Administrador Unico', '2021-03-02');
+      await accept(current);
+      const wording = await add(person, 'Administrador', '2025-06-30');
+      await same(wording);
+      return { current, wording };
+    };
+    return { ...w, db, add, accept, same, id, merge, aliases, logged, claim, withWording };
+  }
+
+  it('binds the other person’s reading of a confirmed wording and logs it, keeping its decision', async () => {
+    const w = await setup();
+    const a = await w.withWording('Lars Field');
+    const b = await w.add('Lars M. Field', 'Administrador', '2024-01-01');
+    await w.accept(b);
+    const decidedBy = (await w.claim(b)).decidedBy;
+    await w.merge(a.current, b);
+    expect(await w.claim(b)).toMatchObject({ status: 'accepted', decidedBy, factValue: 'Administrador Unico' });
+    expect(w.db.prepare('SELECT how, fact_key FROM graph_claim_meaning WHERE claim_id=?').get(b.id)).toEqual({ how: 'merge', fact_key: 'administrador unico' });
+    expect(w.logged()).toMatchObject({ rekeyed: [], bound: [{ claimId: b.id, before: null }] });
+  });
+
+  it('re-keys the merged person’s wordings and files the kept person’s waiting suggestion as the same fact', async () => {
+    const w = await setup();
+    const waiting = await w.add('Lars Field', 'Administrador', '2024-01-01');
+    expect(waiting.status).toBe('suggested');
+    const b = await w.withWording('Lars M. Field');
+    const [alias] = w.aliases();
+    await w.merge(waiting, b.current);
+    expect(w.aliases()).toEqual([expect.objectContaining({ id: alias!.id, subject_id: w.id(waiting), revoked_at: null })]);
+    expect(w.logged().rekeyed).toEqual([{ id: alias!.id, subjectId: w.id(b.current), employer: null }]);
+    // The merged person's own reading of that wording corroborates it; either way it is the same fact.
+    expect(await w.claim(waiting)).toMatchObject({ status: 'accepted', factValue: 'Administrador Unico' });
+    expect(w.db.prepare('SELECT alias_id FROM graph_claim_meaning WHERE claim_id=?').get(waiting.id)).toEqual({ alias_id: alias!.id });
+  });
+
+  it('collapses the same wording confirmed for both to the oldest', async () => {
+    const w = await setup();
+    const a = await w.withWording('Lars Field');
+    const b = await w.withWording('Lars M. Field');
+    const [older, newer] = w.aliases();
+    await w.merge(b.current, a.current);
+    const rows = w.aliases();
+    expect(rows.filter(r => !r.revoked_at).map(r => r.id)).toEqual([older!.id]);
+    expect(rows.find(r => r.id === newer!.id)!.revoked_by).toMatch(/^merge:/);
+    expect(w.db.prepare('SELECT DISTINCT alias_id FROM graph_claim_meaning').all()).toEqual([{ alias_id: older!.id }]);
+    expect(w.logged().rekeyed).toEqual(expect.arrayContaining([expect.objectContaining({ collapsedInto: older!.id })]));
+  });
+
+  it('still refuses two titles no confirmed wording links', async () => {
+    const w = await setup();
+    const a = await w.withWording('Lars Field');
+    const b = await w.add('Lars M. Field', 'CEO', '2024-01-01');
+    await w.accept(b);
+    await expect(w.merge(a.current, b)).rejects.toMatchObject({ code: 'conflict' });
+    expect(w.db.prepare('SELECT COUNT(*) AS n FROM graph_merges').get()).toEqual({ n: 0 });
+  });
+});

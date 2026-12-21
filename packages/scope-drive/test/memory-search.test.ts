@@ -277,3 +277,39 @@ describe('one fact, several wordings', () => {
     expect(match!.suggested).toEqual([]);
   });
 });
+
+describe('also written as', () => {
+  async function trigger() {
+    const w = await world();
+    const current = await w.says('Lars Field', { jobTitle: 'Administrador Unico' }, { date: '2021-03-02' });
+    const wording = await w.says('Lars Field', { jobTitle: 'Administrador' }, { date: '2025-06-30', accept: false });
+    const [claim] = await w.claimsOf(wording.fileId);
+    await w.human.invoke('drive/decide-graph-claims', { fileId: wording.fileId, claimIds: [claim!.id], expected: [claim!.reviewToken], decision: 'same' });
+    return { ...w, current, wording };
+  }
+
+  it('answers with the shown value, lists the other wording and counts its document', async () => {
+    const w = await trigger();
+    const [match] = (await w.find('lars field')).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ predicate: 'jobTitle', value: 'Administrador Unico', alsoWrittenAs: ['Administrador'], documents: 2 })]);
+    expect(match!.suggested).toEqual([]);
+  });
+
+  it('lists a wording only to a caller who can read a document that carries it', async () => {
+    const w = await trigger();
+    const [match] = (await w.find('lars field', [w.wording.fileId])).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ value: 'Administrador Unico', documents: 1 })]);
+    expect(match!.accepted[0]!.alsoWrittenAs).toBeUndefined();
+  });
+
+  it('keeps the wordings on the earlier value when the title changes', async () => {
+    const w = await trigger();
+    const ceo = await w.says('Lars Field', { jobTitle: 'CEO' }, { date: '2026-01-01', accept: false });
+    const [claim] = await w.claimsOf(ceo.fileId);
+    await w.human.invoke('drive/decide-graph-claims', { fileId: ceo.fileId, claimIds: [claim!.id], expected: [claim!.reviewToken], decision: 'accept', replaceCurrent: true });
+    const [match] = (await w.find('lars field')).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ value: 'CEO' })]);
+    // One earlier value, never "Administrador" as a separate past title.
+    expect(match!.earlier).toEqual([expect.objectContaining({ value: 'Administrador Unico', alsoWrittenAs: ['Administrador'], documents: 2 })]);
+  });
+});

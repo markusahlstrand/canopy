@@ -264,6 +264,34 @@ export function meaningKey(text: string): string {
   return key.replace(/\s+/g, ' ').replace(EDGE_PUNCTUATION, '');
 }
 
+/**
+ * Whether two wordings look like one another, for a hint only (it changes emphasis, never decides):
+ * after `meaningKey`, all the words of one appear in order in the other ("administrador" in
+ * "administrador unico"), or they differ by at most two letters.
+ */
+export function wordingsLookAlike(a: string, b: string): boolean {
+  const x = meaningKey(a), y = meaningKey(b);
+  if (!x || !y || x === y) return false;
+  const inOrder = (short: string[], long: string[]) => {
+    let i = 0;
+    for (const word of long) if (word === short[i]) i++;
+    return i === short.length;
+  };
+  const [p, q] = [x.split(' '), y.split(' ')];
+  if (p.length <= q.length ? inOrder(p, q) : inOrder(q, p)) return true;
+  if (Math.abs(x.length - y.length) > 2) return false;
+  // Edit distance, stopping once it is past two.
+  let row = Array.from({ length: y.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= x.length; i++) {
+    const next = [i];
+    for (let j = 1; j <= y.length; j++)
+      next[j] = Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (x[i - 1] === y[j - 1] ? 0 : 1));
+    if (Math.min(...next) > 2) return false;
+    row = next;
+  }
+  return row[y.length]! <= 2;
+}
+
 /** Whether `predicate` can say something about a subject of this type. */
 export const allowsSubject = (predicate: PredicateDef, subject: SubjectType) => predicate.domain.includes(subject);
 /** Whether `predicate` can point at an entity of this type. */

@@ -188,6 +188,7 @@ export const ASSISTANT_INSTRUCTIONS = [
   'For a question about a person, company, place or address, use drive_search-memory before searching files. It looks in every space at once unless you name one.',
   'Most other tools need a `space`: call drive_list-spaces first. An answer may be in another space than the first you try.',
   'Memory facts come in three kinds. `accepted`: confirmed by a person; answer with it. `suggested`: read from a document but not confirmed; say so. `earlier`: no longer current; never give it as today\'s value, only as what it was.',
+  '`alsoWrittenAs` lists other wordings documents use for the same value; they are not other values. Answer with `value`.',
   'Name the source document and its date. If several people match, ask which one is meant. If spaces are listed in `notSearched`, say they were not searched.',
   'Use a tool that changes something only when the person asks for that change.',
 ].join('\n');

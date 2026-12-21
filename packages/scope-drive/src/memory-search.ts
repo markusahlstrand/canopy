@@ -14,7 +14,7 @@
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { addressBook } from './address-book.js';
-import { canonicalEntity, employerId, entityVisible, readability, retained, reviewPolicy, visibleClaim, type ClaimRow, type EntityRow } from './graph.js';
+import { aliasFiles, canonicalEntity, employerId, entityVisible, readability, retained, reviewPolicy, visibleClaim, type ClaimRow, type EntityRow } from './graph.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, FACT_STATUS, foldLetters, meaningKey, LETTERS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
@@ -81,6 +81,7 @@ function standingOf(c: ClaimRow): Standing | undefined {
 
 const MOST: Record<Standing, number> = { accepted: 20, suggested: 10, earlier: 10 };
 const MOST_SOURCES = 3;
+const MOST_WORDINGS = 5;
 const ORDER = new Map(PREDICATES.map((p, i) => [p.id, i]));
 
 type Sourced = { fileId: string; name: string; documentDate: string | null; recordedAt: string };
@@ -92,7 +93,8 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
   readable: Readable; book: ReturnType<typeof addressBook>; policy: ReturnType<typeof reviewPolicy>;
 }) {
   // `direct`: when the shown value came from a reading given directly, not one bound to the fact.
-  type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: string };
+  type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: string;
+    alsoWrittenAs?: string[]; wordings?: { key: string; employer: string | null } };
   const facts = { accepted: new Map<string, Fact>(), suggested: new Map<string, Fact>(), earlier: new Map<string, Fact>() };
   const nameOf = (id: string) => ctx.sql.query<{ name: string }>('SELECT name FROM graph_entities WHERE id = ?', [id])[0]?.name;
   const rows = ctx.sql.query<ClaimRow & { file_name: string; meaning_key: string | null; meaning_text: string | null }>(
@@ -132,18 +134,34 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
       if (direct && (!fact.direct || direct > fact.direct)) Object.assign(fact, shown, { direct });
     } else {
       const company = employer && nameOf(employer);
-      facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source], ...(direct ? { direct } : {}) });
+      facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source], ...(direct ? { direct } : {}),
+        ...(allowsAliases(c.predicate) && !c.object_entity_id ? { wordings: { key, employer: employer ?? null } } : {}) });
     }
   }
   // A value that holds now is not also history, or an open question.
   for (const id of facts.accepted.keys()) { facts.suggested.delete(id); facts.earlier.delete(id); }
+
+  // Other wordings a person said mean this same value ("Same meaning"), only from documents the
+  // caller can read: an earlier value keeps its own, so it is never told as a separate past value.
+  for (const fact of [...facts.accepted.values(), ...facts.earlier.values()]) {
+    if (!fact.wordings) continue;
+    const shown: string[] = [];
+    for (const alias of ctx.sql.query<{ id: string; alias_text: string; source_claim_id: string }>(
+      `SELECT id, alias_text, source_claim_id FROM graph_fact_aliases WHERE subject_type = 'entity' AND subject_id = ? AND predicate = ?
+        AND COALESCE(employer_entity_id, '') = ? AND fact_key = ? AND revoked_at IS NULL ORDER BY created_at, id`,
+      [entity.id, fact.predicate, fact.wordings.employer ?? '', fact.wordings.key])) {
+      if (shown.length === MOST_WORDINGS) break;
+      if (!shown.includes(alias.alias_text) && (await aliasFiles(ctx, at.readable, alias)).size) shown.push(alias.alias_text);
+    }
+    if (shown.length) fact.alsoWrittenAs = shown;
+  }
 
   let more = false;
   const list = <S extends Standing>(standing: S) => {
     const all = [...facts[standing].values()].map((fact) => {
       const byFile = new Map<string, Sourced>();
       for (const s of fact.sources.sort(newestFirst)) if (!byFile.has(s.fileId)) byFile.set(s.fileId, s);
-      const { sources: _all, direct: _direct, ...rest } = fact;
+      const { sources: _all, direct: _direct, wordings: _wordings, ...rest } = fact;
       return { status: FACT_STATUS[standing], ...rest, sources: [...byFile.values()].slice(0, MOST_SOURCES), documents: byFile.size };
     }).sort((a, b) => (ORDER.get(a.predicate) ?? 0) - (ORDER.get(b.predicate) ?? 0) || newestFirst(a.sources[0]!, b.sources[0]!));
     if (all.length > MOST[standing]) more = true;
