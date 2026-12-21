@@ -3,7 +3,7 @@ import {cleanup,fireEvent,render,screen,waitFor} from '@testing-library/react';
 import {PluginManagement} from './plugin-management';
 
 const zip = vi.hoisted(() => ({source:'export default () => {}'}));
-vi.mock('@canopy/plugin-sources', () => ({resolveZipBytes: () => ({
+vi.mock('@canopy/plugin-sources/zip', () => ({resolveZipBytes: () => ({
   manifest:{id:'zip-viewer',name:'ZIP viewer',version:'1.0.0',capabilities:[{kind:'item:read'}],contributes:{viewers:[{id:'text',match:['text/*']}]}},
   entry:{code:zip.source},version:'1.0.0',
 })}));

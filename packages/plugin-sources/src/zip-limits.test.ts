@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { zipSync, strToU8, Inflate, Zip, ZipDeflate } from 'fflate';
-import { DEFAULT_ZIP_LIMITS, resolvePlugin, resolveZipBytes } from './index';
+import { DEFAULT_ZIP_LIMITS, resolvePlugin } from './index';
+import { resolveZipBytes } from './zip';
 const source = { type: 'zip' as const, key: 'upload' };
 const manifest = JSON.stringify({ id: 'demo', name: 'Demo', version: '1', capabilities: [] });
 const archive = (extra: Record<string, string> = {}, level: 0 | 6 = 6) => zipSync(Object.fromEntries(Object.entries({
