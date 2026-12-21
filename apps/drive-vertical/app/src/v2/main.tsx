@@ -241,7 +241,11 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
               };
               const select = (event: Event) => {
                 const value = (event as CustomEvent).detail.item.value;
-                if (typeof value === 'string' && value.startsWith('mode:')) appearance.update({ mode: value.slice(5) as Mode });
+                if (typeof value === 'string' && value.startsWith('mode:')) {
+                  appearance.update({ mode: value.slice(5) as Mode });
+                  // Choosing the one that is on toggles its mark off, and nothing changes to put it back.
+                  (event as CustomEvent).detail.item.checked = true;
+                }
                 if (value === 'settings') navigate('/v2/settings');
               };
               el.addEventListener('wa-select', select);

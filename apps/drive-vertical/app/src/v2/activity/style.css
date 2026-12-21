@@ -152,54 +152,54 @@ dialog.activity-panel .empty {
   color: var(--wa-color-text-quiet);
   font-size: 0.9rem;
 }
-.entry {
+dialog.activity-panel .entry {
   display: flex;
   gap: 12px;
   padding: 10px 20px;
   border-top: 1px solid var(--wa-color-surface-border);
 }
-.entry .mark {
+dialog.activity-panel .entry .mark {
   flex: none;
   padding-top: 1px;
   color: var(--wa-color-text-quiet);
 }
-.entry[data-state='working'] .mark {
+dialog.activity-panel .entry[data-state='working'] .mark {
   color: var(--wa-color-brand-on-quiet);
 }
-.entry[data-state='done'] .mark {
+dialog.activity-panel .entry[data-state='done'] .mark {
   color: var(--wa-color-success-on-quiet, var(--wa-color-brand-on-quiet));
 }
-.entry[data-state='failed'] {
+dialog.activity-panel .entry[data-state='failed'] {
   background: var(--wa-color-danger-fill-quiet);
 }
-.entry[data-state='failed'] .mark,
-.entry[data-state='failed'] .detail b {
+dialog.activity-panel .entry[data-state='failed'] .mark,
+dialog.activity-panel .entry[data-state='failed'] .detail b {
   color: var(--wa-color-danger-on-quiet);
 }
-.entry .what {
+dialog.activity-panel .entry .what {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
-.entry .title {
+dialog.activity-panel .entry .title {
   display: flex;
   align-items: center;
   gap: 6px;
   overflow-wrap: anywhere;
   font-weight: 550;
 }
-.entry .title svg {
+dialog.activity-panel .entry .title svg {
   flex: none;
   color: var(--wa-color-text-quiet);
 }
-.entry .detail {
+dialog.activity-panel .entry .detail {
   font-size: 0.9rem;
   overflow-wrap: anywhere;
 }
-.entry small {
+dialog.activity-panel .entry small {
   color: var(--wa-color-text-quiet);
 }
-@media (max-width: 690px) {
+@media (max-width: 940px) {
   dialog.activity-panel {
     inset: auto 0 0 0;
     width: 100vw;

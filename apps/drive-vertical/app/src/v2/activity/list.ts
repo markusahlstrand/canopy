@@ -1,7 +1,7 @@
 import type { ProcessingRun } from '../../api';
 import { RUN_TITLE, runStatus } from '../../processing-text';
 import type { Change, Space } from '../data';
-import { entryOf, type Entry } from './log';
+import { entryOf, stampOf, type Entry } from './log';
 
 export type SourceChange = { id: string; op: string; kind: string; name: string; newName: string | null; at: string; state: 'sending' | 'failed'; error: string | null; waiting: boolean };
 
@@ -25,9 +25,11 @@ export function runEntry(space: { site: { slug: string; name: string } }, run: P
 /** A change on its way to a connected space's own storage. */
 export function sourceEntry(space: { site: { slug: string; name: string } }, change: SourceChange): Entry {
   const verb = VERBS[change.op] ?? 'Change';
+  const id = `${space.site.slug}:source:${change.id}`;
   return {
-    id: `${space.site.slug}:source:${change.id}`,
-    at: Date.parse(change.at) || 0,
+    id,
+    // The request's own time while it is sending; a refusal keeps that time, so the failure is dated from when it was first seen.
+    at: change.state === 'failed' ? stampOf('failed:' + id) : Date.parse(change.at) || 0,
     space: space.site.slug,
     spaceName: space.site.name,
     kind: 'source',
@@ -45,14 +47,15 @@ export function merge(parts: { spaces: Space[]; log: Entry[]; runs: Entry[]; sou
   const live = new Map<string, Entry>();
   for (const space of parts.spaces)
     for (const change of space.changes as Change[]) {
-      const entry = entryOf(space, change, change.error ? 'failed' : 'working');
-      live.set(entry.id, entry);
+      const state = change.error ? 'failed' : 'working';
+      const id = `${space.site.slug}:${change.id}`;
+      // Each keeps the time it was first seen so, drawn again, it does not look new.
+      live.set(id, entryOf(space, change, state, stampOf(`${state}:${id}`)));
     }
   const all = new Map<string, Entry>();
   for (const e of [...parts.log, ...parts.runs, ...parts.source]) all.set(e.id, e);
   for (const [id, e] of live) {
-    // A failure keeps the time it was told at.
-    all.set(id, { ...e, at: all.get(id)?.at ?? e.at });
+    all.set(id, e);
   }
   const now = Date.now();
   const working = [...all.values()].filter((e) => e.state === 'working').map((e) => (e.at ? e : { ...e, at: now }));

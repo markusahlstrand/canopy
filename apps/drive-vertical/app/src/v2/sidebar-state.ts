@@ -5,7 +5,11 @@ import { togglesSidebar } from './palette/shortcut';
 /** Whether the sidebar is a rail, kept on this device: what is comfortable on one screen is not on another. */
 const KEY = 'canopy.v2.sidebar-collapsed';
 
+/** Kept when storage is blocked, so a choice lasts until the page is closed, through the frame that replaces the first one. */
+let memory: boolean | null = null;
+
 export function readCollapsed(): boolean {
+  if (memory !== null) return memory;
   try {
     return localStorage.getItem(KEY) === '1';
   } catch {
@@ -25,6 +29,7 @@ export function useSidebar() {
   const [collapsed, set] = useState(readCollapsed);
   const toggle = useCallback(() => {
     set((was) => {
+      memory = !was;
       try {
         localStorage.setItem(KEY, was ? '0' : '1');
       } catch {

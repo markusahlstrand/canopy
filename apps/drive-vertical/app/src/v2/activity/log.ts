@@ -42,6 +42,13 @@ export function describe(change: Change): string {
 }
 const kindOf = (change: Change): Entry['kind'] => ((change as { op?: string }).op === 'upload' ? 'upload' : 'save');
 
+/** When something was first seen in a state, kept so a line's time does not move each time the list is drawn. */
+const stamps = new Map<string, number>();
+export function stampOf(key: string, at = Date.now()): number {
+  if (!stamps.has(key)) stamps.set(key, at);
+  return stamps.get(key)!;
+}
+
 export function entryOf(space: Space, change: Change, state: Entry['state'], at = Date.now()): Entry {
   return {
     id: `${space.site.slug}:${change.id}`,
@@ -58,12 +65,18 @@ export function entryOf(space: Space, change: Change, state: Entry['state'], at 
 /** A write ended: it went through, or was not made. Asking again replaces what was said before. */
 export function record(space: Space, change: Change, state: 'done' | 'failed') {
   const entry = entryOf(space, change, state);
+  stamps.delete('working:' + entry.id);
+  if (state === 'failed') {
+    stamps.delete('failed:' + entry.id);
+    stampOf('failed:' + entry.id, entry.at);
+  }
   log = [entry, ...log.filter((e) => e.id !== entry.id)].slice(0, KEEP);
   emit();
 }
 /** Clears the notes on a write that is being tried again. */
 export function forget(space: Space, change: Change) {
   const id = `${space.site.slug}:${change.id}`;
+  stamps.delete('failed:' + id);
   if (!log.some((e) => e.id === id)) return;
   log = log.filter((e) => e.id !== id);
   emit();
@@ -91,6 +104,7 @@ export const sourceEntries = (now = Date.now()) =>
 /** For tests. */
 export function clearLog() {
   log = [];
+  stamps.clear();
   sources = new Map();
   emit();
 }

@@ -12,7 +12,7 @@ export const IDLE_MS = 60_000;
 /** Background work on each space's files. A space that will not say (signed out, offline) says nothing. */
 function useRuns(spaces: Space[], fast: boolean) {
   const [lists, setLists] = useState<Record<string, ProcessingList>>({});
-  const slugs = spaces.filter((s) => !s.needsSignIn).map((s) => s.site.slug);
+  const slugs = spaces.map((s) => s.site.slug);
   const key = slugs.join(',');
   const busy = Object.values(lists).some((l) => l.active > 0);
   // Something just saved may have started work.

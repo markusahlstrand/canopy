@@ -87,10 +87,16 @@ test('the activity list shows work under way, what ended, and failures in words'
     run({ id: 'b', kind: 'text', state: 'done', outcome: 'extracted', file: { id: 'f2', name: 'Seeds and bulbs.txt', folderId: 'root' }, endedAt: new Date(Date.now() - 600_000).toISOString() }),
     run({ id: 'c', kind: 'entities', state: 'failed', error: 'the model is unavailable', file: { id: 'f3', name: 'Packing list.txt', folderId: 'root' }, endedAt: new Date().toISOString() }),
   ];
-  await page.route('**/api/processing', (route) => route.fulfill({ json: { runs: runs(), active: 1 } }));
   await signIn(page);
+  // Whatever else the server holds, these runs belong to one space.
+  let owner: string | undefined;
+  await page.route('**/api/processing', (route) => {
+    const site = route.request().headers()['x-site'] ?? '';
+    owner ??= site;
+    return route.fulfill({ json: site === owner ? { runs: runs(), active: 1 } : { runs: [], active: 0 } });
+  });
   await page.goto('/v2/tasks');
-  await v2Menu(page);
+  // On a phone the button is in the top bar, so the drawer stays shut.
   const button = page.getByRole('button', { name: /^Activity/ }).locator('visible=true');
   await expect(button).toHaveAccessibleName(/1 in progress, 1 failed/);
   await button.click();
