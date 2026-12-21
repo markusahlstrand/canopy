@@ -30,6 +30,8 @@ export type Change = {
   refusal?: number;
   /** A refusal is shown as the server worded it, a conflict included. */
   says?: boolean;
+  /** What is said when what it needs is no longer there (a 404), instead of the server's own words. */
+  missing?: string;
 };
 /** Something drawn over what a read answered: what is being saved, as if it had been. Returns `data` itself when nothing applies. */
 export type Layer = {
@@ -386,7 +388,9 @@ export class Queue<C extends Change> {
         refusal,
         error: !refusal
           ? retryMessage
-          : status === 409
+          : status === 404
+            ? change.missing ?? 'It is no longer there. Reload the page and try again.'
+            : status === 409
             ? change.says
               ? (error instanceof Error && error.message) || 'The server refused this change.'
               : 'Changed elsewhere. Discard and reopen to edit.'

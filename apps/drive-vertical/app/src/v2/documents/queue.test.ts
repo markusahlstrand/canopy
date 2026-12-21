@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { docs, isPending, makeFolder, moveTo, renameTo, takeAway, uploadTo } from './queue';
 import { Space } from '../data';
 import { reads } from '../data';
@@ -91,5 +91,53 @@ describe('what was asked is drawn over the lists', () => {
     await q.again(failed);
     expect(q.failed).toHaveLength(0);
     expect(calls).toBe(2);
+  });
+});
+
+describe('a folder asked for where the space has its own storage', () => {
+  const folders = reads.listFolders({ folderId: 'a', sort: 'name', order: 'asc' });
+
+  it('is not taken for a folder under the request id the space answered with', async () => {
+    const s = space();
+    const q = docs(s);
+    // The space answers with the request: no folder has this id, the storage makes one later.
+    const made = makeFolder({ id: 'a', path: 'A' }, 'Elsystem');
+    await q.ask({ ...made, act: async () => ({ id: 'req-1', change: { id: 'req-1' } }) });
+    const out = s.drawn(folders, [], s.saveVersion - 1) as { id: string }[];
+    expect(out.map((f) => f.id)).not.toContain('req-1');
+    expect(out.every((f) => isPending(f.id))).toBe(true);
+    expect(q.real(made.entityId)).toBeUndefined();
+  });
+
+  it('is a folder under its own id when the space made it at once', async () => {
+    const s = space();
+    const q = docs(s);
+    const change = makeFolder({ id: 'a', path: 'A' }, 'Elsystem');
+    await q.ask({ ...change, act: async () => ({ id: 'f-1', path: 'A/Elsystem', change: { id: 'req-2' } }) });
+    expect((s.drawn(folders, [], s.saveVersion - 1) as { id: string }[]).map((f) => f.id)).toEqual(['f-1']);
+  });
+
+  it('is not drawn for hours after it was answered, whatever the lists last said', async () => {
+    const s = space();
+    const q = docs(s);
+    await q.ask({ ...makeFolder({ id: 'a', path: 'A' }, 'Elsystem'), act: async () => ({ id: 'f-1', path: 'A/Elsystem', change: { id: 'req-3' } }) });
+    expect(s.drawn(folders, [], s.saveVersion - 1)).toHaveLength(1);
+    const later = Date.now() + 3 * 60 * 60_000;
+    const now = vi.spyOn(Date, 'now').mockReturnValue(later);
+    expect(s.drawn(folders, [], s.saveVersion - 1)).toHaveLength(0);
+    now.mockRestore();
+  });
+});
+
+describe('a move to a folder that is gone', () => {
+  it('says so in plain words, not as the server worded it', async () => {
+    const s = space();
+    const q = docs(s);
+    const { ApiError } = await import('../api.generated');
+    const move = moveTo(file('1', 'b.txt'), { id: 'gone', path: 'Gone' });
+    await q.ask({ ...move, act: async () => { throw new ApiError(404, 'folder not found: gone', null); } });
+    const failed = q.failed[0]!;
+    expect(failed.error).toBe('The folder you chose is no longer there. Choose another folder and try again.');
+    expect(failed.error).not.toMatch(/not found|01M/);
   });
 });
