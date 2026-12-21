@@ -209,6 +209,45 @@ describe('a move that can’t be finished', () => {
     expect(w.changes).toEqual([]);
   });
 
+  describe('a folder the storage keeps as an empty file (rclone serve s3 before 1.76)', () => {
+    const asFile = async () => {
+      const w = await world({ 'img.heic': 'pic', 'f/x.txt': 'x', Test: '' });
+      w.s3.onDisk = true;
+      return w;
+    };
+    const plain = (e: Error | undefined, folder: string) => {
+      expect(e).toBeDefined();
+      expect(isConnectorRefusal(e)).toBe(true);
+      expect(e!.message).toContain(`'${folder}' as an empty file`);
+      expect(e!.message).not.toContain('may not change files');
+    };
+
+    it('refuses a file move into it by naming the folder, and leaves the file where it was', async () => {
+      const w = await asFile();
+      plain(await w.move('img.heic', 'Test/img.heic').error(), 'Test');
+      expect(w.s3.text('img.heic')).toBe('pic');
+      expect(w.keys()).not.toContain('Test/img.heic');
+    });
+
+    it('refuses a folder move into it, and a folder made in it', async () => {
+      const w = await asFile();
+      plain(await w.move('f', 'Test/f', 'folder').error(), 'Test');
+      plain(await w.run({ op: 'mkdir', path: 'Test/sub' }).error(), 'Test');
+      expect(w.s3.text('f/x.txt')).toBe('x');
+    });
+
+    it('finds the empty file anywhere on the way down', async () => {
+      const w = await asFile();
+      plain(await w.move('img.heic', 'Test/deeper/img.heic').error(), 'Test');
+    });
+
+    it('does not guess when the parent is a real folder: a bare 500 there is still the rights hint', async () => {
+      const w = await world({ 'img.heic': 'pic', 'f/x.txt': 'x' });
+      w.s3.failing = ['PUT'];
+      expect((await w.move('img.heic', 'f/img.heic').error())!.message).toContain('may not change files');
+    });
+  });
+
   it('carries on after a lost answer, at any point of a folder move, with nothing lost', async () => {
     for (let at = 0; at < 14; at++) {
       const w = await world({ 'f/': '', 'f/x.txt': 'x', 'f/s/y.txt': 'y' });

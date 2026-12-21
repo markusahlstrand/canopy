@@ -52,8 +52,27 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
     const from = cleanRel(req.from, 'source'), to = cleanRel(req.to, 'target');
     return await (req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to));
   } catch (e) {
-    throw explained(e);
+    // A write into a folder the storage keeps as an empty file is refused with a bare 500: say that, not "no rights".
+    const into = req.op === 'move' ? cleanRel(req.to, 'target') : req.op === 'mkdir' ? cleanRel(req.path, 'folder') : null;
+    throw (into !== null && (await folderKeptAsFile(io, e, into))) || explained(e);
   }
+}
+
+/**
+ * Some servers (rclone serve s3 before 1.76) keep the marker of a folder as an empty file of that name, and then
+ * answer a bare 500 to anything written under it. When that is what a 500 on `path` came from, say which folder.
+ */
+async function folderKeptAsFile(io: Io, e: unknown, path: string): Promise<ConnectorRefusal | null> {
+  if (!((e instanceof NotStorageError && e.answered === 500) || (e instanceof S3Error && e.status === 500))) return null;
+  const parts = path.split('/');
+  for (let i = 1; i < parts.length; i++) {
+    const folder = parts.slice(0, i).join('/');
+    const there = await io.client.head(`${io.prefix}${folder}`).catch(() => null);
+    if (there && there.size === 0) {
+      return new ConnectorRefusal(`The storage keeps the folder '${folder}' as an empty file, so nothing can be put in it. On the storage server, delete that empty file and make a real folder with the same name, then try again`);
+    }
+  }
+  return null;
 }
 
 /** A storage without rights per key may refuse a write with a bare 500: say that it can mean this. */
