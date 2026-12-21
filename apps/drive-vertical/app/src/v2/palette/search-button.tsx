@@ -6,7 +6,7 @@ export const apple = isApple();
 const shortcut = shortcutOf(apple);
 
 /** The way in for a mouse, a thumb, and whoever has not learned the keys yet. */
-export function SearchButton({ onOpen, compact, slot }: { onOpen?: () => void; compact?: boolean; slot: string }) {
+export function SearchButton({ onOpen, compact, slot }: { onOpen?: () => void; compact?: boolean; slot?: string }) {
   return (
     <button
       type="button"

@@ -6,7 +6,7 @@ import { ShellModel } from './shell-model';
  * Canopy's frame. From 941px a fixed sidebar (brand, scope switch, sections, footer) sits
  * beside the page. At 940px and below a top bar opens the same sidebar as a drawer.
  *
- * Slots: `brand` and `topbar` (the compact brand in the top bar), `topbar-end` (one button at its
+ * Slots: `brand` and `topbar` (the compact brand in the top bar), `topbar-end` (the buttons at its
  * end), `scope`, `navigation`,
  * `footer`, and the page as the default slot. A click on a link or on an element marked
  * `data-closes-menu` inside the drawer closes it. Escape and the veil close it too. While
@@ -14,7 +14,9 @@ import { ShellModel } from './shell-model';
  * it closes, focus returns to the menu button unless the selection moved it elsewhere.
  */
 class AppShell extends LitElement {
-  static override properties = { labels: { attribute: false }, covered: { type: Boolean } };
+  static override properties = { labels: { attribute: false }, covered: { type: Boolean }, collapsed: { type: Boolean, reflect: true } };
+  /** From 941px the sidebar is a narrow rail of icons. Below that the drawer is used as ever, whatever this says. */
+  declare collapsed: boolean;
   /** Something covers the page (a document panel on a narrow screen): the shell's own controls are out of reach too. */
   declare covered: boolean;
   declare labels: { menu: string; close: string; sections: string };
@@ -36,6 +38,7 @@ class AppShell extends LitElement {
   constructor() {
     super();
     this.covered = false;
+    this.collapsed = false;
     this.labels = { menu: 'Open navigation', close: 'Close navigation', sections: 'Sections' };
   }
   static override styles = css`
@@ -121,6 +124,22 @@ class AppShell extends LitElement {
         padding: 0 10px;
       }
     }
+    @media (min-width: 941px) {
+      :host([collapsed]) {
+        --canopy-sidebar: 4.25rem;
+      }
+      :host([collapsed]) aside {
+        padding: 0 10px;
+      }
+      :host([collapsed]) .head {
+        justify-content: center;
+        padding: 26px 0 14px;
+      }
+      :host([collapsed]) slot[name='scope'] {
+        display: none;
+      }
+    }
+
     @media (min-width: 941px) and (max-height: 780px) {
       .head {
         padding-top: 18px;
@@ -135,7 +154,7 @@ class AppShell extends LitElement {
         top: 0;
         z-index: 9;
         display: grid;
-        grid-template-columns: var(--canopy-touch, 2.25rem) 1fr var(--canopy-touch, 2.25rem);
+        grid-template-columns: var(--canopy-touch, 2.25rem) 1fr auto;
         align-items: center;
         gap: 8px;
         padding: 7px 4%;
@@ -258,7 +277,7 @@ customElements.define('canopy-app-shell', AppShell);
 declare module 'react' {
   namespace JSX {
     interface IntrinsicElements {
-      'canopy-app-shell': HTMLAttributes<AppShell> & { labels?: AppShell['labels'] };
+      'canopy-app-shell': HTMLAttributes<AppShell> & { labels?: AppShell['labels']; collapsed?: boolean };
     }
   }
 }

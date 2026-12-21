@@ -906,7 +906,7 @@ export const extractEntities = (target: { fileId: string } | { folderId: string;
 export type ProcessingRun = import('../../src/processing-routes').ProcessingRun;
 export type ProcessingList = import('../../src/processing-routes').ProcessingList;
 /** What the space is working on, and what it finished lately — only runs on files you can read. */
-export const getProcessing = () => call<ProcessingList>('/processing');
+export const getProcessing = (selectedSite?: string | null) => call<ProcessingList>('/processing', undefined, selectedSite ?? undefined);
 
 export type GraphClaim = import('@canopy/scope-drive/spec/model').GraphClaim;
 export type GraphEntity = import('@canopy/scope-drive/spec/model').GraphEntity;

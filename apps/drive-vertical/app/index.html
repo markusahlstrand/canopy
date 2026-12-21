@@ -28,6 +28,9 @@
       .theme-meadow .boot-brand { font-family: ui-rounded, 'SF Pro Rounded', Nunito, 'Avenir Next', 'Segoe UI', system-ui, sans-serif; }
       .boot-brand img { width: 32px; height: 32px; }
       .boot-side { box-sizing: border-box; flex: none; width: clamp(216px, 17vw, 265px); padding: 26px 25px; background: var(--side); border-right: 1px solid var(--line); }
+      .boot-rail .boot-side { width: 4.25rem; padding-inline: 10px; }
+      .boot-rail .boot-side i { width: 100%; }
+      .boot-rail .boot-brand { font-size: 0; }
       .boot-page { flex: 1; }
       .boot-head { padding: 46px 0 34px; }
       .boot-day .boot-head { margin-bottom: 34px; padding-block: 58px; background: var(--head); }
@@ -91,6 +94,9 @@
         if (dark || chosen.theme === 'night') page.add('wa-dark');
         var root = document.getElementById('root');
         root.append(document.getElementById('boot').content.cloneNode(true));
+        try {
+          if (localStorage.getItem('canopy.v2.sidebar-collapsed') === '1' && matchMedia('(min-width: 941px)').matches) root.firstElementChild.classList.add('boot-rail');
+        } catch (e) {}
         if (/^\/v2(\/my-day)?\/?$/.test(location.pathname)) root.firstElementChild.classList.add('boot-day');
       }
     </script>
