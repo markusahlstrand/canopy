@@ -1425,13 +1425,17 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ claims: z.array(graphClaim), readings: z.array(documentReading), canWrite: z.boolean() }),
     http: { method: 'GET', path: '/files/{fileId}/graph' },
   },
-  /** Keep an earlier value as history, accept a current fact, or reject a suggestion. */
+  /**
+   * Keep an earlier value as history, accept a current fact, reject a suggestion, or say that its
+   * wording means the same as the current value (`same`): the current value stays, the wording
+   * becomes an alias of that one fact, and the document one more source of it.
+   */
   'drive/decide-graph-claims': {
-    summary: 'Accept, reject or keep earlier graph claims',
-    mcp: { description: 'Decide suggested Memory facts of one document: accept, reject, or keep as an earlier value. Only when the person asks for that decision. Take the claim ids and their `reviewToken`s (as `expected`) from drive_file-graph or drive_graph-suggestions.' },
+    summary: 'Accept, reject, keep earlier or keep as the same meaning graph claims',
+    mcp: { description: 'Decide suggested Memory facts of one document: accept, reject, keep as an earlier value, or same, when the person says the suggested wording means the same as the current value: the current value stays and the document becomes a source of it. Only when the person asks for that decision; you may suggest same in conversation, never choose it yourself. Take the claim ids and their `reviewToken`s (as `expected`, required for earlier and same) from drive_file-graph or drive_graph-suggestions. `same` answers an `undoId`: drive_correct-graph-fact with `action: undo` takes it back.' },
     permission: { key: 'drive:write', entity: 'file', idFrom: 'fileId' },
     input: z.object({
-      fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject', 'earlier']),
+      fileId: z.string(), claimIds: z.array(z.string()).min(1).max(100), decision: z.enum(['accept', 'reject', 'earlier', 'same']),
       /** Explicit, guarded replacement of the current value, never a bulk default. */
       replaceCurrent: z.boolean().optional(),
       /** One file-graph token per claim, in claimIds order. All must still match. */
@@ -1439,7 +1443,11 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       /** One exact statement in several files. Requires a token and access for every source. */
       sourceFiles: z.array(z.string()).min(1).max(100).optional(),
     }),
-    output: z.object({ changed: z.number().int(), claims: z.array(graphClaim) }),
+    output: z.object({
+      changed: z.number().int(), claims: z.array(graphClaim),
+      /** For `same`: the change, for `drive/correct-graph-fact` `{ action: 'undo', groupId }`. */
+      undoId: z.string().optional(),
+    }),
     http: { method: 'POST', path: '/files/{fileId}/graph/decisions' },
   },
   'drive/manage-address-aliases': {

@@ -30,7 +30,7 @@ import { addressBook } from './address-book.js';
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  allowsAliases, meaningKey, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -259,10 +259,23 @@ function titleGuard(ctx: OperationContext, changed: Iterable<{predicate: string;
 }
 
 // An empty replacement set can mean either a new value or more evidence for the current one.
-function currentEvidence(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) }) {
+// `hidden`: aliases this reader may not use (no readable document carries them), which then
+// connect nothing for them. Matching on the server, at ingest, is not limited to one reader.
+function currentEvidence(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) },
+  hidden: ReadonlySet<string> = new Set()) {
   const prior: ClaimRow[] = [], matching: ClaimRow[] = [];
   if (row.status === 'suggested' && predicateById(row.predicate)?.cardinality === 'single') {
     const key = factKey(ctx, row);
+    const wordings = new Map<string, Map<string, string | null>>();
+    // The current fact's own key, or one of its live aliases ("Same meaning").
+    const sameFact = (c: ClaimRow) => {
+      const fact = factKey(ctx, c);
+      if (fact === key) return true;
+      if (!allowsAliases(row.predicate) || row.subject_type !== 'entity') return false;
+      if (!wordings.has(fact)) wordings.set(fact, factWordings(ctx, c, fact, context.employer));
+      const alias = wordings.get(fact)!.get(key);
+      return !!alias && !hidden.has(alias);
+    };
     for (const c of ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()}
          ORDER BY id`,
@@ -270,7 +283,7 @@ function currentEvidence(ctx: OperationContext, row: ClaimRow, equivalents: stri
     )) {
       if (employerId(ctx, c) !== context.employer) continue;
       // Compare the values the claims count as, so a bound source or a spelling variant is more evidence.
-      if ((c.object_entity_id === row.object_entity_id && factKey(ctx, c) === key) ||
+      if ((c.object_entity_id === row.object_entity_id && sameFact(c)) ||
           equivalents.includes(c.object_value ?? '')) matching.push(c);
       else prior.push(c);
     }
@@ -339,6 +352,8 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
   const book = addressBook(ctx, readable);
   const heads = new Map<string, string>();
   const writable = new Map<string, boolean>();
+  const hiddenBy = new Map<string, Set<string>>();
+  let changesMemory: boolean | undefined;
   const out: GraphClaim[] = [];
   for (const row of rows) {
     const subject = node(row.subject_type, row.subject_id);
@@ -358,7 +373,12 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       (row.status === 'accepted' || row.status === 'suggested' || row.decided_by?.startsWith('earlier:') || row.decided_by === 'auto:earlier')
       && await book.supported(row.object_value) ? await book.group(row.object_value) : undefined;
     const employer = employerId(ctx, row);
-    const { prior, matching } = mode === 'profile' ? { prior: [], matching: [] } : currentEvidence(ctx, row, addressGroup?.spellings);
+    // "Same meaning": aliases no readable document carries connect nothing for this reader.
+    const wordable = row.subject_type === 'entity' && allowsAliases(row.predicate);
+    const person = JSON.stringify([row.subject_id, row.predicate]);
+    if (wordable && !hiddenBy.has(person)) hiddenBy.set(person, await hiddenAliases(ctx, readable, row));
+    const hidden = hiddenBy.get(person) ?? new Set<string>();
+    const { prior, matching } = mode === 'profile' ? { prior: [], matching: [] } : currentEvidence(ctx, row, addressGroup?.spellings, undefined, hidden);
     const match = await matchState(matching, readable);
     const matchUndoId = editable && row.version_id === head && (row.decided_by === 'auto:matched' || row.decided_by === 'auto:same')
       ? ctx.sql.query<{ group_id: string }>(
@@ -375,6 +395,24 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       const direct = group.filter(c => !meaningOf(ctx, c.id));
       return display(other.object_kind, direct.length ? shownValue(ctx, direct) : other.object_value!);
     }).filter(Boolean);
+    const meaning = wordable ? meaningOf(ctx, row.id) : null;
+    const factValue = meaning ? display(row.object_kind, await factShown(ctx, row, meaning, readable)) : undefined;
+    let aliases: GraphClaim['aliases'], aliasRevision: string | undefined;
+    if (wordable && (row.status === 'accepted' || formerValue(row))) {
+      changesMemory ??= (await ctx.check(DRIVE_PERM.write)).allowed;
+      const fact = factAliases(ctx, row);
+      aliasRevision = await sha256(JSON.stringify([row.subject_id, row.predicate, employer ?? null, factKey(ctx, row), fact.map(a => a.id)]));
+      aliases = [];
+      for (const a of fact) {
+        if (hidden.has(a.id)) continue;
+        const files = await aliasFiles(ctx, readable, a);
+        if (files.size) aliases.push({ id: a.id, text: a.alias_text, documents: files.size, removable: changesMemory });
+      }
+    }
+    // Offered only against one readable current value that this wording is not already the same as.
+    const sameMeaning = wordable && row.status === 'suggested' && replaces.length && !matching.length
+      ? { allowed: replaces.length === 1 && visible.length === prior.length && facts.size === 1, current: replaces[0]!,
+        hint: wordingsLookAlike(row.object_value ?? '', replaces[0]!) } : undefined;
     out.push({
       id: row.id, subject, predicate: row.predicate, object,
       ...(identifier ? { identifier } : {}),
@@ -385,6 +423,9 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       validTime: row.valid_time, ingestTime: row.ingest_time,
       status: row.status, decidedBy: identifier ? null : row.decided_by, decidedAt: row.decided_at, replaces: [...new Set(replaces)],
       ...(matchUndoId ? { matchUndoId } : {}),
+      ...(factValue !== undefined ? { factValue } : {}),
+      ...(aliases ? { aliases, aliasRevision } : {}),
+      ...(sameMeaning ? { sameMeaning } : {}),
       ...(editable && (row.decided_by !== 'auto:holder' || identifier?.canReopen) ? { editToken: await reviewToken(ctx, row, [], head), currentVersionId: head } : {}),
       ...(visible.length ? { currentValidTime: newestDate(visible), currentDocuments: new Set(visible.map(c => c.file_id)).size } : {}),
       ...(match === 'visible' ? { matchesCurrent: true } : {}),
@@ -640,6 +681,13 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       if (!link) throw editConflict();
       before.assignment.evidence_claim_id = link.id;
     }
+    // A reading never comes back bound through a wording that is gone; one a merge folded follows it.
+    if (before?.meaning?.alias_id) {
+      const live = liveAlias(ctx, before.meaning.alias_id);
+      if (live) before.meaning = { ...before.meaning, alias_id: live };
+      else if (before.status === 'accepted') throw editConflict();
+      else before.meaning = null;
+    }
     if (before?.status === 'accepted' && before.predicate !== 'jobTitle' && replacements(ctx, { ...before, status: 'suggested' }, equivalents).some(c =>
       !rows.some(r => r.claim_id === c.id))) throw editConflict();
     restore.set(row.claim_id, before);
@@ -779,16 +827,175 @@ async function sameMeaning(ctx: OperationContext, subjectId: string, predicate: 
     AND (status='accepted' OR (status='superseded' AND decided_by LIKE 'earlier:%')) AND ${retained()}`, [subjectId, predicate])
     .filter(c => !employerId(ctx, c));
   const current = rows.filter(c => c.status === 'accepted');
+  // The fact among `list` the wording counts as: its own key, or one of its aliases.
   const fact = (list: ClaimRow[]) => {
-    const keyed = list.filter(c => factKey(ctx, c) === key);
-    return keyed.length ? { key, text: shownValue(ctx, keyed), alias: null as string | null } : undefined;
+    const facts = new Map<string, ClaimRow[]>();
+    for (const c of list) facts.set(factKey(ctx, c), [...(facts.get(factKey(ctx, c)) ?? []), c]);
+    for (const [fact, claims] of facts) {
+      const alias = fact === key ? null : factWordings(ctx, { subject_type: 'entity', subject_id: subjectId, predicate }, fact).get(key);
+      if (alias !== undefined) return { key: fact, text: shownValue(ctx, claims), alias, claims };
+    }
+    return undefined;
   };
   const now = fact(current);
   if (now) return { status: 'accepted' as const, ...now };
   const history: ClaimRow[] = [];
-  for (const c of rows) if (c.status === 'superseded' && factKey(ctx, c) === key && await readable(c.file_id)) history.push(c);
+  for (const c of rows) if (c.status === 'superseded' && await readable(c.file_id)) history.push(c);
   const then = fact(history);
-  return then && await inheritsHistory(validTime, history, current, readable) ? { status: 'superseded' as const, ...then } : undefined;
+  return then && await inheritsHistory(validTime, then.claims, current, readable) ? { status: 'superseded' as const, ...then } : undefined;
+}
+
+// A value that was true: replaced by a person (a bare principal), kept as earlier, or older in a merge.
+const formerValue = (row: ClaimRow) => row.status === 'superseded' && !!row.decided_by && (!row.decided_by.includes(':') ||
+  row.decided_by.startsWith('earlier:') || row.decided_by === 'auto:earlier' || row.decided_by === 'merge:older');
+
+/**
+ * After a "Same meaning" decision is undone: revoke the alias it created, if still live, and send
+ * the readings filed automatically through that alias back to review (Q6). They were filed only
+ * because of it; nothing is deleted. A reading a person has decided since is left alone.
+ */
+function undoSame(ctx: OperationContext, change: string) {
+  const aliases: string[] = [];
+  for (const { id } of ctx.sql.query<{ id: string }>('SELECT id FROM graph_fact_aliases WHERE change_id=? AND revoked_at IS NULL', [change])) {
+    // A wording stays while any accepted reading counts as the fact through it, other than the ones
+    // filed automatically, which go back to review below. A standing "Same meaning" takes it over first.
+    const carrier = ctx.sql.query<{ change_id: string }>(`SELECT m.change_id FROM graph_claim_meaning m JOIN graph_claims c ON c.id = m.claim_id
+      WHERE m.alias_id=? AND c.status='accepted' AND NOT (m.how='auto' AND COALESCE(c.decided_by,'') LIKE 'auto:%')
+      ORDER BY COALESCE(c.decided_by,'') LIKE 'same:%' DESC, m.recorded_at, m.claim_id LIMIT 1`, [id])[0];
+    if (carrier) ctx.sql.exec('UPDATE graph_fact_aliases SET change_id=? WHERE id=?', [carrier.change_id, id]);
+    else aliases.push(id);
+  }
+  if (!aliases.length) return;
+  const now = ctx.now(), revoked = JSON.stringify(aliases);
+  ctx.sql.exec(`UPDATE graph_fact_aliases SET revoked_at=?, revoked_by=?, revocation_id=?
+    WHERE id IN (SELECT value FROM json_each(?))`, [now, ctx.principal, change, revoked]);
+  const filed = ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN graph_claim_meaning m ON m.claim_id = c.id
+    WHERE m.how = 'auto' AND m.alias_id IN (SELECT value FROM json_each(?)) AND COALESCE(c.decided_by,'') LIKE 'auto:%'
+      AND c.status IN ('accepted','superseded')`, [revoked]);
+  for (const c of filed) {
+    setMeaning(ctx, c.id, null);
+    // A reading of an older version is no question any more, as when a document is read again.
+    ctx.sql.exec('UPDATE graph_claims SET status=?, decided_by=NULL, decided_at=? WHERE id=?',
+      [currentVersion(ctx, c) ? 'suggested' : 'superseded', currentVersion(ctx, c) ? null : now, c.id]);
+    ctx.sql.exec("UPDATE graph_edits SET undone_at=?, undone_by=? WHERE claim_id=? AND action='match' AND undone_at IS NULL",
+      [now, ctx.principal, c.id]);
+  }
+  // A waiting reading no longer counts through a wording that is gone.
+  ctx.sql.exec(`DELETE FROM graph_claim_meaning WHERE alias_id IN (SELECT value FROM json_each(?))
+    AND claim_id IN (SELECT id FROM graph_claims WHERE status='suggested')`, [revoked]);
+}
+
+/**
+ * The live alias an alias id stands for now: itself, or the one a merge collapsed it into.
+ * Undefined when the wording was revoked otherwise. Null stays null (no alias).
+ */
+function liveAlias(ctx: OperationContext, id: string | null): string | null | undefined {
+  for (let current = id, hops = 0; current && hops < 8; hops++) {
+    const a = ctx.sql.query<{ subject_type: string; subject_id: string; predicate: string; employer_entity_id: string | null;
+      fact_key: string; alias_key: string; revoked_at: string | null; revoked_by: string | null }>(
+      'SELECT * FROM graph_fact_aliases WHERE id=?', [current])[0];
+    if (!a) return undefined;
+    if (!a.revoked_at) return current;
+    if (!a.revoked_by?.startsWith('merge:')) return undefined;
+    current = ctx.sql.query<{ id: string }>(`SELECT id FROM graph_fact_aliases WHERE subject_type=? AND subject_id=? AND predicate=?
+      AND COALESCE(employer_entity_id,'')=? AND fact_key=? AND alias_key=? AND revoked_at IS NULL ORDER BY created_at, id LIMIT 1`,
+      [a.subject_type, a.subject_id, a.predicate, a.employer_entity_id ?? '', a.fact_key, a.alias_key])[0]?.id ?? null;
+    if (!current) return undefined;
+  }
+  return id === null ? null : undefined;
+}
+
+/**
+ * A merge re-keys the alias rows of the entities merged (as the person, or as the employer
+ * context) to the one kept. Two live rows that now say the same collapse to the oldest; the other
+ * is revoked by the merge and its readings point at the one kept. Every row is returned for the log.
+ */
+function rekeyAliases(ctx: OperationContext, keep: string, from: string[], mergeId: string, now: string) {
+  type Row = { id: string; subject_type: string; subject_id: string; predicate: string; employer_entity_id: string | null;
+    fact_key: string; alias_key: string; created_at: string; revoked_at: string | null };
+  const log: { id: string; subjectId: string; employer: string | null; collapsedInto?: string }[] = [];
+  const moved = (id: string | null) => id && from.includes(id) ? keep : id;
+  for (const row of ctx.sql.query<Row>(`SELECT * FROM graph_fact_aliases WHERE subject_id IN (SELECT value FROM json_each(?))
+    OR employer_entity_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, id`, [JSON.stringify(from), JSON.stringify(from)])) {
+    const subject = moved(row.subject_id)!, employer = moved(row.employer_entity_id);
+    const entry: (typeof log)[number] = { id: row.id, subjectId: row.subject_id, employer: row.employer_entity_id };
+    const twin = row.revoked_at ? undefined : ctx.sql.query<Row>(`SELECT * FROM graph_fact_aliases WHERE id<>? AND subject_type=? AND subject_id=?
+      AND predicate=? AND COALESCE(employer_entity_id,'')=? AND fact_key=? AND alias_key=? AND revoked_at IS NULL`,
+      [row.id, row.subject_type, subject, row.predicate, employer ?? '', row.fact_key, row.alias_key])[0];
+    if (twin) {
+      const [winner, loser] = [twin, row].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)) as [Row, Row];
+      ctx.sql.exec('UPDATE graph_fact_aliases SET revoked_at=?, revoked_by=?, revocation_id=? WHERE id=?', [now, 'merge:' + ctx.principal, mergeId, loser.id]);
+      ctx.sql.exec('UPDATE graph_claim_meaning SET alias_id=? WHERE alias_id=?', [winner.id, loser.id]);
+      if (loser.id === row.id) entry.collapsedInto = winner.id;
+      else log.push({ id: twin.id, subjectId: twin.subject_id, employer: twin.employer_entity_id, collapsedInto: row.id });
+    }
+    ctx.sql.exec('UPDATE graph_fact_aliases SET subject_id=?, employer_entity_id=? WHERE id=?', [subject, employer, row.id]);
+    log.push(entry);
+  }
+  return log;
+}
+
+/**
+ * Bind an accepted reading to the fact one of whose confirmed wordings it is, in its employer
+ * context: applying a decision a person already made, never choosing a title. Its decision stays.
+ */
+function bindThroughAlias(ctx: OperationContext, c: ClaimRow, change: string, now: string, how: Meaning['how'] = 'merge') {
+  if (c.subject_type !== 'entity' || c.status !== 'accepted' || !allowsAliases(c.predicate)) return undefined;
+  const own = factKey(ctx, c), employer = employerId(ctx, c);
+  // A fact with confirmed wordings of its own is never folded into another: no chains, no cycles.
+  if (factWordings(ctx, c, own, employer).size > 1) return undefined;
+  const facts = new Map<string, ClaimRow[]>();
+  for (const other of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate=?
+    AND status='accepted' AND ${retained()}`, [c.subject_id, c.predicate])) {
+    const key = factKey(ctx, other);
+    if (key !== own && employerId(ctx, other) === employer) facts.set(key, [...(facts.get(key) ?? []), other]);
+  }
+  for (const [key, claims] of facts) {
+    const alias = factWordings(ctx, c, key, employer).get(own);
+    if (!alias) continue;
+    const before = meaningOf(ctx, c.id);
+    setMeaning(ctx, c.id, { fact_key: key, fact_text: shownValue(ctx, claims), alias_id: alias, how, actor: ctx.principal, recorded_at: now, change_id: change });
+    // Ids only, like the rest of the merge log: no wording is copied into it.
+    return { claimId: c.id, aliasId: alias, before: before && { aliasId: before.alias_id, how: before.how, changeId: before.change_id } };
+  }
+  return undefined;
+}
+
+/** A fact's live aliases, by the claim's fact: its person, predicate, employer context and key. Oldest first. */
+function factAliases(ctx: OperationContext, row: ClaimRow) {
+  return ctx.sql.query<{ id: string; alias_text: string; source_claim_id: string }>(`SELECT id, alias_text, source_claim_id
+    FROM graph_fact_aliases WHERE subject_type=? AND subject_id=? AND predicate=? AND COALESCE(employer_entity_id,'')=?
+      AND fact_key=? AND revoked_at IS NULL ORDER BY created_at, id`,
+    [row.subject_type, row.subject_id, row.predicate, employerId(ctx, row) ?? '', factKey(ctx, row)]);
+}
+
+/** The shown value of the fact a bound reading counts as, among the readable direct readings of it; else the reading's own wording. */
+async function factShown(ctx: OperationContext, row: ClaimRow, meaning: Meaning, readable: (id: string) => Promise<boolean>) {
+  const direct: ClaimRow[] = [];
+  for (const c of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type=? AND subject_id=? AND predicate=?
+    AND status=? AND ${retained()}`, [row.subject_type, row.subject_id, row.predicate, row.status]))
+    if (!meaningOf(ctx, c.id) && factKey(ctx, c) === meaning.fact_key && await readable(c.file_id)) direct.push(c);
+  // Never the stored fact text on its own: it may come from a document this reader cannot open.
+  return direct.length ? shownValue(ctx, direct) : row.object_value ?? meaning.fact_text;
+}
+
+/** The live document files that carry an alias's wording: its source and the readings bound through it. */
+export async function aliasFiles(ctx: OperationContext, readable: (id: string) => Promise<boolean>, alias: { id: string; source_claim_id: string }) {
+  const files = new Set<string>();
+  for (const { file_id } of ctx.sql.query<{ file_id: string }>(`SELECT DISTINCT c.file_id FROM graph_claims c
+    WHERE c.status <> 'rejected' AND (c.id = ? OR c.id IN (SELECT claim_id FROM graph_claim_meaning WHERE alias_id = ?))`,
+    [alias.source_claim_id, alias.id])) if (await readable(file_id)) files.add(file_id);
+  return files;
+}
+
+/** Live aliases of one person's predicate that no document the reader can read carries: they connect nothing for this reader. */
+async function hiddenAliases(ctx: OperationContext, readable: (id: string) => Promise<boolean>, row: Pick<ClaimRow, 'subject_type' | 'subject_id' | 'predicate'>) {
+  const hidden = new Set<string>();
+  if (row.subject_type !== 'entity' || !allowsAliases(row.predicate)) return hidden;
+  for (const alias of ctx.sql.query<{ id: string; source_claim_id: string }>(`SELECT id, source_claim_id FROM graph_fact_aliases
+    WHERE subject_type='entity' AND subject_id=? AND predicate=? AND revoked_at IS NULL`, [row.subject_id, row.predicate]))
+    if (!(await aliasFiles(ctx, readable, alias)).size) hidden.add(alias.id);
+  return hidden;
 }
 
 /**
@@ -1103,16 +1310,16 @@ export const graphHandlers = {
         const auto = { how: 'auto' as const, actor: ctx.principal, recorded_at: now, change_id: changeId };
         const exact = status === 'accepted' ? peers.filter(s => s.status === 'accepted') : status === 'superseded' && !elsewhere ? history : [];
         const bound = exact.map(s => meaningOf(ctx, s.id));
-        if (exact.length && bound.every(Boolean)) {
+        // The current fact's alias wins over an exact earlier value; that history is not changed.
+        const found = status === 'suggested' || (status === 'superseded' && !elsewhere)
+          ? await sameMeaning(ctx, subjectId, c.predicate, objectValue, validTime, readable) : undefined;
+        if (found && (status === 'suggested' || found.status === 'accepted')) {
+          status = found.status;
+          decidedBy = found.status === 'accepted' ? 'auto:same' : 'auto:earlier';
+          meaning = { fact_key: found.key, fact_text: found.text, alias_id: found.alias, ...auto };
+        } else if (exact.length && bound.every(Boolean)) {
           meaning = { ...bound[0]!, alias_id: bound.every(m => m!.alias_id === bound[0]!.alias_id) ? bound[0]!.alias_id : null, ...auto };
           if (status === 'accepted') decidedBy = 'auto:same';
-        } else if (status === 'suggested') {
-          const found = await sameMeaning(ctx, subjectId, c.predicate, objectValue, validTime, readable);
-          if (found) {
-            status = found.status;
-            decidedBy = found.status === 'accepted' ? 'auto:same' : 'auto:earlier';
-            meaning = { fact_key: found.key, fact_text: found.text, alias_id: found.alias, ...auto };
-          }
         }
       }
       const claimId = ulid();
@@ -1280,6 +1487,7 @@ export const graphHandlers = {
       if (ctx.sql.query("SELECT 1 FROM graph_edits WHERE group_id=? AND action='alias' LIMIT 1",[edit.groupId]).length)
         throw editConflict();
       await undoEdit(ctx, fileId, edit.groupId);
+      undoSame(ctx, edit.groupId);
       return {};
     }
     const before = new Map<string, ClaimRow | null>();
@@ -1397,7 +1605,7 @@ export const graphHandlers = {
     // Validate the entire selection before writing anything, including every extra file.
     const conflict = () => substratError('conflict', 'The document or current facts changed. Review the evidence again.');
     const { expected, sourceFiles, claimIds, decision } = input;
-    if ((decision === 'earlier' || input.replaceCurrent || sourceFiles) && !expected) throw conflict();
+    if ((decision === 'earlier' || decision === 'same' || input.replaceCurrent || sourceFiles) && !expected) throw conflict();
     if (sourceFiles && (sourceFiles.length !== claimIds.length || sourceFiles[0] !== input.fileId)) throw conflict();
     if (expected && expected.length !== claimIds.length) throw conflict();
     const readable = readability(ctx);
@@ -1405,6 +1613,8 @@ export const graphHandlers = {
     const replace = new Map<string, ClaimRow[]>();
     const selection = new Map<string, ClaimRow>();
     const singles = new Set<string>();
+    // "Same meaning": the one current fact each selected wording is kept as.
+    const sameAs = new Map<string, { key: string; prior: ClaimRow[] }>();
     let statement: string | undefined;
     for (const [i, id] of claimIds.entries()) {
       const source = sourceFiles?.[i] ?? input.fileId;
@@ -1434,12 +1644,23 @@ export const graphHandlers = {
       // A legacy reversal of a rejection can replace a current fact too.
       const equivalents = row.predicate === 'address' && row.object_value && await book.supported(row.object_value)
         ? (await book.group(row.object_value)).spellings : [];
-      const { prior, matching } = currentEvidence(ctx, { ...row, status: 'suggested' }, equivalents);
+      // The same evidence the reviewer was shown, so their token still matches.
+      const { prior, matching } = currentEvidence(ctx, { ...row, status: 'suggested' }, equivalents, undefined,
+        await hiddenAliases(ctx, readable, row));
       replace.set(row.id, prior);
       if (expected && (row.status !== 'suggested' || row.version_id !== version ||
           expected[i] !== await reviewToken(ctx, row, prior) || selection.has(id))) throw conflict();
       // Reject leaves the current value alone, even when its date is hidden from the reviewer.
-      const order = decision === 'reject' ? null : dateOrder(row.valid_time, newestDate(prior));
+      const order = decision === 'reject' || decision === 'same' ? null : dateOrder(row.valid_time, newestDate(prior));
+      if (decision === 'same') {
+        // Only against one current value, never one it already is, and only where wordings may differ.
+        const facts = new Set(prior.map(c => factKey(ctx, c)));
+        if (!allowsAliases(row.predicate) || row.subject_type !== 'entity' || row.status !== 'suggested' ||
+            matching.length || facts.size !== 1) throw conflict();
+        const key = [...facts][0]!;
+        if ([...sameAs.values()].some(f => f.key !== key && f.prior[0]!.subject_id === row.subject_id)) throw conflict();
+        sameAs.set(row.id, { key, prior });
+      }
       if (decision === 'earlier' && (!changeable(row.predicate) || matching.length)) throw conflict();
       if (decision === 'accept' && await matchState(matching, readable) === 'unavailable') throw conflict();
       if (decision !== 'reject' && prior.length) {
@@ -1462,16 +1683,40 @@ export const graphHandlers = {
     const now = ctx.now();
     const checkTitles = titleGuard(ctx,selection.values());
     let changed = 0;
+    const undoId = decision === 'same' ? ulid() : undefined;
+    const kept = new Map<string, ClaimRow & { meaning: Meaning | null }>();
     for (const [claimId, row] of selection) {
-      const target = decision === 'earlier' ? 'superseded' : decision === 'accept' ? 'accepted' : 'rejected';
-      const reviewer = decision === 'earlier' ? 'earlier:' + ctx.principal : ctx.principal;
+      const target = decision === 'earlier' ? 'superseded' : decision === 'accept' || decision === 'same' ? 'accepted' : 'rejected';
+      const reviewer = decision === 'earlier' ? 'earlier:' + ctx.principal : decision === 'same' ? 'same:' + ctx.principal : ctx.principal;
       if (row.status === target) continue;
+      if (decision === 'same') kept.set(claimId, { ...row, meaning: null });
       ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [target, reviewer, now, claimId]);
       changed++;
       if (target === 'rejected') continue;
       // A statement accepted about an entity makes the entity real.
       const ids = [row.subject_type === 'entity' ? row.subject_id : null, row.object_entity_id].filter((id): id is string => !!id);
       for (const id of ids) ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [id]);
+      // A reading in a confirmed wording of the current fact is accepted as a source of that fact. Never
+      // one accepted to replace it: the reviewer chose a new value, perhaps past a wording they cannot see.
+      if (decision === 'accept' && !replace.get(claimId)?.length) bindThroughAlias(ctx, { ...row, status: 'accepted' }, ulid(), now, 'person');
+      if (decision === 'same') {
+        // The current value stays as it is. The wording becomes an alias of that one fact, and the reading a source of it.
+        const fact = sameAs.get(claimId)!;
+        const employer = employerId(ctx, row) ?? null;
+        const aliasKey = meaningKey(row.object_value ?? '');
+        let alias = ctx.sql.query<{ id: string }>(`SELECT id FROM graph_fact_aliases WHERE subject_type=? AND subject_id=? AND predicate=?
+          AND COALESCE(employer_entity_id,'')=? AND fact_key=? AND alias_key=? AND revoked_at IS NULL`,
+          [row.subject_type, row.subject_id, row.predicate, employer ?? '', fact.key, aliasKey])[0]?.id;
+        if (!alias) {
+          alias = ulid();
+          ctx.sql.exec(`INSERT INTO graph_fact_aliases (id,subject_type,subject_id,predicate,employer_entity_id,fact_key,alias_key,alias_text,
+            source_claim_id,actor,created_at,change_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+            [alias, row.subject_type, row.subject_id, row.predicate, employer, fact.key, aliasKey, row.object_value, row.id, ctx.principal, now, undoId!]);
+        }
+        setMeaning(ctx, claimId, { fact_key: fact.key, fact_text: shownValue(ctx, fact.prior), alias_id: alias,
+          how: 'person', actor: ctx.principal, recorded_at: now, change_id: undoId! });
+        continue;
+      }
       if (decision === 'earlier') continue;
       // One value at a time: the accepted value it differs from becomes history.
       if (predicateById(row.predicate)?.cardinality === 'single') {
@@ -1481,6 +1726,7 @@ export const graphHandlers = {
       }
     }
     checkTitles();
+    if (kept.size) journal(ctx, 'same', kept, undoId);
     if (decision === 'accept' && changed) await settleIdentifiers(ctx, selection.values(), readable);
     if (decision !== 'reject' && changed) {
       // A repeated source may already be waiting when the decision arrives.
@@ -1526,11 +1772,12 @@ export const graphHandlers = {
       if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now);
     }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
+    const receipt = kept.size ? { undoId: undoId! } : {};
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
-      return { changed, claims: await viewClaims(ctx, rows) };
+      return { changed, claims: await viewClaims(ctx, rows), ...receipt };
     }
-    return { changed, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims };
+    return { changed, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims, ...receipt };
   },
 
   'drive/graph-suggestions': async (ctx, input) => {
@@ -1808,6 +2055,16 @@ export const graphHandlers = {
       if (row.predicate === 'worksFor' && objectId !== row.object_entity_id)
         ctx.sql.exec('UPDATE graph_job_context SET employer_entity_id=? WHERE evidence_claim_id=?', [objectId,row.id]);
     }
+    // "Same meaning": wordings people confirmed move to the one kept, and readings of a wording
+    // already confirmed for one of them count as that fact. Meaning rows move with their claims.
+    const mergeId = ulid();
+    const aliasLog = { rekeyed: rekeyAliases(ctx, keep.id, from, mergeId, now), bound: [] as NonNullable<ReturnType<typeof bindThroughAlias>>[] };
+    const bindSettled = (c: ClaimRow) => {
+      const bound = bindThroughAlias(ctx, c, mergeId, now);
+      if (bound) aliasLog.bound.push(bound);
+    };
+    for (const c of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=?
+      AND status='accepted' AND ${retained()} ORDER BY ingest_time, id`, [keep.id])) bindSettled(c);
 
     // Settle what the move made odd, by rule rather than by asking: the same statement twice,
     // an entity related to itself, a question already answered elsewhere, two current values.
@@ -1892,6 +2149,7 @@ export const graphHandlers = {
         if (c.status === 'suggested' && accepted && c.predicate === 'jobTitle' &&
             replacements(ctx,c).length) continue;
         if (c.status === 'suggested') settle(c, accepted ? 'accepted' : 'rejected', accepted ? 'auto:corroborates' : 'auto:rejected-before');
+        if (c.status === 'accepted') bindSettled(c);
       }
     }
 
@@ -1926,8 +2184,10 @@ export const graphHandlers = {
       const { prior, matching } = currentEvidence(ctx, c, spellings);
       if (matching.length) {
         if (!prior.length && currentVersion(ctx, c) && await readable(c.file_id) &&
-            (await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed && await matchState(matching, readable) === 'visible')
+            (await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed && await matchState(matching, readable) === 'visible') {
           settle(c, 'accepted', 'auto:corroborates');
+          bindSettled(c);
+        }
         continue;
       }
       if (await inheritsHistory(c.valid_time, past, prior, readable))
@@ -1942,8 +2202,11 @@ export const graphHandlers = {
     const log = [...before.values()].map((c) => ({
       id: c.id, subjectId: c.subject_id, objectEntityId: c.object_entity_id, status: c.status, decidedBy: c.decided_by, decidedAt: c.decided_at,
     }));
-    ctx.sql.exec('INSERT INTO graph_merges (id, into_id, from_ids, claims, merged_by, merged_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [ulid(), keep.id, JSON.stringify(from), JSON.stringify(log), ctx.principal, now]);
+    // Waiting suggestions of the one kept that a (re-keyed) wording now covers are filed as its sources.
+    for (const c of live()) if (c.status === 'accepted' && c.subject_id === keep.id) await sweepSame(ctx, c, readable, now);
+    const aliases = aliasLog.rekeyed.length || aliasLog.bound.length ? JSON.stringify(aliasLog) : null;
+    ctx.sql.exec('INSERT INTO graph_merges (id, into_id, from_ids, claims, merged_by, merged_at, aliases) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [mergeId, keep.id, JSON.stringify(from), JSON.stringify(log), ctx.principal, now, aliases]);
 
     const kept = ctx.sql.query<EntityRow>('SELECT * FROM graph_entities WHERE id = ?', [keep.id])[0]!;
     return { entity: entityOf(kept), merged: merging.size, moved: moving.length, superseded };

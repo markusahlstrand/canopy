@@ -34,6 +34,11 @@ const memoryFact = <S extends string>(status: S) => z.object({
   entityId: z.string().optional(),
   /** The employer a job title is held at. */
   employer: z.string().optional(),
+  /**
+   * Other wordings documents use for this same value, as a person confirmed ("Same meaning"):
+   * not other values. Answer with `value`. At most five, from documents the caller can read.
+   */
+  alsoWrittenAs: z.array(z.string()).optional(),
   /** Newest document first, at most three; `documents` counts them all. */
   sources: z.array(memorySource),
   documents: z.number().int(),

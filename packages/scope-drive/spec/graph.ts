@@ -76,13 +76,28 @@ export const graphClaim = z.object({
     canReopen: z.boolean(),
   }).optional(),
   matchUndoId: z.string().optional(),
+  /** On a reading bound to a fact ("Same meaning"): the value it counts as. Its own wording stays in `object`. */
+  factValue: z.string().optional(),
+  /**
+   * On an accepted or earlier claim of a fact that allows other wordings: the wordings people said
+   * mean the same, found in a document the reader can read. `documents` counts the readable ones
+   * bound through it; `removable` when the reader may change Memory. `aliasRevision` is their state.
+   */
+  aliases: z.array(z.object({ id: z.string(), text: z.string(), documents: z.number().int(), removable: z.boolean() })).optional(),
+  aliasRevision: z.string().optional(),
+  /**
+   * On a suggestion of a fact that allows other wordings: whether "Same meaning" can be chosen
+   * (one readable current value, not already the same), whether the two wordings look alike — a
+   * hint for emphasis only, never a decision — and the current value it would be kept as.
+   */
+  sameMeaning: z.object({ allowed: z.boolean(), hint: z.boolean(), current: z.string() }).optional(),
   currentVersionId: z.string().optional(),
   /** Source-specific access on review queue rows. */
   canWrite: z.boolean().optional(),
 });
 export type GraphClaim = z.infer<typeof graphClaim>;
 
-export type GraphDecision = 'accept' | 'reject' | 'earlier';
+export type GraphDecision = 'accept' | 'reject' | 'earlier' | 'same';
 
 export function changeable(predicate: string) {
   const definition = predicateById(predicate);
@@ -162,9 +177,12 @@ export function newestDocumentFirst(a: GraphClaim, b: GraphClaim) {
   return (b.validTime ?? '').localeCompare(a.validTime ?? '') || b.ingestTime.localeCompare(a.ingestTime) || a.id.localeCompare(b.id);
 }
 
-/** The value a claim's object counts as when grouping facts: spelling variants of a fact that allows other wordings are one. */
-export function factNodeKey(c: Pick<GraphClaim, 'predicate' | 'object'>) {
-  if (c.object.kind === 'value' && allowsAliases(c.predicate)) return [c.object.valueKind, meaningKey(c.object.value)];
+/**
+ * The value a claim's object counts as when grouping facts: a bound reading counts as its fact,
+ * and spelling variants of a fact that allows other wordings are one.
+ */
+export function factNodeKey(c: Pick<GraphClaim, 'predicate' | 'object' | 'factValue'>) {
+  if (c.object.kind === 'value' && allowsAliases(c.predicate)) return [c.object.valueKind, meaningKey(c.factValue ?? c.object.value)];
   return nodeKey(c.object);
 }
 
