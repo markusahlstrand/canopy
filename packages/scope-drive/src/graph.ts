@@ -681,6 +681,13 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       if (!link) throw editConflict();
       before.assignment.evidence_claim_id = link.id;
     }
+    // A reading never comes back bound through a wording that is gone; one a merge folded follows it.
+    if (before?.meaning?.alias_id) {
+      const live = liveAlias(ctx, before.meaning.alias_id);
+      if (live) before.meaning = { ...before.meaning, alias_id: live };
+      else if (before.status === 'accepted') throw editConflict();
+      else before.meaning = null;
+    }
     if (before?.status === 'accepted' && before.predicate !== 'jobTitle' && replacements(ctx, { ...before, status: 'suggested' }, equivalents).some(c =>
       !rows.some(r => r.claim_id === c.id))) throw editConflict();
     restore.set(row.claim_id, before);
@@ -850,22 +857,21 @@ const formerValue = (row: ClaimRow) => row.status === 'superseded' && !!row.deci
 function undoSame(ctx: OperationContext, change: string) {
   const aliases: string[] = [];
   for (const { id } of ctx.sql.query<{ id: string }>('SELECT id FROM graph_fact_aliases WHERE change_id=? AND revoked_at IS NULL', [change])) {
-    // An accepted reading that a person or a merge bound through the wording still counts as the fact
-    // through it, so the wording stays. Another "Same meaning" that stands takes it over, to undo later.
-    const carriers = ctx.sql.query<{ change_id: string; same: number }>(`SELECT m.change_id, c.decided_by LIKE 'same:%' AS same
-      FROM graph_claim_meaning m JOIN graph_claims c ON c.id = m.claim_id
-      WHERE m.alias_id=? AND m.how IN ('person','merge') AND m.change_id<>? AND c.status='accepted'
-      ORDER BY same DESC, m.recorded_at, m.claim_id`, [id, change]);
-    if (!carriers.length) { aliases.push(id); continue; }
-    if (carriers[0]!.same) ctx.sql.exec('UPDATE graph_fact_aliases SET change_id=? WHERE id=?', [carriers[0]!.change_id, id]);
+    // A wording stays while any accepted reading counts as the fact through it, other than the ones
+    // filed automatically, which go back to review below. A standing "Same meaning" takes it over first.
+    const carrier = ctx.sql.query<{ change_id: string }>(`SELECT m.change_id FROM graph_claim_meaning m JOIN graph_claims c ON c.id = m.claim_id
+      WHERE m.alias_id=? AND c.status='accepted' AND NOT (m.how='auto' AND COALESCE(c.decided_by,'') LIKE 'auto:%')
+      ORDER BY COALESCE(c.decided_by,'') LIKE 'same:%' DESC, m.recorded_at, m.claim_id LIMIT 1`, [id])[0];
+    if (carrier) ctx.sql.exec('UPDATE graph_fact_aliases SET change_id=? WHERE id=?', [carrier.change_id, id]);
+    else aliases.push(id);
   }
   if (!aliases.length) return;
-  const now = ctx.now();
+  const now = ctx.now(), revoked = JSON.stringify(aliases);
   ctx.sql.exec(`UPDATE graph_fact_aliases SET revoked_at=?, revoked_by=?, revocation_id=?
-    WHERE id IN (SELECT value FROM json_each(?))`, [now, ctx.principal, change, JSON.stringify(aliases)]);
+    WHERE id IN (SELECT value FROM json_each(?))`, [now, ctx.principal, change, revoked]);
   const filed = ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN graph_claim_meaning m ON m.claim_id = c.id
-    WHERE m.how = 'auto' AND m.alias_id IN (SELECT value FROM json_each(?))
-      AND c.decided_by IN ('auto:same', 'auto:earlier')`, [JSON.stringify(aliases)]);
+    WHERE m.how = 'auto' AND m.alias_id IN (SELECT value FROM json_each(?)) AND COALESCE(c.decided_by,'') LIKE 'auto:%'
+      AND c.status IN ('accepted','superseded')`, [revoked]);
   for (const c of filed) {
     setMeaning(ctx, c.id, null);
     // A reading of an older version is no question any more, as when a document is read again.
@@ -874,6 +880,29 @@ function undoSame(ctx: OperationContext, change: string) {
     ctx.sql.exec("UPDATE graph_edits SET undone_at=?, undone_by=? WHERE claim_id=? AND action='match' AND undone_at IS NULL",
       [now, ctx.principal, c.id]);
   }
+  // A waiting reading no longer counts through a wording that is gone.
+  ctx.sql.exec(`DELETE FROM graph_claim_meaning WHERE alias_id IN (SELECT value FROM json_each(?))
+    AND claim_id IN (SELECT id FROM graph_claims WHERE status='suggested')`, [revoked]);
+}
+
+/**
+ * The live alias an alias id stands for now: itself, or the one a merge collapsed it into.
+ * Undefined when the wording was revoked otherwise. Null stays null (no alias).
+ */
+function liveAlias(ctx: OperationContext, id: string | null): string | null | undefined {
+  for (let current = id, hops = 0; current && hops < 8; hops++) {
+    const a = ctx.sql.query<{ subject_type: string; subject_id: string; predicate: string; employer_entity_id: string | null;
+      fact_key: string; alias_key: string; revoked_at: string | null; revoked_by: string | null }>(
+      'SELECT * FROM graph_fact_aliases WHERE id=?', [current])[0];
+    if (!a) return undefined;
+    if (!a.revoked_at) return current;
+    if (!a.revoked_by?.startsWith('merge:')) return undefined;
+    current = ctx.sql.query<{ id: string }>(`SELECT id FROM graph_fact_aliases WHERE subject_type=? AND subject_id=? AND predicate=?
+      AND COALESCE(employer_entity_id,'')=? AND fact_key=? AND alias_key=? AND revoked_at IS NULL ORDER BY created_at, id LIMIT 1`,
+      [a.subject_type, a.subject_id, a.predicate, a.employer_entity_id ?? '', a.fact_key, a.alias_key])[0]?.id ?? null;
+    if (!current) return undefined;
+  }
+  return id === null ? null : undefined;
 }
 
 /**

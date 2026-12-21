@@ -3291,6 +3291,43 @@ describe('same meaning across a merge', () => {
     expect(w.db.prepare('SELECT how, alias_id FROM graph_claim_meaning WHERE claim_id=?').get(b.id)).toEqual({ how: 'merge', alias_id: alias!.id });
   });
 
+  it('never leaves an accepted reading bound through a revoked wording, on any path', async () => {
+    const w = await setup();
+    const orphans = () => w.db.prepare(`SELECT c.id FROM graph_claims c JOIN graph_claim_meaning m ON m.claim_id = c.id
+      JOIN graph_fact_aliases a ON a.id = m.alias_id WHERE c.status = 'accepted' AND a.revoked_at IS NOT NULL`).all();
+    const edit = async (c: GraphClaim, action: 'source' | 'false') => {
+      const now = await w.claim(c);
+      return (await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: now.fileId, edit: { action, claimId: now.id, expected: now.editToken } })).undoId;
+    };
+    const undo = (c: GraphClaim, groupId: string) => w.human.invoke('drive/correct-graph-fact', { fileId: c.fileId, edit: { action: 'undo', groupId } });
+
+    // Confirm, file a later copy, merge a person with the same wording (two rows collapse), undo with carriers left.
+    const a = await w.withWording('Lars Field');
+    expect(orphans()).toEqual([]);
+    const copy = await w.add('Lars Field', 'Administrador', '2026-01-01');
+    expect(copy).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    const b = await w.withWording('Lars M. Field');
+    await w.merge(a.current, b.current);
+    expect(w.aliases().filter(r => !r.revoked_at)).toHaveLength(1);
+    expect(orphans()).toEqual([]);
+    await undo(a.wording, a.undoId);
+    expect(w.aliases().filter(r => !r.revoked_at)).toHaveLength(1);
+    expect(orphans()).toEqual([]);
+
+    // Another person: a fact taken as not true and back, a filed copy withdrawn, then the wording revoked.
+    const c = await w.withWording('Cora Lind');
+    const filed = await w.add('Cora Lind', 'Administrador', '2026-01-01');
+    expect(filed).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    await undo(c.current, await edit(c.current, 'false'));
+    expect(orphans()).toEqual([]);
+    const withdrawn = await edit(filed, 'source');
+    await undo(c.wording, c.undoId);
+    expect(orphans()).toEqual([]);
+    // Putting the withdrawn copy back would bind it through the wording that is gone: refused.
+    await expect(undo(filed, withdrawn)).rejects.toMatchObject({ code: 'conflict' });
+    expect(orphans()).toEqual([]);
+  });
+
   it('re-keys the merged person’s wordings and files the kept person’s waiting suggestion as the same fact', async () => {
     const w = await setup();
     const waiting = await w.add('Lars Field', 'Administrador', '2024-01-01');
