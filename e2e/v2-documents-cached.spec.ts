@@ -100,7 +100,7 @@ for (const [kind, source] of [['an ordinary space', null], ['a connected space',
     const { held, open: answer } = gate();
     state.reads = held;
     const before = log.reads.length;
-    await link(page, 'Invoices').dblclick();
+    await openFolder(link(page, 'Invoices'));
     await openFolder(link(page, '2026'));
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('2026');
     await expect(roof(page)).toBeVisible();
@@ -441,7 +441,7 @@ test('without storage, Documents works as before', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(window, 'indexedDB', { get: () => undefined }));
   await setup(page);
   await open(page);
-  await link(page, 'Invoices').dblclick();
+  await openFolder(link(page, 'Invoices'));
   await openFolder(link(page, '2026'));
   await expect(roof(page)).toBeVisible();
   await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
