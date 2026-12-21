@@ -276,6 +276,24 @@ describe('one fact, several wordings', () => {
     expect(match!.accepted).toEqual([expect.objectContaining({ predicate: 'jobTitle', value: 'Administrador Unico', documents: 2 })]);
     expect(match!.suggested).toEqual([]);
   });
+
+  it('never shows the wording of a document the reader cannot open', async () => {
+    const w = await world();
+    const hidden = await w.says('Lars Field', { jobTitle: 'Administrador Unico' }, { date: '2021-03-02' });
+    await w.says('Lars Field', { jobTitle: 'ADMINISTRADOR  ÚNICO.' }, { date: '2025-06-30' });
+    const [match] = (await w.find('lars field', [hidden.fileId])).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ predicate: 'jobTitle', value: 'ADMINISTRADOR ÚNICO.', documents: 1 })]);
+  });
+
+  it('shows a dated reading’s wording before an undated one', async () => {
+    const w = await world();
+    await w.says('Lars Field', { jobTitle: 'Administrador Unico' }, { date: '2021-03-02' });
+    const undated = await w.says('Lars Field', { jobTitle: 'administrador único' }, { date: null });
+    // Two direct readings of one fact, as a person adding the second spelling by hand leaves them.
+    w.db.prepare('DELETE FROM graph_claim_meaning WHERE claim_id IN (SELECT id FROM graph_claims WHERE file_id = ?)').run(undated.fileId);
+    const [match] = (await w.find('lars field')).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ predicate: 'jobTitle', value: 'Administrador Unico', documents: 2 })]);
+  });
 });
 
 describe('also written as', () => {
@@ -299,6 +317,13 @@ describe('also written as', () => {
     const w = await trigger();
     const [match] = (await w.find('lars field', [w.wording.fileId])).matches;
     expect(match!.accepted).toEqual([expect.objectContaining({ value: 'Administrador Unico', documents: 1 })]);
+    expect(match!.accepted[0]!.alsoWrittenAs).toBeUndefined();
+  });
+
+  it('shows a caller who can read only the other wording that wording, and never the hidden one', async () => {
+    const w = await trigger();
+    const [match] = (await w.find('lars field', [w.current.fileId])).matches;
+    expect(match!.accepted).toEqual([expect.objectContaining({ value: 'Administrador', documents: 1 })]);
     expect(match!.accepted[0]!.alsoWrittenAs).toBeUndefined();
   });
 

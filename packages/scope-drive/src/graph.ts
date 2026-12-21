@@ -931,13 +931,14 @@ function factAliases(ctx: OperationContext, row: ClaimRow) {
     [row.subject_type, row.subject_id, row.predicate, employerId(ctx, row) ?? '', factKey(ctx, row)]);
 }
 
-/** The shown value of the fact a bound reading counts as, among the readable direct readings of it; else the value it was bound under. */
+/** The shown value of the fact a bound reading counts as, among the readable direct readings of it; else the reading's own wording. */
 async function factShown(ctx: OperationContext, row: ClaimRow, meaning: Meaning, readable: (id: string) => Promise<boolean>) {
   const direct: ClaimRow[] = [];
   for (const c of ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type=? AND subject_id=? AND predicate=?
     AND status=? AND ${retained()}`, [row.subject_type, row.subject_id, row.predicate, row.status]))
     if (!meaningOf(ctx, c.id) && factKey(ctx, c) === meaning.fact_key && await readable(c.file_id)) direct.push(c);
-  return direct.length ? shownValue(ctx, direct) : meaning.fact_text;
+  // Never the stored fact text on its own: it may come from a document this reader cannot open.
+  return direct.length ? shownValue(ctx, direct) : row.object_value ?? meaning.fact_text;
 }
 
 /** The live document files that carry an alias's wording: its source and the readings bound through it. */
