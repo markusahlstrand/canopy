@@ -28,13 +28,13 @@ async function world() {
 type World = Awaited<ReturnType<typeof world>>;
 
 describe('a folder made in Canopy is kept in Canopy only, until a file is put in it', () => {
-  it.each(['aws', '1.75', '1.76'] as const)('asks the storage nothing to make one, and no sync or check takes it away (%s)', async (server) => {
+  it.each(['aws', '1.75', '1.76'] as const)('writes nothing to make one (it only looks whether the name is taken), and no sync or check takes it away (%s)', async (server) => {
     const w = await world();
     if (server !== 'aws') w.s3.rclone(server);
     w.s3.calls.length = 0;
     await w.mkdir('Projects');
     await w.mkdir('Minne/Hus/Elsystem');
-    expect(w.s3.calls).toEqual([]);
+    expect(w.s3.calls.filter((c) => !['GET', 'HEAD'].includes(c.method))).toEqual([]);
     expect([...w.s3.objects.keys()]).toEqual([]);
     const all = { 'Projects/': 'Projects', 'Minne/': 'Minne', 'Minne/Hus/': 'Minne/Hus', 'Minne/Hus/Elsystem/': 'Minne/Hus/Elsystem' };
     expect(w.held()).toEqual(all);
@@ -139,6 +139,23 @@ describe('rclone serve s3 1.76: the empty files older versions left where a fold
 
     await w.upload('Projects');
     expect(w.s3.objects.has('Projects/up.pdf')).toBe(true);
+  });
+
+  it('makes the folder again over such an empty file instead of calling the name taken, and the next sync removes it', async () => {
+    const w = await world();
+    w.s3.rclone('1.76');
+    w.s3.put('Test', '');
+    await w.sweepAll();
+    expect(w.held()).toEqual({ Test: 'Test' });
+    await w.mkdir('Test');
+    expect(w.writes()).toEqual([]);
+    await w.sweepAll();
+    expect(w.held()).toEqual({ 'Test/': 'Test' });
+    expect(w.s3.objects.has('Test')).toBe(false);
+    expect(cleaned(w)).toEqual(['Test']);
+    // A file with something in it still has the name.
+    w.s3.put('Mine', 'x');
+    expect((await w.failed(w.mkdir('Mine')))?.message).toContain("A file called 'Mine' already exists");
   });
 
   it('removes one at the first write into its folder, and makes that write', async () => {

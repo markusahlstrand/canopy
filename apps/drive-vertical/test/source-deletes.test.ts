@@ -92,7 +92,7 @@ describe('the assistant, in a space connected to its own storage', () => {
     expect((await tool('move-file', { fileId: (await file('b.txt')).id, folderId: await w.folderAt('Docs') })).isError).toBe(false);
     expect((await tool('create-folder', { parentId: ROOT_FOLDER_ID, name: 'New' })).isError).toBe(false);
     await w.deliver();
-    expect(keys()).toEqual(['Docs/b.txt', 'Docs/c.txt', 'New/', 'z.txt']);
+    expect(keys()).toEqual(['Docs/b.txt', 'Docs/c.txt', 'z.txt']);
   });
 
   it('is told so by the tools, which offer no way to confirm', async () => {

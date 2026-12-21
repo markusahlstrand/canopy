@@ -551,10 +551,10 @@ describe('a new folder behind a proxy that asks the storage with a GET', () => {
   it('is made, and a file in it is moved with it', async () => {
     const { w, make } = await start();
     const id = await make('Trip.jpg'); await w.deliver();
-    expect([w.keys(), await w.changes()]).toEqual([['Docs/x.txt', 'Trip.jpg/'], []]);
+    expect([w.keys(), await w.changes()]).toEqual([['Docs/x.txt'], []]);
     const { file } = await w.upload('a.jpg', 'one', id, 'refuse'); await w.deliver();
     await w.invoke('rename-folder', { folderId: id, name: 'Tour' }); await w.settle();
-    expect([w.keys(), (await w.list(id)).map((f) => f.id)]).toEqual([['Docs/x.txt', 'Tour/', 'Tour/a.jpg'], [file.id]]);
+    expect([w.keys(), (await w.list(id)).map((f) => f.id)]).toEqual([['Docs/x.txt', 'Tour/a.jpg'], [file.id]]);
   });
 
   it('still sees a file by that name, and a folder with things of others in it', async () => {
@@ -577,6 +577,6 @@ describe('a new folder behind a proxy that asks the storage with a GET', () => {
     expect(await only(w)).toMatchObject({ entityId: id, error: expect.any(String) });
     w.s3.proxy!.signs = undefined;
     await w.settle();
-    expect([w.keys(), await w.changes()]).toEqual([['Docs/x.txt', 'Trip.jpg/'], []]);
+    expect([w.keys(), await w.changes()]).toEqual([['Docs/x.txt'], []]);
   });
 });

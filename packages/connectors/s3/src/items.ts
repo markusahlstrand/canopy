@@ -40,7 +40,7 @@ export class NameTaken extends ConnectorRefusal {
   readonly taken = true;
 }
 /** `more`: this delivery did its share and kept what it learned; the same request again does the next. */
-export interface S3DispatchResult { more: boolean }
+export interface S3DispatchResult { more: boolean; /** The folder asked for was there already, holding what Canopy had not read. */ existed?: boolean }
 const DONE: S3DispatchResult = { more: false }, MORE: S3DispatchResult = { more: true };
 
 export async function dispatchS3Context(ctx: ScopedConnectionContext, event: DomainEvent, config: { journalOperation: string } & S3Options): Promise<S3DispatchResult> {
@@ -50,7 +50,7 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
   const run = async (): Promise<S3DispatchResult> => {
     if (!req) return writeFiles(io, event).then(() => DONE);
     if (req.op === 'delete') return deleteItems(io, req.items);
-    if (req.op === 'mkdir') return makeFolder(io, cleanRel(req.path, 'folder')).then(() => DONE);
+    if (req.op === 'mkdir') return { ...DONE, existed: await makeFolder(io, cleanRel(req.path, 'folder')) };
     const from = cleanRel(req.from, 'source'), to = cleanRel(req.to, 'target');
     return req.kind === 'file' ? moveFile(io, from, to).then(() => DONE) : moveFolder(io, from, to);
   };
@@ -267,18 +267,43 @@ async function idFor(io: Io, key: string) {
 // ── new folder ───────────────────────────────────────────────────────────────
 
 /**
- * A new folder is Canopy's alone: nothing is written to the storage. A folder there is no more than the
- * path its objects share, so it reaches the storage with the first file put in it. An empty marker
- * object (`name/`) is not written: some storages save one as an empty file `name` (rclone `serve s3`
- * before 1.76), which nothing can then be put under. The folder is held as {@link isKept}, so that no
- * sync takes it away for not being listed.
+ * Is there anything under `prefix` that Canopy has not read? Stops at the first, so only a folder full of
+ * what Canopy knows is read further, and that one is no news to anyone: past the last page it says no.
  */
-async function makeFolder(io: Io, path: string): Promise<void> {
+async function holdsUnread(io: Io, prefix: string): Promise<boolean> {
+  const gone = await goneOf(io);
+  let token: string | undefined, held: Map<string, ItemEntry> | undefined;
+  for (let page = 0; page < UNREAD_PAGES; page++) {
+    const { objects, truncated, nextContinuationToken } = await io.client.list({ prefix, maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
+    const others = objects.filter((o) => o.key !== prefix && !isGhost(gone, o.key, o, now(io)));
+    if (others.length) held ??= await readItems(io);
+    if (others.some((o) => !held!.has(o.key))) return true;
+    token = truncated ? nextContinuationToken : undefined;
+    if (!token) break;
+  }
+  return false;
+}
+const UNREAD_PAGES = 5;
+
+/**
+ * A new folder is written nowhere: a folder at the storage is no more than the path its objects share,
+ * so it reaches the storage with the first file put in it. An empty marker object (`name/`) is not
+ * written: some storages save one as an empty file `name` (rclone `serve s3` before 1.76), which nothing
+ * can then be put under. The storage is only read: a file that has the name refuses it, unless it is
+ * empty (such a marker of before, which the sync then takes away), and what a folder of that name
+ * already holds is reported. The folder is held as {@link isKept}, so that no sync takes it away for not
+ * being listed. Answers whether a folder by that name already held something Canopy has not read.
+ */
+async function makeFolder(io: Io, path: string): Promise<boolean> {
   const key = `${io.prefix}${path}/`;
+  const file = await objectAt(io, key.slice(0, -1));
+  if (file && file.size > 0) throw new NameTaken(`A file called '${path}' already exists in the bucket`);
+  const existed = await holdsUnread(io, key);
   const held = await stateOf(io, key);
   // The folders above it may be Canopy's alone as well.
-  if (!(await landParents(io, path))) return;
+  if (!(await landParents(io, path))) return existed;
   await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io), kept: true });
+  return existed;
 }
 
 // ── delete ───────────────────────────────────────────────────────────────────

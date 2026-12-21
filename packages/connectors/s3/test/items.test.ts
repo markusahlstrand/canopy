@@ -159,7 +159,7 @@ describe('nothing Canopy does not know is lost', () => {
 
   it('refuses a name that is taken, by a file or a folder, and says it is the name', async () => {
     const w = await world({ 'a.txt': 'a', 'b.txt': 'b', 'f/x': 'x', 'g/y': 'y' });
-    for (const run of [w.move('a.txt', 'b.txt'), w.move('a.txt', 'f'), w.move('f', 'g', 'folder'), w.move('f', 'a.txt', 'folder')]) {
+    for (const run of [w.move('a.txt', 'b.txt'), w.move('a.txt', 'f'), w.move('f', 'g', 'folder'), w.move('f', 'a.txt', 'folder'), w.run({ op: 'mkdir', path: 'a.txt' })]) {
       const e = await run.error();
       expect(isConnectorRefusal(e)).toBe(true);
       expect(e).toMatchObject({ taken: true });
