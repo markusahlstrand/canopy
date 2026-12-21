@@ -84,6 +84,10 @@ const MOST_SOURCES = 3;
 const ORDER = new Map(PREDICATES.map((p, i) => [p.id, i]));
 
 type Sourced = { fileId: string; name: string; documentDate: string | null; recordedAt: string };
+/** The reading whose wording a fact shows first: dated before undated, then newest date, recording and id (as `shownValue`). */
+const newerReading = (a: ClaimRow, b: ClaimRow) =>
+  (b.valid_time ?? '').localeCompare(a.valid_time ?? '') || b.ingest_time.localeCompare(a.ingest_time) || b.id.localeCompare(a.id);
+
 const newestFirst = (a: Sourced, b: Sourced) =>
   (b.documentDate ?? '').localeCompare(a.documentDate ?? '') || b.recordedAt.localeCompare(a.recordedAt) || a.fileId.localeCompare(b.fileId);
 
@@ -92,10 +96,10 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
   readable: Readable; book: ReturnType<typeof addressBook>; policy: ReturnType<typeof reviewPolicy>;
 }) {
   // `direct`: when the shown value came from a reading given directly, not one bound to the fact.
-  type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: string };
+  type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: ClaimRow };
   const facts = { accepted: new Map<string, Fact>(), suggested: new Map<string, Fact>(), earlier: new Map<string, Fact>() };
   const nameOf = (id: string) => ctx.sql.query<{ name: string }>('SELECT name FROM graph_entities WHERE id = ?', [id])[0]?.name;
-  const rows = ctx.sql.query<ClaimRow & { file_name: string; meaning_key: string | null; meaning_text: string | null }>(
+  const rows = ctx.sql.query<ClaimRow & { file_name: string; meaning_key: string | null }>(
     `SELECT c.*, f.name AS file_name FROM graph_claim_facts c JOIN drive_files f ON f.id = c.file_id
       WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.status <> 'rejected' AND f.state = 'live' AND ${retained('c.')}`, [entity.id],
   );
@@ -116,7 +120,7 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
         const spelled = await at.book.group(key);
         key = spelled.spellings[0]!;
         shown = { value: spelled.preferred };
-      } else shown = { value: normalizeValue(c.object_kind as ValueKind, c.meaning_text ?? key)?.display ?? c.meaning_text ?? key };
+      } else shown = { value: normalizeValue(c.object_kind as ValueKind, key)?.display ?? key };
       // The value the reading counts as: its bound fact, its wording as "Same meaning" compares it, or as written.
       if (c.meaning_key) key = c.meaning_key;
       else if (allowsAliases(c.predicate)) key = meaningKey(key);
@@ -125,11 +129,12 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
     const id = JSON.stringify([c.predicate, key, employer]);
     const source: Sourced = { fileId: c.file_id, name: c.file_name, documentDate: c.valid_time, recordedAt: c.ingest_time };
     const fact = facts[standing].get(id);
-    // A fact shows the wording of its newest direct reading; a bound one only until there is one.
-    const direct = c.meaning_key ? undefined : `${c.valid_time ?? ''}|${c.ingest_time}|${c.id}`;
+    // A fact shows the wording of its newest direct reading the reader can open. Until there is one it
+    // shows a bound reading's own wording: the stored fact text may come from a document this reader cannot open.
+    const direct = c.meaning_key ? undefined : c;
     if (fact) {
       fact.sources.push(source);
-      if (direct && (!fact.direct || direct > fact.direct)) Object.assign(fact, shown, { direct });
+      if (direct && (!fact.direct || newerReading(direct, fact.direct) < 0)) Object.assign(fact, shown, { direct });
     } else {
       const company = employer && nameOf(employer);
       facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source], ...(direct ? { direct } : {}) });
