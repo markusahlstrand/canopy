@@ -104,6 +104,38 @@ describe('rclone serve s3 before 1.76: a folder kept as an empty file of its nam
     expect(w.held()).toEqual({ 'a.txt': 'a.txt' });
   });
 
+  it('takes its own empty file away when the same delivery comes again after a try that stopped', async () => {
+    const w = await world();
+    w.s3.onDisk = true;
+    w.s3.foldersAsFiles = true;
+    // The listing after the marker's PUT is lost, so the first try ends before it can clean up.
+    w.s3.faults.push((method, key) => method === 'GET' && key === null && w.s3.objects.has('New'));
+    const event = w.event(S3_ITEMS_EVENT, { request: { op: 'mkdir', path: 'New' } });
+    expect((await w.dispatch(event).then(() => undefined, (e: Error) => e))?.message).toBe('connection reset');
+    expect([...w.s3.objects.keys()]).toEqual(['New']);
+    expect((await w.dispatch(event).then(() => undefined, (e: Error) => e))?.message).toMatch(/saved the folder 'New' as an empty file.*make the folder again\.$/);
+    expect([...w.s3.objects.keys()]).toEqual([]);
+    // Another delivery does not take it for its own.
+    w.s3.put('Other', '', { 'canopy-write': 'someone-else:mkdir' });
+    expect((await w.mkdir('Other').then(() => undefined, (e: Error) => e))?.message).toContain("A file called 'Other' already exists");
+    expect(w.s3.objects.has('Other')).toBe(true);
+  });
+
+  it('leaves an empty file it can’t tell is its own, and says so', async () => {
+    const w = await world();
+    w.s3.onDisk = true;
+    w.s3.foldersAsFiles = true;
+    // Someone else writes an empty file of that name just after the marker.
+    w.through(async (url, init) => {
+      const res = await w.s3.fetch(url, init);
+      if ((init as { method?: string } | undefined)?.method === 'PUT' && url.endsWith('/New/')) w.s3.put('New', '');
+      return res;
+    });
+    expect((await w.mkdir('New').then(() => undefined, (e: Error) => e))?.message).toContain("The empty file 'New' is still in the bucket");
+    expect(w.asked('DELETE')).toEqual([]);
+    expect(w.s3.objects.has('New')).toBe(true);
+  });
+
   it('still refuses a folder over a file of its name, which such a server would empty', async () => {
     const w = await world();
     w.s3.onDisk = true;
