@@ -94,6 +94,7 @@ shapes.
 | `drive/changes` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/clear-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/correct-graph-fact` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/create-contact` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/create-event` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/create-folder` | `drive:write` | one `folder`, id from `parentId` | `@canopy/scope-drive` |
 | `drive/create-project` | `drive:write` | the scope | `@canopy/scope-drive` |
@@ -102,6 +103,7 @@ shapes.
 | `drive/create-task-list` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/decide-graph-claims` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/delete-comment` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/delete-contact` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/delete-event` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/delete-flow` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/delete-folder` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
@@ -126,6 +128,7 @@ shapes.
 | `drive/folder-by-path` | `drive:read` | one `folder`, resolved in the handler: addressed by path, not id — the handler resolves the row and checks it | `@canopy/scope-drive` |
 | `drive/folder-contents` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/forget-person` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/get-contact` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/get-file` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/get-folder` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/get-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
@@ -142,6 +145,7 @@ shapes.
 | `drive/legacy-flows` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/link-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/list-comments` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/list-contacts` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/list-file-entries` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-folder` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/list-folder-shares` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
@@ -213,6 +217,7 @@ shapes.
 | `drive/trash-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/unlink-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/unshare-folder` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
+| `drive/update-contact` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-event` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-file-details` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/update-project` | `drive:write` | the scope | `@canopy/scope-drive` |

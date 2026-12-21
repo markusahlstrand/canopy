@@ -44,6 +44,8 @@ import {
   updateEventInput, updateTaskInput, updateTaskListInput,
 } from './scheduling.js';
 export * from './shopping.js';
+export * from './contacts.js';
+import { contact, contactDetail, createContactInput, listContactsInput, updateContactInput } from './contacts.js';
 export * from './task-work.js';
 import { addTaskNoteInput, linkTaskInput, reorderStepsInput, taskActivity, taskActivityPage, taskLink } from './task-work.js';
 export * from './projects.js';
@@ -381,6 +383,31 @@ export const driveEntities = defineEntities({
     parents: ['message_thread'],
     erasable: ['body', 'sender_name'],
   },
+
+  /**
+   * Someone the space keeps an address book entry for (`spec/contacts.ts`): the stored JSContact
+   * card, with what a list sorts and searches by. Space-wide like tasks. The id is also the id of
+   * the graph entity the contact is, so the space's documents and its address book name one person
+   * the same way. Removed is `deleted_at`, and a removed contact made again comes back on its row.
+   */
+  contact: {
+    table: 'drive_contacts',
+    fields: z.object({
+      id: z.string(), kind: z.string(), name: z.string(), sort_key: z.string(), search_text: z.string(), card: z.string(),
+      created_at: z.string(), created_by: z.string(), updated_at: z.string(), updated_by: z.string(),
+      revision: z.number().int(), deleted_at: z.string().nullable(),
+    }),
+    erasable: ['name', 'sort_key', 'search_text', 'card'],
+  },
+
+  /** The emails a contact is matched by when a document names them, normalised as a graph claim stores one. */
+  contact_email: {
+    table: 'drive_contact_emails',
+    fields: z.object({ contact_id: z.string(), email: z.string() }),
+    primaryKey: ['contact_id', 'email'],
+    erasable: ['email'],
+  },
+
 
   /** Display identity only. The principal is the row key; no permission is granted on it. */
   person: {
@@ -1879,6 +1906,58 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ ok: z.literal(true) }),
     http: { method: 'DELETE', path: '/events/{eventId}' },
   },
+
+  /**
+   * The space's contacts (`spec/contacts.ts`), by name. `query` finds words in a name,
+   * organisation, email or phone. Space-wide: read with the space.
+   */
+  'drive/list-contacts': {
+    summary: "List the space's contacts",
+    permission: 'drive:read',
+    input: listContactsInput,
+    output: z.object({ contacts: z.array(contact), canWrite: z.boolean() }),
+    http: { method: 'GET', path: '/contacts' },
+  },
+  /** One contact, with how many of the documents the caller can read name them. */
+  'drive/get-contact': {
+    summary: 'Read one contact',
+    permission: 'drive:read',
+    input: z.object({ contactId: z.string() }),
+    output: contactDetail,
+    http: { method: 'GET', path: '/contacts/{contactId}' },
+  },
+  /**
+   * Add a contact. It takes the id of the graph entity it is: `entityId` when given, else one the
+   * space's documents already name with one of its emails or its name, else a new one.
+   */
+  'drive/create-contact': {
+    summary: 'Add a contact to the space',
+    permission: 'drive:write',
+    input: createContactInput,
+    output: contact,
+    http: { method: 'POST', path: '/contacts' },
+  },
+  /**
+   * Change a contact the caller read: refused as a conflict when someone changed it since. Each
+   * property sent replaces the card's; one left out stays as it is.
+   */
+  'drive/update-contact': {
+    summary: 'Change a contact',
+    permission: 'drive:write',
+    input: updateContactInput,
+    output: contact,
+    http: { method: 'PATCH', path: '/contacts/{contactId}' },
+    patchException: 'A partial edit names the revision it read; without it two people editing the same entry would silently overwrite each other.',
+  },
+  /** Remove a contact. The graph entity it was stays, with what the documents say about it. */
+  'drive/delete-contact': {
+    summary: 'Remove a contact',
+    permission: 'drive:write',
+    input: z.object({ contactId: z.string() }),
+    output: z.object({ ok: z.literal(true) }),
+    http: { method: 'DELETE', path: '/contacts/{contactId}' },
+  },
+
 
   'drive/keep-version': {
     summary: 'Mark or unmark a historical version to keep',

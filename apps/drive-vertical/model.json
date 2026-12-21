@@ -90,6 +90,106 @@
         "title"
       ]
     },
+    "contact": {
+      "table": "drive_contacts",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sort_key": {
+            "type": "string"
+          },
+          "search_text": {
+            "type": "string"
+          },
+          "card": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "sort_key",
+          "search_text",
+          "card",
+          "created_at",
+          "created_by",
+          "updated_at",
+          "updated_by",
+          "revision",
+          "deleted_at"
+        ],
+        "additionalProperties": false
+      },
+      "erasable": [
+        "card",
+        "name",
+        "search_text",
+        "sort_key"
+      ]
+    },
+    "contact_email": {
+      "table": "drive_contact_emails",
+      "fields": {
+        "type": "object",
+        "properties": {
+          "contact_id": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "contact_id",
+          "email"
+        ],
+        "additionalProperties": false
+      },
+      "primaryKey": [
+        "contact_id",
+        "email"
+      ],
+      "erasable": [
+        "email"
+      ]
+    },
     "file": {
       "table": "drive_files",
       "fields": {

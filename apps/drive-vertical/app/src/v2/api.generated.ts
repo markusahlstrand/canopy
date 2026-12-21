@@ -371,6 +371,28 @@ export interface Message {
   landed_by: string;
 }
 
+/** `drive_contacts` — declared in @canopy/scope-drive/spec/model. */
+export interface Contact {
+  id: string;
+  kind: string;
+  name: string;
+  sort_key: string;
+  search_text: string;
+  card: string;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+  revision: number;
+  deleted_at: string | null;
+}
+
+/** `drive_contact_emails` — declared in @canopy/scope-drive/spec/model. */
+export interface ContactEmail {
+  contact_id: string;
+  email: string;
+}
+
 /** `drive_people` — declared in @canopy/scope-drive/spec/model. */
 export interface Person {
   principal: string;
@@ -431,6 +453,13 @@ export interface DriveClient {
   correctGraphFact(input: { fileId: string; edit: { action: "moveIdentifier"; destination: string; sources: { fileId: string; claims: { id: string; expected: string }[] }[] } | { action: "reopenIdentifier"; claimId: string; expected: string } | { action: "employer"; claimId: string; expected: string; evidence: string | null; replaceTitles?: { id: string; expected: string }[] } | { action: "add"; versionId: string; fact: { subject: { kind: "existing"; id: string } | { kind: "new"; type: "Person" | "Organization" | "Place"; name: string } | { kind: "document" }; predicate: string; object: { kind: "existing"; id: string } | { kind: "new"; type: "Person" | "Organization" | "Place"; name: string } | { kind: "value"; value: string }; validTime: string | null } } | { action: "change"; versionId: string; claimId: string; expected: string; fact: { subject: { kind: "existing"; id: string } | { kind: "new"; type: "Person" | "Organization" | "Place"; name: string } | { kind: "document" }; predicate: string; object: { kind: "existing"; id: string } | { kind: "new"; type: "Person" | "Organization" | "Place"; name: string } | { kind: "value"; value: string }; validTime: string | null } } | { action: "source" | "false" | "undoEarlier"; claimId: string; expected: string } | { action: "undo"; groupId: string } }): Promise<{ undoId?: string }>;
 
   /**
+   * Add a contact to the space
+   *
+   * `POST /contacts` — `drive/create-contact`
+   */
+  createContact(input: { kind?: "individual" | "org"; name?: string; givenName?: string; surname?: string; organization?: string; title?: string; emails?: ({ address: string; label?: "home" | "work" | "mobile" | "other" })[]; phones?: ({ number: string; label?: "home" | "work" | "mobile" | "other" })[]; addresses?: ({ full: string; label?: "home" | "work" | "mobile" | "other" })[]; urls?: ({ uri: string; label?: "home" | "work" | "mobile" | "other" })[]; birthday?: string | null; notes?: string; entityId?: string }): Promise<{ id: string; kind: "individual" | "org"; name: string; givenName: string; surname: string; organization: string; title: string; emails: ({ address: string; label: "home" | "work" | "mobile" | "other" })[]; phones: ({ number: string; label: "home" | "work" | "mobile" | "other" })[]; addresses: ({ full: string; label: "home" | "work" | "mobile" | "other" })[]; urls: ({ uri: string; label: "home" | "work" | "mobile" | "other" })[]; birthday: string | null; notes: string; card: Record<string, unknown>; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
+
+  /**
    * Add an event to the space's calendar
    *
    * `POST /events` — `drive/create-event`
@@ -485,6 +514,13 @@ export interface DriveClient {
    * `DELETE /files/{fileId}/comments/{commentId}` — `drive/delete-comment`
    */
   deleteComment(input: { fileId: string; commentId: string }): Promise<FileComment>;
+
+  /**
+   * Remove a contact
+   *
+   * `DELETE /contacts/{contactId}` — `drive/delete-contact`
+   */
+  deleteContact(input: { contactId: string }): Promise<{ ok: true }>;
 
   /**
    * Remove a calendar event
@@ -601,6 +637,13 @@ export interface DriveClient {
   folderContents(input: { folderId: string }): Promise<{ files: number; folders: number; copies: number; objects: number; here: boolean; seen: string }>;
 
   /**
+   * Read one contact
+   *
+   * `GET /contacts/{contactId}` — `drive/get-contact`
+   */
+  getContact(input: { contactId: string }): Promise<{ id: string; kind: "individual" | "org"; name: string; givenName: string; surname: string; organization: string; title: string; emails: ({ address: string; label: "home" | "work" | "mobile" | "other" })[]; phones: ({ number: string; label: "home" | "work" | "mobile" | "other" })[]; addresses: ({ full: string; label: "home" | "work" | "mobile" | "other" })[]; urls: ({ uri: string; label: "home" | "work" | "mobile" | "other" })[]; birthday: string | null; notes: string; card: Record<string, unknown>; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number; documents: number }>;
+
+  /**
    * A file and its current version
    *
    * `GET /files/{fileId}` — `drive/get-file`
@@ -692,6 +735,13 @@ export interface DriveClient {
    * Paged: walk it with `follow(page.next)` until `next` is `null`.
    */
   listComments(input: { fileId: string; limit?: number; order?: "asc" | "desc" }): Promise<Paged<({ id: string; file_id: string; author: string; body: string; created_at: string; deleted_at: string | null; authorLabel: string; canDelete: boolean })>>;
+
+  /**
+   * List the space's contacts
+   *
+   * `GET /contacts` — `drive/list-contacts`
+   */
+  listContacts(input: { query?: string; limit?: number }): Promise<{ contacts: ({ id: string; kind: "individual" | "org"; name: string; givenName: string; surname: string; organization: string; title: string; emails: ({ address: string; label: "home" | "work" | "mobile" | "other" })[]; phones: ({ number: string; label: "home" | "work" | "mobile" | "other" })[]; addresses: ({ full: string; label: "home" | "work" | "mobile" | "other" })[]; urls: ({ uri: string; label: "home" | "work" | "mobile" | "other" })[]; birthday: string | null; notes: string; card: Record<string, unknown>; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number })[]; canWrite: boolean }>;
 
   /**
    * The files directly inside a folder
@@ -1059,6 +1109,13 @@ export interface DriveClient {
   unshareFolder(input: { folderId: string; principal: string; permission: "drive:write" | "drive:manage" }): Promise<{ folder_id: string; principal: string; permission: string }>;
 
   /**
+   * Change a contact
+   *
+   * `PATCH /contacts/{contactId}` — `drive/update-contact`
+   */
+  updateContact(input: { contactId: string; revision: number; name?: string; givenName?: string; surname?: string; organization?: string; title?: string; emails?: ({ address: string; label?: "home" | "work" | "mobile" | "other" })[]; phones?: ({ number: string; label?: "home" | "work" | "mobile" | "other" })[]; addresses?: ({ full: string; label?: "home" | "work" | "mobile" | "other" })[]; urls?: ({ uri: string; label?: "home" | "work" | "mobile" | "other" })[]; birthday?: string | null; notes?: string }): Promise<{ id: string; kind: "individual" | "org"; name: string; givenName: string; surname: string; organization: string; title: string; emails: ({ address: string; label: "home" | "work" | "mobile" | "other" })[]; phones: ({ number: string; label: "home" | "work" | "mobile" | "other" })[]; addresses: ({ full: string; label: "home" | "work" | "mobile" | "other" })[]; urls: ({ uri: string; label: "home" | "work" | "mobile" | "other" })[]; birthday: string | null; notes: string; card: Record<string, unknown>; createdAt: string; createdBy: string; updatedAt: string; updatedBy: string; revision: number }>;
+
+  /**
    * Move or change a calendar event
    *
    * `PATCH /events/{eventId}` — `drive/update-event`
@@ -1151,6 +1208,8 @@ export const reads = {
   folderByPath: read("drive/folder-by-path", "folderByPath"),
   /** Count what a folder holds */
   folderContents: read("drive/folder-contents", "folderContents"),
+  /** Read one contact */
+  getContact: read("drive/get-contact", "getContact"),
   /** A file and its current version */
   getFile: read("drive/get-file", "getFile"),
   /** Read a folder by id, including its current server path */
@@ -1173,6 +1232,8 @@ export const reads = {
   graphSuggestions: read("drive/graph-suggestions", "graphSuggestions"),
   /** Read a live file comment thread, oldest first */
   listComments: read("drive/list-comments", "listComments", { paged: true }),
+  /** List the space's contacts */
+  listContacts: read("drive/list-contacts", "listContacts"),
   /** The files directly inside a folder */
   listFolder: read("drive/list-folder", "listFolder", { paged: true }),
   /** Who this folder is shared with, as the drive recorded it */
@@ -1337,6 +1398,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/changes", "GET", undefined, input),
     correctGraphFact: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/graph/correct`, "POST", omit(input, ["fileId"]), undefined),
+    createContact: (input: Args) =>
+      send("/contacts", "POST", input, undefined),
     createEvent: (input: Args) =>
       send("/events", "POST", input, undefined),
     createFolder: (input: Args) =>
@@ -1353,6 +1416,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/files/${encodeURIComponent(String(input.fileId))}/graph/decisions`, "POST", omit(input, ["fileId"]), undefined),
     deleteComment: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/comments/${encodeURIComponent(String(input.commentId))}`, "DELETE", undefined, omit(input, ["fileId","commentId"])),
+    deleteContact: (input: Args) =>
+      send(`/contacts/${encodeURIComponent(String(input.contactId))}`, "DELETE", undefined, omit(input, ["contactId"])),
     deleteEvent: (input: Args) =>
       send(`/events/${encodeURIComponent(String(input.eventId))}`, "DELETE", undefined, omit(input, ["eventId"])),
     deleteFolder: (input: Args) =>
@@ -1385,6 +1450,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/folders/by-path", "GET", undefined, input),
     folderContents: (input: Args) =>
       send(`/folders/${encodeURIComponent(String(input.folderId))}/contents`, "GET", undefined, omit(input, ["folderId"])),
+    getContact: (input: Args) =>
+      send(`/contacts/${encodeURIComponent(String(input.contactId))}`, "GET", undefined, omit(input, ["contactId"])),
     getFile: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}`, "GET", undefined, omit(input, ["fileId"])),
     getFolder: (input: Args) =>
@@ -1411,6 +1478,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/tasks/${encodeURIComponent(String(input.taskId))}/links`, "POST", omit(input, ["taskId"]), undefined),
     listComments: (input: Args) =>
       page(`/files/${encodeURIComponent(String(input.fileId))}/comments`, "GET", undefined, omit(input, ["fileId"])),
+    listContacts: (input: Args) =>
+      send("/contacts", "GET", undefined, input),
     listFolder: (input: Args) =>
       page(`/folders/${encodeURIComponent(String(input.folderId))}/files`, "GET", undefined, omit(input, ["folderId"])),
     listFolderShares: (input: Args) =>
@@ -1513,6 +1582,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/tasks/${encodeURIComponent(String(input.taskId))}/links/${encodeURIComponent(String(input.linkId))}`, "DELETE", undefined, omit(input, ["taskId","linkId"])),
     unshareFolder: (input: Args) =>
       send(`/folders/${encodeURIComponent(String(input.folderId))}/shares`, "DELETE", undefined, omit(input, ["folderId"])),
+    updateContact: (input: Args) =>
+      send(`/contacts/${encodeURIComponent(String(input.contactId))}`, "PATCH", omit(input, ["contactId"]), undefined),
     updateEvent: (input: Args) =>
       send(`/events/${encodeURIComponent(String(input.eventId))}`, "PATCH", omit(input, ["eventId"]), undefined),
     updateFileDetails: (input: Args) =>

@@ -754,4 +754,28 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
       COALESCE(m.fact_text, c.object_value) AS fact_value
     FROM graph_claims c LEFT JOIN graph_claim_meaning m ON m.claim_id = c.id;
   ALTER TABLE graph_merges ADD COLUMN aliases TEXT;` },
+  /**
+   * The space's contacts (`spec/contacts.ts`, `src/contacts.ts`).
+   *
+   * - `drive_contacts`: `card` is the JSContact (RFC 9553) object as JSON, the one stored shape;
+   *   `name`, `sort_key` and `search_text` are read from it on every write, for a list's order and
+   *   its search. `id` is also the id of the graph entity the contact is (`graph_entities`).
+   * - `drive_contact_emails`: the card's emails, normalised as an `email` claim stores one, so a
+   *   document naming the address finds the contact.
+   */
+  { version: '0039', sql: `CREATE TABLE drive_contacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('individual', 'org')),
+    name TEXT NOT NULL, sort_key TEXT NOT NULL, search_text TEXT NOT NULL,
+    card TEXT NOT NULL,
+    created_at TEXT NOT NULL, created_by TEXT NOT NULL, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    deleted_at TEXT
+  );
+  CREATE INDEX drive_contacts_order ON drive_contacts (deleted_at, sort_key);
+  CREATE TABLE drive_contact_emails (
+    contact_id TEXT NOT NULL, email TEXT NOT NULL,
+    PRIMARY KEY (contact_id, email)
+  );
+  CREATE INDEX drive_contact_emails_email ON drive_contact_emails (email);` },
 ];

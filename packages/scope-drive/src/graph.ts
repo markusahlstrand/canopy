@@ -12,7 +12,12 @@
  *    and is dropped too.
  *  - **Same value, same entity.** An extracted entity is matched to an existing one by a
  *    match-key value (VAT id, NIF, email, IBAN, …) first, then by its normalised name. Match
- *    keys are claims themselves, so there is no second table that can drift from them.
+ *    keys are claims themselves, so there is no second table that can drift from them — except
+ *    a contact's emails (`src/contacts.ts`), which a person wrote on the card and so outrank an
+ *    email a document was read to have. A tax id a person confirmed outranks both.
+ *  - **A contact is an entity.** A contact's id is its entity's id. Its entity is shown even
+ *    before a document names it (the card is the space's, read with the space), a merge always
+ *    keeps it, two contacts are never merged here, and it leaves Memory only with its card.
  *  - **Decided once.** A statement already accepted elsewhere is recorded as corroboration, not
  *    asked again. A value kept as history only carries forward to documents older than the current value.
  *  - **Two found to be one.** A person merges entities; every claim about them moves to the one
@@ -27,6 +32,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { distinctPeople, holdersReadable, humanProof, identifierInfo, ownership, settleIdentifiers } from './identifier.js';
 import { addressBook } from './address-book.js';
+import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
@@ -1182,6 +1188,9 @@ export const graphHandlers = {
         // Even an explicit decision to keep the profile separate (undefined)
         // takes precedence over a pending match on another key.
         id = identities.values().next().value;
+      } else if ((id = contactByEmail(ctx, keys.flatMap((c) => c.predicate === 'email' && !('ref' in c.object) ? [c.object.value] : []), e.type))
+          && !removed(ctx, id)) {
+        // A contact's own email outranks a claim: the card is what a person wrote down.
       } else for (const c of keys) {
         if ('ref' in c.object) continue;
         const candidate = ctx.sql.query<{ id: string }>(
@@ -1827,7 +1836,8 @@ export const graphHandlers = {
     // A merged entity answers as the one it was merged into.
     const row = canonicalEntity(ctx, input.entityId);
     const notFound = () => substratError('not_found', `entity not found: ${input.entityId}`);
-    if (!row || !(await entityVisible(ctx, readable, row.id))) throw notFound();
+    // A contact is read with the space, so its entity is there before any document names it.
+    if (!row || !(isLiveContact(ctx, row.id) || await entityVisible(ctx, readable, row.id))) throw notFound();
     const id = row.id;
 
     // What is said about it, or points at it, from documents the caller can read.
@@ -1983,6 +1993,8 @@ export const graphHandlers = {
     }
     const readable = readability(ctx);
     const entity = canonicalEntity(ctx, entityId);
+    // The card is what a person wrote down: Memory does not hide it behind the address book's back.
+    if (entity?.id === entityId && isLiveContact(ctx, entityId)) throw substratError('validation_failed', `“${entity.name}” is a contact: remove the contact first`);
     if (!entity || entity.id !== entityId || !await entityVisible(ctx, readable, entityId)) throw editConflict();
     const claims: ClaimRow[] = [];
     for (const c of ctx.sql.query<ClaimRow>(
@@ -2004,22 +2016,34 @@ export const graphHandlers = {
     const notFound = (id: string) => substratError('not_found', `entity not found: ${id}`);
     const confirmed = async (id: string) => {
       const row = canonicalEntity(ctx, id);
-      if (!row || !(await entityVisible(ctx, readable, row.id))) throw notFound(id);
+      if (!row || !(isLiveContact(ctx, row.id) || await entityVisible(ctx, readable, row.id))) throw notFound(id);
       if (input.strictIds && row.id !== id)
         throw substratError('conflict', 'The entities changed. Choose and confirm the pair again.');
       return row;
     };
-    const keep = await confirmed(input.entityId);
+    const picked = await confirmed(input.entityId);
     const merging = new Map<string, EntityRow>();
     for (const raw of new Set(input.mergeIds)) {
       const row = await confirmed(raw);
-      if (row.id === keep.id) continue;
-      if (row.type !== keep.type) {
-        throw substratError('validation_failed', `“${row.name}” is a ${row.type.toLowerCase()} and “${keep.name}” a ${keep.type.toLowerCase()}: only the same kind can be merged`);
+      if (row.id === picked.id) continue;
+      if (row.type !== picked.type) {
+        throw substratError('validation_failed', `“${row.name}” is a ${row.type.toLowerCase()} and “${picked.name}” a ${picked.type.toLowerCase()}: only the same kind can be merged`);
       }
       merging.set(row.id, row);
     }
     if (!merging.size) throw substratError('validation_failed', 'nothing to merge: pick at least one other entity');
+    // A contact's id is the one kept, whichever was picked: the address book names it so. Two
+    // contacts are two cards a person wrote; making them one is the address book's to do.
+    const contacts = [picked, ...merging.values()].filter((e) => isLiveContact(ctx, e.id));
+    if (contacts.length > 1) {
+      throw substratError('validation_failed', `${contacts.map((e) => `“${e.name}”`).join(' and ')} are both contacts: only one of them can be kept`);
+    }
+    const contact = contacts[0];
+    if (contact && contact.id !== picked.id) {
+      merging.delete(contact.id);
+      merging.set(picked.id, picked);
+    }
+    const keep: EntityRow = contact ?? picked;
     const from = [...merging.keys()];
     const all = [keep.id, ...from];
     const marks = (ids: readonly string[]) => ids.map(() => '?').join(', ');
