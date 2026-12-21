@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, Settings, ArrowLeft } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, Workflow, Settings, ArrowLeft } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { SearchButton } from './palette/search-button';
@@ -13,6 +13,7 @@ const links = [
   ['tasks', 'Tasks', ListChecks],
   ['documents', 'Documents', Files],
   ['memory', 'Memory', Brain],
+  ['flows', 'Flows', Workflow],
   ['settings', 'Settings', Settings],
 ] as const;
 /** Every section's title by its place in the address. */

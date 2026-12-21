@@ -39,6 +39,7 @@ const sections = {
   tasks: () => import('./tasks'),
   documents: () => import('./documents'),
   memory: () => import('./memory'),
+  flows: () => import('./flows'),
   settings: () => import('./settings'),
 };
 const routes = Object.entries(sections).map(([path, load]) => [path, lazy<ComponentType<SectionProps>>(fetched(load))] as const);

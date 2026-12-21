@@ -3,7 +3,10 @@ import type { SectionProps } from '../data';
 import { Corrections } from '../memory/corrections';
 import { Decisions } from './decisions';
 import { Messages } from './messages';
+import { useRoute } from '../route';
 export default function Inbox({ visible }: SectionProps) {
+  // A flow's page links here with its id, to show only what it waits on.
+  const flow = useRoute().query.get('flow') || undefined;
   return (
     <>
       <p className="muted">
@@ -11,7 +14,7 @@ export default function Inbox({ visible }: SectionProps) {
         <a href="/">Browse files in v1</a>
       </p>
       <Corrections>
-        <Decisions visible={visible} addressReview />
+        <Decisions visible={visible} addressReview flow={flow} />
       </Corrections>
       <Messages />
       <Attention visible={visible} />

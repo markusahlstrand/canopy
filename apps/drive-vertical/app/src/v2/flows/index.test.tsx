@@ -1,0 +1,142 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { DeliveryView, FlowView } from '../../api';
+
+const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn() }));
+vi.mock('../../api', () => api);
+vi.mock('../ui', async (original) => ({ ...(await original<typeof import('../ui')>()), PageActions: () => null }));
+import Flows from './index';
+
+const graph = (on = 'arrived') => ({
+  nodes: [
+    { id: 't', type: 'trigger', on, spaces: ['home'], position: { x: 0, y: 0 } },
+    { id: 'c', type: 'copy', space: 'books', folderId: 'root', alsoIn: [], position: { x: 0, y: 0 } },
+  ],
+  edges: [{ from: 't', to: 'c', branch: 'next' }],
+  versions: 'first',
+});
+const flow = (over: Record<string, unknown> = {}) =>
+  ({
+    id: 'f1', name: 'File invoices', enabled: true, graph: graph(), failures: 0, pausedReason: null,
+    spaces: [{ slug: 'home', name: 'Home', watch: true, write: false }, { slug: 'books', name: 'Accounts', watch: false, write: true }],
+    ...over,
+  }) as unknown as FlowView;
+const delivery = (over: Record<string, unknown> = {}) =>
+  ({ flowId: 'f1', flowName: 'File invoices', space: 'home', fileId: 'a', versionId: 'v1', fileName: 'Lease.pdf', state: 'done', detail: {}, attempts: 1, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z', ...over }) as unknown as DeliveryView;
+const owned = [{ slug: 'home', name: 'Home', a3doc: false }, { slug: 'books', name: 'Accounts', a3doc: false }];
+const space = (slug: string) => ({ site: { slug, name: slug } }) as never;
+const mount = (filter = 'All') => render(<Flows visible={[space('home'), space('books')]} filter={filter} day="2026-12-21" />);
+
+beforeEach(() => {
+  api.listFlows.mockResolvedValue({ flows: [flow()], spaces: owned });
+  api.flowDeliveries.mockImplementation(async ({ state }: { state?: string } = {}) =>
+    state === 'proposed' ? [delivery({ state: 'proposed', fileId: 'p1' }), delivery({ state: 'proposed', fileId: 'p2' })] : [delivery({ state: 'failed', fileId: 'x', fileName: 'Broken.pdf', detail: { error: 'No access' } }), delivery()],
+  );
+  api.saveFlow.mockResolvedValue({});
+  api.runFlow.mockResolvedValue({ started: true });
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+it('lists each flow with what it does, the spaces it touches, and how they are used', async () => {
+  mount();
+  const card = (await screen.findByRole('heading', { name: 'File invoices' })).closest('li')!;
+  expect(card.textContent).toContain('When a document arrives in Home');
+  const spaces = within(within(card).getByRole('list', { name: 'Spaces File invoices uses' }));
+  expect(spaces.getByText(/Home/).textContent).toContain('watches');
+  expect(spaces.getByText(/Accounts/).textContent).toContain('copies in');
+});
+
+it('shows recent runs with their state and why one failed', async () => {
+  mount();
+  const card = (await screen.findByRole('heading', { name: 'File invoices' })).closest('li')!;
+  const runs = within(card).getByText('Broken.pdf').closest('li')!;
+  expect(runs.textContent).toContain('Failed');
+  expect(runs.textContent).toContain('No access');
+  expect(within(card).getByText('Lease.pdf').closest('li')!.textContent).toContain('Done');
+});
+
+it('links to the flow’s approvals in Inbox, counting them, and to v1 to edit', async () => {
+  mount();
+  const card = (await screen.findByRole('heading', { name: 'File invoices' })).closest('li')!;
+  expect(within(card).getByText('2 approvals waiting for you').getAttribute('href')).toBe('/v2/inbox?flow=f1');
+  expect(within(card).getByText('Edit in v1').getAttribute('href')).toBe('/');
+});
+
+it('switches a flow off by saving it again, whole, and reads again', async () => {
+  mount();
+  await screen.findByRole('heading', { name: 'File invoices' });
+  const toggle = document.querySelector('wa-switch') as unknown as HTMLInputElement;
+  // Not a defined element in jsdom: React leaves its state as an attribute.
+  expect(toggle.hasAttribute('checked')).toBe(true);
+  toggle.checked = false;
+  fireEvent.change(toggle);
+  await waitFor(() => expect(api.saveFlow).toHaveBeenCalledWith({ id: 'f1', name: 'File invoices', enabled: false, graph: graph() }));
+  await waitFor(() => expect(api.listFlows).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText('File invoices is off.')).toBeTruthy();
+});
+
+it('runs a flow over the documents already there', async () => {
+  mount();
+  await screen.findByRole('heading', { name: 'File invoices' });
+  fireEvent.click(screen.getByText('Run now'));
+  await waitFor(() => expect(api.runFlow).toHaveBeenCalledWith('f1'));
+  expect(await screen.findByText(/is looking at the documents already there/)).toBeTruthy();
+});
+
+it('cannot run a flow that is off or on a schedule', async () => {
+  api.listFlows.mockResolvedValue({ flows: [flow({ id: 'off', name: 'Off', enabled: false }), flow({ id: 'timed', name: 'Timed', graph: graph('schedule') })], spaces: owned });
+  mount();
+  await screen.findByRole('heading', { name: 'Off' });
+  const buttons = screen.getAllByText('Run now').map((b) => b.closest('wa-button')!);
+  expect(buttons.every((b) => b.hasAttribute('disabled'))).toBe(true);
+});
+
+it('leaves a flow alone for someone who does not own every space it touches', async () => {
+  api.listFlows.mockResolvedValue({ flows: [flow()], spaces: [owned[0]] });
+  mount();
+  await screen.findByRole('heading', { name: 'File invoices' });
+  expect(document.querySelector('wa-switch')!.hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText('Run now').closest('wa-button')!.hasAttribute('disabled')).toBe(true);
+  expect(screen.queryByText('Edit in v1')).toBeNull();
+  expect(screen.getByText(/Only someone who owns every space/)).toBeTruthy();
+});
+
+it('says so when a refusal comes back, and does not say it was switched', async () => {
+  api.saveFlow.mockRejectedValue(new Error("Only someone who owns the space 'books' can use it in a flow."));
+  mount();
+  await screen.findByRole('heading', { name: 'File invoices' });
+  const toggle = document.querySelector('wa-switch') as unknown as HTMLInputElement;
+  toggle.checked = false;
+  fireEvent.change(toggle);
+  expect((await screen.findByRole('alert')).textContent).toContain('Only someone who owns the space');
+  expect(screen.queryByText('File invoices is off.')).toBeNull();
+});
+
+it('says a flow is paused, and why', async () => {
+  api.listFlows.mockResolvedValue({ flows: [flow({ pausedReason: 'The copy folder is gone.' })], spaces: owned });
+  mount();
+  expect((await screen.findByRole('alert')).textContent).toContain('The copy folder is gone.');
+});
+
+it('narrows to the spaces the sidebar shows, and says when none match', async () => {
+  render(<Flows visible={[space('elsewhere')]} filter="Work" day="2026-12-21" />);
+  expect(await screen.findByText('No flow touches the spaces shown.')).toBeTruthy();
+});
+
+it('says there are no flows yet', async () => {
+  api.listFlows.mockResolvedValue({ flows: [], spaces: owned });
+  mount();
+  expect(await screen.findByText('No flows yet. Start one in v1.')).toBeTruthy();
+});
+
+it('shows why the list could not be read, with a way to try again', async () => {
+  api.listFlows.mockRejectedValueOnce(new Error('Offline'));
+  mount();
+  expect((await screen.findByRole('alert')).textContent).toContain('Offline');
+  await act(async () => {});
+  fireEvent.click(screen.getByText('Refresh'));
+  expect(await screen.findByRole('heading', { name: 'File invoices' })).toBeTruthy();
+});
