@@ -36,3 +36,13 @@ export function fileNameFor(file: FileNames, bytesName: string = file.name): str
   }
   return extension && !endsWith(better, extension) ? `${better}${extension}` : better;
 }
+
+/**
+ * Letters Unicode does not take apart into a base letter and an accent (NFKD leaves `ø` whole),
+ * with the plain letters a person types for them. Memory search folds names with it, and
+ * `meaningKey` folds fact wordings with it, so both read "Søren" as "Soren" the same way.
+ */
+export const LETTERS = [['ø', 'o'], ['æ', 'ae'], ['œ', 'oe'], ['ß', 'ss'], ['ł', 'l'], ['đ', 'd'], ['ð', 'd'], ['þ', 'th'], ['ı', 'i']] as const;
+
+/** `text` with the letters of `LETTERS` replaced. Expects lower case. */
+export const foldLetters = (text: string) => LETTERS.reduce((s, [from, to]) => s.replaceAll(from, to), text);

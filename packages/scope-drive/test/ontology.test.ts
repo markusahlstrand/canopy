@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { factObject, nameKey, normalizeValue, PREDICATES, predicateById } from '../spec/model.js';
+import { allowsAliases, factObject, meaningKey, nameKey, normalizeValue, PREDICATES, predicateById } from '../spec/model.js';
 
 describe('vocabulary', () => {
   it('has unique predicate ids, each with a domain and a range', () => {
@@ -67,5 +67,34 @@ describe('nameKey', () => {
     expect(nameKey('Organization', 'Acme, S.L.')).toBe(nameKey('Organization', 'ACME SL'));
     expect(nameKey('Organization', 'Gestoría López S.L.U.')).toBe('gestoria lopez');
     expect(nameKey('Person', 'José  Núñez')).toBe('jose nunez');
+  });
+});
+
+describe('meaningKey', () => {
+  // The table in the "Same meaning" design (§4): spelling never makes another value; wording does.
+  it.each([
+    ['Administrador Único', 'administrador unico'],
+    ['ADMINISTRADOR  UNICO.', 'administrador unico'],
+    ['Administrador-Único', 'administrador unico'],
+    ['Administrador', 'administrador'],
+    ['Adm. Único', 'adm. unico'],
+    ['Administradora Única', 'administradora unica'],
+    ['VD / Verkställande direktör', 'vd verkstallande direktor'],
+    [' “Søren\u00a0Ærø” ', 'soren aero'],
+    ['İnşaat_mühendisı', 'insaat muhendisi'],
+    ['(CEO);', 'ceo'],
+  ])('reads %j as %j', (wording, key) => {
+    expect(meaningKey(wording)).toBe(key);
+  });
+
+  it('keeps wordings apart that only a person can join', () => {
+    const current = meaningKey('Administrador Unico');
+    for (const other of ['Administrador', 'Adm. Único', 'Administradora Única']) expect(meaningKey(other)).not.toBe(current);
+  });
+
+  it('is switched on for job titles only', () => {
+    expect(PREDICATES.filter((p) => p.aliases).map((p) => p.id)).toEqual(['jobTitle']);
+    expect(allowsAliases('jobTitle')).toBe(true);
+    for (const id of ['address', 'vatID', 'es:nif', 'iban', 'parentOrganization', 'nope']) expect(allowsAliases(id)).toBe(false);
   });
 });

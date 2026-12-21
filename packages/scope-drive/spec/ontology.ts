@@ -18,8 +18,9 @@
  * Everything here is pure and synchronous, so the scope (which stores and matches) and the
  * worker (which asks the model) read the same rules.
  */
+import { foldLetters } from './names.js';
 
-export const ENTITY_TYPES = ['Person', 'Organization', 'Place'] as const;
+export const ENTITY_TYPES =['Person', 'Organization', 'Place'] as const;
 export type EntityType = (typeof ENTITY_TYPES)[number];
 /** What a statement can be about: one of the entity types, or the document it was read from. */
 export type SubjectType = EntityType | 'Document';
@@ -50,6 +51,12 @@ export interface PredicateDef {
   matchKey?: true;
   /** Personal data a list masks until asked: the strongest match keys are also the riskiest. */
   sensitive?: true;
+  /**
+   * A person may say another wording means the same value ("Same meaning"), and wordings that
+   * differ only in spelling (`meaningKey`) count as one value. Only for one-value text facts that
+   * are neither identifiers nor addresses (addresses have their own space-wide spellings).
+   */
+  aliases?: true;
   /** For the model: when to use it. */
   hint: string;
 }
@@ -65,7 +72,7 @@ export const PREDICATES: readonly PredicateDef[] = [
   { id: 'vatID', label: 'has VAT number', pack: 'core', domain: PARTY, range: { value: 'vatID' }, cardinality: 'single', temporality: 'immutable', matchKey: true, hint: 'an EU VAT number with its country prefix, e.g. ESB12345678' },
   { id: 'iban', label: 'has bank account', pack: 'core', domain: PARTY, range: { value: 'iban' }, cardinality: 'multi', temporality: 'interval', matchKey: true, hint: 'an IBAN the party receives payments on' },
   { id: 'worksFor', label: 'works for', pack: 'core', domain: ['Person'], range: { entity: ['Organization'] }, cardinality: 'multi', temporality: 'interval', hint: 'only explicit employment or working at the organisation. Quote both names and the employment statement. Never infer employment from representation, promotion, development, customer or patient status, or a signature' },
-  { id: 'jobTitle', label: 'has job title', pack: 'core', domain: ['Person'], range: { value: 'text' }, cardinality: 'single', temporality: 'interval', hint: 'an occupation held at an explicitly named employer. Never a document role such as patient, customer, applicant, representative or signatory' },
+  { id: 'jobTitle', label: 'has job title', pack: 'core', domain: ['Person'], range: { value: 'text' }, cardinality: 'single', temporality: 'interval', aliases: true, hint: 'an occupation held at an explicitly named employer. Never a document role such as patient, customer, applicant, representative or signatory' },
   { id: 'memberOf', label: 'is a member of', pack: 'core', domain: PARTY, range: { entity: ['Organization'] }, cardinality: 'multi', temporality: 'interval', hint: 'membership of an association, board or group' },
   { id: 'parentOrganization', label: 'is part of', pack: 'core', domain: ['Organization'], range: { entity: ['Organization'] }, cardinality: 'single', temporality: 'interval', hint: 'the group or parent company of an organisation' },
   { id: 'location', label: 'is based in', pack: 'core', domain: PARTY, range: { entity: ['Place'] }, cardinality: 'multi', temporality: 'interval', hint: 'a named venue, home, school, office or site. Put the complete postal address including town, region and country in address instead' },
@@ -236,6 +243,25 @@ export function nameKey(type: EntityType, name: string): string {
     for (let i = 0; i < 2; i++) key = key.replace(LEGAL_SUFFIXES, '').trim();
   }
   return key;
+}
+
+/** Whether a predicate's values can have other wordings ("Same meaning"), by its id. */
+export const allowsAliases = (predicate: string) => predicateById(predicate)?.aliases === true;
+
+const EDGE_PUNCTUATION = /^[\s.,;:'"()“”‘’«»]+|[\s.,;:'"()“”‘’«»]+$/gu;
+
+/**
+ * A wording as "Same meaning" compares it: only for comparing, never stored or shown. Case,
+ * accents, the letters Unicode keeps whole (`LETTERS`), hyphens, slashes and spacing, and
+ * punctuation at either end do not make another value — "ADMINISTRADOR  ÚNICO." is
+ * "Administrador Unico". Nothing more: an abbreviation, another form of the word or another
+ * language is a different wording, and only a person can say it means the same.
+ */
+export function meaningKey(text: string): string {
+  let key = String(text ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+  key = foldLetters(key);
+  key = key.replace(/[\p{Cc}\p{Cf}]/gu, ' ').replace(/[-‐‑‒–—―/·_]/g, ' ');
+  return key.replace(/\s+/g, ' ').replace(EDGE_PUNCTUATION, '');
 }
 
 /** Whether `predicate` can say something about a subject of this type. */

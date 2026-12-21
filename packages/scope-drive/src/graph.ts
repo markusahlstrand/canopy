@@ -30,7 +30,7 @@ import { addressBook } from './address-book.js';
 import { sha256 } from './digest.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
+  allowsAliases, meaningKey, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
   type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
@@ -176,6 +176,46 @@ function setAssignment(ctx: OperationContext, id: string, value: Assignment | nu
 
 const affectsTitle = (predicate: string) => predicate === 'worksFor' || predicate === 'jobTitle';
 
+// "Same meaning" (migration 0038). A reading keeps what its document said; a meaning row says
+// which fact it counts as. `factKey` is the one question every comparison of values asks.
+export type Meaning = { fact_key: string; fact_text: string; alias_id: string | null; how: 'person' | 'auto' | 'merge';
+  actor: string; recorded_at: string; change_id: string };
+export function meaningOf(ctx: OperationContext, claimId: string): Meaning | null {
+  return ctx.sql.query<Meaning>(`SELECT fact_key,fact_text,alias_id,how,actor,recorded_at,change_id
+    FROM graph_claim_meaning WHERE claim_id=?`, [claimId])[0] ?? null;
+}
+function setMeaning(ctx: OperationContext, claimId: string, value: Meaning | null) {
+  if (!value) ctx.sql.exec('DELETE FROM graph_claim_meaning WHERE claim_id=?', [claimId]);
+  else ctx.sql.exec(`INSERT OR REPLACE INTO graph_claim_meaning
+    (claim_id,fact_key,fact_text,alias_id,how,actor,recorded_at,change_id) VALUES (?,?,?,?,?,?,?,?)`,
+    [claimId, value.fact_key, value.fact_text, value.alias_id, value.how, value.actor, value.recorded_at, value.change_id]);
+}
+
+/**
+ * The value a claim counts as: the fact it is bound to, else its wording as `meaningKey` reads
+ * it for a predicate that allows other wordings, else exactly what it says (as before 0038).
+ */
+export function factKey(ctx: OperationContext, row: Pick<ClaimRow, 'id' | 'predicate' | 'object_entity_id' | 'object_value'>): string {
+  if (row.object_entity_id) return row.object_entity_id;
+  if (!allowsAliases(row.predicate)) return row.object_value ?? '';
+  return meaningOf(ctx, row.id)?.fact_key ?? meaningKey(row.object_value ?? '');
+}
+
+/**
+ * A fact's shown value among its claims: the wording of the newest one a person or a document
+ * gave directly (no meaning row), else the value its bound sources were filed under.
+ */
+function shownValue(ctx: OperationContext, rows: readonly ClaimRow[]): string {
+  const direct = rows.filter(c => !meaningOf(ctx, c.id))
+    .sort((a, b) => (b.valid_time ?? '').localeCompare(a.valid_time ?? '') || b.ingest_time.localeCompare(a.ingest_time) || b.id.localeCompare(a.id));
+  return direct[0]?.object_value ?? meaningOf(ctx, rows[0]!.id)?.fact_text ?? rows[0]!.object_value ?? '';
+}
+
+// The claim with its meaning row, for a journal snapshot that undo can put back.
+function withMeaning<T extends ClaimRow>(ctx: OperationContext, row: T): T & { meaning?: Meaning | null } {
+  return allowsAliases(row.predicate) ? { ...row, meaning: meaningOf(ctx, row.id) } : row;
+}
+
 // Capture only the affected people's current values before writing. Legacy
 // conflicts may shrink or remain unchanged, but never gain a competing value.
 function titleGuard(ctx: OperationContext, changed: Iterable<{predicate: string; subject_id: string}>, entities: string[] = []) {
@@ -194,7 +234,8 @@ function titleGuard(ctx: OperationContext, changed: Iterable<{predicate: string;
         const company = employerId(ctx,title);
         const key = JSON.stringify([person,company]);
         if (!groups.has(key)) groups.set(key,{person,company,values:new Set()});
-        groups.get(key)!.values.add(title.object_value!);
+        // A source bound to the current title ("Same meaning") is not a competing title.
+        groups.get(key)!.values.add(factKey(ctx, title));
       }
     }
     return groups;
@@ -221,13 +262,15 @@ function titleGuard(ctx: OperationContext, changed: Iterable<{predicate: string;
 function currentEvidence(ctx: OperationContext, row: ClaimRow, equivalents: string[] = [], context = { employer: employerId(ctx, row) }) {
   const prior: ClaimRow[] = [], matching: ClaimRow[] = [];
   if (row.status === 'suggested' && predicateById(row.predicate)?.cardinality === 'single') {
+    const key = factKey(ctx, row);
     for (const c of ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND status = 'accepted' AND ${retained()}
          ORDER BY id`,
       [row.subject_type, row.subject_id, row.predicate],
     )) {
       if (employerId(ctx, c) !== context.employer) continue;
-      if ((c.object_entity_id === row.object_entity_id && c.object_value === row.object_value) ||
+      // Compare the values the claims count as, so a bound source or a spelling variant is more evidence.
+      if ((c.object_entity_id === row.object_entity_id && factKey(ctx, c) === key) ||
           equivalents.includes(c.object_value ?? '')) matching.push(c);
       else prior.push(c);
     }
@@ -317,13 +360,21 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const employer = employerId(ctx, row);
     const { prior, matching } = mode === 'profile' ? { prior: [], matching: [] } : currentEvidence(ctx, row, addressGroup?.spellings);
     const match = await matchState(matching, readable);
-    const matchUndoId = editable && row.version_id === head && row.decided_by === 'auto:matched'
+    const matchUndoId = editable && row.version_id === head && (row.decided_by === 'auto:matched' || row.decided_by === 'auto:same')
       ? ctx.sql.query<{ group_id: string }>(
         "SELECT group_id FROM graph_edits WHERE file_id=? AND claim_id=? AND actor=? AND action='match' AND undone_at IS NULL",
         [row.file_id, row.id, ctx.principal])[0]?.group_id : undefined;
     const visible: ClaimRow[] = [];
     for (const other of prior) if (await readable(other.file_id)) visible.push(other);
-    const replaces = visible.map(other => other.object_entity_id ? entity(other.object_entity_id)?.name ?? '' : display(other.object_kind, other.object_value!)).filter(Boolean);
+    // One entry per fact the reader can see, by its shown wording among the readable sources.
+    const facts = new Map<string, ClaimRow[]>();
+    for (const other of visible) facts.set(factKey(ctx, other), [...(facts.get(factKey(ctx, other)) ?? []), other]);
+    const replaces = [...facts.values()].map(group => {
+      const other = group[0]!;
+      if (other.object_entity_id) return entity(other.object_entity_id)?.name ?? '';
+      const direct = group.filter(c => !meaningOf(ctx, c.id));
+      return display(other.object_kind, direct.length ? shownValue(ctx, direct) : other.object_value!);
+    }).filter(Boolean);
     out.push({
       id: row.id, subject, predicate: row.predicate, object,
       ...(identifier ? { identifier } : {}),
@@ -478,7 +529,11 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
       LIMIT CASE WHEN ?='jobTitle' THEN -1 ELSE 1 END`,
     [kind, id, fact.predicate, JSON.stringify(replacing), fileId, versionId, target?.id ?? null, value, Number(single), target?.id ?? null, value, JSON.stringify(equivalents), fact.predicate],
   );
-  if (conflict.some(c => employerId(ctx,c) === employer)) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
+  // A wording that counts as the current value (spelling, or bound to it) is more evidence for it.
+  const key = value !== null && allowsAliases(fact.predicate) ? meaningKey(value) : undefined;
+  const sameFact = (c: ClaimRow) => key !== undefined && c.status === 'accepted' && factKey(ctx, c) === key &&
+    !(c.file_id === fileId && c.version_id === versionId && c.object_value === value);
+  if (conflict.some(c => employerId(ctx,c) === employer && !sameFact(c))) throw substratError('conflict', 'Cannot add this as a separate fact. Review the existing facts first.');
   const now = ctx.now();
   for (const row of pending) ctx.sql.exec(
     `INSERT INTO graph_entities (id, type, name, name_key, status, created_at, created_by)
@@ -507,10 +562,19 @@ const editConflict = () => substratError('conflict', 'The source or facts change
 const claimById = (ctx: OperationContext, id: string) =>
   ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id = ?', [id])[0];
 
+// A claim now, with the same side rows as `shape` carries (employer assignment, meaning), in one key order.
+function snapshotLike(ctx: OperationContext, current: ClaimRow, shape: object | null) {
+  return {
+    ...current,
+    ...(shape && 'assignment' in shape ? { assignment: assignment(ctx, current.id) } : {}),
+    ...(shape && 'meaning' in shape ? { meaning: meaningOf(ctx, current.id) } : {}),
+  };
+}
+
 function journal(ctx: OperationContext, action: string, before: Map<string, ClaimRow | null>, group = ulid()) {
   for (const [id, row] of before) {
     const current = claimById(ctx, id)!;
-    const after = row && 'assignment' in row ? { ...current, assignment: assignment(ctx,id) } : current;
+    const after = snapshotLike(ctx, current, row);
     ctx.sql.exec(`INSERT INTO graph_edits (group_id,file_id,claim_id,action,actor,edited_at,before_json,after_json,group_size)
       VALUES (?,?,?,?,?,?,?,?,?)`, [group, after.file_id, id, action, ctx.principal, ctx.now(),
       row ? JSON.stringify(row) : null, JSON.stringify(after), before.size]);
@@ -525,7 +589,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
   if (!rows.some(r => r.file_id === fileId) || (!earlierId && rows.length !== rows[0]?.group_size)) throw editConflict();
   const readable = readability(ctx);
   const affected: ClaimRow[] = [];
-  const restore = new Map<string, (ClaimRow & { assignment?: Assignment | null }) | null>();
+  const restore = new Map<string, (ClaimRow & { assignment?: Assignment | null; meaning?: Meaning | null }) | null>();
   for (const row of rows) {
     // Earlier decisions can be reopened independently. Other edits stay atomic.
     const optional = earlierId && row.claim_id !== earlierId;
@@ -541,8 +605,8 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       throw editConflict();
     }
     affected.push(current);
-    const after: ClaimRow & { assignment?: Assignment | null } = JSON.parse(snapshot.after_json);
-    const actual = 'assignment' in after ? { ...current, assignment: assignment(ctx,current.id) } : current;
+    const after: ClaimRow & { assignment?: Assignment | null; meaning?: Meaning | null } = JSON.parse(snapshot.after_json);
+    const actual: ClaimRow & { assignment?: Assignment | null } = snapshotLike(ctx, current, after);
     // A date edit may have been undone since assignment. The restored
     // evidence ID can differ while the employer, actor and decision stay put.
     if (after.assignment && 'assignment' in actual && actual.assignment &&
@@ -551,7 +615,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
       after.assignment.evidence_claim_id = actual.assignment.evidence_claim_id;
     // Merges move endpoints in place. Undoing an earlier decision restores only
     // decision fields and must keep the new canonical endpoints.
-    if (after.decided_by === 'earlier:' + ctx.principal || after.decided_by === 'auto:matched' ||
+    if (after.decided_by === 'earlier:' + ctx.principal || after.decided_by === 'auto:matched' || after.decided_by === 'auto:same' ||
         (earlierId && after.decided_by === 'auto:earlier')) {
       if (current.status !== after.status || current.decided_by !== after.decided_by ||
           current.decided_at !== after.decided_at || current.version_id !== after.version_id) {
@@ -559,7 +623,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
         throw editConflict();
       }
     } else if (JSON.stringify(actual) !== JSON.stringify(after)) throw editConflict();
-    const before: (ClaimRow & { assignment?: Assignment | null; assignmentActive?: boolean }) | null = snapshot.before_json && JSON.parse(snapshot.before_json);
+    const before: (ClaimRow & { assignment?: Assignment | null; assignmentActive?: boolean; meaning?: Meaning | null }) | null = snapshot.before_json && JSON.parse(snapshot.before_json);
     if (before?.status === 'suggested' && !currentVersion(ctx, before)) {
       if (optional) continue;
       throw editConflict();
@@ -600,6 +664,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
   const checkTitles = titleGuard(ctx,affected);
   for (const [id, before] of restore) {
     if (before && 'assignment' in before) setAssignment(ctx,id,before.assignment ?? null);
+    if (before && 'meaning' in before) setMeaning(ctx,id,before.meaning ?? null);
     if (before) ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?',
       [before.status, before.decided_by, before.decided_at, id]);
   }
@@ -700,6 +765,79 @@ function headVersion(ctx: OperationContext, fileId: string) {
 function currentVersion(ctx: OperationContext, row: ClaimRow) {
   return !!ctx.sql.query("SELECT id FROM drive_files WHERE id = ? AND current_version_id = ? AND state = 'live'",
     [row.file_id, row.version_id]).length;
+}
+
+/**
+ * Whether a wording counts as a value this person already has for a predicate that allows other
+ * wordings, in the unassigned context (a new reading has no employer until a person links one):
+ * the current value, or an earlier one by the same date rules as an exact earlier value.
+ */
+async function sameMeaning(ctx: OperationContext, subjectId: string, predicate: string, value: string,
+  validTime: string | null, readable: (id: string) => Promise<boolean>) {
+  const key = meaningKey(value);
+  const rows = ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate=?
+    AND (status='accepted' OR (status='superseded' AND decided_by LIKE 'earlier:%')) AND ${retained()}`, [subjectId, predicate])
+    .filter(c => !employerId(ctx, c));
+  const current = rows.filter(c => c.status === 'accepted');
+  const fact = (list: ClaimRow[]) => {
+    const keyed = list.filter(c => factKey(ctx, c) === key);
+    return keyed.length ? { key, text: shownValue(ctx, keyed), alias: null as string | null } : undefined;
+  };
+  const now = fact(current);
+  if (now) return { status: 'accepted' as const, ...now };
+  const history: ClaimRow[] = [];
+  for (const c of rows) if (c.status === 'superseded' && factKey(ctx, c) === key && await readable(c.file_id)) history.push(c);
+  const then = fact(history);
+  return then && await inheritsHistory(validTime, history, current, readable) ? { status: 'superseded' as const, ...then } : undefined;
+}
+
+/**
+ * After a value is accepted for a person, file waiting suggestions whose wording counts as it
+ * (`meaningKey`, or an alias of the fact) as more sources: accepted `auto:same` with a meaning row,
+ * journaled one by one like an automatic match, so each can be undone. Same bounds and per-file
+ * guards as the exact sweep. Unassigned context only, as at ingest.
+ */
+async function sweepSame(ctx: OperationContext, anchor: ClaimRow, readable: (id: string) => Promise<boolean>, now: string) {
+  if (anchor.subject_type !== 'entity' || !allowsAliases(anchor.predicate) || employerId(ctx, anchor)) return;
+  const row = claimById(ctx, anchor.id);
+  if (row?.status !== 'accepted') return;
+  const key = factKey(ctx, row);
+  const fact = ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate=?
+    AND status='accepted' AND ${retained()}`, [row.subject_id, row.predicate]).filter(c => !employerId(ctx, c) && factKey(ctx, c) === key);
+  const keys = factWordings(ctx, row, key);
+  const waiting = ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+    WHERE c.subject_type='entity' AND c.subject_id=? AND c.predicate=? AND c.status='suggested'
+      AND f.state='live' AND f.current_version_id=c.version_id AND ${retained('c.')} LIMIT 100`, [row.subject_id, row.predicate]);
+  const change = ulid();
+  for (const c of waiting) {
+    const wording = meaningKey(c.object_value ?? '');
+    if (!keys.has(wording) || c.decided_by?.startsWith('reopened:') || removedClaim(ctx, c)) continue;
+    if (replacements(ctx, c).length) continue;
+    if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+    const safe = titleGuard(ctx, [c]);
+    ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:same', decided_at=? WHERE id=?", [now, c.id]);
+    setMeaning(ctx, c.id, { fact_key: key, fact_text: shownValue(ctx, fact), alias_id: keys.get(wording) ?? null,
+      how: 'auto', actor: ctx.principal, recorded_at: now, change_id: change });
+    if (!safe(true)) {
+      setMeaning(ctx, c.id, null);
+      ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=?, decided_at=? WHERE id=?", [c.decided_by, c.decided_at, c.id]);
+      continue;
+    }
+    journal(ctx, 'match', new Map([[c.id, { ...c, meaning: null }]]));
+  }
+}
+
+/**
+ * The wordings that count as one fact, each with the alias it comes through (null: its own key).
+ * The alias rows are per fact, keyed by value: subject, predicate, employer context and fact key.
+ */
+function factWordings(ctx: OperationContext, row: Pick<ClaimRow, 'subject_type' | 'subject_id' | 'predicate'>, key: string, employer?: string) {
+  const keys = new Map<string, string | null>([[key, null]]);
+  for (const a of ctx.sql.query<{ id: string; alias_key: string }>(`SELECT id, alias_key FROM graph_fact_aliases
+    WHERE subject_type=? AND subject_id=? AND predicate=? AND COALESCE(employer_entity_id,'')=? AND fact_key=? AND revoked_at IS NULL
+    ORDER BY created_at, id`, [row.subject_type, row.subject_id, row.predicate, employer ?? '', key]))
+    if (!keys.has(a.alias_key)) keys.set(a.alias_key, a.id);
+  return keys;
 }
 
 // A spelling is shared, but corroboration is always scoped to one subject.
@@ -901,6 +1039,7 @@ export const graphHandlers = {
     }
 
     const validTime = input.validTime && normalizeValue('date', input.validTime)?.value || null;
+    const changeId = ulid();
     let suggested = 0, corroborated = 0;
     const locations: string[] = [];
     const seen = new Set<string>();
@@ -954,9 +1093,28 @@ export const graphHandlers = {
       const elsewhere = !rejectedHere && held?.holder && held.holder !== subjectId;
       if (reopened || check) status = 'suggested';
       else if (elsewhere) status = 'superseded';
-      const decidedBy = reopened ? reopened.decided_by : check ? 'check:name' : elsewhere ? 'auto:holder'
+      let decidedBy = reopened ? reopened.decided_by : check ? 'check:name' : elsewhere ? 'auto:holder'
         : status === 'accepted' ? 'auto:corroborates' : status === 'superseded' ? 'auto:earlier'
         : status === 'rejected' ? 'auto:rejected-before' : null;
+      // "Same meaning": a wording that counts as a current or earlier value of this fact is filed
+      // as another source of it, and a copy of a bound wording is bound to the same fact.
+      let meaning: Meaning | null = null;
+      if (subjectType === 'entity' && objectValue !== null && allowsAliases(c.predicate) && !reopened && !check) {
+        const auto = { how: 'auto' as const, actor: ctx.principal, recorded_at: now, change_id: changeId };
+        const exact = status === 'accepted' ? peers.filter(s => s.status === 'accepted') : status === 'superseded' && !elsewhere ? history : [];
+        const bound = exact.map(s => meaningOf(ctx, s.id));
+        if (exact.length && bound.every(Boolean)) {
+          meaning = { ...bound[0]!, alias_id: bound.every(m => m!.alias_id === bound[0]!.alias_id) ? bound[0]!.alias_id : null, ...auto };
+          if (status === 'accepted') decidedBy = 'auto:same';
+        } else if (status === 'suggested') {
+          const found = await sameMeaning(ctx, subjectId, c.predicate, objectValue, validTime, readable);
+          if (found) {
+            status = found.status;
+            decidedBy = found.status === 'accepted' ? 'auto:same' : 'auto:earlier';
+            meaning = { fact_key: found.key, fact_text: found.text, alias_id: found.alias, ...auto };
+          }
+        }
+      }
       const claimId = ulid();
       const safe = status === 'accepted' && affectsTitle(c.predicate)
         ? titleGuard(ctx,[{subject_id:subjectId,predicate:c.predicate}]) : undefined;
@@ -965,8 +1123,10 @@ export const graphHandlers = {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [claimId, subjectType, subjectId, c.predicate, objectEntity, objectKind, objectValue,
         input.fileId, input.versionId, c.quote, c.confidence, input.extractedBy, validTime, now, status, decidedBy, decidedBy ? now : null]);
+      if (meaning) setMeaning(ctx, claimId, meaning);
       // An automatic corroboration must not abort the document import.
       if (safe && !safe(true)) {
+        setMeaning(ctx, claimId, null);
         ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=NULL, decided_at=NULL WHERE id=?", [claimId]);
         status = 'suggested';
       }
@@ -1185,19 +1345,22 @@ export const graphHandlers = {
         return {};
       }
       if (row.status !== 'accepted' && (row.status !== 'suggested' || !currentVersion(ctx, row))) throw editConflict();
-      before.set(row.id, row);
+      before.set(row.id, withMeaning(ctx, row));
       if (edit.action === 'false') {
+        // Every reading of the fact goes, not only the exact wording: other spellings filed as its sources count too.
+        const key = allowsAliases(row.predicate) && !row.object_entity_id ? factKey(ctx, row) : undefined;
         const matches = ctx.sql.query<ClaimRow>(
           `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
-            AND object_entity_id IS ? AND object_value IS ? AND status IN ('suggested','accepted')`,
-          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]);
+            AND object_entity_id IS ? AND ${key === undefined ? 'object_value IS ? AND' : ''} status IN ('suggested','accepted')`,
+          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, ...(key === undefined ? [row.object_value] : [])])
+          .filter(other => key === undefined || factKey(ctx, other) === key);
         const employer = employerId(ctx,row);
         for (const other of matches) {
           const otherEmployer = employerId(ctx,other);
           if (otherEmployer !== employer) continue;
           if (other.status === 'suggested' && !currentVersion(ctx, other)) continue;
           if (await readable(other.file_id) && (await ctx.check(DRIVE_PERM.write, fileRef(other.file_id))).allowed)
-            before.set(other.id, other);
+            before.set(other.id, withMeaning(ctx, other));
         }
       }
       // A file can corroborate itself across versions. Retire every accepted
@@ -1208,10 +1371,12 @@ export const graphHandlers = {
             AND subject_id = ? AND predicate = ? AND object_entity_id IS ? AND object_value IS ?`,
           [fileId, row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value]))
           if (row.predicate !== 'jobTitle' || employerId(ctx,prior) === employerId(ctx,row))
-            before.set(prior.id, prior);
+            before.set(prior.id, withMeaning(ctx, prior));
       }
       if (edit.action === 'change') {
         if (row.version_id !== edit.versionId) throw editConflict();
+        // The reading is no longer the wording it was bound through. The journal keeps it for undo.
+        setMeaning(ctx, row.id, null);
         before.set(await addFact(ctx, fileId, edit.versionId, edit.fact, [...before.keys()], row), null);
       }
       for (const [id, old] of before) if (old) ctx.sql.exec(
@@ -1340,15 +1505,25 @@ export const graphHandlers = {
           selection.set(c.id,c); // Undo restores these copies with the explicit decision.
           continue;
         }
+        // A copy of a wording bound to a fact ("Same meaning") is a source of that fact too.
+        const anchor = anchors.find(a => a.subject_id === c.subject_id && a.predicate === c.predicate &&
+          a.object_value === c.object_value && meaningOf(ctx, a.id));
+        const bound = anchor && allowsAliases(c.predicate) ? meaningOf(ctx, anchor.id) : null;
         const safe = affectsTitle(c.predicate) ? titleGuard(ctx,[c]) : undefined;
-        ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+        // The undo snapshot is taken before anything is written, so undo leaves the copy unbound.
+        const before = withMeaning(ctx, c);
+        ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by=?, decided_at=? WHERE id=?",
+          [bound ? 'auto:same' : 'auto:matched', now, c.id]);
+        if (bound) setMeaning(ctx, c.id, { ...bound, how: 'auto', actor: ctx.principal, recorded_at: now });
         if (safe && !safe(true)) {
+          setMeaning(ctx, c.id, null);
           ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=?, decided_at=? WHERE id=?",
             [c.decided_by,c.decided_at,c.id]);
           continue;
         }
-        journal(ctx, 'match', new Map([[c.id, c]]));
+        journal(ctx, 'match', new Map([[c.id, before]]));
       }
+      if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now);
     }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     if (input.sourceFiles) {
@@ -1371,9 +1546,9 @@ export const graphHandlers = {
       const rows = ctx.sql.query<ClaimRow>(
         `WITH current_values AS (
             SELECT subject_type, subject_id, predicate,
-              MIN(COALESCE(object_entity_id, object_value)) AS low,
-              MAX(COALESCE(object_entity_id, object_value)) AS high
-            FROM graph_claims WHERE status = 'accepted' AND ${retained()} AND predicate IN (SELECT value FROM json_each(?))
+              MIN(COALESCE(object_entity_id, fact_value)) AS low,
+              MAX(COALESCE(object_entity_id, fact_value)) AS high
+            FROM graph_claim_facts WHERE status = 'accepted' AND ${retained()} AND predicate IN (SELECT value FROM json_each(?))
             GROUP BY subject_type, subject_id, predicate
           )
           SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id

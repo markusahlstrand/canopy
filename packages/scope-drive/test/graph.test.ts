@@ -2825,3 +2825,136 @@ it.each([
 ])('distinguishes existing family members conservatively: %s', (name, different) => {
   expect(distinctPeople('rina moss', name)).toBe(different);
 });
+
+describe('fact keys (same meaning)', () => {
+  const title = (value: string, validTime: string | null) => ({
+    validTime, entities: [{ ref: 'p', type: 'Person', name: 'Lars Field' }],
+    claims: [{ subject: 'p', predicate: 'jobTitle', object: { value }, quote: 'en calidad de ' + value }],
+  });
+  async function setup(first: string | null = 'Administrador Unico', date = '2021-03-02') {
+    const w = await world();
+    const add = async (value: string, validTime: string | null) => {
+      const file = await w.upload(ulid() + '.txt');
+      await w.record(file, title(value, validTime));
+      return (await w.claims(file.id)).find(c => c.predicate === 'jobTitle' && c.versionId === file.versionId)!;
+    };
+    const current = first ? await add(first, date) : undefined;
+    if (current) await w.decide(current.fileId, [current.id], 'accept');
+    const meaning = (id: string) => w.database().prepare('SELECT * FROM graph_claim_meaning WHERE claim_id=?').get(id);
+    const person = () => (current ?? { subject: { kind: 'entity', entity: { id: '' } } }).subject as { entity: { id: string } };
+    const profile = async (entityId = person().entity.id) =>
+      (await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-entity', { entityId, profile: true })).claims.filter(c => c.predicate === 'jobTitle');
+    const queue = async () => (await w.human.invoke<{ claims: GraphClaim[] }>('drive/graph-suggestions', {})).claims;
+    return { ...w, add, current, meaning, profile, queue };
+  }
+
+  it('files a spelling-only variant of the current title as another source (Q1)', async () => {
+    const w = await setup();
+    const variant = await w.add('ADMINISTRADOR  ÚNICO.', '2025-06-30');
+    // The reading keeps what the document said; the meaning row says which fact it counts as.
+    expect(variant).toMatchObject({ status: 'accepted', decidedBy: 'auto:same', object: { value: 'ADMINISTRADOR ÚNICO.' },
+      quote: 'en calidad de ADMINISTRADOR ÚNICO.' });
+    expect(w.meaning(variant.id)).toMatchObject({ fact_key: 'administrador unico', fact_text: 'Administrador Unico', how: 'auto', alias_id: null });
+    expect((await w.queue()).map(c => c.id)).not.toContain(variant.id);
+    // Another wording is still a change, until a person says otherwise.
+    const other = await w.add('Administrador', '2025-07-01');
+    expect(other).toMatchObject({ status: 'suggested', replaces: ['Administrador Unico'] });
+    expect(w.meaning(other.id)).toBeUndefined();
+    const accepted = (await w.profile()).filter(c => c.status === 'accepted');
+    expect(groupFacts(accepted)).toMatchObject([{ documents: 2 }]);
+    // Every place that compares accepted values sees one value: the queue's CTE reads the view.
+    expect(w.database().prepare(`SELECT COUNT(DISTINCT fact_value) AS n FROM graph_claim_facts
+      WHERE predicate='jobTitle' AND status='accepted'`).get()).toEqual({ n: 1 });
+  });
+
+  it('files waiting spelling variants when the title is accepted, each undoable', async () => {
+    const w = await setup(null);
+    const first = await w.add('Administrador Unico', '2021-03-02');
+    const waiting = await w.add('administrador-único', '2024-01-01');
+    expect(waiting.status).toBe('suggested');
+    await w.decide(first.fileId, [first.id], 'accept');
+    const filed = (await w.claims(waiting.fileId)).find(c => c.id === waiting.id)!;
+    expect(filed).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    expect(w.meaning(waiting.id)).toMatchObject({ fact_key: 'administrador unico', fact_text: 'Administrador Unico' });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: waiting.fileId, edit: { action: 'undo', groupId: filed.matchUndoId } });
+    expect((await w.claims(waiting.fileId)).find(c => c.id === waiting.id)).toMatchObject({ status: 'suggested', decidedBy: null });
+    expect(w.meaning(waiting.id)).toBeUndefined();
+  });
+
+  it('undoing an exact copy filed with a bound reading leaves it waiting and unbound', async () => {
+    const w = await setup(null);
+    const first = await w.add('Administrador Unico', '2021-03-02');
+    // Two documents in the same spelling, filed when the title is accepted, then both sent back to waiting.
+    const a = await w.add('ADMINISTRADOR ÚNICO', '2025-06-30');
+    const b = await w.add('ADMINISTRADOR ÚNICO', '2025-07-01');
+    await w.decide(first.fileId, [first.id], 'accept');
+    for (const c of [a, b]) {
+      const row = (await w.claims(c.fileId)).find(x => x.id === c.id)!;
+      await w.human.invoke('drive/correct-graph-fact', { fileId: c.fileId, edit: { action: 'undo', groupId: row.matchUndoId } });
+    }
+    expect([w.meaning(a.id), w.meaning(b.id)]).toEqual([undefined, undefined]);
+    // One is bound to the fact, the way a person's "Same meaning" leaves it, and a person accepts it;
+    // the other is its exact copy and is filed with the same meaning.
+    w.database().prepare(`INSERT INTO graph_claim_meaning (claim_id, fact_key, fact_text, alias_id, how, actor, recorded_at, change_id)
+      VALUES (?, 'administrador unico', 'Administrador Unico', NULL, 'person', 'p', '2026-01-01', 'c')`).run(a.id);
+    await w.decide(a.fileId, [a.id], 'accept');
+    const copy = (await w.claims(b.fileId)).find(c => c.id === b.id)!;
+    expect(copy).toMatchObject({ status: 'accepted', decidedBy: 'auto:same', matchUndoId: expect.any(String) });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: b.fileId, edit: { action: 'undo', groupId: copy.matchUndoId } });
+    expect((await w.claims(b.fileId)).find(c => c.id === b.id)).toMatchObject({ status: 'suggested' });
+    expect(w.meaning(b.id)).toBeUndefined();
+  });
+
+  it('"This is not true" rejects every spelling of the fact, and undo brings them back', async () => {
+    const w = await setup();
+    const variant = await w.add('ADMINISTRADOR ÚNICO.', '2025-06-30');
+    expect(variant).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    const current = (await w.claims(w.current!.fileId)).find(c => c.id === w.current!.id)!;
+    const { undoId } = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', {
+      fileId: current.fileId, edit: { action: 'false', claimId: current.id, expected: current.editToken } });
+    for (const c of [current, variant]) expect((await w.claims(c.fileId)).find(x => x.id === c.id)).toMatchObject({ status: 'rejected' });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: current.fileId, edit: { action: 'undo', groupId: undoId } });
+    expect((await w.claims(variant.fileId)).find(x => x.id === variant.id)).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    expect(w.meaning(variant.id)).toMatchObject({ fact_key: 'administrador unico' });
+  });
+
+  it('files an older spelling of an earlier title as earlier, and a newer one as a change (Q7)', async () => {
+    const w = await setup('CEO', '2024-01-01');
+    const old = await w.add('Administrador Unico', '2021-03-02');
+    await w.human.invoke('drive/decide-graph-claims', { fileId: old.fileId, claimIds: [old.id], expected: [old.reviewToken], decision: 'earlier' });
+    const older = await w.add('ADMINISTRADOR ÚNICO', '2019-05-01');
+    expect(older).toMatchObject({ status: 'superseded', decidedBy: 'auto:earlier' });
+    expect(w.meaning(older.id)).toMatchObject({ fact_key: 'administrador unico', fact_text: 'Administrador Unico' });
+    expect((await w.add('administrador unico', '2025-01-01')).status).toBe('suggested');
+    // The current title is untouched.
+    expect((await w.profile()).filter(c => c.status === 'accepted').map(c => c.object.kind === 'value' && c.object.value)).toEqual(['CEO']);
+  });
+
+  it('drops the meaning when a person corrects a bound reading, and undo brings it back', async () => {
+    const w = await setup();
+    const variant = await w.add('ADMINISTRADOR ÚNICO', '2025-06-30');
+    const row = (await w.claims(variant.fileId)).find(c => c.id === variant.id)!;
+    const { undoId } = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: variant.fileId, edit: {
+      action: 'change', claimId: variant.id, expected: row.editToken, versionId: row.versionId,
+      fact: { subject: { kind: 'existing', id: w.current!.subject.kind === 'entity' ? w.current!.subject.entity.id : '' },
+        predicate: 'jobTitle', object: { kind: 'value', value: 'Administrador Unico' }, validTime: '2025-06-30' } } });
+    expect(w.meaning(variant.id)).toBeUndefined();
+    expect((await w.claims(variant.fileId)).filter(c => c.status === 'accepted').map(c => c.decidedBy)).not.toContain('auto:same');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: variant.fileId, edit: { action: 'undo', groupId: undoId } });
+    expect((await w.claims(variant.fileId)).find(c => c.id === variant.id)).toMatchObject({ status: 'accepted', decidedBy: 'auto:same' });
+    expect(w.meaning(variant.id)).toMatchObject({ fact_text: 'Administrador Unico', how: 'auto' });
+  });
+
+  it('adds a manual spelling variant as more evidence, not a competing title', async () => {
+    const w = await setup();
+    const file = await w.upload('note.txt');
+    const id = w.current!.subject.kind === 'entity' ? w.current!.subject.entity.id : '';
+    await w.human.invoke('drive/correct-graph-fact', { fileId: file.id, edit: { action: 'add', versionId: file.versionId,
+      fact: { subject: { kind: 'existing', id }, predicate: 'jobTitle', object: { kind: 'value', value: 'administrador único' }, validTime: null } } });
+    expect(groupFacts((await w.profile()).filter(c => c.status === 'accepted'))).toMatchObject([{ documents: 2 }]);
+    // A different wording still refuses, as before.
+    await expect(w.human.invoke('drive/correct-graph-fact', { fileId: file.id, edit: { action: 'add', versionId: file.versionId,
+      fact: { subject: { kind: 'existing', id }, predicate: 'jobTitle', object: { kind: 'value', value: 'Administrador' }, validTime: null } } }))
+      .rejects.toMatchObject({ code: 'conflict' });
+  });
+});

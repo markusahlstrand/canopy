@@ -3,7 +3,7 @@
  * the worker hands the scope. The vocabulary they are checked against is `ontology.ts`.
  */
 import { z } from '@substrat-run/contracts';
-import { ENTITY_TYPES, VALUE_KINDS, normalizeValue, predicateById } from './ontology.js';
+import { ENTITY_TYPES, VALUE_KINDS, allowsAliases, meaningKey, normalizeValue, predicateById } from './ontology.js';
 
 export const claimStatus = z.enum(['suggested', 'accepted', 'rejected', 'superseded']);
 export type ClaimStatus = z.infer<typeof claimStatus>;
@@ -162,11 +162,17 @@ export function newestDocumentFirst(a: GraphClaim, b: GraphClaim) {
   return (b.validTime ?? '').localeCompare(a.validTime ?? '') || b.ingestTime.localeCompare(a.ingestTime) || a.id.localeCompare(b.id);
 }
 
+/** The value a claim's object counts as when grouping facts: spelling variants of a fact that allows other wordings are one. */
+export function factNodeKey(c: Pick<GraphClaim, 'predicate' | 'object'>) {
+  if (c.object.kind === 'value' && allowsAliases(c.predicate)) return [c.object.valueKind, meaningKey(c.object.value)];
+  return nodeKey(c.object);
+}
+
 // One space per call. Group after source authorization, and retain every version of each document.
 export function groupFacts(claims: GraphClaim[]): FactGroup[] {
   const groups = new Map<string, GraphClaim[]>();
   for (const c of claims) {
-    const key = JSON.stringify([nodeKey(c.subject), c.predicate, c.addressGroup && c.addressGroup.spellings.length > 1 ? c.addressGroup.spellings : nodeKey(c.object), c.employer?.id, c.status, keptEarlier(c)]);
+    const key = JSON.stringify([nodeKey(c.subject), c.predicate, c.addressGroup && c.addressGroup.spellings.length > 1 ? c.addressGroup.spellings : factNodeKey(c), c.employer?.id, c.status, keptEarlier(c)]);
     const rows = groups.get(key) ?? [];
     rows.push(c);
     groups.set(key, rows);
