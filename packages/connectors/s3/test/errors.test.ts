@@ -51,13 +51,25 @@ describe('something in front of the storage', () => {
   it.each([
     ['a firewall page', 403, '<html><body>Access denied <Code>1020</Code></body></html>'],
     ['a tunnel with nothing behind it', 404, ''],
-    ['a tunnel whose service is down', 502, 'error code: 502'],
     ['a login page', 200, '<!doctype html><title>Sign in</title>'],
   ])('%s is named with its status, and is never a refused key', async (_what, status, body) => {
     const answer = await probe(() => new Response(body, { status }));
     expect(answer).toMatchObject({ ok: false, refused: false });
     expect(answer.error).toContain(`The answer (${status}) did not come from the storage`);
     expect(answer.error).toContain('proxy, tunnel or firewall');
+  });
+
+  it.each([502, 504, 521, 522, 523, 530])('a %i says the storage cannot be reached, for a GET and for a HEAD', async (status) => {
+    const { client } = answering(() => new Response('error code: 1033', { status }));
+    for (const e of [await thrown(client.get('a')), await thrown(client.head('a'))]) {
+      expect(e.message).toBe(`The storage cannot be reached (its address answered ${status}). The tunnel, or the NAS or server in front of it, is probably down. Nothing is wrong with the key.`);
+      expect(e.message).not.toContain('without a reason');
+    }
+    expect(await thrown(client.get('a'))).toMatchObject({ answered: status });
+    expect(await thrown(client.head('a'))).toMatchObject({ status, code: `HTTP${status}` });
+    const answer = await probe(() => new Response('', { status }));
+    expect(answer).toMatchObject({ ok: false, refused: false });
+    expect(answer.error).toContain('cannot be reached');
   });
 
   it('answering 404 is not "gone" for a download or a delete, where S3 names the key', async () => {
