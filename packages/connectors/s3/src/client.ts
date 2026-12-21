@@ -73,10 +73,22 @@ export class EgressRefusedError extends Error {
  * key, and carries the HTTP status as `answered` so the platform does not take it for the storage's.
  */
 export class NotStorageError extends Error {
-  constructor(readonly answered: number, message = `The answer (${answered}) did not come from the storage but from something in front of it, such as a proxy, tunnel or firewall. Check that, and that the endpoint is the S3 address. This says nothing about the key.`) {
+  constructor(readonly answered: number, message = unreachableText(answered) ?? `The answer (${answered}) did not come from the storage but from something in front of it, such as a proxy, tunnel or firewall. Check that, and that the endpoint is the S3 address. This says nothing about the key.`) {
     super(message);
     this.name = 'NotStorageError';
   }
+}
+
+/**
+ * The statuses a gateway or tunnel answers when it cannot reach what sits behind it: 502 and 504 from
+ * any proxy, 521–523 and 530 from Cloudflare (origin down, refused, unreachable, or the tunnel gone).
+ */
+const UNREACHABLE = new Set([502, 504, 521, 522, 523, 530]);
+/** Plain words for those answers, or null for any other status. */
+export function unreachableText(status: number): string | null {
+  return UNREACHABLE.has(status)
+    ? `The storage cannot be reached (its address answered ${status}). The tunnel, or the NAS or server in front of it, is probably down. Nothing is wrong with the key.`
+    : null;
 }
 
 /** The codes that say the credential or the bucket is wrong, not that the request was unlucky. */
@@ -246,7 +258,7 @@ export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?:
       if (refused !== asked) return new NotStorageError(res.status, `${asked} sent Canopy on to ${refused}, so something in front of the storage, such as a login page, answered instead of it. This says nothing about the key.`);
       return new EgressRefusedError(asked, res.status);
     }
-    if (method === 'HEAD') return new S3Error(res.status, `HTTP${res.status}`, `The storage’s address answered ${res.status} without a reason.`);
+    if (method === 'HEAD') return new S3Error(res.status, `HTTP${res.status}`, unreachableText(res.status) ?? `The storage’s address answered ${res.status} without a reason.`);
     return s3ErrorOf(res.status, body)
       // A create-only write's 412 is the answer itself, whether or not a body explains it.
       ?? (res.status === 412 ? new S3Error(412, 'PreconditionFailed', 'The storage answered 412 (PreconditionFailed).') : new NotStorageError(res.status));
