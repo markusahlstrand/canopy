@@ -266,6 +266,65 @@ describe('what a strict client may refuse in the tool list', () => {
   });
 });
 
+/**
+ * What a connector client (claude.ai, ChatGPT, …) decides from the list: which tools it offers and
+ * which it groups as read-only (`readOnlyHint`) or asks before running. Writes must be listed as
+ * writes, to every client alike: nothing here may depend on who the client says it is.
+ */
+describe('what a connector client is told it may do', () => {
+  type Listed = { name: string; annotations: { readOnlyHint: boolean; destructiveHint: boolean } };
+  const JSON_BEARER = { 'content-type': 'application/json', authorization: 'Bearer ada' };
+  const listFor = async (clientName: string, version: string) => {
+    const h = harness();
+    const headers = { ...JSON_BEARER, 'mcp-protocol-version': version };
+    const hello = await h.rpc('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: clientName, version: '1' } }, headers);
+    expect(hello.status).toBe(200);
+    const res = await h.rpc('tools/list', undefined, headers);
+    return ((await res.json()) as { result: { tools: Listed[] } }).result.tools;
+  };
+
+  it('lists the same tools with the same hints whichever client asks, on every version it may speak', async () => {
+    const reference = await listFor('test', '2025-06-18');
+    for (const client of ['claude-ai', 'openai-mcp', 'ChatGPT', 'Claude Code']) {
+      for (const version of ['2025-06-18', '2025-11-25', '2025-03-26']) {
+        expect(await listFor(client, version), `${client} on ${version}`).toEqual(reference);
+      }
+    }
+  });
+
+  it('marks the writes an assistant is asked for most as writes, and lists them', async () => {
+    const byName = new Map((await listFor('test', '2025-06-18')).map((t) => [t.name, t]));
+    const writes = ['drive_create-folder', 'drive_upload-file', 'drive_create-upload-link', 'drive_move-file', 'drive_rename-file',
+      'drive_trash-file', 'drive_create-task', 'drive_update-task', 'drive_save-flow', 'drive_run-flow'];
+    for (const name of writes) {
+      expect(byName.get(name)?.annotations.readOnlyHint, name).toBe(false);
+    }
+    for (const name of ['drive_list-spaces', 'drive_search-memory', 'drive_list-folder', 'drive_get-file', 'drive_list-flows']) {
+      expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+    }
+  });
+
+  it('never calls a tool read-only that is not a read', async () => {
+    const declared = { ...driveOperations } as Record<string, { http?: { method: string }; mcp?: unknown }>;
+    let checked = 0;
+    for (const t of await listFor('test', '2025-06-18')) {
+      const method = declared[`drive/${t.name.slice('drive_'.length)}`]?.http?.method;
+      if (!method) continue;
+      checked++;
+      expect(t.annotations.readOnlyHint, t.name).toBe(method === 'GET');
+      if (method === 'DELETE') expect(t.annotations.destructiveHint, t.name).toBe(true);
+    }
+    expect(checked).toBeGreaterThan(80);
+  });
+
+  it('points its sign-in challenge at metadata naming this endpoint as the resource (RFC 9728 §3.3)', async () => {
+    const h = harness();
+    const challenge = (await h.rpc('tools/list', undefined, { 'content-type': 'application/json' })).headers.get('www-authenticate') ?? '';
+    const where = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
+    expect(where).toBe('http://localhost/.well-known/oauth-protected-resource/api/mcp');
+  });
+});
+
 describe('a client on 2025-11-25 is served as on 2025-06-18 (substrat#4841)', () => {
   const answer = async (res: Response) => ({ status: res.status, headers: [...res.headers], body: await res.text() });
 
