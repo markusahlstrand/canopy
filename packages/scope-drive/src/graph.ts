@@ -901,7 +901,7 @@ function rekeyAliases(ctx: OperationContext, keep: string, from: string[], merge
  * Bind an accepted reading to the fact one of whose confirmed wordings it is, in its employer
  * context: applying a decision a person already made, never choosing a title. Its decision stays.
  */
-function bindThroughAlias(ctx: OperationContext, c: ClaimRow, change: string, now: string) {
+function bindThroughAlias(ctx: OperationContext, c: ClaimRow, change: string, now: string, how: Meaning['how'] = 'merge') {
   if (c.subject_type !== 'entity' || c.status !== 'accepted' || !allowsAliases(c.predicate)) return undefined;
   const own = factKey(ctx, c), employer = employerId(ctx, c);
   // A fact with confirmed wordings of its own is never folded into another: no chains, no cycles.
@@ -916,7 +916,7 @@ function bindThroughAlias(ctx: OperationContext, c: ClaimRow, change: string, no
     const alias = factWordings(ctx, c, key, employer).get(own);
     if (!alias) continue;
     const before = meaningOf(ctx, c.id);
-    setMeaning(ctx, c.id, { fact_key: key, fact_text: shownValue(ctx, claims), alias_id: alias, how: 'merge', actor: ctx.principal, recorded_at: now, change_id: change });
+    setMeaning(ctx, c.id, { fact_key: key, fact_text: shownValue(ctx, claims), alias_id: alias, how, actor: ctx.principal, recorded_at: now, change_id: change });
     // Ids only, like the rest of the merge log: no wording is copied into it.
     return { claimId: c.id, aliasId: alias, before: before && { aliasId: before.alias_id, how: before.how, changeId: before.change_id } };
   }
@@ -1657,6 +1657,8 @@ export const graphHandlers = {
       // A statement accepted about an entity makes the entity real.
       const ids = [row.subject_type === 'entity' ? row.subject_id : null, row.object_entity_id].filter((id): id is string => !!id);
       for (const id of ids) ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [id]);
+      // A reading in a confirmed wording of the current fact is accepted as a source of that fact.
+      if (decision === 'accept') bindThroughAlias(ctx, { ...row, status: 'accepted' }, ulid(), now, 'person');
       if (decision === 'same') {
         // The current value stays as it is. The wording becomes an alias of that one fact, and the reading a source of it.
         const fact = sameAs.get(claimId)!;

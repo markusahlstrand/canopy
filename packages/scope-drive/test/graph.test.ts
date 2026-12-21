@@ -2999,6 +2999,11 @@ describe('same meaning', () => {
     const waiting = await w.claim(copy);
     expect(waiting).toMatchObject({ status: 'suggested', decidedBy: null, matchesCurrent: true, replaces: [] });
     expect(waiting.factValue).toBeUndefined();
+    // A person accepting it files it as a source of the fact, through the confirmed wording.
+    await w.decide(copy.fileId, [copy.id], 'accept');
+    const alias = w.db.prepare('SELECT id FROM graph_fact_aliases').get() as { id: string };
+    expect(await w.claim(copy)).toMatchObject({ status: 'accepted', factValue: 'Administrador Unico' });
+    expect(w.meaning(copy.id)).toMatchObject({ fact_key: 'administrador unico', alias_id: alias.id, how: 'person' });
   });
 
   it('"This is not true" on the fact also rejects the readings in a confirmed wording', async () => {
