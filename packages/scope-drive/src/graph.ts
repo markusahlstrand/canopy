@@ -1507,6 +1507,8 @@ export const graphHandlers = {
           a.object_value === c.object_value && meaningOf(ctx, a.id));
         const bound = anchor && allowsAliases(c.predicate) ? meaningOf(ctx, anchor.id) : null;
         const safe = affectsTitle(c.predicate) ? titleGuard(ctx,[c]) : undefined;
+        // The undo snapshot is taken before anything is written, so undo leaves the copy unbound.
+        const before = withMeaning(ctx, c);
         ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by=?, decided_at=? WHERE id=?",
           [bound ? 'auto:same' : 'auto:matched', now, c.id]);
         if (bound) setMeaning(ctx, c.id, { ...bound, how: 'auto', actor: ctx.principal, recorded_at: now });
@@ -1516,7 +1518,7 @@ export const graphHandlers = {
             [c.decided_by,c.decided_at,c.id]);
           continue;
         }
-        journal(ctx, 'match', new Map([[c.id, withMeaning(ctx, c)]]));
+        journal(ctx, 'match', new Map([[c.id, before]]));
       }
       if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now);
     }

@@ -2881,6 +2881,30 @@ describe('fact keys (same meaning)', () => {
     expect(w.meaning(waiting.id)).toBeUndefined();
   });
 
+  it('undoing an exact copy filed with a bound reading leaves it waiting and unbound', async () => {
+    const w = await setup(null);
+    const first = await w.add('Administrador Unico', '2021-03-02');
+    // Two documents in the same spelling, filed when the title is accepted, then both sent back to waiting.
+    const a = await w.add('ADMINISTRADOR ÚNICO', '2025-06-30');
+    const b = await w.add('ADMINISTRADOR ÚNICO', '2025-07-01');
+    await w.decide(first.fileId, [first.id], 'accept');
+    for (const c of [a, b]) {
+      const row = (await w.claims(c.fileId)).find(x => x.id === c.id)!;
+      await w.human.invoke('drive/correct-graph-fact', { fileId: c.fileId, edit: { action: 'undo', groupId: row.matchUndoId } });
+    }
+    expect([w.meaning(a.id), w.meaning(b.id)]).toEqual([undefined, undefined]);
+    // One is bound to the fact, the way a person's "Same meaning" leaves it, and a person accepts it;
+    // the other is its exact copy and is filed with the same meaning.
+    w.database().prepare(`INSERT INTO graph_claim_meaning (claim_id, fact_key, fact_text, alias_id, how, actor, recorded_at, change_id)
+      VALUES (?, 'administrador unico', 'Administrador Unico', NULL, 'person', 'p', '2026-01-01', 'c')`).run(a.id);
+    await w.decide(a.fileId, [a.id], 'accept');
+    const copy = (await w.claims(b.fileId)).find(c => c.id === b.id)!;
+    expect(copy).toMatchObject({ status: 'accepted', decidedBy: 'auto:same', matchUndoId: expect.any(String) });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: b.fileId, edit: { action: 'undo', groupId: copy.matchUndoId } });
+    expect((await w.claims(b.fileId)).find(c => c.id === b.id)).toMatchObject({ status: 'suggested' });
+    expect(w.meaning(b.id)).toBeUndefined();
+  });
+
   it('files an older spelling of an earlier title as earlier, and a newer one as a change (Q7)', async () => {
     const w = await setup('CEO', '2024-01-01');
     const old = await w.add('Administrador Unico', '2021-03-02');
