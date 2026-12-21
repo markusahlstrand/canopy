@@ -131,9 +131,22 @@ describe('rclone serve s3 before 1.76: a folder kept as an empty file of its nam
       if ((init as { method?: string } | undefined)?.method === 'PUT' && url.endsWith('/New/')) w.s3.put('New', '');
       return res;
     });
-    expect((await w.mkdir('New').then(() => undefined, (e: Error) => e))?.message).toContain("The empty file 'New' is still in the bucket");
+    expect((await w.mkdir('New').then(() => undefined, (e: Error) => e))?.message).toContain("The empty file 'New' is still in the bucket: Canopy could not make sure it was removing only its own");
     expect(w.asked('DELETE')).toEqual([]);
     expect(w.s3.objects.has('New')).toBe(true);
+  });
+
+  it.each([
+    ['gives no ETag to make the delete conditional on', (w: Awaited<ReturnType<typeof world>>) => { w.s3.etags = false; }],
+    ['refuses the condition on a delete', (w: Awaited<ReturnType<typeof world>>) => { w.s3.conditions = 'reject'; }],
+  ])('leaves its own empty file where the storage %s, and never deletes without one', async (_, server) => {
+    const w = await world();
+    w.s3.onDisk = true;
+    w.s3.foldersAsFiles = true;
+    server(w);
+    expect((await w.mkdir('New').then(() => undefined, (e: Error) => e))?.message).toContain("The empty file 'New' is still in the bucket");
+    expect(w.s3.objects.has('New')).toBe(true);
+    expect(w.asked('DELETE').length).toBeLessThanOrEqual(1);
   });
 
   it('still refuses a folder over a file of its name, which such a server would empty', async () => {

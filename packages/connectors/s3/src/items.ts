@@ -257,6 +257,23 @@ async function ownEmptyFile(io: Io, key: string, tag: string) {
 }
 
 /**
+ * Delete this write's own empty object, on the condition that it is still the version just looked at;
+ * never without one. False when that can't be asked (no ETag) or the storage would not take it. A
+ * storage that ignores the condition (rclone before 1.76 does, as for every delete there) leaves the
+ * one request between the look and the delete.
+ */
+async function removeOwn(io: Io, key: string, etag: string): Promise<boolean> {
+  if (!etag) return false;
+  try {
+    await io.client.delete(key, etag);
+    return true;
+  } catch (e) {
+    if (onCondition(e)) return false;
+    throw e;
+  }
+}
+
+/**
  * Nothing is listed under the folder just made. Some storages write a `name/` marker as an empty file
  * called `name` (rclone `serve s3` before 1.76 does), and then nothing can be put in the folder. The
  * folder is refused, and that file is taken away again when it is known to be this write's own.
@@ -266,11 +283,9 @@ async function refuseFolderKeptAsFile(io: Io, key: string, path: string, tag: st
   // A storage that lists a new marker late: the folder is there all the same.
   if (!file || file.size !== 0) return;
   const own = await ownEmptyFile(io, file.key, tag);
-  if (own) {
-    await remove(io, file.key, own);
-    await noteGone(io, [{ ...file, etag: own.etag || file.etag }]);
-  }
-  const left = own ? '' : ` The empty file '${path}' is still in the bucket: Canopy could not tell it was its own, so it was not removed.`;
+  const removed = !!own && (await removeOwn(io, file.key, own.etag));
+  if (removed) await noteGone(io, [{ ...file, etag: own!.etag }]);
+  const left = removed ? '' : ` The empty file '${path}' is still in the bucket: Canopy could not make sure it was removing only its own, so it left it.`;
   throw new ConnectorRefusal(`The storage saved the folder '${path}' as an empty file, so nothing could be put in it, and it was not made. rclone serve s3 before version 1.76 does this: update rclone on the server, then make the folder again.${left}`);
 }
 
