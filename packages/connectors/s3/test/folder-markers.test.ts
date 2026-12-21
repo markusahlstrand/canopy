@@ -83,7 +83,7 @@ describe('a folder made in Canopy is kept in Canopy only, until a file is put in
     expect(w.held()).toEqual({ 'A/': 'B/A2', 'A/Inner/': 'B/A2/Inner', 'B/': 'B' });
     await w.remove('folder', 'B');
     expect(w.held()).toEqual({});
-    expect(w.s3.calls.filter((c) => c.method !== 'GET')).toEqual([]);
+    expect(w.s3.calls.filter((c) => !['GET', 'HEAD'].includes(c.method))).toEqual([]);
     await w.sweepAll();
     expect(w.held()).toEqual({});
   });
@@ -413,5 +413,19 @@ describe('an empty folder Canopy made before, with a marker at the storage', () 
     w.later(TWIN_RECHECK_MS);
     await w.sweepAll();
     expect(Object.values(w.held())).toEqual(['New']);
+  });
+});
+
+describe('an empty kept folder moved onto a name the storage has and the space has not read', () => {
+  it.each([
+    ['a folder', 'Reports/r.pdf', /'Reports' already exists/],
+    ['a file', 'Reports', /A file called 'Reports' already exists/],
+  ])('is refused when the storage has %s of that name', async (_, key, message) => {
+    const w = await world();
+    await w.mkdir('A');
+    w.s3.put(key, 'theirs');
+    const e = await w.failed(w.move('folder', 'A', 'Reports'));
+    expect(e?.message).toMatch(message);
+    expect(w.held()).toEqual({ 'A/': 'A' });
   });
 });

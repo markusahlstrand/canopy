@@ -572,6 +572,10 @@ async function moveFolder(io: Io, from: string, to: string): Promise<S3DispatchR
   const kept = await emptyKept(io, srcPrefix);
   if (kept) {
     if (await stateOf(io, dstPrefix)) throw new NameTaken(`'${to}' already exists in the bucket`);
+    // What the storage has there and the space has not read yet takes the name too, as for a new folder.
+    const file = await objectAt(io, dstPrefix.slice(0, -1));
+    if (file && file.size > 0) throw new NameTaken(`A file called '${to}' already exists in the bucket`);
+    if ((await io.client.list({ prefix: dstPrefix, maxKeys: 1 })).objects.length) throw new NameTaken(`'${to}' already exists in the bucket`);
     await removeTwins(io, kept);
     // Noted as any move is, so that this request delivered again is known to be done.
     await recordMoves(io, kept.map(({ key, entry }) => ({ ...(key === srcPrefix ? { from: key } : {}), to: target(key), itemId: entry.itemId })), kept.map(({ key }) => key));
