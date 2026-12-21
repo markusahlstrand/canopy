@@ -3258,8 +3258,8 @@ describe('same meaning across a merge', () => {
       const current = await add(person, 'Administrador Unico', '2021-03-02');
       await accept(current);
       const wording = await add(person, 'Administrador', '2025-06-30');
-      await same(wording);
-      return { current, wording };
+      const { undoId } = await same(wording) as { undoId: string };
+      return { current, wording, undoId };
     };
     return { ...w, db, add, accept, same, id, merge, aliases, logged, claim, withWording };
   }
@@ -3274,6 +3274,21 @@ describe('same meaning across a merge', () => {
     expect(await w.claim(b)).toMatchObject({ status: 'accepted', decidedBy, factValue: 'Administrador Unico' });
     expect(w.db.prepare('SELECT how, fact_key FROM graph_claim_meaning WHERE claim_id=?').get(b.id)).toEqual({ how: 'merge', fact_key: 'administrador unico' });
     expect(w.logged()).toMatchObject({ rekeyed: [], bound: [{ claimId: b.id, before: null }] });
+  });
+
+  it('keeps the wording a merged reading is bound through when the confirmation is undone', async () => {
+    const w = await setup();
+    const a = await w.withWording('Lars Field');
+    const b = await w.add('Lars M. Field', 'Administrador', '2024-01-01');
+    await w.accept(b);
+    await w.merge(a.current, b);
+    const [alias] = w.aliases();
+    await w.human.invoke('drive/correct-graph-fact', { fileId: a.wording.fileId, edit: { action: 'undo', groupId: a.undoId } });
+    expect(await w.claim(a.wording)).toMatchObject({ status: 'suggested' });
+    // The merged reading still counts as the title through that wording, so the wording stays, visible and live.
+    expect(w.aliases()).toEqual([expect.objectContaining({ id: alias!.id, revoked_at: null })]);
+    expect(await w.claim(b)).toMatchObject({ status: 'accepted', factValue: 'Administrador Unico' });
+    expect(w.db.prepare('SELECT how, alias_id FROM graph_claim_meaning WHERE claim_id=?').get(b.id)).toEqual({ how: 'merge', alias_id: alias!.id });
   });
 
   it('re-keys the merged person’s wordings and files the kept person’s waiting suggestion as the same fact', async () => {

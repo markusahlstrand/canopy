@@ -850,12 +850,14 @@ const formerValue = (row: ClaimRow) => row.status === 'superseded' && !!row.deci
 function undoSame(ctx: OperationContext, change: string) {
   const aliases: string[] = [];
   for (const { id } of ctx.sql.query<{ id: string }>('SELECT id FROM graph_fact_aliases WHERE change_id=? AND revoked_at IS NULL', [change])) {
-    // Another person's "Same meaning" that still stands carries the wording on: it becomes theirs to undo.
-    const other = ctx.sql.query<{ change_id: string }>(`SELECT m.change_id FROM graph_claim_meaning m JOIN graph_claims c ON c.id = m.claim_id
-      WHERE m.alias_id=? AND m.how='person' AND m.change_id<>? AND c.status='accepted' AND c.decided_by LIKE 'same:%'
-      ORDER BY m.recorded_at, m.claim_id LIMIT 1`, [id, change])[0];
-    if (other) ctx.sql.exec('UPDATE graph_fact_aliases SET change_id=? WHERE id=?', [other.change_id, id]);
-    else aliases.push(id);
+    // An accepted reading that a person or a merge bound through the wording still counts as the fact
+    // through it, so the wording stays. Another "Same meaning" that stands takes it over, to undo later.
+    const carriers = ctx.sql.query<{ change_id: string; same: number }>(`SELECT m.change_id, c.decided_by LIKE 'same:%' AS same
+      FROM graph_claim_meaning m JOIN graph_claims c ON c.id = m.claim_id
+      WHERE m.alias_id=? AND m.how IN ('person','merge') AND m.change_id<>? AND c.status='accepted'
+      ORDER BY same DESC, m.recorded_at, m.claim_id`, [id, change]);
+    if (!carriers.length) { aliases.push(id); continue; }
+    if (carriers[0]!.same) ctx.sql.exec('UPDATE graph_fact_aliases SET change_id=? WHERE id=?', [carriers[0]!.change_id, id]);
   }
   if (!aliases.length) return;
   const now = ctx.now();
