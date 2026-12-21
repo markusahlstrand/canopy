@@ -4,6 +4,7 @@ import { useSources, type Space } from '../data';
 import { navigate } from '../route';
 import { Empty, Pending } from '../ui';
 import { looksOf } from './space-changes';
+import { CreateSpace } from './create-space';
 import { SpaceIcon } from './space-icon';
 
 export const spaceHref = (slug: string) => '/v2/settings/spaces/' + encodeURIComponent(slug);
@@ -22,6 +23,7 @@ export default function Spaces({ visible }: { visible: Space[] }) {
   const sources = useSources(visible);
   return (
     <section aria-label="Spaces">
+      <CreateSpace />
       <Pending of={sources} empty={sources.every((s) => !s.data)} as="rows" rows={Math.min(visible.length, 4)}>
         Loading your spaces…
       </Pending>

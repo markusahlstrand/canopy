@@ -449,3 +449,93 @@
     font-weight: var(--wa-font-weight-action);
   }
 }
+
+/* Create space: the button and what follows it above the list, and the dialog's own form. */
+.settings-page .spaces-head {
+  display: grid;
+  gap: var(--wa-space-s);
+  &:empty {
+    display: none;
+  }
+  margin-bottom: var(--wa-space-m);
+  .head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--wa-space-s) var(--wa-space-m);
+  }
+  .head-actions .muted {
+    margin: 0;
+  }
+}
+.settings-page .create-space {
+  display: grid;
+  gap: var(--wa-space-m);
+  min-width: 0;
+  p,
+  ol {
+    margin: 0;
+  }
+  ol {
+    padding-inline-start: 1.2rem;
+    display: grid;
+    gap: var(--wa-space-2xs);
+  }
+  .muted {
+    margin: 0;
+  }
+  .storage {
+    display: grid;
+    gap: var(--wa-space-xs);
+    margin: 0;
+  }
+  .storage label {
+    position: relative;
+    display: block;
+    padding: 10px 12px;
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-m);
+    cursor: pointer;
+  }
+  .storage label[data-checked] {
+    border-color: var(--wa-color-brand-border-loud);
+    background: var(--wa-color-brand-fill-quiet);
+  }
+  .storage label:has(:focus-visible) {
+    outline: 2px solid var(--wa-color-focus);
+    outline-offset: 2px;
+  }
+  .storage input {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .storage strong,
+  .storage small {
+    display: block;
+  }
+  .storage small {
+    color: var(--wa-color-text-quiet);
+  }
+  .login {
+    display: grid;
+    gap: var(--wa-space-s);
+    padding: var(--wa-space-s) var(--wa-space-m) var(--wa-space-m);
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-m);
+  }
+  .status {
+    display: grid;
+    gap: var(--wa-space-xs);
+    justify-items: start;
+    &:empty {
+      display: none;
+    }
+  }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--wa-space-xs);
+  }
+}

@@ -1,7 +1,6 @@
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 import { ApiError, deleteSite, getSpaceSettings, listSites, updateSpaceSettings, whoami } from '../../api';
-import { SPACE_COLORS, SPACE_ICONS } from '../../../../src/space-settings';
 import { spaceLink } from '../../space-navigation';
 import { holdReload } from '../../updated';
 import { AllSpaces, reads, SpaceList, useActive, useReads, useSources, type Space } from '../data';
@@ -9,16 +8,14 @@ import { SpaceSource } from '../connections/source';
 import { navigate } from '../route';
 import { Confirm, Loading, ReadError, SectionLink } from '../ui';
 import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './space-changes';
-import { SPACE_GLYPHS, SpaceIcon } from './space-icon';
+import { LookPicks } from './look-picks';
+import { SpaceIcon } from './space-icon';
 import '../connections/style.css';
 
 /** An edit not saved yet: what the person saw when they began, and what they have now. */
 export type Draft = { base: Looks; mine: Looks; error?: string };
 export type Drafts = Record<string, Draft>;
 
-const COLOR_NAMES: Record<string, string> = {
-  '#3b82f6': 'Blue', '#10b981': 'Green', '#f59e0b': 'Amber', '#ef4444': 'Red', '#8b5cf6': 'Violet', '#64748b': 'Grey',
-};
 const GONE = 'This space isn’t there any more. Someone may have deleted it.';
 function why(error: unknown) {
   if (!(error instanceof ApiError)) return error instanceof Error && error.message ? error.message : 'Could not reach Canopy. Try again.';
@@ -189,37 +186,7 @@ function Name({ space, draft, setDrafts, saves }: { space: Space; draft?: Draft;
         disabled={busy}
         onInput={(e: Event) => edit({ name: (e.currentTarget as HTMLInputElement).value })}
       />
-      <fieldset disabled={busy}>
-        <legend>Icon</legend>
-        <div className="picks">
-          {SPACE_ICONS.map((icon) => {
-            const Glyph = SPACE_GLYPHS[icon];
-            return (
-              <label key={icon} title={icon}>
-                <input type="radio" name={'icon-' + slug} value={icon} checked={shown.icon === icon} onChange={() => edit({ icon })} />
-                <span>
-                  <Glyph size={20} aria-hidden />
-                  <span className="wa-visually-hidden">{icon}</span>
-                </span>
-              </label>
-            );
-          })}
-        </div>
-      </fieldset>
-      <fieldset disabled={busy}>
-        <legend>Color</legend>
-        <div className="picks">
-          {SPACE_COLORS.map((color) => (
-            <label key={color} title={COLOR_NAMES[color]}>
-              <input type="radio" name={'color-' + slug} value={color} checked={shown.color === color} onChange={() => edit({ color })} />
-              <span>
-                <span className="swatch" style={{ background: color }} />
-                <span className="wa-visually-hidden">{COLOR_NAMES[color]}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-      </fieldset>
+      <LookPicks id={slug} icon={shown.icon} color={shown.color} disabled={busy} onIcon={(icon) => edit({ icon })} onColor={(color) => edit({ color })} />
       {error && <p role="alert">{error}</p>}
       <p role="status">{busy ? 'Saving…' : said}</p>
       {draft && (

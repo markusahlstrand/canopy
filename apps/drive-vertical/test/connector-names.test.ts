@@ -33,7 +33,9 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/app/src/api.ts': ['qonto s3', 2],
   'apps/drive-vertical/app/src/source-login.ts': ['qonto', 1],
   'apps/drive-vertical/app/src/source-settings.tsx': ['a3doc qonto s3', 7],
-  'apps/drive-vertical/app/src/create-space-dialog.tsx': ['a3doc qonto s3', 0],
+  'apps/drive-vertical/app/src/create-space-dialog.tsx': ['a3doc s3', 0],
+  // The choices a new space can start on: one entry each, drawn by the v1 and v2 dialogs alike.
+  'apps/drive-vertical/app/src/create-space-flow.ts': ['a3doc qonto s3', 0],
   'apps/drive-vertical/app/src/v2/connections/setup.tsx': ['a3doc qonto s3', 8],
   'apps/drive-vertical/app/src/v2/connections/source.tsx': ['a3doc qonto', 7],
   'apps/drive-vertical/app/src/v2/connections/change.ts': ['a3doc', 1],

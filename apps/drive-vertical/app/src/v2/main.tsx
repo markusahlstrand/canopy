@@ -155,6 +155,11 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
     return {
       change,
       drop,
+      add: (site: Space['site']) => {
+        setSpaces((list) => (list.some((s) => s.site.slug === site.slug) ? list : [...list, new Space(site)]));
+        // A filter may not show it, and it is what the person just made.
+        setFilter('All');
+      },
       remove: async (slug: string, principal?: string) => {
         drop(slug);
         const who = await readerOf(slug, principal);
