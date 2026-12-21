@@ -236,10 +236,25 @@ async function makeFolder(io: Io, path: string): Promise<boolean> {
     // Already there is what was asked for.
     if (!(e instanceof S3Error && e.status === 412)) throw e;
   }
+  await refuseFolderKeptAsFile(io, key, path);
   await noteGone(io, [], [key]);
   const held = await stateOf(io, key);
   await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io) });
   return existed;
+}
+
+/**
+ * Some storages write a `name/` marker as an empty file called `name` (rclone `serve s3` before 1.76
+ * does), and then nothing can be put in the folder. That empty file is this write's own, since the
+ * name was free a moment before, so it is taken away again and the folder refused.
+ */
+async function refuseFolderKeptAsFile(io: Io, key: string, path: string) {
+  if ((await io.client.list({ prefix: key, maxKeys: 1 })).objects.length) return;
+  const file = await listedObject(io, key.slice(0, -1));
+  if (!file || file.size !== 0) return;
+  await remove(io, file.key, file);
+  await noteGone(io, [file]);
+  throw new ConnectorRefusal(`The storage saved the folder '${path}' as an empty file, so nothing could be put in it, and it was not made. rclone serve s3 before version 1.76 does this: update rclone on the server, then make the folder again`);
 }
 
 // ── delete ───────────────────────────────────────────────────────────────────

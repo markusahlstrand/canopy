@@ -27,6 +27,13 @@ export class FakeS3 {
   failing: string[] = [];
   /** Objects are files on a disk: a key can't be both an object and a folder. */
   onDisk = false;
+  /**
+   * rclone `serve s3` before 1.76: a `name/` marker is written as an empty file `name` (HEAD and GET of
+   * `name/` answer for it), and `If-None-Match` on a PUT is ignored. Set with {@link onDisk}.
+   */
+  foldersAsFiles = false;
+  /** rclone `serve s3` 1.76: a folder's `name/` marker is listed only while nothing else is in the folder. */
+  markersWhileEmpty = false;
   /** Names are told apart without regard to case. */
   foldsCase = false;
   /** Milliseconds its clock is ahead of the real one, and whether dates are real at all. */
@@ -105,7 +112,7 @@ export class FakeS3 {
     const headers = init.headers ?? {};
     const [, bucket, ...rest] = url.pathname.split('/');
     const asked = rest.length ? rest.map(decodeURIComponent).join('/') : null;
-    const key = asked && this.named(asked);
+    const key = asked && this.named(this.foldersAsFiles ? asked.replace(/\/$/, '') : asked);
     this.calls.push({ method, key: key || null, ...(headers.range || this.looking ? { look: true as const } : {}) });
     this.hosts.push(url.host);
     const fault = this.faults.findIndex((f) => f(method, key || null));
@@ -158,7 +165,7 @@ export class FakeS3 {
         this.objects.set(key, { ...src, etag, ...(this.realDates ? { modified: new Date(Date.now() + this.ahead).toISOString() } : {}) });
         return new Response(`<CopyObjectResult>${this.etags ? `<ETag>&quot;${etag}&quot;</ETag>` : ''}</CopyObjectResult>`, { status: 200 });
       }
-      if (headers['if-none-match'] === '*' && obj) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
+      if (headers['if-none-match'] === '*' && obj && !this.foldersAsFiles) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
       if (this.ifMatch && headers['if-match'] && headers['if-match'] !== `"${obj?.etag}"`) return new Response('<Error><Code>PreconditionFailed</Code></Error>', { status: 412 });
       const meta: Record<string, string> = {};
       for (const [k, v] of Object.entries(headers)) if (k.startsWith('x-amz-meta-')) meta[k.slice(11)] = v;
@@ -176,7 +183,8 @@ export class FakeS3 {
     // With a delimiter, everything below the next one collapses into its common prefix, as S3 does.
     const entries = new Map<string, boolean>();
     const objects = this.cached?.objects ?? this.objects;
-    for (const k of [...objects.keys()].filter((k) => k.startsWith(prefix)).sort()) {
+    const shown = (k: string) => !(this.markersWhileEmpty && k.endsWith('/') && [...objects.keys()].some((o) => o !== k && o.startsWith(k)));
+    for (const k of [...objects.keys()].filter((k) => k.startsWith(prefix) && shown(k)).sort()) {
       const cut = delimiter ? k.indexOf(delimiter, prefix.length) : -1;
       if (cut >= 0) entries.set(k.slice(0, cut + 1), true);
       else entries.set(k, false);
