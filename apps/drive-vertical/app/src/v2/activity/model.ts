@@ -64,11 +64,17 @@ export function useActivity(spaces: Space[], open: boolean) {
     }, [spaces]),
     () => spaces.map((s) => s.revision()).join(','),
   );
+  // A source's sending entry goes stale once its page stops asking, so the list is looked at again.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => setTick((n) => n + 1), 10_000);
+    return () => clearInterval(id);
+  }, []);
   const list = useMemo(() => {
     const runs = spaces.flatMap((space) => (lists[space.site.slug]?.runs ?? []).map((run) => runEntry(space, run)));
     return merge({ spaces, log: entries(), runs, source: sourceEntries() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spaces, lists, log, revisions]);
+  }, [spaces, lists, log, revisions, tick]);
 
   const [seen, setSeen] = useState(Date.now);
   const markSeen = useCallback(() => setSeen(Date.now()), []);

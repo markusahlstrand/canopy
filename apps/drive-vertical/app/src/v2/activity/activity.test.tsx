@@ -110,3 +110,15 @@ describe('the activity panel', () => {
     expect(closed).toBe(1);
   });
 });
+
+describe('a source that is no longer asked', () => {
+  it('stops showing what was sending, and keeps what failed', async () => {
+    const { setSource, sourceEntries, SOURCE_FRESH_MS } = await import('./log');
+    const home = space();
+    const at = new Date().toISOString();
+    const base = { id: 's', op: 'rename', kind: 'file', name: 'A.pdf', newName: 'B.pdf', at, error: null, waiting: false } as const;
+    setSource('home', [sourceEntry(home, { ...base, state: 'sending' }), sourceEntry(home, { ...base, id: 't', state: 'failed', error: 'No.' })]);
+    expect(sourceEntries().map((e) => e.state)).toEqual(['working', 'failed']);
+    expect(sourceEntries(Date.now() + SOURCE_FRESH_MS + 1000).map((e) => e.state)).toEqual(['failed']);
+  });
+});

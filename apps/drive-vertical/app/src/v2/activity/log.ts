@@ -75,14 +75,19 @@ export const subscribe = (fn: () => void) => {
 export const snapshot = () => version;
 export const entries = () => log;
 /** What a connected space's source is doing, as its documents last heard. Kept by space, so a space that says no more says nothing. */
-let sources = new Map<string, Entry[]>();
+let sources = new Map<string, { at: number; list: Entry[] }>();
+/** The documents page asks every few seconds while something is sending; a list older than this is no longer being kept up to date. */
+export const SOURCE_FRESH_MS = 20_000;
 export function setSource(slug: string, list: Entry[]) {
-  const before = JSON.stringify(sources.get(slug) ?? []);
-  if (before === JSON.stringify(list)) return;
-  sources = new Map(sources).set(slug, list);
-  emit();
+  const before = sources.get(slug);
+  // Told again unchanged: only the time moves, which needs no redraw.
+  const same = before && JSON.stringify(before.list) === JSON.stringify(list);
+  sources = new Map(sources).set(slug, { at: Date.now(), list });
+  if (!same) emit();
 }
-export const sourceEntries = () => [...sources.values()].flat();
+/** What is still sending is left out once nobody has asked for a while (the page that asks was left); what failed stays. */
+export const sourceEntries = (now = Date.now()) =>
+  [...sources.values()].flatMap(({ at, list }) => list.filter((e) => e.state !== 'working' || now - at <= SOURCE_FRESH_MS));
 /** For tests. */
 export function clearLog() {
   log = [];

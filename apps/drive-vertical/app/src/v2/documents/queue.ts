@@ -135,7 +135,10 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     this.space.emit();
   }
   /** It did not, or was called off. */
-  drop(id: string) {
+  drop(id: string, error?: string) {
+    const change = this.uploads.get(id);
+    // One that failed is told in the activity list; one called off is not.
+    if (change && error) record(this.space, { ...change, error }, 'failed');
     if (this.uploads.delete(id)) this.space.emit();
   }
 
