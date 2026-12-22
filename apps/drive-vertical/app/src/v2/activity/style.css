@@ -1,10 +1,7 @@
-/* The activity button: in the sidebar footer and in the top bar of a phone. */
+/* The activity button, in the top bar. */
 .activity-button {
   position: relative;
   cursor: pointer;
-  font: inherit;
-}
-.activity-button.compact {
   display: inline-grid;
   place-items: center;
   width: var(--canopy-touch);
@@ -15,7 +12,7 @@
   background: none;
   color: var(--wa-color-text-quiet);
 }
-.activity-button.compact:hover {
+.activity-button:hover {
   background: var(--wa-color-neutral-fill-normal);
   color: var(--wa-color-text-normal);
 }
@@ -36,21 +33,7 @@
   height: 9px;
   border-radius: 50%;
   background: var(--wa-color-danger-fill-loud);
-  box-shadow: 0 0 0 2px var(--wa-color-surface-lowered);
-}
-.activity-button.compact .dot {
   box-shadow: 0 0 0 2px var(--wa-color-surface-default);
-}
-.activity-button .count {
-  margin-left: auto;
-  min-width: 1.4em;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--wa-color-brand-fill-normal);
-  color: var(--wa-color-brand-on-normal);
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-align: center;
 }
 .spin {
   animation: activity-spin 1s linear infinite;
@@ -65,12 +48,6 @@
     animation-duration: 3s;
   }
 }
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
 /* The list: a panel on the right of a desktop, a sheet from the bottom on a phone. */
 dialog.activity-panel {
   position: fixed;

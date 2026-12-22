@@ -9,7 +9,7 @@
 }
 .doc-panel {
   position: sticky;
-  top: 0;
+  top: var(--canopy-top);
   z-index: 5;
   display: flex;
   flex-direction: column;
@@ -17,7 +17,7 @@
   box-sizing: border-box;
   width: var(--preview-w, 448px);
   max-width: calc(100vw - 560px);
-  height: 100dvh;
+  height: calc(100dvh - var(--canopy-top));
   background: var(--wa-color-surface-default);
   border-left: 1px solid var(--wa-color-surface-border);
   overflow-wrap: anywhere;
@@ -162,7 +162,7 @@
 }
 .split[data-full] > .doc-panel {
   position: fixed;
-  inset: 0 0 0 var(--canopy-sidebar, 15rem);
+  inset: var(--canopy-top) 0 0 var(--canopy-sidebar, 15rem);
   width: auto;
   max-width: none;
   height: auto;

@@ -6,15 +6,14 @@ const said = ({ working, failed }: Summary) =>
   [working ? `${working} in progress` : '', failed ? `${failed} failed` : ''].filter(Boolean).join(', ');
 
 /** Shows whether anything is going on, and opens the list. Spins while work is under way and flags a failure. */
-export function ActivityButton({ summary, onOpen, compact, slot }: { summary: Summary; onOpen: () => void; compact?: boolean; slot?: string }) {
+export function ActivityButton({ summary, onOpen }: { summary: Summary; onOpen: () => void }) {
   const { working, failed } = summary;
   const state = said(summary);
   const label = state ? `Activity: ${state}` : 'Activity';
   return (
     <button
       type="button"
-      slot={slot}
-      className={'activity-button' + (compact ? ' compact' : ' row quiet')}
+      className="activity-button"
       aria-label={label}
       aria-haspopup="dialog"
       title={label}
@@ -23,11 +22,9 @@ export function ActivityButton({ summary, onOpen, compact, slot }: { summary: Su
       onClick={onOpen}
     >
       <span className="glyph" aria-hidden>
-        {working ? <LoaderCircle size={compact ? 20 : 19} className="spin" /> : <Activity size={compact ? 20 : 19} />}
+        {working ? <LoaderCircle size={20} className="spin" /> : <Activity size={20} />}
         {failed > 0 && <span className="dot" />}
       </span>
-      {!compact && <span className="label">Activity</span>}
-      {!compact && working > 0 && <span className="count">{working > 99 ? '99+' : working}</span>}
     </button>
   );
 }

@@ -3,12 +3,13 @@ import type { HTMLAttributes } from 'react';
 import { ShellModel } from './shell-model';
 
 /**
- * Canopy's frame. From 941px a fixed sidebar (brand, scope switch, sections, footer) sits
- * beside the page. At 940px and below a top bar opens the same sidebar as a drawer.
+ * Canopy's frame: a top bar over the page, and the sidebar (brand, New, sections, spaces, footer).
+ * From 941px the sidebar is beside both. At 940px and below it is a drawer that the top bar opens,
+ * and the daily sections are tabs at the bottom of the screen.
  *
- * Slots: `brand` and `topbar` (the compact brand in the top bar), `topbar-end` (the buttons at its
- * end), `scope`, `navigation`,
- * `footer`, and the page as the default slot. A click on a link or on an element marked
+ * Slots: `brand`, `new`, `navigation`, `spaces` and `footer` in the sidebar; `topbar` (the compact
+ * brand, for the narrow one), `heading`, `search` and `topbar-end` in the top bar; `tabs` and `add` at
+ * the bottom of a narrow screen; and the page as the default slot. A click on a link or on an element marked
  * `data-closes-menu` inside the drawer closes it. Escape and the veil close it too. While
  * the drawer is open the top bar and the page are inert, so focus stays in the drawer. When
  * it closes, focus returns to the menu button unless the selection moved it elsewhere.
@@ -45,6 +46,7 @@ class AppShell extends LitElement {
     :host {
       display: grid;
       grid-template-columns: var(--canopy-sidebar, 15rem) minmax(0, 1fr);
+      grid-template-rows: auto 1fr;
       min-height: 100dvh;
       /* The tint and hairline continue below the sticky sidebar on long pages. */
       background: linear-gradient(
@@ -55,6 +57,7 @@ class AppShell extends LitElement {
       );
     }
     aside {
+      grid-row: 1 / span 2;
       position: sticky;
       top: 0;
       height: 100dvh;
@@ -70,7 +73,10 @@ class AppShell extends LitElement {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 26px 10px 14px;
+      min-height: var(--canopy-top, 4rem);
+      box-sizing: border-box;
+      margin-bottom: 10px;
+      padding: 0 10px;
     }
     nav {
       display: grid;
@@ -89,7 +95,34 @@ class AppShell extends LitElement {
     .frame {
       display: contents;
     }
-    .topbar,
+    /* The heading takes what it needs, search keeps to the middle, and the buttons stay whole. */
+    .topbar {
+      grid-column: 2;
+      position: sticky;
+      top: 0;
+      z-index: 9;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(10rem, 20rem) minmax(max-content, 1fr);
+      align-items: center;
+      gap: 14px;
+      box-sizing: border-box;
+      height: var(--canopy-top, 4rem);
+      padding: 0 16px 0 28px;
+      background: var(--wa-color-surface-default);
+      border-bottom: 1px solid var(--wa-color-surface-border);
+    }
+    .end {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 14px;
+    }
+    main {
+      grid-column: 2;
+    }
+    .menu,
+    slot[name='topbar'],
+    .tabs,
     .veil,
     .close {
       display: none;
@@ -133,16 +166,13 @@ class AppShell extends LitElement {
       }
       :host([collapsed]) .head {
         justify-content: center;
-        padding: 26px 0 14px;
-      }
-      :host([collapsed]) slot[name='scope'] {
-        display: none;
+        padding: 0;
       }
     }
-
-    @media (min-width: 941px) and (max-height: 780px) {
-      .head {
-        padding-top: 18px;
+    @media (min-width: 941px) and (max-width: 1240px) {
+      .topbar {
+        grid-template-columns: minmax(0, 1fr) minmax(9rem, 14rem) max-content;
+        padding-left: 4%;
       }
     }
     @media (max-width: 940px) {
@@ -150,19 +180,37 @@ class AppShell extends LitElement {
         display: block;
       }
       .topbar {
-        position: sticky;
-        top: 0;
-        z-index: 9;
-        display: grid;
         grid-template-columns: var(--canopy-touch, 2.25rem) 1fr auto;
-        align-items: center;
         gap: 8px;
-        padding: 7px 4%;
-        background: var(--wa-color-surface-default);
-        border-bottom: 1px solid var(--wa-color-surface-border);
+        padding: 0 4%;
       }
-      .topbar ::slotted([slot='topbar']) {
-        justify-self: center;
+      .menu {
+        display: inline-grid;
+      }
+      slot[name='topbar'] {
+        display: contents;
+      }
+      slot[name='heading'],
+      slot[name='search'] {
+        display: none;
+      }
+      .end {
+        gap: 2px;
+      }
+      .tabs {
+        display: block;
+        position: fixed;
+        inset: auto 0 0;
+        z-index: 9;
+        box-sizing: border-box;
+        height: var(--canopy-bottom, 4rem);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        background: var(--wa-color-surface-default);
+        border-top: 1px solid var(--wa-color-surface-border);
+      }
+      .open ~ .tabs,
+      .open ~ slot[name='add'] {
+        visibility: hidden;
       }
       aside {
         position: fixed;
@@ -192,7 +240,8 @@ class AppShell extends LitElement {
         display: inline-grid;
       }
       .head {
-        padding: 16px 4px 12px 10px;
+        margin-bottom: 4px;
+        padding: 0 4px 0 10px;
       }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -227,7 +276,7 @@ class AppShell extends LitElement {
     // Wait until the menu button is no longer inert. A selection that moved focus on purpose,
     // such as opening a panel, keeps it.
     void this.updateComplete.then(() => {
-      if (this.focusIsLost()) this.renderRoot.querySelector<HTMLElement>('.topbar button')?.focus();
+      if (this.focusIsLost()) this.renderRoot.querySelector<HTMLElement>('.menu')?.focus();
     });
   }
   private focusIsLost() {
@@ -236,7 +285,7 @@ class AppShell extends LitElement {
     if (active === this) return !!this.shadowRoot?.activeElement?.closest('aside');
     let child: Element | null = active;
     while (child && child.parentElement !== this) child = child.parentElement;
-    return ['brand', 'scope', 'navigation', 'footer'].includes(child?.slot ?? '');
+    return ['brand', 'new', 'navigation', 'spaces', 'footer'].includes(child?.slot ?? '');
   }
   private onAsideClick(e: Event) {
     const closes = e
@@ -249,13 +298,6 @@ class AppShell extends LitElement {
     const icon = (d: string) =>
       html`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d=${d} /></svg>`;
     return html`<div class=${open ? 'frame open' : 'frame'}>
-        <header class="topbar" ?inert=${open || this.covered}>
-          <button type="button" aria-label=${this.labels.menu} aria-expanded=${open} aria-controls="sidebar" @click=${this.open}>
-            ${icon('M4 7h16M4 12h16M4 17h16')}
-          </button>
-          <slot name="topbar"></slot>
-          <slot name="topbar-end"></slot>
-        </header>
         <div class="veil" @click=${() => this.close(true)}></div>
         <aside id="sidebar" tabindex="-1" ?inert=${this.covered} @click=${this.onAsideClick}>
           <div class="head">
@@ -264,13 +306,25 @@ class AppShell extends LitElement {
               ${icon('M6 6l12 12M18 6L6 18')}
             </button>
           </div>
-          <slot name="scope"></slot>
+          <slot name="new"></slot>
           <nav aria-label=${this.labels.sections}><slot name="navigation"></slot></nav>
+          <slot name="spaces"></slot>
           <div class="spacer"></div>
           <div class="footer"><slot name="footer"></slot></div>
         </aside>
+        <header class="topbar" ?inert=${open || this.covered}>
+          <button type="button" class="menu" aria-label=${this.labels.menu} aria-expanded=${open} aria-controls="sidebar" @click=${this.open}>
+            ${icon('M4 7h16M4 12h16M4 17h16')}
+          </button>
+          <slot name="topbar"></slot>
+          <slot name="heading"></slot>
+          <slot name="search"></slot>
+          <div class="end"><slot name="topbar-end"></slot></div>
+        </header>
       </div>
-      <main ?inert=${open}><slot></slot></main>`;
+      <main ?inert=${open}><slot></slot></main>
+      <div class="tabs" ?inert=${this.covered}><slot name="tabs"></slot></div>
+      <slot name="add"></slot>`;
   }
 }
 customElements.define('canopy-app-shell', AppShell);

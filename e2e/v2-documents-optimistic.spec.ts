@@ -1,6 +1,7 @@
 /** What was asked of the documents is there at once, and put back, with why, when it is refused. Synthetic data. */
 import { expect, test, type Page } from '@playwright/test';
 import { mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
+import { openNew, newItem } from './support';
 
 const SHOTS = process.env.V2_SHOTS;
 async function shot(page: Page, info: { project: { name: string } }, name: string) {
@@ -117,8 +118,8 @@ test('a new folder is on the list at once, opens while it is being made, and tak
     return r.fulfill({ json: { id: 'made1', parent_id: 'docs', path: 'Invoices/Receipts', name: 'Receipts', created_at: '', created_by: '' } });
   });
   await open(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'New folder' }).click();
+  await openNew(page);
+  await newItem(page, 'New folder').click();
   await dialog(page).getByLabel('Folder name').fill('Receipts');
   await dialog(page).getByRole('button', { name: 'Create folder' }).click();
   await expect(dialog(page)).toHaveCount(0);
@@ -135,9 +136,9 @@ test('a new folder is on the list at once, opens while it is being made, and tak
 test('files chosen for upload are on the list at once, and the panel keeps a failed one', async ({ page }) => {
   await mockDrive(page, { files: { docs: [...sampleFiles] } });
   await open(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await openNew(page);
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Upload files' }).click();
+  await newItem(page, 'Upload files').click();
   await (await chooser).setFiles([
     { name: 'Zebra.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },
     { name: 'bad.txt', mimeType: 'text/plain', buffer: Buffer.from('x') },

@@ -119,6 +119,14 @@ export default function Calendar({ visible, day: today }: SectionProps) {
     });
   useLeaveWarning(forms.size > 0);
   const base = '/v2/calendar/' + mode + '/' + day;
+  // New, in the frame: the form opens once it is known where an event may go.
+  const asked = query.has('new');
+  const answered = !rows.some((r) => r.loading);
+  useEffect(() => {
+    if (!asked || !active || !answered) return;
+    if (targets.length) create(day);
+    else navigate(base, true);
+  }, [asked, active, answered]);
   const close = () => {
     remember();
     setSelection(undefined);
@@ -130,8 +138,8 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   ) {
     if (draft.failed) remember(draft, key);
     // Only forms owns the edited fields, including when resuming a saved draft.
-    setSelection({ route: id ? base : href, key, draft: { ...draft, form: undefined } });
-    if (id) navigate(base, true);
+    setSelection({ route: id || asked ? base : href, key, draft: { ...draft, form: undefined } });
+    if (id || asked) navigate(base, true);
   }
   const create = (date: string, at?: string) => {
     if (targets[0]) open({ date, at, space: targets[0] });

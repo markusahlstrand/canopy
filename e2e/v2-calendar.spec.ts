@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { signIn, v2Menu } from './support';
+import { showSpaces, signIn, v2Menu } from './support';
 
 test('calendar saves, moves and deletes an all-day event on the worker', async ({ page }, info) => {
   await signIn(page);
@@ -162,10 +162,8 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   revision = 2;
   await page.goBack();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
-  await v2Menu(page);
-  await page.getByRole('button', { name: 'Work', exact: true }).click();
-  await v2Menu(page);
-  await page.getByRole('button', { name: 'All', exact: true }).click();
+  await showSpaces(page, 'Work');
+  await showSpaces(page, 'All');
   const reread = page.waitForResponse(
     (r) =>
       r.url().endsWith('/api/reads') &&
@@ -317,22 +315,19 @@ test('My Day links select their event and new calendar drafts remain independent
   await click('Close');
   await click('Discard');
   await page.goBack();
-  await v2Menu(page);
-  await click('Personal');
+  await showSpaces(page, 'Personal');
   await calendar.click();
   await click('New event');
   await title.fill('Picnic');
   await page.goBack();
-  await v2Menu(page);
-  await click('Work');
+  await showSpaces(page, 'Work');
   await calendar.click();
   await click('New event');
   await expect(title).toHaveValue('');
   await expect(page.getByRole('dialog')).toContainText('Studio');
   await title.fill('Workshop');
   await page.goBack();
-  await v2Menu(page);
-  await click('All');
+  await showSpaces(page, 'All');
   await calendar.click();
   await expect(title).toHaveValue('Workshop');
   await page.getByRole('combobox', { name: 'Save to space' }).click();

@@ -1,41 +1,47 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, Settings, ArrowLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { apple, SearchButton } from './palette/search-button';
 import { shortcutOf } from './palette/shortcut';
 import { ActivityButton, type Summary } from './activity/button';
 import './activity/style.css';
-import { useSidebar } from './sidebar-state';
+import { useSidebar, useWide } from './sidebar-state';
+import { slotRef } from './slots';
 import { navigate, useLocation } from './route';
 
-/** The sections in the sidebar, in order: the daily ones, then what is set up once. Settings is in the account menu too. */
+/** The sections in the sidebar, in order: the daily ones, then what is looked up or set up. Settings is in the account menu. */
 const links = [
   ['my-day', 'My Day', Sun],
   ['inbox', 'Inbox', Inbox],
   ['calendar', 'Calendar', CalendarDays],
   ['tasks', 'Tasks', ListChecks],
   ['documents', 'Documents', Files],
-  ['memory', 'Memory', Brain],
   ['contacts', 'Contacts', BookUser],
+  ['memory', 'Memory', Brain],
   ['flows', 'Flows', Workflow],
-  ['settings', 'Settings', Settings],
 ] as const;
+/** The ones a thumb reaches without the drawer. */
+const tabs = links.filter(([path]) => ['my-day', 'calendar', 'tasks', 'documents', 'memory'].includes(path));
 /** Every section's title by its place in the address. */
-export const titles = new Map<string, string>(links.map(([path, label]) => [path, label] as const));
-const filters = ['All', 'Personal', 'Work'];
+export const titles = new Map<string, string>([...links.map(([path, label]) => [path, label] as const), ['settings', 'Settings']]);
+
+/** Follows a link inside the app. One with a modifier is left to the browser. */
+export function follow(e: React.MouseEvent<HTMLAnchorElement>) {
+  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault();
+  navigate(e.currentTarget.href);
+}
 
 type Props = {
   page: string;
   /** Where a section was left, so its link goes back there. */
   left?: (section: string) => string | undefined;
-  filter?: string;
-  /** Absent until there is something to filter and search. */
-  onFilter?: (filter: string) => void;
+  /** Absent until there is something to search. */
   onSearch?: () => void;
-  sort?: ReactNode;
-  /** How many spaces need a new sign-in, shown beside Settings. */
-  attention?: number;
+  /** The button in the sidebar, and the one above the tabs. */
+  add?: ReactNode;
+  spaces?: ReactNode;
   account: ReactNode;
   /** The sidebar as a rail of icons, from 941px. */
   collapsed?: boolean;
@@ -45,8 +51,10 @@ type Props = {
   children: ReactNode;
 };
 const collapseKeys = shortcutOf(apple, 'B');
-/** The sidebar and top bar around the page, the same while Canopy opens as once it has. */
-export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, attention = 0, account, collapsed = false, onCollapse, activity, children }: Props) {
+/** The sidebar, the top bar and the tabs around the page, the same while Canopy opens as once it has. */
+export function Frame({ page, left, onSearch, add, spaces, account, collapsed = false, onCollapse, activity, children }: Props) {
+  const wide = useWide();
+  const { query } = useLocation();
   const brand = (
     <>
       <img src="/favicon.svg" width="32" height="32" alt="" />
@@ -54,71 +62,27 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, at
     </>
   );
   const Collapse = collapsed ? PanelLeftOpen : PanelLeftClose;
+  const goes = (path: string) => ({
+    href: left?.(path) ?? (path === 'my-day' ? '/v2' : '/v2/' + path),
+    'aria-current': page === path ? ('page' as const) : undefined,
+    onClick: follow,
+  });
   return (
     <canopy-app-shell collapsed={collapsed || undefined}>
-      <a
-        slot="brand"
-        className="brand"
-        href="/v2"
-        onClick={(e) => {
-          if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-          e.preventDefault();
-          navigate('/v2');
-        }}
-      >
+      <a slot="brand" className="brand" href="/v2" onClick={follow}>
         {brand}
       </a>
-      <span slot="topbar" className="brand compact">
-        {brand}
-      </span>
-      <div slot="topbar-end" className="topbar-actions">
-        <SearchButton compact onOpen={onSearch} />
-        {activity && <ActivityButton compact summary={activity} onOpen={activity.onOpen} />}
-      </div>
-      <SearchButton slot="scope" onOpen={onSearch} />
-      <div slot="scope" className="scopebar" role="group" aria-label="Show spaces">
-        {filters.map((f) => (
-          <button
-            type="button"
-            key={f}
-            data-closes-menu
-            aria-pressed={filter === f ? 'true' : 'false'}
-            disabled={!onFilter}
-            onClick={() => onFilter?.(f)}
-          >
-            {f}
-          </button>
-        ))}
-      </div>
+      {add}
       <div slot="navigation" className="links">
         {links.map(([path, label, Icon]) => (
-          <a
-            key={path}
-            className={path === 'settings' ? 'apart' : undefined}
-            title={label}
-            href={left?.(path) ?? (path === 'my-day' ? '/v2' : '/v2/' + path)}
-            aria-current={page === path ? 'page' : undefined}
-            onClick={(e) => {
-              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-              e.preventDefault();
-              navigate(e.currentTarget.href);
-            }}
-          >
+          <a key={path} title={label} {...goes(path)}>
             <Icon size={19} aria-hidden />
             <span className="label">{label}</span>
-            {path === 'settings' && attention > 0 && (
-              <span className="attention" title="Needs a new sign-in">
-                <span className="wa-visually-hidden">
-                  , {attention} {attention === 1 ? 'needs' : 'need'} a new sign-in
-                </span>
-              </span>
-            )}
           </a>
         ))}
       </div>
+      {spaces}
       <div slot="footer" className="sidebar-footer">
-        {activity && <ActivityButton summary={activity} onOpen={activity.onOpen} />}
-        {sort}
         {onCollapse && (
           <button
             type="button"
@@ -130,30 +94,57 @@ export function Frame({ page, left, filter = 'All', onFilter, onSearch, sort, at
             onClick={onCollapse}
           >
             <Collapse size={16} aria-hidden />
-            <span className="label">Collapse sidebar</span>
+            <span className="label">Collapse</span>
             <kbd aria-hidden>{collapseKeys.label}</kbd>
           </button>
         )}
-        <a className="quiet" href="/" title="Back to v1">
-          <ArrowLeft size={16} aria-hidden />
-          <span className="label">Back to v1</span>
-        </a>
-        <div className="account">{account}</div>
       </div>
+      <span slot="topbar" className="brand compact">
+        {brand}
+      </span>
+      {wide && (
+        <div slot="heading" className="bar-heading" ref={slotRef('page-heading')}>
+          {headed(page, query) && <h1>{titles.get(page) ?? 'Page unavailable'}</h1>}
+        </div>
+      )}
+      <SearchButton slot="search" onOpen={onSearch} />
+      {wide && <div slot="topbar-end" className="bar-actions" ref={slotRef('page-actions')} />}
+      <SearchButton slot="topbar-end" compact onOpen={onSearch} />
+      {activity && (
+        <span slot="topbar-end">
+          <ActivityButton summary={activity} onOpen={activity.onOpen} />
+        </span>
+      )}
+      <div slot="topbar-end" className="account">
+        {account}
+      </div>
+      <nav slot="tabs" className="tab-links" aria-label="Daily sections">
+        {tabs.map(([path, label, Icon]) => (
+          <a key={path} {...goes(path)}>
+            <span className="glyph">
+              <Icon size={21} aria-hidden />
+            </span>
+            {label}
+          </a>
+        ))}
+      </nav>
       {children}
     </canopy-app-shell>
   );
 }
 
-/** A section's title and the place for its main action. My Day has a masthead instead. */
+/** Whether the section's title is the heading. My Day has a masthead, and a folder's own name is its heading. */
+const headed = (page: string, query: URLSearchParams) => page !== 'my-day' && !(page === 'documents' && query.has('space') && !query.has('file'));
+
+/** Below 941px: the section's title above the page, with the place for its main action. Wider, the top bar has both. */
 export function PageHead({ page }: { page: string }) {
   const { query } = useLocation();
-  // A folder in Documents has a header of its own, where its breadcrumb is the heading.
-  if (page === 'documents' && query.has('space') && !query.has('file')) return null;
-  return page === 'my-day' ? null : (
+  const wide = useWide();
+  if (wide || !headed(page, query)) return null;
+  return (
     <header className="page-head wrap">
       <h1>{titles.get(page) ?? 'Page unavailable'}</h1>
-      <div id="page-actions" className="page-actions" />
+      <div className="page-actions" ref={slotRef('page-actions')} />
     </header>
   );
 }
@@ -167,11 +158,10 @@ export function Opening() {
       page={section}
       collapsed={collapsed}
       onCollapse={toggle}
-      sort={<span className="quiet" />}
       account={
-        <div className="account-opening">
+        <span className="wa-visually-hidden">
           <Loading as="text">Opening Canopy</Loading>
-        </div>
+        </span>
       }
     >
       <div className="page" id="page" tabIndex={-1}>

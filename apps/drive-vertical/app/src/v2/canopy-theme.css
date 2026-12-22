@@ -77,6 +77,11 @@
     --canopy-radius-dialog: 20px;
     --canopy-row-height: 41px;
     --canopy-touch: 2.25rem;
+    /* What the frame keeps at the top and the bottom of the window. */
+    --canopy-top: 4rem;
+    --canopy-bottom: 0px;
+    /* Where what floats in the corner may start: above New on a narrow screen. */
+    --canopy-corner: 0px;
   }
 
   .canopy:not(.wa-dark),
@@ -175,6 +180,9 @@
   @media (max-width: 940px) {
     .canopy {
       --canopy-sidebar: 0px;
+      --canopy-top: calc(var(--canopy-touch) + 15px);
+      --canopy-bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+      --canopy-corner: calc(var(--canopy-bottom) + 68px);
     }
   }
   @media (max-width: 690px) {

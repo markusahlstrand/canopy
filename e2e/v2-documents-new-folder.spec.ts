@@ -1,20 +1,20 @@
 /** A folder made on the spot, and a photo put in it at once. On the real worker: what the app and the server agree on is the point. */
 import { expect, test, type Page } from '@playwright/test';
-import { signIn } from './support';
+import { newItem, openNew, signIn } from './support';
 import { openFolder } from './documents-mock';
 
 // A one-pixel PNG.
 const PHOTO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
 const link = (page: Page, name: string) => page.locator('.item-name').getByRole('link', { name: new RegExp(name) });
 async function pick(page: Page, name: string) {
-  await page.getByRole('button', { name: 'New', exact: true }).click();
+  await openNew(page);
   const chooser = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Upload files' }).click();
+  await newItem(page, 'Upload files').click();
   await (await chooser).setFiles({ name, mimeType: 'image/png', buffer: PHOTO });
 }
 async function newFolder(page: Page, name: string) {
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'New folder' }).click();
+  await openNew(page);
+  await newItem(page, 'New folder').click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Folder name').fill(name);
   await dialog.getByRole('button', { name: 'Create folder' }).click();

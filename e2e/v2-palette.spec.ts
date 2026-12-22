@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { signIn, upload, v2Menu } from './support';
+import { showSpaces, signIn, upload, v2Menu } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 // Invented spaces, files, people, events and messages.
@@ -246,8 +246,7 @@ test('a result opened over the drawer closes it and takes the focus to the page'
 test('a result in a space the sidebar has filtered away shows that space again', async ({ page }) => {
   await mock(page);
   await page.goto('/v2');
-  await v2Menu(page);
-  await page.getByRole('button', { name: 'Work', exact: true }).click();
+  await showSpaces(page, 'Work');
   await opener(page).click();
   await box(page).fill('seeds');
   await expect(chosen(page)).toContainText('Seeds and bulbs');
@@ -255,7 +254,7 @@ test('a result in a space the sidebar has filtered away shows that space again',
   await expect(page).toHaveURL(/file=f2$/);
   await expect(page.getByText('Space unavailable in this view')).toBeHidden();
   await v2Menu(page);
-  await expect(page.getByRole('button', { name: 'All', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Show spaces: All' })).toBeVisible();
 });
 
 test('a search that went wrong is said, beside what was found', async ({ page }) => {

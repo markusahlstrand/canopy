@@ -68,8 +68,12 @@ const connection = (page: Page, name: 'GitHub' | 'Slack') => page.getByRole('reg
 async function go(page: Page, name: string) {
   await v2Menu(page);
   // Connections is a tab of Settings.
-  await page.getByRole('link', { name: name === 'Connections' ? 'Settings' : name }).first().click();
-  if (name === 'Connections') await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name }).click();
+  if (name !== 'Connections') return page.getByRole('link', { name }).first().click();
+  // Under Settings, which is in the account menu.
+  await page.keyboard.press('Escape');
+  await page.locator('sub-user-menu').getByRole('button').first().click();
+  await page.getByRole('menuitem', { name: /^Settings/ }).click();
+  await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name }).click();
 }
 
 test('with no inbox yet, the Inbox points to Connections, where it is set up', async ({ page }) => {

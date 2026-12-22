@@ -52,7 +52,8 @@ test.describe('Notifications in the corner', () => {
     const box = (await note(page, done).boundingBox())!;
     const view = page.viewportSize()!;
     expect(view.width - box.x - box.width).toBeLessThan(24);
-    expect(view.height - box.y - box.height).toBeLessThan(24);
+    // On a phone it is above New and the tabs.
+    expect(view.height - box.y - box.height).toBeLessThan(phone(page) ? 160 : 24);
     await note(page, done).hover();
     await page.clock.runFor(20_000);
     await expect(note(page, done)).toBeVisible();
@@ -101,21 +102,27 @@ test.describe('Notifications in the corner', () => {
 });
 
 test.describe('The way up', () => {
-  test('is a row of its own above the name, every level a link, with the middle of a long one on demand', async ({ page }) => {
+  test('is before the name, with the nearest folder written out and the rest in a menu', async ({ page }) => {
     await mockDrive(page, deep);
     await open(page, 'e');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Photos');
     const up = page.getByRole('link', { name: 'Up to Winter storm' });
     await expect(up).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Actions for Photos' })).toBeVisible();
+    // Drawn anew once the folder has answered.
+    await page.waitForLoadState('networkidle');
     const [row, heading] = await Promise.all([path(page).boundingBox(), page.getByRole('heading', { level: 1 }).boundingBox()]);
-    expect(row!.y + row!.height).toBeLessThanOrEqual(heading!.y);
     if (phone(page)) {
+      // On a row of its own; wider, both are on one line in the top bar.
+      expect(row!.y + row!.height).toBeLessThanOrEqual(heading!.y);
       await expect(up).toContainText('Winter storm');
       await expect(crumbs(page)).toBeHidden();
     } else {
-      await expect(crumbs(page).getByRole('link')).toHaveText(['Documents', 'Home', 'Claims', 'Winter storm']);
-      await crumbs(page).getByRole('button', { name: 'Show all folders' }).click();
-      await expect(crumbs(page).getByRole('link')).toHaveText(['Documents', 'Home', 'Household', 'Insurance', 'Claims', 'Winter storm']);
+      expect(row!.x + row!.width).toBeLessThanOrEqual(heading!.x);
+      await expect(crumbs(page).getByRole('link')).toHaveText(['Winter storm']);
+      await crumbs(page).getByRole('button', { name: 'Folders above' }).click();
+      await expect(page.getByRole('menuitem')).toHaveText(['Documents', 'Home', 'Household', 'Insurance', 'Claims']);
+      await page.keyboard.press('Escape');
     }
     await up.click();
     await expect(page).toHaveURL(/folder=d$/);

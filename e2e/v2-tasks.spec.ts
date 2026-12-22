@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
-import { signIn, v2Menu } from './support';
+import { showSpaces, signIn, v2Menu } from './support';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
 async function shot(page: Page, project: string, name: string) {
@@ -196,8 +196,7 @@ test('My Day approves only displayed proposals and retains individual refusals',
     });
   });
   await page.goto('/v2');
-  await v2Menu(page);
-  await button(page, 'Personal').click();
+  await showSpaces(page, 'Personal');
   if (!existsSync('apps/drive-vertical/app/src/v2/inbox/decisions.tsx')) {
     await expect(page.getByRole('link', { name: 'Review in v1' })).toHaveCount(2);
     return;

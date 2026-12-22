@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Download, FolderInput, FolderPlus, MoreHorizontal, Pencil, Trash2, Upload as UploadIcon, Users } from 'lucide-react';
+import { Download, FolderInput, MoreHorizontal, Pencil, Trash2, Users } from 'lucide-react';
 import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
 import { ROOT_FOLDER_ID as root, versionContentUrl } from '../../api';
-import { reads, useRead, type Space } from '../data';
+import { reads, useActive, useRead, type Space } from '../data';
+import { showFolder, takeAsked } from '../new/target';
 import { Confirm, ReadError, SidePanel } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { Pages } from './pages';
@@ -474,8 +475,8 @@ export function Actions({ space, item, can, busy }: Props & { busy: boolean }) {
 }
 type Folder = Extract<Item, { path: string }> & { canWrite?: boolean };
 /**
- * Google Drive's pattern: "New" for what goes into the folder, and a menu on the folder itself.
- * Each entry is given only where it can be done today.
+ * The menu on the folder itself. What goes into it is under New, in the frame, which this tells
+ * what may be done here. Each entry is given only where it can be done today.
  */
 export function FolderTools({
   space,
@@ -486,6 +487,7 @@ export function FolderTools({
   busy: changing,
   upload,
   mayTrash,
+  settled,
 }: {
   space: Space;
   folder: Folder;
@@ -497,6 +499,8 @@ export function FolderTools({
   /** Present where files may be uploaded; the connection is the one the folder was opened with. */
   upload?: { connection: Connection };
   mayTrash: boolean;
+  /** What is not offered cannot be done; until then it may only not be known yet. */
+  settled: boolean;
 }) {
   const dialog = useDialog();
   const { busy, send } = useUploads();
@@ -506,24 +510,32 @@ export function FolderTools({
     { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> },
     ...(mayTrash && isRoot ? [{ value: 'bin', label: 'View trash', icon: <Trash2 {...icon} /> }] : []),
   ];
-  const newItems: MenuItem[] = [
-    ...(can.create ? [{ value: 'new', label: 'New folder', icon: <FolderPlus {...icon} /> }] : []),
-    ...(upload ? [{ value: 'upload', label: 'Upload files', icon: <UploadIcon {...icon} />, disabled: busy }] : []),
-  ];
+  const active = useActive();
+  const latest = useRef({ dialog, send, upload, folder });
+  latest.current = { dialog, send, upload, folder };
+  const deliver = (files: File[]) => {
+    const { send, upload, folder } = latest.current;
+    if (upload) send({ space, id: folder.id, path: folder.path, connection: upload.connection }, files);
+  };
+  useEffect(() => {
+    if (!active) return;
+    return showFolder({
+      name,
+      ready: settled,
+      newFolder: can.create ? (trigger) => latest.current.dialog.open('new', trigger) : undefined,
+      upload: upload && !busy ? () => picker.current?.click() : undefined,
+      send: upload && !busy ? deliver : undefined,
+    });
+  }, [active, name, settled, can.create, !!upload, busy]);
+  // Asked for before this space was open.
+  useEffect(() => {
+    if (active && can.create && takeAsked(space.site.slug, (what) => ('folder' in what ? true : undefined))) dialog.open('new', null);
+  }, [active, can.create]);
   return (
     <>
       <Menu items={folderItems} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
         <MoreHorizontal {...icon} />
         {sr('Actions for ' + name)}
-      </Menu>
-      <Menu
-        className="new-menu"
-        items={newItems}
-        variant="brand"
-        caret
-        onSelect={(v, t) => (v === 'upload' ? picker.current?.click() : dialog.open(v as Mode, t))}
-      >
-        New
       </Menu>
       {upload && (
         <input
@@ -533,7 +545,7 @@ export function FolderTools({
           multiple
           aria-label="Choose files to upload"
           onChange={(e) => {
-            send({ space, id: folder.id, path: folder.path, connection: upload.connection }, Array.from(e.target.files ?? []));
+            deliver(Array.from(e.target.files ?? []));
             e.target.value = '';
           }}
         />

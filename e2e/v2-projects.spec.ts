@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { signIn, v2Menu } from './support';
+import { showSpaces, signIn } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 // Invented spaces and projects.
@@ -90,9 +90,7 @@ const expectInOrder = (cells: Locator, texts: string[]) =>
 const row = (page: Page, name: string) => page.getByRole('button', { name: new RegExp(name) });
 const ORDER = ['Autumn exhibition', '🌱 Vegetable beds', '🎨 Repaint the hall', 'New website', 'Attic insulation'];
 async function show(page: Page, group: string) {
-  await v2Menu(page);
-  await button(page, group).click();
-  if (page.viewportSize()!.width <= 940) await page.keyboard.press('Escape');
+  await showSpaces(page, group);
 }
 
 const shots = process.env.PROJECTS_SHOTS;

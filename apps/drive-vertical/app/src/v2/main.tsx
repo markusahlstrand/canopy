@@ -20,7 +20,8 @@ import { fetched } from '../updated';
 import { accountSession } from '../account-session';
 import { clearMirror, onMirrorLogout } from '../scope-mirror';
 import { clearTree, lapse, openTree } from '../tree-store';
-import { SortSpaces, SpaceGroups, useGroups } from './space-groups';
+import { SpaceGroups, SpaceLinks, useGroups } from './space-groups';
+import { NewButton, NewSheet } from './new';
 import { useLeaveWarning } from './unsaved';
 import { Palette, usePalette } from './palette';
 import { DocPanelProvider } from './document-panel/context';
@@ -197,6 +198,11 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
   useLeaveWarning(unsaved);
   const groups = useGroups();
   const visible = spaces.filter((s) => filter === 'All' || groups.groupOf(s) === filter);
+  const attention = visible.filter((s) => s.needsSignIn).length;
+  const leftAt = (section: string) => {
+    const href = visited.get(section)?.href;
+    return href && withTarget(href, null);
+  };
   const session = accountSession({ principal: login.principal ?? undefined, user: login.user ?? {} })!;
   return (
     <AppearanceContext.Provider value={appearance}>
@@ -205,14 +211,25 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
     <Frame
       page={page}
       // A section is returned to as it was, but without a document open beside it.
-      left={(section) => {
-        const href = visited.get(section)?.href;
-        return href && withTarget(href, null);
-      }}
-      filter={filter}
-      onFilter={setFilter}
+      left={leftAt}
       onSearch={() => palette.setOpen(true)}
-      attention={visible.filter((s) => s.needsSignIn).length}
+      add={
+        <>
+          <NewButton spaces={visible} documents={visited.get('documents')?.href} />
+          <NewSheet spaces={visible} documents={visited.get('documents')?.href} />
+        </>
+      }
+      spaces={
+        <SpaceLinks
+          spaces={spaces}
+          visible={visible}
+          groupsForViewer={groups}
+          filter={filter}
+          onFilter={setFilter}
+          current={page === 'documents' ? (route.query.get('space') ?? undefined) : undefined}
+          onSort={() => setSorting(!sorting)}
+        />
+      }
       collapsed={sidebar.rail}
       onCollapse={sidebar.toggle}
       activity={{
@@ -223,13 +240,13 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
           setListing(true);
         },
       }}
-      sort={<SortSpaces spaces={spaces} groupsForViewer={groups} open={sorting} onToggle={() => setSorting(!sorting)} />}
       account={
+        <>
           <sub-user-menu
             session-url=""
             session={session}
-            show={sidebar.rail ? 'avatar' : 'name'}
-            placement="top-start"
+            show="avatar"
+            placement="bottom-end"
             hideSwitchUser
             ref={(el) => {
               if (!el) return;
@@ -247,7 +264,8 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
                   // Choosing the one that is on toggles its mark off, and nothing changes to put it back.
                   (event as CustomEvent).detail.item.checked = true;
                 }
-                if (value === 'settings') navigate('/v2/settings');
+                if (value === 'settings') navigate(attention ? '/v2/settings/spaces' : (leftAt('settings') ?? '/v2/settings'));
+                if (value === 'v1') location.assign('/');
               };
               el.addEventListener('wa-select', select);
               el.addEventListener('sub-sign-out', logout);
@@ -262,8 +280,13 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
               {session.email && <small>{session.email}</small>}
               <small>No offline copy yet</small>
             </div>
-            <wa-dropdown-item value="settings" data-closes-menu>
+            <wa-dropdown-item value="settings">
               Settings
+              {attention > 0 && (
+                <small slot="details">
+                  {attention} {attention === 1 ? 'needs' : 'need'} a new sign-in
+                </small>
+              )}
             </wa-dropdown-item>
             <wa-divider />
             <div className="menu-label" id="mode-label">
@@ -280,7 +303,17 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
                 {text}
               </wa-dropdown-item>
             ))}
+            <wa-divider />
+            <wa-dropdown-item value="v1">Back to v1</wa-dropdown-item>
           </sub-user-menu>
+          {attention > 0 && (
+            <span className="attention" title="Needs a new sign-in">
+              <span className="wa-visually-hidden">
+                {attention} {attention === 1 ? 'space needs' : 'spaces need'} a new sign-in
+              </span>
+            </span>
+          )}
+        </>
       }
     >
       {/* One set of unsaved text for the file page and the panel beside any section. */}

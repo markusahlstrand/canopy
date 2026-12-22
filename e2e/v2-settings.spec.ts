@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { v2Menu } from './support';
+
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 const sites = [
@@ -65,7 +65,6 @@ async function mock(page: Page) {
 test('Settings keeps a theme, light or dark and density, and has Connections as a tab', async ({ page }) => {
   await mock(page);
   await page.goto('/v2');
-  await v2Menu(page);
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   await expect(page).toHaveURL(/\/v2\/settings$/);
@@ -76,7 +75,7 @@ test('Settings keeps a theme, light or dark and density, and has Connections as 
   await expect(page.getByRole('radio', { name: /^Canopy/ })).toBeChecked();
   await page.getByText('Paper', { exact: true }).click();
   await expect(html).toHaveClass(/theme-paper/);
-  await page.getByText('Dark', { exact: true }).click();
+  await page.locator('#page').getByText('Dark', { exact: true }).click();
   await expect(html).toHaveClass(/wa-dark/);
   await page.getByText('Compact', { exact: true }).click();
   await expect(html).toHaveClass(/density-compact/);
@@ -89,7 +88,7 @@ test('Settings keeps a theme, light or dark and density, and has Connections as 
   await expect(page.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked();
 
   // Night is always dark: light or dark is not a choice while it is picked.
-  await page.getByText('Light', { exact: true }).click();
+  await page.locator('#page').getByText('Light', { exact: true }).click();
   await expect(html).not.toHaveClass(/wa-dark/);
   await page.getByText('Night', { exact: true }).click();
   await expect(html).toHaveClass(/theme-night/);
