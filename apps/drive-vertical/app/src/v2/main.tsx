@@ -30,7 +30,17 @@ import { UndoDeletes } from './documents/undo';
 import { DocumentChanges } from './documents/failures';
 import { PanelLayout } from './document-panel/layout';
 import { withTarget } from './document-panel/address';
-import { AppearanceContext, applyAppearance, readAppearance, useAppearance } from './appearance';
+import { useSidebar } from './sidebar-state';
+import { useActivity } from './activity/model';
+import { ActivityPanel } from './activity/panel';
+import { AppearanceContext, applyAppearance, readAppearance, useAppearance, type Mode } from './appearance';
+import { isDarkOnly } from './themes';
+/** The account menu's choice of light or dark, in the order Settings has it. */
+const modes: [Mode, string][] = [
+  ['system', 'Match device'],
+  ['light', 'Light'],
+  ['dark', 'Dark'],
+];
 // The code of each section, fetched when it is first opened.
 const sections = {
   'my-day': () => import('./my-day'),
@@ -76,6 +86,9 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
   const palette = usePalette();
   const [sorting, setSorting] = useState(false);
   const appearance = useAppearance(login.principal ?? null);
+  const sidebar = useSidebar();
+  const [listing, setListing] = useState(false);
+  const activity = useActivity(spaces, listing);
   const watch = useMemo(
     () => (notify: () => void) => {
       const off = spaces.map((s) => s.subscribe(notify));
@@ -199,12 +212,22 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
       onFilter={setFilter}
       onSearch={() => palette.setOpen(true)}
       attention={visible.filter((s) => s.needsSignIn).length}
+      collapsed={sidebar.rail}
+      onCollapse={sidebar.toggle}
+      activity={{
+        working: activity.working,
+        failed: activity.failed,
+        onOpen: () => {
+          activity.markSeen();
+          setListing(true);
+        },
+      }}
       sort={<SortSpaces spaces={spaces} groupsForViewer={groups} open={sorting} onToggle={() => setSorting(!sorting)} />}
       account={
           <sub-user-menu
             session-url=""
             session={session}
-            show="name"
+            show={sidebar.rail ? 'avatar' : 'name'}
             placement="top-start"
             hideSwitchUser
             ref={(el) => {
@@ -218,7 +241,11 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
               };
               const select = (event: Event) => {
                 const value = (event as CustomEvent).detail.item.value;
-                if (value === 'dark') appearance.update({ mode: appearance.dark ? 'light' : 'dark' });
+                if (typeof value === 'string' && value.startsWith('mode:')) {
+                  appearance.update({ mode: value.slice(5) as Mode });
+                  // Choosing the one that is on toggles its mark off, and nothing changes to put it back.
+                  (event as CustomEvent).detail.item.checked = true;
+                }
                 if (value === 'settings') navigate('/v2/settings');
               };
               el.addEventListener('wa-select', select);
@@ -237,9 +264,21 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
             <wa-dropdown-item value="settings" data-closes-menu>
               Settings
             </wa-dropdown-item>
-            <wa-dropdown-item type="checkbox" checked={appearance.dark} disabled={appearance.appearance.theme === 'night'} value="dark">
-              Dark mode
-            </wa-dropdown-item>
+            <wa-divider />
+            <div className="menu-label" id="mode-label">
+              Appearance
+            </div>
+            {modes.map(([mode, text]) => (
+              <wa-dropdown-item
+                key={mode}
+                type="checkbox"
+                value={'mode:' + mode}
+                checked={(isDarkOnly(appearance.appearance.theme) ? 'dark' : appearance.appearance.mode) === mode}
+                disabled={isDarkOnly(appearance.appearance.theme)}
+              >
+                {text}
+              </wa-dropdown-item>
+            ))}
           </sub-user-menu>
       }
     >
@@ -287,6 +326,7 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
       </DocPanelProvider>
       </FileDrafts>
     </Frame>
+    {listing && <ActivityPanel list={activity.list} spaces={spaces.length} onClose={() => setListing(false)} />}
     <Palette
       open={palette.open}
       onClose={() => palette.setOpen(false)}

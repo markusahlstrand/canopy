@@ -1,0 +1,226 @@
+/* The activity button: in the sidebar footer and in the top bar of a phone. */
+.activity-button {
+  position: relative;
+  cursor: pointer;
+  font: inherit;
+}
+.activity-button.compact {
+  display: inline-grid;
+  place-items: center;
+  width: var(--canopy-touch);
+  height: var(--canopy-touch);
+  padding: 0;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+}
+.activity-button.compact:hover {
+  background: var(--wa-color-neutral-fill-normal);
+  color: var(--wa-color-text-normal);
+}
+.activity-button .glyph {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.activity-button[data-working] .glyph {
+  color: var(--wa-color-brand-on-quiet);
+}
+.activity-button .dot {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--wa-color-danger-fill-loud);
+  box-shadow: 0 0 0 2px var(--wa-color-surface-lowered);
+}
+.activity-button.compact .dot {
+  box-shadow: 0 0 0 2px var(--wa-color-surface-default);
+}
+.activity-button .count {
+  margin-left: auto;
+  min-width: 1.4em;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-align: center;
+}
+.spin {
+  animation: activity-spin 1s linear infinite;
+}
+@keyframes activity-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation-duration: 3s;
+  }
+}
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* The list: a panel on the right of a desktop, a sheet from the bottom on a phone. */
+dialog.activity-panel {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(26rem, 100vw);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-left: 1px solid var(--wa-color-surface-border);
+  background: var(--wa-color-surface-default);
+  color: var(--wa-color-text-normal);
+  border-radius: 0;
+  box-shadow: var(--wa-shadow-l);
+}
+dialog.activity-panel[open] {
+  animation: activity-in 0.18s ease-out;
+}
+dialog.activity-panel::backdrop {
+  background: var(--canopy-veil, #112c2550);
+}
+@keyframes activity-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+dialog.activity-panel header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 12px 12px 20px;
+  border-bottom: 1px solid var(--wa-color-surface-border);
+}
+dialog.activity-panel h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+dialog.activity-panel .icon {
+  display: inline-grid;
+  place-items: center;
+  width: var(--canopy-touch);
+  height: var(--canopy-touch);
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  cursor: pointer;
+}
+dialog.activity-panel .icon:hover {
+  background: var(--wa-color-neutral-fill-normal);
+}
+dialog.activity-panel .body {
+  flex: 1;
+  overflow: auto;
+  padding-bottom: 24px;
+}
+dialog.activity-panel h3 {
+  margin: 0;
+  padding: 16px 20px 6px;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+dialog.activity-panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+dialog.activity-panel .empty {
+  margin: 0;
+  padding: 4px 20px 8px;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.9rem;
+}
+dialog.activity-panel .entry {
+  display: flex;
+  gap: 12px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+dialog.activity-panel .entry .mark {
+  flex: none;
+  padding-top: 1px;
+  color: var(--wa-color-text-quiet);
+}
+dialog.activity-panel .entry[data-state='working'] .mark {
+  color: var(--wa-color-brand-on-quiet);
+}
+dialog.activity-panel .entry[data-state='done'] .mark {
+  color: var(--wa-color-success-on-quiet, var(--wa-color-brand-on-quiet));
+}
+dialog.activity-panel .entry[data-state='failed'] {
+  background: var(--wa-color-danger-fill-quiet);
+}
+dialog.activity-panel .entry[data-state='failed'] .mark,
+dialog.activity-panel .entry[data-state='failed'] .detail b {
+  color: var(--wa-color-danger-on-quiet);
+}
+dialog.activity-panel .entry .what {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+dialog.activity-panel .entry .title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-wrap: anywhere;
+  font-weight: 550;
+}
+dialog.activity-panel .entry .title svg {
+  flex: none;
+  color: var(--wa-color-text-quiet);
+}
+dialog.activity-panel .entry .detail {
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+dialog.activity-panel .entry small {
+  color: var(--wa-color-text-quiet);
+}
+@media (max-width: 940px) {
+  dialog.activity-panel {
+    inset: auto 0 0 0;
+    width: 100vw;
+    height: auto;
+    max-height: 85dvh;
+    border-left: 0;
+    border-top: 1px solid var(--wa-color-surface-border);
+    border-radius: 18px 18px 0 0;
+  }
+  dialog.activity-panel[open] {
+    animation-name: activity-up;
+  }
+  @keyframes activity-up {
+    from {
+      transform: translateY(24px);
+      opacity: 0;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.activity-panel[open] {
+    animation: none;
+  }
+}

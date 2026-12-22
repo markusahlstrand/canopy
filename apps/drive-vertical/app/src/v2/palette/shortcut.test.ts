@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isApple, opensPalette, shortcutOf } from './shortcut';
+import { isApple, opensPalette, shortcutOf, togglesSidebar } from './shortcut';
 
 const key = (over: Partial<Parameters<typeof opensPalette>[0]> = {}) => ({
   key: 'k', code: 'KeyK', metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, isComposing: false, defaultPrevented: false, repeat: false, ...over,
@@ -34,5 +34,20 @@ describe('the palette shortcut', () => {
     expect(isApple({ platform: 'Win32', userAgent: '' })).toBe(false);
     expect(shortcutOf(true)).toEqual({ label: '⌘K', aria: 'Meta+K' });
     expect(shortcutOf(false)).toEqual({ label: 'Ctrl K', aria: 'Control+K' });
+  });
+});
+
+describe('the sidebar shortcut', () => {
+  const b = (over: Partial<Parameters<typeof togglesSidebar>[0]> = {}) => key({ key: 'b', code: 'KeyB', ...over });
+  it('is Cmd+B on a Mac and Ctrl+B elsewhere', () => {
+    expect(togglesSidebar(b({ metaKey: true }), true)).toBe(true);
+    expect(togglesSidebar(b({ ctrlKey: true }), true)).toBe(false);
+    expect(togglesSidebar(b({ ctrlKey: true }), false)).toBe(true);
+    expect(togglesSidebar(b({ metaKey: true }), false)).toBe(false);
+  });
+  it('leaves other keys, Shift or Alt, held keys and keys an editor took alone', () => {
+    for (const over of [{ shiftKey: true }, { altKey: true }, { repeat: true }, { defaultPrevented: true }])
+      expect(togglesSidebar(b({ ctrlKey: true, ...over }), false)).toBe(false);
+    expect(togglesSidebar(key({ ctrlKey: true }), false)).toBe(false);
   });
 });

@@ -178,7 +178,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   }
   await v2Menu(page);
   await page.locator('sub-user-menu').getByRole('button').first().click();
-  await page.getByText('Dark mode', { exact: true }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
   await page.goto('/v2/tasks?site=studio');
   await v2Menu(page);

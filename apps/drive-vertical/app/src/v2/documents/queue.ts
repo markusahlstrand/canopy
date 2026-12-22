@@ -1,4 +1,6 @@
 import type { ReadOf } from '@substrat-run/app-client';
+import { record, setSource } from '../activity/log';
+import { sourceEntry } from '../activity/list';
 import { Queue, type Change, type Layer, type Space } from '../data';
 import type { DriveClient, File } from '../api.generated';
 import type { SourceChange } from './changes';
@@ -123,6 +125,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     const change = this.uploads.get(id);
     if (!change) return;
     this.uploads.delete(id);
+    record(this.space, change, 'done');
     this.settled.set(id, {
       change,
       version: this.space.saveVersion + 1,
@@ -132,7 +135,10 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     this.space.emit();
   }
   /** It did not, or was called off. */
-  drop(id: string) {
+  drop(id: string, error?: string) {
+    const change = this.uploads.get(id);
+    // One that failed is told in the activity list; one called off is not.
+    if (change && error) record(this.space, { ...change, error }, 'failed');
     if (this.uploads.delete(id)) this.space.emit();
   }
 
@@ -147,6 +153,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       if (one.via && !one.gone && this.source.list.some((c) => c.id === one.via) && !list.some((c) => c.id === one.via))
         one.gone = this.space.saveVersion + 1;
     this.source = { list, asOf: at };
+    setSource(this.space.site.slug, list.map((c) => sourceEntry(this.space, c)));
     if (now !== before || at !== before_at) this.space.emit();
   }
   /** Is this change of the storage's one that is drawn here already? Then it has no line of its own. */
@@ -172,6 +179,8 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
   busy(id: string) {
     return this.optimistic.some((c) => c.entityId === id) || [...this.uploads.values()].some((c) => c.entityId === id);
   }
+  /** The uploads that are chosen and not done, for the activity list. */
+  inFlight = () => this.uploads.values();
   get failed() {
     return [...this.pending.values()].filter((c) => c.error);
   }

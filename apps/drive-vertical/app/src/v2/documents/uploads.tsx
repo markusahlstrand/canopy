@@ -104,9 +104,9 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
           space.saved();
           row.state = connected ? 'Uploaded · check file for send status' : 'Uploaded';
         } catch (e) {
-          queue.drop(drawn[at]!);
-          row.state = 'Failed';
           row.error = e instanceof Error ? e.message : 'Upload failed';
+          queue.drop(drawn[at]!, row.error);
+          row.state = 'Failed';
         }
         update();
       }

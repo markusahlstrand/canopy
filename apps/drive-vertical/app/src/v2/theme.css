@@ -389,3 +389,68 @@ dialog.side-panel {
     width: 100%;
   }
 }
+
+/* The toggle that makes the sidebar a rail; only from 941px, where there is a sidebar to make narrow. */
+.collapse-toggle kbd {
+  margin-left: auto;
+  font: inherit;
+  font-size: 0.75rem;
+  opacity: 0.8;
+}
+@media (max-width: 940px) {
+  .collapse-toggle {
+    display: none;
+  }
+}
+.sidebar-footer .activity-button.row {
+  width: 100%;
+  text-align: left;
+}
+@media (min-width: 941px) {
+  /* Rail: icons only. The words stay for a screen reader. */
+  canopy-app-shell[collapsed] .word,
+  canopy-app-shell[collapsed] .links .label,
+  canopy-app-shell[collapsed] .sidebar-footer .label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  canopy-app-shell[collapsed] .links a {
+    position: relative;
+    justify-content: center;
+    padding-inline: 0;
+  }
+  canopy-app-shell[collapsed] .links .attention {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+    margin: 0;
+  }
+  canopy-app-shell[collapsed] .sidebar-footer .quiet {
+    justify-content: center;
+    padding-inline: 0;
+  }
+  canopy-app-shell[collapsed] .collapse-toggle kbd,
+  canopy-app-shell[collapsed] .sidebar-footer .count {
+    display: none;
+  }
+  /* What is only for the wide sidebar, such as sorting spaces. */
+  canopy-app-shell[collapsed] .sidebar-footer > :not(.account):not(.activity-button):not(a.quiet):not(.collapse-toggle) {
+    display: none;
+  }
+  canopy-app-shell[collapsed] .account {
+    display: grid;
+    justify-items: center;
+  }
+}
+.menu-label {
+  padding: 4px var(--wa-space-m) 2px;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}

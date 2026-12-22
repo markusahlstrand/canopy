@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import { connect, type ReadOf } from '@substrat-run/app-client';
 import { ApiError, createClient, reads, type DriveClient } from './api.generated';
 import type { Site } from '../api';
+import { forget, record } from './activity/log';
 import { cached, isTree } from './tree';
 import { clearTree, followTree, forgetFolder, forgetSpace, onTree, treeCursor } from '../tree-store';
 export { reads };
@@ -80,7 +81,7 @@ export class Space {
   private saves = 0;
   private version = 0;
   private listeners = new Set<() => void>();
-  private queues = new Map<string, { pending: ReadonlyMap<string, Change>; quiet?: boolean }>();
+  private queues = new Map<string, { pending: ReadonlyMap<string, Change>; quiet?: boolean; inFlight?: () => Iterable<Change> }>();
   private layers: Layer[] = [];
   viewer?: string;
   /** Its file source needs a person to sign in again, as last read by any section. */
@@ -92,6 +93,10 @@ export class Space {
   get lingering() {
     return [...this.queues.values()].some((q) => (q.quiet ? [...q.pending.values()].some((c) => c.error) : q.pending.size));
   }
+  /** Everything asked of this space that is on its way or was refused, whichever part asked. */
+  get changes(): Change[] {
+    return [...this.queues.values()].flatMap((q) => [...q.pending.values(), ...(q.inFlight?.() ?? [])]);
+  }
   draw(layer: Layer) {
     this.layers.push(layer);
   }
@@ -102,7 +107,7 @@ export class Space {
   layerSignature() {
     return this.layers.map((layer) => layer.signature()).join('|');
   }
-  queue<Q extends { pending: ReadonlyMap<string, Change>; quiet?: boolean }>(name: string, make: () => Q): Q {
+  queue<Q extends { pending: ReadonlyMap<string, Change>; quiet?: boolean; inFlight?: () => Iterable<Change> }>(name: string, make: () => Q): Q {
     if (!this.queues.has(name)) this.queues.set(name, make());
     return this.queues.get(name) as Q;
   }
@@ -376,16 +381,18 @@ export class Queue<C extends Change> {
     const { id } = change;
     if (change.refusal || (this.pending.has(id) && !this.pending.get(id)?.error)) return;
     this.pending.set(id, { ...change, error: undefined });
+    forget(this.space, change);
     this.space.emit();
     try {
       await this.execute(this.space.client(change.key), change);
       this.space.saved();
       this.pending.delete(id);
+      record(this.space, change, 'done');
     } catch (error) {
       const status = error instanceof ApiError ? error.status : 0;
       const refusal = status >= 400 && status < 500 && ![401, 408, 425, 429].includes(status) ? status : undefined;
       const retryMessage = status === 401 ? 'Sign in again, then retry.' : 'Save failed';
-      this.pending.set(id, {
+      const failed = {
         ...change,
         refusal,
         error: !refusal
@@ -397,7 +404,9 @@ export class Queue<C extends Change> {
               ? (error instanceof Error && error.message) || 'The server refused this change.'
               : 'Changed elsewhere. Discard and reopen to edit.'
             : (error instanceof Error && error.message) || 'The server refused this change.',
-      });
+      };
+      this.pending.set(id, failed);
+      record(this.space, failed, 'failed');
     } finally {
       this.space.emit();
       this.space.refresh();
