@@ -1,5 +1,6 @@
 import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors';
-import { probeSlackTokens } from './probe.js';
+import { ConnectorRefusal } from '@substrat-run/kernel';
+import { probeSlackTokens, whoIsSlack } from './probe.js';
 import { parseBinding, syncSlackMessages, type SlackSyncOptions } from './sync.js';
 
 /** A vertical-owned provider: the platform tells it apart from first-party connector slugs by the dot. */
@@ -27,7 +28,13 @@ export function slackMessagesConnectorDefinition(config: Pick<SlackSyncOptions, 
     ],
     probeCandidate: (secret, io) => probeSlackTokens(secret, { fetch: io.fetch, ...apiBase }),
     probe: (ctx) => probeSlackTokens({ ...ctx.secret }, { fetch: ctx.fetch, ...apiBase }),
-    bind: async (_ctx, options) => ({ ...parseBinding(options, config.now?.() ?? new Date()) }),
+    // Which workspace the tokens are for goes back with the binding, so the same one is not connected twice.
+    bind: async (ctx, options) => {
+      const who = await whoIsSlack(ctx.secret, { fetch: ctx.fetch, ...apiBase });
+      if ('refused' in who) throw new ConnectorRefusal(who.refused);
+      if ('unreachable' in who) throw new Error(who.unreachable);
+      return { ...parseBinding(options, config.now?.() ?? new Date()), account: who.team.team_id, accountLabel: `Slack ${who.team.team}`.slice(0, 200) };
+    },
     sweep: async (ctx) => {
       const result = await syncSlackMessages(ctx, config);
       return { landed: result.landed, more: !result.complete };

@@ -44,15 +44,16 @@ branch of `resolvePlugin` load.
 ## Hosts this app may call
 
 The platform refuses any request to a host that is not in `substrat.outbound` in
-`package.json`, with a 403 marked `x-substrat-egress: refused`. The list is fixed per version, and
-someone who connects S3 storage types its address themselves, so only `*.amazonaws.com` is covered
-in general.
+`package.json`, with a 403 marked `x-substrat-egress: refused`. The list is fixed per version.
 
-`s3.ahlstrand.es` is one self-hosted S3 server, listed by name **as a stopgap**. Remove it when
-[substrat#4846](https://github.com/substrat-run/substrat/issues/4846) ships, which lets a
-connection reach the address its customer entered. Until then any other S3 address is refused, and
-the S3 connector says that Canopy may not connect to it yet rather than blaming the key. Feeds
-(`canopy.feed`) can be anywhere and wait for the same issue: following one says so.
+An address a person typed is the exception. The S3 `endpoint` and the feed `url` are connector fields
+marked `reaches: true`, so that connection may call the exact host that was typed into the platform's
+own form ([substrat#4846](https://github.com/substrat-run/substrat/issues/4846)): https on the
+ordinary port, a public name, and no `?`, `#` or sign-in in the address. An address stored before the
+field was marked does not count until it is typed in again.
+
+`s3.ahlstrand.es` is still listed by name for that reason: one S3 connection is older than the mark.
+Remove it once that connection's details have been entered again.
 
 ## What an install gets, and what it does not
 

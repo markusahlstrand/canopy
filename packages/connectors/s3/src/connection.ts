@@ -25,6 +25,12 @@ export const s3Secret = z.object({
 });
 export type S3Secret = z.infer<typeof s3Secret>;
 
+/** `host/bucket`, so two buckets on one NAS, or one bucket name on two hosts, read apart. */
+export function s3Account(secret: Pick<S3Secret, 'bucket' | 'endpoint'>): string {
+  const host = secret.endpoint ? secret.endpoint.replace(/^https?:\/\//i, '').replace(/\/.*$/, '') : 'aws';
+  return `${host}/${secret.bucket}`.slice(0, 200);
+}
+
 export interface S3Options {
   now?: () => Date;
 }

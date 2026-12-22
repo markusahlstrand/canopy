@@ -30,10 +30,6 @@ export function a3docConnectorDefinition(
       // address provider names at runtime — always under these, the vertical's declared outbound.
       { key: 'password', label: 'Password', secret: true, sentTo: { hosts: A3DOC_HOSTS } },
       { key: 'customerId', label: 'Customer NIF/CIF for uploads', secret: false, optional: true },
-      // Set by the space's own sign-in, never typed: the session of a person who passed a3doc's MFA,
-      // and the key that encrypts the tokens it is renewed with. The key is sent nowhere.
-      { key: 'sessionToken', label: 'Session (set when you sign in from the space)', secret: true, optional: true, sentTo: { hosts: A3DOC_HOSTS } },
-      { key: 'sessionKey', label: 'Session key (set when you sign in from the space)', secret: true, optional: true, sentTo: { hosts: [] } },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'], events: [A3DOC_FILES_EVENT],
@@ -41,6 +37,8 @@ export function a3docConnectorDefinition(
     probe: (ctx) => probeA3docLive(ctx.secret, options(ctx.fetch)),
     bind: (ctx, binding) => bindA3docContext({ ...ctx, scope: { ...ctx.scope, options: binding } }, options(ctx.fetch)),
     sweep: async (ctx) => {
+      // A first sign-in still waiting for the person's code: there is nothing to read with yet.
+      if (ctx.scope.options.codeUrl && ctx.scope.options.containerId === undefined) return { landed: 0, more: false };
       const result = await syncA3docContext(ctx, options(ctx.fetch));
       // Only diagnostics: a report that cannot be kept must not fail the files that did land.
       if (result.report && !result.superseded) {
@@ -69,7 +67,7 @@ export function a3docConnectorDefinition(
           if (value?.requestId !== requestId || value?.destination === null) return;
           // The platform binds the connector before Drive records the new destination.
           const expected = value?.destination;
-          if (expected && (expected.connectionId !== ctx.connection.id || expected.account !== ctx.connection.externalAccountRef || expected.folder !== ctx.scope.options.folder
+          if (expected && (expected.connectionId !== ctx.connection.id || (expected.account !== ctx.secret.companyCode?.trim() && expected.account !== ctx.connection.externalAccountRef) || expected.folder !== ctx.scope.options.folder
             || ((expected.uploadCustomerMark !== undefined || ctx.scope.options.uploadCustomerMark !== undefined)
               && expected.uploadCustomerMark !== await a3docUploadCustomerMark(ctx)))) {
             throw new Error('Canopy is changing the a3doc destination. This send is tried again by the platform.');

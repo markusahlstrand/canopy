@@ -5,7 +5,7 @@ const a3doc = (extra: Partial<SourceRead> = {}, canUpload = true): SourceRead =>
   source: { provider: 'canopy.a3doc', connectionId: 'c1', account: 'birch', user: 'ada', folder: 'Invoices', canUpload, boundAt: '2026-05-01T08:00:00Z' },
   ...extra,
 });
-const to = (folder: string, account = 'birch') => ({ provider: 'canopy.a3doc', account, folder });
+const to = (folder: string, same = true) => ({ provider: 'canopy.a3doc', same, folder });
 const text = (warning: ReturnType<typeof replacing>) => warning?.lines.join('\n');
 
 it('asks nothing for a first connection, or for signing in to the same place however the folder is typed', () => {
@@ -25,10 +25,11 @@ it('warns before another folder, and says what becomes of files on their way', (
   expect(text(replacing('Birch', a3doc({}, false), to('Tax')))).not.toContain('sent');
 });
 
-it('warns before another account or provider, naming both', () => {
-  expect(text(replacing('Birch', a3doc(), to('Invoices', 'maple')))).toContain('reads a3doc · maple instead of a3doc · birch');
-  const qonto = replacing('Birch', a3doc(), { provider: 'canopy.qonto', account: 'birch', folder: '' });
-  expect(text(qonto)).toContain('reads Qonto · birch instead of a3doc · birch');
+it('warns before another account or provider, and that nothing goes until the new one works', () => {
+  expect(text(replacing('Birch', a3doc(), to('Invoices', false)))).toContain('reads another a3doc account instead of a3doc · birch');
+  const qonto = replacing('Birch', a3doc(), { provider: 'canopy.qonto', same: false, folder: '' });
+  expect(text(qonto)).toContain('reads Qonto instead of a3doc · birch');
+  expect(text(qonto)).toContain('Nothing is replaced until the new one works.');
   expect(text(qonto)).toContain('Nothing changes in a3doc or Qonto.');
 });
 

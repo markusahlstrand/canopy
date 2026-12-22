@@ -228,15 +228,16 @@ A GitHub App *installation* token is not used: it reads everything the installat
 what the person can read (an org owner's install covers repos a teammate cannot see), and minting
 it means the connector holds the app's private key.
 
-**Connecting** goes through the same platform connection relay as Canopy's other sources
-(`upsertConnection` → `bindConnection`), so the token is stored by the platform and never in a
-scope row. Before it is stored, the worker asks GitHub `GET /user` who the token is (the a3doc
-sign-in already talks to its provider from the worker the same way), and works out which owner it is
-for (below). The platform keys a connection on (scope, provider, `externalAccountRef`), and that
-reference is `<user id>/<owner id>`, so a token for another owner is a second connection and one for
-the same owner renews the first. One person's inbox can never rotate another's. The route then records the source, binds it, and
-starts the first sync. The kernel's `requestConnectCredential` (the person types the token into the
-platform's own form) is the better end state; it moves there together with Canopy's other sources.
+**Connecting** happens in the platform's own form, as for Canopy's other sources. `drive/start-connect`
+calls the kernel's `requestConnectCredential`, and the page links to the form, where the token is
+typed; Canopy never sees it. When the platform reports it stored, `drive/advance-connects` asks for the
+binding (`requestConnectionBind`). The connector's `bind` asks GitHub `GET /user` who the token is,
+works out its owner (below) and answers both, and the source is recorded from that. A token that is
+refused there is shown on the page with the reason. The page asks while a connect is under way;
+`drive_connects` (migration 0041) holds where each one is.
+
+A new account gets a new connection, which is bound before an old one is let go. *Replace token* keeps
+the connection and its reference, so it renews in place. The same account twice is refused.
 
 While credential injection is off on every environment, the connector reads the token from
 `ctx.secret`, and its `sentTo` keeps it to `api.github.com`. It moves to `injectAs` the day
@@ -252,22 +253,17 @@ organisation. GitHub has no endpoint that says which, so the connector works it 
 | fine-grained, only public repos | unknown: every token reads public repos, so they prove nothing | the person says |
 | fine-grained, nothing yet (empty, or waiting for approval) | unknown | the person says |
 
-- **Asking.** When the owner is unknown the form asks, and nothing is stored until it is answered.
-  What the person said is marked "(as you said)". It is checked whenever the token's private repos
-  show: if they prove another owner, the row says so and nothing is read with the token.
-- **Never a silent replace.** A token proven to be for the owner a connection is proven to be for
-  renews it. Anything less certain asks first. *Replace token* with a token proven to be for another
-  owner is refused, and so is one that reads no private repo where the working connection has some:
-  an unapproved token would otherwise look like lost access and erase them.
+- **Asking.** The person can name the owner before the form opens. What they said is marked "(as you
+  said)". It is checked whenever the token's private repos show: if they prove another owner, the row
+  says so and nothing is read with the token.
+- **Never a silent replace.** *Replace token* with another person's token, or one proven to be for
+  another owner, is refused. A token that reads no private repos yet is taken: the form is answered
+  before Canopy can look, so there is nobody left to ask.
 - **Renewal** rotates the same connection and keeps its `backfillFrom` and cursors, so nothing is
   read again from the start, and the repos are listed again at once.
-- **Connections from before this** are keyed on the user id alone, and keep that key, their source
-  and their messages. Their owner is learned from the token they already have, by binding again:
-  the connector's `bind` runs with the stored secret and notes the answer in the binding's
-  options. A token for the same owner then renews in place. If the old token no longer works and its
-  owner was never learned, the person is asked whether the new one replaces it or is another owner's.
-  An old connection that was *disconnected* before this is not found again: connecting that account
-  makes a new connection.
+- **Connections from before this** keep their reference, their source and their messages, and renew in
+  place. An old connection that was *disconnected* is not found again: connecting that account makes a
+  new connection.
 - **Facts on the row:** the owner, the repos read, and the expiry, from GitHub's
   `github-authentication-token-expiration` response header. A token without an expiry, or an answer
   without the header, shows none. The row warns from 14 days before. A failed sweep does not say why, so
@@ -415,9 +411,8 @@ grants themselves (§6). Nothing is read from a channel the bot was not invited 
 
 **Retention:** messages stay while the source is connected. Disconnecting asks the person whether to
 keep what was copied (frozen, read-only, marked disconnected) or erase it. Erase is the default.
-Connecting an erased account again gets the same platform connection back (it is keyed on the
-account), and starts over: the erased rows are dropped, never revived, and the connector reads
-from the new window, because every connect binds a new `backfillFrom`.
+Connecting an erased account again starts over: the erased rows are dropped, never revived, and the
+connector reads from the new window.
 A repo another of the person's connected tokens still reads stays, under that one (§5).
 Erasing blanks message text, thread titles, channel names and the source's account and person
 names, keeping only the ids. A subject erasure does not reach these rows yet (§3).
@@ -538,15 +533,11 @@ thumbs and weights of `relevance.md` with nothing of its own.
 
 - **One connection per feed**, keyed on the feed's address. A feed that breaks or is removed touches
   no other, and it is the shape the platform needs to let each connection reach its own address.
-- **Following** takes a site's address or its feed's. The feed is read once before anything is
-  stored, so what is wrong with an address is told in the form.
-- **Addresses** are https on a public name: no IP address, port, sign-in or local name.
+- **Following** takes a site's address or its feed's, typed into the platform's form. The connector
+  reads it once when it is bound, and what is wrong with it is shown on the page afterwards.
+- **Addresses** are https on a public name: no IP address, port, sign-in or local name, and no `?`.
+- **Reach.** The `url` field is marked `reaches: true`, so the connection may call the host that was
+  typed and no other (substrat#4846). A site whose feed is on another host answers with the feed's own
+  address, to follow instead.
 - **Reading** is at most every 15 minutes, with `ETag` and `Last-Modified`. An article that leaves
   the feed stays; an edit is taken when the feed dates it. Text is kept as words, never as markup.
-
-**Blocked in the hosted app until [substrat#4846](https://github.com/substrat-run/substrat/issues/4846).**
-The platform refuses a host that is not in `substrat.outbound`, which is fixed per version, and a feed
-can be anywhere. Until then following a feed answers "Canopy may not read <host> yet", unless its host
-is declared by name, as `s3.ahlstrand.es` is. When it ships, the `url` field declares that it holds the
-address this connection reaches. The first read, before anything is stored, needs the same allowance
-for the typed address (its point 2), and a site that names a feed on another host needs both.

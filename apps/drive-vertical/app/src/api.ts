@@ -15,7 +15,7 @@
 
 import { offlineSessionEpoch } from './offline-content';
 import type { AssistantMessage, AssistantReply } from '../../src/assistant-contract';
-import type { GithubAccountStatus, GithubAnswer, GithubAsk } from '../../src/github-accounts';
+import type { GithubAccountStatus } from '../../src/github-accounts';
 import type { FlowPreview } from '../../src/flow-contract';
 
 /** Every derived route sits under `/api` — `mountOperations`' default base path. */
@@ -1043,16 +1043,24 @@ export interface SourceSyncReport { at: string; complete: boolean; total: number
 /** `backup`: an S3 space's backup folders (see `SourceBackup`); `null` copies everything, or the source has none. */
 export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null; signIn?: SourceSignIn | null; waiting?: number; backup?: string[] | null }
 export const getSourceStatus = (selectedSite = currentSite()) => call<SourceStatus>('/source/status', undefined, selectedSite);
-/** `mfaAddress`: the address a3doc's MFA page ended on, sent with the login and its `attempt` to finish a sign-in. */
-export interface SourceLogin { companyCode: string; user: string; password: string; customerId?: string; folder: string; mfaAddress?: string; attempt?: string }
-/** a3doc wants a code first: nothing was connected, and the login is sent again with `mfaAddress`. */
-export interface SourceMfa { mfa: { url: string; attempt: string } }
-export const isSourceMfa = (result: DriveSource | SourceMfa): result is SourceMfa => 'mfa' in result;
-export interface QontoLogin { provider: 'canopy.qonto'; login: string; secretKey: string }
-/** An S3 bucket (a NAS, MinIO, R2, AWS), the prefix the space mirrors, and the folders copied into Canopy. */
-export interface S3Login { provider: 'canopy.s3'; bucket: string; accessKeyId: string; secretAccessKey: string; region?: string; endpoint?: string; folder: string; backup: string[] }
-/** Connects the current space, or `selectedSite`: the create dialog connects a space it has not switched to yet. */
-export const connectSource = (login: SourceLogin | QontoLogin | S3Login, selectedSite = currentSite()) => call<DriveSource | SourceMfa>('/source', { method: 'PUT', body: JSON.stringify(login) }, selectedSite);
+/** Where something is connected: a space (`/source`, with its site), or the caller's own inbox (`/messages`). */
+export interface ConnectPlace { prefix: '/source' | '/messages'; site?: string }
+/** A connection under way (`src/connect-routes.ts`). `formUrl` is the platform's form, the only place a credential is typed. */
+export type Connect = import('../../src/connect-routes').Connect;
+export interface NewConnect {
+  provider: string;
+  /** A space's source: the folder it mirrors, and for a bucket the folders copied into Canopy. */
+  folder?: string; backup?: string[];
+  /** The same account with a new credential, or (`stored`) with the one the platform holds. */
+  again?: boolean; stored?: boolean;
+  /** An account of the person's own: which one gets a new credential, how far back to read, and whose repositories. */
+  sourceId?: string; backfillDays?: number; owner?: string;
+}
+export const startConnect = (at: ConnectPlace, input: NewConnect) => call<Connect>(`${at.prefix}/connects`, { method: 'POST', body: JSON.stringify(input) }, at.site);
+export const listConnects = (at: ConnectPlace) => call<{ connects: Connect[] }>(`${at.prefix}/connects`, undefined, at.site);
+export const answerConnectCode = (at: ConnectPlace, { id, provider }: Pick<Connect, 'id' | 'provider'>, address: string) =>
+  call<Connect>(`${at.prefix}/connects/${encodeURIComponent(id)}/code`, { method: 'POST', body: JSON.stringify({ provider, address }) }, at.site);
+export const cancelConnect = (at: ConnectPlace, id: string) => call<void>(`${at.prefix}/connects/${encodeURIComponent(id)}`, { method: 'DELETE' }, at.site);
 /** Sets an S3 space's backup folders: only their files are copied into Canopy's storage. */
 export const setSourceBackup = (backup: string[]) => call<{ backup: string[] | null }>('/source/backup', { method: 'PUT', body: JSON.stringify({ backup }) });
 export const disconnectSource = (selectedSite = currentSite()) => call<void>('/source', { method: 'DELETE' }, selectedSite);
@@ -1063,6 +1071,8 @@ export interface SpaceMail {
   connected: boolean;
   messages: number;
   lastReceivedAt: string | null;
+  /** A change is still with the platform. */
+  pending?: boolean;
 }
 export const getSpaceMail = (selectedSite = site) => call<SpaceMail>('/mail', undefined, selectedSite);
 export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?: string[] } | { action: 'revoke' }) =>
@@ -1138,19 +1148,13 @@ export const readShopping = (selectedSite = site, after: string | null = null) =
 export interface MessageInbox { slug: string; ready: boolean }
 export const getMessageInbox = () => call<{ inbox: MessageInbox | null }>('/messages/inbox');
 export const createMessageInbox = () => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' });
-export type { GithubAccountStatus as GithubAccount, GithubAnswer as GithubAnswers, GithubAsk } from '../../src/github-accounts';
-/** Connects, or answers a question only the person can settle; then nothing was stored. */
-export const connectGithub = (input: { token: string; backfillDays?: number } & GithubAnswer) =>
-  call<{ id: string } | GithubAsk>('/messages/github', { method: 'POST', body: JSON.stringify(input) });
+export type { GithubAccountStatus as GithubAccount } from '../../src/github-accounts';
 /** What each connected GitHub token is for, when it expires, and whether GitHub still takes it. */
 export const getGithubAccounts = () => call<{ accounts: GithubAccountStatus[] }>('/messages/github');
+/** GitHub is asked in a moment, so the answer is there the next time the accounts are read. */
 export const checkGithubAccount = (sourceId: string) =>
   call<{ account: GithubAccountStatus | null }>(`/messages/github/${encodeURIComponent(sourceId)}/check`, { method: 'POST' });
 export const disconnectMessageSource = (sourceId: string, keep: boolean) =>
   call<{ id: string }>(`/messages/sources/${encodeURIComponent(sourceId)}${keep ? '?keep=1' : ''}`, { method: 'DELETE' });
 export const syncMessages = () =>
   call<{ synced: { sourceId: string; outcome: string; error?: string }[] }>('/messages/sync', { method: 'POST' });
-/** Follow a feed, by its own address or that of the site it belongs to. */
-export const followFeed = (url: string) => call<{ id: string }>('/messages/feeds', { method: 'POST', body: JSON.stringify({ url }) });
-export const connectSlack = (input: { botToken: string; userToken?: string; backfillDays: number }) =>
-  call<{ id: string }>('/messages/slack', { method: 'POST', body: JSON.stringify(input) });

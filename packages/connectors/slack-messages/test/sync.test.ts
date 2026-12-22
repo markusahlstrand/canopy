@@ -51,11 +51,12 @@ async function world(options: { userToken?: boolean; now?: string } = {}) {
       put: async (key, value) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
       list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
     },
-    scope: { tenantId: t, scopeId: inbox, operation: 'drive/land-message-changes', options: await def.bind!({} as ScopedConnectionContext, { backfillDays: 30 }) },
+    scope: { tenantId: t, scopeId: inbox, operation: 'drive/land-message-changes', options: {} },
     land: async <O>(input: unknown) => (await host.getScope(conn, t, inbox)).invoke<O>('drive/land-message-changes', input),
     invoke: async <O>(op: string, input?: unknown) => (await host.getScope(conn, t, inbox)).invoke<O>(op, input),
     attachments: { upload: async () => { throw new Error('no bytes'); }, open: async () => null },
   };
+  ctx.scope.options = await def.bind!(ctx, { backfillDays: 30 });
   const threads = async () => (await mine.invoke<{ entries: Summary[] }>('drive/list-message-threads', { limit: 100 })).entries;
   /** The thread whose first message says this. */
   const thread = async (text: string) => {
@@ -209,7 +210,8 @@ describe('landing a person\'s Slack', () => {
     expect((await w.threads()).filter((t) => t.channel.kind === 'dm')).toHaveLength(2);
     (w.ctx as { secret: Record<string, string> }).secret = { botToken: BOT };
     w.later(5);
-    w.ctx.scope.options = await w.def.bind!({} as ScopedConnectionContext, { backfillDays: 30 });
+    w.ctx.scope.options = await w.def.bind!(w.ctx, { backfillDays: 30 });
+    expect(w.ctx.scope.options).toMatchObject({ account: TEAM.id, accountLabel: expect.stringMatching(/^Slack /) });
     expect(await w.sweep()).toMatchObject({ more: false });
     const all = await w.threads();
     expect(all.filter((t) => t.channel.kind === 'dm' || t.channel.audience === 'private-channel').every((t) => t.channel.state === 'revoked' && t.messages === 0)).toBe(true);

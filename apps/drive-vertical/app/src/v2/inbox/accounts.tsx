@@ -1,7 +1,9 @@
 import { useState } from 'react';
-import { connectSlack, disconnectMessageSource, followFeed, type GithubAccount } from '../../api';
+import { disconnectMessageSource, type GithubAccount } from '../../api';
+import { underWay, useConnects, type Connects } from '../../connects';
 import { slackAppManifest } from '@canopy/connector-slack-messages/manifest';
 import type { DriveClient } from '../api.generated';
+import { Connecting } from '../connections/connecting';
 import { reads, type Space, useRead } from '../data';
 import { Confirm, Empty, Loading, ReadError } from '../ui';
 import { reason } from './approvals';
@@ -13,6 +15,7 @@ type Source = Awaited<ReturnType<DriveClient['messageSources']>>['sources'][numb
 export type MessageProvider = 'github' | 'slack' | 'feed';
 
 const PROVIDER_ID: Record<MessageProvider, string> = { github: 'canopy.github', slack: 'canopy.slack', feed: FEED };
+const PLACE = { prefix: '/messages' } as const;
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 const MANIFEST = JSON.stringify(slackAppManifest(), null, 2);
 
@@ -50,23 +53,31 @@ function Accounts({ slug, provider, active }: { slug: string; provider: MessageP
   const list = (sources.data?.sources ?? []).filter(
     (s) => s.provider === PROVIDER_ID[provider] && (s.state === 'active' || (s.messages > 0 && !s.erased_at)),
   );
+  const connects = useConnects(PLACE, active, () => {
+    space.saved();
+    space.refresh();
+  });
+  // Left half done, it goes on here. A failure stays until it is closed. One that asks about a stored token shows nothing.
+  const going = connects.connects.find((c) => c.provider === PROVIDER_ID[provider] && c.form && (underWay(c) || c.state === 'failed'));
   const github = useGithubAccounts(space, active && provider === 'github' && list.some((s) => s.state === 'active'));
   return (
     <>
       <ReadError space={space} name="Accounts" error={sources.error} />
       {list.map((source) => (
-        <Account key={source.id} space={space} source={source} github={github.get(source.id)} />
+        <Account key={source.id} space={space} source={source} github={github.get(source.id)} connects={connects} busy={!!going} />
       ))}
       {sources.loading ? (
         <Loading as="rows" rows={1}>Checking your connections…</Loading>
+      ) : going ? (
+        <Connecting key={going.id} connect={going} name={PROVIDERS[going.provider] ?? going.label} connects={connects} problem={reason} />
       ) : (
-        <Connect space={space} provider={provider} first={!list.length} />
+        <Connect connects={connects} provider={provider} first={!list.length} />
       )}
     </>
   );
 }
 
-function Account({ space, source, github }: { space: Space; source: Source; github?: GithubAccount }) {
+function Account({ space, source, github, connects, busy }: { space: Space; source: Source; github?: GithubAccount; connects: Connects; busy: boolean }) {
   const [asking, setAsking] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState('');
@@ -101,14 +112,14 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
       </div>
       {active && (
         <div className="tools">
-          {tokened && !replacing && (
+          {active && !feed && !replacing && !busy && (
             <wa-button
-              appearance={needsToken(github) ? 'accent' : 'outlined'}
-              variant={needsToken(github) ? 'brand' : 'neutral'}
+              appearance={tokened && needsToken(github) ? 'accent' : 'outlined'}
+              variant={tokened && needsToken(github) ? 'brand' : 'neutral'}
               size="small"
-              onClick={() => setReplacing(true)}
+              onClick={() => (tokened ? setReplacing(true) : void connects.start({ provider: source.provider, sourceId: source.id }).catch((e) => setError(reason(e))))}
             >
-              Replace token
+              {tokened ? 'Replace token' : 'Replace tokens'}
             </wa-button>
           )}
           <wa-button appearance="outlined" size="small" onClick={() => setAsking(true)}>
@@ -118,7 +129,8 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
       )}
       {tokened && replacing && (
         <GithubForm
-          space={space}
+          connects={connects}
+          provider={source.provider}
           replaces={source.id}
           {...(github?.owner && github.owner !== 'all' ? { owner: github.owner } : {})}
           onClose={() => setReplacing(false)}
@@ -144,40 +156,39 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
   );
 }
 
-/** Connect an account of this provider: its few fields, and how far back to start. */
-function Connect({ space, provider, first }: { space: Space; provider: MessageProvider; first: boolean }) {
+/** Connect an account of this provider: what to prepare and how far back to start. Its credential goes into the platform's form, next. */
+function Connect({ connects, provider, first }: { connects: Connects; provider: MessageProvider; first: boolean }) {
   const [open, setOpen] = useState(false);
-  const [fields, setFields] = useState<Record<string, string>>({});
   const [days, setDays] = useState('90');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const name = provider === 'github' ? 'GitHub' : 'Slack';
-  const field = (key: string) => (fields[key] ?? '').trim();
-  // Read now: the event's target is gone by the time React runs the update.
-  const set = (key: string) => (e: Event) => {
-    const typed = value(e);
-    setFields((f) => ({ ...f, [key]: typed }));
-  };
+  const name = PROVIDERS[PROVIDER_ID[provider]];
   const close = () => {
     setOpen(false);
-    setFields({});
     setError('');
   };
-  async function submit() {
+  async function start(more: { backfillDays?: number } = {}) {
     setSaving(true);
     setError('');
     try {
-      await connectSlack({ botToken: field('botToken'), ...(field('userToken') ? { userToken: field('userToken') } : {}), backfillDays: Number(days) });
-      close();
-      space.saved();
-      space.refresh();
+      await connects.start({ provider: PROVIDER_ID[provider], ...more });
     } catch (e) {
       setError(reason(e));
-    } finally {
       setSaving(false);
     }
   }
-  if (provider === 'feed') return <FeedForm space={space} />;
+  if (provider === 'feed')
+    return (
+      <div className="row">
+        <div className="grow">
+          <small>The address of the site or its feed goes into a form of its own, since Canopy may call only the site you name there.</small>
+          {error && <p role="alert">{error}</p>}
+        </div>
+        <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => void start()}>
+          {first ? 'Follow a feed' : 'Follow another feed'}
+        </wa-button>
+      </div>
+    );
   if (!open)
     return (
       <div className="row">
@@ -186,14 +197,13 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
         </wa-button>
       </div>
     );
-  if (provider === 'github') return <GithubForm space={space} onClose={close} />;
-  const ready = field('botToken').startsWith('xoxb-');
+  if (provider === 'github') return <GithubForm connects={connects} provider={PROVIDER_ID.github} onClose={close} />;
   return (
     <form
       className="connect"
       onSubmit={(e) => {
         e.preventDefault();
-        submit();
+        void start({ backfillDays: Number(days) });
       }}
     >
       <ol>
@@ -209,19 +219,10 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
           Install it to your workspace, and invite it to the channels you want here (<code>/invite @Canopy</code>).
         </li>
         <li>
-          Paste its Bot User OAuth Token. To include your own direct messages and the private channels you are in, paste
-          your User OAuth Token too; it is used for nothing else.
+          Copy its Bot User OAuth Token (xoxb-…) for the form that comes next. To include your own direct messages and the
+          private channels you are in, copy your User OAuth Token (xoxp-…) too; it is used for nothing else.
         </li>
       </ol>
-      <wa-input type="password" label="Bot token (xoxb-…)" autocomplete="off" value={fields.botToken ?? ''} disabled={saving} onInput={set('botToken')} />
-      <wa-input
-        type="password"
-        label="Your user token for direct messages and private channels (xoxp-…, optional)"
-        autocomplete="off"
-        value={fields.userToken ?? ''}
-        disabled={saving}
-        onInput={set('userToken')}
-      />
       <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>
         <wa-option value="30">The last month</wa-option>
         <wa-option value="90">The last three months</wa-option>
@@ -232,55 +233,8 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
         <wa-button appearance="outlined" size="small" disabled={saving} onClick={close}>
           Cancel
         </wa-button>
-        <wa-button variant="brand" size="small" type="submit" disabled={saving || !ready}>
-          Connect {name}
-        </wa-button>
-      </div>
-    </form>
-  );
-}
-
-/** Follow a feed: one address, read once before it is stored, so what is wrong with it is told here. */
-function FeedForm({ space }: { space: Space }) {
-  const [url, setUrl] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState('');
-  async function submit() {
-    if (!url.trim() || saving) return;
-    setSaving(true);
-    setError('');
-    try {
-      await followFeed(url.trim());
-      setUrl('');
-      space.saved();
-      space.refresh();
-    } catch (e) {
-      setError(reason(e));
-    } finally {
-      setSaving(false);
-    }
-  }
-  return (
-    <form
-      className="connect"
-      onSubmit={(e) => {
-        e.preventDefault();
-        submit();
-      }}
-    >
-      <wa-input
-        label="Site or feed address"
-        placeholder="example.com"
-        inputmode="url"
-        autocapitalize="off"
-        value={url}
-        disabled={saving}
-        onInput={(e) => setUrl(value(e))}
-      />
-      {error && <p role="alert">{error}</p>}
-      <div className="tools">
-        <wa-button variant="brand" size="small" type="submit" disabled={saving || !url.trim()}>
-          Follow
+        <wa-button variant="brand" size="small" type="submit" disabled={saving}>
+          Continue
         </wa-button>
       </div>
     </form>

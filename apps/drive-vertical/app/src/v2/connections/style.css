@@ -110,6 +110,23 @@
       color: var(--wa-color-text-quiet);
     }
   }
+  /* A link, since it leads to another tab, that stands where the button would. */
+  .open-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 2rem;
+    padding: 0 0.9rem;
+    border-radius: var(--wa-form-control-border-radius);
+    background: var(--wa-color-brand-fill-loud);
+    color: var(--wa-color-brand-on-loud);
+    font-size: 0.93rem;
+    font-weight: 600;
+    text-decoration: none;
+    &:hover {
+      background: color-mix(in oklab, var(--wa-color-brand-fill-loud), var(--wa-color-mix-hover));
+    }
+  }
   .fields {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));

@@ -19,14 +19,8 @@ test('creates a space from Settings → Spaces, lists it, and opens it', async (
   const dialog = page.getByRole('dialog', { name: 'Create a space' });
   await expect(dialog).toBeVisible();
 
-  // Every place the files can live is offered, and a person who picks one is asked for what it needs.
-  const storage = dialog.getByRole('group', { name: 'Storage' });
-  await expect(storage.getByRole('radio')).toHaveCount(4);
-  await storage.getByText('S3 bucket').click();
-  await expect(dialog.getByRole('group', { name: 'S3 bucket' })).toBeVisible();
-  await shot(page, 'create-space-storage');
-  await storage.getByText('Canopy storage').click();
-  await expect(dialog.getByRole('group', { name: 'S3 bucket' })).toHaveCount(0);
+  // No login is asked for: a source is connected once the space exists.
+  await expect(dialog.getByRole('textbox')).toHaveCount(1);
 
   const name = `Birch ${info.project.name} ${Date.now().toString(36)}`;
   await dialog.getByLabel('Space name').fill(name);

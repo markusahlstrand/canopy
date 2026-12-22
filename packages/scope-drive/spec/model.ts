@@ -26,7 +26,7 @@
  *   module-owned permission table would be the second enforcement system D-17
  *   exists to prevent.
  */
-import { defineEntities, defineOperations, emitModel, fileSourceChange, fileSourceConflict, fileSourceWriteRequest, modelUsageLine, z } from '@substrat-run/contracts';
+import { defineEntities, defineOperations, emitModel, fileSourceChange, fileSourceConflict, fileSourceWriteRequest, mailInAddressIntent, modelUsageLine, z } from '@substrat-run/contracts';
 import { s3ItemsRequest } from '@canopy/connector-s3';
 import { categoryId, deliveryState, flowDelivery, legacyFlow } from './flows.js';
 export * from './flows.js';
@@ -52,6 +52,7 @@ export * from './projects.js';
 import { createProjectInput, createStoreInput, project, shoppingRead, store, storeView, updateProjectInput, updateStoreInput } from './projects.js';
 export * from './messages.js';
 export * from './relevance.js';
+export * from './connects.js';
 import {
   addMessageSourceInput, getMessageThreadInput, landMessageChangesInput, landMessageChangesOutput, listMessageThreadsInput, messageChannelFields,
   messageFields, messageSearchHit, messageSourceFields, messageSourceView, messageThreadFields, messageThreadPage, messageThreadView,
@@ -60,6 +61,7 @@ import {
 import {
   putAwayThreadInput, relevanceWeightView, relevantThreadsInput, relevantThreadsOutput, setRelevanceWeightInput, voteThreadInput, voteThreadOutput,
 } from './relevance.js';
+import { advanceConnectsOutput, connectView, startConnectInput } from './connects.js';
 
 /**
  * One path segment: a folder or file name, never a path.
@@ -696,25 +698,38 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     summary: 'Authorize a change to the space\'s file source', permission: 'drive:manage',
     output: z.object({ principal: z.string(), source: driveSource.nullable(), uploadCustomerMark }),
   },
-  /**
-   * One person's sign-in to a3doc, across the code a3doc emails them. Without `attempt` it opens one
-   * for `login` (a one-way mark of the company and user), ending an earlier one of theirs. With it,
-   * the attempt is used up, and `valid` only for the person who opened it, the same login, within 15
-   * minutes. Holds neither a password nor anything a3doc gave.
-   */
-  'drive/source-sign-in': {
-    summary: 'Open, or use up, one sign-in to the space\'s file source', permission: 'drive:manage',
-    input: z.object({ login: z.string().length(64), attempt: z.string().max(64).optional() }),
-    output: z.object({ attempt: z.string(), valid: z.boolean() }),
-  },
   /** Record a binding the relay made. A different connection makes the old identities ordinary files. */
   'drive/record-source': {
     summary: 'Record the file source this space is bound to', permission: 'drive:manage',
-    input: driveSource.omit({ boundAt: true }).extend({ uploadCustomerMark, captureUploadCustomer: z.boolean().optional() }), output: driveSource,
+    input: driveSource.omit({ boundAt: true }).extend({ uploadCustomerMark }), output: driveSource,
   },
   /** Forget the binding; the landed files stay, and keep their identities for a rebind to the same account. */
   'drive/clear-source': {
     summary: 'Forget the file source this space was bound to', permission: 'drive:manage',
+    output: z.object({ ok: z.literal(true) }),
+  },
+  /**
+   * Connecting, for a space and for a person's inbox (`spec/connects.ts`). Whoever manages the scope
+   * asks; the credential is typed into the platform's own form, and only the platform holds it.
+   */
+  'drive/start-connect': {
+    summary: 'Ask the platform to connect this scope to a source, or to bind the stored connection again', permission: 'drive:manage',
+    input: startConnectInput, output: connectView,
+  },
+  'drive/advance-connects': {
+    summary: 'The caller\'s connections under way, each taken as far as the platform has answered', permission: 'drive:manage',
+    output: advanceConnectsOutput,
+  },
+  'drive/answer-connect-code': {
+    summary: 'Finish a sign-in with the code the provider asked the person for', permission: 'drive:manage',
+    input: z.object({ id: z.string().max(64), completion: z.string().min(1).max(500) }), output: connectView,
+  },
+  'drive/cancel-connect': {
+    summary: 'Give up a connection the caller had under way', permission: 'drive:manage',
+    input: z.object({ id: z.string().max(64) }), output: connectView,
+  },
+  'drive/disconnect-source': {
+    summary: 'Disconnect the space from its file source, keeping every file', permission: 'drive:manage',
     output: z.object({ ok: z.literal(true) }),
   },
   /**
@@ -854,13 +869,14 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: setRelevanceWeightInput,
     http: { method: 'POST', path: '/messages/weights' },
   },
-  /**
-   * The authorizing act for the space's mail address: the worker asks the platform for, rotates or
-   * revokes the address only after this answers, and shows its counts beside the drive's own.
-   */
+  /** Who may change the space's mail address, what it has received, and how the last change went. Never the address. */
   'drive/mail-access': {
     summary: 'Authorize a change to the space\'s mail address', permission: 'drive:manage',
-    output: z.object({ principal: z.string(), connected: z.boolean(), messages: z.number().int(), lastReceivedAt: z.string().nullable() }),
+    output: z.object({ principal: z.string(), connected: z.boolean(), pending: z.boolean(), error: z.string().nullable(), messages: z.number().int(), lastReceivedAt: z.string().nullable() }),
+  },
+  'drive/change-mail-address': {
+    summary: 'Ask the platform for the space\'s mail address, a new one, or to give it up', permission: 'drive:manage',
+    input: mailInAddressIntent, output: z.object({ id: z.string() }),
   },
   /**
    * The hot read, and the one S10 converts first.

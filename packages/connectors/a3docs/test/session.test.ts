@@ -58,30 +58,32 @@ function world() {
     const before = structuredClone(state);
     try { return await fn(); } catch (e) { state.clear(); for (const [k, v] of before) state.set(k, v); throw e; }
   };
-  const client = () => createA3docClient({ credentials: LOGIN, fetch: a3.fetch, addressProvider: ADDRESS });
+  const completion: { id?: string } = {};
   return {
     a3, def, ctx, state, journal, landed, clock, sessionWrites,
     /** Later than a space must leave between two renewals. */
     later: () => { clock.now += RENEW_PAUSE_MS + 1_000; },
     sent: () => [...journal].filter(([key]) => key.startsWith('a3doc:failed:')).map(([, value]) => value),
     hosted,
-    bind: () => call(async () => { ctx.scope.options = await def.bind!(hosted, { folder: 'Facturas' }); }),
+    /** As the platform binds: the options there were, under the ones asked for. */
+    bind: () => call(async () => {
+      const code = completion.id; completion.id = undefined;
+      ctx.scope.options = await def.bind!(hosted, { ...ctx.scope.options, folder: 'Facturas', ...(code ? { codeCompletion: code } : {}) });
+    }),
     sweep: () => call(() => def.sweep!(hosted)),
     check: () => call(() => a3docFolderChecks(config)(hosted, ['Recibidas'])),
     send: () => call(() => def.dispatch!(hosted, domainEvent.parse({ id: ulid(), type: 'a3doc.files-requested', schemaVersion: 1, occurredAt: '2026-10-27T09:00:00.000Z', tenantId: t, scopeId: s, actor: ulid(), entity: record.entity, piiClass: 'none', payload: { conflict: 'rename', files: [{ attachmentId: record.id, name: 'Upload.pdf', size: 5 }] } }))),
     count: (method: string) => a3.calls.filter((c) => c.method === method).length,
     needed: () => journal.get(SIGN_IN_KEY) as A3docSignInNeeded | undefined,
-    client,
-    /** What the space's "Sign in again" does: a person passes MFA, and the credential gets the session. */
+    /** What the space's "Sign in again" does: a3doc asks for its code, and the next bind has it. */
     signIn: async () => {
       a3.mfa = 2;
-      const c = client();
-      const begun = await c.beginSignIn();
+      await call(async () => { ctx.scope.options = await def.bind!(hosted, { ...ctx.scope.options, folder: 'Facturas' }); });
+      expect(ctx.scope.options.codeUrl).toBe('https://mfa.a3.example/challenge');
       a3.completion = `challenge-${ulid()}`;
       const read = readMfaAddress(`${A3DOC_MFA_REDIRECTS.successRedirectUrl}?mfaCompletionId=${encodeURIComponent(a3.completion)}`);
       if (!('id' in read)) throw new Error('unreadable');
-      const { token } = await c.completeSignIn(read.id, begun.mfaStatus);
-      ctx.secret = { ...LOGIN, customerId: CUSTOMER, sessionToken: token, sessionKey: newSessionKey() };
+      completion.id = read.id;
     },
   };
 }
@@ -89,10 +91,14 @@ function world() {
 it('syncs and sends with the session a person signed in for, and never uses the login form', async () => {
   const w = world();
   await w.signIn();
+  // The form takes the login although a3doc wants a code: that is asked for next.
+  expect(await w.def.probeCandidate!(w.ctx.secret, { fetch: w.a3.fetch })).toMatchObject({ ok: true });
+  expect(await w.sweep()).toEqual({ landed: 0, more: false });
+  await w.bind();
+  expect(w.ctx.scope.options).toMatchObject({ folder: 'Facturas', account: COMPANY, user: USER, canUpload: true });
+  expect(JSON.stringify([...w.state, w.ctx.scope.options])).not.toContain(PASSWORD);
   w.a3.calls.length = 0;
   w.a3.add([21], 'Invoice', 'bytes');
-  expect(await w.def.probeCandidate!(w.ctx.secret, { fetch: w.a3.fetch })).toMatchObject({ ok: true });
-  await w.bind();
   await w.sweep();
   await w.check();
   await w.send();
@@ -118,7 +124,7 @@ it('renews an ended session as the web app does, and keeps the new token sealed 
   expect(w.needed()).toBeUndefined();
   // Neither the tokens nor the password rest in the open anywhere the drive or the platform keeps.
   const kept = JSON.stringify([[...w.state], [...w.journal], w.landed]);
-  for (const secret of ['tok-secret', PASSWORD, btoa(PASSWORD), w.ctx.secret.sessionKey!]) expect(kept).not.toContain(secret);
+  for (const secret of ['tok-secret', PASSWORD, btoa(PASSWORD)]) expect(kept).not.toContain(secret);
 });
 
 it.each([1, 2])('retries the same sealed renewal after %i journal write failure(s)', async (failures) => {
@@ -223,7 +229,7 @@ it('does not use a kept session that is another sign-in\'s, or another space\'s'
   // Nor does a row from another sign-in.
   w.journal.clear();
   w.journal.set(SESSION_KEY, kept);
-  w.ctx.secret = { ...w.ctx.secret, sessionKey: newSessionKey() };
+  await w.signIn(); await w.bind(); w.a3.token = null; w.clock.now += RENEW_PAUSE_MS;
   await w.sweep();
   expect(w.count('signIn')).toBe(2);
 });
@@ -233,6 +239,7 @@ it('marks a login that needs MFA, stops asking a3doc, and goes on after a person
   await w.bind();
   await w.sweep();
   w.a3.mfa = 2;
+  w.later();
   await expect(w.sweep()).rejects.toThrow('requires this user to confirm sign-in with MFA');
   expect(w.needed()).toMatchObject({ reason: 'mfa', needed: true, connectionId: w.ctx.connection.id });
 
@@ -279,9 +286,8 @@ it('says a changed password as that', async () => {
 
 it('refuses a wrong token before it is stored, without trying to renew it', async () => {
   const w = world();
-  await w.signIn();
   const before = w.count('signIn');
-  const probe = await w.def.probeCandidate!({ ...w.ctx.secret, sessionToken: 'tok-wrong' }, { fetch: w.a3.fetch });
+  const probe = await w.def.probeCandidate!({ ...w.ctx.secret, sessionToken: 'tok-wrong', sessionKey: newSessionKey() }, { fetch: w.a3.fetch });
   expect(probe).toMatchObject({ ok: false, refused: true });
   expect(JSON.stringify(probe)).not.toContain('tok-wrong');
   expect(w.count('signIn')).toBe(before);
@@ -292,9 +298,21 @@ it('removes the token an earlier version kept in the open, and signs in without 
   w.state.set(SESSION_KEY, { apiBase: 'https://a3.example/WebAPI/v1', token: 'tok-old', signedInAt: new Date().toISOString() });
   await w.bind();
   await w.sweep();
-  expect(w.state.has(SESSION_KEY)).toBe(false);
-  expect(w.count('LoginMfaComplete')).toBe(2);
+  const kept = JSON.stringify([...w.state]);
+  for (const open of ['tok-old', 'tok-secret', PASSWORD]) expect(kept).not.toContain(open);
+  // One sign-in serves the bind and the sweeps after it.
+  expect(w.count('LoginMfaComplete')).toBe(1);
   expect(w.count('signIn')).toBe(0);
+});
+
+it('keeps what the space is bound to until the code is in, and says what a wrong one means', async () => {
+  const w = world();
+  await w.bind();
+  const { containerId } = w.ctx.scope.options;
+  await w.signIn();
+  expect(w.ctx.scope.options).toMatchObject({ containerId, folder: 'Facturas' });
+  w.a3.completion = 'another';
+  await expect(w.bind()).rejects.toThrow('a3doc did not confirm the code');
 });
 
 it('still syncs when the drive cannot keep the mark', async () => {

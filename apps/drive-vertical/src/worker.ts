@@ -1056,8 +1056,8 @@ mountSource(app, async (c) => {
   return {
     scope: await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId),
     relay: () => {
-      if (!c.env.CONTROL_PLANE_URL || !c.env.PLATFORM_SECRET) throw new HTTPException(503, { message: 'Connecting a source needs the hosted platform.' });
-      return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, platformSecret: c.env.PLATFORM_SECRET, tenantId: node.tenantId, scopeId: node.scopeId };
+      if (!c.env.CONTROL_PLANE_URL) throw new HTTPException(503, { message: 'Connecting a source needs the hosted platform.' });
+      return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, tenantId: node.tenantId, scopeId: node.scopeId };
     },
   };
 }, {
@@ -1083,8 +1083,8 @@ mountMessages(app, {
       slug,
       scope: await hostFor(c.env).getScope(principalId.parse(bound), base.tenantId, inbox),
       relay: () => {
-        if (!c.env.CONTROL_PLANE_URL || !c.env.PLATFORM_SECRET) throw new HTTPException(503, { message: 'Connecting an account needs the hosted platform.' });
-        return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, platformSecret: c.env.PLATFORM_SECRET, tenantId: base.tenantId, scopeId: inbox };
+        if (!c.env.CONTROL_PLANE_URL) throw new HTTPException(503, { message: 'Connecting an account needs the hosted platform.' });
+        return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, tenantId: base.tenantId, scopeId: inbox };
       },
     };
   },
@@ -1106,7 +1106,6 @@ mountMessages(app, {
     }
     return { slug };
   },
-  outbound: ((url: string, init?: unknown) => fetch(url, init as RequestInit)) as unknown as FetchLike,
   now: () => Date.now(),
 });
 /**
@@ -1254,8 +1253,8 @@ mountMail(app, async (c) => {
   return {
     scope: await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId),
     relay: () => {
-      if (!c.env.CONTROL_PLANE_URL || !c.env.PLATFORM_SECRET) throw new HTTPException(503, { message: 'Email to a space needs the hosted platform.' });
-      return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, platformSecret: c.env.PLATFORM_SECRET, tenantId: node.tenantId, scopeId: node.scopeId };
+      if (!c.env.CONTROL_PLANE_URL) throw new HTTPException(503, { message: 'Email to a space needs the hosted platform.' });
+      return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, tenantId: node.tenantId, scopeId: node.scopeId };
     },
   };
 });

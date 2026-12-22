@@ -1,120 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
-import { connectSource, disconnectSource, getSourceStatus, isSourceMfa, setSourceBackup, syncSource, type QontoLogin, type S3Login, type SourceLogin, type SourceSignIn, type SourceStatus } from './api';
-import { useUnsavedDraft } from './drafts';
-import { emptyLogin, emptyQontoLogin, loginPayload, loginReady, qontoLoginReady } from './source-login';
+import { currentSite, disconnectSource, getSourceStatus, setSourceBackup, syncSource, type SourceSignIn, type SourceStatus } from './api';
+import { folderList } from './folder-list';
 import { FIRST_SYNC_POLL_MS, signInNote, sourceLabel, sourceSyncNote, syncOutcomeNote, when } from './source-notes';
-export * from './source-login';
+export * from './folder-list';
 export { fullReadSummary, sourceLabel, sourceSyncNote, syncOutcomeNote } from './source-notes';
-
-const empty = emptyLogin;
-export const isQontoLogin = (login: LoginForm): login is QontoLogin => 'provider' in login && login.provider === 'canopy.qonto';
-
-/** The S3 form as typed: the backup folders are one comma-separated line until they are sent. */
-export type S3LoginForm = Omit<S3Login, 'backup' | 'region' | 'endpoint'> & { region: string; endpoint: string; backup: string };
-export const emptyS3Login: S3LoginForm = { provider: 'canopy.s3', endpoint: '', bucket: '', accessKeyId: '', secretAccessKey: '', region: '', folder: '', backup: '' };
-export const isS3Login = (login: LoginForm): login is S3LoginForm => 'provider' in login && login.provider === 'canopy.s3';
-const httpAddress = /^https?:\/\/[^/\s?#]+(\/[^\s?#]*)?$/i;
-/** Enough to try a connection: the bucket itself judges the key. A blank endpoint means AWS. */
-export const s3LoginReady = (login: S3LoginForm) => !!login.bucket.trim() && !!login.accessKeyId.trim() && !!login.secretAccessKey && (!login.endpoint.trim() || httpAddress.test(login.endpoint.trim()));
-/**
- * `Papers, Photos/2026` → `['Papers', 'Photos/2026']`; `/` names the whole space. A comma inside a
- * name is written `\,` (and a backslash `\\`), so {@link formatFolderList} reads back losslessly.
- */
-export function folderList(text: string): string[] {
-  const out: string[] = [];
-  let current = '';
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === '\\' && i + 1 < text.length) { current += text[++i]; continue; }
-    if (ch === ',') { out.push(current); current = ''; continue; }
-    current += ch;
-  }
-  out.push(current);
-  return out.map(folder => folder.trim()).filter(Boolean);
-}
-/** The inverse of {@link folderList}: `['Tax, Private']` → `Tax\, Private`. */
-export const formatFolderList = (folders: string[]) => folders.map(folder => folder.replace(/[\\,]/g, char => `\\${char}`)).join(', ');
-export const s3LoginPayload = (login: S3LoginForm): S3Login => ({
-  provider: 'canopy.s3', bucket: login.bucket.trim(), accessKeyId: login.accessKeyId.trim(), secretAccessKey: login.secretAccessKey,
-  ...(login.region.trim() ? { region: login.region.trim() } : {}), ...(login.endpoint.trim() ? { endpoint: login.endpoint.trim() } : {}),
-  folder: login.folder, backup: folderList(login.backup),
-});
-
-/** Any source's login while it is typed. */
-export type LoginForm = SourceLogin | QontoLogin | S3LoginForm;
-export const loginFormReady = (login: LoginForm) => isQontoLogin(login) ? qontoLoginReady(login) : isS3Login(login) ? s3LoginReady(login) : loginReady(login);
-export const loginFormPayload = (login: LoginForm): SourceLogin | QontoLogin | S3Login => isQontoLogin(login) ? login : isS3Login(login) ? s3LoginPayload(login) : loginPayload(login);
-export const loginFormName = (login: LoginForm) => isQontoLogin(login) ? 'Qonto' : isS3Login(login) ? 'S3' : 'a3doc';
-
-/** The a3doc login fields, shared by space settings and the create dialog. */
-export function SourceLoginFields({ value, disabled, onChange }: { value: SourceLogin; disabled: boolean; onChange: (next: SourceLogin) => void }) {
-  const field = (key: keyof SourceLogin, label: string, extra: { type?: string; placeholder?: string } = {}) =>
-    <label className="block space-y-1"><span className="text-xs text-muted-foreground">{label}</span>
-      <Input type={extra.type} placeholder={extra.placeholder} value={value[key] ?? ''} disabled={disabled} autoComplete="off" onChange={event => onChange({ ...value, [key]: event.target.value })}/>
-    </label>;
-  return <>
-    <p className="text-xs text-muted-foreground">The login your gestoría gave you for a3doc. The space then shows that folder’s documents and keeps them in sync.</p>
-    {field('companyCode', 'Company code')}{field('user', 'User')}{field('password', 'Password', { type: 'password' })}
-    {field('folder', 'a3doc folder', { placeholder: 'Leave empty for every folder' })}
-    {field('customerId', 'Customer NIF/CIF for uploads (optional)')}
-  </>;
-}
-/**
- * a3doc's MFA, between the two halves of its sign-in. a3doc ends on a page of its own that tells
- * the person to go back to the application, and the id Canopy needs is only in that page's address.
- * The link has no opener on purpose: with one, a3doc closes that page before its address can be copied.
- */
-export function A3docMfaStep({ url, value, disabled, onChange }: { url: string; value: string; disabled: boolean; onChange: (address: string) => void }) {
-  return <div className="space-y-3">
-    <p className="text-sm">a3doc wants to confirm that this is you. Keep this page open and follow these steps:</p>
-    <ol className="list-decimal space-y-2 pl-5 text-sm">
-      <li><a href={url} target="_blank" rel="noopener noreferrer" className="font-medium underline">Open a3doc’s page</a> in a new tab.</li>
-      <li>a3doc emails a code to the address it has for this user. Enter the code there.</li>
-      <li>When a3doc says to go back to the application, copy the whole address from the top of the browser. It starts with <span className="break-all font-mono text-xs">https://a3doc.wolterskluwer.es/mfa/success</span></li>
-      <li>Come back here, paste it below and choose Finish signing in.</li>
-    </ol>
-    <label className="block space-y-1"><span className="text-xs text-muted-foreground">Address of a3doc’s last page</span>
-      <Input value={value} disabled={disabled} autoComplete="off" spellCheck={false} placeholder="https://a3doc.wolterskluwer.es/mfa/success?…" onChange={event => onChange(event.target.value)}/>
-    </label>
-  </div>;
-}
-/** The Qonto API key fields, shared by space settings and the create dialog. */
-export function QontoLoginFields({ value, disabled, onChange }: { value: QontoLogin; disabled: boolean; onChange: (next: QontoLogin) => void }) {
-  const field = (key: 'login' | 'secretKey', label: string, type?: string) =>
-    <label className="block space-y-1"><span className="text-xs text-muted-foreground">{label}</span>
-      <Input type={type} value={value[key]} disabled={disabled} autoComplete="off" onChange={event => onChange({ ...value, [key]: event.target.value })}/>
-    </label>;
-  return <>
-    <p className="text-xs text-muted-foreground">Find both in Qonto under Integrations and Partnerships, API key. The space then holds your transactions, receipts, invoices and statements, and keeps them in sync.</p>
-    {field('login', 'Login')}{field('secretKey', 'Secret key', 'password')}
-  </>;
-}
-/** The S3 fields, shared by space settings and the create dialog. */
-export function S3LoginFields({ value, disabled, onChange }: { value: S3LoginForm; disabled: boolean; onChange: (next: S3LoginForm) => void }) {
-  const field = (key: Exclude<keyof S3LoginForm, 'provider'>, label: string, extra: { type?: string; placeholder?: string; hint?: string } = {}) =>
-    <div className="space-y-1">
-      <label className="block space-y-1"><span className="text-xs text-muted-foreground">{label}</span>
-        <Input type={extra.type} placeholder={extra.placeholder} value={value[key]} disabled={disabled} autoComplete="off" aria-describedby={extra.hint ? `s3-${key}-hint` : undefined} onChange={event => onChange({ ...value, [key]: event.target.value })}/>
-      </label>
-      {extra.hint ? <p id={`s3-${key}-hint`} className="text-xs text-muted-foreground">{extra.hint}</p> : null}
-    </div>;
-  return <>
-    <p className="text-xs text-muted-foreground">An S3-compatible bucket, such as the S3 service on a Synology NAS. The space lists everything in it, and copies into Canopy’s storage only the files in the backup folders you name. The rest stays on your storage. Canopy reaches the bucket over the internet, so the endpoint needs a public address and a valid certificate.</p>
-    {field('endpoint', 'Endpoint', { placeholder: 'https://nas.example.com:8443 (blank for AWS)' })}
-    {field('bucket', 'Bucket')}{field('accessKeyId', 'Access key ID')}{field('secretAccessKey', 'Secret access key', { type: 'password' })}
-    {field('region', 'Region (optional)', { placeholder: 'us-east-1' })}
-    {field('folder', 'Folder in the bucket (optional)', { placeholder: 'Leave empty for the whole bucket' })}
-    {field('backup', 'Backup folders (optional)', { placeholder: 'Papers, Photos/2026', hint: 'Separate folders with commas (write \\, for a comma in a name). Leave this empty to copy nothing, or type / to copy everything.' })}
-  </>;
-}
-
-/** The fields for whichever source `value` is a login to. */
-export function LoginFormFields({ value, disabled, onChange }: { value: LoginForm; disabled: boolean; onChange: (next: LoginForm) => void }) {
-  return isQontoLogin(value) ? <QontoLoginFields value={value} disabled={disabled} onChange={onChange}/>
-    : isS3Login(value) ? <S3LoginFields value={value} disabled={disabled} onChange={onChange}/>
-    : <SourceLoginFields value={value} disabled={disabled} onChange={onChange}/>;
-}
 
 /** What an S3 space's backup folders mean, in a sentence. */
 export function backupSummary(backup: string[] | null | undefined): string {
@@ -164,6 +54,8 @@ export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] 
 }
 
 const message = (error: unknown) => error instanceof Error ? error.message || 'Could not reach the source.' : String(error);
+/** The page where a space is connected: its settings in the new version. */
+const connectHere = () => window.location.assign(`/v2/settings/spaces/${encodeURIComponent(currentSite() ?? '')}`);
 /** In the space itself: files here are no longer kept up to date, and who can fix that. */
 export function SourceSignInBanner({ signIn, provider, waiting, onSignIn }: { signIn: SourceSignIn; provider: string; waiting?: number; onSignIn?: () => void }) {
   return <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
@@ -174,28 +66,19 @@ export function SourceSignInBanner({ signIn, provider, waiting, onSignIn }: { si
 
 /**
  * Where this space's files come from (#358): Canopy storage, or one a3doc folder the space
- * mirrors. Connecting and disconnecting take effect at once, apart from the dialog's Save.
+ * mirrors. Disconnecting takes effect at once, apart from the dialog's Save. Connecting is done in the
+ * new version (`v2/connections`), and what it needs of a login is typed into the platform's own form.
  */
-export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn = false }: { disabled: boolean; onChanged: () => void; onDraftChange?: (drafting: boolean) => void; startSignIn?: boolean }) {
+export function SourceSettings({ disabled, onChanged, startSignIn = false }: { disabled: boolean; onChanged: () => void; startSignIn?: boolean }) {
   const [status, setStatus] = useState<SourceStatus | null>(null);
-  const [form, setForm] = useState<LoginForm | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [synced, setSynced] = useState<{ failed: boolean; text: string } | null>(null), [syncing, setSyncing] = useState(false);
-  /** Set while a3doc waits for the person to enter its code; the login stays in `form` to be sent again. */
-  const [mfa, setMfa] = useState<{ url: string; attempt: string; address: string } | null>(null);
   const alive = useRef(true);
-  /** A login being typed: only Connect sends it, so nothing around this form may discard it unasked. */
-  const formStart = useRef<LoginForm | null>(null);
-  const openForm = (start: LoginForm) => { formStart.current = start; setMfa(null); setForm(start); };
-  const closeForm = () => { setForm(null); setMfa(null); };
-  const drafting = !!form && JSON.stringify(form) !== JSON.stringify(formStart.current);
-  useUnsavedDraft(drafting);
-  useEffect(() => { onDraftChange?.(drafting); return () => onDraftChange?.(false); }, [drafting]);
   const load = () => getSourceStatus().then(next => { if (alive.current) setStatus(next); }).catch(e => { if (alive.current) setError(message(e)); });
   useEffect(() => { alive.current = true; void load(); return () => { alive.current = false; }; }, []);
   const run = async (work: () => Promise<unknown>) => {
     setBusy(true); setError(null);
-    try { await work(); if (alive.current) { closeForm(); await load(); onChanged(); } }
+    try { await work(); if (alive.current) { await load(); onChanged(); } }
     catch (e) { if (alive.current) setError(message(e)); }
     finally { if (alive.current) setBusy(false); }
   };
@@ -215,87 +98,43 @@ export function SourceSettings({ disabled, onChanged, onDraftChange, startSignIn
     finally { if (alive.current) setSyncing(false); }
   };
   const locked = disabled || busy || syncing;
-  const formReady = !!form && loginFormReady(form);
-  /** `address` finishes an MFA sign-in; without it, a3doc is asked from the start (and emails a new code). */
-  const connect = async (address?: string) => {
-    if (!form || locked || !formReady) return;
-    setBusy(true); setError(null);
-    try {
-      const result = await connectSource({ ...loginFormPayload(form), ...(address && mfa ? { mfaAddress: address, attempt: mfa.attempt } : {}) });
-      if (!alive.current) return;
-      if (isSourceMfa(result)) { setMfa({ ...result.mfa, address: '' }); return; }
-      closeForm(); setSynced(null); await load(); onChanged();
-    } catch (e) { if (alive.current) setError(message(e)); }
-    finally { if (alive.current) setBusy(false); }
-  };
-  const submit = () => { if (!mfa) void connect(); else if (mfa.address.trim()) void connect(mfa.address.trim()); };
   const qonto = source?.provider === 'canopy.qonto', s3 = source?.provider === 'canopy.s3';
-  /** Connect again with what can be shown: never a secret, and an S3 endpoint is typed again. */
-  const again = (): LoginForm => !source ? empty
-    : qonto ? { ...emptyQontoLogin, login: source.account }
-    : s3 ? { ...emptyS3Login, bucket: source.account.slice(source.account.indexOf('/') + 1), folder: source.folder, backup: formatFolderList((status?.backup ?? ['']).map(folder => folder || '/')) }
-    : { ...empty, companyCode: source.account, user: source.user ?? '', folder: source.folder };
-  // Someone came here to sign in: open the form once the source is known, and bring it into view.
-  const started = useRef(false), formBox = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!startSignIn || started.current || !signIn) return;
-    started.current = true;
-    openForm(again());
-  }, [startSignIn, signIn]);
-  const formOpen = !!form;
-  // Nobody to sign in: a link to this space's source, so start at the section.
-  const section = useRef<HTMLElement>(null), atSource = startSignIn && !!status && !signIn;
+  // A link to this space's source: start at the section.
+  const section = useRef<HTMLElement>(null), atSource = startSignIn && !!status;
   useEffect(() => {
     if (!atSource) return;
     section.current?.scrollIntoView?.({ block: 'start' });
     section.current?.focus({ preventScroll: true });
   }, [atSource]);
-  useEffect(() => { if (startSignIn && formOpen) formBox.current?.scrollIntoView?.({ block: 'start' }); }, [startSignIn, formOpen, !!mfa]);
   const alert = error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
   return <section ref={section} tabIndex={-1} aria-labelledby="settings-source" className="space-y-2 outline-none"><h3 id="settings-source" className="text-xs font-medium text-muted-foreground">Source</h3>
-    {form ? null : alert}
+    {alert}
     {!status ? <p role="status" className="text-sm text-muted-foreground">Loading source…</p> : source ? (
       <div className="space-y-2 rounded-lg border px-3 py-2.5">
         <div className="flex items-start gap-3"><Icon name="link" size={18} className="mt-0.5 text-muted-foreground"/>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium">{sourceLabel(source.provider)} · {source.account}</p>
-            {source.user ? <p className="truncate text-xs text-muted-foreground">Signs in as {source.user}.</p> : qonto || s3 ? null : <p className="text-xs text-muted-foreground">Connect again to show which a3doc user it signs in as.</p>}
+            {source.user ? <p className="truncate text-xs text-muted-foreground">Signs in as {source.user}.</p> : qonto || s3 ? null : <p className="text-xs text-muted-foreground">Sign in again to show which a3doc user it signs in as.</p>}
             <p className="truncate text-xs text-muted-foreground">{qonto ? 'Mirrors this Qonto account. Nothing here goes back to Qonto.' : s3 ? <>Mirrors {source.folder ? `the folder ${source.folder}` : 'the whole bucket'}. Uploads go on to the bucket.</> : <>Mirrors {source.folder ? `the folder ${source.folder}` : 'every folder'}. {source.canUpload ? 'Uploads go on to a3doc.' : 'This a3doc user can only read, so nothing can be uploaded here.'}</>}</p>
             <p className="text-xs text-muted-foreground">{binding?.lastSyncedAt ? `Last synced ${when(binding.lastSyncedAt)}.` : 'First sync under way.'}</p>
             {note && !signIn && (note.failed || report) ? <p className={`text-xs ${note.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{note.text}</p> : null}
             {synced ? <p role="status" className={`text-xs ${synced.failed ? 'text-destructive' : 'text-muted-foreground'}`}>{synced.text}</p> : null}
           </div>
         </div>
-        {signIn && !form ? <SourceSignInBanner signIn={signIn} provider={source.provider} waiting={status?.waiting} onSignIn={() => { if (!locked) openForm(again()); }}/> : null}
+        {signIn ? <SourceSignInBanner signIn={signIn} provider={source.provider} waiting={status?.waiting} onSignIn={connectHere}/> : null}
         <p className="text-xs text-muted-foreground">Folders and documents here follow {sourceLabel(source.provider)}, so they can't be renamed, moved or deleted in Canopy. Disconnecting keeps every file, and the space becomes an ordinary one.</p>
         <div className="flex gap-2">
           <Button type="button" variant="outline" size="sm" disabled={locked || !!signIn} onClick={() => void syncNow()}>{syncing ? 'Syncing…' : 'Sync now'}</Button>
-          {signIn ? null : <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(again())}>Connect again</Button>}
-          <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void run(disconnectSource)}>{busy && !form ? 'Disconnecting…' : 'Disconnect'}</Button>
+          {signIn ? null : <Button type="button" variant="outline" size="sm" disabled={locked} onClick={connectHere}>Change or sign in again</Button>}
+          <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => void run(disconnectSource)}>{busy ? 'Disconnecting…' : 'Disconnect'}</Button>
         </div>
       </div>
     ) : (
       <div className="flex items-center gap-3 rounded-lg border px-3 py-2.5"><Icon name="cloud" size={18} className="text-muted-foreground"/>
         <div className="flex-1"><p className="text-sm font-medium">Canopy storage</p><p className="text-xs text-muted-foreground">Files stay in this install’s storage.</p></div>
-        {!form ? <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(empty)}>Connect a3doc</Button><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(emptyQontoLogin)}>Connect Qonto</Button><Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => openForm(emptyS3Login)}>Connect S3</Button></div> : null}
+        <Button type="button" variant="outline" size="sm" disabled={locked} onClick={connectHere}>Connect a source</Button>
       </div>
     )}
-    {/* These fields sit inside the settings form, where Enter would save the space and not the login. */}
-    {source && s3 && !form ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={async () => { await load(); onChanged(); }}/> : null}
-    {form ? <div ref={formBox} role="group" aria-label={`Connect ${loginFormName(form)}`} className="space-y-2 rounded-lg border px-3 py-2.5"
-      onKeyDown={event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); } }}>
-      {mfa ? <A3docMfaStep url={mfa.url} value={mfa.address} disabled={locked} onChange={address => setMfa({ ...mfa, address })}/> : <>
-        {source?.provider === 'canopy.a3doc' && !isQontoLogin(form) && !isS3Login(form) ? <p className="text-sm">Type the password again, and the customer NIF/CIF if you entered one before: Canopy can’t show what it has saved. If a3doc asks for a code, the next step explains where to find it.</p> : null}
-        <LoginFormFields value={form} disabled={locked} onChange={setForm}/>
-      </>}
-      {alert}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => { closeForm(); setError(null); }}>Cancel</Button>
-        {mfa ? <>
-          <Button type="button" variant="outline" size="sm" disabled={locked} onClick={() => { setMfa(null); void connect(); }}>Start again</Button>
-          <Button type="button" size="sm" disabled={locked || !mfa.address.trim()} onClick={submit}>{busy ? 'Signing in…' : 'Finish signing in'}</Button>
-        </> : <Button type="button" size="sm" disabled={locked || !formReady} onClick={submit}>{busy ? 'Connecting…' : 'Connect'}</Button>}
-      </div>
-    </div> : null}
+    {source && s3 ? <BackupFolders backup={status?.backup} disabled={locked} onSaved={async () => { await load(); onChanged(); }}/> : null}
   </section>;
 }

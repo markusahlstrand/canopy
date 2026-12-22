@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SpaceList } from '../data';
-import { STORAGE_CHOICES } from '../../create-space-flow';
 import { CreateSpace } from './create-space';
 
 const noop = async () => {};
@@ -71,21 +70,12 @@ it('waits while offline and says why', async () => {
   expect(screen.getByText(/You are offline/)).toBeTruthy();
 });
 
-it('offers every storage choice the registry has, and asks only for what the chosen one needs', async () => {
+it('asks for no login: a source is connected once the space exists', async () => {
   platform({ canManage: true });
   mount();
   fireEvent.click(await screen.findByText('Create space'));
-  const group = within(screen.getByRole('group', { name: 'Storage' }));
-  expect(group.getAllByRole('radio')).toHaveLength(STORAGE_CHOICES.length);
-  for (const { title } of STORAGE_CHOICES) expect(group.getByText(title)).toBeTruthy();
-  // Canopy's own storage needs no login.
-  expect(document.querySelector('.login')).toBeNull();
-  for (const choice of STORAGE_CHOICES.filter((c) => c.fields)) {
-    fireEvent.click(group.getByLabelText(new RegExp(choice.title)));
-    const fields = within(screen.getByRole('group', { name: choice.title }));
-    for (const { label } of choice.fields!) expect(document.querySelector(`[label="${label}"]`)).toBeTruthy();
-    expect(fields).toBeTruthy();
-  }
+  expect(document.querySelectorAll('form.create-space wa-input')).toHaveLength(1);
+  expect(screen.getByText(/connect a source in the space’s settings/)).toBeTruthy();
 });
 
 it('creates a space, then lists it and offers to open it', async () => {

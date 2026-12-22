@@ -55,7 +55,7 @@ import {
 } from '@substrat-run/contracts';
 import { connectorUploadBody, ConnectorRefusal, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { NotStorageError, S3Error, type S3Client, type S3Head, type S3Object } from './client.js';
-import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
+import { clientFor, s3Account, nowOf, s3Secret, type S3Options } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
 import { sha256Hex } from './sigv4.js';
 
@@ -337,10 +337,11 @@ export async function bindS3Context(ctx: ScopedConnectionContext, options: S3Opt
   if (prefix && !validPath(prefix.slice(0, -1))) throw new ConnectorRefusal(`'${folder}' is not a valid folder`);
   const backup = ctx.scope.options.backup === undefined ? undefined : normalizeBackup(ctx.scope.options.backup);
   // A prefix with nothing under it yet is fine (an empty space to fill); a key that cannot list is not.
-  await clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), options).list({ prefix, maxKeys: 1 });
+  const secret = s3Secret.parse({ ...ctx.secret });
+  await clientFor(ctx.fetch, secret, options).list({ prefix, maxKeys: 1 });
   // `canUpload`: the drive gates uploads on it (a3doc's role may forbid them). S3 has no such role
   // to read; a key without write access is refused per write instead.
-  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, ...(backup ? { backup } : {}) };
+  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, account: s3Account(secret), ...(backup ? { backup } : {}) };
 }
 
 export function prefixOf(ctx: ScopedConnectionContext): string {

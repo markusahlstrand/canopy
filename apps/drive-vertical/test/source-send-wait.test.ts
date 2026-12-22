@@ -11,11 +11,12 @@ import { join } from 'node:path';
 import { Hono } from 'hono';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, connectorCallRequest, domainEvent, instant, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
-import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_ADDRESS_PROVIDER, A3DOC_MFA_REDIRECTS, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_MFA_REDIRECTS, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { problemResponse } from '@substrat-run/vertical-host';
 import { DRIVE_PERM, driveManifest, driveModule, FOLDER_NOTICE_REVISION_KEY, ROOT_FOLDER_ID } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
-import { ADDRESS, API, COMPANY, CUSTOMER, FakeA3doc, PASSWORD, USER } from '../../../packages/connectors/a3docs/test/fake-a3doc';
+import { ADDRESS, COMPANY, CUSTOMER, FakeA3doc, PASSWORD, USER } from '../../../packages/connectors/a3docs/test/fake-a3doc';
 import { FOLDER_CHECKED_OPERATION, withFolderChecks } from '../src/folder-checks';
 import { mountSource } from '../src/source-routes';
 
@@ -24,19 +25,12 @@ vi.setConfig({ testTimeout: 30_000 });
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-const REAL_API = 'https://api.a3software.com/WebAPI/v1';
-/** The same fake behind a3doc's real hosts, which are the only ones the sign-in may send a login to. */
-const behindRealHosts = (fetch: FetchLike) => (async (url: string, init?: never) => {
-  const answer = await fetch(url.replace(A3DOC_ADDRESS_PROVIDER, ADDRESS).replace(REAL_API, API), init);
-  return url.startsWith(A3DOC_ADDRESS_PROVIDER) ? Response.json({ URL: REAL_API.replace(/\/v1$/, '') }) : answer;
-}) as unknown as FetchLike;
-
 /** How often the hosted platform tries a request that fails before it gives up (`MAX_PLATFORM_REQUEST_ATTEMPTS`). */
 const TRIES = 100;
 
 interface Send { state: string; error: string | null; attempts: number }
 
-async function world(legacyBinding = false) {
+async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'source-send-')); dirs.push(dir);
   const clock = { now: Date.parse('2026-12-16T10:00:00.000Z') };
   const host = new SqliteScopeHost({ dir, clock: () => instant.parse(new Date(clock.now).toISOString()) }); host.registerModule(driveModule);
@@ -124,18 +118,7 @@ async function world(legacyBinding = false) {
   };
 
   const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
-    const path = new URL(String(url)).pathname, body = JSON.parse(String(init?.body)) as { secret?: Record<string, string>; options?: Record<string, unknown> };
-    if (path.endsWith('/upsert')) { (ctx as { secret: unknown }).secret = body.secret; return Response.json({ connectionId: conn, created: false, granted: [] }); }
-    if (path.endsWith('/bind')) {
-      if (platform.busy && !body.options?.captureUploadCustomer) return Response.json({ error: 'another call is writing this scope; bind again shortly' }, { status: 409 });
-      // As the platform does it: a bind is told nothing of the state kept so far, only what it writes is kept.
-      const written = new Map<string, unknown>();
-      ctx.scope.options = await def.bind!({ ...ctx, state: stateOf(written), land: () => Promise.reject(new Error('a bind lands nothing')) }, body.options!);
-      if (legacyBinding) delete ctx.scope.options.uploadCustomerMark;
-      for (const [key, value] of written) state.set(key, value);
-      await platform.afterBind?.();
-      return Response.json({ connectionId: conn, scopeId: s, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString(), status: 'active' });
-    }
+    const path = new URL(String(url)).pathname;
     if (path.endsWith('/bindings')) return Response.json({ bindings: [{
       connectionId: conn, provider: A3DOC_VERTICAL_PROVIDER, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString(),
       status: 'active', lastSyncedAt: null, lastError: null,
@@ -143,10 +126,51 @@ async function world(legacyBinding = false) {
     if (path.endsWith('/sync')) return Response.json({ bindings: [] });
     return new Response(null, { status: 404 });
   }) as typeof fetch;
+  /** What the platform does a moment after the drive asked: bind the stored login, or let a connection go. */
+  const drain = async () => {
+    for (const asked of await host.listPlatformRequests(t, s) as { id: string; kind: string; payload: { options?: Record<string, unknown> } }[]) {
+      const settle = (outcome: object) => host.settlePlatformRequest(t, s, asked.id as never, outcome as never);
+      if (asked.kind !== 'connection-bind') { if (asked.kind === 'connection-unbind') await settle({ status: 'done', result: {} }); continue; }
+      if (platform.busy) { await settle({ status: 'failed', lastError: 'another call is writing this scope; bind again shortly' }); continue; }
+      // As the platform does it: a bind is told nothing of the state kept so far, only what it writes is kept.
+      const written = new Map<string, unknown>();
+      try {
+        ctx.scope.options = await def.bind!({ ...ctx, state: stateOf(written), land: () => Promise.reject(new Error('a bind lands nothing')) }, { ...ctx.scope.options, ...asked.payload.options });
+      } catch (e) { await settle({ status: 'failed', lastError: (e as Error).message }); continue; }
+      for (const [key, value] of written) if (value === null) state.delete(key); else state.set(key, value);
+      // Bound for real, and not only asked for a code.
+      if (!ctx.scope.options.codeUrl) await platform.afterBind?.();
+      await settle({ status: 'done', result: { connectionId: conn, scopeId: s, options: ctx.scope.options, boundAt: new Date(clock.now).toISOString() } });
+    }
+  };
+  /**
+   * One step of connecting, as the settings page takes it and follows it: the login, typed into the
+   * platform's form, or a3doc's code for the one under way (`attempt`). 202 asks for that code.
+   */
   const routes = (scope: typeof human) => {
     const app = new Hono();
-    mountSource(app, async () => ({ scope, relay: () => ({ controlPlaneUrl: 'https://cp.test', platformSecret: 'secret', tenantId: t, scopeId: s, fetchImpl }) }), { a3docFetch: behindRealHosts(a3.fetch) });
-    return (body: Record<string, unknown>) => app.request('/api/source', { method: 'PUT', body: JSON.stringify({ companyCode: COMPANY, user: USER, password: PASSWORD, customerId: CUSTOMER, folder: 'Facturas', ...body }) });
+    app.onError((e, c) => problemResponse(c, e));
+    mountSource(app, async () => ({ scope, relay: () => ({ controlPlaneUrl: 'https://cp.test', tenantId: t, scopeId: s, fetchImpl }) }));
+    const post = (path: string, body: object) => app.request('/api/source/connects' + path, { method: 'POST', body: JSON.stringify(body) });
+    return async ({ mfaAddress, attempt, folder = 'Facturas', ...typed }: Record<string, unknown>) => {
+      let id = String(attempt);
+      if (mfaAddress !== undefined) {
+        const answered = await post(`/${id}/code`, { provider: A3DOC_VERTICAL_PROVIDER, address: mfaAddress });
+        if (!answered.ok) return answered;
+      } else {
+        const { source } = await human.invoke<{ source: unknown }>('drive/get-source');
+        const asked = await post('', { provider: A3DOC_VERTICAL_PROVIDER, folder, again: !!source });
+        if (!asked.ok) return asked;
+        ({ id } = await asked.json() as { id: string });
+        (ctx as { secret: unknown }).secret = JSON.parse(JSON.stringify({ companyCode: COMPANY, user: USER, password: PASSWORD, customerId: CUSTOMER, ...typed }));
+        await host.settlePlatformRequest(t, s, id as never, { status: 'done', result: { connectionId: conn, created: false } } as never);
+        await app.request('/api/source/connects');
+      }
+      await drain();
+      const { connects } = await (await app.request('/api/source/connects')).json() as { connects: { id: string; state: string; error: string | null; codeUrl: string | null }[] };
+      const mine = connects.find((c) => c.id === id)!;
+      return mine.state === 'code' ? Response.json({ mfa: { url: mine.codeUrl, attempt: id } }, { status: 202 }) : mine.state === 'done' ? Response.json({ connectionId: conn }) : Response.json({ error: mine.error }, { status: 409 });
+    };
   };
   const connect = routes(human), connectAsOther = routes(second);
   const begin = async (as = connect) => {
@@ -181,7 +205,6 @@ async function world(legacyBinding = false) {
     (await host.admin.queryScope(staff, t, s, { sql: 'SELECT key, value FROM drive_source_writes' })).rows,
     (await host.admin.queryScope(staff, t, s, { sql: 'SELECT type, payload FROM _substrat_outbox' })).rows, [...state]]);
   await connect({}); // first connected while a3doc asked for no code
-  legacyBinding = false;
   a3.calls.length = 0;
   /** The newest text of the file at this name, as the space shows it, and how many versions it has. */
   const shown = async (name: string) => {
@@ -463,57 +486,19 @@ it('signs in on a bind that is given no connector state, as the platform gives n
   expect(w.a3.titlesIn(20)).toEqual(['After.pdf']);
 });
 
-it('releases a legacy send after a busy bind when the original upload customer matches', async () => {
-  const w = await world(true);
-  expect(await w.kept()).not.toContain('a3doc:upload-customer');
+it('leaves the space as it was when a sign-in could not be bound, and takes a new one', async () => {
+  const w = await world();
   const id = await w.upload('Busy.pdf');
   w.a3.mfa = 2; w.a3.token = null;
   await w.deliver();
   const begun = await w.begin();
   w.platform.busy = true;
-  expect((await w.connect(begun)).ok).toBe(false);
+  expect((await w.connect(begun)).status).toBe(409);
   expect(await w.send(id)).toMatchObject({ state: 'waiting' });
-  await w.sweep();
-  expect(await w.send(id)).toMatchObject({ state: 'sending' });
+  w.platform.busy = false;
+  await w.signIn();
   await w.deliver(2);
   expect(w.a3.titlesIn(20)).toEqual(['Busy.pdf']);
-});
-
-it.each([false, true])('secures a legacy wait when the customer changes (busy bind: %s)', async (busy) => {
-  const w = await world(true);
-  expect(await w.kept()).not.toContain('a3doc:upload-customer');
-  const id = await w.upload('Legacy customer.pdf');
-  const [original] = await w.requests();
-  w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
-  await w.deliver();
-  const reconnect = (body: Record<string, unknown>) => w.connect({ ...body, customerId: 'B00000001' });
-  const first = await w.begin(reconnect);
-  w.platform.busy = busy;
-  expect((await reconnect(first)).status).toBe(busy ? 409 : 200);
-  await w.sweep();
-  expect(await w.requests()).toHaveLength(1);
-  if (busy) {
-    await expect(w.dispatch(original!)).rejects.toThrow('changing the a3doc destination');
-    w.platform.busy = false;
-    expect((await reconnect(await w.begin(reconnect))).status).toBe(200);
-  }
-  await w.deliver();
-  expect(w.a3.docs).toEqual([]);
-  expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('upload customer changed') });
-  await w.human.invoke('drive/retry-source-send', { fileId: id });
-  await w.deliver();
-  expect(w.a3.docs).toMatchObject([{ Title: 'Legacy customer', CustomerId: 'B00000001' }]);
-});
-
-it('releases a legacy wait on the first successful bind when the effective customer is unchanged', async () => {
-  const w = await world(true);
-  await w.upload('Legacy customer.pdf');
-  w.a3.mfa = 2; w.a3.token = null;
-  await w.deliver();
-  await w.signIn();
-  await w.deliver();
-  expect(w.a3.docs).toMatchObject([{ Title: 'Legacy customer', CustomerId: CUSTOMER }]);
 });
 
 it('sends what an earlier release gave up on once the login works again, with nobody signing in', async () => {
@@ -533,7 +518,7 @@ it('does not send waiting files to another folder by itself', async () => {
   const id = await w.upload('Elsewhere.pdf');
   w.a3.mfa = 2; w.a3.token = null;
   await w.deliver();
-  expect((await w.connect({ ...await w.begin(), folder: 'Fiscal' })).status).toBe(200);
+  expect((await w.connect(await w.begin((b) => w.connect({ ...b, folder: 'Fiscal' })))).status).toBe(200);
   await w.deliver(2);
   expect(w.a3.docs).toEqual([]);
   expect(await w.send(id)).toMatchObject({ state: 'failed', error: expect.stringContaining('another a3doc account or folder') });
@@ -598,7 +583,7 @@ it('settles a replay after a rebind even when the sign-in wait could not be reco
     await expect(w.dispatch(original!)).rejects.toThrow('changing the a3doc destination');
     expect(w.a3.docs).toEqual([]);
   };
-  expect((await w.connect({ ...await w.begin(), folder: 'Fiscal' })).status).toBe(200);
+  expect((await w.connect(await w.begin((b) => w.connect({ ...b, folder: 'Fiscal' })))).status).toBe(200);
   await w.deliver(2);
   expect(w.deliveryOf(original!.id)).toEqual({ tries: 2, settled: true });
   expect(w.a3.docs).toEqual([]);
@@ -655,7 +640,7 @@ it('does not adopt an unanswered upload from the old folder when a person retrie
   await w.deliver();
   expect(await w.send(id)).toMatchObject({ state: 'waiting' });
 
-  expect((await w.connect({ ...await w.begin(), folder: 'Fiscal' })).status).toBe(200);
+  expect((await w.connect(await w.begin((b) => w.connect({ ...b, folder: 'Fiscal' })))).status).toBe(200);
   await w.human.invoke('drive/retry-source-send', { fileId: id });
   const retry = (await w.requests()).at(-1)!;
   expect(retry.payload).not.toHaveProperty('retryOf');
@@ -665,31 +650,26 @@ it('does not adopt an unanswered upload from the old folder when a person retrie
   expect(w.count('Upload')).toBe(2);
 });
 
-it('takes the pasted address once, from the person who started, for that login, in time', async () => {
+it('takes the pasted address once, from the person who started, while it is the one under way', async () => {
   const w = await world();
   w.a3.mfa = 2; w.a3.token = null;
-  const over = async (res: Response) => { expect(res.status).toBe(422); expect(await res.text()).toContain('Start again'); };
+  const over = async (res: Response, status: number) => expect(res.status).toBe(status);
 
   const started = await w.begin();
   const completed = w.count('LoginMfaComplete');
   // A wrong paste costs nothing; the attempt is still open after it.
-  expect((await w.connect({ ...started, mfaAddress: 'challenge-123456' })).status).toBe(422);
-  await over(await w.connect({ mfaAddress: started.mfaAddress }));
-  await over(await w.connect({ ...started, attempt: ulid() }));
-  await over(await w.connectAsOther(started));
+  const wrong = await w.connect({ ...started, mfaAddress: 'challenge-123456' });
+  expect(wrong.status).toBe(422);
+  expect(await wrong.text()).toContain('not the address of a3doc’s last page');
+  await over(await w.connect({ ...started, attempt: ulid() }), 404);
+  await over(await w.connectAsOther(started), 404);
   expect(w.count('LoginMfaComplete')).toBe(completed);
   expect((await w.connect(started)).status).toBe(200);
-  await over(await w.connect(started));
+  await over(await w.connect(started), 409);
 
-  const otherLogin = await w.begin();
-  await over(await w.connect({ ...otherLogin, user: 'someone-else' }));
-  await over(await w.connect(otherLogin)); // used up by that
-  const late = await w.begin();
-  w.clock.now += 16 * 60_000;
-  await over(await w.connect(late));
   const replaced = await w.begin();
   await w.begin();
-  await over(await w.connect(replaced));
+  await over(await w.connect(replaced), 409);
   expect(w.count('LoginMfaComplete')).toBe(completed + 1);
 
   const kept = await w.kept();

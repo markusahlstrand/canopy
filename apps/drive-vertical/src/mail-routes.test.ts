@@ -13,37 +13,43 @@ const address = (allowlist: string[] = []) => ({
   stats: { received: 0, delivered: 0, rejected: 0, deadLettered: 0, pending: 0, lastReceivedAt: null, lastRejectedAt: null, lastRejectReason: null },
 });
 
-function world(options: { manager?: boolean; connected?: boolean; has?: boolean; refuse?: number } = {}) {
-  let held = options.has ? address() : null;
-  const calls: Record<string, unknown>[] = [];
+function world(options: { manager?: boolean; connected?: boolean; has?: boolean; refuse?: number; settles?: number; fails?: string } = {}) {
+  let held = options.has ? address() : null, waits = 0, error: string | null = null;
+  const reads: Record<string, unknown>[] = [], asked: unknown[] = [];
   const fetchImpl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-    const body = JSON.parse(String(init?.body)) as { action: string; allowlist?: string[] };
-    calls.push(body);
+    reads.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
     if (options.refuse) return Response.json({ title: 'refused', detail: 'previews cannot have an address' }, { status: options.refuse });
-    if (body.action === 'request' || body.action === 'rotate') held = address(body.allowlist);
-    if (body.action === 'revoke') held = null;
     return Response.json({ address: held });
   }) as unknown as typeof fetch;
-  const invoke = vi.fn(async (operation: string) => {
-    if (operation !== 'drive/mail-access') throw new Error(operation);
+  const invoke = vi.fn(async (operation: string, input?: unknown) => {
     if (!options.manager) throw new HTTPException(403);
-    return { principal: 'owner', connected: !!options.connected, messages: 3, lastReceivedAt: '2026-11-01T09:00:00.000Z' };
+    if (operation === 'drive/change-mail-address') {
+      const { action, allowlist } = input as { action: string; allowlist?: string[] };
+      asked.push(input);
+      waits = options.settles ?? 1;
+      if (options.fails) error = options.fails; else held = action === 'revoke' ? null : address(allowlist);
+      return { id: 'request' };
+    }
+    if (operation !== 'drive/mail-access') throw new Error(operation);
+    const pending = waits > 0; if (pending) waits--;
+    return { principal: 'owner', connected: !!options.connected, pending, error: pending ? null : error, messages: 3, lastReceivedAt: '2026-11-01T09:00:00.000Z' };
   });
   const app = new Hono();
   mountMail(app, async () => ({
     scope: { invoke } as unknown as ScopeStub,
-    relay: () => ({ controlPlaneUrl: 'https://cp.example', platformSecret: 'secret', tenantId, scopeId, fetchImpl }),
-  }));
+    relay: () => ({ controlPlaneUrl: 'https://cp.example', tenantId, scopeId, fetchImpl }),
+  }), { waitMs: 0 });
   const post = (body: unknown) => app.request('/api/mail', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  return { app, calls, post };
+  return { app, reads, asked, post };
 }
 
-it('asks the platform for an address with the allowlist, after the drive authorizes it', async () => {
+it('asks for an address with the allowlist, and answers it once the platform has made it', async () => {
   const w = world({ manager: true });
   const res = await w.post({ action: 'request', allowlist: ['Me@Example.com', '@supplier.example'] });
   expect(res.status).toBe(200);
-  expect(w.calls[0]).toMatchObject({ tenantId, scopeId, action: 'request', createdBy: 'owner', allowlist: ['me@example.com', '@supplier.example'] });
-  expect(await res.json()).toMatchObject({ address: { address: 'mail+drive-k3x9@in.substrat.run' }, messages: 3 });
+  expect(w.asked).toEqual([{ action: 'request', allowlist: ['me@example.com', '@supplier.example'] }]);
+  expect(w.reads).toMatchObject([{ tenantId, scopeId, action: 'get' }]);
+  expect(await res.json()).toMatchObject({ pending: false, address: { address: 'mail+drive-k3x9@in.substrat.run' }, messages: 3 });
 });
 
 it('shows, rotates and revokes the address', async () => {
@@ -51,7 +57,9 @@ it('shows, rotates and revokes the address', async () => {
   expect(await (await w.app.request('/api/mail')).json()).toMatchObject({ address: { connectionId: CONNECTION }, connected: false });
   expect((await w.post({ action: 'rotate' })).status).toBe(200);
   expect(await (await w.post({ action: 'revoke' })).json()).toMatchObject({ address: null });
-  expect(w.calls.map((c) => c.action)).toEqual(['get', 'rotate', 'revoke']);
+  expect(w.asked).toEqual([{ action: 'rotate' }, { action: 'revoke' }]);
+  // One that takes longer is still under way when the page is answered.
+  expect(await (await world({ manager: true, settles: 99 }).post({ action: 'request' })).json()).toMatchObject({ pending: true });
 });
 
 it('refuses non-managers, a bad allowlist and a connected space before reaching the platform', async () => {
@@ -62,11 +70,11 @@ it('refuses non-managers, a bad allowlist and a connected space before reaching 
   expect((await connected.post({ action: 'request' })).status).toBe(409);
   // Revoking still works on a space that became connected after it got an address.
   expect((await connected.post({ action: 'revoke' })).status).toBe(200);
-  expect(w.calls).toEqual([]);
+  expect(w.asked).toEqual([]);
 });
 
 it("relays the platform's refusal in its own words", async () => {
-  const res = await world({ manager: true, refuse: 422 }).post({ action: 'request' });
+  const res = await world({ manager: true, fails: 'previews cannot have an address' }).post({ action: 'request' });
   expect(res.status).toBe(409);
   expect(await res.text()).toContain('previews cannot have an address');
 });
@@ -84,8 +92,8 @@ it("answers an unreachable platform or an unreadable answer as the platform's fa
   ]) {
     const app = new Hono();
     mountMail(app, async () => ({
-      scope: { invoke: async () => ({ principal: 'owner', connected: false, messages: 0, lastReceivedAt: null }) } as unknown as ScopeStub,
-      relay: () => ({ controlPlaneUrl: 'https://cp.example', platformSecret: 'secret', tenantId, scopeId, fetchImpl: fetchImpl as unknown as typeof fetch }),
+      scope: { invoke: async () => ({ principal: 'owner', connected: false, pending: false, error: null, messages: 0, lastReceivedAt: null }) } as unknown as ScopeStub,
+      relay: () => ({ controlPlaneUrl: 'https://cp.example', tenantId, scopeId, fetchImpl: fetchImpl as unknown as typeof fetch }),
     }));
     const res = await app.request('/api/mail');
     expect(res.status).toBe(502);
@@ -94,6 +102,6 @@ it("answers an unreachable platform or an unreadable answer as the platform's fa
 });
 
 it.each([401, 429])("treats a %i from the platform as the platform's failure, not the user's refusal", async (status) => {
-  const res = await world({ manager: true, refuse: status }).post({ action: 'request' });
+  const res = await world({ manager: true, refuse: status }).app.request('/api/mail');
   expect(res.status).toBe(502);
 });

@@ -2,6 +2,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import type { driveOperations } from '../spec/model.js';
 import { landMessageChangesInput, type MessageChange } from '../spec/messages.js';
+import { letGo } from './connects.js';
 import { DRIVE_PERM } from './manifest.js';
 
 /**
@@ -576,6 +577,7 @@ export const messageHandlers = {
     const source = await ownSource(ctx, input.sourceId);
     const now = ctx.now();
     if (source.state === 'active') {
+      letGo(ctx, source.connection_id);
       // What another of the person's connections still covers stays readable through that one.
       handOverAll(ctx, source);
       ctx.sql.exec(`UPDATE drive_message_sources SET state = 'disconnected', disconnected_at = ? WHERE id = ?`, [now, source.id]);
