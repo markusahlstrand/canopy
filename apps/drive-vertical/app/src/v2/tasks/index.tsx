@@ -570,7 +570,7 @@ function MyDayColumns({
   parts,
   children,
 }: {
-  parts: { main: React.ReactNode; side: React.ReactNode };
+  parts: { main: React.ReactNode; after?: React.ReactNode; side: React.ReactNode };
   children: React.ReactNode;
 }) {
   return (
@@ -578,6 +578,7 @@ function MyDayColumns({
       <div className="day-main">
         {parts.main}
         {children}
+        {parts.after}
       </div>
       <div className="day-side">{parts.side}</div>
     </div>
@@ -589,7 +590,7 @@ export default function TaskSection({
   filter,
   day,
   agenda,
-}: { agenda?: (spaces: Space[]) => { main: React.ReactNode; side: React.ReactNode } } & SectionProps) {
+}: { agenda?: (spaces: Space[]) => { main: React.ReactNode; after?: React.ReactNode; side: React.ReactNode } } & SectionProps) {
   const active = useActive();
   const visible = spaces.map(tasks);
   const { path } = useRoute();

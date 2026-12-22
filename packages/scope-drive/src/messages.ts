@@ -31,7 +31,7 @@ type Ops = typeof driveOperations;
 type Ref = { entityType: string; entityId: string };
 const ref = (entityType: string, entityId: string): Ref => ({ entityType, entityId });
 
-type Source = {
+export type Source = {
   id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null;
   receiver_ref: string | null; receiver_name: string | null; owner: string; state: string; backfill_from: string | null;
   connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null;
@@ -50,7 +50,7 @@ const excerpt = (body: string | null) => (body === null ? null : body.replace(/\
 // ── Reading: only the caller's own sources ─────────────────────────────────────
 
 /** The sources the caller connected and may still read, by id. */
-async function ownSources(ctx: OperationContext): Promise<Map<string, Source>> {
+export async function ownSources(ctx: OperationContext): Promise<Map<string, Source>> {
   const rows = ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE owner = ? ORDER BY connected_at, id', [ctx.principal]);
   const readable = new Map<string, Source>();
   for (const row of rows) {
@@ -81,7 +81,7 @@ async function ownSource(ctx: OperationContext, sourceId: string): Promise<Sourc
  * level ({@link catchUp}), so that is only a copy not level yet, or one kept after a disconnect; what
  * only it holds must not be hidden.
  */
-const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
+export const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
   SELECT 1 FROM drive_message_sources mine
     JOIN drive_message_sources other ON other.owner = mine.owner AND other.provider = mine.provider AND other.id <> mine.id
     JOIN drive_message_channels oc ON oc.source_id = other.id AND oc.external_id = c.external_id
@@ -107,15 +107,15 @@ function sourceView(ctx: OperationContext, source: Source) {
   };
 }
 
-type ThreadRow = {
+export type ThreadRow = {
   id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string;
   channel_id: string; channel_name: string | null; channel_kind: string; visibility: string; audience: string; channel_state: string;
 };
-const THREAD_SELECT = `SELECT t.id, c.source_id, t.kind, t.title, t.url, t.state, t.last_message_at,
+export const THREAD_SELECT = `SELECT t.id, c.source_id, t.kind, t.title, t.url, t.state, t.last_message_at,
        c.id AS channel_id, c.name AS channel_name, c.kind AS channel_kind, c.visibility, c.audience, c.state AS channel_state
   FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id`;
 
-function threadSummary(ctx: OperationContext, row: ThreadRow) {
+export function threadSummary(ctx: OperationContext, row: ThreadRow) {
   const counts = ctx.sql.query<{ n: number; others: number }>(
     'SELECT COUNT(*) AS n, COALESCE(SUM(from_receiver = 0), 0) AS others FROM drive_messages WHERE thread_id = ? AND deleted_at IS NULL', [row.id],
   )[0];
@@ -129,6 +129,16 @@ function threadSummary(ctx: OperationContext, row: ThreadRow) {
     from_others: counts?.others ?? 0,
     latest: latest ? { sender_name: latest.sender_name, excerpt: excerpt(latest.body), sent_at: latest.sent_at } : null,
   };
+}
+
+/** One of the caller's threads and its source, or `not_found`, as for a source ({@link ownSource}). */
+export async function ownThread(ctx: OperationContext, threadId: string): Promise<{ row: ThreadRow; source: Source }> {
+  const row = ctx.sql.query<ThreadRow & { deleted_at: string | null }>(`${THREAD_SELECT.replace('t.last_message_at,', 't.last_message_at, t.deleted_at,')} WHERE t.id = ?`, [threadId])[0];
+  const source = row ? ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE id = ?', [row.source_id])[0] : undefined;
+  if (!row || row.deleted_at || !source || source.owner !== ctx.principal || !(await ctx.check(DRIVE_PERM.readMessages, ref('message_thread', row.id))).allowed) {
+    throw substratError('not_found', 'No such thread.');
+  }
+  return { row, source };
 }
 
 function boundary(after?: string): [string, string] | [] {
@@ -605,11 +615,7 @@ export const messageHandlers = {
   },
 
   'drive/get-message-thread': async (ctx, { threadId }) => {
-    const row = ctx.sql.query<ThreadRow & { deleted_at: string | null }>(`${THREAD_SELECT.replace('t.last_message_at,', 't.last_message_at, t.deleted_at,')} WHERE t.id = ?`, [threadId])[0];
-    const source = row ? ctx.sql.query<Source>('SELECT * FROM drive_message_sources WHERE id = ?', [row.source_id])[0] : undefined;
-    if (!row || row.deleted_at || !source || source.owner !== ctx.principal || !(await ctx.check(DRIVE_PERM.readMessages, ref('message_thread', row.id))).allowed) {
-      throw substratError('not_found', 'No such thread.');
-    }
+    const { row } = await ownThread(ctx, threadId);
     const messages = ctx.sql.query<{ landed_by: string } & Record<string, unknown>>(
       'SELECT * FROM drive_messages WHERE thread_id = ? ORDER BY sent_at, id', [row.id],
     ).map(({ landed_by: _by, ...m }) => m);

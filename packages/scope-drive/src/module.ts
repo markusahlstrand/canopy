@@ -19,6 +19,7 @@ import { taskWorkHandlers } from './task-work.js';
 import { projectHandlers } from './projects.js';
 import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRefreshHandlers } from './folder-refresh.js';
 import { messageHandlers } from './messages.js';
+import { relevanceHandlers } from './relevance.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -1930,6 +1931,7 @@ const operations = {
   ...projectHandlers(projectFolder),
   ...folderRefreshHandlers,
   ...messageHandlers,
+  ...relevanceHandlers,
 } satisfies {
   [K in keyof typeof driveOperations]: OperationHandler<
     HandlerInput<(typeof driveOperations)[K]>,

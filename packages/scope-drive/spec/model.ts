@@ -51,11 +51,15 @@ import { addTaskNoteInput, linkTaskInput, reorderStepsInput, taskActivity, taskA
 export * from './projects.js';
 import { createProjectInput, createStoreInput, project, shoppingRead, store, storeView, updateProjectInput, updateStoreInput } from './projects.js';
 export * from './messages.js';
+export * from './relevance.js';
 import {
   addMessageSourceInput, getMessageThreadInput, landMessageChangesInput, landMessageChangesOutput, listMessageThreadsInput, messageChannelFields,
   messageFields, messageSearchHit, messageSourceFields, messageSourceView, messageThreadFields, messageThreadPage, messageThreadView,
   removeMessageSourceInput, searchMessagesInput,
 } from './messages.js';
+import {
+  putAwayThreadInput, relevanceWeightView, relevantThreadsInput, relevantThreadsOutput, setRelevanceWeightInput, voteThreadInput, voteThreadOutput,
+} from './relevance.js';
 
 /**
  * One path segment: a folder or file name, never a path.
@@ -810,6 +814,45 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: searchMessagesInput,
     output: z.object({ hits: z.array(messageSearchHit) }),
     http: { method: 'GET', path: '/messages/search' },
+  },
+  /**
+   * What of those conversations needs the person, and what of the rest is worth knowing
+   * (`spec/relevance.ts`). Votes and weights are the caller's own and move only what the second shows.
+   */
+  'drive/relevant-threads': {
+    summary: 'The caller\'s conversations that wait for them, the best of the rest, and what was held back',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'sources the caller connected' },
+    input: relevantThreadsInput,
+    output: relevantThreadsOutput,
+    http: { method: 'GET', path: '/messages/relevant' },
+  },
+  'drive/vote-message-thread': {
+    summary: 'See more or less of what a conversation is about: its channel, who wrote, or just this one',
+    permission: { key: 'drive:read-messages', entity: 'message_thread', resolved: 'only a thread from a source the caller connected: the grant on it AND being its owner' },
+    input: voteThreadInput,
+    output: voteThreadOutput,
+    http: { method: 'POST', path: '/messages/vote' },
+  },
+  'drive/put-away-message-thread': {
+    summary: 'Take a conversation off My Day until something new is written in it, or bring it back',
+    permission: { key: 'drive:read-messages', entity: 'message_thread', resolved: 'only a thread from a source the caller connected: the grant on it AND being its owner' },
+    input: putAwayThreadInput,
+    output: z.object({ away: z.boolean() }),
+    http: { method: 'POST', path: '/messages/put-away' },
+  },
+  'drive/relevance-weights': {
+    summary: 'What the caller sees more or less of: every channel they read, and people they chose',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'sources the caller connected' },
+    input: z.object({}),
+    output: z.object({ weights: z.array(relevanceWeightView) }),
+    http: { method: 'GET', path: '/messages/weights' },
+  },
+  'drive/set-relevance-weight': {
+    summary: 'Set how much the caller sees of one channel or person',
+    permission: { key: 'drive:read-messages', entity: 'message_source', resolved: 'sources the caller connected' },
+    input: setRelevanceWeightInput,
+    output: setRelevanceWeightInput,
+    http: { method: 'POST', path: '/messages/weights' },
   },
   /**
    * The authorizing act for the space's mail address: the worker asks the platform for, rotates or

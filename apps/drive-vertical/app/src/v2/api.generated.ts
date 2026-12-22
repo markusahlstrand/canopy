@@ -913,11 +913,32 @@ export interface DriveClient {
   pluginSource(input: { id: string; revision: string }): Promise<PluginInstall>;
 
   /**
+   * Take a conversation off My Day until something new is written in it, or bring it back
+   *
+   * `POST /messages/put-away` — `drive/put-away-message-thread`
+   */
+  putAwayMessageThread(input: { threadId: string; away: boolean }): Promise<{ away: boolean }>;
+
+  /**
    * Record a new version and make it current
    *
    * `POST /files/{fileId}/versions` — `drive/record-version`
    */
   recordVersion(input: { fileId: string; expectedCurrentVersion?: string | null; location: { source: "blob"; blobRef: string } | { source: "external"; externalKey: string; etag?: string | null; mime: string; size: number } }): Promise<{ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; queuedFor?: string }>;
+
+  /**
+   * What the caller sees more or less of: every channel they read, and people they chose
+   *
+   * `GET /messages/weights` — `drive/relevance-weights`
+   */
+  relevanceWeights(input: Record<string, never>): Promise<{ weights: ({ kind: "channel" | "sender"; key: string; name: string | null; provider: string; weight: number })[] }>;
+
+  /**
+   * The caller's conversations that wait for them, the best of the rest, and what was held back
+   *
+   * `GET /messages/relevant` — `drive/relevant-threads`
+   */
+  relevantThreads(input: { limit?: number; held?: number }): Promise<{ needs: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null; why: "direct" | "mention" | "answered" | "more-channel" | "more-sender" | "recent" | "less-channel" | "less-sender" | "automatic" | "outranked"; about: string | null; vote: "up" | "down" | null })[]; worth: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null; why: "direct" | "mention" | "answered" | "more-channel" | "more-sender" | "recent" | "less-channel" | "less-sender" | "automatic" | "outranked"; about: string | null; vote: "up" | "down" | null })[]; held: { total: number; entries: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null; why: "direct" | "mention" | "answered" | "more-channel" | "more-sender" | "recent" | "less-channel" | "less-sender" | "automatic" | "outranked"; about: string | null; vote: "up" | "down" | null })[] }; since: string }>;
 
   /**
    * Remove an entity from Memory or undo its removal
@@ -1037,6 +1058,13 @@ export interface DriveClient {
    * `PUT /files/{fileId}/display-name` — `drive/set-file-name`
    */
   setFileName(input: { fileId: string; name: string | null; source?: "ai" | "person"; expectedVersionId?: string }): Promise<{ fileId: string; file: File; changed: boolean }>;
+
+  /**
+   * Set how much the caller sees of one channel or person
+   *
+   * `POST /messages/weights` — `drive/set-relevance-weight`
+   */
+  setRelevanceWeight(input: { kind: "channel" | "sender"; key: string; weight: number }): Promise<{ kind: "channel" | "sender"; key: string; weight: number }>;
 
   /**
    * Give someone write or manage on a folder and everything under it
@@ -1165,6 +1193,13 @@ export interface DriveClient {
   updateTaskSettings(input: { showDaysBefore: number }): Promise<{ showDaysBefore: number }>;
 
   /**
+   * See more or less of what a conversation is about: its channel, who wrote, or just this one
+   *
+   * `POST /messages/vote` — `drive/vote-message-thread`
+   */
+  voteMessageThread(input: { threadId: string; vote: "up" | "down" | null; about?: "channel" | "sender" | "thread" }): Promise<{ vote: "up" | "down" | null; weight: { kind: "channel" | "sender"; key: string; weight: number } | null }>;
+
+  /**
    * Fetch the next page of any paged read, given a previous page's `next`.
    *
    * One method for every paged read rather than one per read: `next` is a URL that
@@ -1272,6 +1307,10 @@ export const reads = {
   peopleAccess: read("drive/people-access", "peopleAccess"),
   /** Load one accessible plugin source revision */
   pluginSource: read("drive/plugin-source", "pluginSource"),
+  /** What the caller sees more or less of: every channel they read, and people they chose */
+  relevanceWeights: read("drive/relevance-weights", "relevanceWeights"),
+  /** The caller's conversations that wait for them, the best of the rest, and what was held back */
+  relevantThreads: read("drive/relevant-threads", "relevantThreads"),
   /** Find files by name, content, description or labels */
   search: read("drive/search", "search"),
   /** Search the caller's own messages by their text and thread titles */
@@ -1526,8 +1565,14 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send("/people/access", "GET", undefined, undefined),
     pluginSource: (input: Args) =>
       send(`/plugins/${encodeURIComponent(String(input.id))}/source`, "GET", undefined, omit(input, ["id"])),
+    putAwayMessageThread: (input: Args) =>
+      send("/messages/put-away", "POST", input, undefined),
     recordVersion: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/versions`, "POST", omit(input, ["fileId"]), undefined),
+    relevanceWeights: (input: Args) =>
+      send("/messages/weights", "GET", undefined, input),
+    relevantThreads: (input: Args) =>
+      send("/messages/relevant", "GET", undefined, input),
     removeGraphEntity: (input: Args) =>
       send(`/graph/entities/${encodeURIComponent(String(input.entityId))}/remove`, "POST", omit(input, ["entityId"]), undefined),
     removeMessageSource: (input: Args) =>
@@ -1562,6 +1607,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/files/${encodeURIComponent(String(input.fileId))}/category`, "PUT", omit(input, ["fileId"]), undefined),
     setFileName: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/display-name`, "PUT", omit(input, ["fileId"]), undefined),
+    setRelevanceWeight: (input: Args) =>
+      send("/messages/weights", "POST", input, undefined),
     shareFolder: (input: Args) =>
       send(`/folders/${encodeURIComponent(String(input.folderId))}/shares`, "POST", omit(input, ["folderId"]), undefined),
     shopping: (input: Args) =>
@@ -1598,6 +1645,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/task-lists/${encodeURIComponent(String(input.listId))}`, "PATCH", omit(input, ["listId"]), undefined),
     updateTaskSettings: (input: Args) =>
       send("/task-settings", "PUT", input, undefined),
+    voteMessageThread: (input: Args) =>
+      send("/messages/vote", "POST", input, undefined),
     askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),
     follow: async (next: string) => {
       // The link names the API's OWN origin, which under a dev proxy is not the origin

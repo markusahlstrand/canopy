@@ -9,6 +9,7 @@ import { accent } from '../space-color';
 import TaskSection from '../tasks';
 import type { TaskSpace } from '../tasks/model';
 import { paintLandscape } from './landscape';
+import { useRelevance, Waiting, WorthKnowing } from '../inbox/relevance';
 import './style.css';
 
 // #460 is stacked separately. Keep the existing read-only view in builds without Inbox.
@@ -30,13 +31,23 @@ function useAgenda(visible: Space[], day: string) {
 
 export default function MyDay(props: SectionProps) {
   const agenda = useAgenda(props.visible, props.day);
+  const relevance = useRelevance();
   return (
     <>
       <Masthead day={props.day} name={props.name} agenda={agenda} />
       <div className="wrap">
         <TaskSection
           {...props}
-          agenda={(spaces) => ({ main: <ForYou spaces={spaces} />, side: <AgendaList day={props.day} agenda={agenda} /> })}
+          agenda={(spaces) => ({
+            main: (
+              <>
+                <Waiting of={relevance} />
+                <ForYou spaces={spaces} />
+              </>
+            ),
+            after: <WorthKnowing of={relevance} />,
+            side: <AgendaList day={props.day} agenda={agenda} />,
+          })}
         />
       </div>
     </>

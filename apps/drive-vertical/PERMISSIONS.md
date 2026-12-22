@@ -171,6 +171,7 @@ shapes.
 | `drive/move-folder` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH parents — the destination and the one being left | `@canopy/scope-drive` |
 | `drive/people-access` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/plugin-source` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/put-away-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 | `drive/receive-mail` | `drive:receive-mail` | the scope | `@canopy/scope-drive` |
 | `drive/record-file-origin` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/record-flow-delivery` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -180,6 +181,8 @@ shapes.
 | `drive/record-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/record-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/release-model-usage` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/relevance-weights` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
+| `drive/relevant-threads` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/remove-graph-entity` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/remove-message-source` | `drive:read-messages` | one `message_source`, resolved in the handler: only a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 | `drive/remove-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
@@ -200,6 +203,7 @@ shapes.
 | `drive/send-source-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/set-file-category` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/set-file-name` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/set-relevance-weight` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/settle-folder-refresh` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/share-folder` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/shopping` | `drive:read` | the scope | `@canopy/scope-drive` |
@@ -225,6 +229,7 @@ shapes.
 | `drive/update-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-task-list` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-task-settings` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/vote-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 
 ## 7. Not covered by this artifact
 

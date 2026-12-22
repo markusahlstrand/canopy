@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { syncMessages } from '../../api';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useActive, useRead } from '../data';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, ReadError, SectionLink, SidePanel } from '../ui';
 import { reason } from './approvals';
-import { count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
+import { askForNew, count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
 
 type Source = Awaited<ReturnType<DriveClient['messageSources']>>['sources'][number];
@@ -77,7 +76,7 @@ function Conversations({ slug }: { slug: string }) {
   useEffect(() => {
     if (!active) return;
     let stopped = false;
-    syncMessages().then(
+    askForNew().then(
       ({ synced }) => {
         if (stopped) return;
         setSyncError('');
@@ -283,7 +282,7 @@ function Search({ space, changed, onOpen }: { space: Space; changed: string; onO
   );
 }
 
-function ThreadPanel({ space, threadId, onClose }: { space: Space; threadId: string; onClose: () => void }) {
+export function ThreadPanel({ space, threadId, onClose }: { space: Space; threadId: string; onClose: () => void }) {
   const thread = useRead(space, reads.getMessageThread({ threadId }));
   const t = thread.data;
   return (

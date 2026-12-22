@@ -183,3 +183,147 @@
 .message-accounts .connect .ask p {
   margin: 0;
 }
+/* What needs the person and what is worth knowing (relevance.tsx), on My Day and in its panel. */
+.relevance {
+  overflow-wrap: anywhere;
+}
+.relevance [role='alert'] {
+  color: var(--wa-color-danger-on-quiet);
+}
+.relevance .heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--wa-space-s);
+}
+.relevance .held,
+.relevance .undo {
+  min-height: var(--canopy-touch);
+  padding: 0 var(--wa-space-xs);
+  border: 0;
+  background: none;
+  color: var(--wa-color-brand-on-quiet);
+  font: inherit;
+  font-size: var(--wa-font-size-s);
+  font-weight: 600;
+  cursor: pointer;
+}
+.relevance .open {
+  display: block;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.relevance .open:hover strong {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.relevance strong {
+  display: block;
+  font-weight: 550;
+}
+.relevance strong svg {
+  margin-inline-end: 5px;
+  vertical-align: -1px;
+  color: var(--wa-color-text-quiet);
+}
+.relevance small {
+  display: block;
+  color: var(--wa-color-text-quiet);
+}
+.relevance .thumbs {
+  display: flex;
+  flex: none;
+}
+.relevance .icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--canopy-touch);
+  height: var(--canopy-touch);
+  padding: 0;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  cursor: pointer;
+}
+.relevance .icon:hover:not(:disabled) {
+  background: var(--wa-color-neutral-fill-quiet);
+  color: inherit;
+}
+.relevance .icon[aria-pressed='true'] {
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+}
+.relevance .icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.relevance .less {
+  flex-wrap: wrap;
+  gap: var(--wa-space-xs);
+  background: var(--wa-color-neutral-fill-quiet);
+  animation: relevance-in 0.2s ease-out;
+}
+.relevance .less button:not(.undo) {
+  min-height: 36px;
+  padding: 0 var(--wa-space-s);
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  color: inherit;
+  font: inherit;
+  font-size: var(--wa-font-size-s);
+  cursor: pointer;
+}
+.relevance .less .undo {
+  margin-inline-start: auto;
+}
+.relevance .weights {
+  list-style: none;
+  margin: var(--wa-space-s) 0 var(--wa-space-l);
+  padding: 0;
+}
+.relevance .weights li {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-2xs);
+  min-height: 52px;
+}
+.relevance .weights .grow {
+  flex: 1;
+  min-width: 0;
+}
+.relevance .scale {
+  display: flex;
+  gap: 3px;
+}
+.relevance .scale i {
+  width: 9px;
+  height: 16px;
+  border-radius: 3px;
+  background: var(--wa-color-neutral-fill-normal);
+  transition: background 0.2s;
+}
+.relevance .scale .on {
+  background: var(--wa-color-brand-fill-loud);
+}
+@keyframes relevance-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .relevance .less {
+    animation: none;
+  }
+  .relevance .scale i {
+    transition: none;
+  }
+}
