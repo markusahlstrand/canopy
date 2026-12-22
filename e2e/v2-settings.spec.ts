@@ -129,7 +129,7 @@ test('a neutral button looks like a button in every theme, and reads well', asyn
       await page.screenshot({ path: `${process.env.V2_SHOTS}/${info.project.name}-${theme}-${mode}-dialog.png`, animations: 'disabled', scale: 'css' });
     }
     // Beside it, the same button asked to be outlined, and one that can't be pressed.
-    await dialog.locator('.tools').last().evaluate((tools) => {
+    await dialog.locator('.dialog-actions').evaluate((tools) => {
       const add = (label: string, set: object) => {
         const button = Object.assign(document.createElement('wa-button'), { textContent: label, ...set });
         tools.append(button);
@@ -163,8 +163,8 @@ test('a neutral button looks like a button in every theme, and reads well', asyn
       expect(hovered.backgroundColor, where).not.toBe(rest.backgroundColor);
       await page.mouse.move(0, 0);
     }
-    await dialog.getByRole('button', { name: 'Close' }).focus();
-    await page.keyboard.press('Tab');
+    await dialog.getByRole('button', { name: 'Discard' }).focus();
+    await page.keyboard.press('Shift+Tab');
     await expect(cancel).toBeFocused();
     const focused = await look('Cancel');
     expect(focused.outlineStyle, where).toBe('solid');

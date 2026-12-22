@@ -133,7 +133,7 @@ test.describe('The way up', () => {
     let answer = () => {};
     await mockDrive(page, { slowFolders: new Promise<void>((done) => (answer = done)) });
     await open(page);
-    await expect(path(page)).toContainText('Documents');
+    await expect(page.getByRole('link', { name: 'Up to Home' })).toBeVisible();
     const before = (await page.getByRole('heading', { level: 1 }).boundingBox())!;
     answer();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');

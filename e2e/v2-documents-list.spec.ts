@@ -109,13 +109,15 @@ test.describe('Selection and keyboard', () => {
 });
 
 test.describe('Row menu', () => {
-  const items = ['Open', 'Open in new tab', 'Rename', 'Move', 'Move to trash', 'Who has access?'];
+  const items = ['Open', 'Open in new tab', 'Rename', 'Move', 'Who has access?', 'Move to trash'];
 
   test('the same by the button and by right-click', async ({ page }, info) => {
     await mockDrive(page, list);
     await open(page, 'root');
     await page.getByRole('button', { name: 'Actions for Budget.xlsx' }).click();
-    await expect(page.getByRole('menuitem')).toHaveText(items);
+    // A sheet has what is wanted most as large buttons on top.
+    const sheet = ['Rename', 'Move', 'Who has access?', 'Open', 'Open in new tab', 'Move to trash'];
+    await expect(page.getByRole('menuitem')).toHaveText(info.project.name === 'mobile' ? sheet : items);
     await page.keyboard.press('Escape');
     // Gone before the next one, or its items would answer for it.
     await expect(page.getByRole('menuitem')).toHaveCount(0);
@@ -126,7 +128,7 @@ test.describe('Row menu', () => {
     await expect(page.getByRole('menuitem')).toHaveCount(0);
     // A folder has no trash.
     await page.getByRole('button', { name: 'Actions for Trips' }).click();
-    await expect(page.getByRole('menuitem')).toHaveText(items.filter((i) => i !== 'Move to trash'));
+    await expect(page.getByRole('menuitem')).toHaveText(['Open', 'Open in new tab', 'New folder inside', 'Rename', 'Move', 'Who has access?']);
   });
 
   test('rename, trash, access and a new tab', async ({ page }) => {

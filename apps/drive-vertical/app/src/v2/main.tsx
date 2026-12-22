@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client';
+import { followHolds } from './menu/hold';
 import { useEffect, useState, useSyncExternalStore, useMemo, useRef, lazy, Suspense, type ComponentType } from 'react';
 import type {} from '@substrat-run/elements/jsx';
 import '@substrat-run/elements/controls';
@@ -379,6 +380,7 @@ document.documentElement.classList.add('canopy');
 followMoved();
 // Listens before the page does, so the page never sees the old address.
 addEventListener('popstate', followMoved);
+followHolds();
 // The last appearance chosen in this browser, until sign-in says whose it is.
 applyAppearance(readAppearance());
 // The page comes with a still copy of the frame. If its skeleton has faded in, ours takes over at once.

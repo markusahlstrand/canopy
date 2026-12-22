@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { CalendarClock, ChevronDown, ChevronRight, CircleCheck, Pencil, Sunrise, Trash2 } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
-import { formatDay } from '../../schedule-dates';
+import { addDays, dateAt, formatDay, today } from '../../schedule-dates';
 import { assigneeName } from '../../task-options';
 import { reads, useReads } from '../data';
+import { useMenuAt, type MenuItem } from '../menu';
+import { Confirm } from '../ui';
 import { Check, Editor, editOf, validation, type TaskEditor } from './index';
 import type { Task, TaskSpace } from './model';
+import { run } from './actions';
 import { sortRows, useCells, useLoadedRows, useNarrow } from './loaded-table';
 
 /** One task as a row: which space it is in, its steps, and a word on when it shows or where to buy it. */
@@ -18,6 +21,24 @@ type Row = TaskTableRow & { id: string };
 type Sort = 'title' | 'where' | 'assignee' | 'due' | 'space';
 export type TaskColumn = Sort | 'done';
 type Key = TaskColumn;
+const icon = { size: 16, 'aria-hidden': true } as const;
+/** The Monday after today: what a person means by next week. */
+const nextWeek = (day: string) => addDays(day, 7 - ((dateAt(day).getDay() + 6) % 7));
+function itemsFor({ s, t }: TaskTableRow): MenuItem[] {
+  const off = !s.writable || s.pending.has(t.id);
+  const done = t.status === 'completed';
+  return [
+    { value: 'open', label: 'Open', icon: <Pencil {...icon} />, disabled: s.pending.has(t.id) },
+    { value: 'done', label: done ? 'Mark as not done' : 'Mark as done', icon: <CircleCheck {...icon} />, disabled: off },
+    ...(done
+      ? []
+      : [
+          { value: 'tomorrow', label: 'Due tomorrow', icon: <Sunrise {...icon} />, disabled: off, divided: true },
+          { value: 'week', label: 'Due next week', icon: <CalendarClock {...icon} />, disabled: off },
+        ]),
+    { value: 'delete', label: 'Delete', icon: <Trash2 {...icon} />, disabled: off, danger: true, divided: true },
+  ];
+}
 const keyOf = (r: TaskTableRow) => r.s.site.slug + ':' + r.t.id;
 
 /**
@@ -113,6 +134,35 @@ export function TaskTable({
     signature,
   );
 
+  const [removing, remove] = useState<Row>();
+  const menu = useMenuAt<Row>((row) => ({
+    items: itemsFor(row),
+    label: 'Actions for ' + row.t.title,
+    about: row.t.title,
+    onSelect(value) {
+      const { s, t } = row;
+      if (value === 'open') {
+        if (editor.close()) editor.setEdit(editOf(s, t));
+      } else if (value === 'done') s.edit(t, { status: t.status === 'completed' ? 'needs-action' : 'completed' });
+      else if (value === 'delete') remove(row);
+      else s.edit(t, { due: value === 'tomorrow' ? addDays(today(), 1) : nextWeek(today()) });
+    },
+  }));
+  const asked = useRef(menu);
+  asked.current = menu;
+  useEffect(() => {
+    const el = table.current!;
+    const open = (event: Event) => {
+      const { row, originalEvent } = (event as CustomEvent<{ row: Row; originalEvent: MouseEvent }>).detail;
+      // The open task's own fields keep the browser's menu.
+      if (originalEvent.composedPath().some((n) => n instanceof Element && n.matches('input, textarea, .editor'))) return;
+      const title = originalEvent.composedPath().find((n) => n instanceof HTMLElement && n.classList.contains('open-task'));
+      asked.current.open({ clientX: originalEvent.clientX, clientY: originalEvent.clientY, preventDefault: () => event.preventDefault() }, row, (title as HTMLElement) ?? null);
+    };
+    el.addEventListener('sub-row-contextmenu', open);
+    return () => el.removeEventListener('sub-row-contextmenu', open);
+  }, []);
+
   const active = editor.active;
   const open = rows.find((r) => active && !active.refusal && active.space === r.s && active.original.id === r.t.id);
   const expanded = open ? keyOf(open) : null;
@@ -137,6 +187,20 @@ export function TaskTable({
           <Title row={row} editor={editor} open={key === expanded} where={names.current.where(row)} who={names.current.who(row)} />
         );
       })}
+      {menu.drawn}
+      {removing && (
+        <Confirm
+          title="Delete task?"
+          confirm="Delete"
+          onClose={() => remove(undefined)}
+          onConfirm={() => {
+            run(removing.s, removing.t.title, { method: 'deleteTask', input: { taskId: removing.t.id } });
+            remove(undefined);
+          }}
+        >
+          {removing.t.title} · {removing.s.site.name}
+        </Confirm>
+      )}
       {detail &&
         open &&
         detail.key === expanded &&

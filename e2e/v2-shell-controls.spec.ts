@@ -14,6 +14,9 @@ test('the sidebar becomes a rail with Ctrl/Cmd+B, stays so on this device, and i
   await page.goto('/v2/tasks');
   const shell = page.locator('canopy-app-shell');
   await expect(shell).not.toHaveAttribute('collapsed', /.*/);
+  // The still copy of the frame has given way to the real one.
+  await expect(page.getByRole('heading', { level: 1, name: 'Tasks' })).toBeVisible();
+  await page.waitForLoadState('networkidle');
   const wide = (await shell.locator('aside').boundingBox())!.width;
   await page.keyboard.press('ControlOrMeta+b');
   await expect(shell).toHaveAttribute('collapsed', '');

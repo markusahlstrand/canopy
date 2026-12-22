@@ -145,9 +145,9 @@ export function Confirm({
   ...props
 }: ModalProps & { onConfirm: () => void; confirm?: string; disabled?: boolean }) {
   return (
-    <Modal {...props}>
+    <Modal {...props} small>
       {props.children}
-      <div className="tools">
+      <div className="dialog-actions">
         <wa-button onClick={props.onClose}>Cancel</wa-button>
         <wa-button variant="danger" disabled={disabled} onClick={onConfirm}>
           {confirm}
