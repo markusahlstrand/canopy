@@ -1,6 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
-import { ExternalLink, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
+import { createPortal, flushSync } from 'react-dom';
+import { ArrowDown, ArrowUp, ExternalLink, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
@@ -21,14 +21,13 @@ import type { Abilities } from './abilities';
 import { changeNote, type Changes } from './changes';
 import { useUndo } from './undo';
 import { docs as queueOf, isPending, moveTo as moveItem, takeAway } from './queue';
-import type { File } from '../api.generated';
+import { asked, folderOrder, readSort, saveSort, SORTS, type Listed, type Sort, type SortKey } from './sort';
+import { humanSize } from '../../human-size';
 
 type FolderItem = Extract<Item, { path: string }>;
-type Row = FolderItem | File;
-type SortKey = 'name' | 'updated_at';
-type Sort = { key: SortKey; order: 'asc' | 'desc' };
+type Row = FolderItem | Listed;
 type Table = SubEntityTable<Row, SortKey>;
-type ColumnKey = 'name' | 'modified' | 'actions';
+type ColumnKey = 'name' | 'added' | 'modified' | 'size' | 'actions';
 
 const SIZE = 50;
 const isFolder = (row: Row): row is FolderItem => !('folder_id' in row);
@@ -78,6 +77,36 @@ function FolderName({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
+/** Who saved what the file holds now, or the source that brought it. */
+const addedBy = (file: Listed, viewer: string | undefined, from: string | undefined) =>
+  viewer && file.added_by === viewer ? 'You' : (file.added_by_label ?? from ?? '—');
+
+/** The order of the list, for whoever does not think of pressing a heading, and in words for each direction. */
+function SortMenu({ sort, set }: { sort: Sort; set: (sort: Sort) => void }) {
+  const words = SORTS[sort.key];
+  const Arrow = sort.order === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <Menu
+      className="sort-menu"
+      size="small"
+      appearance="plain"
+      items={[
+        ...(Object.keys(SORTS) as SortKey[]).map((key) => ({ value: key, label: SORTS[key].label, checked: key === sort.key })),
+        ...(['asc', 'desc'] as const).map((order, i) => ({ value: order, label: words[order], checked: order === sort.order, divided: i === 0 })),
+      ]}
+      onSelect={(value) =>
+        value === 'asc' || value === 'desc'
+          ? set({ ...sort, order: value })
+          : value !== sort.key && set({ key: value as SortKey, order: SORTS[value as SortKey].first })
+      }
+    >
+      <span className="sr-only">Sort by </span>
+      {words.label}
+      <Arrow size={15} aria-label={words[sort.order]} />
+    </Menu>
+  );
+}
+
 const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
 const icon = { size: 16, 'aria-hidden': true } as const;
 
@@ -109,12 +138,12 @@ function levelSource(
   const queue = queueOf(space);
   // What was asked for is drawn here too, as it is on the page's own lists.
   // Counted before each read is asked, so a change answered since is drawn until the read is as new as it.
-  const staying = <P extends { entries: File[] }>(page: P, by: Sort, asOf: number) => ({
+  const staying = <P extends { entries: Listed[] }>(page: P, by: Sort, asOf: number) => ({
     ...page,
     entries: queue.files(folderId, page.entries.filter((file) => !leaving(file.id)), by, asOf, names),
   });
   const files = async (sort: Sort, asOf: number) =>
-    staying(await client.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }), sort, asOf);
+    staying(await client.listFolder({ folderId, limit: SIZE, ...asked(sort), names }), sort, asOf);
   let sort = initial;
   const after = (kind: 'folders' | 'files', next: string | null) => next && `${kind} ${next}`;
   return {
@@ -122,10 +151,10 @@ function levelSource(
       sort = { key: query.sort ?? 'name', order: query.order };
       const asOf = space.saveVersion;
       const [folders, first] = await Promise.all([
-        client.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
+        client.listFolders({ folderId, limit: SIZE, sort: 'name', order: folderOrder(sort) }),
         files(sort, asOf),
       ]);
-      const named = queue.folders(folderId, folders.entries, sort.key === 'name' ? sort.order : 'asc', asOf);
+      const named = queue.folders(folderId, folders.entries, folderOrder(sort), asOf);
       return folders.next
         ? { entries: named, next: after('folders', folders.next), total: null }
         : { entries: [...named, ...first.entries], next: after('files', first.next), total: null };
@@ -136,8 +165,8 @@ function levelSource(
       const page = await client.follow<Row>(next);
       page.entries =
         kind === 'files'
-          ? (queue.files(folderId, (page.entries as File[]).filter((row) => !leaving(row.id)), sort, asOf, names) as Row[])
-          : (queue.folders(folderId, page.entries as never, sort.key === 'name' ? sort.order : 'asc', asOf) as Row[]);
+          ? (queue.files(folderId, (page.entries as Listed[]).filter((row) => !leaving(row.id)), sort, asOf, names) as Row[])
+          : (queue.folders(folderId, page.entries as never, folderOrder(sort), asOf) as Row[]);
       if (kind === 'files' || page.next)
         return { entries: page.entries, next: after(kind as 'folders' | 'files', page.next), total: null };
       const first = await files(sort, asOf);
@@ -171,19 +200,25 @@ type ListProps = {
   label: string;
   can: Abilities;
   changes: Changes;
+  /** What the space's files come from, where they come from somewhere. */
+  from?: string;
   emptyText: string;
 };
-function Level({ space, folderId, label, can, changes, emptyText, copy }: ListProps & { copy: RefObject<number | undefined> }) {
+function Level({ space, folderId, label, can, changes, from, emptyText, copy }: ListProps & { copy: RefObject<number | undefined> }) {
   const table = useRef<Table>(null);
   const names = useContext(NameModeContext);
   const touch = useMedia('(pointer: coarse)');
   const narrow = useMedia('(max-width: 690px)');
-  const [sort, setSort] = useState<Sort>({ key: 'name', order: 'asc' });
+  const [sort, setOrder] = useState(readSort);
+  const setSort = (next: Sort) => {
+    setOrder(next);
+    saveSort(next);
+  };
   const folders = usePaged(
     space,
-    reads.listFolders({ folderId, limit: SIZE, sort: 'name', order: sort.key === 'name' ? sort.order : 'asc' }),
+    reads.listFolders({ folderId, limit: SIZE, sort: 'name', order: folderOrder(sort) }),
   );
-  const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, sort: sort.key, order: sort.order, names }));
+  const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, ...asked(sort), names }));
   const fromCopy = folders.cached ?? files.cached;
   // Kept once set: a dialog, a selection or a menu can hold a row of the copy after the list has answered.
   useLayoutEffect(() => {
@@ -259,6 +294,20 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
     if (settled) start(true);
   }, [settled]);
 
+  const bySize = sort.key === 'size';
+  // By the list's own width, since an open document takes some of the window's.
+  const [width, measure] = useState(Infinity);
+  useLayoutEffect(() => {
+    const el = table.current;
+    if (!started || !el) return;
+    // Before the frame is drawn: squeezed names wrap, and the rows would move under a second click.
+    const observer = new ResizeObserver(() => flushSync(() => el.offsetWidth && measure(el.offsetWidth)));
+    measure(el.offsetWidth || Infinity);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [started]);
+  const single = narrow || width < 560;
+  const wide = !single && width >= 720;
   const [cells, setCells] = useState(new Map<string, { cell: HTMLElement; column: ColumnKey; row: Row }>());
   const columns = useMemo<Column<Row, SortKey>[]>(() => {
     const mount = (column: ColumnKey) => (cell: HTMLElement, row: Row) => {
@@ -281,25 +330,51 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
     };
     return [
       { key: 'name', label: 'Name', value: (r) => r.name, sort: 'name', priority: 1, mount: mount('name') },
-      {
-        key: 'modified',
-        label: 'Modified',
-        value: (r) => ('updated_at' in r ? r.updated_at : ''),
-        sort: 'updated_at',
-        priority: 1,
-        width: narrow ? '4rem' : '8rem',
-        align: 'end',
-        mount: mount('modified'),
-      },
+      // Where there is room for one, it is the date, or the size when the list is ordered by it.
+      ...(!wide
+        ? []
+        : [{ key: 'added', label: 'Added by', value: () => '', priority: 3 as const, width: '10rem', mount: mount('added') }]),
+      ...(single && bySize
+        ? []
+        : [
+            {
+              key: 'modified',
+              label: 'Modified',
+              value: (r: Row) => ('updated_at' in r ? r.updated_at : ''),
+              sort: 'updated_at' as const,
+              priority: 1 as const,
+              width: narrow ? '4rem' : '7rem',
+              align: 'end' as const,
+              mount: mount('modified'),
+            },
+          ]),
+      ...(single && !bySize
+        ? []
+        : [
+            {
+              key: 'size',
+              label: 'Size',
+              value: () => '',
+              sort: 'size' as const,
+              priority: bySize ? (1 as const) : (2 as const),
+              width: narrow ? '4rem' : '5.5rem',
+              align: 'end' as const,
+              mount: mount('size'),
+            },
+          ]),
       { key: 'actions', label: '', value: () => '', priority: 1, width: narrow ? '2rem' : '2.75rem', mount: mount('actions') },
     ];
-  }, [narrow]);
+  }, [narrow, single, wide, bySize]);
 
   // A file opens in the panel beside the list, to be stepped from there to the others at this level.
   const panel = useDocPanel()!;
   const active = useActive();
   const slug = space.site.slug;
   const openId = panel.target?.space === slug ? panel.target.fileId : null;
+  // The panel takes its room in this same commit, so the columns fit what is left before anything else is clicked.
+  useLayoutEffect(() => {
+    if (table.current?.offsetWidth) measure(table.current.offsetWidth);
+  }, [openId]);
   const docs = useMemo<DocSource[]>(
     () => rows.filter((row) => !isFolder(row) && !isPending(row.id)).map((row) => ({ space: slug, fileId: row.id, listed: true })),
     [rows, slug],
@@ -451,7 +526,7 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
         refocus.current = !!el.shadowRoot?.activeElement?.matches('.sort');
         events.current.setSort({
           key,
-          order: key === now.key ? (now.order === 'asc' ? 'desc' : 'asc') : key === 'name' ? 'asc' : 'desc',
+          order: key === now.key ? (now.order === 'asc' ? 'desc' : 'asc') : SORTS[key].first,
         });
       },
     };
@@ -545,6 +620,11 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
     <>
       <ReadError space={space} name="Folders" error={folders.error} />
       <ReadError space={space} name="Files" error={files.error} />
+      {(!started || !!rows.length) && (
+        <div className="list-tools">
+          <SortMenu sort={sort} set={setSort} />
+        </div>
+      )}
       {!started && (
         <div className="panel">
           {folders.loading && <Loading as="rows" rows={3}>Loading folders…</Loading>}
@@ -615,6 +695,14 @@ function Level({ space, folderId, label, can, changes, emptyText, copy }: ListPr
                 )
               )}
             </div>
+          ) : column === 'added' ? (
+            <span className="item-by" draggable={can.move || undefined}>
+              {isFolder(row) ? '' : addedBy(row, space.viewer, from)}
+            </span>
+          ) : column === 'size' ? (
+            <span className="item-when" draggable={can.move || undefined}>
+              {isFolder(row) ? '' : humanSize(row.size)}
+            </span>
           ) : column === 'modified' ? (
             <span className="item-when" draggable={can.move || undefined}>
               {'updated_at' in row && !isFolder(row) ? displayDate(row.updated_at) : ''}

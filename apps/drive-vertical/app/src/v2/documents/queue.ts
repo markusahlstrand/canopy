@@ -5,7 +5,8 @@ import { Queue, type Change, type Layer, type Space } from '../data';
 import type { DriveClient, File } from '../api.generated';
 import type { SourceChange } from './changes';
 import type { Item } from './actions';
-import { shownName, type NameMode } from '../../names';
+import type { NameMode } from '../../names';
+import { askedFor, compareText as order, sorted, type Listed, type Sort } from './sort';
 
 export type FolderRow = Awaited<ReturnType<DriveClient['listFolders']>>['entries'][number];
 type Row = File | FolderRow;
@@ -47,7 +48,6 @@ type View = { kind: 'file' | 'folder'; row?: Row; name?: string; parent?: string
 type Answer = { id?: string; path?: string; change?: { id: string } | null } | undefined;
 
 const KEEP_MS = 5 * 60_000;
-const order = (a = '', b = '') => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
 const lastSegment = (path: string, name: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '') + name;
 
 export const docs = (space: Space) => space.queue('documents', () => new DocsQueue(space));
@@ -292,7 +292,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
         return this.files(
           String(input.folderId),
           data as File[],
-          { key: input.sort === 'updated_at' ? 'updated_at' : 'name', order: input.order === 'desc' ? 'desc' : 'asc' },
+          askedFor(input),
           asOf,
           input.names === 'original' ? 'original' : 'better',
         );
@@ -355,15 +355,14 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       },
     );
   }
-  files(parent: string, rows: File[], sort: { key: 'name' | 'updated_at'; order: 'asc' | 'desc' }, asOf?: number, names: NameMode = 'better') {
+  files(parent: string, rows: Listed[], sort: Sort, asOf?: number, names: NameMode = 'better') {
     const views = this.view(asOf);
-    return this.list<File>(
+    return this.list<Listed>(
       'file',
       parent,
       rows,
       asOf,
-      (all) =>
-        all.sort((a, b) => (sort.order === 'asc' ? 1 : -1) * (sort.key === 'name' ? order(shownName(a, names), shownName(b, names)) : order(a.updated_at, b.updated_at))),
+      (all) => sorted(all, sort, names),
       (row) => this.file(row, asOf, views),
       (view) => {
         const row = view.row as File;
@@ -463,7 +462,7 @@ export function takeAway(item: Item, act: (api: DriveClient) => Promise<unknown>
   };
 }
 /** A file chosen to be uploaded. */
-export function uploadTo(parent: { id: string; path: string }, upload: File | globalThis.File, send: () => Promise<{ id: string }>): Omit<DocChange, 'seq'> {
+export function uploadTo(parent: { id: string; path: string }, upload: globalThis.File, send: () => Promise<{ id: string }>): Omit<DocChange, 'seq'> {
   const id = PENDING + crypto.randomUUID();
   const now = new Date().toISOString();
   return {
@@ -474,7 +473,7 @@ export function uploadTo(parent: { id: string; path: string }, upload: File | gl
     entityId: id,
     name: upload.name,
     parentId: parent.id,
-    row: file({ id, folder_id: parent.id, name: upload.name, created_at: now, updated_at: now } as Item),
+    row: file({ id, folder_id: parent.id, name: upload.name, created_at: now, updated_at: now, size: upload.size } as unknown as Item),
     not: `“${upload.name}” was not uploaded`,
     act: send,
   };

@@ -1,8 +1,8 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { Fragment, useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import type WaButton from '@awesome.me/webawesome/dist/components/button/button.js';
 import type WaDropdown from '@awesome.me/webawesome/dist/components/dropdown/dropdown.js';
 
-export type MenuItem = { value: string; label: string; icon?: ReactNode; disabled?: boolean };
+export type MenuItem = { value: string; label: string; icon?: ReactNode; disabled?: boolean; /** One of a choice, and whether it is the one made. */ checked?: boolean; /** Set off from those above. */ divided?: boolean };
 
 /**
  * A button with a menu, as main.tsx's account menu: wa-dropdown with wa-dropdown-item.
@@ -19,6 +19,7 @@ export function Menu({
   caret = false,
   placement = 'bottom-end',
   className,
+  size,
 }: {
   items: MenuItem[];
   onSelect: (value: string, trigger: HTMLElement | null) => void;
@@ -29,6 +30,7 @@ export function Menu({
   caret?: boolean;
   placement?: WaDropdown['placement'];
   className?: string;
+  size?: WaButton['size'];
 }) {
   const menu = useRef<WaDropdown>(null);
   const own = useRef<WaButton>(null);
@@ -40,7 +42,9 @@ export function Menu({
     const element = menu.current;
     if (!element) return;
     const select = (event: Event) => {
-      const item = (event as CustomEvent<{ item: HTMLElement & { value?: string } }>).detail.item;
+      const item = (event as CustomEvent<{ item: HTMLElement & { value?: string; type?: string; checked?: boolean } }>).detail.item;
+      // Choosing the one that is on toggles its mark off, and nothing changes to put it back.
+      if (item.type === 'checkbox') item.checked = true;
       latest.current(item.value ?? '', trigger.current);
     };
     element.addEventListener('wa-select', select);
@@ -55,15 +59,19 @@ export function Menu({
           ref={(e) => void (trigger.current = e)}
           variant={variant}
           appearance={appearance}
+          size={size}
           with-caret={caret || undefined}
         >
           {children}
         </wa-button>
         {items.map((item) => (
-          <wa-dropdown-item key={item.value} value={item.value} disabled={item.disabled || undefined}>
-            {item.icon && <span slot="icon">{item.icon}</span>}
-            {item.label}
-          </wa-dropdown-item>
+          <Fragment key={item.value}>
+            {item.divided && <wa-divider />}
+            <wa-dropdown-item value={item.value} disabled={item.disabled || undefined} type={item.checked === undefined ? undefined : 'checkbox'} checked={item.checked}>
+              {item.icon && <span slot="icon">{item.icon}</span>}
+              {item.label}
+            </wa-dropdown-item>
+          </Fragment>
         ))}
       </wa-dropdown>
     </span>

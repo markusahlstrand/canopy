@@ -163,3 +163,44 @@ describe('drive/list-folder ordered by the shown name', () => {
     expect((await walk(f, { names: 'better', sort: 'name' }, 1)).map((r) => r.name)).toEqual(['b.txt', 'c.txt']);
   });
 });
+
+describe('drive/list-folder with sizes', () => {
+  type Listed = FileRow & { size: number | null; added_by: string | null; added_by_label: string | null };
+  const save = async (folderId: string, name: string, bytes: number) => {
+    const f = await file(folderId, name);
+    const blob = await (await host.attachments(ada, tenant, scope)).upload({
+      entity: { entityType: 'file', entityId: f.id }, filename: name, contentType: 'text/plain', visibility: 'internal', body: new Uint8Array(bytes),
+    });
+    await invoke('drive/record-version', { fileId: f.id, location: { source: 'blob', blobRef: blob.id } });
+    return f;
+  };
+
+  it('says how large each file is and who added it, in every order', async () => {
+    const f = await folder('sizes');
+    await save(f, 'a.txt', 7);
+    await file(f, 'b.txt');
+    const facts = (rows: FileRow[]) => (rows as Listed[]).map((r) => [r.name, r.size, r.added_by, r.added_by_label]);
+    const expected = [['a.txt', 7, ada, null], ['b.txt', null, null, null]];
+    for (const more of [{}, { names: 'better' }, { names: 'better', sort: 'updated_at' }]) expect(facts(await walk(f, more, 1))).toEqual(expected);
+    await invoke('drive/record-person', { name: 'Ada Green', email: 'ada@example.com' });
+    expect(facts(await walk(f, {}, 5))[0]).toEqual(['a.txt', 7, ada, 'Ada Green']);
+  });
+
+  it('orders by size across pages, an unknown size as the smallest', async () => {
+    const f = await folder('by-size');
+    await save(f, 'large.txt', 100);
+    await save(f, 'nine.txt', 9);
+    const same = [(await save(f, 'one.txt', 10)).id, (await save(f, 'two.txt', 10)).id].sort();
+    await save(f, 'empty.txt', 0);
+    await file(f, 'unknown.txt');
+    for (const limit of [1, 2, 4, 10]) {
+      const up = await walk(f, { by: 'size', names: 'better' }, limit);
+      expect((up as Listed[]).map((r) => r.size)).toEqual([null, 0, 9, 10, 10, 100]);
+      expect(up.slice(3, 5).map((r) => r.id)).toEqual(same);
+      const down = await walk(f, { by: 'size', order: 'desc' }, limit);
+      expect(down.map((r) => r.id)).toEqual(up.map((r) => r.id).reverse());
+    }
+    const page = await list(f, { by: 'size', limit: 1 });
+    await expect(list(f, { names: 'better', limit: 1, cursor: page.nextCursor! })).rejects.toMatchObject({ code: 'validation_failed' });
+  });
+});

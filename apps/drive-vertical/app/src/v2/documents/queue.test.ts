@@ -2,14 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { docs, isPending, makeFolder, moveTo, renameTo, takeAway, uploadTo } from './queue';
 import { Space } from '../data';
 import { reads } from '../data';
-import type { File } from '../api.generated';
+import { folderOrder, type Listed } from './sort';
 
 const space = () => {
   const s = new Space({ slug: 'home', name: 'Home' } as never);
   return s;
 };
-const file = (id: string, name: string, folder = 'a'): File =>
-  ({ id, name, folder_id: folder, updated_at: '2026-01-01', created_at: '', state: 'live', current_version_id: null, deleted_at: null, suggested_name: null, suggested_version_id: null, pinned_name: null, original_name: null }) as File;
+const file = (id: string, name: string, folder = 'a') =>
+  ({ id, name, folder_id: folder, updated_at: '2026-01-01', created_at: '', state: 'live', current_version_id: null, deleted_at: null, suggested_name: null, suggested_version_id: null, pinned_name: null, original_name: null, size: null, added_by: null, added_by_label: null }) as Required<Listed>;
 const list = (folder = 'a') => reads.listFolder({ folderId: folder, sort: 'name', order: 'asc' });
 const never = () => new Promise<never>(() => {});
 
@@ -60,6 +60,18 @@ describe('what was asked is drawn over the lists', () => {
     q.begin(uploadTo({ id: 'a', path: 'A' }, new globalThis.File(['x'], 'new.txt'), send));
     expect(s.drawn(list(), [file('1', 'b.txt')]).map((f) => f.name)).toEqual(['b.txt', 'new.txt']);
     expect(q.sending).toBe(true);
+  });
+
+  it('keeps the order by size, with what is added, and folders A to Z', () => {
+    const s = space();
+    const q = docs(s);
+    const small = { ...file('1', 'small.txt'), size: 10 }, large = { ...file('2', 'large.txt'), size: 900 }, unknown = file('3', 'unknown.txt');
+    q.begin(uploadTo({ id: 'a', path: 'A' }, new globalThis.File(['x'.repeat(50)], 'new.txt'), never));
+    const out = (order: 'asc' | 'desc', rows: ReturnType<typeof file>[]) => s.drawn(reads.listFolder({ folderId: 'a', by: 'size', order }), rows).map((f) => f.name);
+    expect(out('desc', [large, small, unknown])).toEqual(['large.txt', 'new.txt', 'small.txt', 'unknown.txt']);
+    expect(out('asc', [unknown, small, large])).toEqual(['unknown.txt', 'small.txt', 'new.txt', 'large.txt']);
+    expect(folderOrder({ key: 'size', order: 'desc' })).toBe('asc');
+    expect(folderOrder({ key: 'name', order: 'desc' })).toBe('desc');
   });
 
   it('a rename leads over a suggested name, and the list stays in the order of the names shown', () => {

@@ -20,6 +20,7 @@ import { DropZone, Uploads } from './uploads';
 import './style.css';
 
 import { base, url } from './links';
+import { sourceLabel } from '../../source-notes';
 import { Link } from './link';
 import { Path } from './path';
 import { recall, remember } from './known';

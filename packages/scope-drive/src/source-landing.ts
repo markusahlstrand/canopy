@@ -30,10 +30,12 @@ export async function landSourceChange(ctx: OperationContext, change: FileSource
   assertAllowed(await ctx.check(DRIVE_PERM.landSource));
   const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId])[0];
   if (held && held.kind !== change.kind) throw substratError('conflict', 'source item changed kind');
+  // Only an upsert says how large the file is there; the rest keep what is known.
+  const size = change.change === 'upsert' && change.kind === 'file' ? change.size : null;
   const remember = (id: string, status = 'ready') => ctx.sql.exec(
-    `INSERT INTO drive_source_items (connection_id, item_id, kind, entity_id, status) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(connection_id, item_id) DO UPDATE SET status = excluded.status, entity_id = excluded.entity_id`,
-    [change.connectionId, change.itemId, change.kind, id, status],
+    `INSERT INTO drive_source_items (connection_id, item_id, kind, entity_id, status, size) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(connection_id, item_id) DO UPDATE SET status = excluded.status, entity_id = excluded.entity_id, size = COALESCE(excluded.size, size)`,
+    [change.connectionId, change.itemId, change.kind, id, status, size],
   );
   const now = ctx.now();
   if (change.change === 'delete') {

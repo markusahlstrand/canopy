@@ -14,7 +14,7 @@ export type Mock = {
   /** Writes wait for this before they answer. */
   hold?: Promise<void>;
   /** Per folder id. */
-  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string }[]>;
+  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string; size?: number; added_by?: string; added_by_label?: string }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
   /** Per folder id, the folder it is in. The top one unless said. */
   parents?: Record<string, string>;
@@ -77,9 +77,9 @@ export const change = (over: Partial<Change> & Pick<Change, 'op' | 'name'>): Cha
   ...over,
 });
 export const sampleFiles = [
-  { id: 'f1', name: 'Roof estimate.pdf', updated_at: '2026-06-14T12:00:00Z', pinned_name: 'Kitchen roof' },
-  { id: 'f2', name: 'Garden sketch.png', updated_at: '2026-06-12T12:00:00Z' },
-  { id: 'f3', name: 'Reading list.txt', updated_at: '2026-06-16T12:00:00Z', suggested_name: 'Winter reading' },
+  { id: 'f1', name: 'Roof estimate.pdf', updated_at: '2026-06-14T12:00:00Z', pinned_name: 'Kitchen roof', size: 2_400_000, added_by: 'ada', added_by_label: 'Ada Green' },
+  { id: 'f2', name: 'Garden sketch.png', updated_at: '2026-06-12T12:00:00Z', size: 48_000, added_by: 'bo', added_by_label: 'Bo Lind' },
+  { id: 'f3', name: 'Reading list.txt', updated_at: '2026-06-16T12:00:00Z', suggested_name: 'Winter reading', size: 320 },
   // Renamed by a person and not pinned: it has another name, and nothing in front of it.
   { id: 'f4', name: 'Budget.xlsx', updated_at: '2026-05-02T12:00:00Z', original_name: 'scan-0042.xlsx' },
 ];
@@ -113,6 +113,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
       return input?.order === 'desc' ? rows.reverse() : rows;
     }
     const files = (mock.files ?? ({ docs: sampleFiles } as NonNullable<Mock['files']>))[folder] ?? [];
+    if (input?.by === 'size') return [...files].sort((a, b) => ((a.size ?? -1) - (b.size ?? -1)) * (input.order === 'desc' ? -1 : 1)).map((f) => ({ folder_id: folder, ...f }));
     const key = input?.sort === 'updated_at' ? 'updated_at' : 'name';
     return [...files]
       .sort((a, b) => {

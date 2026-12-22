@@ -621,3 +621,19 @@ it('lets a connector nobody declared bring files, and takes nothing and changes 
   // The source itself still lands.
   await w.land(w.upsert('second', 'Second.txt'));
 });
+
+it('lists the size the source gave for a file whose content stays there, and the version’s once it has one', async () => {
+  const w = await world();
+  const list = async () => (await w.human.invoke<{ entries: { name: string; size: number | null }[] }>('drive/list-folder', { folderId: ROOT_FOLDER_ID, by: 'size', order: 'desc' })).entries.map((f) => [f.name, f.size]);
+  const big = { ...w.upsert('nas/film.mov', 'film.mov'), size: 9_000_000_000, content: null };
+  await w.land(big);
+  const plan = { ...w.upsert('nas/plan.txt', 'plan.txt'), size: 40 };
+  const { entity } = await w.land(plan);
+  expect(await list()).toEqual([['film.mov', 9_000_000_000], ['plan.txt', 40]]);
+  const attachment = await w.bytes.upload({ entity, filename: plan.name, contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode('first') });
+  await w.land({ ...plan, change: 'content' as const, attachment, replaces: null });
+  expect(await list()).toEqual([['film.mov', 9_000_000_000], ['plan.txt', 5]]);
+  // A report without a size, as of a move, keeps the one it has.
+  await w.land({ ...big, size: null });
+  expect((await list())[0]).toEqual(['film.mov', 9_000_000_000]);
+});

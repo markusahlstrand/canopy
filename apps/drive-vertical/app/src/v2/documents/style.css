@@ -452,6 +452,25 @@ section.documents {
   color: var(--wa-color-text-quiet);
   font-size: var(--wa-font-size-s);
 }
+.documents .item-by {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+}
+/* A line above the list, there from the start and of one height: the rows below must not move as it is drawn. */
+.documents .list-tools {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  height: 2.25rem;
+  margin-block: calc(-1 * var(--wa-space-s)) calc(-1 * var(--wa-space-2xs));
+}
+.documents .sort-menu svg {
+  margin-inline-start: 5px;
+  vertical-align: -2px;
+}
 .documents .item-when small {
   display: block;
 }
