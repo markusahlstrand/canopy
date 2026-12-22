@@ -10,6 +10,7 @@ import { ContactFields } from './form';
 import {
   contacts,
   createOf,
+  drawn,
   formOfDraft,
   emptyForm,
   formOf,
@@ -36,8 +37,8 @@ const open = (space: Space, id: string) => here({ space: space.site.slug, id });
 /** How long Undo stays after a delete. */
 const UNDO_MS = 10_000;
 
-/** A contact that was refused, for the form it is corrected in. */
-let retried: Draft | null = null;
+/** A change that was refused, for the form it is corrected in: a new contact with the entity it was for, or an edit with what was typed. */
+let retried: { draft?: Draft; edit?: Form } | null = null;
 type Gone = { key: string; space: Space; contact: Contact };
 
 export default function Contacts({ visible }: SectionProps) {
@@ -70,8 +71,11 @@ export default function Contacts({ visible }: SectionProps) {
   const writable = visible.filter(canWrite);
   const inScope = only && visible.some((s) => s.site.slug === only) ? rows.filter((r) => r.space.site.slug === only) : rows;
   const list = shown(inScope, search, show, order);
-  const selected = rows.find((r) => r.space === chosen && r.contact.id === id);
-  const loading = results.some((r) => r.loading);
+  const listed = rows.find((r) => r.space === chosen && r.contact.id === id);
+  // The list is cut at 1000, so a card that is open may not be in it: it is read by its id.
+  const [direct] = useReads(id && chosen && !listed && !results.some((r) => r.loading) ? [chosen] : [], reads.getContact({ contactId: id ?? '' }));
+  const selected: Entry | undefined = listed ?? (direct?.data && chosen ? { space: chosen, contact: direct.data } : undefined);
+  const loading = results.some((r) => r.loading) || !!direct?.loading;
   const total = rows.length;
 
   const close = () => navigate(here({}));
@@ -154,12 +158,17 @@ export default function Contacts({ visible }: SectionProps) {
                   size="small"
                   onClick={() => {
                     const was = c.update && rows.find((r) => r.space === space && r.contact.id === c.update!.contactId)?.contact;
-                    queue.discard(c.id);
                     if (c.create) {
-                      retried = c.create;
+                      retried = { draft: c.create };
+                      queue.discard(c.id);
                       navigate(here({ new: '1', space: space.site.slug }));
+                    } else if (was && c.update) {
+                      // What was typed goes into the form before the refused change is put away.
+                      const typed = drawn(was, c, space.viewer ?? '');
+                      retried = { edit: typed ? formOf(typed) : undefined };
+                      queue.discard(c.id);
+                      navigate(here({ space: space.site.slug, id: was.id, edit: '1' }));
                     }
-                    else if (was) navigate(here({ space: space.site.slug, id: was.id, edit: '1' }));
                   }}
                 >
                   Edit
@@ -251,21 +260,21 @@ export default function Contacts({ visible }: SectionProps) {
           )}
         </SidePanel>
       )}
-      {(mode === 'new' || (mode === 'edit' && selected)) && (
+      {(mode === 'new' || (mode === 'edit' && selected && canWrite(selected.space))) && (
         <Editor
           key={mode + ':' + (id ?? '')}
           mode={mode}
           entry={mode === 'edit' ? selected : undefined}
           spaces={writable}
           start={chosen}
-          onSave={(space, form, was) => {
+          onSave={(space, form, was, entityId) => {
             if (was) {
               const patch = patchOf(form, was);
               if (!unchanged(patch))
                 send(space, { id: was.id, title: 'Save ' + was.name, update: { contactId: was.id, revision: was.revision, ...patch } });
               navigate(open(space, was.id));
             } else {
-              send(space, { id: crypto.randomUUID(), title: 'Add ' + (createOf(form).name || 'contact'), create: createOf(form) });
+              send(space, { id: crypto.randomUUID(), title: 'Add ' + (createOf(form).name || 'contact'), create: createOf(form, entityId) });
               close();
             }
           }}
@@ -292,12 +301,13 @@ export default function Contacts({ visible }: SectionProps) {
 function Undo({ note, onUndo, onEnd }: { note: Gone; onUndo: () => void; onEnd: () => void }) {
   const queue = contacts(note.space);
   const waiting = queue.pending.has(note.contact.id);
-  const failed = !!queue.pending.get(note.contact.id)?.error;
-  // A delete that failed says so in the page, with Retry: nothing to undo.
+  const done = queue.undoable.has(note.contact.id);
+  // While the delete is on its way, or refused and waiting for Retry, there is nothing to undo yet.
+  // A refused one that is put away leaves nothing at all.
   useEffect(() => {
-    if (failed) onEnd();
+    if (!waiting && !done) onEnd();
   });
-  if (waiting) return null;
+  if (waiting || !done) return null;
   return (
     <Notice id={'deleted ' + note.key} holds text={note.contact.name + ' deleted'} lasts={UNDO_MS} onEnd={onEnd}>
       <wa-button size="small" variant="brand" onClick={onUndo}>
@@ -319,20 +329,23 @@ function Editor({
   entry?: Entry;
   spaces: Space[];
   start?: Space;
-  onSave: (space: Space, form: Form, was?: Contact) => void;
+  onSave: (space: Space, form: Form, was?: Contact, entityId?: string) => void;
   onClose: () => void;
 }) {
-  const initial = useMemo<Form>(() => {
-    if (entry) return formOf(entry.contact);
-    const draft = retried;
+  // The card as it was when the form opened: what is sent is measured against it, and its revision is the one sent.
+  const [snap] = useState(entry?.contact);
+  const [from] = useState(() => {
+    const was = retried;
     retried = null;
-    return draft ? formOfDraft(draft) : emptyForm();
-  }, [entry]);
+    return was;
+  });
+  const base = useMemo<Form>(() => (snap ? formOf(snap) : emptyForm()), [snap]);
+  const initial = useMemo<Form>(() => from?.edit ?? (from?.draft ? formOfDraft(from.draft) : base), [from, base]);
   const [form, set] = useState<Form>(initial);
   const [space, setSpace] = useState<Space | undefined>(entry?.space ?? (start && spaces.includes(start) ? start : spaces[0]));
   const [asked, ask] = useState(false);
   const [tried, tryOnce] = useState(false);
-  const dirty = JSON.stringify(form) !== JSON.stringify(initial);
+  const dirty = JSON.stringify(form) !== JSON.stringify(base);
   useLeaveWarning(dirty);
   const wrong = problems(form);
   const saved = entry ? entry.space.site.name : space?.site.name;
@@ -345,7 +358,7 @@ function Editor({
           onSubmit={(e) => {
             e.preventDefault();
             tryOnce(true);
-            if (!wrong.length && space) onSave(space, form, entry?.contact);
+            if (!wrong.length && space) onSave(space, form, snap, from?.draft?.entityId);
           }}
         >
           {mode === 'new' && spaces.length > 1 ? (

@@ -134,6 +134,18 @@ describe('what was asked is drawn over the list', () => {
     expect(q.view([], s.saveVersion, 'p1')).toEqual([]);
   });
 
+  it('gives each reader the answer until its own read has the save, however far another is', async () => {
+    const s = space();
+    const made = card({ id: 'real', name: 'Cy Cole' });
+    answer({ createContact: async () => made, deleteContact: async () => ({ ok: true }) }, s);
+    const q = contacts(s);
+    await q.send({ id: 'n', key: 'k', title: 'Add', create: { name: 'Cy Cole' } });
+    await q.send({ id: 'c1', key: 'k2', title: 'Delete', remove: { contactId: 'c1', revision: 1 }, was: card() });
+    // One reader is past both saves; the other read before them.
+    expect(q.view([made], s.saveVersion, 'p1').map((c) => c.id)).toEqual(['real']);
+    expect(q.view([card()], 0, 'p1').map((c) => c.id)).toEqual(['real']);
+  });
+
   it('keeps a deleted contact off the list, and offers it back once the server has deleted it', async () => {
     const s = space();
     let release = () => {};

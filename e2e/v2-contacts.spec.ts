@@ -30,7 +30,8 @@ test('contacts: add, find, read, edit, delete with undo, and the way to and from
   await page.goto('/v2/contacts');
   await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible();
 
-  // Add, with an email, a phone and an organisation.
+  // Add, with an email, a phone and an organisation. The save must be through before the page is reloaded.
+  const created = page.waitForResponse((r) => r.url().endsWith('/api/contacts') && r.request().method() === 'POST' && r.ok());
   await add(page, tag, 'Lindqvist', async (p) => {
     await box(p, 'Organisation').fill('Birch & Co');
     await box(p, 'Title').fill('Gardener');
@@ -41,6 +42,7 @@ test('contacts: add, find, read, edit, delete with undo, and the way to and from
     await box(p, 'Birthday').fill('1988-05-17');
     await shot(p, info.project.name, 'form');
   });
+  await created;
   const row = page.getByRole('listitem').filter({ hasText: name });
   await expect(row).toContainText('Gardener · Birch & Co');
   // Saved on the server: a reload still has it.

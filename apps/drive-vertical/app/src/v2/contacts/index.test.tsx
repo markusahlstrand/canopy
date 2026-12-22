@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useSyncExternalStore } from 'react';
 import { Space } from '../data';
+import { ApiError } from '../api.generated';
 import { RouteContext, navigate, useLocation } from '../route';
 import { Notices } from '../documents/notices';
 import Contacts from './index';
@@ -16,6 +17,8 @@ const card = (over: Partial<Contact> = {}): Contact => ({
 });
 const org = card({ id: 'o1', kind: 'org', name: 'Maple Studio', givenName: '', surname: '', organization: '', title: '', emails: [], phones: [], addresses: [], urls: [], birthday: null, notes: '', updatedAt: '2026-12-02T10:00:00Z' });
 
+/** Cards the list does not hold (it is cut at 1000) but a read by id does. */
+let hidden: Contact[];
 let store: Record<string, { contacts: Contact[]; canWrite: boolean }>;
 let api: Record<'createContact' | 'updateContact' | 'deleteContact' | 'getContact', ReturnType<typeof vi.fn>>;
 
@@ -55,6 +58,7 @@ beforeEach(() => {
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
   history.replaceState(null, '', '/v2/contacts');
+  hidden = [];
   store = { home: { contacts: [card(), org], canWrite: true }, studio: { contacts: [card({ id: 'z1', name: 'Zoe Stone', givenName: 'Zoe', surname: 'Stone', organization: '', title: '' })], canWrite: false } };
   api = {
     createContact: vi.fn(async (input) => card({ id: 'new', name: input.name, revision: 1 })),
@@ -66,7 +70,12 @@ beforeEach(() => {
     const data = store[this.site.slug]!;
     void Promise.resolve().then(() => {
       if (query.operation === 'drive/list-contacts') land({ space: this, data: data as never, asOf: this.saveVersion, loading: false });
-      else if (query.operation === 'drive/get-contact') land({ space: this, data: { ...card(), documents: 3 } as never, asOf: 0, loading: false });
+      else if (query.operation === 'drive/get-contact') {
+        const wanted = (query.input as { contactId: string }).contactId;
+        const found = [...data.contacts, ...hidden].find((c) => c.id === wanted);
+        if (found) land({ space: this, data: { ...found, documents: 3 } as never, asOf: 0, loading: false });
+        else land({ space: this, denied: true, error: 'Access refused', loading: false });
+      }
       this.emit();
     });
     return () => {};
@@ -216,13 +225,38 @@ it('deletes at once, offers Undo once the server has done it, and puts the card 
 });
 
 it('shows a delete the server refused, with a way to try again, and no Undo', async () => {
-  api.deleteContact.mockRejectedValue(Object.assign(new Error('Not allowed'), { status: 403 }));
+  api.deleteContact.mockRejectedValue(new ApiError(403, 'Not allowed', null));
   mount('home');
   fireEvent.click(await screen.findByText('Ada Green'));
   fireEvent.click(await screen.findByText('Delete'));
-  expect((await screen.findByRole('alert')).textContent).toContain('Delete Ada Green');
+  const alert = (await screen.findByRole('alert')).textContent;
+  expect(alert).toContain('Delete Ada Green');
+  expect(alert).toContain('Not allowed');
+  expect(screen.queryByText('Retry')).toBeNull();
   expect(screen.queryByText(/Undo/)).toBeNull();
   expect(await screen.findByText('Ada Green')).toBeTruthy();
+});
+
+it('keeps Undo for a delete that is retried and then succeeds', async () => {
+  api.deleteContact.mockRejectedValueOnce(new ApiError(503, 'Busy', null));
+  mount('home');
+  fireEvent.click(await screen.findByText('Ada Green'));
+  fireEvent.click(await screen.findByText('Delete'));
+  fireEvent.click(await screen.findByText('Retry'));
+  expect(await screen.findByText(/Undo/)).toBeTruthy();
+});
+
+it('opens a card by its id when the list does not hold it, and does not edit one in a read-only space', async () => {
+  history.replaceState(null, '', '/v2/contacts?space=studio&id=z1&edit=1');
+  store.studio!.contacts = [];
+  hidden = [card({ id: 'z1', name: 'Zoe Stone' })];
+  mount('studio');
+  await act(async () => {});
+  expect(screen.queryByRole('dialog', { name: 'Edit contact' })).toBeNull();
+  history.replaceState(null, '', '/v2/contacts?space=studio&id=z1');
+  cleanup();
+  mount('studio');
+  expect(await screen.findByRole('article', { name: 'Zoe Stone' })).toBeTruthy();
 });
 
 it('says so when the contact is no longer there', async () => {
@@ -279,4 +313,10 @@ it('offers nothing for a place, or to someone who may not write', async () => {
   link(entity({ id: 'p9' }));
   await act(async () => {});
   expect(screen.queryByText('Make a contact')).toBeNull();
+});
+
+it('does not break a Memory profile when the contacts read answers with no list', async () => {
+  store.home = { canWrite: true } as never;
+  link();
+  expect(await screen.findByText('Make a contact')).toBeTruthy();
 });

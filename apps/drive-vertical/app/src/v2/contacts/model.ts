@@ -101,12 +101,13 @@ export function drawn(was: Contact | undefined, change: Change, me: string): Con
 
 export class ContactSpace extends Queue<Change> {
   /** What the server last answered for a change of ours, until a read newer than the save has it too. `null`: it is gone. */
-  private confirmed = new Map<string, { version: number; contact: Contact | null }>();
+  private confirmed = new Map<string, { version: number; at: number; contact: Contact | null }>();
   /** A delete that was done and can still be undone, by contact id. */
   readonly undoable = new Map<string, Contact>();
   constructor(space: Space) {
     super(space, async (api, change) => {
-      const version = space.saveVersion + 1;
+      // Taken after the write: Queue counts the save right after this returns, and another may have finished meanwhile.
+      const version = () => space.saveVersion + 1;
       if (change.create) {
         let made: Contact;
         try {
@@ -116,16 +117,17 @@ export class ContactSpace extends Queue<Change> {
           if (!(change.was && error instanceof ApiError && error.status === 404 && change.create.entityId)) throw error;
           made = await api.createContact({ ...change.create, entityId: undefined });
         }
-        this.confirmed.set(change.id, { version, contact: null });
-        this.confirmed.set(made.id, { version, contact: made });
+        const v = version();
+        this.confirmed.set(change.id, { version: v, at: Date.now(), contact: null });
+        this.confirmed.set(made.id, { version: v, at: Date.now(), contact: made });
         if (change.was) this.undoable.delete(change.was.id);
       } else if (change.update) {
         const { contactId, ...rest } = change.update;
         const made = await api.updateContact({ contactId, ...rest });
-        this.confirmed.set(contactId, { version, contact: made });
+        this.confirmed.set(contactId, { version: version(), at: Date.now(), contact: made });
       } else if (change.remove) {
         await api.deleteContact({ contactId: change.remove.contactId });
-        this.confirmed.set(change.remove.contactId, { version, contact: null });
+        this.confirmed.set(change.remove.contactId, { version: version(), at: Date.now(), contact: null });
         if (change.was) this.undoable.set(change.was.id, change.was);
       }
     });
@@ -133,8 +135,11 @@ export class ContactSpace extends Queue<Change> {
   /** What the read answered, with what has been saved since and what is being saved drawn over it. */
   view(rows: Contact[], asOf: number | undefined, me: string): Contact[] {
     const byId = new Map(rows.map((c) => [c.id, c]));
-    for (const [id, { version, contact }] of this.confirmed) {
-      if (asOf !== undefined && version <= asOf) this.confirmed.delete(id);
+    for (const [id, { version, at, contact }] of this.confirmed) {
+      // Readers catch up one by one: each is given the answer only until its own read has the save.
+      // They are let go after a while, not when one reader is past them.
+      if (Date.now() - at > 5 * 60_000) this.confirmed.delete(id);
+      else if (asOf !== undefined && version <= asOf) continue;
       else if (contact) byId.set(id, contact);
       else byId.delete(id);
     }
