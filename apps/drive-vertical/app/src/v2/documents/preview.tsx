@@ -96,14 +96,6 @@ export function Preview(props: Props) {
   if (version.source !== 'blob') return <p>External version. Open the source in v1.</p>;
   return (
     <div className="panel preview">
-      <div className="tools">
-        <small>
-          {mime} · {version.size.toLocaleString()} bytes
-        </small>
-        <a href={src} download={file.name}>
-          Download
-        </a>
-      </div>
       {isLockedName(file.name) ? (
         <p>Open with Locked Notes in v1.</p>
       ) : mime.startsWith('image/') ? (
@@ -114,7 +106,7 @@ export function Preview(props: Props) {
           <a href={src} target="_blank" rel="noreferrer">
             Open it in a new tab
           </a>{' '}
-          or download it.
+          or <a href={src} download={file.name}>download it</a>.
         </object>
       ) : mime.startsWith('audio/') ? (
         <audio controls preload="metadata" src={src} />
@@ -123,7 +115,9 @@ export function Preview(props: Props) {
       ) : editableTextMime(mime, file.name) || /\.csv$/i.test(file.name) ? (
         <TextBody {...props} />
       ) : (
-        <p>No built-in preview. Try installed viewers in v1.</p>
+        <p>
+          No built-in preview. <a href={src} download={file.name}>Download it</a>, or try installed viewers in v1.
+        </p>
       )}
     </div>
   );

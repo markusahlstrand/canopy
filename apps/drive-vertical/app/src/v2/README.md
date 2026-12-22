@@ -62,6 +62,12 @@ New (new/) leads to a section with `?new=1`; the section opens its form once it 
 write, and takes `new` out of the address. The folder on screen tells New what may be added with
 showFolder(). Files and folders asked for elsewhere wait in new/target.ts until their space is open.
 
+## A document
+
+documents/about.tsx (what is known: readings, description, tags, connections, the file) and
+documents/history.tsx (versions and comments in one line of time) are the same in the panel beside
+a list, over the whole page and on the document's own page. SourceStatus stands above all of them.
+
 ## Search and Ask Canopy
 
 palette/ is the dialog behind Cmd+K, Ctrl+K and the search button. It covers every space the

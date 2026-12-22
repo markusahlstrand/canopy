@@ -1,3 +1,5 @@
+import { humanSize } from './human-size';
+export { humanSize } from './human-size';
 import { editableTextMime, isLockedName } from '../../src/editable-text';
 import { matchingPlugins, pluginManifest, refreshPlugins, useInstalledPlugins } from './installed-plugins';
 import { SandboxPlugin } from './sandbox-plugin';
@@ -69,20 +71,6 @@ export function shapeOf(mime: string | undefined, name = ''): Shape {
   if (viewerRegistry.resolve({ mime: mime ?? '', name })) return 'viewer';
   if (mime?.startsWith('image/')) return 'image';
   return 'none';
-}
-
-/** Bytes, as a person reads them. */
-export function humanSize(bytes: number | null | undefined): string {
-  if (bytes == null) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ['kB', 'MB', 'GB'];
-  let value = bytes / 1024;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
 /** What the extraction row means, in the words a person would use. */

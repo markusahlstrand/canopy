@@ -690,7 +690,7 @@ test('Document readings show evidence for the displayed version and stay out of 
       'drive/get-folder': { id: 'root', name: 'Home', path: '' },
       'drive/get-source': { source: null },
       'drive/get-file': {
-        file: { id: 'paper', folder_id: 'root', name: 'Statement.pdf' },
+        file: { id: 'paper', folder_id: 'root', name: 'Statement.pdf', updated_at: '2026-03-16T09:00:00Z' },
         canWrite: false,
         version: { id: 'v1', mime: 'application/pdf', source: 'external' },
       },
@@ -842,9 +842,8 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     await page.goto('/v2/documents');
     await page.locator('.places').getByText('Acceptance Drive').click();
     await filePage(page.getByRole('link', { name: new RegExp(name) }));
-    const heading = page.getByText('Facts from this document', { exact: true });
-    const panel = page.locator('details').filter({ has: heading });
-    await heading.click();
+    const panel = page.getByRole('region', { name: 'Connected' });
+    const more = (name: string) => panel.getByRole('button', { name: 'More about ' + name });
     await panel.getByText('Add a fact', { exact: true }).click();
     await panel.getByLabel('About').selectOption('+Person');
     await panel.getByLabel('Person name').fill('Ena Brook');
@@ -864,11 +863,9 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     await expect(panel.getByRole('alert')).toContainText('Storage busy');
     await expect(panel.getByLabel('Organization name')).toHaveValue('Reed Lab');
     await panel.getByText('Add fact', { exact: true }).click();
-    await expect(panel.getByText('Ena Brook works for Reed Lab')).toBeVisible();
+    await expect(panel.locator('.connection')).toContainText('Ena Brook works forReed LabAdded by a person');
     await page.reload();
-    await heading.click();
-    await expect(panel.getByText('Ena Brook works for Reed Lab')).toBeVisible();
-    await expect(panel.getByText(/Added by a person.*3 Jan 2024/)).toBeVisible();
+    await expect(panel.locator('.connection')).toContainText('Ena Brook works forReed LabAdded by a person');
     if (process.env.CORRECTION_SHOTS)
       await panel.screenshot({ path: process.env.CORRECTION_SHOTS + '/document-' + info.project.name + '.png' });
     const shot = async (target: typeof panel, stage: string) => {
@@ -879,22 +876,25 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
         });
     };
     const click = (text: string) => page.getByText(text, { exact: true }).filter({ visible: true }).click();
-    await panel.getByText('Source details').click();
-    await expect(panel.getByText(/^Version 01/)).toBeVisible();
+    await more('Reed Lab').click();
+    await expect(panel.getByText(/3 Jan 2024.*Version 01/)).toBeVisible();
     await shot(panel, 'source');
     await click('Change');
     await panel.getByLabel('Relation').selectOption('email');
     await panel.getByLabel('Value').fill('ena@example.org');
     await shot(panel, 'change');
     await click('Save change');
-    await expect(panel.getByText('Ena Brook has email ena@example.org')).toBeVisible();
+    await expect(panel.locator('.connection').first()).toContainText('Ena Brook has emailena@example.org');
     await click('Undo');
-    await expect(panel.getByText('Ena Brook has email ena@example.org')).toHaveCount(0);
+    await expect(panel.locator('.connection').first()).toContainText('Ena Brook works forReed Lab');
+    await more('Reed Lab').click();
     await click('Remove');
     await shot(panel, 'remove');
     await click('The document does not say this');
     await expect(panel.getByText(/Source removed/)).toBeVisible();
     await click('Undo');
+    await expect(panel.locator('.connection').first()).toContainText('Ena Brook works forReed Lab');
+    await more('Reed Lab').click();
     await expect(panel.getByText('Change', { exact: true })).toBeVisible();
     const updated = await page.request.post('/api/folders/root/content?name=' + name, {
       data: 'Ena Brook works at Reed Lab. 3 January 2024. Contact ena@example.org.',

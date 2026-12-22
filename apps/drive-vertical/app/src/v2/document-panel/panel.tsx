@@ -8,25 +8,18 @@ import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../loading';
 import { navigate, useLocation } from '../route';
 import { Preview } from '../documents/preview';
-import { Access } from '../documents/access';
 import { UnsavedText, useUnsavedText } from '../documents/drafts';
-import {
-  Comments,
-  FileFacts,
-  FileInfo,
-  FileIntro,
-  FileReadings,
-  FileVersions,
-  Related,
-  SectionsOpen,
-  type Props as FileProps,
-} from '../documents/file';
+import { DownloadLink, FileMenu, Segments, SIDES, type Props as FileProps, type Side } from '../documents/file';
+import { About, SourceStatus } from '../documents/about';
+import { History } from '../documents/history';
+import { humanSize } from '../../human-size';
 import { displayDate } from '../documents/display';
 import { url } from '../documents/links';
 import '../documents/style.css';
 import './panel.css';
 import { sameTarget, type DocTarget } from './address';
 import { useDocPanel, type DocSource } from './context';
+import { useNarrow } from './narrow';
 
 /** Focus moves in when the panel opens, onto what a screen reader should read first. A stable function, so only on mount. */
 const focusFirst = (element: HTMLElement | null) => element?.focus({ preventScroll: true });
@@ -69,11 +62,13 @@ function Versions({
   loaded,
   wanted,
   quote,
+  read,
 }: {
   space: Space;
   loaded: Loaded;
   wanted?: string;
   quote?: string;
+  read: boolean;
 }) {
   const current = loaded.version;
   const [newest, setNewest] = useState(false);
@@ -92,19 +87,22 @@ function Versions({
         <Preview key={current.id} space={space} file={loaded.file} version={current} mark={quote} />
       </>
     );
-  return <Earlier space={space} loaded={loaded} wanted={wanted} quote={quote} newer={() => setNewest(true)} />;
+  return <Earlier space={space} loaded={loaded} wanted={wanted} quote={quote} read={read} newer={() => setNewest(true)} />;
 }
 function Earlier({
   space,
   loaded,
   wanted,
   quote,
+  read,
   newer,
 }: {
   space: Space;
   loaded: Loaded;
   wanted: string;
   quote?: string;
+  /** A fact was read from it. Otherwise it was opened from the history. */
+  read: boolean;
   newer: () => void;
 }) {
   const current = loaded.version!;
@@ -135,7 +133,7 @@ function Earlier({
     <>
       <p className="doc-note">
         A newer version of this document exists, from {displayDate(current.created_at)}. This is the version from{' '}
-        {displayDate(found.created_at)}, the one this was read from.{' '}
+        {displayDate(found.created_at)}{read ? ', the one this was read from' : ''}.{' '}
         <wa-button size="small" appearance="outlined" onClick={newer}>
           Show the newer version
         </wa-button>
@@ -145,43 +143,30 @@ function Earlier({
   );
 }
 
-const TABS = ['Preview', 'Details', 'Facts', 'Versions', 'Comments'] as const;
+const TABS = ['Preview', ...SIDES] as const;
 type Tab = (typeof TABS)[number];
 
-/** What the file page has besides the preview, a tab each. */
-function Section({ tab, ...props }: FileProps & { tab: Exclude<Tab, 'Preview'> }) {
-  if (tab === 'Versions') return <FileVersions {...props} />;
-  if (tab === 'Comments') return <Comments {...props} />;
-  if (tab === 'Facts')
-    return (
-      <>
-        <FileReadings {...props} />
-        <FileFacts {...props} />
-      </>
-    );
-  return (
-    <>
-      <FileIntro {...props} />
-      <FileInfo {...props} />
-      <Related {...props} />
-      <Access inherited space={props.space} id={props.file.folder_id} />
-    </>
-  );
-}
-
 /**
- * The preview and the other sections. One is shown at a time, each scrolling on its own, and one that has
- * been opened stays, so that going back to it finds it as it was.
+ * The preview, and what is known about the document. Beside the page one is shown at a time; over all of it
+ * the preview has the rest beside it. What has been opened stays, so that going back finds it as it was.
  */
-function Tabbed({ tab, seen, preview, ...props }: FileProps & { tab: Tab; seen: Tab[]; preview: ReactNode }) {
+function Body({ tab, seen, full, onTab, preview, onShow, shown, ...props }: FileProps & { tab: Tab; seen: Tab[]; full: boolean; onTab: (tab: Tab) => void; preview: ReactNode; onShow: (version: string) => void; shown?: string }) {
+  const side: Side = tab === 'Preview' ? 'About' : tab;
+  const here = (t: Side) => (full ? t === side : t === tab);
   return (
-    <SectionsOpen value>
-      {TABS.filter((t) => t === 'Preview' || seen.includes(t)).map((t) => (
-        <div key={t} className="doc-body" role="group" aria-label={t} hidden={t !== tab}>
-          {t === 'Preview' ? preview : <Section tab={t} {...props} />}
-        </div>
-      ))}
-    </SectionsOpen>
+    <div className="doc-main">
+      <div className="doc-body doc-preview" role="group" aria-label="Preview" hidden={!full && tab !== 'Preview'}>
+        {preview}
+      </div>
+      <div className="doc-side" hidden={!full && tab === 'Preview'}>
+        {full && <Segments of={SIDES} on={side} onPick={onTab} label="Document sections" />}
+        {SIDES.filter((t) => here(t) || seen.includes(t)).map((t) => (
+          <div key={t} className="doc-body" role="group" aria-label={t} hidden={!here(t)}>
+            {t === 'About' ? <About {...props} /> : <History {...props} onShow={onShow} shown={shown} />}
+          </div>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -237,7 +222,9 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
   const here = panel.sources.findIndex((s) => sameTarget(s, target));
   const several = panel.sources.length > 1 && here >= 0;
   const stepped = panel.current?.listed ? 'file' : 'source';
-  const full = panel.mode === 'full';
+  const narrow = useNarrow();
+  const full = panel.mode === 'full' && !narrow;
+  const pick = (t: Tab) => setView({ ...now, tab: t, seen: seen.includes(t) ? seen : [...seen, t] });
   const step = (by: number) => {
     const next = panel.sources[(here + by + panel.sources.length) % panel.sources.length]!;
     panel.open(next, panel.sources);
@@ -256,29 +243,35 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
             <h2 ref={focusFirst} tabIndex={-1}>
               {unavailable ? 'Document unavailable' : name}
             </h2>
-            <small>
-              {file && original !== name ? original + ' · ' : ''}
-              {space.site.name}
-            </small>
           </div>
           <div className="doc-window">
+            {data && <DownloadLink space={space} {...data} />}
+            {data && <FileMenu space={space} {...data} canWrite={data.canWrite && !error} />}
             <button
               type="button"
-              className="doc-size"
+              className="icon-button doc-size"
               aria-label={full ? 'Dock to the side' : 'Open full screen'}
               title={full ? 'Dock to the side' : 'Open full screen'}
               onClick={() => panel.setMode(full ? 'split' : 'full')}
             >
-              {full ? <Minimize2 size={17} aria-hidden /> : <Maximize2 size={17} aria-hidden />}
+              {full ? <Minimize2 size={18} aria-hidden /> : <Maximize2 size={18} aria-hidden />}
             </button>
-            <wa-button size="small" appearance="outlined" onClick={panel.close}>
-              <X size={16} slot="start" aria-hidden />
-              Close
-            </wa-button>
+            <button type="button" className="icon-button" aria-label="Close" title="Close" onClick={panel.close}>
+              <X size={20} aria-hidden />
+            </button>
           </div>
         </div>
-        {(several || (!unavailable && !inDocuments)) && (
-          <div className="doc-actions">
+        <div className="doc-actions">
+            <small className="doc-about">
+              {[
+                original !== name && original,
+                space.site.name,
+                data?.version && humanSize(data.version.size),
+                file && displayDate(file.updated_at),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </small>
             {several && (
               <div className="doc-steps" role="group" aria-label={stepped === 'file' ? 'Files' : 'Sources'}>
                 <button type="button" aria-label={'Previous ' + stepped} onClick={() => step(-1)}>
@@ -304,23 +297,14 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
                 Open in Documents
               </a>
             )}
-          </div>
-        )}
-        {!unavailable && (
-          <div className="tabs doc-tabs" role="group" aria-label="Document sections">
-            {TABS.map((t) => (
-              <button
-                key={t}
-                type="button"
-                aria-pressed={t === tab}
-                onClick={() => setView({ ...now, tab: t, seen: seen.includes(t) ? seen : [...seen, t] })}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
-        )}
+        </div>
+        {!unavailable && !full && <Segments of={TABS} on={tab} onPick={pick} label="Document sections" />}
       </header>
+      {data && (
+        <div className="doc-status">
+          <SourceStatus space={space} {...data} canWrite={data.canWrite && !error} />
+        </div>
+      )}
       {!data ? (
         <div className="doc-body">
           {loading && <Loading as="detail">Loading document…</Loading>}
@@ -328,13 +312,17 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
           {unavailable && <UnsavedText space={space} id={target.fileId} />}
         </div>
       ) : (
-        <Tabbed
+        <Body
           key={key}
           space={space}
           {...data}
           canWrite={data.canWrite && !error}
           tab={tab}
           seen={seen}
+          full={full}
+          onTab={pick}
+          shown={target.versionId}
+          onShow={(versionId) => panel.open({ space: target.space, fileId: target.fileId, versionId, listed: source?.listed }, panel.sources)}
           preview={
             <WithQuote key={target.fileId + (target.claimId ?? '')} space={space} target={target} given={source?.quote}>
               {(quote) => (
@@ -351,6 +339,7 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
                     loaded={data}
                     wanted={target.versionId}
                     quote={quote}
+                    read={!!target.claimId}
                   />
                 </>
               )}
@@ -376,9 +365,9 @@ export default function DocPanel() {
             <h2 ref={focusFirst} tabIndex={-1}>
               Document unavailable
             </h2>
-            <wa-button size="small" appearance="outlined" onClick={panel.close}>
-              Close
-            </wa-button>
+            <button type="button" className="icon-button" aria-label="Close" title="Close" onClick={panel.close}>
+              <X size={20} aria-hidden />
+            </button>
           </div>
         </header>
         <div className="doc-body">

@@ -102,8 +102,8 @@ export function WriteStatus<C extends Change>({
 }
 
 type ModalProps = { title: string; onClose: () => void; children: ReactNode };
-/** A dialog over the page, closed by Escape or its Close button. */
-export function Modal({ title, onClose, children, panel }: { panel?: boolean } & ModalProps) {
+/** A dialog over the page, closed by Escape or its Close button. `small`: one question, with its answers at the end instead. */
+export function Modal({ title, onClose, children, panel, small }: { panel?: boolean; small?: boolean } & ModalProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const active = useActive();
   useEffect(() => {
@@ -114,19 +114,23 @@ export function Modal({ title, onClose, children, panel }: { panel?: boolean } &
   return (
     <dialog
       ref={ref}
-      className={panel ? 'side-panel' : ''}
+      className={panel ? 'side-panel' : small ? 'small' : ''}
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
         onClose();
       }}
     >
-      <div className="tools">
-        <strong>{title}</strong>
-        <wa-button size="small" onClick={onClose}>
-          Close
-        </wa-button>
-      </div>
+      {small ? (
+        <h2>{title}</h2>
+      ) : (
+        <div className="tools">
+          <strong>{title}</strong>
+          <wa-button size="small" onClick={onClose}>
+            Close
+          </wa-button>
+        </div>
+      )}
       {children}
     </dialog>
   );

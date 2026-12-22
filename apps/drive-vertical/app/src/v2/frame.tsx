@@ -133,8 +133,8 @@ export function Frame({ page, left, onSearch, add, spaces, account, collapsed = 
   );
 }
 
-/** Whether the section's title is the heading. My Day has a masthead, and a folder's own name is its heading. */
-const headed = (page: string, query: URLSearchParams) => page !== 'my-day' && !(page === 'documents' && query.has('space') && !query.has('file'));
+/** Whether the section's title is the heading. My Day has a masthead, and in Documents a folder's or a document's own name is. */
+const headed = (page: string, query: URLSearchParams) => page !== 'my-day' && !(page === 'documents' && query.has('space'));
 
 /** Below 941px: the section's title above the page, with the place for its main action. Wider, the top bar has both. */
 export function PageHead({ page }: { page: string }) {

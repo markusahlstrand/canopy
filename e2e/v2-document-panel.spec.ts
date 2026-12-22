@@ -334,7 +334,7 @@ test('a scanned PDF is shown in the panel, with the way to open it on its own', 
   expect(box.width).toBeGreaterThan(250);
   expect(box.height).toBeGreaterThan(300);
   // The browser may have no PDF viewer of its own: then the way out is a link, not an empty box.
-  await expect(pane.getByRole('link', { name: 'Download' })).toBeVisible();
+  await expect(pane.getByRole('link', { name: 'Download', exact: true })).toBeVisible();
   await page.waitForTimeout(500);
   if (process.env.V2_SHOTS) await shot(page, 'pdf', info);
 });
