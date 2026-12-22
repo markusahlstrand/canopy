@@ -1,0 +1,135 @@
+.contacts-page {
+  display: grid;
+  gap: var(--wa-space-s);
+  overflow-wrap: anywhere;
+}
+.contacts-page .contacts-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--wa-space-s);
+}
+.contacts-page .contacts-tools wa-select {
+  width: 11rem;
+}
+.contacts-page .tabs {
+  margin-block: 0;
+}
+.contacts-page .contact-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.contacts-page .contact-list .row {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-m);
+}
+.contacts-page .contact-list a {
+  font-weight: 550;
+  color: var(--wa-color-text-normal);
+  text-decoration: none;
+}
+.contacts-page .contact-list a:hover {
+  text-decoration: underline;
+}
+.contacts-page .problem,
+.contact-form .problem {
+  color: var(--wa-color-danger-on-quiet);
+  margin: 0;
+  padding-inline-start: var(--wa-space-l);
+}
+/* An initials badge, as in Memory: tinted by kind. */
+.contacts-page .avatar,
+.memory .contact-link .avatar {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 35px;
+  height: 35px;
+  border-radius: 50%;
+  background: var(--wa-color-brand-fill-normal);
+  color: var(--wa-color-brand-on-normal);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+.contacts-page .avatar.org {
+  background: color-mix(in srgb, var(--wa-calendar-1) 16%, var(--wa-color-surface-default));
+  color: color-mix(in srgb, var(--wa-calendar-1), var(--wa-color-text-normal) 35%);
+}
+.contacts-page .avatar.large {
+  width: 56px;
+  height: 56px;
+  font-size: 1.1rem;
+}
+.contact-card {
+  display: grid;
+  gap: var(--wa-space-m);
+  padding-block: var(--wa-space-m);
+}
+.contact-card header {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-m);
+}
+.contact-card h2 {
+  margin: 0;
+  font-size: var(--wa-font-size-xl);
+}
+.contact-card p {
+  margin: 0;
+}
+.contact-card .part {
+  display: flex;
+  gap: var(--wa-space-m);
+}
+.contact-card .part-icon {
+  flex: none;
+  color: var(--wa-color-text-quiet);
+  padding-top: 2px;
+}
+.contact-card .part-body {
+  display: grid;
+  gap: var(--wa-space-2xs);
+  min-width: 0;
+}
+.contact-card .lines {
+  white-space: pre-line;
+}
+.contact-form {
+  display: grid;
+  gap: var(--wa-space-m);
+  padding-block: var(--wa-space-m);
+}
+.contact-form .pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: var(--wa-space-s);
+}
+.contact-form .entries {
+  display: grid;
+  gap: var(--wa-space-xs);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.contact-form .entries legend {
+  padding: 0;
+  margin-bottom: var(--wa-space-2xs);
+  font-weight: 600;
+}
+.contact-form .entry > wa-button {
+  flex: none;
+}
+.contact-form .entry {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wa-space-xs);
+}
+.contact-form .entry wa-select {
+  width: 7.5rem;
+  flex: none;
+}
+.contact-form .entries > wa-button {
+  justify-self: start;
+}

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, Workflow, Settings, ArrowLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, Settings, ArrowLeft, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { apple, SearchButton } from './palette/search-button';
@@ -17,6 +17,7 @@ const links = [
   ['tasks', 'Tasks', ListChecks],
   ['documents', 'Documents', Files],
   ['memory', 'Memory', Brain],
+  ['contacts', 'Contacts', BookUser],
   ['flows', 'Flows', Workflow],
   ['settings', 'Settings', Settings],
 ] as const;

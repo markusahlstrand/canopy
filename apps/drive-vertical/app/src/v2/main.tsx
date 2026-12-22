@@ -49,6 +49,7 @@ const sections = {
   tasks: () => import('./tasks'),
   documents: () => import('./documents'),
   memory: () => import('./memory'),
+  contacts: () => import('./contacts'),
   flows: () => import('./flows'),
   settings: () => import('./settings'),
 };
