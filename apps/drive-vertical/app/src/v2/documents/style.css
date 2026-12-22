@@ -474,6 +474,12 @@ section.documents {
   min-height: calc(100dvh - 24px - var(--canopy-top) - var(--canopy-bottom));
   margin-bottom: -72px;
 }
+/* From the bar itself, so what is dropped right under it counts too. Its own first line keeps the distance. */
+@media (min-width: 941px) {
+  .documents .dropzone {
+    margin-top: -24px;
+  }
+}
 .documents .drop-notice {
   display: flex;
   align-items: center;
