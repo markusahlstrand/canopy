@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { CalendarArrowDown, ChevronLeft, ChevronRight, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import {
   addDays,
   addMonths,
@@ -13,11 +13,13 @@ import {
   touches,
   weekdayNames,
 } from '../../schedule-dates';
-import { placeInDay, firstHour, HOUR_PX } from '../../calendar-model';
+import { formOf, inputOf, placeInDay, firstHour, HOUR_PX } from '../../calendar-model';
 import { accent } from '../space-color';
 import { useRoute, navigate } from '../route';
 import { reads, useReads, useActive, type SectionProps, type Space } from '../data';
-import { PageActions, ReadError, WriteStatus, Empty, Loading, Pending } from '../ui';
+import { useMenuAt } from '../menu';
+import type { CalendarEvent } from '../../api';
+import { Confirm, PageActions, ReadError, WriteStatus, Empty, Loading, Pending } from '../ui';
 import { calendarDate, shift, events, confirmed, overlay, modes, daysIn, type Mode } from './model';
 import { useLeaveWarning } from '../unsaved';
 import { Editor, type Draft } from './editor';
@@ -144,6 +146,37 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   const create = (date: string, at?: string) => {
     if (targets[0]) open({ date, at, space: targets[0] });
   };
+  const [removing, remove] = useState<{ space: Space; event: CalendarEvent }>();
+  const menu = useMenuAt<{ space: Space; event: CalendarEvent }>(({ space, event }) => {
+    const off = !targets.includes(space);
+    return {
+      label: 'Actions for ' + event.title,
+      about: event.title,
+      items: [
+        { value: 'open', label: 'Open', icon: <Pencil size={16} aria-hidden /> },
+        { value: 'next', label: 'Move to the next day', icon: <CalendarArrowDown size={16} aria-hidden />, disabled: off },
+        { value: 'copy', label: 'Duplicate', icon: <Copy size={16} aria-hidden />, disabled: off },
+        { value: 'delete', label: 'Delete', icon: <Trash2 size={16} aria-hidden />, disabled: off, danger: true, divided: true },
+      ],
+      onSelect(value) {
+        const form = formOf(event, day);
+        if (value === 'open') open({ date: day, space, original: event });
+        else if (value === 'delete') remove({ space, event });
+        else if (value === 'copy') {
+          // A new event with the same words, to be looked at before it is saved.
+          const draft = { date: form.startDate, space, form };
+          const key = crypto.randomUUID();
+          open(draft, key);
+          remember(draft, key);
+        } else {
+          const later = { ...form, startDate: addDays(form.startDate, 1), endDate: addDays(form.endDate, 1) };
+          const input = inputOf(later, { initial: form, original: event });
+          if (typeof input === 'string') open({ date: day, space, original: event });
+          else void events(space).send({ id: event.id, key: crypto.randomUUID(), title: event.title, original: event, input, form: later });
+        }
+      },
+    };
+  });
   function eventButton(e: (typeof items)[number], style?: React.CSSProperties) {
     const { space } = e;
     const source = sources.get(space)?.get(e.id);
@@ -155,6 +188,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
         title={e.title + ' · ' + space.site.name + (e.location ? ' · ' + e.location : '')}
         disabled={!source || events(space).pending.has(e.id)}
         onClick={() => open({ date: day, space, original: source })}
+        onContextMenu={(event) => source && menu.open(event, { space, event: source }, event.currentTarget)}
       >
         <small>
           {e.allDay ? 'All day' : formatTime(e.start) + '–' + formatTime(e.end)} · {space.site.name}
@@ -191,6 +225,21 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   const timeGrid = mode === 'day' || mode === 'week';
   return (
     <>
+      {menu.drawn}
+      {removing && (
+        <Confirm
+          title="Delete event?"
+          confirm="Delete"
+          onClose={() => remove(undefined)}
+          onConfirm={() => {
+            const { space, event } = removing;
+            void events(space).send({ id: event.id, key: crypto.randomUUID(), title: event.title, original: event });
+            remove(undefined);
+          }}
+        >
+          {removing.event.title} · {removing.space.site.name}
+        </Confirm>
+      )}
       <PageActions>
         {mode !== 'year' && (
           <wa-button variant="brand" disabled={!targets.length} onClick={() => create(day)}>

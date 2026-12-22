@@ -363,16 +363,6 @@ section.documents {
 .documents .documents-table [slot='empty'] {
   margin: 0;
 }
-.documents .point-menu {
-  position: fixed;
-  z-index: 8;
-}
-.documents .point-menu wa-button {
-  width: 0;
-  height: 0;
-  overflow: hidden;
-  opacity: 0;
-}
 /* On a phone the name needs the room. */
 @media (max-width: 690px) {
   .documents .documents-table {

@@ -19,6 +19,7 @@ import { UnsavedText } from './drafts';
 import { DropZone, Uploads } from './uploads';
 import './style.css';
 
+import { Here } from './here';
 import { base, url } from './links';
 import { sourceLabel } from '../../source-notes';
 import { Link } from './link';
@@ -144,6 +145,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
           settled={settled}
         />
       </Head>
+      <Here space={space} name={name} />
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />

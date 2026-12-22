@@ -11,7 +11,7 @@ import { useWrite } from './write';
 import { readLocation } from '../route';
 import { readTarget } from '../document-panel/address';
 import { useDocPanel } from '../document-panel/context';
-import { Menu, type MenuItem } from './menu';
+import { Menu, type MenuItem } from '../menu';
 import { AccessPanel } from './access';
 import { useUploads, type Connection } from './uploads';
 import { useUnsavedText } from './drafts';
@@ -452,21 +452,31 @@ export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode;
 }
 
 /** Rename, move and delete, each where it can be done. Not while the source is still making the last one. */
-export const changeItems = (can: Abilities, file: boolean, busy: boolean): MenuItem[] => [
-  ...(can.rename ? [{ value: 'rename', label: 'Rename', icon: <Pencil {...icon} />, disabled: busy }] : []),
-  ...(can.move ? [{ value: 'move', label: 'Move', icon: <FolderInput {...icon} />, disabled: busy }] : []),
-  ...((file ? can.trash : can.trashFolder)
-    ? [{ value: 'trash', label: trashLabel(can), icon: <Trash2 {...icon} />, disabled: busy }]
-    : []),
-];
+/** In the order every menu has: what changes it, what else can be done with it, and last what takes it away. */
+export const changeItems = (can: Abilities, file: boolean, busy: boolean, also: MenuItem[] = []): MenuItem[] => {
+  const change: MenuItem[] = [
+    ...(can.rename ? [{ value: 'rename', label: 'Rename', icon: <Pencil {...icon} />, disabled: busy, keys: 'F2', quick: true }] : []),
+    ...(can.move ? [{ value: 'move', label: 'Move', icon: <FolderInput {...icon} />, disabled: busy, keys: 'M', quick: true }] : []),
+  ];
+  return [
+    ...change,
+    ...also.map((item, i) => (i === 0 && change.length ? { ...item, divided: true } : item)),
+    ...((file ? can.trash : can.trashFolder)
+      ? [{ value: 'trash', label: trashLabel(can), icon: <Trash2 {...icon} />, disabled: busy, keys: 'Delete', danger: true, divided: true }]
+      : []),
+  ];
+};
+export const accessItem: MenuItem = { value: 'access', label: 'Who has access?', icon: <Users {...icon} />, quick: true };
+const unkeyed = (items: MenuItem[]) => items.map((item) => ({ ...item, keys: undefined }));
 /** A document's own menu: rename, move and trash where the space takes writes, and who may open it. */
 export function Actions({ space, item, can, busy }: Props & { busy: boolean }) {
   const dialog = useDialog();
-  const items: MenuItem[] = [...changeItems(can, true, busy), { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> }];
+  // No keys are said here: they belong to a row in a list.
+  const items = unkeyed(changeItems(can, true, busy, [accessItem]));
   return (
     <>
       <div className="file-actions">
-        <Menu items={items} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
+        <Menu items={items} about={item.name} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
           <MoreHorizontal {...icon} />
           {sr('Actions')}
         </Menu>
@@ -508,8 +518,7 @@ export function FolderTools({
   const { busy, send } = useUploads();
   const picker = useRef<HTMLInputElement>(null);
   const folderItems: MenuItem[] = [
-    ...(isRoot ? [] : changeItems(can, false, changing)),
-    { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> },
+    ...(isRoot ? [accessItem] : unkeyed(changeItems(can, false, changing, [accessItem]))),
     ...(mayTrash && isRoot ? [{ value: 'bin', label: 'View trash', icon: <Trash2 {...icon} /> }] : []),
   ];
   const active = useActive();
@@ -535,7 +544,7 @@ export function FolderTools({
   }, [active, can.create]);
   return (
     <>
-      <Menu items={folderItems} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
+      <Menu items={folderItems} about={name} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
         <MoreHorizontal {...icon} />
         {sr('Actions for ' + name)}
       </Menu>

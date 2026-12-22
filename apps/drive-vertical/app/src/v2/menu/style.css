@@ -1,0 +1,126 @@
+/* Keys are drawn, not written: they are no part of what the choice is called. */
+[data-keys]::after {
+  content: attr(data-keys);
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-xs);
+}
+.point-menu {
+  position: fixed;
+  z-index: 8;
+}
+.point-menu wa-button {
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  opacity: 0;
+}
+/* The same menu for a thumb: a sheet from below. */
+dialog.menu-sheet {
+  width: 100vw;
+  max-width: 34rem;
+  max-height: 85dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: auto auto 0;
+  padding: 10px 20px calc(20px + env(safe-area-inset-bottom, 0px));
+  border: 0;
+  border-radius: 22px 22px 0 0;
+}
+dialog.menu-sheet[open] {
+  display: block;
+  animation: menu-up 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes menu-up {
+  from {
+    transform: translateY(40%);
+    opacity: 0;
+  }
+}
+.menu-sheet .handle {
+  width: 38px;
+  height: 5px;
+  margin: 0 auto 12px;
+  border-radius: 3px;
+  background: var(--wa-color-surface-border);
+}
+.menu-sheet h2 {
+  margin: 0 6px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 1rem/1.3 var(--wa-font-family-body);
+  letter-spacing: 0;
+}
+.menu-sheet button {
+  border: 0;
+  background: none;
+  color: var(--wa-color-text-normal);
+  font: inherit;
+  cursor: pointer;
+}
+.menu-sheet button:disabled {
+  opacity: 0.45;
+}
+.menu-sheet .quick {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin-bottom: 8px;
+}
+.menu-sheet .quick button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 68px;
+  padding: 6px 4px;
+  border-radius: 13px;
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+  font-size: 0.84rem;
+  font-weight: 550;
+  line-height: 1.15;
+}
+.menu-sheet .line {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 6px;
+  text-align: left;
+}
+.menu-sheet .line[data-divided] {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.menu-sheet .line[data-danger] {
+  color: var(--wa-color-danger-on-quiet);
+}
+.menu-sheet .line .mark {
+  margin-left: auto;
+}
+.menu-sheet svg {
+  flex: none;
+  width: 21px;
+  height: 21px;
+}
+.menu-sheet button:active:not(:disabled) {
+  background: var(--wa-color-neutral-fill-normal);
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.menu-sheet[open] {
+    animation: none;
+  }
+}
+/* A held finger is for the menu, not for picking the words under it. */
+@media (pointer: coarse) {
+  .documents-table,
+  .task-table,
+  .event {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}

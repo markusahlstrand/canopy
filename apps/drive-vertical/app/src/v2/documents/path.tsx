@@ -4,7 +4,7 @@ import { ROOT_FOLDER_ID as root } from '../../api';
 import { reads, useRead, type Space } from '../data';
 import { recall, remember } from './known';
 import { Link } from './link';
-import { Menu } from './menu';
+import { Menu } from '../menu';
 import { navigate } from '../route';
 import { base, url } from './links';
 

@@ -1,16 +1,17 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { ArrowDown, ArrowUp, ExternalLink, FolderInput, FolderOpen, MoreHorizontal, Trash2, Users } from 'lucide-react';
+import { ArrowDown, ArrowUp, Download, ExternalLink, FolderInput, FolderOpen, FolderPlus, MoreHorizontal, Trash2 } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
-import { NameModeContext } from '../../names';
+import { versionContentUrl } from '../../api';
+import { NameModeContext, shownName } from '../../names';
 import { reads, useActive, type Space } from '../data';
 import { navigate } from '../route';
 import { Loading, ReadError } from '../ui';
 import { usePaged } from './pages';
-import { Menu, PointMenu, type MenuItem } from './menu';
-import { changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
+import { giveBack, Menu, PointMenu, pressed, useTouch, type MenuItem } from '../menu';
+import { accessItem, changeItems, Delete, deleteForGood, Dialogs, MoveMany, TrashMany, trashLabel, parentOf, useDialog, type Item, type Mode } from './actions';
 import { DocumentIcon, FolderIcon, displayDate } from './display';
 import { remember } from './known';
 import { useUnder } from './notices';
@@ -88,6 +89,7 @@ function SortMenu({ sort, set }: { sort: Sort; set: (sort: Sort) => void }) {
   return (
     <Menu
       className="sort-menu"
+      about="Sort by"
       size="small"
       appearance="plain"
       items={[
@@ -107,6 +109,12 @@ function SortMenu({ sort, set }: { sort: Sort; set: (sort: Sort) => void }) {
   );
 }
 
+function download(space: Space, file: Listed) {
+  const link = document.createElement('a');
+  link.href = versionContentUrl(file.id, file.current_version_id!, space.site.slug);
+  link.download = file.name;
+  link.click();
+}
 const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
 const icon = { size: 16, 'aria-hidden': true } as const;
 
@@ -207,7 +215,7 @@ type ListProps = {
 function Level({ space, folderId, label, can, changes, from, emptyText, copy }: ListProps & { copy: RefObject<number | undefined> }) {
   const table = useRef<Table>(null);
   const names = useContext(NameModeContext);
-  const touch = useMedia('(pointer: coarse)');
+  const touch = useTouch();
   const narrow = useMedia('(max-width: 690px)');
   const [sort, setOrder] = useState(readSort);
   const setSort = (next: Sort) => {
@@ -443,12 +451,13 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
       : selected.length > most
         ? `Up to ${most} items can be deleted at once.`
         : '';
+  const nameOf = (row: Row) => (isFolder(row) ? row.name : shownName(row, names));
   const several = (row: Row) => pick && selected.length > 1 && chosen.has(row.id);
   function menuFor(row: Row): MenuItem[] {
     if (several(row))
       return [
         ...(can.move
-          ? [{ value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, }]
+          ? [{ value: 'move-all', label: `Move ${selected.length} items`, icon: <FolderInput {...icon} />, keys: 'M' }]
           : []),
         ...(can.trash && !(foldersChosen && !can.trashFolder)
           ? [
@@ -459,22 +468,31 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
                   : `Move ${selected.length} items to trash`,
                 icon: <Trash2 {...icon} />,
                 disabled: !!tooMuch,
+                keys: 'Delete',
+                danger: true,
+                divided: true,
               },
             ]
           : []),
       ];
     // Not made yet: it can be looked into, and nothing else is done to it.
     if (isPending(row.id)) return isFolder(row) ? [{ value: 'open', label: 'Open', icon: <FolderOpen {...icon} /> }] : [];
+    const [first, ...rest] = changeItems(can, !isFolder(row), changes.busy(row.id), [
+      // A copy Canopy holds. What is only at the source is opened first.
+      ...(!isFolder(row) && row.current_version_id ? [{ value: 'download', label: 'Download', icon: <Download {...icon} />, quick: true }] : []),
+      accessItem,
+    ]);
     return [
-      { value: 'open', label: 'Open', icon: <FolderOpen {...icon} /> },
+      { value: 'open', label: 'Open', icon: <FolderOpen {...icon} />, keys: 'Enter' },
       { value: 'tab', label: 'Open in new tab', icon: <ExternalLink {...icon} /> },
-      ...changeItems(can, !isFolder(row), changes.busy(row.id)),
-      { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> },
+      ...(isFolder(row) && can.create ? [{ value: 'new', label: 'New folder inside', icon: <FolderPlus {...icon} /> }] : []),
+      ...(first ? [{ ...first, divided: true }, ...rest] : []),
     ];
   }
   function act(action: string, row: Row, from: HTMLElement | null) {
     if (action === 'open') openRow(row);
     else if (action === 'tab') window.open(hrefOf(space, row), '_blank', 'noopener');
+    else if (action === 'download' && !isFolder(row)) download(space, row);
     else if (action === 'move-all') setMany({ mode: 'move', items: selected });
     else if (action === 'trash-all') setMany({ mode: 'trash', items: selected });
     else {
@@ -482,8 +500,13 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
       dialog.open(action as Mode, from);
     }
   }
-  const events = useRef({ can, moveTo, setSort, sort, openRow, openId, panel, touch, select, selected: selection.length });
-  events.current = { can, moveTo, setSort, sort, openRow, openId, panel, touch, select, selected: selection.length };
+  const rowAt = (line: HTMLTableRowElement) => {
+    for (const [slot, { row, column }] of cells) if (column === 'name' && line.querySelector(`slot[name="${slot}"]`)) return row;
+    return undefined;
+  };
+  const now = { can, moveTo, setSort, sort, openRow, openId, panel, touch, select, selected: selection.length, rowAt, menuFor, act };
+  const events = useRef(now);
+  events.current = now;
 
   // The header cycles up, down and off. Here Name starts up, Modified starts newest first, and neither is ever off.
   const refocus = useRef(false);
@@ -536,6 +559,15 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
     };
     const keyed = (e: KeyboardEvent) => {
       byBox.current = e.key === ' ';
+      const line = e.composedPath().find((n) => n instanceof HTMLTableRowElement);
+      const row = line && events.current.rowAt(line as HTMLTableRowElement);
+      // Enter and the arrows are the element's own.
+      const choice = row && e.key !== 'Enter' && pressed(events.current.menuFor(row), e);
+      if (choice) {
+        e.preventDefault();
+        e.stopPropagation();
+        return events.current.act(choice.value, row, line as HTMLTableRowElement);
+      }
       // Escape closes the panel at once from a row, though that row is also the one selected.
       const { panel, openId, selected, select } = events.current;
       if (e.key !== 'Escape' || !openId) return;
@@ -642,7 +674,8 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
           row-select={!touch || undefined}
           row-open={!touch || undefined}
           row-click
-          row-draggable={can.move || undefined}
+          // A finger held on a row asks for its menu, where Move is.
+          row-draggable={(can.move && !touch) || undefined}
         >
           <p slot="empty">{failed ? '' : emptyText}</p>
         </sub-entity-table>
@@ -669,7 +702,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
       {[...cells.entries()].map(([slot, { cell, column, row }]) =>
         createPortal(
           column === 'name' ? (
-            <div className="item-name" draggable={can.move || undefined}>
+            <div className="item-name" draggable={(can.move && !touch) || undefined}>
               {isFolder(row) ? (
                 <FolderName href={hrefOf(space, row)}>
                   <FolderIcon />
@@ -696,21 +729,22 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
               )}
             </div>
           ) : column === 'added' ? (
-            <span className="item-by" draggable={can.move || undefined}>
+            <span className="item-by" draggable={(can.move && !touch) || undefined}>
               {isFolder(row) ? '' : addedBy(row, space.viewer, from)}
             </span>
           ) : column === 'size' ? (
-            <span className="item-when" draggable={can.move || undefined}>
+            <span className="item-when" draggable={(can.move && !touch) || undefined}>
               {isFolder(row) ? '' : humanSize(row.size)}
             </span>
           ) : column === 'modified' ? (
-            <span className="item-when" draggable={can.move || undefined}>
+            <span className="item-when" draggable={(can.move && !touch) || undefined}>
               {'updated_at' in row && !isFolder(row) ? displayDate(row.updated_at) : ''}
             </span>
           ) : (
             menuFor(row).length > 0 && (
               <Menu
                 items={menuFor(row)}
+                about={several(row) ? `${selected.length} items` : nameOf(row)}
                 appearance="plain"
                 onSelect={(action, trigger) => act(action, row, trigger)}
               >
@@ -729,14 +763,11 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
           items={menuFor(point.row)}
           at={point}
           label={'Actions for ' + point.row.name}
+          about={several(point.row) ? `${selected.length} items` : nameOf(point.row)}
           onSelect={(action) => act(action, point.row, point.from)}
           onClose={() => {
             setPoint(undefined);
-            // Once the menu has left the page, which drops focus: back to the row, unless a choice took it elsewhere.
-            setTimeout(() => {
-              const at = document.activeElement;
-              if (!at || at === document.body || at.closest('.point-menu')) point.from.focus();
-            });
+            giveBack(point.from);
           }}
         />
       )}

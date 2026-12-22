@@ -68,6 +68,14 @@ documents/about.tsx (what is known: readings, description, tags, connections, th
 documents/history.tsx (versions and comments in one line of time) are the same in the panel beside
 a list, over the whole page and on the document's own page. SourceStatus stands above all of them.
 
+## Menus
+
+menu/ has the one menu: Menu on a button, PointMenu and useMenuAt for a right-click. With a finger both
+are a sheet from below, and menu/hold.ts turns a held finger into the same `contextmenu` event, so
+answering that event is enough. Items are listed in one order everywhere: open, change, the rest, and
+last what takes something away (`danger`). `keys` is the key that does the same without the menu; it is
+only drawn there, and the list answers it with pressed(). `quick` puts an item among the large buttons.
+
 ## Search and Ask Canopy
 
 palette/ is the dialog behind Cmd+K, Ctrl+K and the search button. It covers every space the
