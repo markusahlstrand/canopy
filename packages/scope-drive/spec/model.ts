@@ -893,9 +893,18 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
      * `names`: which name the person sees (`better` is a pin, else Document AI's suggestion, else the file's
      * own; `original` is the name it arrived with). With it, `sort=name` orders by that name and not by the stored
      * one, and pages by it too. Without it the order is the stored name, as before.
+     *
+     * `by: 'size'` orders by size instead of by `sort`, in the same `order`. A size is the current version's or,
+     * for a file whose content stays at its source, the one the source gave; a file with neither counts as smallest.
      */
-    input: z.object({ folderId: z.string(), names: z.enum(['better', 'original']).optional() }),
-    output: driveEntities.file.fields,
+    input: z.object({ folderId: z.string(), names: z.enum(['better', 'original']).optional(), by: z.enum(['size']).optional() }),
+    /**
+     * With what a list shows beside the name: `size` as above, and who saved the current version. `added_by_label` is
+     * null where that is not one of the space's people, as for what a source or forwarded mail brought.
+     */
+    output: driveEntities.file.fields.extend({
+      size: z.number().nullable(), added_by: z.string().nullable(), added_by_label: z.string().nullable(),
+    }),
     // K-41: a read declares the columns a caller may sort and filter by, and the
     // kernel builds the index behind them. `folder_id` is the filter this read is,
     // so it is declared rather than composed in the handler.
@@ -903,8 +912,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       over: { entity: 'file', sortable: ['name', 'updated_at'], filterable: ['folder_id', 'state'] },
     },
     http: { method: 'GET', path: '/folders/{folderId}/files' },
-    // Authored, not derived: it returns live files only, so Trash stays out of the listing, and it orders by the
-    // shown name when asked to.
+    // Authored, not derived: it returns live files only, so Trash stays out of the listing, it orders by the
+    // shown name or the size when asked to, and it says each file's size and who added it.
   },
 
   'drive/create-folder': {

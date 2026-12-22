@@ -751,7 +751,7 @@ export interface DriveClient {
    * Paged: walk it with `follow(page.next)` until `next` is `null`.
    * Sorted by `name` unless `sort` names another declared column.
    */
-  listFolder(input: { folderId: string; names?: "better" | "original"; limit?: number; order?: "asc" | "desc"; sort?: "name" | "updated_at" }): Promise<Paged<File>>;
+  listFolder(input: { folderId: string; names?: "better" | "original"; by?: "size"; limit?: number; order?: "asc" | "desc"; sort?: "name" | "updated_at" }): Promise<Paged<({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; size: number | null; added_by: string | null; added_by_label: string | null })>>;
 
   /**
    * Who this folder is shared with, as the drive recorded it

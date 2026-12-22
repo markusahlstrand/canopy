@@ -824,4 +824,9 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   );
   CREATE INDEX drive_connects_owner ON drive_connects (owner, state, updated_at);
   CREATE INDEX drive_connects_connection ON drive_connects (connection_id);` },
+  /**
+   * How large the source says a file is, for a list that shows sizes: a file whose bytes stay at the
+   * source has no version to take it from. Null until the source next reports the file. Additive.
+   */
+  { version: '0042', sql: 'ALTER TABLE drive_source_items ADD COLUMN size INTEGER;' },
 ];

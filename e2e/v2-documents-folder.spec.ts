@@ -181,6 +181,42 @@ test.describe('Folder view', () => {
     await expect(name).toHaveAttribute('aria-sort', 'ascending');
   });
 
+  test('the Sort menu orders the list, by size too, and the device keeps the choice', async ({ page }) => {
+    const wide = page.viewportSize()!.width > 690;
+    const log = await mockDrive(page);
+    await open(page);
+    const rows = page.locator('.documents-table .item-name a strong');
+    await expect(rows.first()).toHaveText('Budget.xlsx');
+    const sort = page.getByRole('button', { name: /^Sort by/ });
+    const choose = async (name: string) => {
+      await sort.click();
+      await page.getByRole('menuitemcheckbox', { name }).click();
+    };
+    if (wide) {
+      // Ada is who is looking.
+      await expect(page.locator('.documents-table .item-by')).toHaveText(['—', 'Bo Lind', '—', 'You']);
+      await expect(page.locator('.documents-table .item-when').filter({ hasText: '2.3 MB' })).toBeVisible();
+    }
+    await choose('Size');
+    await expect(sort).toHaveAccessibleName(/Size.*Largest first/);
+    await expect(rows.first()).toHaveText('Kitchen roof');
+    // What is not known is the smallest.
+    await expect(rows.last()).toHaveText('Budget.xlsx');
+    await expect(page.getByRole('columnheader', { name: 'Size' })).toHaveAttribute('aria-sort', 'descending');
+    await expect(page.locator('.documents-table .item-when').filter({ hasText: '2.3 MB' })).toBeVisible();
+    expect(log.reads.some((r) => r.operation === 'drive/list-folder' && r.input.by === 'size' && r.input.order === 'desc')).toBe(true);
+    await choose('Smallest first');
+    await expect(rows.first()).toHaveText('Budget.xlsx');
+    // The one that is on stays on.
+    await choose('Smallest first');
+    await sort.click();
+    await expect(page.getByRole('menuitemcheckbox', { name: 'Smallest first' })).toBeChecked();
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await expect(sort).toHaveAccessibleName(/Size.*Smallest first/);
+    await expect(rows.last()).toHaveText('Kitchen roof');
+  });
+
   test('an empty folder says files can be dropped, only to a person who can write', async ({ page }) => {
     await mockDrive(page, { files: {}, folders: {} });
     await open(page);

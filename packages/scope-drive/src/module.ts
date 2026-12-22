@@ -325,39 +325,46 @@ function cursorValue(cursor: string): unknown {
     return undefined;
   }
 }
+/** A file's size: its current version's or, where the content stays at the source, what the source gave. */
+const SIZE = `COALESCE((SELECT v.size FROM drive_file_versions v WHERE v.id = drive_files.current_version_id),
+  (SELECT i.size FROM drive_source_items i WHERE i.kind = 'file' AND i.entity_id = drive_files.id))`;
+/** What a folder can be ordered by that is not a column. A file with no known size counts as smaller than an empty one. */
+const LIST_ORDER = { ...SHOWN_NAME, size: `COALESCE(${SIZE}, -1)` };
+
 /**
- * A folder's live files in the order of the name shown for each, paged by that name.
+ * A folder's live files in the order of the name shown for each, or of their size, paged by that value.
  *
- * The kernel pages by declared columns, and the shown name is an expression over three, so this walks
- * `(shown name, id)` itself: the cursor holds the last row's shown name and id, so a page break between
- * equal names cannot drop or repeat a file, and a rename between pages only moves that file. Names compare
- * as bytes, as the stored name does in the kernel's own walk. No index: it reads one folder's live files,
- * through the folder's existing index, and sorts them.
+ * The kernel pages by declared columns, and these are expressions, so this walks `(value, id)` itself: the
+ * cursor holds the last row's value and id, so a page break between equal ones cannot drop or repeat a file,
+ * and a rename between pages only moves that file. Names compare as bytes, as the stored name does in the
+ * kernel's own walk. No index: it reads one folder's live files, through the folder's existing index, and
+ * sorts them.
  */
-function listByShownName(
+function listBy(
   ctx: OperationContext,
   input: { folderId: string; limit?: number; order?: 'asc' | 'desc'; cursor?: string },
-  names: keyof typeof SHOWN_NAME,
+  names: keyof typeof LIST_ORDER,
 ): Page<FileRow> {
   const order = input.order === 'desc' ? 'desc' : 'asc';
   const limit = Math.min(Math.max(input.limit ?? LIST_PAGE_DEFAULT, 1), LIST_PAGE_MAX);
-  const shown = SHOWN_NAME[names];
-  let after: { value: string; id: string } | undefined;
+  const shown = LIST_ORDER[names];
+  const type = names === 'size' ? 'number' : 'string';
+  let after: { value: string | number; id: string } | undefined;
   if (input.cursor) {
     const at = cursorValue(input.cursor) as
       | { v?: number; names?: string; order?: string; value?: unknown; id?: unknown }
       | undefined;
     // A cursor belongs to the walk that made it; another name choice or direction is a restart, as the kernel's are.
-    if (at?.v !== 1 || at.names !== names || at.order !== order || typeof at.value !== 'string' || typeof at.id !== 'string')
+    if (at?.v !== 1 || at.names !== names || at.order !== order || typeof at.value !== type || typeof at.id !== 'string')
       throw substratError(
         'validation_failed',
         'this cursor continues another order — restart paging from the first page, without a cursor',
         { reason: PAGE_CURSOR_RESTART },
       );
-    after = { value: at.value, id: at.id };
+    after = { value: at.value as string | number, id: at.id };
   }
   const op = order === 'asc' ? '>' : '<';
-  const rows = ctx.sql.query<FileRow & { shown: string }>(
+  const rows = ctx.sql.query<FileRow & { shown: string | number }>(
     `SELECT *, ${shown} AS shown FROM drive_files WHERE folder_id = ? AND state = 'live'` +
       (after ? ` AND (${shown}, id) ${op} (?, ?)` : '') +
       ` ORDER BY ${shown} ${order}, id ${order} LIMIT ?`,
@@ -369,6 +376,25 @@ function listByShownName(
     entries,
     nextCursor: rows.length > limit && last ? cursorText({ v: 1, names, order, value: last.shown, id: last.id }) : null,
   } as unknown as Page<FileRow>;
+}
+
+/** The same page with each file's size and who saved its current version. */
+function withListed(ctx: OperationContext, page: Page<FileRow>) {
+  const facts = new Map(ctx.sql.query<{ id: string; size: number | null; added_by: string | null; name: string | null; email: string | null }>(
+    `SELECT drive_files.id, ${SIZE} AS size, w.created_by AS added_by, p.name, p.email
+       FROM drive_files
+       LEFT JOIN drive_file_versions w ON w.id = drive_files.current_version_id
+       LEFT JOIN drive_people p ON p.principal = w.created_by
+      WHERE drive_files.id IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(page.entries.map((file) => file.id))],
+  ).map((row) => [row.id, row]));
+  return {
+    ...page,
+    entries: page.entries.map((file) => {
+      const fact = facts.get(file.id);
+      return { ...file, size: fact?.size ?? null, added_by: fact?.added_by ?? null, added_by_label: fact?.name || fact?.email || null };
+    }),
+  };
 }
 
 /** Who may see or answer a change: whoever may see or change what it is about, or the folder a new one goes in. */
@@ -732,15 +758,16 @@ const operations = {
     // walked ancestors itself, and this walks the declared parent edge instead —
     // one call, and the answer carries its own `explain`.
     assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
-    if (input.names && (input.sort ?? 'name') === 'name') return listByShownName(ctx, input, input.names);
+    if (input.by) return withListed(ctx, listBy(ctx, input, input.by));
+    if (input.names && (input.sort ?? 'name') === 'name') return withListed(ctx, listBy(ctx, input, input.names));
     // The kernel composes the walk from `paged.over` — the sort vocabulary, the
     // keyset comparison and the index behind them are one declared thing. What is
     // left to the handler is the filter that says which folder.
     // `state: 'live'` is what keeps trashed files out of the drive's hot listing.
-    return ctx.page<FileRow>('file', {
+    return withListed(ctx, ctx.page<FileRow>('file', {
       ...input,
       filters: { folder_id: input.folderId, state: 'live' },
-    }) as Page<FileRow>;
+    }) as Page<FileRow>);
   },
 
   'drive/create-folder': async (ctx, input) => {
