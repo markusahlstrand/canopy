@@ -778,4 +778,32 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     PRIMARY KEY (contact_id, email)
   );
   CREATE INDEX drive_contact_emails_email ON drive_contact_emails (email);` },
+  /**
+   * What a person sees more or less of in their conversations (`spec/relevance.ts`).
+   *
+   * - `drive_message_weights`: one per channel or person they chose, -3 (never) to 3. None is 0.
+   * - `drive_message_marks`: their thumb on a thread, with what it moved (`delta`), so taking it back
+   *   undoes exactly that, and the thread's newest message then (`voted_on`); and `away_at`, its newest
+   *   message when the person put it away.
+   *
+   * Keys are the source's own ids, so they outlive a row. Ids only, no text. Additive.
+   */
+  { version: '0040', sql: `CREATE TABLE drive_message_weights (
+    owner TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('channel', 'sender')),
+    key TEXT NOT NULL,
+    weight INTEGER NOT NULL CHECK (weight BETWEEN -3 AND 3),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (owner, kind, key)
+  );
+  CREATE TABLE drive_message_marks (
+    owner TEXT NOT NULL,
+    thread_key TEXT NOT NULL,
+    vote TEXT CHECK (vote IN ('up', 'down')),
+    kind TEXT CHECK (kind IN ('channel', 'sender')), key TEXT,
+    delta INTEGER NOT NULL DEFAULT 0, voted_on TEXT,
+    away_at TEXT,
+    marked_at TEXT NOT NULL,
+    PRIMARY KEY (owner, thread_key)
+  );` },
 ];

@@ -250,6 +250,22 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
     'drive/search-messages':
       "declares 'resolved' (sources the caller connected)"
       + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    // relevance.test.ts drives these, with the second person who must reach none of it.
+    'drive/relevant-threads':
+      "declares 'resolved' (sources the caller connected)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/vote-message-thread':
+      "declares 'resolved' (only a thread from a source the caller connected: the grant on it AND being its owner)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/put-away-message-thread':
+      "declares 'resolved' (only a thread from a source the caller connected: the grant on it AND being its owner)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/relevance-weights':
+      "declares 'resolved' (sources the caller connected)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
+    'drive/set-relevance-weight':
+      "declares 'resolved' (sources the caller connected)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity',
     // mail-landing.test.ts exercises the folder discovery and per-part gate.
     'drive/list-mail':
       "declares 'resolved' (readable folder trees and independently checked message parts)"

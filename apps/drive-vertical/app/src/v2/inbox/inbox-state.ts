@@ -1,11 +1,22 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ApiError, checkGithubAccount, createMessageInbox, getGithubAccounts, getMessageInbox, type GithubAccount, type MessageInbox } from '../../api';
+import { ApiError, checkGithubAccount, createMessageInbox, getGithubAccounts, getMessageInbox, syncMessages, type GithubAccount, type MessageInbox } from '../../api';
 import { Space } from '../data';
 import { reason } from './approvals';
 
 export const PROVIDERS: Record<string, string> = { 'canopy.github': 'GitHub', 'canopy.slack': 'Slack' };
 export const count = (n: number, noun: string) => n + ' ' + (n === 1 ? noun : noun.endsWith('y') ? noun.slice(0, -1) + 'ies' : noun + 's');
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+/** The server polls a provider at most this often, so asking sooner brings nothing. */
+const SYNC_MS = 60_000;
+let syncedAt = -Infinity;
+/** Ask the platform for what is new. */
+export function askForNew() {
+  syncedAt = performance.now();
+  return syncMessages();
+}
+/** The same from a page that only shows what came: not when it was asked for a moment ago. */
+export const askForNewSometimes = () => (performance.now() - syncedAt < SYNC_MS ? null : askForNew());
 
 export const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
 /** A token this close to its end is worth a word; most are made for thirty days or more. */
