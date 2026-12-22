@@ -4,7 +4,7 @@ import { reads, type Space, useActive, useRead } from '../data';
 import { navigate, useRoute } from '../route';
 import { Empty, Loading, ReadError, SectionLink, SidePanel } from '../ui';
 import { reason } from './approvals';
-import { askForNew, count, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
+import { askForNew, count, FEED, PROVIDERS, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
 
 type Source = Awaited<ReturnType<DriveClient['messageSources']>>['sources'][number];
@@ -104,9 +104,10 @@ function Conversations({ slug }: { slug: string }) {
           </wa-button>
         </p>
       )}
-      {list.map((source) => (
+      {list.filter((s) => s.provider !== FEED).map((source) => (
         <Account key={source.id} space={space} source={source} failed={failed[source.id]} onRetry={again} onOpen={setOpen} />
       ))}
+      <Feeds space={space} feeds={list.filter((s) => s.provider === FEED)} failed={failed} onOpen={setOpen} />
       {sources.loading ? (
         <Loading as="rows" rows={2}>Loading conversations…</Loading>
       ) : (
@@ -132,6 +133,26 @@ function Conversations({ slug }: { slug: string }) {
         />
       )}
     </>
+  );
+}
+
+/** Every feed together, newest first: a feed is one site, and nobody reads them one site at a time. */
+function Feeds({ space, feeds, failed, onOpen }: { space: Space; feeds: Source[]; failed: Record<string, string>; onOpen: (id: string) => void }) {
+  if (!feeds.length) return null;
+  const broken = feeds.filter((f) => failed[f.id] && f.state === 'active');
+  return (
+    <div className="account">
+      <div className="row">
+        <div className="grow">
+          <strong>Feeds</strong> · {count(feeds.length, 'feed')}
+          <div>
+            <small>{count(feeds.reduce((n, f) => n + f.threads, 0), 'article')}</small>
+          </div>
+          {!!broken.length && <div role="alert">Could not be read just now: {broken.map((f) => f.account_label ?? 'a new feed').join(', ')}</div>}
+        </div>
+      </div>
+      <Threads space={space} provider={FEED} active={feeds.some((f) => f.state === 'active')} onOpen={onOpen} />
+    </div>
   );
 }
 
@@ -169,8 +190,8 @@ function Account({ space, source, failed, onRetry, onOpen }: { space: Space; sou
  * One account's threads, newest first, a page at a time. A further page is its own read, after the
  * cursor the last one answered, so what was shown stays while more comes in below it.
  */
-function Threads({ space, sourceId, active, elsewhere = 0, after, onOpen }: { space: Space; sourceId: string; active: boolean; elsewhere?: number; after?: string; onOpen: (id: string) => void }) {
-  const read = useRead(space, reads.listMessageThreads({ sourceId, limit: PAGE, ...(after ? { after } : {}) }));
+function Threads({ space, sourceId, provider, active, elsewhere = 0, after, onOpen }: { space: Space; sourceId?: string; provider?: typeof FEED; active: boolean; elsewhere?: number; after?: string; onOpen: (id: string) => void }) {
+  const read = useRead(space, reads.listMessageThreads({ ...(sourceId ? { sourceId } : {}), ...(provider ? { provider } : {}), limit: PAGE, ...(after ? { after } : {}) }));
   const [more, setMore] = useState('');
   const threads = rowsOf(read.data);
   const next = nextOf(read.data);
@@ -188,13 +209,15 @@ function Threads({ space, sourceId, active, elsewhere = 0, after, onOpen }: { sp
                       🔒{' '}
                     </span>
                   )}
-                  {t.channel.name ?? '(removed)'} · {KIND[t.kind] ?? t.kind}
+                  {t.channel.name ?? '(removed)'}
+                  {!provider && ' · ' + (KIND[t.kind] ?? t.kind)}
                   {t.state && ' · ' + t.state}
                 </span>
                 <strong>{t.title ?? (t.kind === 'thread' ? (t.latest?.excerpt ?? '(deleted)') : '(removed)')}</strong>
                 {t.latest && (
                   <small>
-                    {t.latest.sender_name ?? 'Someone'}: {t.latest.excerpt ?? '(deleted)'} · {when(t.latest.sent_at)}
+                    {(t.latest.sender_name ?? !provider) && (t.latest.sender_name ?? 'Someone') + ': '}
+                    {t.latest.excerpt ?? '(deleted)'} · {when(t.latest.sent_at)}
                   </small>
                 )}
               </button>
@@ -214,7 +237,7 @@ function Threads({ space, sourceId, active, elsewhere = 0, after, onOpen }: { sp
       )}
       {next &&
         (more === next ? (
-          <Threads key={more} space={space} sourceId={sourceId} active={active} after={more} onOpen={onOpen} />
+          <Threads key={more} space={space} {...(sourceId ? { sourceId } : {})} {...(provider ? { provider } : {})} active={active} after={more} onOpen={onOpen} />
         ) : (
           <wa-button appearance="plain" size="small" onClick={() => setMore(next)}>
             Show more
@@ -300,7 +323,7 @@ export function ThreadPanel({ space, threadId, onClose }: { space: Space; thread
                 <>
                   {' · '}
                   <a href={t.url} target="_blank" rel="noopener">
-                    Open in {t.channel.kind === 'repo' ? 'GitHub' : 'Slack'}
+                    {t.channel.kind === 'repo' ? 'Open in GitHub' : t.title ? 'Open the article' : 'Open in Slack'}
                   </a>
                 </>
               )}
@@ -309,7 +332,7 @@ export function ThreadPanel({ space, threadId, onClose }: { space: Space; thread
           {t.messages_in_order.map((m) => (
             <article key={m.id} className={m.from_receiver ? 'mine' : undefined}>
               <header>
-                <strong>{m.from_receiver ? 'You' : (m.sender_name ?? 'Someone')}</strong>{' '}
+                <strong>{m.from_receiver ? 'You' : (m.sender_name ?? (t.channel.kind !== 'repo' && t.title ? t.channel.name : 'Someone'))}</strong>{' '}
                 <small>
                   {when(m.sent_at)}
                   {m.edited_at && ' · edited'}

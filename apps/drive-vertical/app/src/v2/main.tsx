@@ -64,7 +64,7 @@ function Loaded({ section, Waiting, ...props }: SectionProps & { section: string
 // The pages search can open, with what people look for when they mean one of them.
 const places = [
   ...Array.from(titles, ([path, label]) => ({ path, label })),
-  { path: 'settings/connections', label: 'Connections', also: ['Connect', 'Accounts', 'GitHub', 'Slack'] },
+  { path: 'settings/connections', label: 'Connections', also: ['Connect', 'Accounts', 'GitHub', 'Slack', 'Feeds', 'RSS'] },
   { path: 'settings/spaces', label: 'Spaces', also: ['Data sources', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS', 'Rename space', 'Delete space'] },
 ];
 type Login = Awaited<ReturnType<typeof whoami>>;

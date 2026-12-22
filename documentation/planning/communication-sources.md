@@ -527,3 +527,26 @@ OAuth round; (D) disconnecting erases that source's messages by default, behind 
 **Production acknowledgements these PRs will need:** migrations `0031` and `0032` (additive, nothing discarded);
 the permission surface (two new keys, `owner` gains `drive:read-messages`, two new connection
 landings); outbound hosts `api.github.com` and `slack.com`.
+
+## 12. Feeds
+
+*Added 2026-12-22. Connector: `packages/connectors/feed` (`canopy.feed`).*
+
+A feed a person follows (RSS 2, RSS 1, Atom) lands in the same store: the feed is a public channel,
+each article a thread with one message in it. That gives it search, erasure on disconnect, and the
+thumbs and weights of `relevance.md` with nothing of its own.
+
+- **One connection per feed**, keyed on the feed's address. A feed that breaks or is removed touches
+  no other, and it is the shape the platform needs to let each connection reach its own address.
+- **Following** takes a site's address or its feed's. The feed is read once before anything is
+  stored, so what is wrong with an address is told in the form.
+- **Addresses** are https on a public name: no IP address, port, sign-in or local name.
+- **Reading** is at most every 15 minutes, with `ETag` and `Last-Modified`. An article that leaves
+  the feed stays; an edit is taken when the feed dates it. Text is kept as words, never as markup.
+
+**Blocked in the hosted app until [substrat#4846](https://github.com/substrat-run/substrat/issues/4846).**
+The platform refuses a host that is not in `substrat.outbound`, which is fixed per version, and a feed
+can be anywhere. Until then following a feed answers "Canopy may not read <host> yet", unless its host
+is declared by name, as `s3.ahlstrand.es` is. When it ships, the `url` field declares that it holds the
+address this connection reaches. The first read, before anything is stored, needs the same allowance
+for the typed address (its point 2), and a site that names a feed on another host needs both.

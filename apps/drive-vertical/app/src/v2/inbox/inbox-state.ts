@@ -3,7 +3,9 @@ import { ApiError, checkGithubAccount, createMessageInbox, getGithubAccounts, ge
 import { Space } from '../data';
 import { reason } from './approvals';
 
-export const PROVIDERS: Record<string, string> = { 'canopy.github': 'GitHub', 'canopy.slack': 'Slack' };
+/** Feeds land in the inbox too, and are shown together rather than one account each. */
+export const FEED = 'canopy.feed' as const;
+export const PROVIDERS: Record<string, string> = { 'canopy.github': 'GitHub', 'canopy.slack': 'Slack', [FEED]: 'Feed' };
 export const count = (n: number, noun: string) => n + ' ' + (n === 1 ? noun : noun.endsWith('y') ? noun.slice(0, -1) + 'ies' : noun + 's');
 export const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 

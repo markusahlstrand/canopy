@@ -53,11 +53,11 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/app/src/flow-editor.tsx': ['a3doc', 0],
   'apps/drive-vertical/app/src/flow-inspector.tsx': ['a3doc', 0],
   'apps/drive-vertical/app/src/v2/inbox/approvals.ts': ['a3doc', 0],
-  // GitHub and Slack bring conversations, not files; they have no declaration yet.
-  'packages/scope-drive/spec/messages.ts': ['github slack', 2],
-  'apps/drive-vertical/src/message-routes.ts': ['github slack', 9],
+  // GitHub, Slack and feeds bring conversations, not files; they have no declaration yet.
+  'packages/scope-drive/spec/messages.ts': ['feed github slack', 3],
+  'apps/drive-vertical/src/message-routes.ts': ['feed github slack', 12],
   'apps/drive-vertical/app/src/v2/inbox/accounts.tsx': ['github slack', 2],
-  'apps/drive-vertical/app/src/v2/inbox/inbox-state.ts': ['github slack', 2],
+  'apps/drive-vertical/app/src/v2/inbox/inbox-state.ts': ['feed github slack', 3],
 };
 
 /** Comments may say what a rule is for; only code is read. */

@@ -1,5 +1,6 @@
 import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER } from '@canopy/connector-a3docs';
+import { feedConnectorDefinition, FEED_MESSAGES_PROVIDER } from '@canopy/connector-feed';
 import { githubMessagesConnectorDefinition, GITHUB_MESSAGES_PROVIDER } from '@canopy/connector-github-messages';
 import { qontoConnectorDefinition, QONTO_VERTICAL_PROVIDER } from '@canopy/connector-qonto';
 import { slackMessagesConnectorDefinition, SLACK_MESSAGES_PROVIDER } from '@canopy/connector-slack-messages';
@@ -23,11 +24,12 @@ const fileSource = { journalOperation, showRefused: { operation: FOLDER_CHECKED_
  *
  * What each file source takes and can do is its own declaration, in `connector-list.ts`.
  *
- * GitHub and Slack are not drive sources: they land conversations into a person's message store
+ * GitHub, Slack and feeds are not drive sources: they land conversations into a person's message store
  * (`drive/land-message-changes`), so it has no folders and no folder checks.
  */
 export const connectors = defineConnectors({
   [A3DOC_VERTICAL_PROVIDER]: withFolderChecks(a3docConnectorDefinition(fileSource), a3docFolderChecks(fileSource)),
+  [FEED_MESSAGES_PROVIDER]: feedConnectorDefinition(),
   [GITHUB_MESSAGES_PROVIDER]: githubMessagesConnectorDefinition(),
   [QONTO_VERTICAL_PROVIDER]: qontoConnectorDefinition({ folderCheckedOperation: FOLDER_CHECKED_OPERATION }),
   [SLACK_MESSAGES_PROVIDER]: slackMessagesConnectorDefinition(),

@@ -1,18 +1,18 @@
 import { useState } from 'react';
-import { connectSlack, disconnectMessageSource, type GithubAccount } from '../../api';
+import { connectSlack, disconnectMessageSource, followFeed, type GithubAccount } from '../../api';
 import { slackAppManifest } from '@canopy/connector-slack-messages/manifest';
 import type { DriveClient } from '../api.generated';
 import { reads, type Space, useRead } from '../data';
 import { Confirm, Empty, Loading, ReadError } from '../ui';
 import { reason } from './approvals';
 import { GithubForm, githubFacts, GithubNotices, needsToken } from './github';
-import { count, PROVIDERS, useGithubAccounts, useInboxSpace, useMessageInbox, when } from './inbox-state';
+import { count, FEED, PROVIDERS, useGithubAccounts, useInboxSpace, useMessageInbox, when } from './inbox-state';
 import './style.css';
 
 type Source = Awaited<ReturnType<DriveClient['messageSources']>>['sources'][number];
-export type MessageProvider = 'github' | 'slack';
+export type MessageProvider = 'github' | 'slack' | 'feed';
 
-const PROVIDER_ID: Record<MessageProvider, string> = { github: 'canopy.github', slack: 'canopy.slack' };
+const PROVIDER_ID: Record<MessageProvider, string> = { github: 'canopy.github', slack: 'canopy.slack', feed: FEED };
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 const MANIFEST = JSON.stringify(slackAppManifest(), null, 2);
 
@@ -82,7 +82,7 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
     }
   }
   const provider = PROVIDERS[source.provider] ?? source.provider;
-  const active = source.state === 'active';
+  const active = source.state === 'active', feed = source.provider === PROVIDER_ID.feed;
   const tokened = active && source.provider === PROVIDER_ID.github;
   return (
     <div className="row account">
@@ -92,7 +92,7 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
         {tokened && <small>{githubFacts(github, source.channels)}</small>}
         <small>
           {active ? '' : 'Disconnected · '}
-          {count(source.threads, 'conversation')} · {count(source.messages, 'message')}
+          {feed ? count(source.threads, 'article') : `${count(source.threads, 'conversation')} · ${count(source.messages, 'message')}`}
           {!!source.shown_elsewhere && ` · ${source.shown_elsewhere} more shown under another connection`}
           {source.last_landed_at && ' · updated ' + when(source.last_landed_at)}
         </small>
@@ -112,7 +112,7 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
             </wa-button>
           )}
           <wa-button appearance="outlined" size="small" onClick={() => setAsking(true)}>
-            Disconnect
+            {feed ? 'Stop following' : 'Disconnect'}
           </wa-button>
         </div>
       )}
@@ -126,17 +126,17 @@ function Account({ space, source, github }: { space: Space; source: Source; gith
       )}
       {asking && (
         <Confirm
-          title={'Disconnect ' + provider + ' ' + (source.account_label ?? '')}
-          confirm="Disconnect and erase"
+          title={feed ? 'Stop following ' + (source.account_label ?? 'this feed') : 'Disconnect ' + provider + ' ' + (source.account_label ?? '')}
+          confirm={feed ? 'Stop and erase' : 'Disconnect and erase'}
           onConfirm={() => disconnect(false)}
           onClose={() => setAsking(false)}
         >
           <p>
-            Canopy stops reading this account and erases what it copied
-            {tokened ? ', except from repositories another of your tokens reads' : ''}. Nothing changes in {provider}.
+            Canopy stops reading this {feed ? 'feed' : 'account'} and erases what it copied
+            {tokened ? ', except from repositories another of your tokens reads' : ''}.{!feed && ` Nothing changes in ${provider}.`}
           </p>
           <wa-button appearance="plain" size="small" onClick={() => disconnect(true)}>
-            Disconnect but keep what was copied
+            {feed ? 'Stop but keep the articles' : 'Disconnect but keep what was copied'}
           </wa-button>
         </Confirm>
       )}
@@ -177,6 +177,7 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
       setSaving(false);
     }
   }
+  if (provider === 'feed') return <FeedForm space={space} />;
   if (!open)
     return (
       <div className="row">
@@ -239,6 +240,54 @@ function Connect({ space, provider, first }: { space: Space; provider: MessagePr
   );
 }
 
+/** Follow a feed: one address, read once before it is stored, so what is wrong with it is told here. */
+function FeedForm({ space }: { space: Space }) {
+  const [url, setUrl] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  async function submit() {
+    if (!url.trim() || saving) return;
+    setSaving(true);
+    setError('');
+    try {
+      await followFeed(url.trim());
+      setUrl('');
+      space.saved();
+      space.refresh();
+    } catch (e) {
+      setError(reason(e));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return (
+    <form
+      className="connect"
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+    >
+      <wa-input
+        label="Site or feed address"
+        placeholder="example.com"
+        inputmode="url"
+        autocapitalize="off"
+        value={url}
+        disabled={saving}
+        onInput={(e) => setUrl(value(e))}
+      />
+      {error && <p role="alert">{error}</p>}
+      <div className="tools">
+        <wa-button variant="brand" size="small" type="submit" disabled={saving || !url.trim()}>
+          Follow
+        </wa-button>
+      </div>
+    </form>
+  );
+}
+
 /** The panels Connections draws (`connections/personal.ts`). */
 export const GithubConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="github" active={active} />;
 export const SlackConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="slack" active={active} />;
+export const FeedConnection = ({ active }: { active: boolean }) => <MessageAccounts provider="feed" active={active} />;

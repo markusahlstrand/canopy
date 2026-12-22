@@ -1,5 +1,5 @@
 /**
- * Conversations a person copies into Canopy from GitHub and Slack (and later other sources),
+ * Conversations a person copies into Canopy from GitHub and Slack, and articles from feeds they follow,
  * one store for all of them. The design is `documentation/planning/communication-sources.md`.
  *
  *   message_source → message_channel → message_thread → message
@@ -17,7 +17,7 @@ const text = (max: number) => z.string().max(max);
 /** An instant from the source, normalised to ISO when it parses. */
 const instant = z.string().min(1).max(40).refine((s) => !Number.isNaN(Date.parse(s)), 'Expected a date and time');
 
-export const MESSAGE_PROVIDERS = ['canopy.github', 'canopy.slack'] as const;
+export const MESSAGE_PROVIDERS = ['canopy.github', 'canopy.slack', 'canopy.feed'] as const;
 export const messageProvider = z.enum(MESSAGE_PROVIDERS);
 export const channelKind = z.enum(['repo', 'channel', 'group', 'dm']);
 export const channelVisibility = z.enum(['public', 'private', 'direct']);
@@ -151,6 +151,8 @@ export const messageSourceView = messageSourceFields.omit({ owner: true }).exten
 
 export const listMessageThreadsInput = z.object({
   sourceId: id.optional(),
+  /** Every source of one kind, together: all the feeds. */
+  provider: messageProvider.optional(),
   after: z.string().optional(),
   limit: z.number().int().min(1).max(100).optional(),
 });

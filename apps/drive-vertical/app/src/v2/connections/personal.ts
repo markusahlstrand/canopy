@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react';
-import { GithubConnection, SlackConnection } from '../inbox/accounts';
+import { FeedConnection, GithubConnection, SlackConnection } from '../inbox/accounts';
 
 /**
  * The accounts a person connects for themselves, on the Connections tab of Settings. GitHub and Slack land in
@@ -11,7 +11,7 @@ import { GithubConnection, SlackConnection } from '../inbox/accounts';
 export type Connection = {
   /** Stable id, also the anchor `#connection-<id>` inside Connections. */
   id: string;
-  /** What the heading says: "GitHub", "Slack". */
+  /** What the heading says: "GitHub", "Slack", "Feeds". */
   name: string;
   /** One line under the heading: what connecting it brings in. */
   about: string;
@@ -31,5 +31,11 @@ export const CONNECTIONS: Connection[] = [
     name: 'Slack',
     about: 'The channels you invite the Canopy app to, and your own direct messages, in your own inbox.',
     Panel: SlackConnection,
+  },
+  {
+    id: 'feed',
+    name: 'Feeds',
+    about: 'New articles from the sites you follow, by RSS or Atom. The best of them reach My Day.',
+    Panel: FeedConnection,
   },
 ];

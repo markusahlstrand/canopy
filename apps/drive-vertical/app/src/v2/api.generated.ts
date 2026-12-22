@@ -415,7 +415,7 @@ export interface DriveClient {
    *
    * `POST /messages/sources` — `drive/add-message-source`
    */
-  addMessageSource(input: { connectionId: string; provider: "canopy.github" | "canopy.slack"; backfillFrom?: string | null }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number }>;
+  addMessageSource(input: { connectionId: string; provider: "canopy.github" | "canopy.slack" | "canopy.feed"; backfillFrom?: string | null }): Promise<{ id: string; connection_id: string; provider: string; account_ref: string | null; account_label: string | null; receiver_ref: string | null; receiver_name: string | null; state: string; backfill_from: string | null; connected_at: string; disconnected_at: string | null; erased_at: string | null; last_landed_at: string | null; channels: number; private_channels: number; threads: number; messages: number; shown_elsewhere: number }>;
 
   /**
    * Add a note to a task's log
@@ -782,7 +782,7 @@ export interface DriveClient {
    *
    * `GET /messages/threads` — `drive/list-message-threads`
    */
-  listMessageThreads(input: { sourceId?: string; after?: string; limit?: number }): Promise<{ entries: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null })[]; next: string | null }>;
+  listMessageThreads(input: { sourceId?: string; provider?: "canopy.github" | "canopy.slack" | "canopy.feed"; after?: string; limit?: number }): Promise<{ entries: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null })[]; next: string | null }>;
 
   /**
    * The people this install has seen in this space

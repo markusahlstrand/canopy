@@ -279,12 +279,12 @@ test('a lookup that failed stops saying so once the next one answers', async ({ 
   await page.route('**/api/messages/inbox', (r) =>
     r.request().method() === 'POST'
       ? r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } })
-      : ++looked <= 2
+      : ++looked <= 3
         ? r.fulfill({ status: 503, json: { error: 'Try again in a moment' } })
         : r.fulfill({ json: { inbox: { slug: INBOX, ready: true } } }),
   );
   await page.goto('/v2/settings/connections');
-  // The first lookups fail: both panels say so, look again, and stop saying so once one answers.
+  // The first lookups fail: every panel says so, looks again, and stops saying so once one answers.
   const alerts = page.locator('.message-accounts [role=alert]');
   await expect(alerts.first()).toBeVisible();
   await expect(connection(page, 'GitHub').getByRole('button', { name: 'Connect GitHub' })).toBeVisible();
