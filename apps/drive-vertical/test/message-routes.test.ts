@@ -53,8 +53,18 @@ const SLACK: Record<string, Record<string, string>> = {
   [SLACK_ELSEWHERE]: { team_id: 'T0OTHER', team: 'Another Club', user_id: 'U0ELSE' },
 };
 
+/** Sites to follow, by address. */
+const FEED = 'https://garden.example/feed.xml';
+const FEEDS: Record<string, () => Response> = {
+  [FEED]: () => new Response('<rss><channel><title>Garden Weekly</title><item><title>One</title><guid>1</guid></item></channel></rss>'),
+  'https://garden.example/': () => new Response('<link rel="alternate" type="application/rss+xml" href="/feed.xml">'),
+  'https://plain.example/': () => new Response('<p>No feed here</p>'),
+  'https://held.example/': () => new Response('{}', { status: 403, headers: { 'x-substrat-egress': 'refused' } }),
+};
+
 /** GitHub and Slack, as far as a connect asks them: who is this token? */
 const github = (async (url: string, init?: { headers?: Record<string, string> }) => {
+  if (FEEDS[url]) return FEEDS[url]!();
   if (url.startsWith('https://slack.com/api/auth.test')) {
     const who = SLACK[(init?.headers?.authorization ?? '').replace(/^Bearer /, '')];
     return Response.json(who ? { ok: true, ...who } : { ok: false, error: 'invalid_auth' });
@@ -155,6 +165,7 @@ async function world(options: { relayRefuses?: string } = {}) {
   });
 
   const as = (who: Who, into: Who = who) => ({
+    follow: (url: unknown) => app.request('/api/messages/feeds', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify({ url }) }),
     slack: (body: unknown) => app.request('/api/messages/slack', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify(body) }),
     connect: (body: unknown) => app.request('/api/messages/github', { method: 'POST', headers: { 'content-type': 'application/json', 'x-as': who, 'x-into': into }, body: JSON.stringify(body) }),
     remove: (id: string, keep = false) => app.request(`/api/messages/sources/${id}${keep ? '?keep=1' : ''}`, { method: 'DELETE', headers: { 'x-as': who, 'x-into': into } }),
@@ -331,6 +342,28 @@ describe('connecting Slack', () => {
     expect(sams.connection_id).not.toBe(mayas.connection_id);
     expect((await w.as('maya').sources()).map((s) => s.id)).toEqual([mayas.id]);
     expect(await w.as('sam', 'maya').sources()).toEqual([]);
+  });
+});
+
+describe('following a feed', () => {
+  it('stores the feed a site names, as a connection keyed on the feed\'s address', async () => {
+    const w = await world();
+    const site = await (await w.as('maya').follow('garden.example')).json() as MessageSource;
+    expect(site).toMatchObject({ provider: 'canopy.feed', state: 'active' });
+    expect(w.calls.find((c) => c.path === '/internal/connections/upsert')!.body).toMatchObject({ provider: 'canopy.feed', externalAccountRef: FEED, label: 'Feed Garden Weekly', secret: { url: FEED } });
+    // The feed's own address is the same feed, not a second one.
+    expect((await (await w.as('maya').follow(FEED)).json() as MessageSource).id).toBe(site.id);
+    expect(await w.as('maya').sources()).toHaveLength(1);
+  });
+
+  it('says why an address cannot be followed, and stores nothing', async () => {
+    const w = await world();
+    const refusal = async (url: unknown) => { const r = await w.as('maya').follow(url); return [r.status, await r.text()] as const; };
+    for (const url of ['', 7, 'localhost', 'https://127.0.0.1/feed', 'https://nas.local/feed']) expect((await refusal(url))[0]).toBe(400);
+    expect(await refusal('https://plain.example/')).toEqual([422, expect.stringContaining('There is no feed at plain.example')]);
+    expect(await refusal('https://held.example/')).toEqual([422, expect.stringContaining('Canopy may not read held.example yet')]);
+    expect(w.calls).toEqual([]);
+    expect(await w.as('maya').sources()).toEqual([]);
   });
 });
 

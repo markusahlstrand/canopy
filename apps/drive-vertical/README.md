@@ -51,7 +51,8 @@ in general.
 `s3.ahlstrand.es` is one self-hosted S3 server, listed by name **as a stopgap**. Remove it when
 [substrat#4846](https://github.com/substrat-run/substrat/issues/4846) ships, which lets a
 connection reach the address its customer entered. Until then any other S3 address is refused, and
-the S3 connector says that Canopy may not connect to it yet rather than blaming the key.
+the S3 connector says that Canopy may not connect to it yet rather than blaming the key. Feeds
+(`canopy.feed`) can be anywhere and wait for the same issue: following one says so.
 
 ## What an install gets, and what it does not
 

@@ -597,9 +597,9 @@ export const messageHandlers = {
     return { sources: [...(await ownSources(ctx)).values()].map((s) => sourceView(ctx, s)) };
   },
 
-  'drive/list-message-threads': async (ctx, { sourceId, after, limit = 50 }) => {
+  'drive/list-message-threads': async (ctx, { sourceId, provider, after, limit = 50 }) => {
     assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
-    const ids = sourceId ? [(await ownSource(ctx, sourceId)).id] : [...(await ownSources(ctx)).keys()];
+    const ids = (sourceId ? [await ownSource(ctx, sourceId)] : [...(await ownSources(ctx)).values()]).filter((s) => !provider || s.provider === provider).map((s) => s.id);
     if (!ids.length) return { entries: [], next: null };
     const cursor = boundary(after);
     const rows = ctx.sql.query<ThreadRow>(

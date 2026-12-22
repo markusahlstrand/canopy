@@ -100,6 +100,8 @@ export const driveManifest = moduleManifest.parse({
     // A person's GitHub and Slack conversations, landed into their inbox scope's message store.
     { provider: 'canopy.github', operation: 'drive/land-message-changes', permission: 'drive:land-messages', bind: 'on-request' },
     { provider: 'canopy.slack', operation: 'drive/land-message-changes', permission: 'drive:land-messages', bind: 'on-request' },
+    // A feed they follow: one connection per feed, each reaching its own address.
+    { provider: 'canopy.feed', operation: 'drive/land-message-changes', permission: 'drive:land-messages', bind: 'on-request' },
     // The platform's inbound mail (substrat#2611): an address per space, asked for from settings.
     { provider: 'mail-in', operation: 'drive/receive-mail', permission: 'drive:receive-mail' },
   ],

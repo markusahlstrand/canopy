@@ -1,0 +1,37 @@
+{
+  "name": "@canopy/connector-feed",
+  "version": "0.1.0",
+  "description": "A feed (RSS, Atom) a person follows, as a Canopy message source.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "pnpm build"
+  },
+  "dependencies": {
+    "@substrat-run/contracts": "^0.259.0",
+    "@substrat-run/kernel": "^0.265.0",
+    "@substrat-run/vertical-host": "^0.265.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@canopy/scope-drive": "workspace:*",
+    "@substrat-run/adapter-sqlite": "^0.265.0",
+    "@types/node": "^26.6.6",
+    "typescript": "~7.0.2",
+    "vitest": "^5.0.5"
+  },
+  "files": [
+    "dist"
+  ]
+}

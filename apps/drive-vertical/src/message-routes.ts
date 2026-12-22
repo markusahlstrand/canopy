@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { connectionId as connectionIdSchema } from '@substrat-run/contracts';
 import type { FetchLike, ScopeStub } from '@substrat-run/kernel';
 import { bindConnection, ConnectionRequestError, listBindings, syncConnections, unbindConnection, upsertConnection } from '@substrat-run/vertical-host';
+import { FeedError, feedAddress, FEED_MESSAGES_PROVIDER, findFeed, shortId } from '@canopy/connector-feed';
 import { describeGithubToken, GITHUB_MESSAGES_PROVIDER } from '@canopy/connector-github-messages';
 import { SLACK_MESSAGES_PROVIDER, whoIsSlack } from '@canopy/connector-slack-messages';
 import { heldOf, planGithubConnect, statusOf, type GithubAccountStatus, type GithubHeld } from './github-accounts.js';
@@ -47,7 +48,7 @@ const slackConnectInput = z.object({
 });
 const GITHUB_UNREACHABLE = 'Could not reach GitHub to check this token. Try again in a moment.';
 const GITHUB_REFUSES = 'GitHub refuses this token: it has expired or was revoked. Replace it in Connections.';
-type MessageProvider = typeof GITHUB_MESSAGES_PROVIDER | typeof SLACK_MESSAGES_PROVIDER;
+type MessageProvider = typeof GITHUB_MESSAGES_PROVIDER | typeof SLACK_MESSAGES_PROVIDER | typeof FEED_MESSAGES_PROVIDER;
 
 /**
  * Connect a person's GitHub and Slack to their inbox, disconnect them, and sync them now
@@ -223,6 +224,26 @@ export function mountMessages<E extends Env>(
     return c.json(await connect(c, {
       provider: SLACK_MESSAGES_PROVIDER, accountRef: who.team.team_id, label: `Slack ${who.team.team}`,
       secret: { botToken, ...(userToken ? { userToken } : {}) }, backfillFrom: daysAgo(backfillDays),
+    }));
+  });
+
+  /**
+   * Follow a feed. A site's own address is enough: the feed its page names is the one followed. The
+   * feed is read once before anything is stored, so an address that cannot be read is told at once,
+   * with why, rather than as a connection that never lands anything.
+   */
+  app.post('/api/messages/feeds', async (c) => {
+    await ready(c);
+    const input = z.object({ url: z.string().trim().min(1).max(2000) }).safeParse(await c.req.json().catch(() => null));
+    const url = input.success ? feedAddress(input.data.url) : null;
+    if (!url) throw new HTTPException(400, { message: 'Give the address of a public site or feed, such as example.com/feed.' });
+    const found = await findFeed(url, deps.outbound).catch((e: unknown) => {
+      if (e instanceof FeedError) throw new HTTPException(e.problem === 'unreachable' ? 503 : 422, { message: e.message });
+      throw e;
+    });
+    return c.json(await connect(c, {
+      provider: FEED_MESSAGES_PROVIDER, accountRef: await shortId(found.url), label: `Feed ${found.feed.title}`,
+      secret: { url: found.url }, backfillFrom: daysAgo(30),
     }));
   });
 

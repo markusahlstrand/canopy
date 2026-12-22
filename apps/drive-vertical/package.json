@@ -19,6 +19,7 @@
   "dependencies": {
     "@awesome.me/webawesome": "3.15.0",
     "@canopy/connector-a3docs": "workspace:*",
+    "@canopy/connector-feed": "workspace:*",
     "@canopy/connector-github-messages": "workspace:*",
     "@canopy/connector-qonto": "workspace:*",
     "@canopy/connector-s3": "workspace:*",
