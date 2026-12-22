@@ -13,6 +13,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { liveTask, taskOf, type TaskRow } from './scheduling.js';
 import {
@@ -188,14 +189,14 @@ function fileReader(ctx: OperationContext) {
   const known = new Map<string, Promise<boolean>>();
   return (fileId: string): Promise<boolean> => {
     let answer = known.get(fileId);
-    if (!answer) known.set(fileId, answer = ctx.check(DRIVE_PERM.read, fileRef(fileId)).then(r => r.allowed));
+    if (!answer) known.set(fileId, answer = driveCheck(ctx, DRIVE_PERM.read, fileRef(fileId)).then(r => r.allowed));
     return answer;
   };
 }
 
 /** A live document the caller may read, to link or attach. */
 async function readableFile(ctx: OperationContext, fileId: string): Promise<FileRow> {
-  assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(fileId)));
+  assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(fileId)));
   const file = ctx.sql.query<FileRow>('SELECT id, name, state FROM drive_files WHERE id = ?', [fileId])[0];
   if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${fileId}`);
   return file;
@@ -219,7 +220,7 @@ async function linkOf(ctx: OperationContext, row: LinkRow, canRead: (fileId: str
 }
 const linkBase = (row: LinkRow) => ({ id: row.id, taskId: row.task_id, kind: row.kind, ref: row.ref, linkedBy: row.linked_by, linkedAt: row.linked_at });
 
-const canWrite = async (ctx: OperationContext) => (await ctx.check(DRIVE_PERM.write)).allowed;
+const canWrite = async (ctx: OperationContext) => (await driveCheck(ctx, DRIVE_PERM.write)).allowed;
 
 /** How much of a task's log one read of it holds; the rest is read on from its cursor. */
 const ACTIVITY_LIMIT = 2000;
@@ -231,7 +232,7 @@ type TaskWorkOp = 'drive/get-task' | 'drive/reorder-steps' | 'drive/add-task-not
 
 export const taskWorkHandlers = {
   'drive/get-task': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const row = liveTask(ctx, input.taskId);
     const canRead = fileReader(ctx);
     const links = ctx.sql.query<LinkRow>('SELECT * FROM drive_task_links WHERE task_id = ? AND unlinked_at IS NULL ORDER BY linked_at, id', [row.id]);
@@ -253,7 +254,7 @@ export const taskWorkHandlers = {
   },
 
   'drive/reorder-steps': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const parent = liveTask(ctx, input.taskId);
     const steps = stepsOf(ctx, parent.id);
     const named = new Set(input.order);
@@ -269,7 +270,7 @@ export const taskWorkHandlers = {
   },
 
   'drive/add-task-note': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const task = liveTask(ctx, input.taskId);
     const file = input.fileId ? await readableFile(ctx, input.fileId) : null;
     const row = logActivity(ctx, task.id, 'note', {
@@ -279,7 +280,7 @@ export const taskWorkHandlers = {
   },
 
   'drive/delete-task-note': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const task = liveTask(ctx, input.taskId);
     const note = ctx.sql.query<ActivityRow>(
       `SELECT * FROM drive_task_activity WHERE id = ? AND task_id = ? AND kind = 'note' AND deleted_at IS NULL`, [input.noteId, task.id],
@@ -292,7 +293,7 @@ export const taskWorkHandlers = {
   },
 
   'drive/link-task': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const task = liveTask(ctx, input.taskId);
     const file = await readableFile(ctx, input.ref);
     const canRead = fileReader(ctx);
@@ -313,7 +314,7 @@ export const taskWorkHandlers = {
   },
 
   'drive/unlink-task': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const task = liveTask(ctx, input.taskId);
     const link = ctx.sql.query<LinkRow>('SELECT * FROM drive_task_links WHERE id = ? AND task_id = ? AND unlinked_at IS NULL', [input.linkId, task.id])[0];
     if (!link) throw substratError('not_found', `link not found: ${input.linkId}`);
@@ -323,9 +324,9 @@ export const taskWorkHandlers = {
   },
 
   'drive/file-tasks': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     // Tasks are the space's: one who reads the document but not the space sees none.
-    if (!(await ctx.check(DRIVE_PERM.read)).allowed) return { tasks: [], canWrite: false };
+    if (!(await driveCheck(ctx, DRIVE_PERM.read)).allowed) return { tasks: [], canWrite: false };
     const rows = ctx.sql.query<TaskRow & { link_id: string }>(
       `SELECT t.*, l.id AS link_id FROM drive_task_links l JOIN drive_tasks t ON t.id = l.task_id
        WHERE l.kind = 'file' AND l.ref = ? AND l.unlinked_at IS NULL AND t.deleted_at IS NULL
@@ -336,7 +337,7 @@ export const taskWorkHandlers = {
   },
 
   'drive/task-activity': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const limit = input.limit ?? FEED_LIMIT;
     // One more than asked answers hasMore without handing out an entry nobody scanned.
     const rows = ctx.sql.query<ActivityRow>(

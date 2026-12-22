@@ -2,6 +2,7 @@ import type { OperationContext } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import { sha256 } from './digest.js';
 import type { GraphClaim } from '../spec/model.js';
+import { driveCheck } from './access.js';
 
 type Group = NonNullable<GraphClaim['addressGroup']>;
 type Edge = { id: string; left_key: string; right_key: string };
@@ -56,7 +57,7 @@ export function addressBook(ctx: OperationContext, readable: (file: string) => P
         ),
       );
     }
-    manage ??= (await ctx.check(DRIVE_PERM.write)).allowed;
+    manage ??= (await driveCheck(ctx, DRIVE_PERM.write)).allowed;
     const spellings = [...keys].sort();
     labels.sort((a, b) => b.id.localeCompare(a.id));
     const revision = await sha256(JSON.stringify([spellings, [...edges].sort(), labels.map((l) => l.id)]));

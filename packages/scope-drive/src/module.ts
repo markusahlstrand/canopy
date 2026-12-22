@@ -21,6 +21,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
+import { driveCheck, hiddenFolders, isHidden, outside } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -142,13 +143,15 @@ export { normalFolder };
  * Only a file's CURRENT version can match: an old version's text is history, not content.
  * `test/search.test.ts` runs this against the real kernel, so a renamed table fails there.
  */
-const CONTENT_SEARCH_SQL = `
+/** Content hits, kept `outside` the folders hidden from the caller before the limit, so fewer hits tell nothing. */
+const contentSearchSql = (away: string) => `
   SELECT f.id AS file_id, bm25(_substrat_search__attachments) AS rank
     FROM _substrat_search__attachments
     JOIN _substrat_search__attachment_text t ON t.rid = _substrat_search__attachments.rowid
     JOIN drive_file_versions v ON v.blob_ref = t.attachment_id AND v.source = 'blob'
     JOIN drive_files f ON f.current_version_id = v.id AND f.state = 'live'
-   WHERE _substrat_search__attachments MATCH ?
+    JOIN drive_folders d ON d.id = f.folder_id
+   WHERE _substrat_search__attachments MATCH ? AND ${away}
    ORDER BY rank
    LIMIT ?`;
 
@@ -261,10 +264,10 @@ interface MirrorChangeEvent {
 
 interface PluginRow { id: string; plugin_id: string; principal: string; manifest_json: string; source: string; enabled: number; updated_at: string; source_kind: string; source_ref: string; resolved: string; source_sha256: string; granted_capabilities: string }
 async function pluginForMutation(ctx: OperationContext, id: string, mutate = true) {
-  assertAllowed(await ctx.check(DRIVE_PERM.read));
+  assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
   const row = ctx.sql.query<PluginRow>('SELECT * FROM drive_plugin_installs WHERE id = ?', [id])[0];
   if (!row || (row.principal !== ctx.principal && row.principal !== 'space')) throw substratError('not_found', 'Plugin not found');
-  if (mutate && row.principal === 'space') assertAllowed(await ctx.check(DRIVE_PERM.manage));
+  if (mutate && row.principal === 'space') assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
   return row;
 }
 const capabilityKeys = (caps: {kind:string;hosts?:string[]}[]) => [...new Set(caps.flatMap(cap => cap.kind === 'net:fetch' ? (cap.hosts ?? []).map(host => `net:fetch:${host}`) : [cap.kind]))].sort();
@@ -453,7 +456,7 @@ const connects = connectHandlers({
 
 const operations = {
   'drive/send-source-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     sourceFor(ctx, 'canopy.a3doc');
     if (ctx.sql.query("SELECT item_id FROM drive_source_items WHERE kind = ? AND entity_id = ? AND status != 'claimed'", ['file', file.id]).length) {
@@ -465,7 +468,7 @@ const operations = {
     for (const id of input.alsoIn ?? []) {
       const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [id])[0];
       if (!folder) throw substratError('not_found', `folder not found: ${id}`);
-      assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(id)));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(id)));
       if (folder.id !== file.folder_id && !alsoIn.includes(folder.path)) alsoIn.push(folder.path);
     }
     const payload = { ...write, alsoIn };
@@ -489,7 +492,7 @@ const operations = {
     return { id: file.id, ...payload };
   },
   'drive/retry-source-send': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     const source = sourceOf(ctx);
     if (!source) throw substratError('conflict', 'this space is not connected to a source');
@@ -511,7 +514,7 @@ const operations = {
     const alsoIn: string[] = [];
     for (const id of alsoInIds) {
       const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [id])[0];
-      if (!folder || !(await ctx.check(DRIVE_PERM.write, folderRef(id))).allowed) continue;
+      if (!folder || !(await driveCheck(ctx, DRIVE_PERM.write, folderRef(id))).allowed) continue;
       if (folder.id !== file.folder_id && !alsoIn.includes(folder.path)) alsoIn.push(folder.path);
     }
     ctx.sql.exec('UPDATE drive_source_pending SET last_error = NULL WHERE file_id = ?', [file.id]);
@@ -521,13 +524,13 @@ const operations = {
     return { id: file.id, ...event };
   },
   'drive/send-s3-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     const source = sourceFor(ctx, 'canopy.s3');
     return { id: file.id, ...sendToBucket(ctx, file, source.connectionId, input.conflict) };
   },
   'drive/request-s3-change': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
     sourceFor(ctx, 'canopy.s3');
@@ -604,18 +607,18 @@ const operations = {
   },
   'drive/receive-mail': (ctx, input) => landMailChange(ctx, input),
   'drive/mail-access': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const asked = ctx.platformRequests({ kind: MAIL_IN_ADDRESS_KIND, limit: 1 }).find(isPlatformRequest);
     // A space that mirrors a source has no folders of its own to file mail into.
     return { principal: ctx.principal, connected: !!sourceOf(ctx), pending: asked?.status === 'pending', error: asked?.status === 'failed' ? plainly(asked.lastError) : null, ...mailSummary(ctx) };
   },
   'drive/change-mail-address': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     if (input.action !== 'revoke' && sourceOf(ctx)) throw substratError('conflict', 'This space mirrors a connected source, so it has no folders of its own to file mail into.');
     return { id: requestMailInAddressChange(ctx, input) };
   },
   'drive/get-source': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     // Only diagnostics: a report this version cannot read must not cost members the source itself.
     const source = sourceOf(ctx);
     const row = ctx.sql.query<{ value: string }>('SELECT value FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY])[0];
@@ -630,20 +633,20 @@ const operations = {
     return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}), ...(waiting ? { waiting } : {}), ...(refused.length ? { refused } : {}) };
   },
   'drive/source-access': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     return { principal: ctx.principal, source: sourceOf(ctx), uploadCustomerMark: uploadCustomerOf(ctx) };
   },
   'drive/record-source': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     return recordSource(ctx, input);
   },
   'drive/clear-source': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     clearSource(ctx);
     return { ok: true as const };
   },
   'drive/request-space': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const previous = mySpaceRequests(ctx).find(request => provisionSiblingPayload.safeParse(request.payload).data?.slug === input.slug);
     if (previous && previous.status !== 'failed') return { id: previous.id, slug: input.slug, name: provisionSiblingPayload.parse(previous.payload).name };
     const payload = provisionSiblingPayload.parse(input);
@@ -651,18 +654,18 @@ const operations = {
     return { id, slug: payload.slug, name: payload.name };
   },
   'drive/archive-space': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     return { id: ctx.requestPlatform({ kind: ARCHIVE_SCOPE_KIND, payload: archiveScopePayload.parse({ scopeId: ctx.scopeId }) }) };
   },
   'drive/space-requests': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     return { requests: mySpaceRequests(ctx).flatMap(request => {
       const payload = provisionSiblingPayload.safeParse(request.payload);
       return payload.success ? [{ id: request.id, slug: payload.data.slug, name: payload.data.name, status: request.status, error: request.lastError, requestedAt: request.requestedAt }] : [];
     }) };
   },
   'drive/list-plugins': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const rows = ctx.sql.query<Omit<PluginRow,'source'>>('SELECT id, plugin_id, principal, manifest_json, enabled, updated_at, source_kind, source_ref, resolved, source_sha256, granted_capabilities FROM drive_plugin_installs WHERE principal IN (?, ?) ORDER BY plugin_id LIMIT 100', [ctx.principal, 'space']);
     const valid = rows.filter(row => {try {return installedPluginManifest.safeParse(JSON.parse(row.manifest_json)).success;}catch{return false;}});
     // Installs saved before fingerprints were recorded have none; the client compares it with the bundled source.
@@ -676,8 +679,8 @@ const operations = {
     return {...row,source_sha256:row.source_sha256 || await sourceDigest(row.source)};
   },
   'drive/save-plugin': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
-    if (input.forSpace) assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
+    if (input.forSpace) assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const manifest = installedPluginManifest.parse(input.manifest), principal = input.forSpace ? 'space' : ctx.principal;
     const previous = ctx.sql.query<PluginRow>('SELECT * FROM drive_plugin_installs WHERE principal = ? AND plugin_id = ?', [principal, manifest.id])[0];
     if ((previous?.updated_at ?? null) !== input.expectedRevision) throw substratError('conflict', 'This plugin changed. Reload before replacing it.');
@@ -708,7 +711,7 @@ const operations = {
     return {id: row.id};
   },
   'drive/changes': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const limit = input.limit ?? 50;
     const placeholders = MIRROR_CHANGE_TYPES.map(() => '?').join(', ');
     // The extra row answers hasMore without returning an event we have not scanned.
@@ -728,14 +731,14 @@ const operations = {
     )[] = [];
     for (const event of page) {
       if (event.entity_type === 'file') {
-        if (!(await ctx.check(DRIVE_PERM.read, fileRef(event.entity_id))).allowed) continue;
+        if (!(await driveCheck(ctx, DRIVE_PERM.read, fileRef(event.entity_id))).allowed) continue;
         const file = ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [event.entity_id])[0];
         changes.push({
           id: event.id, type: event.type, entityType: 'file', entityId: event.entity_id,
           file: file?.state === 'live' ? file : null,
         });
       } else if (event.entity_type === 'folder') {
-        if (!(await ctx.check(DRIVE_PERM.read, folderRef(event.entity_id))).allowed) continue;
+        if (!(await driveCheck(ctx, DRIVE_PERM.read, folderRef(event.entity_id))).allowed) continue;
         const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [event.entity_id])[0];
         changes.push({
           id: event.id, type: event.type, entityType: 'folder', entityId: event.entity_id,
@@ -757,7 +760,7 @@ const operations = {
     // That split is the conversion of `authz.ts`: canopy's `pathRole(space, path)`
     // walked ancestors itself, and this walks the declared parent edge instead —
     // one call, and the answer carries its own `explain`.
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     if (input.by) return withListed(ctx, listBy(ctx, input, input.by));
     if (input.names && (input.sort ?? 'name') === 'name') return withListed(ctx, listBy(ctx, input, input.names));
     // The kernel composes the walk from `paged.over` — the sort vocabulary, the
@@ -771,7 +774,7 @@ const operations = {
   },
 
   'drive/create-folder': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.parentId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.parentId)));
     const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
       input.parentId,
     ])[0];
@@ -786,7 +789,7 @@ const operations = {
   },
 
   'drive/ensure-folder-path': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.parentId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.parentId)));
     const start = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.parentId])[0];
     if (!start) throw substratError('not_found', `folder not found: ${input.parentId}`);
     let at: FolderRow = start;
@@ -804,12 +807,12 @@ const operations = {
       at = insertFolder(ctx, at, name);
     }
     // Where the caller is about to write: the folder it ends at may carry a narrower share.
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(at.id)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(at.id)));
     return at;
   },
 
   'drive/ensure-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.folderId)));
     if (!ctx.sql.query<FolderRow>('SELECT id FROM drive_folders WHERE id = ?', [input.folderId])[0]) {
       throw substratError('not_found', `folder not found: ${input.folderId}`);
     }
@@ -869,7 +872,7 @@ const operations = {
   },
 
   'drive/record-version': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file) throw substratError('not_found', `file not found: ${input.fileId}`);
     // Writing to something in the trash is refused rather than silently resurrecting
@@ -986,18 +989,18 @@ const operations = {
   },
 
   'drive/get-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     const version = file.current_version_id
       ? (ctx.sql.query<VersionRow>('SELECT * FROM drive_file_versions WHERE id = ?', [
           file.current_version_id,
         ])[0] ?? null)
       : null;
-    return { file, version, canWrite: (await ctx.check(DRIVE_PERM.write, fileRef(file.id))).allowed };
+    return { file, version, canWrite: (await driveCheck(ctx, DRIVE_PERM.write, fileRef(file.id))).allowed };
   },
 
   'drive/rename-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     // Through `liveFile`, so renaming something in the trash is `not_found` like every
     // other read of it. `restore-file` stays the only write that reaches through.
     const file = liveFile(ctx, input.fileId);
@@ -1036,7 +1039,7 @@ const operations = {
   },
 
   'drive/set-file-name': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     // Not refused in a connected space: the file's own name is untouched, which is the point.
     const file = liveFile(ctx, input.fileId);
     if (input.expectedVersionId !== undefined && input.expectedVersionId !== file.current_version_id) {
@@ -1056,7 +1059,7 @@ const operations = {
   },
 
   'drive/rename-folder': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
       input.folderId,
     ])[0];
@@ -1073,12 +1076,12 @@ const operations = {
   },
 
   'drive/move-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.folderId)));
     const file = liveFile(ctx, input.fileId);
     // Moving something OUT of a folder is a write to that folder too, and the declaration
     // can only narrow onto one entity. The destination is the declared one because it is
     // the permission a caller is most likely to lack.
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(file.folder_id)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(file.folder_id)));
     const source = sourceOf(ctx);
     if (!sourceAbilities(source).move) refuseInConnected(ctx, 'move documents');
     if (file.folder_id === input.folderId) return file;
@@ -1127,7 +1130,7 @@ const operations = {
   },
 
   'drive/move-folder': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.parentId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.parentId)));
     const source = sourceOf(ctx);
     if (!sourceAbilities(source).move) refuseInConnected(ctx, 'move folders');
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
@@ -1137,7 +1140,7 @@ const operations = {
     if (folder.id === ROOT_FOLDER_ID) {
       throw substratError('validation_failed', 'the root folder has nowhere to go');
     }
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(folder.parent_id)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(folder.parent_id)));
     if (folder.parent_id === input.parentId) return folder;
 
     const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
@@ -1150,7 +1153,7 @@ const operations = {
   },
 
   'drive/trash-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file) throw substratError('not_found', `file not found: ${input.fileId}`);
     if (file.state === 'trashed') return file;
@@ -1182,7 +1185,7 @@ const operations = {
   },
 
   'drive/delete-folder': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
     if (folder.id === ROOT_FOLDER_ID) throw substratError('validation_failed', 'the root folder cannot be deleted');
@@ -1193,7 +1196,7 @@ const operations = {
   },
 
   'drive/folder-contents': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
     const { files, folders, copies, objects, here, seen } = folderContents(ctx, folder.path);
@@ -1201,8 +1204,8 @@ const operations = {
   },
 
   'drive/source-changes': async (ctx) => {
-    const changes: SourceChange[] = [], all = (await ctx.check(DRIVE_PERM.read)).allowed;
-    const readable = async (ref: ReturnType<typeof folderRef | typeof fileRef>) => all || (await ctx.check(DRIVE_PERM.read, ref)).allowed;
+    const changes: SourceChange[] = [], all = (await driveCheck(ctx, DRIVE_PERM.read)).allowed;
+    const readable = async (ref: ReturnType<typeof folderRef | typeof fileRef>) => all || (await driveCheck(ctx, DRIVE_PERM.read, ref)).allowed;
     for (const change of listChanges(ctx)) {
       if (!(await readable(changedRef(change)))) continue;
       // A reason may name what is in the folder it is in, or in the one it was to go to.
@@ -1214,7 +1217,7 @@ const operations = {
   },
 
   'drive/answer-source-change': async (ctx, input): Promise<{ change: SourceChange | null }> => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, changedRef(changeById(ctx, input.changeId))));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, changedRef(changeById(ctx, input.changeId))));
     const { change, drop } = takeChange(ctx, input.changeId, input.answer);
     drop();
     if (input.answer === 'dismiss') return { change: null };
@@ -1240,7 +1243,7 @@ const operations = {
   },
 
   'drive/restore-file': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<FileRow>('SELECT * FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file) throw substratError('not_found', `file not found: ${input.fileId}`);
     if (file.state === 'live') return file;
@@ -1299,7 +1302,7 @@ const operations = {
     for (const row of rows) {
       if (visible.length === limit) break;
       examined += 1;
-      if ((await ctx.check(DRIVE_PERM.read, fileRef(row.id))).allowed) visible.push(row);
+      if ((await driveCheck(ctx, DRIVE_PERM.read, fileRef(row.id))).allowed) visible.push(row);
     }
 
     /**
@@ -1326,7 +1329,7 @@ const operations = {
   },
 
   'drive/add-comment': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     liveFile(ctx, input.fileId);
     const row: CommentRow = { id: ulid(), file_id: input.fileId, author: ctx.principal, body: input.body, created_at: ctx.now(), deleted_at: null };
     ctx.sql.exec('INSERT INTO drive_file_comments (id, file_id, author, body, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -1339,11 +1342,11 @@ const operations = {
   },
 
   'drive/delete-comment': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     liveFile(ctx, input.fileId);
     const row = ctx.sql.query<CommentRow>('SELECT * FROM drive_file_comments WHERE id = ? AND file_id = ? AND deleted_at IS NULL', [input.commentId, input.fileId])[0];
     if (!row) throw substratError('not_found', 'comment not found');
-    if (row.author !== ctx.principal) assertAllowed(await ctx.check(DRIVE_PERM.manage, fileRef(input.fileId)));
+    if (row.author !== ctx.principal) assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, fileRef(input.fileId)));
     const deleted_at = ctx.now();
     ctx.sql.exec('UPDATE drive_file_comments SET deleted_at = ? WHERE id = ?', [deleted_at, row.id]);
     ctx.emit({ type: 'drive.comment-deleted', schemaVersion: 1, entity: fileRef(row.file_id), piiClass: 'pseudonymous',
@@ -1352,7 +1355,7 @@ const operations = {
   },
 
   'drive/list-comments': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     liveFile(ctx, input.fileId);
     const limit = input.limit ?? 50;
     const rows = ctx.sql.query<CommentRow & { name: string | null; email: string | null }>(
@@ -1360,7 +1363,7 @@ const operations = {
        WHERE c.file_id = ? AND c.deleted_at IS NULL` + (input.cursor ? ' AND c.id > ?' : '') + ' ORDER BY c.id LIMIT ?',
       [input.fileId, ...(input.cursor ? [input.cursor] : []), limit + 1],
     );
-    const canManage = (await ctx.check(DRIVE_PERM.manage, fileRef(input.fileId))).allowed;
+    const canManage = (await driveCheck(ctx, DRIVE_PERM.manage, fileRef(input.fileId))).allowed;
     const entries = rows.slice(0, limit).map(({ name, email, ...row }) => ({
       ...row, authorLabel: name || email || row.author, canDelete: row.author === ctx.principal || canManage,
     }));
@@ -1370,18 +1373,18 @@ const operations = {
   },
 
   'drive/file-details': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     liveFile(ctx, input.fileId);
     const row = ctx.sql.query<DetailsRow>('SELECT * FROM drive_file_details WHERE file_id = ?', [input.fileId])[0];
     return {
       fileId: input.fileId, description: row?.description ?? '', labels: row ? JSON.parse(row.labels_json) as string[] : [],
-      revision: row?.revision ?? 0, canWrite: (await ctx.check(DRIVE_PERM.write, fileRef(input.fileId))).allowed,
+      revision: row?.revision ?? 0, canWrite: (await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId))).allowed,
       category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: readOrigin(ctx, input.fileId),
     };
   },
 
   'drive/update-file-details': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     if (input.expectedVersionId !== undefined && input.expectedVersionId !== file.current_version_id) {
       throw substratError('conflict', 'file content changed — these details describe an older version');
@@ -1409,7 +1412,7 @@ const operations = {
   },
 
   'drive/keep-version': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     liveFile(ctx, input.fileId);
     const version = ctx.sql.query<VersionRow>(
       'SELECT * FROM drive_file_versions WHERE id = ? AND file_id = ?', [input.versionId, input.fileId],
@@ -1426,7 +1429,7 @@ const operations = {
   },
 
   'drive/restore-version': async (ctx, input): Promise<FileRow> => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = liveFile(ctx, input.fileId);
     const target = ctx.sql.query<VersionRow>(
       'SELECT * FROM drive_file_versions WHERE id = ? AND file_id = ?', [input.versionId, file.id],
@@ -1444,7 +1447,7 @@ const operations = {
   },
 
   'drive/get-version': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     // What a source deleted can't be restored here, so the copy the trash keeps is read from there.
     const trashed = sourceOf(ctx) ? ctx.sql.query<FileRow>("SELECT * FROM drive_files WHERE id = ? AND state = 'trashed'", [input.fileId])[0] : undefined;
     const file = trashed ?? liveFile(ctx, input.fileId);
@@ -1457,7 +1460,7 @@ const operations = {
   },
 
   'drive/file-versions': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     liveFile(ctx, input.fileId);
     // Keyset over the ULID id, descending: a version id is creation-ordered, so
     // "newest first" needs no second column and no `created_at` tie-break.
@@ -1478,7 +1481,7 @@ const operations = {
   },
 
   'drive/list-folders': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const params = {
       ...input,
       filters: { parent_id: input.folderId },
@@ -1487,12 +1490,16 @@ const operations = {
     // folder holding only empty folders is empty too. Descendants are the paths in [`p/`, `p0`):
     // `0` sorts right after `/`, so the range is exactly the `p/` prefix (no LIKE, so `%` and `_`
     // in a name stay plain), and it seeks the `path` index rather than scanning every file per folder.
-    const marked = (folders: FolderRow[]) => folders.map(folder => ({
+    // A folder hidden from the caller is neither listed nor counted: a folder holding only
+    // a hidden one reads as empty, so `empty` does not tell that something is there.
+    const hidden = await hiddenFolders(ctx);
+    const away = outside(hidden, 'd.path');
+    const marked = (folders: FolderRow[]) => folders.filter(folder => !isHidden(hidden, folder.path)).map(folder => ({
       ...folder,
       empty: !ctx.sql.query<{ found: number }>(
         `SELECT EXISTS (SELECT 1 FROM drive_folders d JOIN drive_files f ON f.folder_id = d.id
-           WHERE f.state = 'live' AND (d.path = ? OR (d.path >= ? AND d.path < ?))) AS found`,
-        [folder.path, `${folder.path}/`, `${folder.path}0`],
+           WHERE f.state = 'live' AND (d.path = ? OR (d.path >= ? AND d.path < ?)) AND ${away.sql}) AS found`,
+        [folder.path, `${folder.path}/`, `${folder.path}0`, ...away.params],
       )[0]?.found,
     }));
     const page = ctx.page<FolderRow>('folder', params) as Page<FolderRow>;
@@ -1507,13 +1514,13 @@ const operations = {
   },
 
   'drive/get-folder': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', 'folder not found');
     return {
       ...folder,
-      canManage: (await ctx.check(DRIVE_PERM.manage, folderRef(input.folderId))).allowed,
-      canWrite: (await ctx.check(DRIVE_PERM.write, folderRef(input.folderId))).allowed,
+      canManage: (await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId))).allowed,
+      canWrite: (await driveCheck(ctx, DRIVE_PERM.write, folderRef(input.folderId))).allowed,
     };
   },
 
@@ -1528,12 +1535,12 @@ const operations = {
     // yours" differ only in whether the path exists, and a caller that can tell them
     // apart can walk the tree it may not read, one guess at a time. The denial is
     // still recorded by `ctx.check` — it is the CALLER who learns nothing.
-    const decision = await ctx.check(DRIVE_PERM.read, folderRef(row.id));
+    const decision = await driveCheck(ctx, DRIVE_PERM.read, folderRef(row.id));
     return decision.allowed ? row : null;
   },
 
   'drive/file-by-name': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const file = ctx.sql.query<FileRow>(
       "SELECT * FROM drive_files WHERE folder_id = ? AND name = ? AND state = 'live'",
       [input.folderId, input.name],
@@ -1544,7 +1551,7 @@ const operations = {
           file.current_version_id,
         ])[0] ?? null)
       : null;
-    return { file, version, canWrite: (await ctx.check(DRIVE_PERM.write, fileRef(file.id))).allowed };
+    return { file, version, canWrite: (await driveCheck(ctx, DRIVE_PERM.write, fileRef(file.id))).allowed };
   },
 
   'drive/resolve-files': async (ctx, input) => {
@@ -1566,7 +1573,7 @@ const operations = {
         )
       : [];
     const files: { id: string; name: string; folder_id: string }[] = [];
-    for (const f of live) if ((await ctx.check(DRIVE_PERM.read, fileRef(f.id))).allowed) files.push(f);
+    for (const f of live) if ((await driveCheck(ctx, DRIVE_PERM.read, fileRef(f.id))).allowed) files.push(f);
     const readable = new Set(files.map((f) => f.id));
     const attachments = [...byAttachment]
       .filter(([, fileId]) => readable.has(fileId))
@@ -1575,7 +1582,7 @@ const operations = {
   },
 
   'drive/list-file-entries': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const limit = input.limit ?? 200;
     // One more than the page, so `next` is only set when another row exists.
     const rows = ctx.sql.query<FileRow & { size: number | null; mime: string | null }>(
@@ -1591,10 +1598,12 @@ const operations = {
 
   'drive/list-subtree-files': async (ctx, input) => {
     // Read on a folder covers everything below it, so one check answers for the whole walk.
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
     const limit = input.limit ?? 500;
+    // One check answers for the folder; a folder below it hidden from the caller stays out of the walk.
+    const away = outside(await hiddenFolders(ctx), 'd.path');
     // `substr`, not LIKE: a folder's name may hold `%` or `_`.
     const rows = ctx.sql.query<FileRow & {
       folder_path: string; labels_json: string | null; category: string | null; category_source: 'ai' | 'person' | null; mime: string | null;
@@ -1609,8 +1618,9 @@ const operations = {
          LEFT JOIN drive_file_versions v ON v.id = f.current_version_id
         WHERE f.state = 'live' AND f.id > ?
           AND (? = '' OR d.path = ? OR substr(d.path, 1, length(?) + 1) = ? || '/')
+          AND ${away.sql}
         ORDER BY f.id LIMIT ?`,
-      [input.after ?? '', folder.path, folder.path, folder.path, folder.path, limit + 1],
+      [input.after ?? '', folder.path, folder.path, folder.path, folder.path, ...away.params, limit + 1],
     );
     const page = rows.slice(0, limit);
     return {
@@ -1620,7 +1630,7 @@ const operations = {
   },
 
   'drive/file-text': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     const current = currentText(ctx, input.fileId);
     // Null is the answer, not the absence of one: nothing has been queued for this version.
     if (!current) return null;
@@ -1643,7 +1653,7 @@ const operations = {
   },
 
   'drive/file-text-excerpt': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     const current = currentText(ctx, input.fileId);
     if (current?.state.status !== 'indexed') return null;
     const { version, state } = current;
@@ -1659,7 +1669,7 @@ const operations = {
 
   'drive/share-folder': async (ctx, input) => {
     // Sharing is an owner's act on this folder. Being able to write in it is not enough.
-    assertAllowed(await ctx.check(DRIVE_PERM.manage, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId)));
     if (input.folderId === ROOT_FOLDER_ID) throw substratError('validation_failed', 'Share individual folders; use People for space-wide access.');
     // The folder has to exist, and a trashed one is not somewhere to hand out access to.
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
@@ -1707,7 +1717,7 @@ const operations = {
   },
 
   'drive/unshare-folder': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId)));
 
     // `ctx.revoke` carries the grant's guardrail in reverse: you may withdraw only what you
     // could have given. Nothing is read first — withdrawing a share that is not there is the
@@ -1742,7 +1752,7 @@ const operations = {
   },
 
   'drive/list-folder-shares': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId)));
     // Joined rather than fetched separately: a dialog that renders ULIDs first and names a
     // moment later is a dialog that flickers, and the roster row may simply not exist.
     const shares = ctx.sql.query<ShareRow>(
@@ -1758,7 +1768,7 @@ const operations = {
   },
 
   'drive/list-shared-folders': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const candidates = ctx.sql.query<FolderRow>(
       `SELECT DISTINCT f.* FROM drive_folders f
          JOIN drive_folder_shares s ON s.folder_id = f.id
@@ -1768,14 +1778,14 @@ const operations = {
     // The projection supplies discovery, while the kernel still decides visibility.
     const folders: FolderRow[] = [];
     for (const folder of candidates) {
-      if ((await ctx.check(DRIVE_PERM.read, folderRef(folder.id))).allowed) folders.push(folder);
+      if ((await driveCheck(ctx, DRIVE_PERM.read, folderRef(folder.id))).allowed) folders.push(folder);
     }
     return { folders };
   },
 
   'drive/record-person': async (ctx, input) => {
     // A member may record themselves; that is all this writes.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const email = input.email ?? null;
     const name = input.name ?? null;
     const seen = ctx.now();
@@ -1808,7 +1818,7 @@ const operations = {
 
   'drive/forget-person': async (ctx, input) => {
     // Node-level: removing somebody from the space is not a folder's authority.
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
 
     // What the drive RECORDED, which is all it can know: there is no read that enumerates
     // grants, so a grant made at the admin seam is invisible here. The worker's unbind is what
@@ -1852,7 +1862,7 @@ const operations = {
   },
 
   'drive/list-people': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     // Someone with a name or an address first — a row that can only show a ULID is the
     // least useful thing in a picker, and the bound means it is what gets cut.
     const people = ctx.sql.query<PersonRow>(
@@ -1866,15 +1876,15 @@ const operations = {
 
   'drive/people-access': async (ctx) => {
     // Asking is a read: any member may know who administers the space they are in.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     // The answer. A member's honest answer is `false` — see the declaration for why this
     // is a boolean and not a refusal.
-    return { canManage: (await ctx.check(DRIVE_PERM.manage)).allowed };
+    return { canManage: (await driveCheck(ctx, DRIVE_PERM.manage)).allowed };
   },
 
   'drive/search': async (ctx, input) => {
     // The gate on ASKING. What comes back is gated per hit, below.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
 
     const limit = input.limit ?? 20;
     // Over-fetch: hits the caller may not read are dropped after the check, and a
@@ -1886,11 +1896,12 @@ const operations = {
     // The metadata index matches inside words, and refuses a term with no word of three characters.
     // Searching everything, that must not take the name and content matches for `TV` down with it.
     const metadata = input.via ? input.via === 'metadata' : /[\p{L}\p{N}_]{3}/u.test(input.term);
+    const away = outside(await hiddenFolders(ctx), 'd.path');
 
     const [byName, byText, byDetails] = await Promise.all([
       !input.via || input.via === 'name' ? ctx.search('file', input.term, { limit: reach }) : [],
       !input.via || input.via === 'content'
-        ? ctx.sql.query<{ file_id: string; rank: number }>(CONTENT_SEARCH_SQL, [searchMatchExpression(input.term, 'prefix'), reach])
+        ? ctx.sql.query<{ file_id: string; rank: number }>(contentSearchSql(away.sql), [searchMatchExpression(input.term, 'prefix'), ...away.params, reach])
         : [],
       metadata ? ctx.search('file_details', input.term, { limit: reach }) : [],
     ]);
@@ -1922,7 +1933,7 @@ const operations = {
       // only thing that knows about a grant three folders up. A principal with a
       // grant on one folder must not learn from a ranked list that a document
       // exists in another — an index that leaks existence is still a leak.
-      if (!(await ctx.check(DRIVE_PERM.read, fileRef(fileId))).allowed) continue;
+      if (!(await driveCheck(ctx, DRIVE_PERM.read, fileRef(fileId))).allowed) continue;
       const file = ctx.sql.query<FileRow>(
         "SELECT * FROM drive_files WHERE id = ? AND state = 'live'",
         [fileId],

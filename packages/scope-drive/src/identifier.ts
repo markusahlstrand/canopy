@@ -1,6 +1,7 @@
 import type { OperationContext } from '@substrat-run/kernel';
 import { holderIdentifier, type GraphClaim, type GraphEntity } from '../spec/model.js';
 import { DRIVE_PERM } from './manifest.js';
+import { driveCheck } from './access.js';
 
 type Evidence = { subject_id: string; predicate: string; object_value: string | null };
 type Proof = { id: string; subject_id: string; file_id: string; decided_by: string | null };
@@ -99,7 +100,7 @@ export async function settleIdentifiers(
     for (const c of waiting) {
       if (
         !(await readable(c.file_id)) ||
-        !(await ctx.check(DRIVE_PERM.write, { entityType: 'file', entityId: c.file_id })).allowed
+        !(await driveCheck(ctx, DRIVE_PERM.write, { entityType: 'file', entityId: c.file_id })).allowed
       )
         continue;
       capture?.(c.id);

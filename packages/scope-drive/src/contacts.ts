@@ -21,6 +21,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { canonicalEntity, entityVisible, readability } from './graph.js';
 import {
@@ -157,7 +158,7 @@ type ContactOp = 'drive/list-contacts' | 'drive/get-contact' | 'drive/create-con
 
 export const contactHandlers = {
   'drive/list-contacts': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     // The input already refuses more than MAX_CONTACT_QUERY_WORDS words; none is dropped here.
     const words = searchFold(input.query ?? '').split(' ').filter(Boolean);
     const like = (w: string) => `%${w.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
@@ -166,11 +167,11 @@ export const contactHandlers = {
         ORDER BY sort_key, id LIMIT ?`,
       [...words.map(like), input.limit ?? LIST_LIMIT],
     );
-    return { contacts: rows.map(contactOf), canWrite: (await ctx.check(DRIVE_PERM.write)).allowed };
+    return { contacts: rows.map(contactOf), canWrite: (await driveCheck(ctx, DRIVE_PERM.write)).allowed };
   },
 
   'drive/get-contact': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const row = liveContact(ctx, input.contactId);
     // The documents that name them, counted only through files the caller can read.
     const readable = readability(ctx);
@@ -184,7 +185,7 @@ export const contactHandlers = {
   },
 
   'drive/create-contact': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const now = ctx.now();
     const { kind, entityId, ...fields } = input;
     const card = writeCard({ uid: `urn:uuid:${web.crypto.randomUUID()}`, created: now }, kind, fields, now);
@@ -214,7 +215,7 @@ export const contactHandlers = {
   },
 
   'drive/update-contact': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const before = liveContact(ctx, input.contactId);
     if (before.revision !== input.revision) throw substratError('conflict', 'this contact changed since it was read — read it again');
     const { contactId: _id, revision: _revision, ...fields } = input;
@@ -237,7 +238,7 @@ export const contactHandlers = {
   },
 
   'drive/delete-contact': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const row = liveContact(ctx, input.contactId);
     const now = ctx.now();
     ctx.sql.exec('UPDATE drive_contacts SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE id = ?',

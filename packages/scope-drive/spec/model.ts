@@ -640,6 +640,13 @@ const newestPage = z.object({
   limit: z.number().int().min(1).max(100).optional(),
 });
 
+/**
+ * The operations one storage connector's own send uses, named for it. Each names the one file or
+ * folder it sends and asks about it first; `src/access.ts` classifies them through this list, so
+ * shared code need not spell a connector's name.
+ */
+export const CONNECTOR_SEND_OPERATIONS = ['drive/send-s3-file', 'drive/request-s3-change'] as const;
+
 export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS)({
   /** Stage one ordinary uploaded file for a3doc; its echo adopts this row. */
   'drive/send-source-file': {

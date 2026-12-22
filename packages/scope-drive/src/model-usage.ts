@@ -18,6 +18,7 @@ import { MODEL_USAGE_KIND, MAX_PENDING_PLATFORM_REQUESTS, modelUsageLine, substr
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import type { driveOperations } from '../spec/model.js';
+import { driveCheck } from './access.js';
 
 /** Pending model-usage intents this scope may hold: the rest of the cap is for the actions people take. */
 export const MODEL_USAGE_PENDING_MAX = MAX_PENDING_PLATFORM_REQUESTS - 8;
@@ -42,7 +43,7 @@ function raiseWaiting(ctx: OperationContext): number {
 
 export const modelUsageHandlers = {
   'drive/record-model-usage': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const line = modelUsageLine.parse(input.line);
     // Refused here, with the reason, rather than by the platform's drain after the fact.
     if (line.attribution.tenant !== ctx.tenantId || line.attribution.scope !== ctx.scopeId) {
@@ -56,7 +57,7 @@ export const modelUsageHandlers = {
     return { recorded: !known };
   },
   'drive/release-model-usage': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const raised = raiseWaiting(ctx);
     const waiting = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_model_usage WHERE intent_id IS NULL')[0]?.n ?? 0;
     return { raised, waiting };

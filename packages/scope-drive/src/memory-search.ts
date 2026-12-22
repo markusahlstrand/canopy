@@ -15,6 +15,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { addressBook } from './address-book.js';
 import { aliasFiles, canonicalEntity, employerId, entityVisible, readability, retained, reviewPolicy, visibleClaim, type ClaimRow, type EntityRow } from './graph.js';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, FACT_STATUS, foldLetters, meaningKey, LETTERS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
@@ -180,7 +181,7 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
 export const memorySearchHandlers = {
   'drive/find-in-memory': async (ctx, input) => {
     // The gate on ASKING, as for the rest of Memory: a reader of one folder is refused.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const words = (type: 'Person' | 'Organization') => fold(nameKey(type, input.query)).split(' ').filter(Boolean);
     const asked = words('Person'), company = words('Organization');
     if (!asked.length) throw substratError('validation_failed', 'Give a name, or part of one.');

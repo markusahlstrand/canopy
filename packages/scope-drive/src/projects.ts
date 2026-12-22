@@ -17,6 +17,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { ALL_LISTS_LIMIT, canWrite, listCount, listsOf, OPEN_IN, PROJECT_LIMIT, sameRevision, taskOf, type TaskRow } from './scheduling.js';
 import {
@@ -147,17 +148,17 @@ type ProjectOp = 'drive/list-projects' | 'drive/get-project' | 'drive/create-pro
 export function projectHandlers(makeFolder: ProjectFolderMaker) {
   return {
     'drive/list-projects': async (ctx) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.read));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
       return { projects: projectsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
     },
 
     'drive/get-project': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.read));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
       return withCounts(ctx, liveProject(ctx, input.projectId));
     },
 
     'drive/create-project': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.write));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
       const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_projects WHERE deleted_at IS NULL')[0]?.n ?? 0;
       if (count >= PROJECT_LIMIT) throw substratError('validation_failed', `a space keeps at most ${PROJECT_LIMIT} projects`);
       // Its list must be one the lists read returns, or its things to buy would not show as such.
@@ -188,7 +189,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/update-project': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.write));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
       const before = liveProject(ctx, input.projectId);
       sameRevision(before.revision, input.revision, 'this project');
       const now = ctx.now();
@@ -221,7 +222,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/delete-project': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.write));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
       const row = liveProject(ctx, input.projectId);
       const now = ctx.now();
       // Its tasks and things to buy stay where they are, without it; a milestone of nothing is a task.
@@ -244,12 +245,12 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/list-stores': async (ctx) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.read));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
       return { stores: storesOf(ctx), canWrite: await canWrite(ctx) };
     },
 
     'drive/create-store': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.write));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
       const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_stores WHERE deleted_at IS NULL')[0]?.n ?? 0;
       if (count >= STORE_LIMIT) throw substratError('validation_failed', `a space keeps at most ${STORE_LIMIT} stores`);
       const now = ctx.now();
@@ -263,7 +264,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/update-store': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.write));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
       const before = liveStore(ctx, input.storeId);
       sameRevision(before.revision, input.revision, 'this store');
       const row: StoreRow = {
@@ -276,7 +277,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/delete-store': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.write));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
       const row = liveStore(ctx, input.storeId);
       const now = ctx.now();
       // Unpinned, an item keeps its type: it shows in every store of that kind instead of none.
@@ -288,7 +289,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/shopping': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.read));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
       const page = afterCursor(input.after);
       // One past the page says whether there is another.
       const rows = openItems(ctx, page.where, page.params, SHOPPING_LIMIT + 1);
@@ -301,7 +302,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
     },
 
     'drive/store-view': async (ctx, input) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.read));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
       const found = storeOf(liveStore(ctx, input.storeId));
       const covered = coveredBy(found);
       const gathered = gatherStore(found, openItems(ctx, covered.where, covered.params).map(taskOf), listsOf(ctx), projectsOf(ctx));

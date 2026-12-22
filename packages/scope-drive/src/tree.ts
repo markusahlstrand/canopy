@@ -2,6 +2,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import type { driveOperations } from '../spec/model.js';
 import { DRIVE_PERM } from './manifest.js';
+import { driveCheck, hiddenFolders, outside } from './access.js';
 
 type Read = (typeof driveOperations)['drive/list-tree'];
 type Tree = HandlerOutput<Read>;
@@ -34,19 +35,29 @@ export const treeHandlers = {
     // Read on the space reaches everything in it, so one check answers for the page, as it does for
     // `list-subtree-files`. It is asked again for every page. Who holds less than that is refused,
     // as `drive/changes` refuses them: they could not follow what they had been given.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
+    // Space-wide read is not the whole answer: what sits in a folder hidden from the caller stays out.
+    const hidden = await hiddenFolders(ctx);
+    const inFolders = outside(hidden, 'path');
+    const inFiles = outside(hidden, 'd.path');
     const cursor = ctx.sql.query<{ id: string | null }>('SELECT MAX(id) AS id FROM _substrat_outbox')[0]?.id ?? START;
     const [, part = 'folder', last = ''] = after === undefined ? [] : (/^(folder|file):(.*)$/.exec(after) ?? []);
     if (after !== undefined && !last) throw substratError('validation_failed', 'Invalid page cursor');
     const folders = part === 'folder'
-      ? ctx.sql.query<Tree['folders'][number]>('SELECT * FROM drive_folders WHERE id > ? ORDER BY id LIMIT ?', [last, limit + 1])
+      ? ctx.sql.query<Tree['folders'][number]>(
+        `SELECT * FROM drive_folders WHERE id > ? AND ${inFolders.sql} ORDER BY id LIMIT ?`, [last, ...inFolders.params, limit + 1],
+      )
       : [];
     const moreFolders = folders.length > limit;
     if (moreFolders) folders.pop();
     // Files start on the page the folders end on.
     const room = limit - folders.length;
     const files = moreFolders ? [] : ctx.sql.query<Tree['files'][number]>(
-      "SELECT * FROM drive_files WHERE state = 'live' AND id > ? ORDER BY id LIMIT ?", [part === 'file' ? last : '', room + 1],
+      hidden.length
+        ? `SELECT f.* FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id
+            WHERE f.state = 'live' AND f.id > ? AND ${inFiles.sql} ORDER BY f.id LIMIT ?`
+        : "SELECT * FROM drive_files WHERE state = 'live' AND id > ? ORDER BY id LIMIT ?",
+      [part === 'file' ? last : '', ...inFiles.params, room + 1],
     );
     const moreFiles = files.length > room;
     if (moreFiles) files.pop();
