@@ -90,14 +90,20 @@ const shot = async (page: Page, name: string, fullPage = true) => {
   await page.screenshot({ path: `${process.env.V2_SHOTS}/${name}-${test.info().project.name}.png`, fullPage, animations: 'disabled', scale: 'css' });
 };
 
-test('the sidebar leads to Settings, with accounts and spaces on tabs of their own', async ({ page }) => {
+/** The account menu, in the top bar, leads to Settings. */
+async function settings(page: Page) {
+  await page.locator('sub-user-menu').getByRole('button').first().click();
+  await page.getByRole('menuitem', { name: /^Settings/ }).click();
+}
+
+test('the account menu leads to Settings, with accounts and spaces on tabs of their own', async ({ page }) => {
   await world(page);
   await page.goto('/v2');
   await v2Menu(page);
-  // After the daily sections.
   const links = page.locator('canopy-app-shell .links a');
-  await expect(links).toHaveText(['My Day', 'Inbox', 'Calendar', 'Tasks', 'Documents', 'Memory', 'Settings']);
-  await links.last().click();
+  await expect(links).toHaveText(['My Day', 'Inbox', 'Calendar', 'Tasks', 'Documents', 'Contacts', 'Memory', 'Flows']);
+  await page.keyboard.press('Escape');
+  await settings(page);
   await expect(page).toHaveURL(/\/v2\/settings$/);
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
   await expect(region(page, 'Appearance')).toBeVisible();
@@ -109,7 +115,7 @@ test('the sidebar leads to Settings, with accounts and spaces on tabs of their o
   await expect(region(page, 'Your accounts')).toContainText('Only you can see these');
   await expect(region(page, 'GitHub').getByRole('button', { name: 'Set up' })).toBeVisible();
   await expect(region(page, 'Slack').getByRole('button', { name: 'Set up' })).toBeVisible();
-  await expect(page.getByText('Maple Studio')).toHaveCount(0);
+  await expect(page.locator('#page').getByText('Maple Studio')).toHaveCount(0);
   expect(await fits(page)).toBeTruthy();
   await shot(page, 'connections-empty');
 
@@ -135,15 +141,17 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
   await v2Menu(page);
   // My Day asks for it together with the day: no request of its own.
-  const link = page.getByRole('link', { name: /^Settings\s*, 1 needs a new sign-in$/ });
-  await expect(link).toBeVisible();
+  await expect(page.getByRole('link', { name: /^Birch Books\s*, needs a new sign-in$/ })).toBeVisible();
   const forSources = asked.filter((a) => a.operations.includes('drive/get-source'));
   expect(forSources.map((a) => a.site).sort()).toEqual(['books', 'home', 'photos', 'studio']);
   expect(forSources.every((a) => a.operations.includes('drive/calendar'))).toBe(true);
   await shot(page, 'sidebar', false);
-  await link.click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('1 space needs a new sign-in')).toBeAttached();
+  // With something to see to there, Settings opens on it.
+  await settings(page);
+  await expect(page).toHaveURL(/\/settings\/spaces$/);
   await expect(tab(page, 'Spaces')).toHaveAccessibleName(/needs a new sign-in/);
-  await tab(page, 'Spaces').click();
 
   const rows = region(page, 'Spaces').getByRole('listitem');
   await expect(rows).toHaveCount(4);
@@ -170,6 +178,8 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   await shot(page, 'space-sign-in');
   await page.goBack();
   await expect(rows).toHaveCount(4);
+  // The order settles once each space has answered again.
+  await expect(rows.nth(1)).toContainText('Some files were not updated');
 
   await rows.nth(1).getByRole('link').click();
   await expect(files(page)).toContainText('all 412 documents read, one file here for each');
@@ -194,11 +204,11 @@ test('the sign goes once the sign-in is done, also while My Day still holds the 
   const asked = await world(page, { sources: now, inbox: true });
   await page.goto('/v2');
   await v2Menu(page);
-  const sign = page.locator('canopy-app-shell .links .attention');
+  const sign = page.locator('.space-links .attention');
   await expect(sign).toBeVisible();
   now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices') };
-  await page.getByRole('link', { name: /^Settings/ }).click();
-  await tab(page, 'Spaces').click();
+  await page.keyboard.press('Escape');
+  await settings(page);
   await expect(region(page, 'Spaces').getByRole('listitem')).toHaveCount(4);
   await expect(region(page, 'Spaces')).not.toContainText('Needs a new sign-in');
   await v2Menu(page);
@@ -553,7 +563,7 @@ test('a sign-in half done in a space is still there after looking at other tabs,
   await tab(page, 'Connections').click();
   await tab(page, 'Spaces').click();
   await expect(page).toHaveURL(/\/v2\/settings\/spaces$/);
-  await page.getByRole('link', { name: /Birch Books/ }).first().click();
+  await page.locator('#page').getByRole('link', { name: /Birch Books/ }).first().click();
   await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
   await expect(address).toHaveValue(LAST_PAGE);
 });

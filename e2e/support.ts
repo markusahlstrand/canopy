@@ -18,6 +18,20 @@ export async function v2Menu(page: Page) {
   const menu = page.getByRole('button', { name: 'Open navigation' });
   if ((await menu.getAttribute('aria-expanded')) !== 'true') await menu.click();
 }
+/** New is in the sidebar, and on a phone a sheet above the tabs. */
+export async function openNew(page: Page) {
+  await page.getByRole('button', { name: 'New', exact: true }).click();
+}
+/** What an open New offers. */
+export const newItems = (page: Page) =>
+  page.viewportSize()!.width > 940 ? page.getByRole('menuitem') : page.getByRole('dialog', { name: 'New', exact: true }).getByRole('listitem').getByRole('button');
+export const newItem = (page: Page, name: string) => newItems(page).filter({ hasText: new RegExp(`^\\s*${name}\\s*$`) });
+/** Which spaces the pages show: All, Personal or Work. */
+export async function showSpaces(page: Page, group: string) {
+  await v2Menu(page);
+  await page.getByRole('button', { name: /^Show spaces:/ }).click();
+  await page.getByRole('menuitemcheckbox', { name: group, exact: true }).click();
+}
 export async function nav(page: Page, name: string) {
   if (page.viewportSize()!.width < 768) {
     await page.getByRole('button', { name: 'Open navigation' }).click();

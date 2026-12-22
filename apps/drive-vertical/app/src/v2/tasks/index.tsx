@@ -9,7 +9,7 @@ import { SECTION_NAMES } from '../../section-names';
 import { ChevronRight, ChevronDown } from 'lucide-react';
 import { matches, showsFromLabel } from '../../task-labels';
 import { useLeaveWarning } from '../unsaved';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { quickTaskDates, taskDateError } from '../../task-dates';
 import { hasQuickReference, parseQuickAdd } from '../../quick-add';
@@ -45,6 +45,16 @@ function useQuickTask(space: Space | undefined, text: string, day: string) {
   return { tokens, time, draft, blocked, errors };
 }
 export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
+  const field = useRef<HTMLElement>(null);
+  // New, in the frame, leads here: what is typed may name a day, a list or a person.
+  const asked = useRoute().query.has('new');
+  const active = useActive();
+  const ready = !!spaces.length;
+  useEffect(() => {
+    if (!asked || !active || !ready) return;
+    navigate('/v2/tasks', true);
+    void customElements.whenDefined('wa-input').then(() => field.current?.focus());
+  }, [asked, active, ready]);
   const [target, setTarget] = useState('');
   const [text, setText] = useState('');
   useLeaveWarning(!!text.trim());
@@ -77,6 +87,7 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   return (
     <div className="add tools">
       <wa-input
+        ref={(e) => void (field.current = e)}
         className="grow wa-visually-hidden-label"
         label="New task"
         placeholder="Add a task, e.g. Call Sam tomorrow"

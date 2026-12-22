@@ -24,6 +24,9 @@ const onWide = (notify: () => void) => {
   return () => query.removeEventListener('change', notify);
 };
 
+/** Whether there is a sidebar beside the page, and a heading in the top bar. */
+export const useWide = () => useSyncExternalStore(onWide, () => matchMedia(WIDE).matches);
+
 /** The sidebar's state and the key that flips it, across tabs. Below 941px the drawer ignores it. */
 export function useSidebar() {
   const [collapsed, set] = useState(readCollapsed);
@@ -55,7 +58,7 @@ export function useSidebar() {
       window.removeEventListener('storage', onStorage);
     };
   }, [toggle]);
-  const wide = useSyncExternalStore(onWide, () => matchMedia(WIDE).matches);
+  const wide = useWide();
   /** `rail`: it is drawn as a rail now, which is only so where there is a sidebar (not on a phone's drawer). */
   return { collapsed, rail: collapsed && wide, toggle };
 }

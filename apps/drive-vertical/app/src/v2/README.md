@@ -50,6 +50,18 @@ corrections with a new key. Retry preserves the original key. Successful
 writes refresh active reads. See tasks/model.ts for immediate reconciliation.
 There is no offline copy. Reload loses drafts and queued changes.
 
+## The frame
+
+frame.tsx is the sidebar, the top bar and a phone's tabs. From 941px the top bar has the section's
+title and its main action; below that both are above the page. PageActions puts a button in the
+right place, and PageHeading does the same for a heading of your own (Documents: the folder). What
+is fixed or sticky keeps clear of the frame with `--canopy-top`, `--canopy-bottom` and, in the
+corner of a phone, `--canopy-corner`.
+
+New (new/) leads to a section with `?new=1`; the section opens its form once it knows where it may
+write, and takes `new` out of the address. The folder on screen tells New what may be added with
+showFolder(). Files and folders asked for elsewhere wait in new/target.ts until their space is open.
+
 ## Search and Ask Canopy
 
 palette/ is the dialog behind Cmd+K, Ctrl+K and the search button. It covers every space the

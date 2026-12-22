@@ -117,7 +117,7 @@ test('the frame is there before the script and during sign-in', async ({ page })
   if (test.info().project.name === 'desktop') await expect(page.getByRole('link', { name: 'Calendar' })).toBeVisible();
 
   signIn();
-  await expect(page.getByRole('link', { name: 'Studio' })).toBeVisible();
+  await expect(page.locator('#page').getByRole('link', { name: 'Studio' })).toBeVisible();
   await expect(loaders(page)).toHaveCount(0);
 });
 

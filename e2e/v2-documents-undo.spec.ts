@@ -2,7 +2,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { deploy } from './deploy';
 import { change, mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
-import { v2Menu } from './support';
+import { newItem, openNew, v2Menu } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
 const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
@@ -316,8 +316,8 @@ test.describe('A new folder is in Canopy at once', () => {
   test('and takes a photo while the storage has not heard of it', async ({ page }) => {
     const { mock, log } = await start(page, { folders: { root: [] }, files: { root: [] } });
     await open(page, 'root');
-    await page.getByRole('button', { name: 'New', exact: true }).click();
-    await choose(page, 'New folder');
+    await openNew(page);
+    await newItem(page, 'New folder').click();
     await dialog(page).getByLabel('Folder name').fill('Trip photos');
     mock.folders!.root = [{ id: 'trip', name: 'Trip photos' }];
     mock.changes = [made()];
@@ -329,9 +329,9 @@ test.describe('A new folder is in Canopy at once', () => {
     await menu(page, 'Trip photos');
     await expect(page.getByRole('menuitem', { name: 'Rename' })).not.toHaveAttribute('aria-disabled', 'true');
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'New', exact: true }).click();
+    await openNew(page);
     const chooser = page.waitForEvent('filechooser');
-    await choose(page, 'Upload files');
+    await newItem(page, 'Upload files').click();
     mock.files!.trip = [{ id: 'p1', name: 'IMG_0001.jpg', updated_at: '2026-06-20T10:00:00Z' }];
     await (await chooser).setFiles({ name: 'IMG_0001.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('synthetic') });
     await expect(page.getByRole('region', { name: 'Uploads' })).toContainText('1 of 1 uploaded');

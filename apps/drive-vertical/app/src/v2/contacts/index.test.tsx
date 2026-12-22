@@ -1,3 +1,4 @@
+import { slotRef } from '../slots';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useSyncExternalStore } from 'react';
@@ -54,7 +55,9 @@ const type = (label: string, value: string) => {
 const names = () => screen.getAllByRole('listitem').map((li) => li.querySelector('a')?.textContent);
 
 beforeEach(() => {
-  document.body.innerHTML = '<div id="page-actions"></div>';
+  // The frame's place for a section's main action.
+  document.body.innerHTML = '<div></div>';
+  slotRef('page-actions')(document.body.firstElementChild as HTMLElement);
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
   history.replaceState(null, '', '/v2/contacts');

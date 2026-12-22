@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { reads, useReads, type SectionProps, type Space } from '../data';
 import { navigate, useRoute } from '../route';
@@ -77,6 +77,9 @@ export default function Contacts({ visible }: SectionProps) {
   const selected: Entry | undefined = listed ?? (direct?.data && chosen ? { space: chosen, contact: direct.data } : undefined);
   const loading = results.some((r) => r.loading) || !!direct?.loading;
   const total = rows.length;
+  // The form starts in a space that takes contacts, so it waits until every space has said once. After that it stays.
+  const known = useRef(false);
+  if (!loading) known.current = true;
 
   const close = () => navigate(here({}));
   const send = (space: Space, change: Omit<Change, 'key'>) => void contacts(space).send({ ...change, key: crypto.randomUUID() });
@@ -260,7 +263,7 @@ export default function Contacts({ visible }: SectionProps) {
           )}
         </SidePanel>
       )}
-      {(mode === 'new' || (mode === 'edit' && selected && canWrite(selected.space))) && (
+      {((mode === 'new' && known.current) || (mode === 'edit' && selected && canWrite(selected.space))) && (
         <Editor
           key={mode + ':' + (id ?? '')}
           mode={mode}

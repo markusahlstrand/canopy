@@ -141,9 +141,10 @@ test('a document opens beside Review, keeps the list as it was, and closes every
   });
   const link = page.getByRole('link', { name: 'New invoice.txt' }).first();
   await expect(link).toHaveAttribute('href', '/v2/documents?space=home&file=invoice');
-  const before = await page.evaluate(() => scrollY);
-  expect(before).toBeGreaterThan(0);
+  expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
   const pageWidth = (await page.locator('#page').boundingBox())!.width;
+  await link.scrollIntoViewIfNeeded();
+  const at = (await link.boundingBox())!.y;
   await link.click();
 
   await expect(panel(page)).toBeVisible();
@@ -162,7 +163,8 @@ test('a document opens beside Review, keeps the list as it was, and closes every
   await expect(panel(page).locator('pre')).toHaveCSS('max-height', 'none');
   await expect(panel(page).getByRole('link', { name: 'Open in Documents' })).toHaveAttribute('href', /\/v2\/documents\?space=home&file=invoice/);
   await expect(search).toHaveValue('Willow');
-  expect(await page.evaluate(() => scrollY)).toBe(before);
+  // What was read is where it was, also when something above it now takes another line.
+  expect(Math.abs((await link.boundingBox())!.y - at)).toBeLessThan(2);
   if (phone) {
     const box = (await panel(page).boundingBox())!;
     expect(box.x).toBe(0);
@@ -209,7 +211,7 @@ test('a document opens beside Review, keeps the list as it was, and closes every
   expect(new URL(page.url()).searchParams.has('doc')).toBe(false);
   await expect(phone ? link : page.getByRole('link', { name: 'Receipt.txt' }).first()).toBeFocused();
   await expect(search).toHaveValue('Willow');
-  expect(await page.evaluate(() => scrollY)).toBe(before);
+  expect(Math.abs((await link.boundingBox())!.y - at)).toBeLessThan(2);
 
   // Back closes; Forward and a reload keep it.
   await link.click();

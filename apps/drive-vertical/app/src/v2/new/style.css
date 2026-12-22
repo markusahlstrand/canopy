@@ -1,0 +1,161 @@
+/* New: one button at the top of the sidebar, and on a phone a round one above the tabs. */
+.new-button {
+  margin: 0 3px 14px;
+}
+.new-button wa-dropdown {
+  display: block;
+}
+.new-button wa-button {
+  width: 100%;
+}
+.new-button wa-button::part(base) {
+  justify-content: flex-start;
+  gap: 9px;
+  min-height: 2.5rem;
+  padding-inline: 12px;
+}
+.new-button wa-button::part(label) {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-weight: 600;
+}
+.new-button wa-dropdown-item[data-group] {
+  margin-top: 9px;
+}
+.new-button wa-dropdown-item[data-group]::before {
+  content: '';
+  position: absolute;
+  inset: -5px 0 auto;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.new-button wa-dropdown-item[data-group] {
+  position: relative;
+}
+.new-fab {
+  display: none;
+}
+@media (max-width: 940px) {
+  .new-button {
+    display: none;
+  }
+  .new-fab {
+    position: fixed;
+    right: 18px;
+    bottom: calc(var(--canopy-bottom) + 16px);
+    z-index: 8;
+    display: grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    padding: 0;
+    border: 0;
+    border-radius: 18px;
+    background: var(--wa-color-brand-fill-loud);
+    color: var(--wa-color-brand-on-loud);
+    box-shadow: 0 8px 22px #0e2e2245;
+    cursor: pointer;
+    transition: transform 0.18s ease-out, visibility 0.18s;
+  }
+  .new-fab:active {
+    transform: scale(0.94);
+  }
+  /* Reading on, it leaves the rows to themselves. It is back at the first scroll up. */
+  .new-fab[data-away] {
+    transform: translateY(120px);
+    visibility: hidden;
+  }
+  /* While things are picked, the bar for them has the bottom to itself. */
+  canopy-app-shell:has(.selection-bar) .new-fab {
+    display: none;
+  }
+}
+dialog.new-sheet {
+  width: 100vw;
+  max-width: none;
+  margin: auto 0 0;
+  padding: 14px 20px calc(26px + env(safe-area-inset-bottom, 0px));
+  border: 0;
+  border-radius: 22px 22px 0 0;
+}
+dialog.new-sheet[open] {
+  animation: new-up 0.2s ease-out;
+}
+@keyframes new-up {
+  from {
+    transform: translateY(32px);
+    opacity: 0;
+  }
+}
+.new-sheet header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.new-sheet h2 {
+  margin: 0;
+  font: 400 1.7rem/1.2 var(--wa-font-family-heading);
+  color: var(--canopy-heading);
+}
+.new-sheet .icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -10px;
+  border: 0;
+  background: none;
+  color: var(--wa-color-text-quiet);
+}
+.new-sheet ul {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.new-sheet li button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 92px;
+  padding: 4px;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: 14px;
+  background: var(--wa-color-surface-default);
+  color: var(--wa-color-text-normal);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 550;
+  cursor: pointer;
+}
+.new-sheet li button:active {
+  background: var(--wa-color-neutral-fill-normal);
+}
+.new-sheet li button:disabled {
+  opacity: 0.5;
+}
+.new-sheet li svg {
+  color: var(--wa-color-text-quiet);
+}
+.new-sheet li [data-kind='event'] svg {
+  color: var(--wa-calendar-2);
+}
+.new-sheet li [data-kind='task'] svg {
+  color: var(--wa-calendar-1);
+}
+.new-sheet li [data-kind='contact'] svg {
+  color: var(--wa-calendar-0);
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.new-sheet[open] {
+    animation: none;
+  }
+  .new-fab {
+    transition: none;
+  }
+}

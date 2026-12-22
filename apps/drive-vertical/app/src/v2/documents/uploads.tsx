@@ -3,7 +3,8 @@ import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { uploadFile } from '../../api';
 import { useLeaveWarning } from '../unsaved';
-import type { Space } from '../data';
+import { useActive, type Space } from '../data';
+import { takeAsked } from '../new/target';
 import { useDocPanel } from '../document-panel/context';
 import { docs, uploadTo } from './queue';
 type Transfer = { file: File; state: string; error?: string };
@@ -245,17 +246,33 @@ export function DropZone({
   target,
   name,
   refusal,
+  settled,
+  mayCreate,
   children,
 }: {
   target: Target;
   name: string;
   /** Why uploads are not allowed here; absent where they are. */
   refusal?: string;
+  /** What may be done here is known, or cannot be found out. */
+  settled: boolean;
+  mayCreate: boolean;
   children: ReactNode;
 }) {
   const { busy, send } = useUploads();
   const [over, setOver] = useState(false);
   const [notice, say] = useState('');
+  const active = useActive();
+  // What New was asked for before this space was open.
+  useEffect(() => {
+    if (!active || !settled || busy) return;
+    const files = takeAsked(target.space.site.slug, (what) => ('files' in what ? what.files : undefined));
+    if (files) {
+      if (refusal) say(refusal);
+      else void send(target, files);
+    }
+    if (!mayCreate && takeAsked(target.space.site.slug, (what) => ('folder' in what ? true : undefined))) say('Folders cannot be made here.');
+  }, [active, settled, busy]);
   const depth = useRef(0);
   const reset = () => {
     depth.current = 0;

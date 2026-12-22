@@ -27,7 +27,8 @@ export function readTarget(query: URLSearchParams): DocTarget | null {
 /** The same address with the panel opened on `target`, or closed when it is null. */
 export function withTarget(href: string, target: DocTarget | null): string {
   const url = new URL(href, 'http://canopy.invalid');
-  for (const key of Object.values(keys)) url.searchParams.delete(key);
+  // Taken away only where it is: any change writes the whole query anew, `%20` as `+`.
+  for (const key of Object.values(keys)) if (url.searchParams.has(key)) url.searchParams.delete(key);
   if (target)
     for (const [field, key] of Object.entries(keys)) {
       const value = target[field as keyof DocTarget];

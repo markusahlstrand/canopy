@@ -1,5 +1,6 @@
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
+import { newItem, openNew } from './support';
 
 /** Invented data. `docs` (Invoices) holds a folder `y26` (2026), which holds the sample files, and an empty one. */
 const tree = (): Mock => ({
@@ -113,9 +114,16 @@ for (const [kind, source] of [['an ordinary space', null], ['a connected space',
     await expect(page.getByRole('menuitem', { name: 'Rename' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     answer();
-    await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+    await mayAdd(page);
     await expect(roof(page)).toBeVisible();
   });
+
+/** The space has said what may be done here: New has files and folders to offer. */
+async function mayAdd(page: Page) {
+  await openNew(page);
+  await expect(newItem(page, 'New folder')).toBeEnabled();
+  await page.keyboard.press('Escape');
+}
 
 test('an empty folder is said to be empty, and takes no files yet', async ({ page }) => {
   const { state } = await setup(page);
@@ -252,7 +260,7 @@ test.describe('What is on screen from the copy goes', () => {
     await openFolder(link(page, '2026'));
     await expect(link(page, 'Note 000')).toBeVisible();
     // Only the folder's own answer says what may be added.
-    if (what !== 'folder') await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+    if (what !== 'folder') await mayAdd(page);
     if (what === 'more')
       await expect(async () => {
         await page.locator('sub-entity-table a').last().scrollIntoViewIfNeeded();
@@ -419,8 +427,8 @@ test('a folder opened right after a save is drawn once the copy has heard of it'
   await ready(page, state);
   const { held, open: hear } = gate();
   state.changes = held;
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await page.getByRole('menuitem', { name: 'New folder' }).click();
+  await openNew(page);
+  await newItem(page, 'New folder').click();
   const dialog = page.getByRole('dialog', { name: 'New folder' });
   await dialog.getByRole('textbox').fill('2028');
   const asked = state.asked;
@@ -444,7 +452,7 @@ test('without storage, Documents works as before', async ({ page }) => {
   await openFolder(link(page, 'Invoices'));
   await openFolder(link(page, '2026'));
   await expect(roof(page)).toBeVisible();
-  await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+  await mayAdd(page);
 });
 
 test('on the worker: the space is read whole once, followed after a change, and drawn while the reads are held', async ({ page }) => {
@@ -466,5 +474,5 @@ test('on the worker: the space is read whole once, followed after a change, and 
   await expect(page.getByText('This folder is empty.', { exact: true })).toBeVisible();
   expect(asked.filter((a) => a === '200 /api/tree')).toHaveLength(1);
   answer();
-  await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+  await mayAdd(page);
 });

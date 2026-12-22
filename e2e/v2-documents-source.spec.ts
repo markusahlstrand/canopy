@@ -1,6 +1,7 @@
 /** Renaming, moving, deleting and making folders in a space whose files live at a source (#510). */
 import { expect, test, type Page } from '@playwright/test';
 import { change, mockDrive, sampleFiles, type Mock } from './documents-mock';
+import { openNew, newItem } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
 const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
@@ -59,8 +60,8 @@ test('a new folder the storage has to make first shows once it has', async ({ pa
   const mock: Mock = { source: storage, changes: [] };
   const log = await mockDrive(page, mock);
   await open(page);
-  await page.getByRole('button', { name: 'New', exact: true }).click();
-  await choose(page, 'New folder');
+  await openNew(page);
+  await newItem(page, 'New folder').click();
   await dialog(page).getByLabel('Folder name').fill('2027');
   mock.changes = [change({ op: 'create-folder', kind: 'folder', name: '2027', entityId: null })];
   await dialog(page).getByRole('button', { name: 'Create folder' }).click();

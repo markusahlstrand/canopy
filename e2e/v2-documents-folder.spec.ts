@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockDrive, sampleFiles } from './documents-mock';
+import { newItem, openNew } from './support';
 
 const SHOTS = process.env.V2_SHOTS;
 async function shot(page: Page, info: { project: { name: string } }, name: string) {
@@ -16,6 +17,14 @@ const files = (...names: string[]) => {
   };
 };
 const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+/** New still has the rest: an event, a task, a contact. */
+async function nothingGoesHere(page: Page) {
+  await openNew(page);
+  await expect(newItem(page, 'New folder')).toHaveCount(0);
+  await expect(newItem(page, 'Upload files')).toHaveCount(0);
+  await expect(newItem(page, 'Task')).toBeVisible();
+  await page.keyboard.press('Escape');
+}
 const menu = (page: Page, name: string | RegExp) => page.getByRole('button', { name });
 
 test.describe('Folder view', () => {
@@ -27,7 +36,7 @@ test.describe('Folder view', () => {
     // A phone has the step up only; a wider window the whole path beside it.
     await expect(page.getByRole('link', { name: 'Up to Home' })).toBeVisible();
     if (info.project.name !== 'mobile')
-      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link')).toHaveText(['Documents', 'Home']);
+      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link')).toHaveText(['Home']);
     // Nothing about uploads or access above the list; the first row is near the top.
     await expect(page.getByText('Upload to')).toHaveCount(0);
     await expect(page.getByText('Or drop files here')).toHaveCount(0);
@@ -50,8 +59,9 @@ test.describe('Folder view', () => {
     await mockDrive(page);
     await open(page, 'root');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
-    await menu(page, 'New').click();
-    await expect(page.getByRole('menuitem')).toHaveText(['New folder', 'Upload files']);
+    await openNew(page);
+    await expect(newItem(page, 'New folder')).toBeVisible();
+    await expect(newItem(page, 'Upload files')).toBeVisible();
     await shot(page, info, 'new-menu');
     await page.keyboard.press('Escape');
     await menu(page, 'Actions for Home').click();
@@ -65,11 +75,11 @@ test.describe('Folder view', () => {
     await shot(page, info, 'folder-menu');
   });
 
-  test('a person who cannot write gets no New and no folder edits', async ({ page }) => {
+  test('a person who cannot write is offered no files or folders under New, and no folder edits', async ({ page }) => {
     await mockDrive(page, { writable: false });
     await open(page);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Invoices');
-    await expect(menu(page, 'New')).toHaveCount(0);
+    await nothingGoesHere(page);
     await menu(page, 'Actions for Invoices').click();
     await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
   });
@@ -82,7 +92,7 @@ test.describe('Folder view', () => {
     await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/v2/connections#source-home');
     // Where the files come from is in Connections, not here.
     await expect(page.getByText(/studio@example.com/)).toHaveCount(0);
-    await expect(menu(page, 'New')).toHaveCount(0);
+    await nothingGoesHere(page);
     await menu(page, 'Actions for Invoices').click();
     await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
     await shot(page, info, 'connected');
@@ -91,8 +101,9 @@ test.describe('Folder view', () => {
   test('a connected space that takes uploads offers Upload files only', async ({ page }) => {
     await mockDrive(page, { source: { provider: 'canopy.a3doc', canUpload: true } });
     await open(page);
-    await menu(page, 'New').click();
-    await expect(page.getByRole('menuitem')).toHaveText(['Upload files']);
+    await openNew(page);
+    await expect(newItem(page, 'Upload files')).toBeEnabled();
+    await expect(newItem(page, 'New folder')).toHaveCount(0);
   });
 
   test('rename opens a panel, keeps the guard, and focus returns to the menu button', async ({ page }) => {
@@ -125,8 +136,8 @@ test.describe('Folder view', () => {
   test('new folder is made from the New menu', async ({ page }) => {
     const log = await mockDrive(page);
     await open(page, 'root');
-    await menu(page, 'New').click();
-    await page.getByRole('menuitem', { name: 'New folder' }).click();
+    await openNew(page);
+    await newItem(page, 'New folder').click();
     const dialog = page.getByRole('dialog', { name: 'New folder' });
     await dialog.getByLabel('Folder name').fill('Receipts');
     await dialog.getByRole('button', { name: 'Create folder' }).click();
@@ -201,7 +212,8 @@ test.describe('Uploads', () => {
     // A corner panel that does not move the list.
     const box = (await panel.boundingBox())!;
     const view = page.viewportSize()!;
-    expect(box.y + box.height).toBeGreaterThan(view.height - 40);
+    // On a phone it is above New and the tabs.
+    expect(box.y + box.height).toBeGreaterThan(view.height - (view.width > 940 ? 40 : 160));
     expect(box.x + box.width).toBeGreaterThan(view.width - 40);
     const list = await page.getByRole('row', { name: /Garden sketch/ }).boundingBox();
     expect(list!.y).toBeLessThan(box.y);
@@ -217,8 +229,8 @@ test.describe('Uploads', () => {
   test('a failed file stays visible and can be retried', async ({ page }, info) => {
     const log = await mockDrive(page);
     await open(page);
-    await menu(page, 'New').click();
-    await page.getByRole('menuitem', { name: 'Upload files' }).click().catch(() => {});
+    await openNew(page);
+    await newItem(page, 'Upload files').click().catch(() => {});
     await page.keyboard.press('Escape');
     await page
       .locator('.documents input[type=file]')
@@ -311,7 +323,7 @@ test.describe('Review follow-ups', () => {
     await mockDrive(page, { sourceRefused: true });
     await open(page);
     await expect(page.getByText(/Access refused/).first()).toBeVisible();
-    await expect(menu(page, 'New')).toHaveCount(0);
+    await nothingGoesHere(page);
     await menu(page, 'Actions for Invoices').click();
     await expect(page.getByRole('menuitem')).toHaveText(['Who has access?']);
     await page.getByRole('menuitem', { name: 'Who has access?' }).click();
@@ -355,8 +367,8 @@ test.describe('Review follow-ups', () => {
     const hold = new Promise<void>((resolve) => (release = resolve));
     const log = await mockDrive(page, { hold });
     await open(page, 'root');
-    await menu(page, 'New').click();
-    await page.getByRole('menuitem', { name: 'New folder' }).click();
+    await openNew(page);
+    await newItem(page, 'New folder').click();
     const dialog = page.getByRole('dialog', { name: 'New folder' });
     await dialog.getByLabel('Folder name').fill('Receipts');
     await dialog.getByRole('button', { name: 'Create folder' }).click();
@@ -384,7 +396,8 @@ test.describe('The drop target fills the view', () => {
       });
       expect(await target.evaluate((el) => !!el)).toBe(true);
       const box = (await page.locator('.dropzone').boundingBox())!;
-      expect(box.y + box.height).toBeGreaterThan(page.viewportSize()!.height - 30);
+      // To the bottom of what is seen: on a phone the tabs are below it.
+      expect(box.y + box.height).toBeGreaterThan(page.viewportSize()!.height - (page.viewportSize()!.width > 940 ? 30 : 94));
       expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true);
       const transfer = await files('Plan.txt')(page);
       await target.asElement()!.dispatchEvent('dragenter', { dataTransfer: transfer });

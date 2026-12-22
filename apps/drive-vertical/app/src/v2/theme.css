@@ -1,5 +1,8 @@
 /* App styles over the Canopy theme (canopy-theme.css). Tokens first: reach for --wa-* and
    --canopy-* values here rather than raw colours. */
+html {
+  scroll-padding-block: var(--canopy-top) var(--canopy-bottom);
+}
 body {
   margin: 0;
   background: var(--wa-color-surface-default);
@@ -22,7 +25,7 @@ h2 {
   gap: var(--wa-space-s);
 }
 
-/* Sidebar: wordmark, scope switch, sections and footer. */
+/* Sidebar: wordmark, New, sections, spaces and footer. */
 .brand {
   display: flex;
   align-items: center;
@@ -44,35 +47,6 @@ h2 {
 .brand.compact img {
   width: 25px;
   height: 25px;
-}
-.scopebar {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  margin: 0 3px 16px;
-  background: color-mix(in srgb, var(--wa-color-brand-fill-normal) 55%, var(--wa-color-surface-lowered));
-  border-radius: 10px;
-}
-.scopebar button {
-  flex: 1;
-  min-height: calc(var(--canopy-touch) - 6px);
-  padding: 4px 0;
-  border: 0;
-  border-radius: var(--wa-border-radius-m);
-  background: none;
-  color: var(--wa-color-text-quiet);
-  font: inherit;
-  font-size: 0.86rem;
-  cursor: pointer;
-}
-.scopebar button:hover {
-  color: var(--wa-color-text-normal);
-}
-.scopebar button[aria-pressed='true'] {
-  background: var(--wa-color-surface-default);
-  color: var(--wa-color-brand-on-normal);
-  font-weight: 550;
-  box-shadow: 0 1px 3px #18312814;
 }
 .links {
   display: grid;
@@ -102,20 +76,75 @@ h2 {
   color: var(--wa-color-brand-on-normal);
   font-weight: 550;
 }
-/* Settings is for setting up, not for every day. */
-.links .apart {
-  margin-top: 14px;
+.links a[aria-current] svg {
+  color: var(--wa-color-brand-on-quiet);
 }
-.links .attention {
+/* The spaces, one click from anywhere, and which of them the pages show. */
+.space-links {
+  margin-top: 20px;
+}
+.space-links header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 1.9rem;
+  padding: 0 0 4px 13px;
+}
+.space-links header > span {
+  color: var(--wa-color-neutral-on-normal);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.space-links header wa-button::part(base) {
+  min-height: 1.75rem;
+  height: auto;
+  padding: 2px 8px;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.82rem;
+  font-weight: 450;
+}
+.space-links a {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  box-sizing: border-box;
+  min-height: max(2.1rem, var(--canopy-touch) - 2px);
+  padding: 3px 13px 3px 17px;
+  border-radius: var(--wa-border-radius-m);
+  color: var(--wa-color-neutral-on-normal);
+  font-size: 0.89rem;
+  text-decoration: none;
+}
+.space-links a:hover {
+  background: var(--wa-color-neutral-fill-normal);
+}
+.space-links a[aria-current] {
+  background: color-mix(in srgb, var(--wa-color-brand-fill-normal) 65%, var(--wa-color-surface-lowered));
+  color: var(--wa-color-brand-on-normal);
+  font-weight: 550;
+}
+.space-links .swatch {
+  flex: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: var(--space-color);
+}
+.space-links .label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.space-links .none {
+  padding: 4px 13px;
+}
+.attention {
   flex: none;
   width: 9px;
   height: 9px;
   margin-left: auto;
   border-radius: 50%;
   background: var(--wa-color-warning-on-quiet);
-}
-.links a[aria-current] svg {
-  color: var(--wa-color-brand-on-quiet);
 }
 .sidebar-footer {
   display: grid;
@@ -142,19 +171,76 @@ h2 {
   background: var(--wa-color-neutral-fill-normal);
   color: var(--wa-color-text-normal);
 }
+/* The account, at the end of the top bar. */
 .account {
-  margin-top: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--wa-color-surface-border);
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: var(--canopy-touch);
+  min-height: var(--canopy-touch);
 }
-.account sub-user-menu {
-  display: block;
-  font-size: 0.9rem;
-  font-weight: 530;
+.account > .attention {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  box-shadow: 0 0 0 2px var(--wa-color-surface-default);
+  pointer-events: none;
 }
-/* While sign-in answers: as high as the menu that comes. */
-.account-opening {
-  padding: 9px;
+
+/* What the page is, in the top bar from 941px. */
+.bar-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.bar-heading h1 {
+  overflow: hidden;
+  font-size: 1.6rem;
+  line-height: 1.25;
+  letter-spacing: -0.035em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bar-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--wa-space-s);
+}
+.bar-actions:empty {
+  display: none;
+}
+
+/* The daily sections, at the bottom of a phone. */
+.tab-links {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  height: 100%;
+}
+.tab-links a {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-decoration: none;
+}
+.tab-links .glyph {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 29px;
+  border-radius: 15px;
+}
+.tab-links a[aria-current] {
+  color: var(--wa-color-brand-on-normal);
+  font-weight: 600;
+}
+.tab-links a[aria-current] .glyph {
+  background: var(--wa-color-brand-fill-normal);
 }
 
 /* Instead of the frame, when nobody is signed in or Canopy cannot be reached. */
@@ -174,7 +260,7 @@ h2 {
   margin-inline: auto;
 }
 .page {
-  padding-bottom: 96px;
+  padding-bottom: calc(96px + var(--canopy-bottom));
 }
 /* Focused after a search result opens, so reading goes on from here. It is not a control. */
 .page:focus-visible {
@@ -186,7 +272,7 @@ h2 {
   align-items: center;
   justify-content: space-between;
   gap: var(--wa-space-s) var(--wa-space-m);
-  padding-top: 46px;
+  padding-top: 26px;
   margin-bottom: 8px;
 }
 .page-actions {
@@ -312,8 +398,6 @@ wa-avatar {
 }
 .groups.panel {
   border-top: 1px solid var(--wa-color-surface-border);
-  /* Clear the sticky phone top bar when the panel scrolls into view. */
-  scroll-margin-top: 72px;
 }
 .groups wa-select {
   width: 10rem;
@@ -367,14 +451,6 @@ dialog.side-panel {
   }
 }
 
-@media (max-width: 940px) {
-  html {
-    scroll-padding-top: 4rem;
-  }
-  .page-head {
-    padding-top: 26px;
-  }
-}
 @media (max-width: 690px) {
   h1 {
     font-size: 2rem;
@@ -402,13 +478,10 @@ dialog.side-panel {
     display: none;
   }
 }
-.sidebar-footer .activity-button.row {
-  width: 100%;
-  text-align: left;
-}
 @media (min-width: 941px) {
   /* Rail: icons only. The words stay for a screen reader. */
   canopy-app-shell[collapsed] .word,
+  canopy-app-shell[collapsed] .new-button .label,
   canopy-app-shell[collapsed] .links .label,
   canopy-app-shell[collapsed] .sidebar-footer .label {
     position: absolute;
@@ -423,27 +496,44 @@ dialog.side-panel {
     justify-content: center;
     padding-inline: 0;
   }
-  canopy-app-shell[collapsed] .links .attention {
+  canopy-app-shell[collapsed] .space-links .label {
     position: absolute;
-    top: 8px;
-    right: 10px;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  canopy-app-shell[collapsed] .space-links header {
+    display: none;
+  }
+  canopy-app-shell[collapsed] .space-links {
+    padding-top: 12px;
+    border-top: 1px solid var(--wa-color-surface-border);
+  }
+  canopy-app-shell[collapsed] .space-links a {
+    position: relative;
+    justify-content: center;
+    padding-inline: 0;
+  }
+  canopy-app-shell[collapsed] .space-links .attention {
+    position: absolute;
+    top: 5px;
+    right: 11px;
     margin: 0;
+  }
+  canopy-app-shell[collapsed] .new-button {
+    margin-inline: 0;
+  }
+  canopy-app-shell[collapsed] .new-button wa-button::part(base) {
+    justify-content: center;
+    padding-inline: 0;
   }
   canopy-app-shell[collapsed] .sidebar-footer .quiet {
     justify-content: center;
     padding-inline: 0;
   }
-  canopy-app-shell[collapsed] .collapse-toggle kbd,
-  canopy-app-shell[collapsed] .sidebar-footer .count {
+  canopy-app-shell[collapsed] .collapse-toggle kbd {
     display: none;
-  }
-  /* What is only for the wide sidebar, such as sorting spaces. */
-  canopy-app-shell[collapsed] .sidebar-footer > :not(.account):not(.activity-button):not(a.quiet):not(.collapse-toggle) {
-    display: none;
-  }
-  canopy-app-shell[collapsed] .account {
-    display: grid;
-    justify-items: center;
   }
 }
 .menu-label {

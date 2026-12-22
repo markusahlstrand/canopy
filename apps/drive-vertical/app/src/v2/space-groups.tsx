@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import type WaDropdown from '@awesome.me/webawesome/dist/components/dropdown/dropdown.js';
+import { url } from './documents/links';
+import { follow } from './frame';
+import { accent } from './space-color';
 import type { Space } from './data';
 
 const groups = ['Not sorted', 'Personal', 'Work'] as const;
@@ -39,18 +43,74 @@ export function useGroups() {
 
 type GroupsProps = { spaces: Space[]; groupsForViewer: ReturnType<typeof useGroups> };
 
-/** The sidebar toggle. The panel itself is SpaceGroups, at the top of the page. */
-export function SortSpaces({
+const filters = ['All', 'Personal', 'Work'];
+
+/** The spaces in the sidebar, and the choice of which of them the pages show. The panel that sorts them is SpaceGroups. */
+export function SpaceLinks({
   spaces,
+  visible,
   groupsForViewer,
-  open,
-  onToggle,
-}: GroupsProps & { open: boolean; onToggle: () => void }) {
+  filter,
+  onFilter,
+  current,
+  onSort,
+}: GroupsProps & { visible: Space[]; filter: string; onFilter: (filter: string) => void; /** The space open in Documents. */ current?: string; onSort: () => void }) {
   const unsorted = spaces.filter((s) => groupsForViewer.groupOf(s) === 'Not sorted').length;
+  const menu = useRef<WaDropdown>(null);
+  const latest = useRef({ onFilter, onSort });
+  latest.current = { onFilter, onSort };
+  useEffect(() => {
+    const element = menu.current!;
+    const select = (event: Event) => {
+      const item = (event as CustomEvent<{ item: { value?: string; checked?: boolean } }>).detail.item;
+      if (item.value === 'sort') return latest.current.onSort();
+      // Choosing the one that is on toggles its mark off, and nothing changes to put it back.
+      item.checked = true;
+      latest.current.onFilter(item.value ?? 'All');
+    };
+    element.addEventListener('wa-select', select);
+    return () => element.removeEventListener('wa-select', select);
+  }, []);
   return (
-    <button type="button" className="quiet" data-closes-menu aria-expanded={open} onClick={onToggle}>
-      Sort spaces{unsorted ? ' · ' + unsorted + ' not sorted' : ''}
-    </button>
+    <nav slot="spaces" className="space-links" aria-label="Spaces">
+      <header>
+        <span aria-hidden>Spaces</span>
+        <wa-dropdown ref={(e) => void (menu.current = e)} placement="bottom-end">
+          <wa-button slot="trigger" appearance="plain" with-caret>
+            <span className="wa-visually-hidden">Show spaces: </span>
+            {filter}
+          </wa-button>
+          {filters.map((f) => (
+            <wa-dropdown-item key={f} type="checkbox" value={f} checked={filter === f} data-closes-menu>
+              {f}
+            </wa-dropdown-item>
+          ))}
+          <wa-divider />
+          <wa-dropdown-item value="sort" data-closes-menu>
+            Sort spaces{unsorted ? ' · ' + unsorted + ' not sorted' : ''}
+          </wa-dropdown-item>
+        </wa-dropdown>
+      </header>
+      {visible.map((s) => (
+        <a
+          key={s.site.slug}
+          href={url(s)}
+          title={s.site.name + (s.needsSignIn ? ' (needs a new sign-in)' : '')}
+          aria-current={current === s.site.slug ? 'true' : undefined}
+          style={(s.site.color ? { '--space-color': s.site.color } : accent(s.site.slug)) as CSSProperties}
+          onClick={follow}
+        >
+          <span className="swatch" aria-hidden />
+          <span className="label">{s.site.name}</span>
+          {s.needsSignIn && (
+            <span className="attention">
+              <span className="wa-visually-hidden">, needs a new sign-in</span>
+            </span>
+          )}
+        </a>
+      ))}
+      {!visible.length && <small className="none">None here. Sort them in the menu above.</small>}
+    </nav>
   );
 }
 

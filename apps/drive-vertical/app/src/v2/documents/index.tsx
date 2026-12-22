@@ -8,7 +8,7 @@ import { FileView } from './file';
 import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
-import { Empty, Loading, Pending, ReadError } from '../ui';
+import { Empty, Loading, PageHeading, Pending, ReadError } from '../ui';
 import { List } from './list';
 import { DocLink, useDocPanel } from '../document-panel/context';
 import { abilities } from './abilities';
@@ -67,6 +67,16 @@ export function Row({ space, file }: { space: Space; file: File }) {
     </div>
   );
 }
+/** A folder's heading. In the top bar it is outside the section, so it brings the section's name for its styles. */
+function Head({ children }: { children: ReactNode }) {
+  return (
+    <PageHeading>
+      <div className="documents">
+        <header className="docs-head">{children}</header>
+      </div>
+    </PageHeading>
+  );
+}
 function Browse({ space, id }: { space: Space; id: string }) {
   const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
@@ -83,10 +93,10 @@ function Browse({ space, id }: { space: Space; id: string }) {
     // Without the folder there is still a heading and the way back to the start page.
     return (
       <>
-        <header className="docs-head">
+        <Head>
           <Path space={space} upTo={above} />
           <h1>{id === root || error ? space.site.name : (seen?.name ?? '\u00a0')}</h1>
-        </header>
+        </Head>
         {loading ? <Loading as="rows">Loading folder…</Loading> : <ReadError space={space} name="Folder" error={error} />}
       </>
     );
@@ -94,6 +104,8 @@ function Browse({ space, id }: { space: Space; id: string }) {
   const ready = !error && snapshot.cached === undefined && !source.error && !!source.data;
   const connection = source.data?.source ?? null;
   const can = abilities({ known: ready, canWrite: data.canWrite, connection });
+  /** What may be done here is known, or cannot be found out. */
+  const settled = ready || (!loading && !source.loading && !!(error || source.error));
   const mayUpload = ready && data.canWrite && (!connection || connection.canUpload);
   const refusal = snapshot.cached !== undefined
     ? 'Uploads are unavailable until the space has answered.'
@@ -107,8 +119,14 @@ function Browse({ space, id }: { space: Space; id: string }) {
           ? 'Uploads are unavailable until the space has answered.'
           : undefined;
   return (
-    <DropZone target={{ space, id, path: data.path, connection }} name={name} refusal={mayUpload ? undefined : refusal}>
-      <header className="docs-head">
+    <DropZone
+      target={{ space, id, path: data.path, connection }}
+      name={name}
+      refusal={mayUpload ? undefined : refusal}
+      settled={settled}
+      mayCreate={can.create}
+    >
+      <Head>
         <Path space={space} upTo={above} />
         <h1>{name}</h1>
         <FolderTools
@@ -122,8 +140,9 @@ function Browse({ space, id }: { space: Space; id: string }) {
           // The trash is open to whoever can write somewhere in the space, not only here.
           mayTrash={ready && (!connection || sourceAbilities(connection).delete)}
           upload={mayUpload ? { connection } : undefined}
+          settled={settled}
         />
-      </header>
+      </Head>
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
@@ -152,10 +171,10 @@ function Placeholder({ space, id }: { space: Space; id: string }) {
   }, [made]);
   return (
     <>
-      <header className="docs-head">
+      <Head>
         <Path space={space} upTo={there?.parentId ?? root} />
         <h1>{there?.name ?? '\u00a0'}</h1>
-      </header>
+      </Head>
       {there?.failed || !there ? (
         <Empty>
           This folder was not made.{' '}

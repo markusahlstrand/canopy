@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { signIn, openAccountMenu, v2Menu } from './support';
+import { openAccountMenu, showSpaces, signIn, v2Menu } from './support';
 
 test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) => {
   const sites = [
@@ -121,9 +121,9 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
       await shot(mode + (path ? '-tasks' : '-day'));
       if (!path && info.project.name === 'mobile') {
-        await expect(page.getByRole('link', { name: 'Memory' })).toBeHidden();
+        await expect(page.getByRole('link', { name: 'Contacts' })).toBeHidden();
         await page.getByRole('button', { name: 'Open navigation' }).click();
-        await expect(page.getByRole('link', { name: 'Memory' })).toBeVisible();
+        await expect(page.getByRole('link', { name: 'Contacts' })).toBeVisible();
         await shot(mode + '-shell');
         // The page under the veil is inert while the drawer is open.
         await page.getByRole('link', { name: 'Canopy' }).focus();
@@ -131,12 +131,12 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
         await expect(page.getByRole('button', { name: 'Open navigation' })).not.toBeFocused();
         await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).not.toBeFocused();
         await page.keyboard.press('Escape');
-        await expect(page.getByRole('link', { name: 'Memory' })).toBeHidden();
+        await expect(page.getByRole('link', { name: 'Contacts' })).toBeHidden();
         await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
         // A keyboard selection in the drawer hands focus back to the menu button.
         await page.keyboard.press('Enter');
         await page.getByRole('link', { name: 'My Day' }).press('Enter');
-        await expect(page.getByRole('link', { name: 'My Day' })).toBeHidden();
+        await expect(page.getByRole('link', { name: 'Contacts' })).toBeHidden();
         await expect(page.getByRole('button', { name: 'Open navigation' })).toBeFocused();
       }
       if (path && mode === 'light' && info.project.name === 'desktop') {
@@ -176,13 +176,13 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
       }
     }
   }
-  await v2Menu(page);
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByRole('menuitemcheckbox', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
   await page.goto('/v2/tasks?site=studio');
   await v2Menu(page);
-  await page.getByText(/Sort spaces · 1 not sorted/).click();
+  await page.getByRole('button', { name: /^Show spaces:/ }).click();
+  await page.getByRole('menuitem', { name: /Sort spaces · 1 not sorted/ }).click();
   await expect(page.getByRole('region', { name: 'Sort spaces' })).toBeFocused();
   const studio = page.getByRole('combobox', { name: 'Studio' });
   await studio.click();
@@ -191,19 +191,18 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
     .poll(() => page.evaluate(() => localStorage.getItem(JSON.stringify(['canopy.v2.group', 'studio', 'p2']))))
     .toBe('Work');
   await page.goto('/v2/tasks?site=home');
-  await v2Menu(page);
-  await page.getByText('Work', { exact: true }).first().click();
+  await showSpaces(page, 'Work');
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);
   viewer = 'p3';
   await page.reload();
   await v2Menu(page);
-  await expect(page.getByText(/Sort spaces · 1 not sorted/)).toBeVisible();
-  await v2Menu(page);
-  await page.getByText('Work', { exact: true }).first().click();
+  await page.getByRole('button', { name: /^Show spaces:/ }).click();
+  await expect(page.getByRole('menuitem', { name: /Sort spaces · 1 not sorted/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await showSpaces(page, 'Work');
   await expect(page.getByText('No spaces in this view.')).toBeVisible();
-  await v2Menu(page);
-  await page.getByText('Personal', { exact: true }).click();
+  await showSpaces(page, 'Personal');
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toHaveCount(0);
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill('Write letter tomorrow');
@@ -417,21 +416,19 @@ test('v2 nested history restores the route, filter and draft without background 
   await expect(input).toBeVisible();
   expect(new Set(operations)).toEqual(new Set(['drive/list-tasks']));
   await input.fill('Remember this draft');
-  await v2Menu(page);
-  await page.getByText('Work', { exact: true }).first().click();
+  await showSpaces(page, 'Work');
   await v2Menu(page);
   await page.getByRole('link', { name: 'Inbox' }).press('Enter');
   await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(path);
-  await expect(page.locator('.scopebar button[aria-pressed=true]')).toHaveText('Work');
+  await expect(page.locator('.space-links header wa-button')).toHaveText(/Work\s*$/);
   await page.goForward();
   await expect(page).toHaveURL('/v2/inbox');
   await v2Menu(page);
   await page.getByRole('link', { name: 'Tasks' }).click();
   await expect(page).toHaveURL(path);
-  await v2Menu(page);
-  await page.getByText('All', { exact: true }).first().click();
+  await showSpaces(page, 'All');
   await expect(input).toHaveValue('Remember this draft');
 });
 

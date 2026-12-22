@@ -1,15 +1,21 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { navigate } from './route';
+import { useSlot } from './slots';
 import { useActive, type Change, type Queue, type Space } from './data';
 export { Loading, Pending } from './loading';
 
 /** The page's primary action, shown beside its title while the section is active. */
 export function PageActions({ children }: { children: ReactNode }) {
   const active = useActive();
-  const [target, setTarget] = useState<HTMLElement | null>(null);
-  useEffect(() => setTarget(active ? document.getElementById('page-actions') : null), [active]);
-  return target ? createPortal(children, target) : null;
+  const target = useSlot('page-actions');
+  return active && target ? createPortal(children, target) : null;
+}
+/** The page's own heading: in the top bar where there is room for it, and otherwise where it stands. */
+export function PageHeading({ children }: { children: ReactNode }) {
+  const active = useActive();
+  const target = useSlot('page-heading');
+  return active && target ? createPortal(children, target) : children;
 }
 export function Empty({ children }: { children: ReactNode }) {
   return <p className="row muted">{children}</p>;

@@ -1,5 +1,5 @@
 import { openFolder } from './documents-mock';
-import { filePage, signIn, v2Menu } from './support';
+import { filePage, newItem, openNew, signIn, v2Menu } from './support';
 import { test, expect } from '@playwright/test';
 
 test('Document spaces, keyboard and refusal', async ({ page }, info) => {
@@ -271,7 +271,8 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
     await page.getByRole('button', { name: button, exact: true }).click();
     await page.getByRole('menuitem', { name: item, exact: true }).click();
   };
-  await choose('New', 'New folder');
+  await openNew(page);
+  await newItem(page, 'New folder').click();
   await page.getByRole('dialog', { name: 'New folder' }).getByLabel('Folder name').fill(folder);
   await page.getByRole('button', { name: 'Create folder' }).click();
   await openFolder(page.getByRole('link', { name: folder, exact: true }));
@@ -499,8 +500,7 @@ test('A subfolder writer can open trash without root write access', async ({ pag
   await page.goto('/v2/documents?space=home&folder=root');
   await page.getByRole('button', { name: 'Actions for Home' }).click();
   await page.getByRole('menuitem', { name: 'View trash' }).click();
-  await expect(page.getByText('New folder')).toHaveCount(0);
-  await expect(page.getByText('Upload files')).toHaveCount(0);
+  await expect(page.locator('#page').getByText(/^(New folder|Upload files)$/)).toHaveCount(0);
   await page.getByText('Restore', { exact: true }).click();
   await expect(page.getByText('No trashed files')).toBeVisible();
   expect(restored).toBe(true);

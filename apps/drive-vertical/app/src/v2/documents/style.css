@@ -153,6 +153,48 @@ section.documents {
   border: 0;
 }
 
+/* The folder's heading in the top bar: the way up, the name and its menu on one line. */
+.bar-heading > .documents,
+.bar-heading .docs-head {
+  flex: 1;
+  min-width: 0;
+}
+.bar-heading .documents .docs-head {
+  flex-wrap: nowrap;
+  padding-top: 0;
+}
+.bar-heading .documents .docs-head h1 {
+  display: block;
+  flex: 0 1 auto;
+  min-height: 0;
+  font-size: 1.6rem;
+  font-weight: var(--wa-font-weight-heading);
+}
+/* The heading is in the top bar there, so the list needs its own air above. */
+@media (min-width: 941px) {
+  .page .documents .dropzone {
+    padding-top: var(--wa-space-l);
+    box-sizing: border-box;
+  }
+}
+.bar-heading .documents .path {
+  flex: 0 3 auto;
+  /* The arrow, the menu and the start of the nearest folder's name. */
+  min-width: 8.75rem;
+}
+.bar-heading .documents .path ol {
+  flex-wrap: nowrap;
+}
+.bar-heading .documents .path li {
+  min-width: 0;
+}
+/* The nearest folder gives way first, then the name. */
+.bar-heading .documents .path li:has(wa-button) {
+  flex: none;
+}
+.bar-heading .documents .docs-head > :not(.path, h1) {
+  flex: none;
+}
 /* The way up on a row of its own, then the folder's name, its menu, and New at the end. */
 .documents .docs-head {
   display: flex;
@@ -227,7 +269,7 @@ section.documents {
   padding-inline: var(--wa-space-xs);
   color: var(--wa-color-text-quiet);
 }
-.documents .path :is(li a, li button) {
+.documents .path li a {
   max-width: 16rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -236,18 +278,13 @@ section.documents {
   color: var(--wa-color-text-normal);
   text-decoration: none;
 }
-.documents .path li button {
-  border: 0;
-  background: none;
-  font: inherit;
-  cursor: pointer;
+.documents .path li wa-button::part(base) {
+  height: 1.75rem;
+  min-height: 0;
   padding-inline: var(--wa-space-2xs);
 }
-.documents .path :is(li a, li button):hover {
+.documents .path li a:hover {
   text-decoration: underline;
-}
-.documents .new-menu {
-  margin-inline-start: auto;
 }
 .documents .file-actions {
   display: flex;
@@ -356,7 +393,7 @@ section.documents {
 /* Below the list, so it never pushes the rows a person is picking. */
 .documents .selection-bar {
   position: sticky;
-  bottom: 16px;
+  bottom: calc(16px + var(--canopy-bottom));
   z-index: 7;
   display: flex;
   flex-wrap: wrap;
@@ -425,14 +462,8 @@ section.documents {
   align-content: start;
   gap: var(--wa-space-s);
   /* To the bottom of the window, so the empty area under a short list takes drops too. It reaches into the 96px the page keeps below; the margin takes that back, so nothing scrolls. */
-  min-height: calc(100dvh - 24px);
+  min-height: calc(100dvh - 24px - var(--canopy-top) - var(--canopy-bottom));
   margin-bottom: -72px;
-}
-@media (max-width: 940px) {
-  /* Less the phone's top bar. */
-  .documents .dropzone {
-    min-height: calc(100dvh - 24px - 60px);
-  }
 }
 .documents .drop-notice {
   display: flex;
@@ -477,7 +508,7 @@ section.documents {
 .documents .upload-panel {
   position: fixed;
   right: calc(16px + var(--doc-w, 0px));
-  bottom: 16px;
+  bottom: calc(16px + var(--canopy-corner));
   z-index: 6;
   box-sizing: border-box;
   width: min(24rem, calc(100vw - 32px));
@@ -512,7 +543,7 @@ section.documents {
   .documents .upload-panel {
     right: 8px;
     left: 8px;
-    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(8px + var(--canopy-corner));
     width: auto;
   }
   .documents .docs-head {

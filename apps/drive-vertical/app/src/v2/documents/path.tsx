@@ -1,14 +1,14 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { reads, useRead, type Space } from '../data';
 import { recall, remember } from './known';
 import { Link } from './link';
+import { Menu } from './menu';
+import { navigate } from '../route';
 import { base, url } from './links';
 
 type Level = { name: string; href: string };
-/** Longer than this, a path shows where it starts and where it ends, and the middle on demand. */
-const MOST = 4;
 
 /** Reads from a folder up to the top. `whole` is false while what is above the levels given is not known yet. */
 function Walk({
@@ -43,11 +43,10 @@ function Walk({
 }
 
 function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
-  const [all, showAll] = useState(false);
-  // Documents and the space are always known; what may be missing comes after them.
-  const gap = whole ? -1 : Math.min(2, levels.length);
-  const hidden = !all && levels.length > MOST;
-  const shown = hidden ? [...levels.slice(0, 2), null, ...levels.slice(-2)] : levels;
+  // The nearest folder is written out and the rest is in a menu: they share a line with the name.
+  // While what is right above is not known yet, there is only the menu.
+  const above = whole ? levels.slice(0, -1) : levels;
+  const nearest = whole ? levels[levels.length - 1]! : null;
   // While the folder above is not known, the step up is to the nearest one that is.
   const up = levels[levels.length - 1]!;
   return (
@@ -58,21 +57,23 @@ function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
       </Link>
       <nav aria-label="Breadcrumb">
         <ol>
-          {shown.map((level, i) => (
-            <Fragment key={level ? level.href : 'between'}>
-              {i === gap && <li aria-hidden>…</li>}
-              <li>
-                {level ? (
-                  <Link href={level.href}>{level.name}</Link>
-                ) : (
-                  <button type="button" aria-label="Show all folders" onClick={() => showAll(true)}>
-                    …
-                  </button>
-                )}
-              </li>
-            </Fragment>
-          ))}
-          {gap === levels.length && <li aria-hidden>…</li>}
+          {above.length > 0 && (
+            <li>
+              <Menu
+                items={above.map(({ name, href }) => ({ value: href, label: name }))}
+                appearance="plain"
+                placement="bottom-start"
+                onSelect={(href) => navigate(href)}
+              >
+                …<span className="sr-only">Folders above</span>
+              </Menu>
+            </li>
+          )}
+          {nearest && (
+            <li>
+              <Link href={nearest.href}>{nearest.name}</Link>
+            </li>
+          )}
         </ol>
       </nav>
     </div>
@@ -80,7 +81,7 @@ function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
 }
 
 /**
- * The way up, on a row of its own: every level a link, and one step up. `upTo` is the nearest folder
+ * The way up: one step, the nearest folder, and a menu of what is above it. `upTo` is the nearest folder
  * above what is shown: null at the top of a space, and absent while that is not known yet.
  */
 export function Path({ space, upTo }: { space: Space; upTo?: string | null }) {

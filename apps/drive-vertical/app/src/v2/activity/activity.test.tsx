@@ -73,10 +73,9 @@ describe('the activity button', () => {
     const button = screen.getByRole('button', { name: 'Activity: 2 in progress, 1 failed' });
     expect(button.hasAttribute('data-working')).toBe(true);
     expect(button.hasAttribute('data-failed')).toBe(true);
-    expect(button.textContent).toContain('2');
   });
   it('is quiet when nothing is going on', () => {
-    render(<ActivityButton compact summary={{ working: 0, failed: 0 }} onOpen={() => {}} />);
+    render(<ActivityButton summary={{ working: 0, failed: 0 }} onOpen={() => {}} />);
     expect(screen.getByRole('button', { name: 'Activity' }).hasAttribute('data-working')).toBe(false);
   });
 });

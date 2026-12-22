@@ -58,7 +58,6 @@ test('light, dark and match device are in the account menu and are kept', async 
   await signIn(page);
   await page.goto('/v2/tasks');
   await expect(page.locator('sub-user-menu')).toHaveCount(1);
-  await v2Menu(page);
   const pick = async (name: string) => {
     await page.locator('sub-user-menu').locator('visible=true').getByRole('button').first().click();
     await page.getByRole('menuitemcheckbox', { name, exact: true }).click();
@@ -69,11 +68,9 @@ test('light, dark and match device are in the account menu and are kept', async 
   await expect(page.locator('html')).toHaveClass(/wa-dark/);
   // The frame is the signed-in one once it has an account menu.
   await expect(page.locator('sub-user-menu')).toHaveCount(1);
-  await v2Menu(page);
   await pick('Light');
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
   await page.emulateMedia({ colorScheme: 'dark' });
-  await v2Menu(page);
   await pick('Match device');
   await expect(page.locator('html')).toHaveClass(/wa-dark/);
   await page.emulateMedia({ colorScheme: 'light' });
