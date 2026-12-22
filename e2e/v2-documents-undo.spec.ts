@@ -159,7 +159,6 @@ test.describe('One file is deleted at once, with Undo', () => {
     const { log } = await start(page);
     await open(page);
     await link(page, 'Budget.xlsx').click();
-    await panel(page).getByRole('group', { name: 'Document sections' }).getByRole('button', { name: 'Details', exact: true }).click();
     await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
     await choose(page, 'Delete');
     await expect(panel(page)).toHaveCount(0);

@@ -400,9 +400,8 @@ test('a file that failed to reach any source can be sent again', async ({ page }
 const panel = (page: Page) => page.getByRole('complementary', { name: 'Document' });
 const tab = (page: Page, name: string) =>
   panel(page).getByRole('group', { name: 'Document sections' }).getByRole('button', { name, exact: true });
-/** The Details tab's own menu. The list beside it says the same things, so all of this is looked for in the panel. */
+/** The panel's own menu. The list beside it says the same things, so all of this is looked for in the panel. */
 async function inPanel(page: Page, action: string) {
-  await tab(page, 'Details').click();
   await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
   await choose(page, action);
 }
@@ -464,7 +463,7 @@ test.describe('In the panel beside the list', () => {
     return { mock, log };
   };
   const comment = async (page: Page, text: string) => {
-    await tab(page, 'Comments').click();
+    await tab(page, 'History').click();
     await panel(page).getByRole('textbox').fill(text);
   };
 
@@ -480,7 +479,7 @@ test.describe('In the panel beside the list', () => {
     mock.changes = [];
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Plan.xlsx');
     await expect(corner(page)).toContainText('Renamed “Budget.xlsx” to “Plan.xlsx” on the storage.');
-    await tab(page, 'Comments').click();
+    await tab(page, 'History').click();
     await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
     expect(log.writes).toEqual(['PATCH /api/files/f4 {"name":"Plan.xlsx"}']);
   });
@@ -499,7 +498,7 @@ test.describe('In the panel beside the list', () => {
     await expect(corner(page)).toContainText('Moved “Budget.xlsx” on the storage.');
     if (!phone(page)) await expect(row(page, 'Budget.xlsx')).toHaveCount(0);
     await expect(panel(page).getByRole('heading', { level: 2 })).toHaveText('Budget.xlsx');
-    await tab(page, 'Comments').click();
+    await tab(page, 'History').click();
     await expect(panel(page).getByRole('textbox')).toHaveValue('Half a thought');
   });
 
@@ -536,8 +535,8 @@ test('the file’s own page also keeps text that was never saved', async ({ page
   const mock: Mock = { source: storage, files: { docs: sampleFiles }, changes: [] };
   await mockDrive(page, mock);
   await page.goto('/v2/documents?space=home&file=f4');
-  await page.locator('summary', { hasText: 'Comments' }).click();
-  await page.getByRole('textbox').last().fill('Ask about the second line');
+  await page.getByRole('button', { name: 'History', exact: true }).click();
+  await page.getByLabel('New comment').fill('Ask about the second line');
   await page.getByRole('button', { name: 'Actions', exact: true }).click();
   await choose(page, 'Delete');
   mock.changes = [change({ op: 'delete', name: 'Budget.xlsx', entityId: 'f4' })];

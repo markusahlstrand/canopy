@@ -24,7 +24,7 @@
 }
 .doc-head {
   display: grid;
-  gap: var(--wa-space-xs);
+  gap: 4px;
   padding: var(--wa-space-s) var(--wa-space-m);
   border-bottom: 1px solid var(--wa-color-surface-border);
   background: var(--wa-color-surface-default);
@@ -49,47 +49,52 @@
 .doc-title h2:focus-visible {
   outline: 0;
 }
-.doc-title small {
-  color: var(--wa-color-text-quiet);
-}
+
 .doc-window {
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--wa-space-2xs);
+  margin: -4px -6px 0 0;
 }
-.doc-size {
-  display: inline-grid;
-  place-items: center;
-  width: var(--canopy-touch, 2.25rem);
-  height: var(--canopy-touch, 2.25rem);
-  padding: 0;
-  border: 0;
-  border-radius: var(--wa-border-radius-m);
-  background: none;
-  color: var(--wa-color-text-quiet);
-  cursor: pointer;
+/* What is under way at the source: said whichever part is shown. */
+.doc-status {
+  display: grid;
+  gap: var(--wa-space-xs);
+  padding: var(--wa-space-s) var(--wa-space-m);
+  border-bottom: 1px solid var(--wa-color-surface-border);
 }
-.doc-size:hover {
-  background: var(--wa-color-neutral-fill-normal);
-  color: var(--wa-color-text-normal);
+.doc-status:not(:has(p, button, wa-button, wa-callout, [role='alert'])) {
+  display: none;
 }
-/* One line, whatever the width: the theme's tab bar has room around it that a header does not. */
-.doc-head .doc-tabs {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  margin-block: 0;
-  gap: 2px;
+.doc-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
 }
-.doc-head .doc-tabs > button {
-  flex: none;
-  padding-inline: 9px;
+.doc-side {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+.doc-side[hidden] {
+  display: none;
+}
+/* The desk the page lies on. */
+.doc-preview {
+  min-width: 0;
+  background: var(--wa-color-surface-lowered);
 }
 .doc-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: var(--wa-space-xs) var(--wa-space-m);
+  gap: 0 var(--wa-space-m);
+  min-height: var(--canopy-touch);
+}
+.doc-panel .doc-about {
+  flex: 1 1 8rem;
+  min-width: 0;
 }
 .doc-steps {
   display: flex;
@@ -176,8 +181,16 @@
   visibility: visible;
   right: 16px;
 }
-/* Text and forms stay at a width that can be read; a viewer takes it all. */
-.split[data-full] .doc-body > :not(.preview) {
+/* Over the whole page: the document, and the rest beside it. */
+.split[data-full] .doc-side {
+  flex: 0 0 23.25rem;
+  border-left: 1px solid var(--wa-color-surface-border);
+}
+.split[data-full] .doc-side > .segments {
+  margin: 14px 16px 0;
+}
+/* Text stays at a width that can be read; a viewer takes it all. */
+.split[data-full] .doc-preview > :not(.preview) {
   box-sizing: border-box;
   width: 100%;
   max-width: 56rem;
@@ -198,6 +211,11 @@
   min-height: 60vh;
 }
 .doc-panel .doc-body pre {
+  margin: 0;
+  padding: var(--wa-space-m);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  box-shadow: var(--wa-shadow-s);
   max-height: none;
   overflow: visible;
 }
@@ -253,7 +271,7 @@
     border-left: 0;
   }
   .doc-resize,
-  .doc-size {
+  .doc-panel .doc-size {
     display: none;
   }
   .doc-head {

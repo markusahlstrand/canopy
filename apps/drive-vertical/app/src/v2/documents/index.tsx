@@ -4,7 +4,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource, NameModeContext, useNameMode, type NameMode } from '../../names';
 import { readViewPreferences, watchViewPreferences } from '../../view-preferences';
-import { FileView } from './file';
+import { DownloadLink, FileMenu, FileView } from './file';
 import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
 import { navigate, useRoute } from '../route';
@@ -67,7 +67,7 @@ export function Row({ space, file }: { space: Space; file: File }) {
     </div>
   );
 }
-/** A folder's heading. In the top bar it is outside the section, so it brings the section's name for its styles. */
+/** A folder's heading, or a document's. In the top bar it is outside the section, so it brings the section's name for its styles. */
 function Head({ children }: { children: ReactNode }) {
   return (
     <PageHeading>
@@ -188,20 +188,19 @@ function Placeholder({ space, id }: { space: Space; id: string }) {
 }
 function Open({ space, id }: { space: Space; id: string }) {
   const { data, error, loading } = useRead(space, reads.getFile({ fileId: id }));
+  const mode = useNameMode();
   return (
     <>
-      <Path space={space} upTo={data?.file.folder_id} />
+      <Head>
+        <Path space={space} upTo={data?.file.folder_id} />
+        <h1>{data ? (mode === 'original' ? originalName(data.file) : betterName(data.file)) : loading ? '\u00a0' : 'Document'}</h1>
+        {data && <DownloadLink space={space} {...data} />}
+        {data && <FileMenu space={space} {...data} canWrite={data.canWrite && !error} />}
+      </Head>
       {loading && <Loading as="detail">Loading document…</Loading>}
       <ReadError space={space} error={error} name="File" />
       {!data && !loading && <UnsavedText space={space} id={id} />}
-      {data && (
-        <>
-          <h2>
-            <Names file={data.file} />
-          </h2>
-          <FileView space={space} {...data} canWrite={data.canWrite && !error} />
-        </>
-      )}
+      {data && <FileView space={space} {...data} canWrite={data.canWrite && !error} />}
     </>
   );
 }

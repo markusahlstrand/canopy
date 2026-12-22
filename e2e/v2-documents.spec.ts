@@ -1,6 +1,9 @@
 import { openFolder } from './documents-mock';
 import { filePage, newItem, openNew, signIn, v2Menu } from './support';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
+
+/** Beside the preview on a document's own page. */
+const side = (page: Page, name: 'About' | 'History') => page.getByRole('group', { name: 'Document sections' }).getByRole('button', { name, exact: true });
 
 test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   const sites = [
@@ -230,9 +233,8 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
   await page.locator('.places').getByText('Acceptance Drive').click();
   await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.getByText('Pencil and ink')).toBeVisible();
-  await page.getByText('Versions', { exact: true }).click();
-  await expect(page.getByText(/Current ·/)).toBeVisible();
-  await page.getByText('Comments', { exact: true }).click();
+  await side(page, 'History').click();
+  await expect(page.getByText('Current', { exact: true })).toBeVisible();
   const editor = page.getByLabel('New comment');
   await editor.fill('Please check the cover');
   await page.route(
@@ -241,23 +243,22 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
       r.request().method() === 'POST' ? r.fulfill({ status: 403, json: { detail: 'Comment refused' } }) : r.continue(),
     { times: 1 },
   );
-  await page.getByText('Post comment').click();
+  await page.getByRole('button', { name: 'Post comment' }).click();
   await expect(page.getByRole('alert')).toContainText('Comment refused');
   await expect(editor).toHaveValue('Please check the cover');
-  await page.getByText('Details', { exact: true }).click();
-  await page.getByText('Edit details', { exact: true }).click();
+  await side(page, 'About').click();
+  await page.getByText('Add a description', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Description', exact: true }).fill('Draft description');
   await page.getByRole('link', { name: 'Up to Acceptance Drive' }).click();
   await filePage(page.getByRole('link', { name: new RegExp(name) }));
-  await page.getByText('Details', { exact: true }).click();
   await expect(page.getByRole('textbox', { name: 'Description', exact: true })).toHaveValue('Draft description');
   await page.getByText('Cancel', { exact: true }).click();
-  await page.getByText('Comments', { exact: true }).click();
+  await side(page, 'History').click();
   await expect(editor).toHaveValue('Please check the cover');
   await editor.fill('Check the title');
-  await page.getByText('Post comment').click();
+  await page.getByRole('button', { name: 'Post comment' }).click();
   await expect(editor).toHaveValue('');
-  await expect(page.locator('.documents .row').filter({ hasText: 'Check the title' })).toBeVisible();
+  await expect(page.locator('.history li').filter({ hasText: 'Check the title' })).toBeVisible();
 });
 
 test('Create, upload, rename, trash and restore in a writable space', async ({ page }, info) => {
@@ -370,7 +371,7 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
                 ...(state === 'waiting' ? { signIn: {}, waiting: 1 } : {}),
               },
               'drive/get-file': {
-                file: { id: 'ink', name: 'Ink.pdf', folder_id: 'docs' },
+                file: { id: 'ink', name: 'Ink.pdf', folder_id: 'docs', updated_at: '2026-03-16T09:00:00Z' },
                 canWrite: true,
                 version: null,
               },
@@ -457,7 +458,7 @@ test('Keep and restore a version, then move to an explicit destination', async (
   await page.locator('.places').getByText('Acceptance Drive').click();
   await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.getByText('Second draft')).toBeVisible();
-  await page.getByText('Versions', { exact: true }).click();
+  await side(page, 'History').click();
   await page.getByText('Keep', { exact: true }).last().click();
   await expect(page.getByText('Stop keeping')).toBeVisible();
   page.once('dialog', (d) => d.accept());
@@ -539,7 +540,7 @@ test('Reader comments retain the pending post and retry identity across navigati
               'drive/get-folder': { id: 'root', canWrite: false, name: 'Home', path: '' },
               'drive/get-source': { source: null },
               'drive/get-file': {
-                file: { id: 'paper', folder_id: 'root', name: 'Paper.txt' },
+                file: { id: 'paper', folder_id: 'root', name: 'Paper.txt', updated_at: '2026-03-16T09:00:00Z' },
                 canWrite: false,
                 version: null,
               },
@@ -547,8 +548,8 @@ test('Reader comments retain the pending post and retry identity across navigati
               'drive/file-graph': { claims: [] },
               'drive/file-tasks': { tasks: [] },
               'drive/list-comments': [
-                { id: 'other', created_at: '2026-03-16', body: 'Hello', canDelete: false },
-                ...(posted ? [{ id: 'mine', created_at: '2026-03-17', body: 'Hello back', canDelete: true }] : []),
+                { id: 'other', authorLabel: 'Bo Reed', created_at: '2026-03-16', body: 'Hello', canDelete: false },
+                ...(posted ? [{ id: 'mine', authorLabel: 'Ada Green', created_at: '2026-03-17', body: 'Hello back', canDelete: true }] : []),
               ],
             };
             return { id, result: results[operation] ?? [] };
@@ -557,21 +558,21 @@ test('Reader comments retain the pending post and retry identity across navigati
     }),
   );
   await page.goto('/v2/documents?space=home&file=paper');
-  await page.getByText('Comments', { exact: true }).click();
+  await side(page, 'History').click();
   await page.getByLabel('New comment').fill('Hello back');
-  await page.getByText('Post comment').click();
+  await page.getByRole('button', { name: 'Post comment' }).click();
   await expect.poll(() => keys.length).toBe(1);
   await page.getByRole('link', { name: 'Up to Home' }).click();
   await page.goBack();
-  await page.getByText('Comments', { exact: true }).click();
+  await side(page, 'History').click();
   await expect(page.getByLabel('New comment')).toBeDisabled();
   release();
   await expect(page.getByRole('alert')).toContainText('Try again');
-  await page.getByText('Post comment').click();
+  await page.getByRole('button', { name: 'Post comment' }).click();
   await expect(page.getByLabel('New comment')).toHaveValue('');
   expect(keys[0]).toBeTruthy();
   expect(keys).toEqual([keys[0], keys[0]]);
-  const remove = page.getByText('Delete', { exact: true });
+  const remove = page.getByRole('button', { name: 'Delete comment' });
   await expect(remove).toHaveCount(1);
   page.once('dialog', (d) => d.accept());
   await remove.click();

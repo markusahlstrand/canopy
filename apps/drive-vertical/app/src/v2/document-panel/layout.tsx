@@ -1,22 +1,14 @@
-import { lazy, Suspense, useEffect, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, type CSSProperties, type ReactNode } from 'react';
 import { PREVIEW_WIDTH_VAR, clampPreviewWidth, usePreviewWidth } from '../../preview-resize';
 import { Loading } from '../loading';
 import { PageGuard } from '../page-guard';
 import { fetched } from '../../updated';
 import { useDocPanel } from './context';
+import { useNarrow } from './narrow';
 import './panel.css';
 
 // The panel's code (the viewers, the preview) is fetched when the first document is opened.
 const Panel = lazy(fetched(() => import('./panel')));
-
-/** Below this width there is no room beside the list, and the panel covers the screen instead. */
-const NARROW = '(max-width: 1099px)';
-const watch = (notify: () => void) => {
-  const query = matchMedia(NARROW);
-  query.addEventListener('change', notify);
-  return () => query.removeEventListener('change', notify);
-};
-const narrow = () => matchMedia(NARROW).matches;
 
 /**
  * The page with the document panel beside it. Wide: the page keeps its place and its width gives way,
@@ -27,7 +19,7 @@ export function PanelLayout({ children }: { children: ReactNode }) {
   const panel = useDocPanel();
   const open = !!panel?.target;
   const [width] = usePreviewWidth();
-  const small = useSyncExternalStore(watch, narrow);
+  const small = useNarrow();
   const covering = small && open;
   useEffect(() => {
     document.documentElement.classList.toggle('doc-cover', covering);

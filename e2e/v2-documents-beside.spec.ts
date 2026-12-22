@@ -108,25 +108,23 @@ test('expanding takes the whole page, docking brings the list back, and the choi
   await expect.poll(async () => (await panel(page).boundingBox())!.width).toBe(narrow);
 });
 
-test('details are a tab away, and unsaved text outlives swapping, resizing and closing', async ({ page }, info) => {
+test('what is known about a document and its history are a tab away, and unsaved text outlives swapping, resizing and closing', async ({ page }, info) => {
   await mockDrive(page, list);
   await open(page);
   await link(page, 'Budget.xlsx').click();
   await expect(panel(page)).toContainText('Notes for Budget.xlsx');
-  await tab(page, 'Details').click();
+  await tab(page, 'About').click();
   await expect(panel(page)).toContainText('Quote for the kitchen roof');
-  await expect(panel(page)).toContainText('House · Roof');
-  await expect(panel(page)).toContainText('Category · Invoice (AI)');
-  await expect(panel(page)).toContainText('Call the roofer');
-  await expect(panel(page).getByText('Who has access?')).toBeVisible();
-  await shots(page, 'details', info);
-  await panel(page).getByRole('button', { name: 'Edit details' }).click();
-  await panel(page).getByLabel('Description').fill('Half a thought');
-  await tab(page, 'Facts').click();
+  await expect(panel(page).getByRole('list').getByRole('listitem').filter({ hasText: /^(House|Roof)$/ })).toHaveCount(2);
+  await expect(panel(page)).toContainText('CategoryInvoice (AI)');
   await expect(panel(page)).toContainText('INV-114');
-  await tab(page, 'Versions').click();
-  await expect(panel(page)).toContainText('Current ·');
-  await tab(page, 'Comments').click();
+  await expect(panel(page)).toContainText('Call the roofer');
+  await expect(panel(page).locator('summary', { hasText: 'Who has access?' })).toBeVisible();
+  await shots(page, 'about', info);
+  await panel(page).getByRole('button', { name: 'Edit description' }).click();
+  await panel(page).getByRole('textbox', { name: 'Description' }).fill('Half a thought');
+  await tab(page, 'History').click();
+  await expect(panel(page)).toContainText('Current');
   await expect(panel(page)).toContainText('Looks right to me.');
   await panel(page).getByLabel('New comment').fill('Ask about the gutter');
 
@@ -137,7 +135,7 @@ test('details are a tab away, and unsaved text outlives swapping, resizing and c
     await link(page, 'Winter reading').click();
     // Another document starts on its preview, with nothing of this one's text.
     await expect(tab(page, 'Preview')).toHaveAttribute('aria-pressed', 'true');
-    await tab(page, 'Comments').click();
+    await tab(page, 'History').click();
     await expect(panel(page).getByLabel('New comment')).toHaveValue('');
     // Going back to the first starts on its preview too.
     await link(page, 'Budget.xlsx').click();
@@ -145,10 +143,10 @@ test('details are a tab away, and unsaved text outlives swapping, resizing and c
   }
   await panel(page).getByRole('button', { name: 'Close' }).click();
   await link(page, 'Budget.xlsx').click();
-  await tab(page, 'Comments').click();
+  await tab(page, 'History').click();
   await expect(panel(page).getByLabel('New comment')).toHaveValue('Ask about the gutter');
-  await tab(page, 'Details').click();
-  await expect(panel(page).getByLabel('Description')).toHaveValue('Half a thought');
+  await tab(page, 'About').click();
+  await expect(panel(page).getByRole('textbox', { name: 'Description' })).toHaveValue('Half a thought');
 });
 
 test('Enter opens, Escape closes, focus returns to the row, and a modified click opens a tab', async ({ page, context }, info) => {
@@ -205,10 +203,12 @@ test('a connected space opens beside the list the same way', async ({ page }) =>
   await open(page);
   await link(page, 'Budget.xlsx').click();
   await expect(panel(page)).toContainText('Notes for Budget.xlsx');
-  await tab(page, 'Details').click();
+  await tab(page, 'About').click();
   // Where the files come from is in Connections, not beside the document.
   await expect(panel(page)).not.toContainText('studio@example.com');
-  await expect(panel(page).getByRole('button', { name: 'Actions', exact: true })).toHaveCount(0);
+  // Nothing can be changed there yet, but who may open it can be seen.
+  await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
+  await expect(page.getByRole('menuitem').filter({ visible: true })).toHaveText(['Who has access?']);
 });
 
 test('with several rows ticked, Escape on a checkbox clears them before it closes the panel', async ({ page }, info) => {
@@ -232,7 +232,6 @@ test('with several rows ticked, Escape on a checkbox clears them before it close
 test.describe('Trash from the panel', () => {
   const trash = async (page: Page) => {
     await link(page, 'Budget.xlsx').click();
-    await tab(page, 'Details').click();
     await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Move to trash' }).click();
     await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
@@ -267,7 +266,6 @@ test.describe('Trash from the panel', () => {
     await open(page);
     const choose = async (file: string, item: string) => {
       await link(page, file).click();
-      await tab(page, 'Details').click();
       await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
       await page.getByRole('menuitem', { name: item }).click();
     };
@@ -293,4 +291,61 @@ test.describe('Trash from the panel', () => {
     await expect(page.locator('.corner-note', { hasText: 'was not moved to trash' })).toContainText('You may not change this');
     await expect(link(page, 'Budget.xlsx')).toBeVisible();
   });
+});
+
+test('tags are saved one by one, and a description being written goes on', async ({ page }) => {
+  await mockDrive(page, list);
+  const sent: { description: string; labels: string[]; expectedRevision: number }[] = [];
+  let details = { description: 'Quote for the kitchen roof, spring.', labels: ['House', 'Roof'], revision: 0, canWrite: true };
+  let refuse = false;
+  await page.route('**/api/files/f4/details', (r) => {
+    if (r.request().method() === 'GET') return r.fallback();
+    if (refuse) return r.fulfill({ status: 409, json: { detail: 'Someone else changed it' } });
+    const body = r.request().postDataJSON();
+    sent.push(body);
+    details = { ...details, description: body.description, labels: body.labels, revision: details.revision + 1 };
+    return r.fulfill({ json: { fileId: 'f4', ...details } });
+  });
+  await open(page);
+  await link(page, 'Budget.xlsx').click();
+  await tab(page, 'About').click();
+  await panel(page).getByRole('button', { name: 'Edit description' }).click();
+  await panel(page).getByRole('textbox', { name: 'Description' }).fill('Half a thought');
+  await panel(page).getByRole('button', { name: 'Add a tag' }).click();
+  const field = panel(page).getByRole('textbox', { name: 'New tag' });
+  await expect(field).toBeFocused();
+  await field.fill('Kitchen');
+  await field.press('Enter');
+  await expect.poll(() => sent.length).toBe(1);
+  // The text being written is not sent with it.
+  expect(sent[0]).toMatchObject({ labels: ['House', 'Roof', 'Kitchen'], description: 'Quote for the kitchen roof, spring.', expectedRevision: 0 });
+  await expect(field).toHaveValue('');
+  // Escape leaves the field, not the document.
+  await field.press('Escape');
+  await expect(field).toHaveCount(0);
+  await expect(panel(page)).toBeVisible();
+  await expect(panel(page).getByRole('button', { name: 'Add a tag' })).toBeFocused();
+  await expect(panel(page).getByRole('textbox', { name: 'Description' })).toHaveValue('Half a thought');
+  await expect(panel(page).getByText('Changed elsewhere')).toHaveCount(0);
+
+  refuse = true;
+  await panel(page).getByRole('button', { name: 'Remove tag Roof' }).click();
+  await expect(panel(page).getByRole('alert')).toContainText('Someone else changed it');
+  await expect(panel(page).getByRole('button', { name: 'Remove tag Roof' })).toBeVisible();
+});
+
+test('over the whole page the document has what is known about it beside it', async ({ page }, info) => {
+  test.skip(phone(info), 'A phone has one thing at a time');
+  await mockDrive(page, list);
+  await open(page);
+  await link(page, 'Budget.xlsx').click();
+  await panel(page).getByRole('button', { name: 'Open full screen' }).click();
+  await expect(panel(page)).toContainText('Notes for Budget.xlsx');
+  await expect(tab(page, 'Preview')).toHaveCount(0);
+  await expect(tab(page, 'About')).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel(page)).toContainText('Quote for the kitchen roof');
+  await tab(page, 'History').click();
+  await expect(panel(page)).toContainText('Looks right to me.');
+  await expect(panel(page).getByText('Notes for Budget.xlsx')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
 });

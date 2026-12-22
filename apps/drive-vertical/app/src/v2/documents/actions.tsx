@@ -457,16 +457,16 @@ export const changeItems = (can: Abilities, file: boolean, busy: boolean): MenuI
     ? [{ value: 'trash', label: trashLabel(can), icon: <Trash2 {...icon} />, disabled: busy }]
     : []),
 ];
-/** The file page's menu: rename, move and trash for a file in a space that takes writes. */
+/** A document's own menu: rename, move and trash where the space takes writes, and who may open it. */
 export function Actions({ space, item, can, busy }: Props & { busy: boolean }) {
   const dialog = useDialog();
-  const items = changeItems(can, true, busy);
-  if (!items.length) return null;
+  const items: MenuItem[] = [...changeItems(can, true, busy), { value: 'access', label: 'Who has access?', icon: <Users {...icon} /> }];
   return (
     <>
       <div className="file-actions">
-        <Menu items={items} placement="bottom-start" caret onSelect={(v, t) => dialog.open(v as Mode, t)}>
-          Actions
+        <Menu items={items} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
+          <MoreHorizontal {...icon} />
+          {sr('Actions')}
         </Menu>
       </div>
       <Dialogs space={space} item={item} can={can} mode={dialog.mode} close={dialog.close} />
