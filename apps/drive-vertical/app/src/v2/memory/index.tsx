@@ -10,6 +10,7 @@ import { Facts, Profile } from './facts';
 import { IdentifierMatches } from './matches';
 import { Corrections, RemoveEntity } from './corrections';
 import { Merge } from './merge';
+import { ContactLink } from './contact';
 import { Review } from './review';
 import { changes, useMemoryReview } from './model';
 import './style.css';
@@ -57,6 +58,7 @@ function Detail({ result, items, canMerge }: { result: DetailResult; items: Entr
         {entity.type} · {space.site.name}
         {entity.status === 'suggested' ? ' · Suggested' : ''}
       </small>
+      {!error && <ContactLink key={entity.id} space={space} entity={entity} />}
       {canMerge && !error && (
         <Merge
           key={JSON.stringify(['profile', space.site.slug, entity.id])}
