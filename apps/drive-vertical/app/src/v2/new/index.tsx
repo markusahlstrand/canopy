@@ -197,7 +197,7 @@ function Where({ what, spaces, start, onClose, onChoose }: { what: Waiting; spac
   const space = spaces.find((s) => s.site.slug === slug);
   const count = 'files' in what ? what.files.length : 0;
   return (
-    <dialog ref={box} aria-labelledby="where-title" onClose={onClose}>
+    <dialog ref={box} className="small" aria-labelledby="where-title" onClose={onClose}>
       <h2 id="where-title">{count ? `Upload ${count === 1 ? 'one file' : count + ' files'}` : 'New folder'}</h2>
       <wa-select label="Space" value={slug} onChange={(e) => setSlug((e.currentTarget as unknown as HTMLSelectElement).value)}>
         {spaces.map((s) => (
@@ -207,7 +207,7 @@ function Where({ what, spaces, start, onClose, onChoose }: { what: Waiting; spac
         ))}
       </wa-select>
       {count > 0 && <small>At the top of the space. To choose a folder, open it first.</small>}
-      <div className="tools">
+      <div className="dialog-actions">
         <wa-button onClick={onClose}>Cancel</wa-button>
         <wa-button variant="brand" disabled={!space} onClick={() => space && onChoose(space)}>
           {count ? 'Upload' : 'Continue'}

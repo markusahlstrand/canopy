@@ -153,7 +153,8 @@ test.describe('Limits are the source’s own, and shown first', () => {
       await expect(dialog(page)).toContainText(`A folder with up to 40 files and folders in it can be ${done} from here.`);
       await expect(dialog(page).getByRole('alert')).toContainText(`“Trips” holds 41, so it has to be ${done} on the storage itself.`);
       await expect(dialog(page).getByRole('button', { name: button })).toBeDisabled();
-      await dialog(page).getByRole('button', { name: 'Close' }).click();
+      await page.keyboard.press('Escape');
+      await expect(dialog(page)).toBeHidden();
     }
     expect(log.writes).toEqual([]);
   });

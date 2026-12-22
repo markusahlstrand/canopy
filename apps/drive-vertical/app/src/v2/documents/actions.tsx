@@ -4,7 +4,7 @@ import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
 import { ROOT_FOLDER_ID as root, versionContentUrl } from '../../api';
 import { reads, useActive, useRead, type Space } from '../data';
 import { showFolder, takeAsked } from '../new/target';
-import { Confirm, ReadError, SidePanel } from '../ui';
+import { Confirm, Modal, ReadError, SidePanel } from '../ui';
 import { useLeaveWarning } from '../unsaved';
 import { Pages } from './pages';
 import { useWrite } from './write';
@@ -159,26 +159,28 @@ export function Name({
     void run([title, name], (c) => save!(c, name), close);
   }
   return (
-    <SidePanel title={title} onClose={busy ? noop : close}>
-      <small>{where}</small>
+    <Modal title={title} small onClose={busy ? noop : close}>
       <form
-        className="editor"
+        className="name-form"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
       >
-        <label>
-          {label}
-          <input ref={input} disabled={busy} value={text} onChange={(e) => set(e.target.value)} />
-        </label>
+        <small>{where}</small>
+        <input ref={input} aria-label={label} placeholder={label} disabled={busy} value={text} onChange={(e) => set(e.target.value)} />
         {note}
-        <wa-button variant="brand" disabled={busy || stop || !text.trim()} onClick={submit}>
-          {confirm}
-        </wa-button>
+        <div className="dialog-actions">
+          <wa-button disabled={busy} onClick={close}>
+            Cancel
+          </wa-button>
+          <wa-button variant="brand" disabled={busy || stop || !text.trim()} onClick={submit}>
+            {confirm}
+          </wa-button>
+        </div>
       </form>
       {status}
-    </SidePanel>
+    </Modal>
   );
 }
 function Rename({ space, item, can, close }: Props & { close: () => void }) {
@@ -424,7 +426,7 @@ export function Dialogs({ space, item, can, mode, close }: Props & { mode: Mode;
       <Name
         space={space}
         title="New folder"
-        where={`${space.site.name} / ${'path' in item ? item.path : item.name}`}
+        where={'In ' + ('path' in item && item.path ? `${space.site.name} / ${item.path}` : space.site.name)}
         label="Folder name"
         initial=""
         confirm="Create folder"
