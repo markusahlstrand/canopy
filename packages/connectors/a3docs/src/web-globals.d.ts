@@ -8,7 +8,8 @@ declare class TextDecoder { decode(input: ArrayBuffer | Uint8Array): string }
 declare const crypto: {
   subtle: {
     digest(algorithm: string, data: Uint8Array): Promise<ArrayBuffer>;
-    importKey(format: 'raw', key: ArrayBuffer, algorithm: string, extractable: boolean, usages: string[]): Promise<AesKey>;
+    importKey(format: 'raw', key: ArrayBuffer | Uint8Array, algorithm: string, extractable: boolean, usages: string[]): Promise<AesKey>;
+    deriveBits(algorithm: { name: 'PBKDF2'; hash: string; salt: Uint8Array; iterations: number }, key: AesKey, length: number): Promise<ArrayBuffer>;
     encrypt(algorithm: AesGcm, key: AesKey, data: Uint8Array): Promise<ArrayBuffer>;
     decrypt(algorithm: AesGcm, key: AesKey, data: Uint8Array): Promise<ArrayBuffer>;
   };

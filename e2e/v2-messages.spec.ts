@@ -1,11 +1,10 @@
 import { test, expect, type Page } from '@playwright/test';
-import { v2Menu } from './support';
+import { connects, v2Menu } from './support';
 
-// Everything here is invented: accounts, repositories, messages and the token.
+// Everything here is invented: accounts, repositories, and messages.
 const INBOX = 'inbox-ada';
 /** A day this many days from now, as the platform writes an instant. */
 const inDays = (n: number) => new Date(Date.now() + n * 86_400_000 - 3_600_000).toISOString();
-const TOKEN = 'github_pat_synthetic_for_e2e_only_000';
 const sources = [
   { id: 's-home', connection_id: 'cn-home', channels: 12, private_channels: 9, shown_elsewhere: 0, provider: 'canopy.github', account_label: '@ada-example', receiver_name: 'Ada Green', state: 'active', threads: 1, messages: 3, last_landed_at: '2026-12-16T09:00:00Z', erased_at: null },
   { id: 's-work', connection_id: 'cn-work', channels: 3, private_channels: 3, shown_elsewhere: 0, provider: 'canopy.github', account_label: '@ada-at-work', receiver_name: 'Ada Green', state: 'active', threads: 1, messages: 1, last_landed_at: '2026-12-16T09:00:00Z', erased_at: null },
@@ -90,42 +89,47 @@ test('with no inbox yet, the Inbox points to Connections, where it is set up', a
   expect(made).toBe(true);
 });
 
-test('connecting GitHub in Connections sends the token and the window, and nothing else', async ({ page }) => {
-  await world(page, { slug: INBOX, ready: true }, []);
-  let sent: unknown;
-  await page.route('**/api/messages/github', (r) => {
-    if (r.request().method() !== 'POST') return r.fulfill({ json: { accounts: [] } });
-    sent = r.request().postDataJSON();
-    return r.fulfill({ json: { id: 's-home' } });
-  });
+test('connecting GitHub in Connections says what token to make, and asks for it in the platform\'s form', async ({ page }) => {
+  const mine: typeof sources = [];
+  await world(page, { slug: INBOX, ready: true }, mine);
+  const platform = await connects(page, '/messages');
   await page.goto('/v2/settings/connections');
   const github = connection(page, 'GitHub');
   await github.getByRole('button', { name: 'Connect GitHub' }).click();
-  await github.getByLabel('GitHub token').fill(TOKEN);
-  await github.getByRole('button', { name: 'Connect GitHub' }).click();
-  await expect.poll(() => sent).toEqual({ token: TOKEN, backfillDays: 90 });
+  await expect(github.locator('wa-input[type="password"]')).toHaveCount(0);
+  await github.getByRole('textbox', { name: /Resource owner/ }).fill('example-garden');
+  await github.getByRole('button', { name: 'Continue' }).click();
+  await expect(github.getByRole('link', { name: /Open the form/ })).toHaveAttribute('href', 'https://platform.example/connect-credential/r1');
+  expect(platform.started).toEqual([{ provider: 'canopy.github', backfillDays: 90, owner: 'example-garden' }]);
+  if (process.env.V2_SHOTS)
+    await github.screenshot({ path: process.env.V2_SHOTS + '/connections-github-form-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
+  // The other accounts are not in the way of it.
+  await expect(connection(page, 'Slack').getByRole('button', { name: 'Connect Slack' })).toBeVisible();
+  mine.push(sources[0]!);
+  platform.next({ state: 'done', sourceId: 's-home' });
+  await expect(github.getByText('@ada-example')).toBeVisible();
+  await expect(github.getByRole('button', { name: 'Connect another GitHub token' })).toBeVisible();
 });
 
-test('connecting Slack in Connections shows the read-only app to make, and sends both tokens and the window', async ({ page }) => {
+test('connecting Slack in Connections shows the read-only app to make, and says why it did not connect', async ({ page }) => {
   await world(page, { slug: INBOX, ready: true }, []);
-  let sent: unknown;
-  await page.route('**/api/messages/slack', (r) => {
-    sent = r.request().postDataJSON();
-    return r.fulfill({ json: { id: 's-slack' } });
-  });
+  const platform = await connects(page, '/messages');
   await page.goto('/v2/settings/connections');
   const slack = connection(page, 'Slack');
   await slack.getByRole('button', { name: 'Connect Slack' }).click();
   await expect(slack.locator('pre.manifest')).toContainText('channels:history');
   await expect(slack.locator('pre.manifest')).not.toContainText('chat:write');
-  await slack.getByLabel('Bot token (xoxb-…)').fill('xoxb-synthetic-bot-for-e2e');
-  await slack.getByLabel(/Your user token/).fill('xoxp-synthetic-user-for-e2e');
   // The manifest scrolls in its own box; the page does not grow sideways.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (process.env.V2_SHOTS)
     await slack.screenshot({ path: process.env.V2_SHOTS + '/connections-slack-' + test.info().project.name + '.png', animations: 'disabled', scale: 'css' });
-  await slack.getByRole('button', { name: 'Connect Slack' }).click();
-  await expect.poll(() => sent).toEqual({ botToken: 'xoxb-synthetic-bot-for-e2e', userToken: 'xoxp-synthetic-user-for-e2e', backfillDays: 90 });
+  await slack.getByRole('button', { name: 'Continue' }).click();
+  await expect(slack.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  expect(platform.started).toEqual([{ provider: 'canopy.slack', backfillDays: 90 }]);
+  platform.next({ state: 'failed', error: 'Slack Example is already connected.' });
+  await expect(slack.getByRole('alert')).toHaveText('Slack Example is already connected.');
+  await slack.getByRole('button', { name: 'Close' }).click();
+  await expect(slack.getByRole('button', { name: 'Connect Slack' })).toBeVisible();
 });
 
 test('Connections lists each provider\'s accounts apart, and the Inbox only links there', async ({ page }, info) => {
@@ -346,13 +350,7 @@ test('the form says one token per owner and the exact settings, and that a class
 test('a token close to its end is warned about, and replaced on its own row', async ({ page }) => {
   const github = [account('s-home', { owner: 'ada-example', expiresAt: inDays(200) }), account('s-work', { expiresAt: inDays(5) })];
   await world(page, { slug: INBOX, ready: true }, owned, threads, github);
-  let sent: unknown;
-  await page.route('**/api/messages/github', (r) => {
-    if (r.request().method() !== 'POST') return r.fulfill({ json: { accounts: github } });
-    sent = r.request().postDataJSON();
-    github[1] = account('s-work', { expiresAt: inDays(90) });
-    return r.fulfill({ json: { id: 's-work' } });
-  });
+  const platform = await connects(page, '/messages');
   await page.goto('/v2/settings/connections');
   const panel = connection(page, 'GitHub');
   await expect(panel.locator('wa-callout')).toHaveCount(1);
@@ -364,9 +362,11 @@ test('a token close to its end is warned about, and replaced on its own row', as
   await expect(form.getByText('for example-garden')).toBeVisible();
   await expect(form.getByText('reading goes on from where it stopped')).toBeVisible();
   expect(await fits(page)).toBeTruthy();
-  await form.getByLabel('GitHub token').fill(TOKEN);
-  await form.getByRole('button', { name: 'Replace token' }).click();
-  await expect.poll(() => sent).toEqual({ token: TOKEN, replaces: 's-work' });
+  await form.getByRole('button', { name: 'Continue' }).click();
+  await expect(panel.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  expect(platform.started).toEqual([{ provider: 'canopy.github', sourceId: 's-work' }]);
+  github[1] = account('s-work', { expiresAt: inDays(90) });
+  platform.next({ state: 'done', sourceId: 's-work' });
   await expect(panel.locator('wa-callout')).toHaveCount(0);
   await expect(form).toHaveCount(0);
 });
@@ -389,44 +389,6 @@ test('a token GitHub refuses is found out once, said on its row and replaceable 
   expect(checked).toBe(1);
   expect(await fits(page)).toBeTruthy();
   await shot(page, 'refused');
-});
-
-test('when GitHub does not say the owner, the person is asked, and nothing is replaced without a yes', async ({ page }) => {
-  await world(page, { slug: INBOX, ready: true }, owned, threads, [account('s-home', { owner: 'ada-example' }), account('s-work')]);
-  const sent: Record<string, unknown>[] = [];
-  await page.route('**/api/messages/github', (r) => {
-    if (r.request().method() !== 'POST') return r.fallback();
-    const body = r.request().postDataJSON();
-    sent.push(body);
-    return body.confirmed
-      ? r.fulfill({ json: { id: 's-work' } })
-      : r.fulfill({ status: 202, json: body.owner ? { ask: 'replace', sourceId: 's-work', label: '@ada-example · example-garden', owner: 'example-garden' } : { ask: 'owner', login: 'ada-example', owners: ['ada-example'], expected: null, reads: 'nothing' } });
-  });
-  await page.goto('/v2/settings/connections');
-  const panel = connection(page, 'GitHub');
-  await panel.getByRole('button', { name: 'Connect another GitHub token' }).click();
-  const form = panel.getByRole('form', { name: 'Connect GitHub' });
-  await form.getByLabel('GitHub token').fill(TOKEN);
-  await form.getByRole('button', { name: 'Connect GitHub' }).click();
-  await expect(form.getByText('GitHub does not say which owner this token is for')).toBeVisible();
-  await expect(form.getByText('the owner still has to approve it')).toBeVisible();
-  await expect(form.getByRole('button', { name: 'Connect GitHub' })).toBeDisabled();
-  await form.getByRole('combobox', { name: 'Resource owner' }).click();
-  await form.getByRole('option', { name: 'Another owner…' }).click();
-  await form.getByLabel("Owner's name on GitHub").fill('example-garden');
-  await shot(page, 'which-owner');
-  await form.getByRole('button', { name: 'Connect GitHub' }).click();
-  await expect(form.getByText('in place of the one @ada-example · example-garden has now?')).toBeVisible();
-  // It goes on from where the old one stopped: no window to choose.
-  await expect(form.getByLabel('Start from')).toHaveCount(0);
-  expect(await fits(page)).toBeTruthy();
-  await form.getByRole('button', { name: 'Replace its token' }).click();
-  await expect(form).toHaveCount(0);
-  expect(sent).toEqual([
-    { token: TOKEN, backfillDays: 90 },
-    { token: TOKEN, backfillDays: 90, owner: 'example-garden' },
-    { token: TOKEN, backfillDays: 90, owner: 'example-garden', replaces: 's-work', confirmed: true },
-  ]);
 });
 
 test('a token that reads nothing yet, one for another owner, and one at the limit each say so', async ({ page }) => {

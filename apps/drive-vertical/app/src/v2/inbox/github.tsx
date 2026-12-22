@@ -1,11 +1,13 @@
 import { useState } from 'react';
-import { checkGithubAccount, connectGithub, type GithubAccount, type GithubAnswers, type GithubAsk } from '../../api';
+import { checkGithubAccount, type GithubAccount } from '../../api';
+import type { Connects } from '../../connects';
 import type { Space } from '../data';
 import { reason } from './approvals';
 import { count, day, EXPIRY_NOTICE_DAYS, GITHUB_REPO_LIMIT } from './inbox-state';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
-const OTHER = 'other:';
+/** GitHub is asked in a moment, not at once: how long until the answer is worth reading. */
+export const GITHUB_ANSWERS_MS = 3_000;
 
 /** Whether a row needs its person: its Replace token button stands out then. */
 export const needsToken = (github: GithubAccount | undefined) =>
@@ -30,6 +32,7 @@ export function GithubNotices({ space, github, repos, landed }: { space: Space; 
     setError('');
     try {
       await checkGithubAccount(github.sourceId);
+      await new Promise((resolve) => setTimeout(resolve, GITHUB_ANSWERS_MS));
       space.saved();
       space.refresh();
     } catch (e) {
@@ -80,50 +83,33 @@ export function GithubNotices({ space, github, repos, landed }: { space: Space; 
 }
 
 /**
- * Paste a GitHub token: to connect another owner, or in place of `replaces`. GitHub does not always
- * say which owner a token is for; then, and before anything that works would be replaced on a guess,
- * the person is asked, and nothing is stored until they answer.
+ * What a GitHub token has to be, to connect another owner or in place of the one `replaces` has. The
+ * token goes into the platform's form, next. GitHub does not always say which owner a token is for, so
+ * the person can: it is checked against what GitHub does say.
  */
-export function GithubForm({ space, replaces, owner, onClose }: { space: Space; replaces?: string; owner?: string; onClose: () => void }) {
-  const [token, setToken] = useState('');
+export function GithubForm({ connects, provider, replaces, owner, onClose }: { connects: Connects; provider: string; replaces?: string; owner?: string; onClose: () => void }) {
   const [days, setDays] = useState('90');
-  const [answers, setAnswers] = useState<GithubAnswers>({});
-  const [ask, setAsk] = useState<GithubAsk | null>(null);
-  const [choice, setChoice] = useState('');
   const [named, setNamed] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  async function submit(more: GithubAnswers = {}) {
-    const next = { ...answers, ...more };
-    setAnswers(next);
+  async function submit() {
     setSaving(true);
     setError('');
     try {
-      const answer = await connectGithub({ token: token.trim(), ...(replaces ? { replaces } : { backfillDays: Number(days) }), ...next });
-      if ('ask' in answer) {
-        setAsk(answer);
-        if (answer.ask === 'owner') setChoice(answer.expected ?? '');
-        return;
-      }
+      await connects.start({ provider, ...(replaces ? { sourceId: replaces } : { backfillDays: Number(days) }), ...(named.trim() ? { owner: named.trim() } : {}) });
       onClose();
-      space.saved();
-      space.refresh();
     } catch (e) {
       setError(reason(e));
-    } finally {
       setSaving(false);
     }
   }
-  const picked = choice === OTHER ? named.trim() : choice;
-  const ready = token.trim().length >= 20 && (ask?.ask !== 'owner' || !!picked);
-  const choosing = ask && ask.ask !== 'owner' ? ask : null;
   return (
     <form
       className="connect"
       aria-label={replaces ? 'Replace token' : 'Connect GitHub'}
       onSubmit={(e) => {
         e.preventDefault();
-        submit(ask?.ask === 'owner' ? { owner: picked } : {});
+        void submit();
       }}
     >
       <p>
@@ -159,63 +145,19 @@ export function GithubForm({ space, replaces, owner, onClose }: { space: Space; 
         A classic token also works, for every owner at once, but it grants write access too. A fine-grained one set up as above can
         only read.
       </p>
-      <wa-input
-        type="password"
-        label="GitHub token"
-        autocomplete="off"
-        value={token}
-        disabled={saving}
-        onInput={(e) => {
-          setToken(value(e));
-          // Another token: what was asked and answered was about the last one.
-          setAsk(null);
-          setAnswers({});
-          setError('');
-        }}
-      />
-      {ask?.ask === 'owner' && (
-        <div className="ask" role="group" aria-label="Which owner is it for?">
-          <p>
-            GitHub does not say which owner this token is for:{' '}
-            {ask.reads === 'nothing'
-              ? 'it reads no repositories yet, perhaps because the owner still has to approve it.'
-              : 'it shows only public repositories, which every token can read.'}{' '}
-            Choose the resource owner you made it for.
-          </p>
-          <wa-select label="Resource owner" value={choice} disabled={saving} onChange={(e) => setChoice(value(e))}>
-            {ask.owners.map((o) => (
-              <wa-option key={o} value={o}>
-                {o}
-              </wa-option>
-            ))}
-            <wa-option value={OTHER}>Another owner…</wa-option>
-          </wa-select>
-          {choice === OTHER && (
-            <wa-input label="Owner's name on GitHub" autocomplete="off" value={named} disabled={saving} onInput={(e) => setNamed(value(e))} />
-          )}
-        </div>
-      )}
-      {choosing && (
-        <div className="ask" role="group" aria-label="Replace the token?">
-          <p>
-            {choosing.ask === 'earlier'
-              ? `You connected ${choosing.label} before Canopy noted which owner a token is for, and GitHub no longer says. Is this its new token, or one for another owner? The new one is for ${choosing.owner}.`
-              : `Use this token for ${choosing.owner} in place of the one ${choosing.label} has now?`}
-          </p>
-          <div className="tools">
-            {choosing.ask === 'earlier' && (
-              <wa-button appearance="outlined" size="small" disabled={saving} onClick={() => submit({ separate: true })}>
-                It is for another owner
-              </wa-button>
-            )}
-            <wa-button variant="brand" size="small" disabled={saving} onClick={() => submit({ replaces: choosing.sourceId, confirmed: true })}>
-              Replace its token
-            </wa-button>
-          </div>
-        </div>
+      {!owner && (
+        <wa-input
+          label="Resource owner (optional)"
+          hint="You or the organization, by name on GitHub. It helps when the token reads no private repositories yet."
+          autocomplete="off"
+          autocapitalize="off"
+          value={named}
+          disabled={saving}
+          onInput={(e) => setNamed(value(e))}
+        />
       )}
       {/* A renewal goes on from where the old token stopped, so there is nothing to choose. */}
-      {!replaces && choosing?.ask !== 'replace' && (
+      {!replaces && (
         <wa-select label="Start from" value={days} disabled={saving} onChange={(e) => setDays(value(e))}>
           <wa-option value="30">The last month</wa-option>
           <wa-option value="90">The last three months</wa-option>
@@ -227,11 +169,9 @@ export function GithubForm({ space, replaces, owner, onClose }: { space: Space; 
         <wa-button appearance="outlined" size="small" disabled={saving} onClick={onClose}>
           Cancel
         </wa-button>
-        {!choosing && (
-          <wa-button variant="brand" size="small" type="submit" disabled={saving || !ready}>
-            {replaces ? 'Replace token' : 'Connect GitHub'}
-          </wa-button>
-        )}
+        <wa-button variant="brand" size="small" type="submit" disabled={saving}>
+          Continue
+        </wa-button>
       </div>
     </form>
   );

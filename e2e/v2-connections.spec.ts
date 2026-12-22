@@ -1,5 +1,5 @@
 import { test, expect, type Page, type Route } from '@playwright/test';
-import { signIn, v2Menu } from './support';
+import { connects, signIn, v2Menu } from './support';
 test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 // Every name, account and number here is invented.
@@ -80,7 +80,6 @@ const button = (page: Page, space: string, name: string) => files(page).getByRol
 const files = (page: Page) => region(page, 'Files');
 const open = (page: Page, slug: string) => page.goto('/v2/settings/spaces/' + slug);
 const tab = (page: Page, name: string) => page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: new RegExp('^' + name) });
-const mfa = (n: number): Answer => ({ status: 202, json: { mfa: { url: `https://mfa.example/${n}`, attempt: `attempt-${n}` } } });
 const LAST_PAGE = 'https://a3doc.wolterskluwer.es/mfa/success?mfaCompletionId=invented-1';
 const region = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
 const fits = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
@@ -230,177 +229,176 @@ test('someone who does not manage a space sees it read-only, and is told why', a
   await expect(page.getByText('This space isn’t there any more.')).toBeVisible();
 });
 
-test('connects a space to a3doc through its code page, and forgets what was typed', async ({ page }) => {
+/** The form is another site; coming back to this page asks at once, and it asks by itself every other second. */
+const DONE = { state: 'done' };
+
+test('connects a space to a3doc through the platform’s form and a3doc’s code page', async ({ page }) => {
   const now: Record<string, object> = {};
   await world(page, { sources: now, inbox: true });
-  const sent = await server(page, now, [
-    mfa(1),
-    { status: 422, json: { detail: 'That is not the address of a3doc’s last page.' } },
-    { status: 422, json: { detail: 'This sign-in is over: it was finished, replaced, or open for more than 15 minutes. Start again.' } },
-    mfa(2),
-    () => {
-      now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: null } };
-      return { json: source('canopy.a3doc', 'birch-books', 'Invoices') };
-    },
-  ]);
+  const platform = await connects(page, '/source');
   await open(page, 'books');
   await button(page, 'Birch Books', 'Connect a source').click();
   const row = files(page);
   await expect(row.getByRole('heading', { name: 'Where do the files in Birch Books come from?' })).toBeFocused();
-  await expect(row.getByRole('link', { name: /Connect in v1/ })).toHaveAttribute('href', /\/\?site=books&settings=source$/);
   await shot(page, 'setup-choose');
   await row.getByRole('button', { name: 'Connect a3doc' }).click();
   await expect(row.getByRole('heading', { name: 'Connect Birch Books to a3doc' })).toBeFocused();
-  const connect = row.getByRole('button', { name: 'Connect a3doc' });
-  await expect(connect).toBeDisabled();
-  await row.getByLabel('Company code').fill('birch-books');
-  await row.getByLabel('User').fill('ada@birch.example');
-  await row.getByLabel('Password').fill('not-a-real-password');
   await row.getByRole('textbox', { name: 'a3doc folder' }).fill('Invoices');
-  await expect(row.getByLabel('Password')).toHaveAttribute('type', 'password');
-  expect(await fits(page)).toBeTruthy();
+  // No login is asked for here.
+  await expect(row.locator('wa-input[type="password"]')).toHaveCount(0);
   await shot(page, 'setup-a3doc');
   await row.getByRole('textbox', { name: 'a3doc folder' }).press('Enter');
 
-  // a3doc wants a code. Its page is opened without a way back to this one, or it would close before its address can be copied.
-  await expect(row.getByRole('heading', { name: 'Confirm the sign-in to a3doc for Birch Books' })).toBeFocused();
-  const theirs = row.getByRole('link', { name: /Open a3doc’s page/ });
-  await expect(theirs).toHaveAttribute('href', 'https://mfa.example/1');
-  await expect(theirs).toHaveAttribute('target', '_blank');
-  await expect(theirs).toHaveAttribute('rel', /noopener/);
+  await expect(row.getByRole('heading', { name: 'Enter the details for a3doc' })).toBeFocused();
+  const form = row.getByRole('link', { name: /Open the form/ });
+  await expect(form).toHaveAttribute('href', 'https://platform.example/connect-credential/r1');
+  await expect(form).toHaveAttribute('target', '_blank');
+  await expect(form).toHaveAttribute('rel', /noopener/);
+  expect(await fits(page)).toBeTruthy();
+  await shot(page, 'setup-form');
+  platform.next({ state: 'binding' });
+  await expect(row.getByText('Checking with a3doc…')).toBeVisible();
+  await shot(page, 'setup-binding');
+
+  platform.next({ state: 'code', codeUrl: 'https://mfa.example/1' });
+  await expect(row.getByRole('heading', { name: 'Confirm the sign-in to a3doc' })).toBeFocused();
+  await expect(row.getByRole('link', { name: /Open a3doc’s page/ })).toHaveAttribute('href', 'https://mfa.example/1');
   const finish = row.getByRole('button', { name: 'Finish signing in' });
   await expect(finish).toBeDisabled();
   const address = row.getByLabel('Address of a3doc’s last page');
   await shot(page, 'setup-code');
   // A wrong paste can be corrected.
+  platform.answer.code = { status: 422, detail: 'That is not the address of a3doc’s last page.' };
   await address.fill('https://example.com/');
   await finish.click();
   await expect(row.getByRole('alert')).toHaveText('That is not the address of a3doc’s last page.');
   await expect(row.getByRole('alert')).toBeFocused();
+  platform.answer.code = null;
   await address.fill(LAST_PAGE);
   await finish.click();
-  await expect(row.getByRole('alert')).toContainText('open for more than 15 minutes. Start again.');
-  await shot(page, 'setup-code-expired');
-  await row.getByRole('button', { name: 'Start again with a new code' }).click();
-  await expect(theirs).toHaveAttribute('href', 'https://mfa.example/2');
-  await expect(address).toHaveValue('');
-  await address.fill(LAST_PAGE);
-  await finish.click();
+  await expect(row.getByText('Checking with a3doc…')).toBeVisible();
 
+  now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: null } };
+  platform.next(DONE);
   await expect(row.locator('p[role=status]')).toHaveText('Connected. The first files arrive in a moment.');
-  await expect(row).toBeFocused();
   await expect(row).toContainText('a3doc · birch-books · Invoices');
   await expect(row).toContainText('The first sync is under way.');
-  const login = { companyCode: 'birch-books', user: 'ada@birch.example', password: 'not-a-real-password', folder: 'Invoices' };
-  expect(sent.map((s) => s.body)).toEqual([
-    login,
-    { ...login, mfaAddress: 'https://example.com/', attempt: 'attempt-1' },
-    { ...login, mfaAddress: LAST_PAGE, attempt: 'attempt-1' },
-    login,
-    { ...login, mfaAddress: LAST_PAGE, attempt: 'attempt-2' },
-  ]);
-  expect(sent.every((s) => s.site === 'books' && s.method === 'PUT')).toBe(true);
-  // Nothing typed stays in the page, its address or the browser's storage.
+  expect(platform.started).toEqual([{ provider: 'canopy.a3doc', folder: 'Invoices' }]);
+  expect(platform.sites).toEqual(['books']);
+  expect(platform.codes.at(-1)).toEqual({ provider: 'canopy.a3doc', address: LAST_PAGE });
   const kept = await page.evaluate(() => location.href + JSON.stringify({ ...localStorage }) + JSON.stringify({ ...sessionStorage }) + document.body.innerHTML);
-  for (const secret of ['not-a-real-password', 'invented-1', 'attempt-']) expect(kept).not.toContain(secret);
-  await button(page, 'Birch Books', 'Sign in again').click();
-  await expect(row.getByLabel('Password')).toHaveValue('');
+  expect(kept).not.toContain('invented-1');
 });
 
-test('signs in again to the same place without a warning, and the sign goes', async ({ page }) => {
+test('signs in again with the login the platform holds, or with a new one', async ({ page }) => {
   const now = { ...connected };
   await world(page, { sources: now, inbox: true });
-  const sent = await server(page, now, [
-    { status: 422, json: { detail: 'a3doc refused this user or password.' } },
-    () => {
-      now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices') };
-      return { json: {} };
-    },
-  ]);
+  const platform = await connects(page, '/source');
   await open(page, 'books');
   await button(page, 'Birch Books', 'Sign in again').click();
   const row = files(page);
-  // Where it signs in to is said, not asked, so that nothing is replaced by accident.
-  await expect(row).toContainText('Company birch-books, folder Invoices.');
-  await expect(row.getByLabel('Company code')).toHaveCount(0);
-  await expect(row.getByLabel('User')).toHaveValue('ada@birch.example');
-  await expect(row).toContainText('Files waiting to be sent stop if it differs.');
-  await row.getByLabel('Password').fill('wrong');
-  await row.getByLabel('Password').press('Enter');
-  await expect(row.getByRole('alert')).toHaveText('a3doc refused this user or password.');
-  await expect(row.getByLabel('Password')).toHaveValue('wrong');
+  await expect(row).toContainText('For birch-books. The files stay as they are.');
   await shot(page, 'sign-in-again');
-  await row.getByRole('button', { name: 'Sign in', exact: true }).click();
-  await expect(row.locator('p[role=status]')).toContainText('Signed in.');
+  await row.getByRole('button', { name: 'Sign in with the saved login' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(files(page)).not.toContainText('Needs a new sign-in');
-  expect(sent).toHaveLength(2);
+  await expect(row.getByText('Checking with a3doc…')).toBeVisible();
+  now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices') };
+  platform.next(DONE);
+  await expect(row.locator('p[role=status]')).toContainText('Anything new arrives with the next sync.');
+  await expect(row).not.toContainText('Needs a new sign-in');
+  await button(page, 'Birch Books', 'Sign in again').click();
+  await row.getByRole('button', { name: 'Enter the login again' }).click();
+  await expect(row.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  expect(platform.started).toEqual([
+    { provider: 'canopy.a3doc', folder: 'Invoices', stored: true },
+    { provider: 'canopy.a3doc', folder: 'Invoices', again: true },
+  ]);
 });
 
 test('another folder or account is warned about first, also when someone else just changed it', async ({ page }) => {
   const now = { ...connected };
   await world(page, { sources: now, inbox: true });
-  const sent = await server(page, now, [{ status: 409, json: { detail: "no a3doc folder at 'Tax'" } }, { json: {} }]);
+  const platform = await connects(page, '/source');
   await open(page, 'photos');
   await button(page, 'Photo archive', 'Change folder or account').click();
   const row = files(page);
-  await expect(row.getByLabel('Company code')).toHaveValue('maple-archive');
-  // Connected before the user was kept, so that is asked for too.
-  await expect(row.getByLabel('User')).toHaveValue('');
-  await row.getByLabel('User').fill('ada@maple.example');
-  await row.getByRole('textbox', { name: 'a3doc folder' }).fill('Tax');
-  await row.getByLabel('Password').fill('invented');
+  const folder = row.getByRole('textbox', { name: 'a3doc folder' });
+  await expect(folder).toHaveValue('Photos');
+  await folder.fill('Tax');
   await row.getByRole('button', { name: 'Save' }).click();
   const dialog = page.getByRole('dialog', { name: 'Change the a3doc folder of Photo archive' });
   await expect(dialog).toContainText('reads the folder “Tax” instead of the folder “Photos”');
   await expect(dialog).toContainText('Every file already here stays.');
   await shot(page, 'warn-folder', false);
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  expect(sent).toHaveLength(0);
+  expect(platform.started).toHaveLength(0);
   // What was typed is still there.
   await row.getByRole('button', { name: 'Save' }).click();
   await dialog.getByRole('button', { name: 'Change folder' }).click();
+  await expect(row.getByText('Checking with a3doc…')).toBeVisible();
+  platform.next({ state: 'failed', error: "no a3doc folder at 'Tax'" });
   await expect(row.getByRole('alert')).toHaveText("no a3doc folder at 'Tax'");
-  expect(sent).toHaveLength(1);
+  await shot(page, 'connect-failed');
+  await row.getByRole('button', { name: 'Close' }).click();
 
-  // Agreed once, so trying again doesn't ask again. But the space has moved on meanwhile, so it does.
   now.photos = { source: source('canopy.a3doc', 'someone-else', 'Photos') };
-  await row.getByRole('button', { name: 'Save' }).click();
+  await button(page, 'Photo archive', 'Change folder or account').click();
+  await row.getByRole('button', { name: 'Use another account' }).click();
   const replace = page.getByRole('dialog', { name: 'Replace where Photo archive gets its files' });
-  await expect(replace).toContainText('reads a3doc · maple-archive instead of a3doc · someone-else');
+  await expect(replace).toContainText('reads another a3doc account instead of a3doc · someone-else');
+  await expect(replace).toContainText('Nothing is replaced until the new one works.');
   await shot(page, 'warn-replace', false);
   await replace.getByRole('button', { name: 'Replace' }).click();
-  await expect(row.locator('p[role=status]')).toContainText('Connected.');
-  expect(sent).toHaveLength(2);
+  await expect(row.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  expect(platform.started).toEqual([{ provider: 'canopy.a3doc', folder: 'Tax', stored: true }, { provider: 'canopy.a3doc', folder: 'Photos' }]);
 });
 
-test('connects Qonto with its key, and gives it a new one', async ({ page }) => {
+test('connects Qonto and a bucket, and gives Qonto a new key', async ({ page }) => {
   const now: Record<string, object> = {};
   await world(page, { sources: now, inbox: true });
-  const connect = () => {
-    now.studio = { source: { ...source('canopy.qonto', 'maple-studio-sl', ''), canUpload: false } };
-    return { json: {} };
-  };
-  const sent = await server(page, now, [connect, connect]);
+  const platform = await connects(page, '/source');
+  const row = files(page);
   await open(page, 'studio');
   await button(page, 'Maple Studio', 'Connect a source').click();
-  const row = files(page);
   await row.getByRole('button', { name: 'Connect Qonto' }).click();
-  await row.getByLabel('Login').fill('maple-studio-sl');
-  await row.getByLabel('Secret key').fill('invented-key');
-  await expect(row.getByLabel('Secret key')).toHaveAttribute('type', 'password');
-  await shot(page, 'setup-qonto');
-  await row.getByRole('button', { name: 'Connect Qonto' }).click();
+  await row.getByRole('button', { name: 'Continue' }).click();
+  await expect(row.getByRole('heading', { name: 'Enter the details for Qonto' })).toBeVisible();
+  now.studio = { source: { ...source('canopy.qonto', 'maple-studio-sl', ''), canUpload: false } };
+  platform.next(DONE);
   await expect(row).toContainText('Qonto · maple-studio-sl');
   await button(page, 'Maple Studio', 'Enter a new key').click();
-  await expect(row.getByLabel('Login')).toHaveCount(0);
-  await row.getByLabel('Secret key').fill('invented-key-2');
-  await row.getByRole('button', { name: 'Save' }).click();
-  await expect(row.locator('p[role=status]')).toContainText('Signed in.');
-  expect(sent.map((s) => s.body)).toEqual([
-    { provider: 'canopy.qonto', login: 'maple-studio-sl', secretKey: 'invented-key' },
-    { provider: 'canopy.qonto', login: 'maple-studio-sl', secretKey: 'invented-key-2' },
+  await row.getByRole('button', { name: 'Continue' }).click();
+  await expect(row.getByRole('link', { name: /Open the form/ })).toBeVisible();
+
+  platform.all.length = 0;
+  await open(page, 'photos');
+  await button(page, 'Photo archive', 'Connect a source').click();
+  await row.getByRole('button', { name: 'Connect S3' }).click();
+  await row.getByRole('textbox', { name: 'Folder in the bucket' }).fill('Shared');
+  await row.getByRole('textbox', { name: 'Folders to back up in Canopy' }).fill('Papers, Photos/2026');
+  await shot(page, 'setup-s3');
+  await row.getByRole('button', { name: 'Continue' }).click();
+  await expect(row.getByRole('heading', { name: 'Enter the details for S3' })).toBeVisible();
+  expect(platform.started).toEqual([
+    { provider: 'canopy.qonto' }, { provider: 'canopy.qonto', folder: '', again: true },
+    { provider: 'canopy.s3', folder: 'Shared', backup: ['Papers', 'Photos/2026'] },
   ]);
+});
+
+test('one left half done goes on where it was after a reload, and can be given up', async ({ page }) => {
+  await world(page, { inbox: true });
+  const platform = await connects(page, '/source');
+  await open(page, 'books');
+  await button(page, 'Birch Books', 'Connect a source').click();
+  const row = files(page);
+  await row.getByRole('button', { name: 'Connect a3doc' }).click();
+  await row.getByRole('button', { name: 'Continue' }).click();
+  await expect(row.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  await page.reload();
+  await expect(row.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  await row.getByRole('button', { name: 'Cancel' }).click();
+  await expect(button(page, 'Birch Books', 'Connect a source')).toBeVisible();
+  expect(platform.all).toEqual([]);
 });
 
 test('syncs on request, and disconnects only after saying what stays', async ({ page }) => {
@@ -438,53 +436,29 @@ test('syncs on request, and disconnects only after saying what stays', async ({ 
   expect(sent.map((s) => s.method + ' ' + s.path + ' ' + s.site)).toEqual(['POST /api/source/sync photos', 'POST /api/source/sync photos', 'DELETE /api/source photos', 'DELETE /api/source photos']);
 });
 
-test('a Canopy session that ended is said as such, and what was typed survives signing in again', async ({ page }) => {
+test('a Canopy session that ended is said as such', async ({ page }) => {
   const now = { ...connected };
   await world(page, { sources: now, inbox: true });
-  const sent = await server(page, now, [
-    { json: {} },
-    () => {
-      delete now.photos;
-      return { status: 204 };
-    },
-  ]);
+  const platform = await connects(page, '/source');
   // Refuses the read that comes before each change, which the generated client makes.
   let refusal = 401;
   await page.route('**/api/source', (r) => (refusal && r.request().method() === 'GET' ? r.fulfill({ status: refusal, json: { detail: 'refused' } }) : r.fallback()));
-  const ended = 'You are signed out of Canopy. Sign in again in another tab, then try again here.';
   await open(page, 'books');
   const books = files(page);
   await button(page, 'Birch Books', 'Sign in again').click();
-  await books.getByLabel('Password').fill('invented');
-  const signInNow = books.getByRole('button', { name: 'Sign in', exact: true });
+  const signInNow = books.getByRole('button', { name: 'Sign in with the saved login' });
   await signInNow.click();
-  await expect(books.getByRole('alert')).toHaveText(ended);
+  await expect(books.getByRole('alert')).toHaveText('You are signed out of Canopy. Sign in again in another tab, then try again here.');
   refusal = 403;
   await signInNow.click();
   await expect(books.getByRole('alert')).toHaveText('Only someone who manages this space can change where its files come from.');
-  expect(sent).toHaveLength(0);
+  expect(platform.started).toHaveLength(0);
   refusal = 0;
   await signInNow.click();
-  await expect(books.locator('p[role=status]')).toContainText('Signed in.');
-
-  // By the tabs and the list, as a person would: the page is not loaded again.
-  await tab(page, 'Spaces').click();
-  await region(page, 'Spaces').getByRole('link', { name: /Photo archive/ }).click();
-  const photos = files(page);
-  const disconnect = async () => {
-    await button(page, 'Photo archive', 'Disconnect').click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
-  };
-  refusal = 401;
-  await disconnect();
-  await expect(photos.getByRole('alert')).toHaveText(ended);
-  expect(sent).toHaveLength(1);
-  refusal = 0;
-  await disconnect();
-  await expect(photos.locator('p[role=status]')).toHaveText('Disconnected from a3doc. Every file stays here.');
+  await expect(books.getByText('Checking with a3doc…')).toBeVisible();
 });
 
-test('a failed sync says why, and a source set up in v1 leads there', async ({ page }) => {
+test('a failed sync says why, for a bucket too', async ({ page }) => {
   const s3 = { source: source('canopy.s3', 'nas.example/photos', 'Photos'), binding: { status: 'error', lastSyncedAt: '2026-12-17T07:30:00Z', lastError: { at, message: 'Canopy may not connect to nas.example yet.' } } };
   const failed = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: '2026-12-17T07:30:00Z', lastError: { at, message: 'a3doc did not answer.' } } };
   await world(page, { sources: { photos: s3, books: failed }, inbox: true });
@@ -494,8 +468,7 @@ test('a failed sync says why, and a source set up in v1 leads there', async ({ p
   await open(page, 'photos');
   await expect(files(page)).toContainText('Canopy may not connect to nas.example yet.');
   await expect(files(page)).not.toContainText('login');
-  await expect(files(page).getByRole('link', { name: /Change in v1/ })).toHaveAttribute('href', /\/\?site=photos&settings=source$/);
-  await expect(files(page).getByRole('button')).toHaveCount(0);
+  await expect(button(page, 'Photo archive', 'Enter a new key')).toBeVisible();
 });
 
 test('once there is an inbox, anyone may connect to it', async ({ page }) => {
@@ -563,40 +536,26 @@ test('Settings in every theme', async ({ page }, info) => {
 });
 
 test('a sign-in half done in a space is still there after looking at other tabs, the list and another space', async ({ page }) => {
-  const now: Record<string, object> = {};
-  await world(page, { sources: now, inbox: true });
-  const sent = await server(page, now, [mfa(1), () => {
-    now.books = { source: source('canopy.a3doc', 'birch-books', 'Invoices'), binding: { lastSyncedAt: null } };
-    return { json: source('canopy.a3doc', 'birch-books', 'Invoices') };
-  }]);
+  await world(page, { inbox: true });
+  const platform = await connects(page, '/source');
   await open(page, 'books');
   await button(page, 'Birch Books', 'Connect a source').click();
   const row = files(page);
   await row.getByRole('button', { name: 'Connect a3doc' }).click();
-  await row.getByLabel('Company code').fill('birch-books');
-  await row.getByLabel('User').fill('ada@birch.example');
-  await row.getByLabel('Password').fill('not-a-real-password');
-  await row.getByRole('textbox', { name: 'a3doc folder' }).fill('Invoices');
-  await row.getByRole('textbox', { name: 'a3doc folder' }).press('Enter');
+  await row.getByRole('button', { name: 'Continue' }).click();
+  await expect(row.getByRole('link', { name: /Open the form/ })).toBeVisible();
+  platform.next({ state: 'code', codeUrl: 'https://mfa.example/1' });
   const address = row.getByLabel('Address of a3doc’s last page');
-  await expect(address).toBeVisible();
   await address.fill(LAST_PAGE);
 
-  // Another tab, the list, another space, then back by the list.
   await tab(page, 'Appearance').click();
   await expect(files(page)).toHaveCount(0);
   await tab(page, 'Connections').click();
   await tab(page, 'Spaces').click();
   await expect(page).toHaveURL(/\/v2\/settings\/spaces$/);
-  await page.getByRole('link', { name: /Maple Studio/ }).first().click();
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/studio$/);
-  await tab(page, 'Spaces').click();
   await page.getByRole('link', { name: /Birch Books/ }).first().click();
   await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
   await expect(address).toHaveValue(LAST_PAGE);
-  await row.getByRole('button', { name: 'Finish signing in' }).click();
-  await expect(row).toContainText('a3doc · birch-books · Invoices');
-  expect(sent.map((s) => s.body?.attempt)).toEqual([undefined, 'attempt-1']);
 });
 
 test('a delete answered "not found" keeps the space and what this browser saved of it', async ({ page }) => {

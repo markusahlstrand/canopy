@@ -27,9 +27,14 @@ const PROGRESS_KEY = 'feed:progress';
 interface Progress { readAt?: string; etag?: string | null; lastModified?: string | null; title?: string; site?: string | null; /** Article key → the edit time it landed with. */ seen: Record<string, string> }
 export interface FeedSyncResult { landed: number; complete: boolean }
 
-export function parseBinding(options: Record<string, unknown>, now: Date): { backfillFrom: string } {
+export interface FeedBinding {
+  backfillFrom: string;
+  /** The feed the typed page names, on the same host, when what was typed is not the feed itself. */
+  feed?: string;
+}
+export function parseBinding(options: Record<string, unknown>, now: Date): FeedBinding {
   const from = typeof options.backfillFrom === 'string' ? Date.parse(options.backfillFrom) : NaN;
-  return { backfillFrom: new Date(Number.isNaN(from) ? now.getTime() - DEFAULT_BACKFILL_DAYS * DAY_MS : from).toISOString() };
+  return { backfillFrom: new Date(Number.isNaN(from) ? now.getTime() - DEFAULT_BACKFILL_DAYS * DAY_MS : from).toISOString(), ...(typeof options.feed === 'string' ? { feed: options.feed } : {}) };
 }
 
 /** An id of the feed's own, kept as it is when short enough and by its digest when not. */
@@ -41,9 +46,10 @@ export async function shortId(raw: string): Promise<string> {
 
 export async function syncFeed(ctx: ScopedConnectionContext, options: { now?: () => Date } = {}): Promise<FeedSyncResult> {
   const now = (options.now ?? (() => new Date()))();
-  const address = feedAddress(ctx.secret.url ?? '');
-  if (!address) throw new Error('This connection holds no feed address.');
-  const { backfillFrom } = parseBinding(ctx.scope.options, now);
+  const typed = feedAddress(ctx.secret.url ?? '');
+  if (!typed) throw new Error('This connection holds no feed address.');
+  const { backfillFrom, feed: named } = parseBinding(ctx.scope.options, now);
+  const address = named ?? typed;
   const held = ((await ctx.state.get(PROGRESS_KEY)) as Progress | undefined) ?? { seen: {} };
   if (held.readAt && now.getTime() - Date.parse(held.readAt) < FRESH_MS) return { landed: 0, complete: true };
 

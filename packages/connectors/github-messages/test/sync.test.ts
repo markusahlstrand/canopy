@@ -112,7 +112,17 @@ describe('the connector', () => {
     const w = await world();
     const { def } = w;
     await expect(def.bind!(w.ctx, { repos: ['not a repo'] })).rejects.toThrow(/owner\/name/);
-    expect(await def.bind!(w.ctx, { repos: ['a/b', 'a/b'], backfillFrom: '2026-01-01T00:00:00Z' })).toEqual({ repos: ['a/b'], backfillFrom: '2026-01-01T00:00:00.000Z', user: '1001' });
+    expect(await def.bind!(w.ctx, { repos: ['a/b', 'a/b'], backfillFrom: '2026-01-01T00:00:00Z' })).toEqual({ repos: ['a/b'], backfillFrom: '2026-01-01T00:00:00.000Z', user: '1001', accountLabel: 'GitHub @maya-example' });
+  });
+
+  it('says whose the token is and for which owner, and takes the owner the person names only when GitHub agrees', async () => {
+    const { def, ctx } = await world();
+    const named = await def.bind!(ctx, { owner: '@maya-example' });
+    expect(named).toMatchObject({ user: '1001', coverage: { id: '1001', login: 'maya-example' }, coverageBy: 'person', account: '1001/1001', accountLabel: 'GitHub @maya-example \u00b7 maya-example' });
+    expect(named).not.toHaveProperty('owner');
+    await expect(def.bind!(ctx, { owner: 'nobody-by-that-name' })).rejects.toThrow('GitHub knows no account called nobody-by-that-name');
+    // A new token for another person's account never takes over this one.
+    await expect(def.bind!(ctx, { user: '9999' })).rejects.toThrow('this connection is for another GitHub account');
   });
 });
 

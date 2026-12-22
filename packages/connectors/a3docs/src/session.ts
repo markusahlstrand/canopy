@@ -3,8 +3,9 @@
  *
  * - **Where tokens rest.** The credential is sealed by the platform; everything else a connector can
  *   keep is plain JSON. A connector cannot write its credential back, so a token got during a call is
- *   kept encrypted (AES-256-GCM) with the credential's own `sessionKey`. A credential without that
- *   key (connected before it existed) keeps no token: each call signs in.
+ *   kept encrypted (AES-256-GCM) with a key made from the password for this one sign-in (see
+ *   {@link SIGNED_IN_KEY}), or with the `sessionKey` an older credential holds. One with neither keeps
+ *   no token: each call signs in.
  * - **One renewal per dead token.** A session a person passed MFA for is renewed with the web app's
  *   silent refresh, which sends the password. Many refusals could lock the user, so a call first
  *   claims the dead token through the vertical's journal operation, where one claim wins however many
@@ -78,7 +79,43 @@ const WHY: Record<A3docSignInReason, string> = {
   expired: 'The a3doc session has ended.',
 };
 
-/** A fresh `sessionKey` for a credential about to be stored. */
+/**
+ * Which sign-in the space goes on, in the platform's connector state: a random id, and for a person who
+ * passed a3doc's MFA the token that gave, sealed. The platform's form stores what a person types and
+ * nothing else, so the key the tokens are sealed with is made from the password and this id.
+ */
+export const SIGNED_IN_KEY = 'a3doc:signed-in';
+interface SignedIn { id: string; sealed?: string }
+/** The most the runtime allows in one derivation. */
+const KEY_ROUNDS = 100_000;
+
+async function keyFrom(password: string, connectionId: string, id: string): Promise<string> {
+  const material = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(`a3doc:${connectionId}:${id}`), iterations: KEY_ROUNDS }, material, 256);
+  return bytesToBase64(new Uint8Array(bits));
+}
+
+/** Start a new sign-in for this space, with the token a person's code gave when there was one. */
+export async function keepSignIn(ctx: ScopedConnectionContext, login: A3docSecret, session?: A3docSession): Promise<void> {
+  const id = bytesToBase64(crypto.getRandomValues(new Uint8Array(12)));
+  const bound = `${ctx.connection.id}:${ctx.scope.scopeId}`;
+  const kept: SignedIn = { id, ...(session ? { sealed: await seal(await keyFrom(login.password, ctx.connection.id, id), bound, session) } : {}) };
+  await ctx.state.put(SIGNED_IN_KEY, kept);
+  await ctx.state.put(SESSION_KEY, null);
+}
+
+/** The credential as a call uses it: what was typed, with this space's own sign-in in place of an older one's. */
+async function secretOf(ctx: ScopedConnectionContext): Promise<A3docSecret> {
+  const secret = a3docSecret.parse(ctx.secret);
+  const kept = await ctx.state.get(SIGNED_IN_KEY) as SignedIn | undefined;
+  if (!kept?.id) return secret;
+  const { sessionToken: _token, sessionKey: _key, ...login } = secret;
+  const sessionKey = await keyFrom(login.password, ctx.connection.id, kept.id);
+  const session = kept.sealed ? await unseal(sessionKey, `${ctx.connection.id}:${ctx.scope.scopeId}`, kept.sealed) : undefined;
+  return { ...login, sessionKey, ...(session ? { sessionToken: session.token } : {}) };
+}
+
+/** A fresh `sessionKey`, as credentials stored before the platform had a form for them hold one. */
 export const newSessionKey = () => bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
 
 /** Kept in connector state. `mark` ties it to the sign-in it belongs to. */
@@ -129,7 +166,7 @@ const markOfToken = async (sessionKey: string, token: string) =>
  * is not asked about.
  */
 export async function withA3docSession<T>(ctx: ScopedConnectionContext, options: A3docCallOptions, work: (client: A3docClient) => Promise<T>, fresh = false): Promise<T> {
-  const secret = a3docSecret.parse(ctx.secret);
+  const secret = await secretOf(ctx);
   const mark = await markOf(secret);
   const journal = async <V>(key: string, value?: V | null) => options.journalOperation
     ? (await ctx.invoke<{ value: unknown }>(options.journalOperation, {

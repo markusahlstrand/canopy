@@ -13,7 +13,7 @@ import { FlowsDialog } from './flows-dialog';
 /** `signIn`: opened from the space's "Sign in again", so it starts on the source's sign-in form. */
 export function SpaceSettingsDialog({open,onOpenChange,onSaved,signIn=false}: {open:boolean;onOpenChange:(open:boolean)=>void;onSaved:()=>void;signIn?:boolean}) {
   const [settings,setSettings] = useState<SpaceSettings>(defaultSpaceSettings(''));
-  const [initial,setInitial] = useState(''), [busy,setBusy] = useState(false), [loaded,setLoaded] = useState(false), [error,setError] = useState<string|null>(null), [retry,setRetry] = useState(0), [sourceDraft,setSourceDraft] = useState(false), [mailDraft,setMailDraft] = useState(false), [flowsOpen,setFlowsOpen] = useState(false);
+  const [initial,setInitial] = useState(''), [busy,setBusy] = useState(false), [loaded,setLoaded] = useState(false), [error,setError] = useState<string|null>(null), [retry,setRetry] = useState(0), [mailDraft,setMailDraft] = useState(false), [flowsOpen,setFlowsOpen] = useState(false);
   useUnsavedDraft(open && loaded && JSON.stringify(settings) !== initial);
   const generation = useRef(0);
   useEffect(() => {
@@ -76,7 +76,7 @@ export function SpaceSettingsDialog({open,onOpenChange,onSaved,signIn=false}: {o
       <DialogHeader className="px-5 pt-5"><DialogTitle>Space settings</DialogTitle><DialogDescription>Choose how this space appears to its members.</DialogDescription></DialogHeader>
       <div className="min-h-0 overflow-y-auto px-5 py-4">
         {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error}{!loaded ? <Button variant="outline" size="sm" onClick={()=>setRetry(value=>value+1)}>Retry settings</Button>:null}</p>:null}
-        {!loaded ? <p role="status" className="text-sm text-muted-foreground">Loading settings…</p> : <form id="space-settings-form" className="space-y-5" onSubmit={event=>{event.preventDefault();if(!busy&&!sourceDraft&&!mailDraft)void save();}}>
+        {!loaded ? <p role="status" className="text-sm text-muted-foreground">Loading settings…</p> : <form id="space-settings-form" className="space-y-5" onSubmit={event=>{event.preventDefault();if(!busy&&!mailDraft)void save();}}>
           <section className="space-y-2"><label htmlFor="settings-space-name" className="text-xs font-medium text-muted-foreground">Space name</label>
             <Input id="settings-space-name" value={settings.name} maxLength={100} disabled={busy} onChange={event=>setSettings({...settings,name:event.target.value})}/>
             <SpaceStyleFields icon={settings.icon} color={settings.color} disabled={busy} onIcon={icon=>setSettings({...settings,icon:icon as SpaceSettings['icon']})} onColor={color=>setSettings({...settings,color:color as SpaceSettings['color']})}/>
@@ -111,12 +111,12 @@ export function SpaceSettingsDialog({open,onOpenChange,onSaved,signIn=false}: {o
               <Button type="button" variant="outline" size="sm" disabled={busy} onClick={()=>setFlowsOpen(true)}>Flows…</Button>
             </div>
           </section>
-          <SourceSettings startSignIn={signIn} disabled={busy} onChanged={onSaved} onDraftChange={setSourceDraft}/>
+          <SourceSettings startSignIn={signIn} disabled={busy} onChanged={onSaved}/>
           <MailSettings disabled={busy} onDraftChange={setMailDraft}/>
           {currentSite() ? <DeleteSpace name={JSON.parse(initial || '{}').name ?? ''} disabled={busy} onDelete={() => void remove()}/> : null}
         </form>}
       </div>
-      <DialogFooter className="border-t px-5 py-3">{sourceDraft||mailDraft?<p role="status" className="mr-auto self-center text-xs text-muted-foreground">{sourceDraft?'Connect or cancel the source login first.':'Save or cancel the email senders first.'}</p>:null}<Button type="button" variant="ghost" disabled={busy} onClick={() => {if(confirmDiscardDrafts())onOpenChange(false);}}>Cancel</Button><Button type="submit" form="space-settings-form" disabled={!loaded || busy || sourceDraft || mailDraft || !settings.name.trim()}>{busy?'Saving…':'Save space'}</Button></DialogFooter>
+      <DialogFooter className="border-t px-5 py-3">{mailDraft?<p role="status" className="mr-auto self-center text-xs text-muted-foreground">Save or cancel the email senders first.</p>:null}<Button type="button" variant="ghost" disabled={busy} onClick={() => {if(confirmDiscardDrafts())onOpenChange(false);}}>Cancel</Button><Button type="submit" form="space-settings-form" disabled={!loaded || busy || mailDraft || !settings.name.trim()}>{busy?'Saving…':'Save space'}</Button></DialogFooter>
     </DialogContent>
   </Dialog>
   </>;

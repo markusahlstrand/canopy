@@ -7,10 +7,11 @@ export const FEED_MAX_BYTES = 5_000_000;
 const EGRESS_HEADER = 'x-substrat-egress';
 
 /**
- * Why an address could not be read as a feed. `not-allowed` is the platform's rule on which hosts
- * this app may call (`substrat.outbound`, substrat#4846), and says nothing about the feed.
+ * Why an address could not be read as a feed. `not-allowed` is the platform stopping a request to
+ * another host than the one the person typed, and says nothing about the feed. `elsewhere` is a page
+ * whose feed is on another host: a connection reaches the typed one only (substrat D-98).
  */
-export type FeedProblem = 'not-allowed' | 'gone' | 'refused' | 'unreachable' | 'too-large' | 'not-a-feed';
+export type FeedProblem = 'not-allowed' | 'gone' | 'refused' | 'unreachable' | 'too-large' | 'not-a-feed' | 'elsewhere';
 export class FeedError extends Error {
   constructor(readonly problem: FeedProblem, readonly host: string, message: string) { super(message); this.name = 'FeedError'; }
 }
@@ -43,13 +44,14 @@ export async function readFeed(url: string, fetch: FetchLike, known: Known = {})
   return { feed, etag: got.etag, lastModified: got.lastModified };
 }
 
-/** The feed at an address, or the one the page there names. One further request at most. */
+/** The feed at an address, or the one the page there names on the same host. One further request at most. */
 export async function findFeed(url: string, fetch: FetchLike): Promise<{ url: string; feed: Feed }> {
   const got = (await get(url, fetch, {}))!;
   const feed = parseFeed(got.text, url);
   if (feed) return { url, feed };
   const named = feedLinks(got.text, url).map(feedAddress).find((u) => u !== null);
   if (!named) throw new FeedError('not-a-feed', got.host, `There is no feed at ${got.host}, and the page names none.`);
+  if (new URL(named).hostname !== got.host) throw new FeedError('elsewhere', got.host, `The feed of ${got.host} is at ${named}. Follow that address instead.`);
   return { url: named, feed: (await readFeed(named, fetch))!.feed };
 }
 
@@ -64,7 +66,7 @@ async function get(url: string, fetch: FetchLike, known: Known) {
   } catch { throw new FeedError('unreachable', host, `${host} does not answer.`); }
   const header = (name: string) => res.headers?.get(name) ?? null;
   if (header(EGRESS_HEADER) === 'refused') {
-    throw new FeedError('not-allowed', host, `Canopy may not read ${host} yet. The request was stopped before it left Canopy, so the feed itself may be fine.`);
+    throw new FeedError('not-allowed', host, `${host} was not the address you entered, so Canopy may not read it. If the site has moved, follow its new address.`);
   }
   if (res.status === 304) return null;
   if (res.status === 404 || res.status === 410) throw new FeedError('gone', host, `There is nothing at that address any more (${host} answers ${res.status}).`);

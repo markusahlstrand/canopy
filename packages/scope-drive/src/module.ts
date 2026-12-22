@@ -10,7 +10,7 @@ import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js
 import { insertFolder, moveFolder, renameFolder, type FolderRow } from './folders.js';
 import { askForArrived, askForChange, changeById, folderContents, listChanges, readChange, makeAtSource, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, startChange, takeChange, trashHere, uploadFailed } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
-import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, openSignInAttempt, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest, useSignInAttempt } from './source-send.js';
+import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
@@ -20,6 +20,7 @@ import { projectHandlers } from './projects.js';
 import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRefreshHandlers } from './folder-refresh.js';
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
+import { connectHandlers, plainly } from './connects.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -46,7 +47,9 @@ import {
   ARCHIVE_SCOPE_KIND,
   archiveScopePayload,
   provisionSiblingPayload,
+  isPlatformRequest,
   isUndecodablePlatformRequest,
+  MAIL_IN_ADDRESS_KIND,
   permissionKey,
   principalId,
   substratError,
@@ -63,6 +66,7 @@ import {
   assertAllowed,
   operationsFor,
   readAttachmentText,
+  requestMailInAddressChange,
   searchMatchExpression,
   ulid,
   type ModuleRegistration,
@@ -371,6 +375,56 @@ function listByShownName(
 const changedRef = (change: Pick<SourceChange, 'entityId' | 'kind' | 'parentId'>) =>
   change.entityId === null ? folderRef(change.parentId) : change.kind === 'file' ? fileRef(change.entityId) : folderRef(change.entityId);
 
+/** Record what the space is bound to now. Another account's identities go: its documents are not the new one's. */
+function recordSource(ctx: OperationContext, input: HandlerInput<(typeof driveOperations)['drive/record-source']>): DriveSource {
+  const prior = sourceOf(ctx);
+  const sameBinding = prior?.connectionId === input.connectionId && prior.provider === input.provider
+    && prior.account === input.account && sameFolder(prior.folder, input.folder);
+  const { uploadCustomerMark, ...source } = input;
+  const sameCustomer = input.provider !== 'canopy.a3doc' || uploadCustomerOf(ctx) === uploadCustomerMark;
+  if (prior?.provider === 'canopy.a3doc' && (!sameBinding || !sameCustomer)) stopSourceSends(ctx, sameBinding && !sameCustomer);
+  if (!sameBinding) clearFolderNotices(ctx);
+  if (input.provider === 'canopy.a3doc' && uploadCustomerMark !== undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });
+  else ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [UPLOAD_CUSTOMER_KEY]);
+  // Another connection's identities would let its documents overwrite, or be mistaken for, the
+  // new account's. They become ordinary files; a3doc sends can still be retried by a person.
+  // The same connection can be given another account's login too.
+  if (prior?.connectionId === input.connectionId && prior.account !== input.account) ctx.sql.exec('DELETE FROM drive_source_items');
+  if (ctx.sql.query('SELECT item_id FROM drive_source_items WHERE connection_id != ? LIMIT 1', [input.connectionId]).length) {
+    ctx.sql.exec('DELETE FROM drive_source_items WHERE connection_id != ?', [input.connectionId]);
+    if (prior?.provider !== 'canopy.a3doc' || input.provider !== 'canopy.a3doc') ctx.sql.exec('DELETE FROM drive_source_pending');
+  }
+  // What was on its way to another place says nothing about this one.
+  if (input.provider !== 'canopy.a3doc' && (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder))) ctx.sql.exec('DELETE FROM drive_source_pending');
+  // The same folder again keeps its report: its cursor survives too, so no new full read will replace it.
+  if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
+  // Connecting is the sign-in the old mark asked for.
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY]);
+  const boundAt = ctx.now();
+  ctx.sql.exec(`INSERT INTO drive_source (id, provider, connection_id, account, user_name, folder, can_upload, bound_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, connection_id = excluded.connection_id, account = excluded.account,
+      user_name = excluded.user_name, folder = excluded.folder, can_upload = excluded.can_upload, bound_at = excluded.bound_at`,
+    [input.provider, input.connectionId, input.account, input.user ?? null, input.folder, input.canUpload ? 1 : 0, boundAt]);
+  // The same place again is the sign-in its waiting files waited for. Anywhere else is a person's call.
+  if (sameBinding && sameCustomer && input.provider === 'canopy.a3doc') releaseWaiting(ctx, (id) => waitingSend(ctx, id));
+  return { ...source, boundAt };
+}
+
+/** Forget what the space was bound to. The landed files stay. */
+function clearSource(ctx: OperationContext): void {
+  if (sourceOf(ctx)?.provider === 'canopy.a3doc') stopSourceSends(ctx);
+  else ctx.sql.exec('DELETE FROM drive_source_pending');
+  clearFolderNotices(ctx);
+  ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY]);
+}
+
+const connects = connectHandlers({
+  sourceOf, recordSource, clearSource,
+  addMessageSource: (ctx, input) => messageHandlers['drive/add-message-source'](ctx, input),
+  dropMessageSource: async (ctx, sourceId, keep) => void await messageHandlers['drive/remove-message-source'](ctx, { sourceId, keep }),
+});
+
 const operations = {
   'drive/send-source-file': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
@@ -525,8 +579,14 @@ const operations = {
   'drive/receive-mail': (ctx, input) => landMailChange(ctx, input),
   'drive/mail-access': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    const asked = ctx.platformRequests({ kind: MAIL_IN_ADDRESS_KIND, limit: 1 }).find(isPlatformRequest);
     // A space that mirrors a source has no folders of its own to file mail into.
-    return { principal: ctx.principal, connected: !!sourceOf(ctx), ...mailSummary(ctx) };
+    return { principal: ctx.principal, connected: !!sourceOf(ctx), pending: asked?.status === 'pending', error: asked?.status === 'failed' ? plainly(asked.lastError) : null, ...mailSummary(ctx) };
+  },
+  'drive/change-mail-address': async (ctx, input) => {
+    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    if (input.action !== 'revoke' && sourceOf(ctx)) throw substratError('conflict', 'This space mirrors a connected source, so it has no folders of its own to file mail into.');
+    return { id: requestMailInAddressChange(ctx, input) };
   },
   'drive/get-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.read));
@@ -547,63 +607,13 @@ const operations = {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
     return { principal: ctx.principal, source: sourceOf(ctx), uploadCustomerMark: uploadCustomerOf(ctx) };
   },
-  'drive/source-sign-in': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
-    if (input.attempt === undefined) {
-      const attempt = ulid();
-      openSignInAttempt(ctx, attempt, input.login);
-      return { attempt, valid: true };
-    }
-    return { attempt: input.attempt, valid: useSignInAttempt(ctx, input.attempt, input.login) };
-  },
   'drive/record-source': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
-    const prior = sourceOf(ctx);
-    const sameBinding = prior?.connectionId === input.connectionId && prior.provider === input.provider
-      && prior.account === input.account && sameFolder(prior.folder, input.folder);
-    const { uploadCustomerMark, captureUploadCustomer, ...source } = input;
-    if (captureUploadCustomer) {
-      const current = uploadCustomerOf(ctx);
-      if (!prior || !sameBinding || prior.provider !== 'canopy.a3doc' || uploadCustomerMark === undefined
-        || (current !== undefined && current !== uploadCustomerMark)) {
-        throw substratError('conflict', 'the a3doc destination changed during sign-in. Start again.');
-      }
-      if (current === undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });
-      return prior;
-    }
-    const sameCustomer = input.provider !== 'canopy.a3doc' || uploadCustomerOf(ctx) === uploadCustomerMark;
-    if (prior?.provider === 'canopy.a3doc' && (!sameBinding || !sameCustomer)) stopSourceSends(ctx, sameBinding && !sameCustomer);
-    if (!sameBinding) clearFolderNotices(ctx);
-    if (input.provider === 'canopy.a3doc' && uploadCustomerMark !== undefined) putWrite(ctx, UPLOAD_CUSTOMER_KEY, { mark: uploadCustomerMark });
-    else ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [UPLOAD_CUSTOMER_KEY]);
-    // Another connection's identities would let its documents overwrite, or be mistaken for, the
-    // new account's. They become ordinary files; a3doc sends can still be retried by a person.
-    if (ctx.sql.query('SELECT item_id FROM drive_source_items WHERE connection_id != ? LIMIT 1', [input.connectionId]).length) {
-      ctx.sql.exec('DELETE FROM drive_source_items WHERE connection_id != ?', [input.connectionId]);
-      if (prior?.provider !== 'canopy.a3doc' || input.provider !== 'canopy.a3doc') ctx.sql.exec('DELETE FROM drive_source_pending');
-    }
-    // What was on its way to another place says nothing about this one.
-    if (input.provider !== 'canopy.a3doc' && (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder))) ctx.sql.exec('DELETE FROM drive_source_pending');
-    // The same folder again keeps its report: its cursor survives too, so no new full read will replace it.
-    if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
-    // Connecting is the sign-in the old mark asked for.
-    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY]);
-    const boundAt = ctx.now();
-    ctx.sql.exec(`INSERT INTO drive_source (id, provider, connection_id, account, user_name, folder, can_upload, bound_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, connection_id = excluded.connection_id, account = excluded.account,
-        user_name = excluded.user_name, folder = excluded.folder, can_upload = excluded.can_upload, bound_at = excluded.bound_at`,
-      [input.provider, input.connectionId, input.account, input.user ?? null, input.folder, input.canUpload ? 1 : 0, boundAt]);
-    // The same place again is the sign-in its waiting files waited for. Anywhere else is a person's call.
-    if (sameBinding && sameCustomer && input.provider === 'canopy.a3doc') releaseWaiting(ctx, (id) => waitingSend(ctx, id));
-    return { ...source, boundAt };
+    return recordSource(ctx, input);
   },
   'drive/clear-source': async (ctx) => {
     assertAllowed(await ctx.check(DRIVE_PERM.manage));
-    if (sourceOf(ctx)?.provider === 'canopy.a3doc') stopSourceSends(ctx);
-    else ctx.sql.exec('DELETE FROM drive_source_pending');
-    clearFolderNotices(ctx);
-    ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
-    ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY]);
+    clearSource(ctx);
     return { ok: true as const };
   },
   'drive/request-space': async (ctx, input) => {
@@ -1932,6 +1942,7 @@ const operations = {
   ...folderRefreshHandlers,
   ...messageHandlers,
   ...relevanceHandlers,
+  ...connects,
 } satisfies {
   [K in keyof typeof driveOperations]: OperationHandler<
     HandlerInput<(typeof driveOperations)[K]>,

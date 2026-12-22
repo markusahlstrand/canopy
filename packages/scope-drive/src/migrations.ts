@@ -806,4 +806,22 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
     marked_at TEXT NOT NULL,
     PRIMARY KEY (owner, thread_key)
   );` },
+  /**
+   * Connections under way, and what the platform keyed each one on (`src/connects.ts`). `id` is the
+   * platform's request for the form a credential is typed into, `bind_request` the one that binds it.
+   * No credential, and nothing typed into that form. Additive.
+   */
+  { version: '0041', sql: `CREATE TABLE drive_connects (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('files', 'messages')),
+    provider TEXT NOT NULL, label TEXT NOT NULL,
+    options TEXT NOT NULL,
+    connection_ref TEXT, connection_id TEXT, source_id TEXT, account TEXT,
+    state TEXT NOT NULL CHECK (state IN ('form', 'binding', 'code', 'done', 'failed', 'cancelled')),
+    bind_request TEXT, code_url TEXT, error TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE INDEX drive_connects_owner ON drive_connects (owner, state, updated_at);
+  CREATE INDEX drive_connects_connection ON drive_connects (connection_id);` },
 ];

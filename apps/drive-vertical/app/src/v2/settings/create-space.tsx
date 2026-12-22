@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Plus } from 'lucide-react';
 import { listSites, peopleAccess, type Site } from '../../api';
-import { STORAGE_CHOICES, storageChoice, useCreateSpace, type CreateSpace as Flow } from '../../create-space-flow';
+import { useCreateSpace, type CreateSpace as Flow } from '../../create-space-flow';
 import { SpaceList } from '../data';
 import { navigate } from '../route';
 import { Modal } from '../ui';
@@ -33,8 +33,7 @@ async function made(slug: string) {
 }
 
 /**
- * "Create space" for whoever may make one, and what it says once it has. The flow itself (requests, polling, connecting a
- * source) is the one v1 uses; this is its v2 face. Only people who manage spaces see the button, and it waits while offline.
+ * "Create space" for whoever may make one, and what it says once it has. The flow itself (requests and polling) is the one v1 uses; this is its v2 face. Only people who manage spaces see the button, and it waits while offline.
  */
 export function CreateSpace() {
   const list = useContext(SpaceList);
@@ -91,7 +90,7 @@ export function CreateSpace() {
           {!connected && <small className="muted">You are offline. Reconnect to create a space.</small>}
         </div>
       )}
-      {/* The dialog owns the flow: closing it discards what was typed, held logins included, and opening it asks again. */}
+      {/* The dialog owns the flow: closing it discards what was typed, and opening it asks again. */}
       {open && <Dialog onCreated={onCreated} onClose={() => setOpen(false)} />}
     </div>
   );
@@ -115,10 +114,8 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Pr
     [onCreated],
   );
   const flow = useCreateSpace({ open: true, onCreated: finish });
-  const onClose = () => !flow.busy && !flow.holdingLogin && !finishing && close();
-  const { storage, mfa, locked, loginLocked, connecting } = flow;
-  const choice = storageChoice(storage);
-  const held = flow.held as unknown as Record<string, string | undefined>;
+  const onClose = () => !flow.busy && !finishing && close();
+  const { locked } = flow;
   return (
     <Modal title="Create a space" onClose={onClose}>
       <form
@@ -142,68 +139,7 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Pr
           onInput={(e: Event) => flow.rename(typed(e))}
         />
         <LookPicks id="new" icon={flow.icon} color={flow.color} disabled={locked} onIcon={flow.setIcon} onColor={flow.setColor} />
-        <fieldset className="storage" disabled={locked}>
-          <legend>Storage</legend>
-          {STORAGE_CHOICES.map(({ id, title, detail }) => (
-            <label key={id} data-checked={storage === id ? '' : undefined}>
-              <input type="radio" name="space-storage" value={id} checked={storage === id} onChange={() => flow.setStorage(id)} />
-              <span>
-                <strong>{title}</strong>
-                <small>{detail}</small>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-        {choice.fields && (
-          <div role="group" aria-label={choice.title} className="login">
-            {mfa && choice.mfa ? (
-              <>
-                <p>{choice.mfa.intro}</p>
-                <ol>
-                  <li>
-                    {/* No opener on purpose: with one, the source may close its last page before the address can be copied. */}
-                    <a href={mfa.url} target="_blank" rel="noopener noreferrer">
-                      {choice.mfa.linkLabel}
-                      <span className="wa-visually-hidden"> (opens a new tab)</span>
-                    </a>{' '}
-                    in a new tab.
-                  </li>
-                  {choice.mfa.steps.map((step) => (
-                    <li key={step}>{step}</li>
-                  ))}
-                </ol>
-                <wa-input
-                  type="text"
-                  label={choice.mfa.addressLabel}
-                  placeholder={choice.mfa.addressPlaceholder}
-                  autocomplete="off"
-                  spellcheck={false}
-                  value={mfa.address}
-                  disabled={connecting}
-                  onInput={(e: Event) => flow.setMfa({ ...mfa, address: typed(e) })}
-                />
-              </>
-            ) : (
-              <>
-                {choice.intro && <p className="muted">{choice.intro}</p>}
-                {choice.fields.map(({ key, label, type, placeholder, hint }) => (
-                  <wa-input
-                    key={key}
-                    type={type ?? 'text'}
-                    label={label}
-                    placeholder={placeholder}
-                    hint={hint}
-                    autocomplete="off"
-                    value={held[key] ?? ''}
-                    disabled={loginLocked}
-                    onInput={(e: Event) => flow.setHeld({ ...flow.held, [key]: typed(e) })}
-                  />
-                ))}
-              </>
-            )}
-          </div>
-        )}
-        <p className="muted">After the space opens, invite members and choose plugins for everyone in its space settings.</p>
+        <p className="muted">Files are kept in Canopy. To have them come from somewhere else, connect a source in the space’s settings once it is made. People and plugins are there too.</p>
         <Status flow={flow} />
         {missing !== null && (
           <div role="alert" className="status">
@@ -222,7 +158,7 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Pr
           <wa-button variant="brand" type="submit" disabled={flow.submitDisabled || finishing || missing !== null}>
             {flow.submitLabel}
           </wa-button>
-          <wa-button appearance="outlined" disabled={flow.busy || flow.holdingLogin || finishing} onClick={onClose}>
+          <wa-button appearance="outlined" disabled={flow.busy || finishing} onClick={onClose}>
             Close
           </wa-button>
         </div>
@@ -233,7 +169,7 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Pr
 
 /** Everything the flow reports, in one place under the form. */
 function Status({ flow }: { flow: Flow }) {
-  const { request, mfa, connecting, connectFailed } = flow;
+  const { request } = flow;
   return (
     <div className="status">
       {flow.checking && <p role="status">Checking previous space requests…</p>}
@@ -245,29 +181,6 @@ function Status({ flow }: { flow: Flow }) {
         </wa-button>
       )}
       {flow.progress && <p role={request?.status === 'failed' ? 'alert' : 'status'}>{flow.progress}</p>}
-      {mfa && !connecting && (
-        <div className="actions">
-          <wa-button appearance="outlined" size="small" onClick={flow.startAgain}>
-            Start again
-          </wa-button>
-          {!connectFailed && (
-            <wa-button appearance="outlined" size="small" onClick={flow.openWithoutLogin}>
-              Open the space without {flow.sourceName}
-            </wa-button>
-          )}
-        </div>
-      )}
-      {connectFailed && !connecting && (
-        <div role="alert">
-          <p>
-            The space was created, but {flow.sourceName} did not connect: {connectFailed.message}
-          </p>
-          <p className="muted">{flow.failedAdvice}</p>
-          <wa-button appearance="outlined" size="small" onClick={flow.openCreated}>
-            Open the space
-          </wa-button>
-        </div>
-      )}
       {flow.stalled && (
         <div>
           <p>{flow.stalledAdvice}</p>

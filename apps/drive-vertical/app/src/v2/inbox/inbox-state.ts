@@ -121,7 +121,9 @@ export function useGithubAccounts(space: Space, wanted: boolean): Map<string, Gi
         asked.current.add(a.sourceId);
         await checkGithubAccount(a.sourceId);
       }
-      show((await getGithubAccounts()).accounts);
+      // GitHub is asked in a moment, not at once.
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
+      if (!stopped) show((await getGithubAccounts()).accounts);
     })().catch(() => {}); // The rows stand without it: what is missing is the small print.
     return () => {
       stopped = true;

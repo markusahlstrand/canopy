@@ -86,12 +86,16 @@ shapes.
 | `drive/add-comment` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/add-message-source` | `drive:read-messages` | the scope | `@canopy/scope-drive` |
 | `drive/add-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/advance-connects` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/answer-connect-code` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/answer-source-change` | `drive:write` | one `folder`, resolved in the handler: the file or folder the change is about; a retry is checked like the change itself | `@canopy/scope-drive` |
 | `drive/archive-space` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-ack` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-claim` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/automation-pending` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/calendar` | `drive:read` | the scope | `@canopy/scope-drive` |
+| `drive/cancel-connect` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/change-mail-address` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/changes` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/clear-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/correct-graph-fact` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
@@ -113,6 +117,7 @@ shapes.
 | `drive/delete-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/delete-task-list` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/delete-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/disconnect-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/ensure-file` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/ensure-folder-path` | `drive:write` | one `folder`, id from `parentId` | `@canopy/scope-drive` |
 | `drive/file-by-name` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
@@ -213,9 +218,9 @@ shapes.
 | `drive/source-changes` | `drive:read` | one `folder`, resolved in the handler: each change by the file or folder it is about; a reason naming a folder the caller cannot read is left out | `@canopy/scope-drive` |
 | `drive/source-folder-checked` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/source-folder-requests` | `drive:land-source` | the scope | `@canopy/scope-drive` |
-| `drive/source-sign-in` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/source-write-journal` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/space-requests` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/start-connect` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/store-view` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/task-activity` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/toggle-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |

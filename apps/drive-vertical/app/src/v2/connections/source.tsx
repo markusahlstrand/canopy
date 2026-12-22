@@ -1,29 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ExternalLink } from 'lucide-react';
 import { disconnectSource, getSourceStatus, syncSource, type SourceStatus } from '../../api';
+import { underWay, useConnects } from '../../connects';
 import { FIRST_SYNC_POLL_MS, signInNote, sourceLabel, sourceSyncNote, syncOutcomeNote, when } from '../../source-notes';
-import { spaceSourceLink } from '../../space-navigation';
 import { useActive, type Result, type Space } from '../data';
 import { url } from '../documents/links';
 import { ReadError, SectionLink } from '../ui';
 import { disconnecting, placeOf, type SourceRead } from './change';
-import { Problem, problem, Setup, Warn, type Purpose } from './setup';
+import { Connecting, Problem } from './connecting';
+import { canSetUp, problem, Setup, Warn, type Purpose } from './setup';
 
 type Binding = SourceStatus['binding'];
+type Held = { binding?: Binding; backup?: string[] | null };
 /** When the space last synced and what went wrong, which the platform keeps. Read again as the space changes, and by itself until the first sync is through. */
 function useBinding(space: Space, read?: SourceRead) {
   const active = useActive();
   const place = read?.source ? read.source.connectionId + read.source.boundAt : '';
-  const [held, hold] = useState<{ place: string; binding?: Binding; error?: boolean }>();
+  const [held, hold] = useState<{ place: string; error?: boolean } & Held>();
   const asked = useRef(0);
   const load = useCallback(async () => {
     const mine = ++asked.current;
     const answer = await getSourceStatus(space.site.slug).then(
-      ({ binding }) => ({ binding }),
+      ({ binding, backup }) => ({ binding, backup }),
       () => ({ error: true }),
     );
     // What was read before stays beside a failure, like any other read.
-    if (mine === asked.current) hold((was) => ({ place, ...('error' in answer && was?.place === place ? { binding: was.binding } : {}), ...answer }));
+    if (mine === asked.current) hold((was) => ({ place, ...('error' in answer && was?.place === place ? { binding: was.binding, backup: was.backup } : {}), ...answer }));
   }, [space, place]);
   useEffect(() => {
     if (active && place) void load();
@@ -36,7 +37,7 @@ function useBinding(space: Space, read?: SourceRead) {
     const timer = setInterval(() => void (document.hidden || load()), FIRST_SYNC_POLL_MS);
     return () => clearInterval(timer);
   }, [active, first, load]);
-  return { binding: now?.binding, unread: !!now?.error, first, load };
+  return { binding: now?.binding, backup: now?.backup, unread: !!now?.error, first, load };
 }
 
 type Access = Pick<Result<{ canManage: boolean }>, 'data' | 'loading'>;
@@ -45,8 +46,7 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
   const { name, slug } = space.site;
   const source = read?.source;
   const signIn = read?.signIn;
-  const here = source?.provider === 'canopy.a3doc' || source?.provider === 'canopy.qonto';
-  const { binding, unread, first, load } = useBinding(space, read);
+  const { binding, backup, unread, first, load } = useBinding(space, read);
   const [purpose, setPurpose] = useState<Purpose | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
   const [busy, setBusy] = useState<'sync' | 'disconnect' | null>(null);
@@ -54,6 +54,16 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
   const row = useRef<HTMLElement>(null);
   const label = sourceLabel(source?.provider);
   const canManage = access?.data?.canManage;
+
+  const active = useActive();
+  const connects = useConnects(canManage ? { prefix: '/source', site: slug } : null, active, (connect) => {
+    say({ text: connect.form && !source ? 'Connected. The first files arrive in a moment.' : 'Done. Anything new arrives with the next sync.' });
+    space.saved();
+    space.refresh();
+    void load();
+  });
+  // What was left half done stands where it was, also after a reload. A failure stays until it is closed.
+  const going = connects.connects.find((c) => c.kind === 'files' && (underWay(c) || c.state === 'failed'));
 
   const open = (next: Purpose) => {
     say(null);
@@ -137,14 +147,17 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
         {said?.failed ? <Problem error={said.text} /> : <p role="status">{busy === 'sync' ? `Asking ${label} what is new…` : busy ? 'Disconnecting…' : said?.text}</p>}
       </div>
       {purpose ? (
-        <Setup
-          space={space}
-          read={read}
-          purpose={purpose}
-          onClose={close}
-          onDone={(text) => {
-            close();
-            say({ text });
+        <Setup space={space} read={read} backup={backup} purpose={purpose} connects={connects} onClose={close} onStarted={() => setPurpose(null)} />
+      ) : going ? (
+        <Connecting
+          key={going.id}
+          connect={going}
+          name={sourceLabel(going.provider)}
+          connects={connects}
+          problem={problem}
+          onAgain={() => {
+            void connects.cancel(going);
+            open(source?.provider === going.provider ? { kind: 'again' } : { kind: 'connect' });
           }}
         />
       ) : canManage && read ? (
@@ -171,19 +184,13 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
       </wa-button>
     );
     if (!source) return button('Connect a source', () => open({ kind: 'connect' }));
-    if (!here)
-      return (
-        <InV1 href={spaceSourceLink(slug)} name={name}>
-          {signIn ? 'Sign in again in v1' : 'Change in v1'}
-        </InV1>
-      );
-    const provider = source.provider as 'canopy.a3doc' | 'canopy.qonto';
-    const a3doc = provider === 'canopy.a3doc';
-    const signInAgain = button(a3doc ? 'Sign in again' : 'Enter a new key', () => open({ kind: 'again', provider }), signIn ? { variant: 'brand' } : undefined);
+    if (!canSetUp(source.provider)) return button('Disconnect', () => setLeaving(placeOf(read!)));
+    const a3doc = source.provider === 'canopy.a3doc';
+    const signInAgain = button(a3doc ? 'Sign in again' : 'Enter a new key', () => open({ kind: 'again' }), signIn ? { variant: 'brand' } : undefined);
     return (
       <>
         {signIn ? signInAgain : button('Sync now', () => void sync())}
-        {button(a3doc ? 'Change folder or account' : 'Change account', () => open({ kind: 'change', provider }))}
+        {button(source.provider === 'canopy.qonto' ? 'Change account' : 'Change folder or account', () => open({ kind: 'change' }))}
         {!signIn && signInAgain}
         {button('Disconnect', () => setLeaving(placeOf(read!)))}
       </>
@@ -192,11 +199,3 @@ export function SpaceSource({ space, read, error, access }: { space: Space; read
 }
 
 const Actions = ({ children }: { children: React.ReactNode }) => <div className="actions">{children}</div>;
-function InV1({ href, name, children }: { href: string; name: string; children: string }) {
-  return (
-    <a href={href} target="_blank" rel="noopener">
-      {children} <ExternalLink size={14} aria-hidden />
-      <span className="wa-visually-hidden"> ({name}, opens a new tab)</span>
-    </a>
-  );
-}

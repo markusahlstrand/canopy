@@ -130,7 +130,7 @@ async function world() {
   const app = new Hono();
   mountSource(app, async () => ({
     scope: asMember,
-    relay: () => ({ controlPlaneUrl: 'https://cp.test', platformSecret: 'secret', tenantId: t, scopeId: s, fetchImpl }),
+    relay: () => ({ controlPlaneUrl: 'https://cp.test', tenantId: t, scopeId: s, fetchImpl }),
   }), { checksFolders: () => hasFolderChecks(def) });
   const openRoute = async (folderId: string) =>
     (await (await app.request(`/api/source/folders/${folderId}/refresh`, { method: 'POST', body: '{}' })).json()) as FolderRefreshAnswer;

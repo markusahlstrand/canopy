@@ -21,24 +21,18 @@ const LISTS = ['apps/drive-vertical/src/connectors.ts', 'apps/drive-vertical/src
 /** File: the connectors it names, and how often it uses a provider's id (`'canopy.…'` or its constant), which is how code asks for one. */
 const LEFT: Record<string, [names: string, ids: number]> = {
   // One connector's own sign-in, send and journal: what it declares can't stand in for these.
-  'packages/scope-drive/src/module.ts': ['a3doc s3', 16],
+  'packages/scope-drive/src/module.ts': ['a3doc s3', 15],
   'packages/scope-drive/src/source-landing.ts': ['a3doc', 1],
   'packages/scope-drive/src/source-send.ts': ['a3doc s3', 0],
   'packages/scope-drive/src/source-writes.ts': ['s3', 0],
   'packages/scope-drive/src/folder-refresh.ts': ['a3doc', 0],
   'packages/scope-drive/spec/model.ts': ['a3doc s3', 0],
-  'apps/drive-vertical/src/source-routes.ts': ['a3doc qonto s3', 13],
+  'apps/drive-vertical/src/source-routes.ts': ['a3doc qonto s3', 9],
   'apps/drive-vertical/src/source-sends.ts': ['s3', 0],
-  // The form each connector's login is typed in, and what its page says about it.
-  'apps/drive-vertical/app/src/api.ts': ['qonto s3', 2],
-  'apps/drive-vertical/app/src/source-login.ts': ['qonto', 1],
-  'apps/drive-vertical/app/src/source-settings.tsx': ['a3doc qonto s3', 7],
-  'apps/drive-vertical/app/src/create-space-dialog.tsx': ['a3doc s3', 0],
-  // The choices a new space can start on: one entry each, drawn by the v1 and v2 dialogs alike.
-  'apps/drive-vertical/app/src/create-space-flow.ts': ['a3doc qonto s3', 0],
-  'apps/drive-vertical/app/src/v2/connections/setup.tsx': ['a3doc qonto s3', 8],
-  'apps/drive-vertical/app/src/v2/connections/source.tsx': ['a3doc qonto', 7],
-  'apps/drive-vertical/app/src/v2/connections/change.ts': ['a3doc', 1],
+  // What each source's page asks for and says about it. No login: that is the platform's form.
+  'apps/drive-vertical/app/src/source-settings.tsx': ['a3doc qonto s3', 2],
+  'apps/drive-vertical/app/src/v2/connections/setup.tsx': ['a3doc qonto s3', 7],
+  'apps/drive-vertical/app/src/v2/connections/source.tsx': ['a3doc qonto', 4],
   // Words on a screen or for the assistant.
   'apps/drive-vertical/app/src/source-notes.ts': ['a3doc github s3 synology', 3],
   'apps/drive-vertical/app/src/drive.tsx': ['s3', 2],
@@ -55,7 +49,7 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/app/src/v2/inbox/approvals.ts': ['a3doc', 0],
   // GitHub, Slack and feeds bring conversations, not files; they have no declaration yet.
   'packages/scope-drive/spec/messages.ts': ['feed github slack', 3],
-  'apps/drive-vertical/src/message-routes.ts': ['feed github slack', 12],
+  'apps/drive-vertical/src/message-routes.ts': ['feed github slack', 11],
   'apps/drive-vertical/app/src/v2/inbox/accounts.tsx': ['github slack', 2],
   'apps/drive-vertical/app/src/v2/inbox/inbox-state.ts': ['feed github slack', 3],
 };

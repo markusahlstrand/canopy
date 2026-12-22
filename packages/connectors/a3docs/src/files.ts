@@ -43,8 +43,9 @@ import {
   type FileSourceChange,
 } from '@substrat-run/contracts';
 import { z } from 'zod';
-import { bytesStream, connectorUploadBody, type ConnectorHandler, type ConnectorOptions, type ScopeHost, type SizedByteStream, type ConnectorContext, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { ConnectorRefusal, bytesStream, connectorUploadBody, type ConnectorHandler, type ConnectorOptions, type ScopeHost, type SizedByteStream, type ConnectorContext, type ScopedConnectionContext } from '@substrat-run/kernel';
 import {
+  A3DOC_MFA,
   A3docError,
   A3docMfaRequiredError,
   A3docSessionEndedError,
@@ -57,7 +58,8 @@ import {
   type A3Document,
 } from './client.js';
 import { A3DOC_PROVIDER, a3docSecret, a3docUploadCustomerMark, clientFor, nowOf, openA3docConnection, type A3docOptions } from './connection.js';
-import { A3docRenewalPendingError, withA3docSession, type A3docCallOptions } from './session.js';
+import { A3docRenewalPendingError, keepSignIn, withA3docSession, type A3docCallOptions } from './session.js';
+import { SIGN_IN_WHY } from './sign-in.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
 
@@ -1265,15 +1267,28 @@ function contextBinding(ctx: ScopedConnectionContext, options: A3docOptions): A3
 
 /** Resolve a platform-owned binding, returning only provider options to the platform. */
 export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3docCallOptions): Promise<Record<string, unknown>> {
-  const { captureUploadCustomer, ...current } = ctx.scope.options;
-  if (captureUploadCustomer === true) {
-    // The existing resolved binding and credential suffice, even when a3doc now requires MFA.
-    if (typeof current.containerId !== 'number' || !Number.isInteger(current.containerId) || typeof current.folder !== 'string') {
-      throw new Error('Canopy could not read the previous a3doc upload destination.');
+  const { codeCompletion, codeUrl: _asked, ...rest } = ctx.scope.options;
+  const { sessionToken: _token, sessionKey: _key, ...login } = a3docSecret.parse(ctx.secret);
+  const who = { account: login.companyCode, user: login.user };
+  const client = clientFor(ctx.fetch, login, options);
+  try {
+    if (typeof codeCompletion === 'string') await keepSignIn(ctx, login, await client.completeSignIn(codeCompletion));
+    else {
+      const { mfaStatus, challengeUrl } = await client.beginSignIn();
+      if (mfaStatus !== A3DOC_MFA.NONE && mfaStatus !== A3DOC_MFA.OPTIONAL) {
+        if (!challengeUrl) throw new ConnectorRefusal('a3doc wants a code to confirm this sign-in, but gave no page to enter it on. Check that the user has an email address in a3doc.');
+        // Nothing of what the space is bound to now changes before the code is in.
+        return { ...rest, ...who, folder: typeof rest.boundFolder === 'string' ? rest.boundFolder : String(rest.folder ?? ''), codeUrl: challengeUrl };
+      }
+      // Without MFA the connector signs in by itself.
+      await keepSignIn(ctx, login);
     }
-    return { ...current, uploadCustomerMark: await a3docUploadCustomerMark(ctx) };
+  } catch (error) {
+    if (error instanceof A3docError) throw new ConnectorRefusal(SIGN_IN_WHY[error.code] ?? error.message);
+    throw error;
   }
-  return withA3docSession(ctx, options, (client) => bindWith(client, ctx), true);
+  const found = await withA3docSession(ctx, options, (signedIn) => bindWith(signedIn, ctx), true);
+  return { ...found, ...who, boundFolder: found.folder };
 }
 
 async function bindWith(client: A3docClient, ctx: ScopedConnectionContext): Promise<Record<string, unknown>> {

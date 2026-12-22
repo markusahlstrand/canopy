@@ -128,7 +128,7 @@ const partyName = (client?: { name?: string | null; first_name?: string | null; 
 /** A binding has nothing to choose: the space mirrors the whole account, and never writes to it. */
 export async function bindQontoContext(ctx: ScopedConnectionContext, options: Pick<QontoSyncOptions, 'apiBase'> = {}): Promise<Record<string, unknown>> {
   const organization = await clientOf(ctx, options, ctx.fetch).organization();
-  return { folder: '', canUpload: false, organization: organization.slug };
+  return { folder: '', canUpload: false, organization: organization.slug, account: qontoSecret.parse(ctx.secret).login };
 }
 
 function clientOf(ctx: ScopedConnectionContext, options: Pick<QontoSyncOptions, 'apiBase'>, fetchImpl: FetchLike): QontoClient {

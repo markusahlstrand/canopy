@@ -241,7 +241,6 @@ describe('a3doc send failures', () => {
     expect(await Promise.all([claim('one', 'a'), claim('one', 'b'), claim('one', 'c')])).toEqual(['a', 'a', 'a']);
     expect(await claim('two', 'd')).toBe('d');
     await expect(w.member.invoke('drive/source-write-journal', { key: 'a3doc:session' })).rejects.toThrow();
-    await expect(w.member.invoke('drive/source-sign-in', { login: 'a'.repeat(64) })).rejects.toThrow();
   });
 
   it('lets only the connector record a failure', async () => {

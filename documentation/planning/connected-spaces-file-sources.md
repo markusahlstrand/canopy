@@ -66,8 +66,8 @@ Substrat already has the shape for a source that holds files
   `source_status: 'too-large'` (§4.2), never an `external` version. So the 501 path is never used.
 - **Writes are events.** The vertical emits the provider's write event with a
   `fileSourceWriteRequest` payload (attachments plus `directory` plus a required `conflict`).
-- **Credentials** come from the vertical's own settings screen through the connection relay
-  (connections.md §3.5.2) and are stored in the connection store.
+- **Credentials** are typed into the platform's own form (`requestConnectCredential`) and stored in the
+  connection store. Canopy never sees them.
 - **Binding.** The vertical declares in its manifest
   `connections: [{ provider, operation, permission, options }]`. The platform sweep then binds each
   connection of that provider to the scope through the provider's `bindScope` (#2316).
@@ -106,7 +106,7 @@ because it's the product's name. So does the write event, `a3doc.files-requested
 
 | Contract | a3doc |
 |---|---|
-| connection credential | company code, user and password, through the relay. The probe is `signIn` followed by `UserInfo`. It reports whether the role may upload (roles 1 and 6 may not), and the bind records that on the binding as `canUpload`. |
+| connection credential | company code, user and password, in the platform's form. The probe is `signIn` followed by `UserInfo`. It reports whether the role may upload (roles 1 and 6 may not), and the bind records that on the binding as `canUpload`. |
 | binding `folder` | a container path. Default: the root |
 | `itemId` (file) | `<documentId>@<containerId>`. A document filed in two containers appears twice, as two items. |
 | `itemId` (folder) | `c<containerId>` |
@@ -185,9 +185,10 @@ because it's the product's name. So does the write event, `a3doc.files-requested
    instead of creating a second row, which `(folder_id, name)` would refuse anyway. A pending row
    whose write the connector reports as failed is marked failed and shown, never left looking
    synced.
-4. **Connecting a space.** (Built for the space settings; the create-space step is not.) The space settings get a new *Source* section (or the create-space
-   dialog a *Connect a source* step). It shows the provider's credential fields and posts them
-   through a vertical operation that calls the connection relay. It is gated on `drive:manage`.
+4. **Connecting a space.** (Built in the space's settings.) The page asks for the folder, opens the
+   platform's form for the login, and follows along until the source is bound: `drive/start-connect`,
+   `drive/advance-connects`, and `drive/answer-connect-code` for a3doc's code page. All are gated on
+   `drive:manage`.
    The space shows the source, when it last synced (from the binding's `lastSync`), whether
    uploads are allowed, and errors from the connection's sweep.
 5. **What a connected space allows.** Upload into an existing folder, **only when the binding's
@@ -369,9 +370,9 @@ leaves the same moment open when a `replace` finds nothing there.
    container) needs the binding `folder` option set per scope, not from the manifest. Is that a
    platform change (#2316 binds from a manifest-wide declaration)?
    **Resolved** by substrat#2732 (Substrat 0.170): the landing is `bind: 'on-request'`, so the
-   platform's pass binds nothing for it. Each space upserts its **own** connection
-   (`owner: 'scope'`) and binds it with its own `folder` through the vertical-host clients
-   (`upsertConnection`, `bindConnection`, `unbindConnection`, `listBindings`). Two spaces on one
-   a3doc account hold two connections. Built in `apps/drive-vertical/src/source-routes.ts`
-   (`PUT`/`DELETE /api/source`, `GET /api/source/status`); `drive/source-access` is the
-   `drive:manage` decision, and `drive_source` (migration 0013) records the binding in the space.
+   platform's pass binds nothing for it. Each space asks for its **own** connection
+   and binding, with its own `folder`, from inside its operations (`requestConnectCredential`,
+   `requestConnectionBind`, `requestConnectionUnbind`; Substrat 0.270 removed the vertical-host calls
+   that did this). Two spaces on one a3doc account hold two connections. Built in
+   `packages/scope-drive/src/connects.ts` and `apps/drive-vertical/src/connect-routes.ts`;
+   `drive_source` (migration 0013) records the binding in the space.

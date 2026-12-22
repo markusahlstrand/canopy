@@ -328,21 +328,3 @@ export function claimRenewal(ctx: OperationContext, key: string, value: unknown)
   putWrite(ctx, key, value);
   return value;
 }
-
-/** How long a person has to enter a3doc's code and come back with the address. */
-const SIGN_IN_ATTEMPT_MS = 15 * 60_000;
-type Attempt = { id: string; login: string; expiresAt: string };
-const attemptKey = (principal: string) => `a3doc:attempt:${principal}`;
-
-/** Open this person's one sign-in attempt for `login`; an earlier one of theirs ends. */
-export function openSignInAttempt(ctx: OperationContext, id: string, login: string) {
-  putWrite(ctx, attemptKey(ctx.principal), { id, login, expiresAt: new Date(Date.parse(ctx.now()) + SIGN_IN_ATTEMPT_MS).toISOString() } satisfies Attempt);
-}
-
-/** Use the attempt up, whatever comes of it: false when it is not this person's, not for this login, over, or used. */
-export function useSignInAttempt(ctx: OperationContext, id: string, login: string): boolean {
-  const key = attemptKey(ctx.principal), held = readWrite(ctx, key) as Attempt | null;
-  if (!held || held.id !== id) return false;
-  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
-  return held.login === login && Date.parse(held.expiresAt) > Date.parse(ctx.now());
-}

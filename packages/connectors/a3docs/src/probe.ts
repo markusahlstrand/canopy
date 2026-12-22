@@ -1,6 +1,6 @@
 import { connectionProbe, type ConnectionCredential, type ConnectionProbe } from '@substrat-run/contracts';
 import type { ScopeHost } from '@substrat-run/kernel';
-import { A3docError, canUploadAs, type A3docClient } from './client.js';
+import { A3docError, A3docMfaRequiredError, canUploadAs, type A3docClient } from './client.js';
 import { a3docSecret, clientFor, openA3docConnection, openSecret, type A3docOptions, type ConnectionRef } from './connection.js';
 
 /**
@@ -46,8 +46,12 @@ async function probeWith(client: A3docClient, companyCode: string, hasSession = 
   try {
     if (!hasSession) await client.signIn();
   } catch (e) {
+    // The login is right; the space's own sign-in asks the person for the code (`bindA3docContext`).
+    if (e instanceof A3docMfaRequiredError) {
+      return probeOf({ ok: true, accountRef: companyCode, facts: [{ label: 'Company code', value: companyCode }, { label: 'Code', value: 'a3doc asks for one when you sign in' }] });
+    }
     // An A3docError is a3doc answering: the address provider knows no such company, or sign-in
-    // refused the user and password, or wants MFA. Anything else is the network, and says nothing either way.
+    // refused the user and password. Anything else is the network, and says nothing either way.
     return probeOf({ ok: false, refused: e instanceof A3docError, error: messageOf(e) });
   }
   try {

@@ -4,8 +4,8 @@ import { sourceLabel } from '../../source-notes';
 
 export type SourceRead = Awaited<ReturnType<DriveClient['getSource']>>;
 export type Connected = NonNullable<SourceRead['source']>;
-/** Where a login would take a space's files from. */
-export type Target = { provider: string; account: string; folder: string };
+/** Where a connection would take a space's files from. `same`: the account it has now, whatever its credential. Which one another login is for shows only once it is entered. */
+export type Target = { provider: string; folder: string; same: boolean };
 export type Warning = { title: string; confirm: string; lines: string[] };
 
 /** A folder as the server keeps it, whatever slashes or spaces were typed around it. */
@@ -23,34 +23,36 @@ const unsent = ({ source, waiting = 0 }: SourceRead, fate: string) =>
     ? [(waiting ? waits(waiting, sourceLabel(source.provider)) + ' ' : '') + `Anything not yet sent to ${sourceLabel(source.provider)} ${fate}`]
     : [];
 
-/** What sending this login does to a space that is connected already, or null when it only signs in again. */
+/** What this connection does to a space that is connected already, or null when it only signs in again. */
 export function replacing(space: string, read: SourceRead, to: Target): Warning | null {
   const { source } = read;
   if (!source) return null;
   const from = sourceLabel(source.provider), next = sourceLabel(to.provider);
-  if (source.provider !== to.provider || source.account !== to.account) {
+  if (source.provider !== to.provider || !to.same) {
+    const other = from === next ? `another ${next} account` : next;
     return {
       title: `Replace where ${space} gets its files`,
       confirm: 'Replace',
       lines: [
-        `${space} then reads ${next} · ${to.account} instead of ${from} · ${source.account}.`,
+        `${space} then reads ${other} instead of ${from} · ${source.account}.`,
         'Every file already here stays, but is no longer updated. While the space is connected, it still can’t be renamed, moved or deleted here.',
-        `The files from ${next} · ${to.account} are added beside them. ${LEFT_OUT}`,
+        `Its files are added beside them. ${LEFT_OUT}`,
         ...unsent(read, 'isn’t sent, and stays here.'),
+        'Nothing is replaced until the new one works.',
         `Nothing changes in ${from === next ? 'either account' : `${from} or ${next}`}.`,
       ],
     };
   }
-  if (source.provider !== 'canopy.a3doc' || folderPath(source.folder) === folderPath(to.folder)) return null;
+  if (folderPath(source.folder) === folderPath(to.folder)) return null;
   return {
-    title: `Change the a3doc folder of ${space}`,
+    title: `Change the ${from} folder of ${space}`,
     confirm: 'Change folder',
     lines: [
       `${space} then reads ${folderName(to.folder)} instead of ${folderName(source.folder)}.`,
       'Every file already here stays. Those that aren’t in the new folder are no longer updated, and while the space is connected they still can’t be renamed, moved or deleted here.',
       `The files in the new folder are added. ${LEFT_OUT}`,
       ...unsent(read, 'stops. Open the file and choose Retry to send it to the new folder.'),
-      'Nothing changes in a3doc.',
+      `Nothing changes in ${from}.`,
     ],
   };
 }
@@ -65,7 +67,7 @@ export function disconnecting(space: string, read: SourceRead): Warning {
       `Every file and folder stays in ${space}. They become ordinary ones, which can be renamed, moved and deleted here.`,
       `Nothing new arrives from ${label}, and what is here is no longer updated.`,
       ...unsent(read, 'isn’t sent, and stays here.'),
-      `Nothing changes in ${label}. To connect again, someone has to enter the login again.`,
+      `Nothing changes in ${label}. To connect again, someone has to enter its details again.`,
     ],
   };
 }

@@ -39,7 +39,7 @@ it('declares a read-only provider and connects with an API key', async () => {
   const declared = defineConnectors({ [QONTO_VERTICAL_PROVIDER]: w.def }).declarations()[0];
   expect(declared).toMatchObject({ provider: 'canopy.qonto', sweeps: true, binds: true, dispatches: false });
   expect(await w.def.probe(w.ctx)).toMatchObject({ ok: true, accountRef: LOGIN, accountLabel: 'Acme SL' });
-  expect(await w.def.bind!(w.ctx, {})).toEqual({ folder: '', canUpload: false, organization: 'acme' });
+  expect(await w.def.bind!(w.ctx, {})).toEqual({ folder: '', canUpload: false, organization: 'acme', account: LOGIN });
 });
 
 it('calls a wrong key refused and an outage inconclusive', async () => {

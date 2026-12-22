@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { connectionId, instant, platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
+import { isConnectorRefusal, ulid, type FetchLike, type ScopedConnectionContext } from '@substrat-run/kernel';
 import { defineConnectors } from '@substrat-run/vertical-host/connectors';
 import { driveManifest, driveModule, DRIVE_PERM } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
@@ -89,11 +89,15 @@ describe('finding and refusing', () => {
     const inward = web({ 'https://garden.example/': { body: `<link rel="alternate" type="application/rss+xml" href="https://169.254.169.254/latest">` } });
     await expect(findFeed('https://garden.example/', inward.fetch)).rejects.toMatchObject({ problem: 'not-a-feed' });
     expect(inward.asked).toHaveLength(1);
+    // Nor to another site: a connection reaches the host that was typed, and says where to go instead.
+    const away = web({ 'https://garden.example/': { body: `<link rel="alternate" type="application/rss+xml" href="https://feeds.example/garden">` } });
+    await expect(findFeed('https://garden.example/', away.fetch)).rejects.toMatchObject({ problem: 'elsewhere', message: expect.stringContaining('https://feeds.example/garden') });
+    expect(away.asked).toHaveLength(1);
   });
 
   it('tells the platform\'s refusal from the feed\'s own', async () => {
     const answer = (r: Reply) => readFeed(URL_, web({ [URL_]: r }).fetch);
-    await expect(answer({ status: 403, body: '{}', headers: { 'x-substrat-egress': 'refused' } })).rejects.toMatchObject({ problem: 'not-allowed', message: expect.stringContaining('Canopy may not read garden.example yet') });
+    await expect(answer({ status: 403, body: '{}', headers: { 'x-substrat-egress': 'refused' } })).rejects.toMatchObject({ problem: 'not-allowed', message: expect.stringContaining('garden.example was not the address you entered') });
     await expect(answer({ status: 403 })).rejects.toMatchObject({ problem: 'refused' });
     await expect(answer({ status: 410 })).rejects.toMatchObject({ problem: 'gone' });
     await expect(answer({ status: 500 })).rejects.toMatchObject({ problem: 'unreachable' });
@@ -104,7 +108,7 @@ describe('finding and refusing', () => {
 });
 
 type Row = { title: string | null; url: string | null; last_message_at: string; channel: { name: string | null; visibility: string }; latest: { sender_name: string | null; excerpt: string | null } | null };
-async function world(pages: Record<string, Reply>) {
+async function world(pages: Record<string, Reply>, typed = URL_) {
   const dir = mkdtempSync(join(tmpdir(), 'feed-')); dirs.push(dir);
   const clock = { now: new Date('2026-12-10T12:00:00Z') };
   const host = new SqliteScopeHost({ dir, clock: () => instant.parse(clock.now.toISOString()) }); host.registerModule(driveModule);
@@ -123,22 +127,39 @@ async function world(pages: Record<string, Reply>) {
   const landed: MessageEvent[] = [];
   const ctx = {
     connection: { id, tenantId: t, provider: FEED_MESSAGES_PROVIDER, vertical: 'drive', externalAccountRef: URL_, expiresAt: null },
-    secret: { url: URL_ }, fetch: w.fetch,
+    secret: { url: typed }, fetch: w.fetch,
     state: { get: async (k: string) => structuredClone(state.get(k)), put: async (k: string, v: unknown) => { state.set(k, structuredClone(v)); }, list: async () => [] },
-    scope: { tenantId: t, scopeId: inbox, operation: 'drive/land-message-changes', options: await def.bind!({} as never, {}) },
+    scope: { tenantId: t, scopeId: inbox, operation: 'drive/land-message-changes', options: {} },
     land: async (input: { changes: MessageEvent[] }) => { landed.push(...input.changes); return (await host.getScope(conn, t, inbox)).invoke('drive/land-message-changes', input); },
   } as unknown as ScopedConnectionContext;
+  const bind = async () => { ctx.scope.options = await def.bind!(ctx, {}); w.asked.length = 0; return ctx.scope.options; };
   const sweep = () => def.sweep!(ctx) as Promise<{ landed: number; more: boolean }>;
   const rows = async (input: object = {}) => (await mine.invoke<{ entries: Row[] }>('drive/list-message-threads', { limit: 100, ...input })).entries;
   const later = (ms = FRESH_MS) => { clock.now = new Date(clock.now.getTime() + ms); };
-  return { ...w, mine, sweep, rows, later, landed };
+  return { ...w, ctx, mine, bind, sweep, rows, later, landed };
 }
 
 describe('following a feed', () => {
   it('declares one address and no secret', () => {
     const declared = defineConnectors({ [FEED_MESSAGES_PROVIDER]: feedConnectorDefinition() }).declarations()[0];
     expect(declared).toMatchObject({ provider: 'canopy.feed', sweeps: true, binds: true, dispatches: false });
-    expect(declared!.fields).toEqual([expect.objectContaining({ key: 'url', secret: false })]);
+    expect(declared!.fields).toEqual([expect.objectContaining({ key: 'url', secret: false, reaches: true })]);
+  });
+
+  it('goes on with the feed the typed page names, and says which feed it is', async () => {
+    const w = await world({ 'https://garden.example/': { body: `<link rel="alternate" type="application/rss+xml" href="/feed.xml">` }, [URL_]: { body: RSS(item(1)).replace('01 Dec', '09 Dec') } }, 'garden.example');
+    expect(await w.bind()).toMatchObject({ feed: URL_, account: URL_, accountLabel: 'Garden Weekly' });
+    await w.sweep();
+    expect(w.asked.map((a) => a.url)).toEqual([URL_]);
+    expect(await w.rows()).toHaveLength(1);
+  });
+
+  it('says what is wrong with an address when it is connected, and leaves an outage to be tried again', async () => {
+    const refusal = async (reply: Reply) => (await world({ [URL_]: reply })).bind().then(() => null, (e: unknown) => e);
+    const gone = await refusal({ status: 404 });
+    expect(isConnectorRefusal(gone)).toBe(true);
+    expect(String(gone)).toContain('nothing at that address');
+    expect(isConnectorRefusal(await refusal({ status: 500 }))).toBe(false);
   });
 
   it('lands each article once, newest first, and asks only for what is new', async () => {
