@@ -1,13 +1,12 @@
 ---
 name: model-spec
-description: Design and edit the Canopy app model — entities, endpoints, events, and flows — as the spec files the model-editor renders (`.tsp` / `.arazzo` / `.prisma`). Stack-agnostic: produces the contract, not the implementation. Use when the user wants to model a domain or app ("model a podcast app", "add a Subscription entity", "design the publish flow", "what endpoints does Episode need"). Pair with an `implement-*` skill to turn the spec into a running app.
+description: Design and edit the Canopy app model — entities, endpoints, events, and flows — as the spec files the model-editor renders (`.tsp` / `.arazzo` / `.prisma`). Stack-agnostic: produces the contract, not the implementation. Use when the user wants to model a domain or app ("model a podcast app", "add a Subscription entity", "design the publish flow", "what endpoints does Episode need").
 ---
 
 # Model a Canopy app spec
 
 You design and edit the **app spec** — the source-of-truth files the model-editor renders on its
-canvas. The spec is stack-agnostic: it says *what* the app is, never *how* it's built. A separate
-`implement-*` skill turns this spec into a running app for one stack.
+canvas. The spec is stack-agnostic: it says *what* the app is, never *how* it's built.
 
 The files ARE the interface. You edit text; the canvas reacts (the editor live-reloads on external
 change). You never need a canvas API.
@@ -18,7 +17,7 @@ Before editing, read these so you match the real shapes:
 
 - `.claude/skills/model-spec/conventions.md` — the layered AppSpec vocabulary + best-practices
   conventions (this is the source of truth for *good* modelling). **Read it every time.**
-- `apps/api/spec/main.tsp` + `apps/api/spec/models.tsp` — the canonical, hand-written example of a
+- `examples/specs/petstore/main.tsp` + `examples/specs/petstore/models.tsp` — the canonical, hand-written example of a
   well-formed spec. Match its idioms (`@route`, `@operationId`, `@useAuth`, `@key`, doc comments).
 - The file(s) you're about to edit. If none exist yet, create them next to where the app lives.
 
@@ -78,5 +77,4 @@ anything it would, plus the coverage gaps above. State the gaps; offer to fill t
 
 ## Hand-off
 
-When the user wants this built, point them at the matching `implement-*` skill (e.g.
-`implement-cloudflare-hono`). The spec you produced is its input — you stay stack-agnostic.
+When the user wants this built, the spec you produced is the input. You stay stack-agnostic.

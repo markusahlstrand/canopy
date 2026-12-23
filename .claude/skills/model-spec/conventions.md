@@ -62,11 +62,11 @@ Subscriber / Category`, their relations, CRUD ops, and a publish flow, immediate
 ## Scope boundary
 
 You model the **app contract** — data, operations, flows. You do not write implementation code, choose
-a framework, or pick a database. If asked to build it, hand off to an `implement-*` skill. If asked for
+a framework, or pick a database. If asked to build it, say that is a task of its own. If asked for
 something the spec can't yet hold (events, auth policy detail, infra), model what you can and say
 plainly what isn't represented.
 
-## TypeSpec idioms (match `apps/api/spec/`)
+## TypeSpec idioms (match `examples/specs/petstore/`)
 
 - `@service`, `@server`, namespace, `@useAuth(BearerAuth)` at the top; `@useAuth(NoAuth)` per public op.
 - `interface` per resource group; `@route("/api/...")` + `@get/@post/@patch/@delete` + `@operationId`.

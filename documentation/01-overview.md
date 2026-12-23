@@ -15,10 +15,8 @@ The source of truth for those features is <code>@canopy/scope-drive</code> in <c
 
 ## Work still in progress
 
-- [Deployed UI acceptance](https://github.com/markusahlstrand/canopy/issues/78) is still in progress. The legacy portal's full plugin ecosystem has not been migrated, even though the drive has a runtime installer and viewer host.
-- Connected storage, semantic search, WebDAV, and migration of data from the old shared database have not moved to the vertical. See [the convergence rail](planning/substrat-extraction-tickets.md).
-
-The repository still contains <code>apps/api</code>, <code>@canopy/store</code>, and connector packages. They are legacy or extraction inputs while the migration continues; they do not serve the current drive UI. Their presence does not mean a feature is available in the vertical.
+- [Deployed UI acceptance](https://github.com/markusahlstrand/canopy/issues/78) is still in progress.
+- Semantic search is not built yet. See [the convergence rail](planning/substrat-extraction-tickets.md).
 
 ## Where to go next
 

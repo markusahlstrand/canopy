@@ -6,7 +6,7 @@ A shared to-do list for the household, opened from the sidebar.
 
 Tasks renders a typed list of to-dos as a detail view. It shows your **owned** tasks (work
 items you create, stored in a calendar — see [Calendar](plugin-calendar)) merged with live
-tasks from a connected data source such as [GitHub](plugin-github) (e.g. open issues), and
+tasks from a connected data source such as GitHub (e.g. open issues), and
 project-flavoured sample tasks when there's nothing yet. From any file you can run **"Create
 task from file"** in the context menu to turn a document into a task.
 
@@ -26,5 +26,5 @@ folder's sharing — the same model as events.
 
 - [Projects, shopping and quick add](projects-and-shopping) — projects, where to buy, the store view, and the quick-add syntax.
 - [Calendar](plugin-calendar) — the companion calendar view.
-- [GitHub](plugin-github) — the data source that fills Tasks with live issues.
+- GitHub — the data source that fills Tasks with live issues.
 - [How plugins work](how-plugins-work) — the data-source and detail-view roles.
