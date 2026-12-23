@@ -113,7 +113,7 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Pr
     },
     [onCreated],
   );
-  const flow = useCreateSpace({ open: true, onCreated: finish });
+  const flow = useCreateSpace({ open: true, onCreated: finish, reading: true });
   const onClose = () => !flow.busy && !finishing && close();
   const { locked } = flow;
   return (
@@ -139,6 +139,10 @@ function Dialog({ onCreated, onClose: close }: { onCreated: (slug: string) => Pr
           onInput={(e: Event) => flow.rename(typed(e))}
         />
         <LookPicks id="new" icon={flow.icon} color={flow.color} disabled={locked} onIcon={flow.setIcon} onColor={flow.setColor} />
+        <wa-switch checked={flow.reads} disabled={locked} onChange={(e: Event) => flow.setReads((e.currentTarget as HTMLInputElement).checked)}>
+          Read documents with AI
+        </wa-switch>
+        <p className="muted">A model on Cloudflare gets the text of each document, writes a summary, and suggests facts for Memory. You can change this later.</p>
         <p className="muted">Files are kept in Canopy. To have them come from somewhere else, connect a source in the space’s settings once it is made. People and plugins are there too.</p>
         <Status flow={flow} />
         {missing !== null && (

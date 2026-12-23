@@ -243,7 +243,7 @@ in the palette and are filtered through the live file’s read permission.
 starts a kernel job run for that file (`@canopy/scope-drive` / `auto-label`, instance =
 file id). The run waits until the kernel has indexed the file's text, retrying with
 backoff, so it does not matter whether the upload's own `runDueJobs`, a sweep or a
-retry does the extraction. It then sends the first 12,000 characters and the file name
+retry does the extraction. It then sends the first 50,000 characters and the file name
 to a model through `createModelHost` and the platform's Workers AI binding, and writes
 a document-type label and, if empty, a description. The write names the version the
 model read and is refused if the file has changed since. The model's answer is a

@@ -14,7 +14,9 @@ export const STALLED_AFTER_MS = 5 * 60_000;
 
 const message = (error: unknown, fallback: string) => (error instanceof Error ? error.message || fallback : String(error));
 
-export function useCreateSpace({ open, onCreated }: { open: boolean; onCreated: (slug: string) => void }) {
+/** `reading`: a model reads the space's documents unless the person says no. Only a form that shows the choice may ask for it. */
+export function useCreateSpace({ open, onCreated, reading = false }: { open: boolean; onCreated: (slug: string) => void; reading?: boolean }) {
+  const [reads, setReads] = useState(reading);
   const [icon, setIcon] = useState<SpaceSettings['icon']>('folder'), [color, setColor] = useState<SpaceSettings['color']>('#3b82f6');
   const [name, setName] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [request, setRequest] = useState<SpaceRequest | null>(null);
@@ -82,7 +84,7 @@ export function useCreateSpace({ open, onCreated }: { open: boolean; onCreated: 
     setBusy(true); setError(null); setStatusMissing(false);
     // Keep the slug stable across an uncertain response so retry does not create two spaces.
     slug.current ||= `${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 45) || 'space'}-${crypto.randomUUID().slice(0, 8)}`;
-    try { const result = await requestSpace(name.trim(), slug.current, {name:name.trim(),icon,color}); if (active.current) {
+    try { const result = await requestSpace(name.trim(), slug.current, {name:name.trim(),icon,color,...(reads ? {autoLabel:true,extractEntities:true} : {})}); if (active.current) {
       setRequest({ ...result, status: 'pending', error: null, requestedAt: new Date().toISOString() });
     } }
     catch (error) { if (active.current) setError(message(error, 'Could not complete the request.')); }
@@ -103,7 +105,7 @@ export function useCreateSpace({ open, onCreated }: { open: boolean; onCreated: 
   const stalledAdvice = stalled ? 'This request is still waiting. It may finish later, even if you start a different space.' : null;
   const retryCheck = useCallback(() => setCheckRetry(value => value + 1), []);
   return {
-    icon, setIcon, color, setColor, name, rename,
+    icon, setIcon, color, setColor, reads, setReads, name, rename,
     busy, checking, checkFailed, retryCheck, error, statusMissing, request, progress,
     stalled, stalledAdvice, startDifferent,
     locked, submit, submitDisabled, submitLabel,

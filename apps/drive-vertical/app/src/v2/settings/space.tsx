@@ -9,6 +9,7 @@ import { navigate } from '../route';
 import { Confirm, Loading, ReadError, SectionLink } from '../ui';
 import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './space-changes';
 import { LookPicks } from './look-picks';
+import { Reading } from './reading';
 import { SpaceIcon } from './space-icon';
 import '../connections/style.css';
 
@@ -17,7 +18,7 @@ export type Draft = { base: Looks; mine: Looks; error?: string };
 export type Drafts = Record<string, Draft>;
 
 const GONE = 'This space isn’t there any more. Someone may have deleted it.';
-function why(error: unknown) {
+export function why(error: unknown) {
   if (!(error instanceof ApiError)) return error instanceof Error && error.message ? error.message : 'Could not reach Canopy. Try again.';
   if (error.status === 401) return 'You are signed out of Canopy. Sign in again in another tab, then try again here.';
   return error.message || 'Something went wrong. Try again.';
@@ -26,7 +27,7 @@ function why(error: unknown) {
  * The server takes an address it no longer knows for the home space, so a change to a space that
  * has been deleted would land there. Asked right before every write.
  */
-async function stillThere(slug: string) {
+export async function stillThere(slug: string) {
   if (!(await listSites(null)).some((site) => site.slug === slug)) throw new Error(GONE);
 }
 
@@ -108,6 +109,7 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
           )}
         </div>
       </div>
+      {canManage && <Reading space={space} />}
       {canManage && <InV1 space={space} />}
       {canManage && <Delete space={space} source={read?.data} />}
     </div>

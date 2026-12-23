@@ -51,12 +51,31 @@ describe('parseExtraction', () => {
     expect(parsed.claims[2]!.confidence).toBe(0.5);
   });
 
+  it('keeps an address or a number only as the document writes it', () => {
+    const text = 'Mail : markus@ahlstrand.es\nNIF: B-58818501  Tel 604 25 22 04\nES91 2100 0418 4502 0005 1332\nwww.solar.example/om';
+    const value = (predicate: string, v: string, quote = '') => parseExtraction(JSON.stringify({
+      entities: [{ ref: 'a', type: 'Person', name: 'Markus' }], claims: [{ subject: 'a', predicate, object: { value: v }, quote, confidence: 1 }],
+    }), text)!.claims.map((c) => (c.object as { value: string }).value);
+    // One letter wrong, beside a quote that has it right.
+    expect(value('email', 'markus@ahltrand.es', 'Mail : markus@ahlstrand.es')).toEqual(['markus@ahlstrand.es']);
+    expect(value('email', 'markus@ahltrand.es')).toEqual([]);
+    expect(value('email', 'Markus@Ahlstrand.es')).toEqual(['Markus@Ahlstrand.es']);
+    expect(value('es:nif', 'ESB58818501')).toEqual(['ESB58818501']);
+    expect(value('es:nif', 'B58818502')).toEqual([]);
+    expect(value('telephone', '+34 604252204')).toEqual(['+34 604252204']);
+    expect(value('telephone', '604252205')).toEqual([]);
+    expect(value('iban', 'ES9121000418450200051332')).toEqual(['ES9121000418450200051332']);
+    expect(value('url', 'https://solar.example/om/')).toEqual(['https://solar.example/om/']);
+    // What is written in one form and kept in another is not compared.
+    expect(value('address', 'Calle Mayor 1')).toEqual(['Calle Mayor 1']);
+  });
+
   it('coerces shapes and drops entries with nothing to say', () => {
     const parsed = parseExtraction(JSON.stringify({
       date: 'yesterday',
       entities: [{ ref: 'e1', type: 'Person', name: '' }, { ref: 'e2', type: 'Person', name: 'Ana' }],
       claims: [{ subject: 'e2', predicate: 'telephone', object: { value: 600123123 } }, { subject: 'e2', predicate: 'email', object: {} }],
-    }), '')!;
+    }), 'Ana, tel. 600 123 123')!;
     expect(parsed.validTime).toBeNull();
     expect(parsed.entities.map((e) => e.name)).toEqual(['Ana']);
     expect(parsed.claims).toEqual([{ subject: 'e2', predicate: 'telephone', object: { value: '600123123' }, confidence: 0.5 }]);

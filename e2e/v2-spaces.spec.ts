@@ -36,6 +36,40 @@ async function makeSpace(page: Page, name: string) {
   return slug;
 }
 
+test('turns reading on and off for a space, and reads what is already there', async ({ page }, info) => {
+  await signIn(page);
+  const slug = await makeSpace(page, `Reader ${info.project.name}`);
+  const asked: string[] = [];
+  // No model runs here: what is asked for is what is checked, and that a second page is asked for too.
+  await page.route('**/api/{label,extract-entities}', async (route) => {
+    const body = route.request().postDataJSON() as { folderId: string; after?: string };
+    asked.push(`${new URL(route.request().url()).pathname.split('/').pop()} ${route.request().headers()['x-site']} ${body.folderId} ${body.after ?? '-'}`);
+    await route.fulfill({ status: 202, json: { queued: body.after ? 5 : 200, skipped: 0, more: !body.after, ...(body.after ? {} : { next: 'f200' }) } });
+  });
+  await page.goto('/v2/settings/spaces/' + slug);
+  const reading = page.getByRole('region', { name: 'Reading documents' });
+  const summaries = reading.getByRole('switch', { name: 'Summaries' });
+  const facts = reading.getByRole('switch', { name: 'Facts for Memory' });
+  await expect(summaries).toBeChecked();
+  await expect(facts).not.toBeChecked();
+  await reading.getByText('Facts for Memory', { exact: true }).click();
+  await expect(reading.getByRole('status')).toHaveText('Saved.');
+  await expect(facts).toBeChecked();
+  const kept = await settingsOf(page, slug);
+  expect(kept).toMatchObject({ autoLabel: true, extractEntities: true, defaultView: 'by-year' });
+  await shot(page, 'space-reading');
+  await reading.getByRole('button', { name: 'Read documents already here' }).click();
+  await expect(reading.getByRole('status')).toHaveText('Reading 205 documents. Follow it in Activity.');
+  expect(asked).toEqual(['label', 'extract-entities'].flatMap((what) => [`${what} ${slug} root -`, `${what} ${slug} root f200`]));
+  await reading.getByText('Summaries', { exact: true }).click();
+  await expect(reading.getByRole('status')).toHaveText('Saved.');
+  await reading.getByText('Facts for Memory', { exact: true }).click();
+  await expect(reading.getByRole('button', { name: 'Read documents already here' })).toHaveCount(0);
+  await expect.poll(async () => Object.keys(await settingsOf(page, slug))).not.toContain('autoLabel');
+  await page.reload();
+  await expect(summaries).not.toBeChecked();
+});
+
 test('renames a space for everyone in v2, and keeps the settings the page does not show', async ({ page }, info) => {
   await signIn(page);
   const slug = await makeSpace(page, `Maple ${info.project.name}`);

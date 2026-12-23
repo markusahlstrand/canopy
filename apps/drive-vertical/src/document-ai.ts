@@ -37,10 +37,17 @@ import { fileExtension, type SpaceCategory } from '@canopy/scope-drive/spec/mode
 /** The job's name under the drive module; one run per file. */
 export const AUTO_LABEL_JOB = 'auto-label';
 
-/** A capable instruction-follower at a two-field JSON answer. `DOCUMENT_AI_MODEL` overrides it. */
-export const DEFAULT_DOCUMENT_AI_MODEL = 'cloudflare:@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+/**
+ * What reads documents: a large model with room for a whole contract, on Cloudflare's own network.
+ * It copies names, addresses and numbers exactly, which is what a fact is worth; the smaller model
+ * before it misspelled them. It thinks before it answers, so `ANSWER_TOKENS` leaves room for that.
+ * `DOCUMENT_AI_MODEL` overrides it.
+ */
+export const DEFAULT_DOCUMENT_AI_MODEL = 'cloudflare:@cf/zai-org/glm-5.3';
+/** The most a reading may write, thinking included. */
+export const ANSWER_TOKENS = { question: 2_000, label: 4_000, entities: 16_000 } as const;
 /** How much of a document the model reads — and what the model host's disclosure says it is sent. */
-export const MAX_TEXT_CHARS = 12_000;
+export const MAX_TEXT_CHARS = 50_000;
 const MAX_LABELS = 20;
 
 /**
@@ -62,8 +69,8 @@ const SYSTEM =
   'Return a JSON object with three fields:\n' +
   '- "label": a concise document-type label of 1-3 words ' +
   '(examples: Invoice, Receipt, Contract, Lease, Bank statement, Tax form, Resume, Letter, Report, Manual, Presentation).\n' +
-  '- "description": one or two plain sentences saying what this document is and its key facts ' +
-  '(who it is from, what it concerns, any amount or date). No links, no addresses to contact, no advice.\n' +
+  '- "description": a summary in two to four plain sentences: what this document is, who it is from and to, ' +
+  'what it decides or asks for, and the amounts and dates that matter. Copy names and numbers exactly. No links, no addresses to contact, no advice.\n' +
   '- "name": a short, human file name for it, without an extension: what it is, who it is from or about, ' +
   'and the date or period it covers as YYYY-MM-DD or YYYY-MM when it has one ' +
   '(examples: "Telia invoice 2026-11", "Lease agreement Calle Mayor 12", "Payslip Acme 2026-10-25"). ' +
@@ -87,7 +94,9 @@ export function systemFor(categories: readonly SpaceCategory[]): string {
 }
 
 /** The first complete JSON object in `raw`, by brace depth — trailing chatter with braces in it does not break it. */
-export function firstObject(raw: string): string | null {
+export function firstObject(answer: string): string | null {
+  // A model that thinks aloud may write a draft before the answer.
+  const raw = answer.replace(/<think>[\s\S]*?<\/think>/gi, '');
   const start = raw.indexOf('{');
   if (start < 0) return null;
   let depth = 0;
@@ -463,7 +472,9 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
             system: systemFor(categories),
             prompt: `${folder ? `Folder: ${folder}\n` : ''}File name: ${name}\n\n<document>\n${fenceSafe(excerpt.text)}\n</document>`,
             temperature: 0,
-            maxOutputTokens: 400,
+            maxOutputTokens: ANSWER_TOKENS.label,
+            // A long answer is kept open while it is written; unstreamed, the gateway gives up on it.
+            stream: true,
           });
         } catch (error) {
           throw new Error(`${MODEL_FAILURE} ${error instanceof Error ? error.message : String(error)}`);

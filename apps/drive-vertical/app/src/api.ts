@@ -894,13 +894,13 @@ export const spaceRequests = () => call<{ requests: SpaceRequest[] }>('/site-req
 /** What a request to label a file or folder with Document AI queued (`POST /api/label`). */
 export interface LabelResult { queued: number; skipped: number; more: boolean; next?: string }
 /** Label one file now, or the files under a folder — those without labels, or all with `relabel`. */
-export const labelWithAi = (target: { fileId: string } | { folderId: string; relabel?: boolean; after?: string }) =>
-  call<LabelResult>('/label', { method: 'POST', body: JSON.stringify(target) });
+export const labelWithAi = (target: { fileId: string } | { folderId: string; relabel?: boolean; after?: string }, selectedSite = site) =>
+  call<LabelResult>('/label', { method: 'POST', body: JSON.stringify(target) }, selectedSite);
 /** What a request to read people and companies from a file or folder queued (`POST /api/extract-entities`). */
 export type ExtractResult = LabelResult;
 /** Read one file again now, or the files under a folder that have not been read yet. */
-export const extractEntities = (target: { fileId: string } | { folderId: string; after?: string }) =>
-  call<ExtractResult>('/extract-entities', { method: 'POST', body: JSON.stringify(target) });
+export const extractEntities = (target: { fileId: string } | { folderId: string; after?: string }, selectedSite = site) =>
+  call<ExtractResult>('/extract-entities', { method: 'POST', body: JSON.stringify(target) }, selectedSite);
 
 /** One background run in the space — reading text, Document AI, people and companies, a flow (`GET /api/processing`). */
 export type ProcessingRun = import('../../src/processing-routes').ProcessingRun;
