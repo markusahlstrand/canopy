@@ -52,7 +52,7 @@ export function QuickAdd({ spaces, day }: { spaces: Space[]; day: string }) {
   const ready = !!spaces.length;
   useEffect(() => {
     if (!asked || !active || !ready) return;
-    navigate('/v2/tasks', true);
+    navigate('/tasks', true);
     void customElements.whenDefined('wa-input').then(() => field.current?.focus());
   }, [asked, active, ready]);
   const [target, setTarget] = useState('');
@@ -571,7 +571,7 @@ function useLinkedTask(visible: Space[], editor: TaskEditor, show: () => void) {
       show();
       editor.setEdit({ ...(same ? active : editOf(space, task)), reveal: true });
     }
-    navigate('/v2/tasks', true);
+    navigate('/tasks', true);
   }, [href, !!task]);
   return !!space?.settings && !task;
 }

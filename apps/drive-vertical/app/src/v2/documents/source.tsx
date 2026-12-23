@@ -30,7 +30,7 @@ export function SourceNote({
       {signIn && (
         <p role="status">
           Waiting for sign-in{info?.waiting ? ' · ' + info.waiting + ' queued' : ''}.{' '}
-          <SectionLink href={'/v2/connections#source-' + space.site.slug}>Sign in</SectionLink>
+          <SectionLink href={'/connections#source-' + space.site.slug}>Sign in</SectionLink>
         </p>
       )}
       {sending && <p role="status">Sending to source…</p>}

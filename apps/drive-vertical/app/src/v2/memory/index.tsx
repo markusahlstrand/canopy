@@ -171,7 +171,7 @@ export default function Memory({ visible }: SectionProps) {
             aria-pressed={activeTab === t ? 'true' : 'false'}
             onClick={() => {
               if (t !== list) setSearch('');
-              navigate('/v2/memory/' + t);
+              navigate('/memory/' + t);
             }}
           >
             {title(t)}
@@ -180,7 +180,7 @@ export default function Memory({ visible }: SectionProps) {
         ))}
       </nav>
       {detail && (
-        <wa-button size="small" appearance="plain" onClick={() => navigate('/v2/memory/' + backTab)}>
+        <wa-button size="small" appearance="plain" onClick={() => navigate('/memory/' + backTab)}>
           ← Back to {title(backTab)}
         </wa-button>
       )}
@@ -283,7 +283,7 @@ export default function Memory({ visible }: SectionProps) {
         </Pending>
       )}
       <p className="muted">
-        For document extraction and backfill, open <a href="/">Canopy v1</a>.
+        For document extraction and backfill, open <a href="/v1">Canopy v1</a>.
       </p>
     </>
   );

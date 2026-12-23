@@ -53,7 +53,7 @@ interface AccountMenuProps {
 export function AccountMenu({ auth, compact = false, offline, onSignIn, onSignOut, onOpenPeople, onOpenViewers, onOpenAppPasswords }: AccountMenuProps) {
   const menu = useRef<SubUserMenu>(null);
   const items = [
-    { value: 'preview', label: 'Try Canopy v2', run: () => location.assign('/v2') },
+    { value: 'preview', label: 'Back to the new Canopy', run: () => location.assign('/') },
     onOpenPeople && { value: 'people', label: 'People…', run: onOpenPeople },
     onOpenViewers && { value: 'plugins', label: 'Plugins…', run: onOpenViewers },
     onOpenAppPasswords && { value: 'webdav', label: 'Connect with WebDAV…', run: onOpenAppPasswords },

@@ -63,13 +63,13 @@ export function Frame({ page, left, onSearch, add, spaces, account, collapsed = 
   );
   const Collapse = collapsed ? PanelLeftOpen : PanelLeftClose;
   const goes = (path: string) => ({
-    href: left?.(path) ?? (path === 'my-day' ? '/v2' : '/v2/' + path),
+    href: left?.(path) ?? (path === 'my-day' ? '/' : '/' + path),
     'aria-current': page === path ? ('page' as const) : undefined,
     onClick: follow,
   });
   return (
     <canopy-app-shell collapsed={collapsed || undefined}>
-      <a slot="brand" className="brand" href="/v2" onClick={follow}>
+      <a slot="brand" className="brand" href="/" onClick={follow}>
         {brand}
       </a>
       {add}

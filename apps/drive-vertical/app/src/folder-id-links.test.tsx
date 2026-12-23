@@ -36,9 +36,9 @@ it.each([403, 404])('reports a generic unavailable state for a denied or missing
 });
 it('preserves only the folder navigation destination through login and rejects another space', () => {
   selectSite('family'); history.replaceState(null, '', '/?site=family&folder=stable&path=Old&invite=secret');
-  expect(new URL(folderLoginUrl(), location.origin).searchParams.get('returnTo')).toBe('/?site=family&folder=stable');
+  expect(new URL(folderLoginUrl(), location.origin).searchParams.get('returnTo')).toBe('/v1?site=family&folder=stable');
   selectSite('other'); expect(linkedFolderId()).toBe('');
-  expect(new URL(folderLoginUrl(), location.origin).searchParams.get('returnTo')).toBe('/?site=other');
+  expect(new URL(folderLoginUrl(), location.origin).searchParams.get('returnTo')).toBe('/v1?site=other');
 });
 
 it('copies and opens the space root without a blank crumb or folder parameter', async () => {

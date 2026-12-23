@@ -116,7 +116,7 @@ function AgendaList({ day, agenda }: { day: string; agenda: Agenda }) {
           className="agenda-event"
           style={accent(s.site.slug) as React.CSSProperties}
           onClick={() =>
-            navigate('/v2/calendar/day/' + day + '?' + new URLSearchParams({ space: s.site.slug, event: e.id }))
+            navigate('/calendar/day/' + day + '?' + new URLSearchParams({ space: s.site.slug, event: e.id }))
           }
         >
           <time>
@@ -135,7 +135,7 @@ function AgendaList({ day, agenda }: { day: string; agenda: Agenda }) {
       {!events.length && !loading && !failed && <Empty>No events to show today.</Empty>}
       <a
         className="more-link"
-        href={'/v2/calendar/day/' + day}
+        href={'/calendar/day/' + day}
         onClick={(e) => {
           if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
@@ -200,7 +200,7 @@ function ForYou({ spaces }: { spaces: TaskSpace[] }) {
                   {d.fileName} · {d.flowName}
                 </div>
                 <small>{spaces.find((s) => s.site.slug === d.space)?.site.name}</small>
-                <a href="/">Review in v1</a>
+                <a href="/v1">Review in v1</a>
               </div>
             ))}
           </div>

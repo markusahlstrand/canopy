@@ -32,7 +32,7 @@ import {
 import './style.css';
 
 const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
-const here = (query: Record<string, string>) => '/v2/contacts' + (Object.keys(query).length ? '?' + new URLSearchParams(query) : '');
+const here = (query: Record<string, string>) => '/contacts' + (Object.keys(query).length ? '?' + new URLSearchParams(query) : '');
 const open = (space: Space, id: string) => here({ space: space.site.slug, id });
 /** How long Undo stays after a delete. */
 const UNDO_MS = 10_000;

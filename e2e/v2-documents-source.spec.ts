@@ -4,7 +4,7 @@ import { change, mockDrive, sampleFiles, type Mock } from './documents-mock';
 import { openNew, newItem } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
-const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'docs') => page.goto('/documents?space=home&folder=' + folder);
 const row = (page: Page, name: string) => page.getByRole('row', { name: new RegExp(name) });
 /** Its name and what is said under it. A cell is slotted in, so the row itself holds no text. */
 const link = (page: Page, name: string) => page.locator('.item-name').getByRole('link', { name: new RegExp(name) });
@@ -261,7 +261,7 @@ test.describe('A change that did not work', () => {
 test('a file’s own page has the same actions and says the same', async ({ page }) => {
   const mock: Mock = { source: storage, files: { docs: sampleFiles }, changes: [] };
   const log = await mockDrive(page, mock);
-  await page.goto('/v2/documents?space=home&file=f4');
+  await page.goto('/documents?space=home&file=f4');
   await page.getByRole('button', { name: 'Actions', exact: true }).click();
   await choose(page, 'Rename');
   await dialog(page).getByLabel('Name').fill('Plan.xlsx');
@@ -361,7 +361,7 @@ test.describe('A change asked for while its file is still uploading', () => {
   test('its own page says so, and stops saying it uploads once it has arrived', async ({ page }) => {
     const mock: Mock = { source: storage, files: { docs: sampleFiles }, send: uploading, changes: [] };
     await mockDrive(page, mock);
-    await page.goto('/v2/documents?space=home&file=f4');
+    await page.goto('/documents?space=home&file=f4');
     await expect(page.getByText('Sending to source…')).toBeVisible();
     mock.send = null;
     await expect(page.getByText('Sending to source…')).toHaveCount(0);
@@ -381,7 +381,7 @@ test('a file the storage never confirmed says so, and Retry sends it again', asy
     send: { state: 'failed', error: 'The storage has not confirmed this file, so it may or may not be there.', attempts: 0, unconfirmed: true },
   };
   const log = await mockDrive(page, mock);
-  await page.goto('/v2/documents?space=home&file=f4');
+  await page.goto('/documents?space=home&file=f4');
   await expect(page.getByRole('alert')).toContainText('The storage has not confirmed this file');
   await expect(page.getByRole('alert')).not.toContainText('Send failed');
   mock.send = { state: 'sending', error: null, attempts: 0 };
@@ -393,7 +393,7 @@ test('a file the storage never confirmed says so, and Retry sends it again', asy
 
 test('a file that failed to reach any source can be sent again', async ({ page }) => {
   await mockDrive(page, { source: storage, send: { state: 'failed', error: 'The name is taken.', attempts: 1 } });
-  await page.goto('/v2/documents?space=home&file=f4');
+  await page.goto('/documents?space=home&file=f4');
   await expect(page.getByRole('alert')).toContainText('Send failed · The name is taken.');
   await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
 });
@@ -535,7 +535,7 @@ test.describe('In the panel beside the list', () => {
 test('the file’s own page also keeps text that was never saved', async ({ page }) => {
   const mock: Mock = { source: storage, files: { docs: sampleFiles }, changes: [] };
   await mockDrive(page, mock);
-  await page.goto('/v2/documents?space=home&file=f4');
+  await page.goto('/documents?space=home&file=f4');
   await page.getByRole('button', { name: 'History', exact: true }).click();
   await page.getByLabel('New comment').fill('Ask about the second line');
   await page.getByRole('button', { name: 'Actions', exact: true }).click();

@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 
 export async function signIn(page: Page) {
-  await page.goto('/');
+  await page.goto('/v1');
   await page.getByRole('link', { name: 'Sign in', exact: true }).click();
   await page.getByRole('link', { name: /Local Owner/ }).click();
   await expect(page.getByRole('button', { name: 'Spaces, current: Acceptance Drive' })).toBeVisible();

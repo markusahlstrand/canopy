@@ -27,7 +27,7 @@ test('contacts: add, find, read, edit, delete with undo, and the way to and from
   const tag = info.project.name === 'mobile' ? 'Nora' : 'Hugo';
   const name = `${tag} Lindqvist`;
   await signIn(page);
-  await page.goto('/v2/contacts');
+  await page.goto('/contacts');
   await expect(page.getByRole('heading', { name: 'Contacts', exact: true })).toBeVisible();
 
   // Add, with an email, a phone and an organisation. The save must be through before the page is reloaded.
@@ -100,7 +100,7 @@ test('contacts: an organisation, by kind', async ({ page }, info) => {
   test.setTimeout(120_000);
   const org = info.project.name + ' Birch Nursery';
   await signIn(page);
-  await page.goto('/v2/contacts');
+  await page.goto('/contacts');
   await button(page, 'New contact').click();
   const form = page.getByRole('dialog', { name: 'New contact' });
   await form.getByRole('radio', { name: 'Organisation' }).check();
@@ -143,7 +143,7 @@ test('contacts: a person Memory knows from a document is made a contact from Mem
       },
     });
     expect(fact.ok()).toBeTruthy();
-    await page.goto('/v2/memory/people');
+    await page.goto('/memory/people');
     await page.getByRole('link', { name: person }).click();
     await expect(page.getByRole('heading', { name: person })).toBeVisible();
     await shot(page, info.project.name, 'memory-make');
@@ -156,7 +156,7 @@ test('contacts: a person Memory knows from a document is made a contact from Mem
     // The card is the entity's own: Memory shows it, and the contact page shows how many documents name them.
     await expect(card.getByRole('link', { name: /Open in Memory · 1 document names them/ })).toBeVisible();
     await button(page, 'Delete').click();
-    await page.goto('/v2/memory/people');
+    await page.goto('/memory/people');
     await page.getByRole('link', { name: person }).click();
     await expect(button(page, 'Make a contact')).toBeVisible();
   } finally {
@@ -169,10 +169,10 @@ test('contacts: a person Memory knows from a document is made a contact from Mem
 
 test('contacts: the section is in the sidebar', async ({ page }) => {
   await signIn(page);
-  await page.goto('/v2/memory');
+  await page.goto('/memory');
   await v2Menu(page);
   await page.getByRole('link', { name: 'Contacts', exact: true }).click();
-  await expect(page).toHaveURL(/\/v2\/contacts$/);
+  await expect(page).toHaveURL(/\/contacts$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Contacts' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Contacts', exact: true }).locator('visible=true')).toHaveAttribute('aria-current', 'page');
 });

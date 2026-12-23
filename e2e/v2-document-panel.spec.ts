@@ -131,7 +131,7 @@ const shot = (page: Page, name: string, info: { project: { name: string } }) =>
 test('a document opens beside Review, keeps the list as it was, and closes every way', async ({ page }, info) => {
   const phone = info.project.name === 'mobile';
   await mock(page);
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const search = page.getByRole('searchbox', { name: 'Search Memory' });
   await search.fill('Willow');
   // Room to scroll, so that a list that jumped would show.
@@ -140,7 +140,7 @@ test('a document opens beside Review, keeps the list as it was, and closes every
     scrollTo(0, 180);
   });
   const link = page.getByRole('link', { name: 'New invoice.txt' }).first();
-  await expect(link).toHaveAttribute('href', '/v2/documents?space=home&file=invoice');
+  await expect(link).toHaveAttribute('href', '/documents?space=home&file=invoice');
   expect(await page.evaluate(() => scrollY)).toBeGreaterThan(0);
   const pageWidth = (await page.locator('#page').boundingBox())!.width;
   await link.scrollIntoViewIfNeeded();
@@ -161,7 +161,7 @@ test('a document opens beside Review, keeps the list as it was, and closes every
   await expect(panel(page).locator('mark')).toHaveText('Office at 7 Tree Walk');
   // The text is not boxed in a shorter scroller of its own, or a mark far down could not be seen.
   await expect(panel(page).locator('pre')).toHaveCSS('max-height', 'none');
-  await expect(panel(page).getByRole('link', { name: 'Open in Documents' })).toHaveAttribute('href', /\/v2\/documents\?space=home&file=invoice/);
+  await expect(panel(page).getByRole('link', { name: 'Open in Documents' })).toHaveAttribute('href', /\/documents\?space=home&file=invoice/);
   await expect(search).toHaveValue('Willow');
   // What was read is where it was, also when something above it now takes another line.
   expect(Math.abs((await link.boundingBox())!.y - at)).toBeLessThan(2);
@@ -231,22 +231,22 @@ test('a document opens beside Review, keeps the list as it was, and closes every
 
 test('a copied link and a modified click still go to the document page', async ({ page, context }) => {
   await mock(page);
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const link = page.getByRole('link', { name: 'New invoice.txt' }).first();
   await expect(link).toBeVisible();
   const popup = context.waitForEvent('page');
   await link.click({ modifiers: ['ControlOrMeta'] });
   const opened = await popup;
-  await expect(opened).toHaveURL(/\/v2\/documents\?space=home&file=invoice/);
+  await expect(opened).toHaveURL(/\/documents\?space=home&file=invoice/);
   await expect(panel(page)).toHaveCount(0);
   await opened.close();
-  await page.goto('/v2/documents?space=home&file=invoice');
+  await page.goto('/documents?space=home&file=invoice');
   await expect(page.getByRole('heading', { name: 'New invoice.txt' })).toBeVisible();
 });
 
 test('a document that cannot be read says so and shows nothing of it', async ({ page }) => {
   await mock(page, { secret: true });
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   await page.getByRole('link', { name: 'Receipt.txt' }).first().click();
   await expect(panel(page)).toBeVisible();
   await expect(panel(page).getByRole('heading', { name: 'Document unavailable' })).toBeVisible();
@@ -262,7 +262,7 @@ test('a document that cannot be read says so and shows nothing of it', async ({ 
 test('the width is resized, remembered on the device, and covers the screen on a phone', async ({ page }, info) => {
   test.skip(info.project.name === 'mobile', 'The handle is for wide windows');
   await mock(page);
-  await page.goto('/v2/memory/review?doc=invoice&in=home&v=v4');
+  await page.goto('/memory/review?doc=invoice&in=home&v=v4');
   await expect(panel(page).getByRole('heading', { name: 'New invoice.txt' })).toBeVisible();
   const separator = panel(page).getByRole('separator', { name: 'Resize preview' });
   const first = (await panel(page).boundingBox())!.width;
@@ -303,7 +303,7 @@ test('a suggestion with several sources steps between them in Inbox', async ({ p
   await page.route('**/api/flows', (r) => r.fulfill({ json: { spaces: sites, flows: [] } }));
   await page.route('**/api/flow-deliveries?*', (r) => r.fulfill({ json: { deliveries: [] } }));
   await page.route('**/api/source', (r) => r.fulfill({ json: { source: null } }));
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const link = page.getByRole('link', { name: 'New invoice.txt' });
   await link.click();
   await expect(panel(page)).toBeVisible();
@@ -325,7 +325,7 @@ test('a suggestion with several sources steps between them in Inbox', async ({ p
 
 test('a scanned PDF is shown in the panel, with the way to open it on its own', async ({ page }, info) => {
   await mock(page);
-  await page.goto('/v2/memory/review?doc=scan&in=home&v=scan1');
+  await page.goto('/memory/review?doc=scan&in=home&v=scan1');
   const pane = panel(page);
   await expect(pane.getByRole('heading', { name: 'Scanned letter.pdf' })).toBeVisible();
   const viewer = pane.locator('object[type="application/pdf"]');
@@ -341,14 +341,14 @@ test('a scanned PDF is shown in the panel, with the way to open it on its own', 
 
 test('a version that is gone says so and shows the newest', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2/memory/review?doc=invoice&in=home&v=gone');
+  await page.goto('/memory/review?doc=invoice&in=home&v=gone');
   await expect(panel(page)).toContainText('The version this came from isn’t available');
   await expect(panel(page)).toContainText('Office at 9 Elm Lane');
 });
 
 test('a failed read of the version says so instead of showing another one', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2/memory/review?doc=invoice&in=home&v=broken');
+  await page.goto('/memory/review?doc=invoice&in=home&v=broken');
   await expect(panel(page)).toContainText('Could not load the version this came from');
   await expect(panel(page)).not.toContainText('Office at 9 Elm Lane');
   await expect(panel(page).getByRole('button', { name: 'Try again' })).toBeVisible();

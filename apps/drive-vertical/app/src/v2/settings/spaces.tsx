@@ -7,7 +7,7 @@ import { looksOf } from './space-changes';
 import { CreateSpace } from './create-space';
 import { SpaceIcon } from './space-icon';
 
-export const spaceHref = (slug: string) => '/v2/settings/spaces/' + encodeURIComponent(slug);
+export const spaceHref = (slug: string) => '/settings/spaces/' + encodeURIComponent(slug);
 
 type Read = ReturnType<typeof useSources>[number];
 /** What needs someone first, then the rest in the sidebar's order. */

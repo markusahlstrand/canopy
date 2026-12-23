@@ -24,7 +24,7 @@ async function newFolder(page: Page, name: string) {
 test('a photo goes into a folder that was just made, and into one made in that', async ({ page }, info) => {
   await signIn(page);
   const [site] = (await (await page.request.get('/api/sites')).json()) as { slug: string }[];
-  await page.goto(`/v2/documents?space=${site!.slug}&folder=root`);
+  await page.goto(`/documents?space=${site!.slug}&folder=root`);
   const outer = `Photos ${info.project.name} ${Date.now()}`;
   await newFolder(page, outer);
   await openFolder(link(page, outer));

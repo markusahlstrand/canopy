@@ -59,7 +59,7 @@ function SpaceAudience(props: Props & { inherited?: boolean }) {
         </details>
       )}
       <Grants {...props} people={people.error ? [] : (people.data?.people ?? [])} />
-      <a href={'/?site=' + encodeURIComponent(space.site.slug)}>Open {space.site.name} in v1 → People</a>
+      <a href={'/v1?site=' + encodeURIComponent(space.site.slug)}>Open {space.site.name} in v1 → People</a>
     </>
   );
 }

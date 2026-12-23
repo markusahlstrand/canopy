@@ -105,10 +105,10 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   });
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
-    await page.goto('/v2/documents');
+    await page.goto('/documents');
     await expect(page.locator('.places > a')).toHaveCount(10);
     await expect(page.locator('.places > a', { hasText: 'Studio' })).toContainText('a3doc');
-    await expect(page.locator('.places > a', { hasText: 'Studio' })).toHaveAttribute('href', '/v2/documents?space=studio&folder=root');
+    await expect(page.locator('.places > a', { hasText: 'Studio' })).toHaveAttribute('href', '/documents?space=studio&folder=root');
     expect(scans).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (process.env.V2_SHOTS)
@@ -118,11 +118,11 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
         scale: 'css',
       });
   }
-  await page.goto('/v2/documents?q=%20X%20');
+  await page.goto('/documents?q=%20X%20');
   await expect(page.getByText('Enter at least two characters to search.')).toBeVisible();
   await expect(page.getByText('No matching documents')).toHaveCount(0);
   expect(searches).toEqual([]);
-  await page.goto('/v2/documents?q=notes');
+  await page.goto('/documents?q=notes');
   await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();
   await expect(page.locator('.documents .panel a')).toHaveCount(2);
   await expect(page.locator('.documents .panel')).toContainText('Studio');
@@ -167,7 +167,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   await sorted;
   await page.goBack();
   denied = true;
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await expect(page.getByText(/Access refused/).first()).toBeVisible();
   await expect(page.locator('.places').getByText('Studio')).toBeVisible();
   expect(scans).toEqual([]);
@@ -179,7 +179,7 @@ test('Browse nested folders on the acceptance worker', async ({ page }, info) =>
   const folder = await page.request.post('/api/folders/root/folders', { data: { name } });
   expect(folder.ok()).toBeTruthy();
   const { id } = await folder.json();
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
   await openFolder(page.getByRole('link', { name, exact: true }));
   await expect(page).toHaveURL(new RegExp('folder=' + id));
@@ -204,7 +204,7 @@ test('Preview CSV with generic MIME as a table', async ({ page }, info) => {
     headers: { 'content-type': 'application/octet-stream' },
   });
   expect(response.ok()).toBeTruthy();
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   // As the worker answers it, not as a mock does: the newest file is on the start page.
   await expect(page.getByRole('region', { name: 'Recent' }).getByRole('link', { name })).toBeVisible();
   await page.locator('.places').getByText('Acceptance Drive').click();
@@ -220,7 +220,7 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
     headers: { 'content-type': 'text/plain' },
   });
   expect(upload.ok()).toBeTruthy();
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
   await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.getByText('Pencil and ink')).toBeVisible();
@@ -254,7 +254,7 @@ test('Open stored text and keep refused comments editable', async ({ page }, inf
 
 test('Create, upload, rename, trash and restore in a writable space', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
   const folder = 'Paper ' + info.project.name;
   const name = 'Original-' + info.project.name + '.txt';
@@ -289,7 +289,7 @@ test('Create, upload, rename, trash and restore in a writable space', async ({ p
   await page.getByRole('dialog', { name: 'Move to trash' }).getByRole('button', { name: 'Move to trash' }).click();
   await trashed;
   // The file was in a folder: on a phone the top is two steps up, so it is opened by its address.
-  await page.goto('/v2/documents?space=local-drive&folder=root');
+  await page.goto('/documents?space=local-drive&folder=root');
   await choose('Actions for Acceptance Drive', 'View trash');
   const trash = page.getByRole('dialog', { name: 'Trash' });
   await trash.locator('.row').filter({ hasText: changed }).getByText('Restore').click();
@@ -375,7 +375,7 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
       },
     }),
   );
-  await page.goto('/v2/documents?space=studio&folder=docs');
+  await page.goto('/documents?space=studio&folder=docs');
   await expect(page.getByText('Upload files')).toHaveCount(0);
   const access = async () => {
     await page.getByRole('button', { name: 'Actions for Invoices' }).click();
@@ -423,7 +423,7 @@ test('Review folder grants, remove direct access and retry only a failed a3doc s
     .setInputFiles({ name: 'Ink.pdf', buffer: Buffer.from('No transfer'), mimeType: 'application/pdf' });
   await expect(page.getByText(/Destination changed/)).toBeVisible();
   await expect(page.getByText('Retry failed uploads')).toHaveCount(0);
-  await page.goto('/v2/documents?space=studio&file=ink');
+  await page.goto('/documents?space=studio&file=ink');
   await expect(page.getByText(/Waiting for sign-in/)).toBeVisible();
   await expect(page.getByText('Retry')).toHaveCount(0);
   state = 'failed';
@@ -445,7 +445,7 @@ test('Keep and restore a version, then move to an explicit destination', async (
     });
     expect(response.ok()).toBeTruthy();
   }
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await page.locator('.places').getByText('Acceptance Drive').click();
   await filePage(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.getByText('Second draft')).toBeVisible();
@@ -489,7 +489,7 @@ test('A subfolder writer can open trash without root write access', async ({ pag
     restored = true;
     return r.fulfill({ json: {} });
   });
-  await page.goto('/v2/documents?space=home&folder=root');
+  await page.goto('/documents?space=home&folder=root');
   await page.getByRole('button', { name: 'Actions for Home' }).click();
   await page.getByRole('menuitem', { name: 'View trash' }).click();
   await expect(page.locator('#page').getByText(/^(New folder|Upload files)$/)).toHaveCount(0);
@@ -548,7 +548,7 @@ test('Reader comments retain the pending post and retry identity across navigati
       },
     }),
   );
-  await page.goto('/v2/documents?space=home&file=paper');
+  await page.goto('/documents?space=home&file=paper');
   await side(page, 'History').click();
   await page.getByLabel('New comment').fill('Hello back');
   await page.getByRole('button', { name: 'Post comment' }).click();

@@ -72,8 +72,10 @@ test('viewer/editor invitations and folder access changes take effect in separat
     await expect(editorPanel.getByRole('textbox', { name: 'File text' })).toBeHidden();
     await nav(page, 'My Drive');
     const access = await share(page, folder, `${prefix}-viewer@canopy.test`, `${prefix} viewer`, 'manage');
-    const link = await access.getByRole('textbox', { name: 'Folder link', exact: true }).inputValue();
-    expect(link).toContain('folder=');
+    const copied = await access.getByRole('textbox', { name: 'Folder link', exact: true }).inputValue();
+    expect(copied).toContain('folder=');
+    // The link opens in the new version. What a role may do in version 1 is checked in version 1.
+    const link = copied.replace('/?', '/v1?');
     await viewer.goto(link);
     await expect(viewer.getByRole('button', { name: 'Share this folder', exact: true })).toBeVisible();
     await action(viewer, name, 'Open');

@@ -23,11 +23,11 @@ describe('grouping results', () => {
     });
     expect(groups.map((g) => g.label)).toEqual(['Documents', 'Tasks', 'Calendar', 'Memory', 'Conversations']);
     expect(groups.flatMap((g) => g.items.map((i) => i.href))).toEqual([
-      '/v2/documents?space=studio&file=f1',
-      '/v2/tasks?space=studio&task=1',
-      '/v2/calendar/day/2026-06-18?space=studio&event=e1',
-      '/v2/memory/entity?space=studio&id=p1',
-      '/v2/inbox?thread=t1',
+      '/documents?space=studio&file=f1',
+      '/tasks?space=studio&task=1',
+      '/calendar/day/2026-06-18?space=studio&event=e1',
+      '/memory/entity?space=studio&id=p1',
+      '/inbox?thread=t1',
     ]);
     expect(groups.map((g) => g.items[0]!.detail)).toEqual([
       'Studio', 'Studio · Today', expect.stringContaining('10:00 · Studio'), 'Organization · Studio', 'Sam Sample: print is late',
@@ -41,7 +41,7 @@ describe('grouping results', () => {
     const many = (slug: string) => in_(slug, Array.from({ length: 4 }, (_, i) => file(slug + i, `${slug} lease ${i}`)));
     const [group] = find('lease', { documents: [many('home'), many('studio')] });
     expect(group!.items.slice(0, PER_GROUP).map((i) => i.title)).toEqual(['home lease 0', 'studio lease 0', 'home lease 1', 'studio lease 1', 'home lease 2']);
-    expect(group!.items.at(-1)).toMatchObject({ title: 'All documents with “lease”', href: '/v2/documents?q=lease' });
+    expect(group!.items.at(-1)).toMatchObject({ title: 'All documents with “lease”', href: '/documents?q=lease' });
     // The index stops at a limit, so its length is not a count to show.
     expect(group!.total).toBeNull();
   });
@@ -60,7 +60,7 @@ describe('grouping results', () => {
       })],
     });
     expect(titles(groups, 'task')).toEqual(['Ärenden på stan', 'Lista på ärenden', 'Ring']);
-    expect(groups[0]!.items.at(-1)).toMatchObject({ href: '/v2/tasks/lists?space=home&id=s', detail: 'Home · Groceries' });
+    expect(groups[0]!.items.at(-1)).toMatchObject({ href: '/tasks/lists?space=home&id=s', detail: 'Home · Groceries' });
   });
 
   it('puts what is coming before what has been, and an event in two windows once', () => {
@@ -86,14 +86,14 @@ describe('grouping results', () => {
 
   it('finds a page by what is on it, from two letters', () => {
     const pages = [{ path: 'connections', label: 'Connections', also: ['GitHub', 'a3doc'] }];
-    expect(find('git', {}, pages)[0]!.items.map((i) => i.href)).toEqual(['/v2/connections']);
+    expect(find('git', {}, pages)[0]!.items.map((i) => i.href)).toEqual(['/connections']);
     expect(find('A3', {}, pages)[0]!.items).toHaveLength(1);
     expect(find('g', {}, pages)).toEqual([]);
     expect(find('hub', {}, pages)).toEqual([]);
   });
   it('offers the pages before anything is typed, and searches nothing for a single letter', () => {
     const pages = [{ path: 'my-day', label: 'My Day' }, { path: 'calendar', label: 'Calendar' }];
-    expect(find('', {}, pages)[0]!.items.map((i) => i.href)).toEqual(['/v2', '/v2/calendar']);
+    expect(find('', {}, pages)[0]!.items.map((i) => i.href)).toEqual(['/', '/calendar']);
     const one = find('c', { documents: [in_('home', [file('f', 'c')])] }, pages);
     expect(one.map((g) => g.label)).toEqual(['Go to']);
     expect(find('zzz', {}, pages)).toEqual([]);

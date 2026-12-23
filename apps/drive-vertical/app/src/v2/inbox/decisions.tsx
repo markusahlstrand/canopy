@@ -29,7 +29,7 @@ import './style.css';
 
 type Props = { visible: Space[]; limit?: number; addressReview?: boolean; /** Only this flow's proposals. */ flow?: string };
 type Claim = Awaited<ReturnType<DriveClient['graphSuggestions']>>['claims'][number];
-const evidence = (site: string, file: string) => '/?' + new URLSearchParams({ site, file });
+const evidence = (site: string, file: string) => '/v1?' + new URLSearchParams({ site, file });
 const label = (n: Claim['subject']) =>
   n.kind === 'entity' ? n.entity.name : n.kind === 'document' ? n.name : n.display;
 
@@ -128,7 +128,7 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
           </small>
         )}
         {claim.currentDocuments && claim.subject.kind === 'entity' && (
-          <a href={'/v2/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: claim.subject.entity.id })}>
+          <a href={'/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: claim.subject.entity.id })}>
             {claim.currentDocuments} {claim.currentDocuments === 1 ? 'document' : 'documents'}
           </a>
         )}
@@ -145,7 +145,7 @@ function Suggestion({ space, group, addressReview, stale }: SuggestionProps) {
         {repeated && selection && selection.claimIds.length < group.length && (
           <small>Only writable documents will change.</small>
         )}
-        {addressReview ? <Identifier space={space} claim={group.find(c => c.canWrite && c.reviewToken) ?? claim} writable={!blocked && !!selection} /> : claim.identifier && <a href="/v2/memory/review">Needs checking in Memory</a>}
+        {addressReview ? <Identifier space={space} claim={group.find(c => c.canWrite && c.reviewToken) ?? claim} writable={!blocked && !!selection} /> : claim.identifier && <a href="/memory/review">Needs checking in Memory</a>}
         <ReadError name="Suggestion" space={space} error={access.error} />
         {error && <p role="alert">{error}</p>}
       </div>
@@ -255,12 +255,12 @@ function List({ visible, limit, addressReview, flow }: Props) {
             · {claims.length} suggested {claims.length === 1 ? 'fact' : 'facts'}
           </small>
         )}{' '}
-        {limit && <a href="/v2/inbox">See all in Inbox</a>}
+        {limit && <a href="/inbox">See all in Inbox</a>}
       </h2>
       {flow && (
         <p role="status">
-          Showing what {flowName ? '“' + flowName + '”' : 'one flow'} waits on. <SectionLink href="/v2/inbox">Show everything</SectionLink>{' '}
-          · <SectionLink href="/v2/flows">Flows</SectionLink>
+          Showing what {flowName ? '“' + flowName + '”' : 'one flow'} waits on. <SectionLink href="/inbox">Show everything</SectionLink>{' '}
+          · <SectionLink href="/flows">Flows</SectionLink>
         </p>
       )}
       {suggestions.map((r) => (

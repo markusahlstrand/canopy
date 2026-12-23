@@ -75,7 +75,7 @@ test('WebDAV mounts spaces and direct grants with app passwords, and revocation 
     expect(await hrefs(await recipient('/dav/', 'PROPFIND', { headers: { Depth: '1' } }))).not.toContain('/dav/Shared with me/');
 
     // Back to the space root, where the folder is shared from.
-    await page.goto('/');
+    await page.goto('/v1');
     await expect(page.getByRole('button', { name: `Spaces, current: ${space}`, exact: true })).toBeVisible();
     await revealRow(page, papers);
     await action(page, papers, 'Share');

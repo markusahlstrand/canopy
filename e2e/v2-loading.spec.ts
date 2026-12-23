@@ -104,7 +104,7 @@ test('the frame is there before the script and during sign-in', async ({ page })
   await page.addInitScript(() => localStorage.setItem('canopy.v2.appearance', JSON.stringify({ theme: 'meadow', mode: 'dark' })));
   const script = await gate(page, '**/assets/*.js', (r) => r.continue());
   const signIn = await gate(page, '**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
-  await page.goto('/v2/documents', { waitUntil: 'commit' });
+  await page.goto('/documents', { waitUntil: 'commit' });
   await expect(page.getByText('Canopy', { exact: true })).toBeVisible();
   await expect(page.getByRole('status')).toHaveText('Opening Canopy…');
   await expect(page.locator('.boot-bones')).toBeVisible();
@@ -132,33 +132,33 @@ test('version 1 keeps its own empty page until its script runs', async ({ page }
 
 test('an address that is no section still opens the frame', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2/constructor');
+  await page.goto('/constructor');
   await expect(page.getByRole('heading', { name: 'Page unavailable' })).toBeVisible();
 });
 
 test('someone signed out, or with no connection, is told in the middle of the page', async ({ page }) => {
   await mock(page);
   await page.route('**/api/me', (r) => r.fulfill({ status: 401, json: {} }));
-  await page.goto('/v2');
+  await page.goto('/');
   await expect(page.getByRole('link', { name: 'Sign in to Canopy' })).toBeVisible();
   await expect(page.locator('canopy-app-shell')).toHaveCount(0);
   await page.route('**/api/me', (r) => r.fulfill({ status: 500, json: {} }));
-  await page.goto('/v2');
+  await page.goto('/');
   await expect(page.getByRole('alert')).toContainText('Could not open Canopy');
 });
 
 // What each view shows once it has loaded, and what it says when it has nothing.
 const VIEWS: Record<string, { href: string; says: string; has: string }> = {
-  'My Day': { href: '/v2', says: 'Loading tasks…', has: 'Repaint the garden shed' },
-  Tasks: { href: '/v2/tasks', says: 'Loading tasks…', has: 'Repaint the garden shed' },
-  Lists: { href: '/v2/tasks/lists', says: 'Loading tasks…', has: 'No lists yet.' },
-  Calendar: { href: '/v2/calendar', says: 'Loading calendar…', has: 'Garden club' },
-  Month: { href: '/v2/calendar/month', says: 'Loading calendar…', has: 'Garden club' },
-  Folder: { href: '/v2/documents?space=home', says: 'Loading folder…', has: 'Garden lease 2026.pdf' },
-  Document: { href: '/v2/documents?space=home&file=f2', says: 'Loading document…', has: 'Foxgloves' },
-  Memory: { href: '/v2/memory', says: 'Loading Memory…', has: 'Sam Gardener' },
-  Entity: { href: '/v2/memory/entity?space=home&id=p1', says: 'Loading…', has: 'Person · Home' },
-  Inbox: { href: '/v2/inbox', says: 'Loading decisions…', has: 'No decisions to show.' },
+  'My Day': { href: '/', says: 'Loading tasks…', has: 'Repaint the garden shed' },
+  Tasks: { href: '/tasks', says: 'Loading tasks…', has: 'Repaint the garden shed' },
+  Lists: { href: '/tasks/lists', says: 'Loading tasks…', has: 'No lists yet.' },
+  Calendar: { href: '/calendar', says: 'Loading calendar…', has: 'Garden club' },
+  Month: { href: '/calendar/month', says: 'Loading calendar…', has: 'Garden club' },
+  Folder: { href: '/documents?space=home', says: 'Loading folder…', has: 'Garden lease 2026.pdf' },
+  Document: { href: '/documents?space=home&file=f2', says: 'Loading document…', has: 'Foxgloves' },
+  Memory: { href: '/memory', says: 'Loading Memory…', has: 'Sam Gardener' },
+  Entity: { href: '/memory/entity?space=home&id=p1', says: 'Loading…', has: 'Person · Home' },
+  Inbox: { href: '/inbox', says: 'Loading decisions…', has: 'No decisions to show.' },
 };
 for (const [name, { href, says, has }] of Object.entries(VIEWS))
   test(`${name} is drawn in shapes, then with what came`, async ({ page }) => {
@@ -179,7 +179,7 @@ for (const [name, { href, says, has }] of Object.entries(VIEWS))
 test('a slow space does not hold up the others', async ({ page }) => {
   const state = await mock(page);
   state.held = (slug) => slug === 'studio';
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   await expect(page.getByRole('button', { name: 'Repaint the garden shed' })).toBeVisible();
   await expect(page.getByRole('status').filter({ hasText: 'Still loading Studio' })).toHaveCount(1);
   await expect(shapes(page)).toHaveCount(0);
@@ -190,11 +190,11 @@ test('a slow space does not hold up the others', async ({ page }) => {
 
 test('a refresh, and coming back to a section, keep what is on screen', async ({ page }) => {
   const state = await mock(page);
-  await page.goto('/v2/memory');
+  await page.goto('/memory');
   const sam = page.getByRole('link', { name: 'Sam Gardener' });
   await expect(sam).toBeVisible();
   await page.evaluate(() => {
-    history.pushState(null, '', '/v2/settings');
+    history.pushState(null, '', '/settings');
     dispatchEvent(new Event('canopy-route'));
   });
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
@@ -215,7 +215,7 @@ test('a refresh, and coming back to a section, keep what is on screen', async ({
 test('an error takes the place of the shapes', async ({ page }) => {
   const state = await mock(page);
   state.held = () => true;
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   await expect(shapes(page).first()).toBeVisible();
   state.failing = () => true;
   state.held = () => false;
@@ -228,7 +228,7 @@ test('nothing moves for someone who asked for less motion', async ({ page }) => 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const state = await mock(page);
   state.held = () => true;
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   await expect(shapes(page).first()).toBeVisible();
   const moving = await page.evaluate(() =>
     document.getAnimations().filter((a) => {
@@ -244,8 +244,8 @@ test.describe('screenshots', () => {
   test.skip(!shots, 'only when asked for');
   const shot = (page: Page, name: string) => page.screenshot({ path: `${shots}/${name}-${test.info().project.name}.png`, animations: 'disabled', scale: 'css' });
   const views = {
-    'my-day': '/v2', tasks: '/v2/tasks', calendar: '/v2/calendar', documents: '/v2/documents?space=home', memory: '/v2/memory',
-    entity: '/v2/memory/entity?space=home&id=p1', document: '/v2/documents?space=home&file=f2', settings: '/v2/settings', inbox: '/v2/inbox',
+    'my-day': '/', tasks: '/tasks', calendar: '/calendar', documents: '/documents?space=home', memory: '/memory',
+    entity: '/memory/entity?space=home&id=p1', document: '/documents?space=home&file=f2', settings: '/settings', inbox: '/inbox',
   };
   for (const look of ['light', 'dark'])
     test('views ' + look, async ({ page }) => {
@@ -273,7 +273,7 @@ test.describe('screenshots', () => {
     state.held = () => true;
     for (const [theme, mode] of [['paper', 'light'], ['paper', 'dark'], ['crisp', 'light'], ['crisp', 'dark'], ['night', 'dark'], ['meadow', 'light'], ['meadow', 'dark']]) {
       await page.addInitScript((look) => localStorage.setItem('canopy.v2.appearance', JSON.stringify(look)), { theme, mode, density: 'comfortable' });
-      await page.goto('/v2');
+      await page.goto('/');
       await page.waitForTimeout(900);
       await shot(page, `theme-${theme}-${mode}`);
     }
@@ -288,7 +288,7 @@ test.describe('screenshots', () => {
       const signedIn = new Promise<void>((done) => (enter = done));
       await page.route('**/assets/*.js', async (r) => { await script; await r.continue(); });
       await page.route('**/api/me', async (r) => { await signedIn; await r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }); });
-      await page.goto('/v2/documents', { waitUntil: 'commit' });
+      await page.goto('/documents', { waitUntil: 'commit' });
       await page.waitForTimeout(1500);
       await shot(page, `first-${look}-1-before-script`);
       go();

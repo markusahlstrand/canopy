@@ -68,7 +68,7 @@ export function CreateSpace() {
         <wa-callout variant="success" role="status">
           <strong>{created.name}</strong> is ready.{' '}
           <a
-            href={'/v2/documents?space=' + encodeURIComponent(created.slug)}
+            href={'/documents?space=' + encodeURIComponent(created.slug)}
             onClick={(e) => {
               if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
               e.preventDefault();

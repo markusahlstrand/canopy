@@ -61,8 +61,8 @@ it('shows recent runs with their state and why one failed', async () => {
 it('links to the flow’s approvals in Inbox, counting them, and to v1 to edit', async () => {
   mount();
   const card = (await screen.findByRole('heading', { name: 'File invoices' })).closest('li')!;
-  expect(within(card).getByText('2 approvals waiting for you').getAttribute('href')).toBe('/v2/inbox?flow=f1');
-  expect(within(card).getByText('Edit in v1').getAttribute('href')).toBe('/');
+  expect(within(card).getByText('2 approvals waiting for you').getAttribute('href')).toBe('/inbox?flow=f1');
+  expect(within(card).getByText('Edit in v1').getAttribute('href')).toBe('/v1');
 });
 
 it('switches a flow off by saving it again, whole, and reads again', async () => {

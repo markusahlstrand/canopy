@@ -11,7 +11,7 @@ const run = (over: Record<string, unknown>) => ({
 test('the sidebar becomes a rail with Ctrl/Cmd+B, stays so on this device, and ignores the key while typing', async ({ page }, info) => {
   test.skip(page.viewportSize()!.width <= 940, 'A phone keeps its drawer');
   await signIn(page);
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const shell = page.locator('canopy-app-shell');
   await expect(shell).not.toHaveAttribute('collapsed', /.*/);
   // The still copy of the frame has given way to the real one.
@@ -50,7 +50,7 @@ test('a phone keeps its drawer, whatever the sidebar was set to', async ({ page 
   test.skip(page.viewportSize()!.width > 940, 'A phone only');
   await signIn(page);
   await page.addInitScript(() => localStorage.setItem('canopy.v2.sidebar-collapsed', '1'));
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   await v2Menu(page);
   await expect(page.getByRole('link', { name: 'Documents', exact: true })).toBeVisible();
   await expect(page.getByText('Documents', { exact: true }).first()).toBeVisible();
@@ -59,7 +59,7 @@ test('a phone keeps its drawer, whatever the sidebar was set to', async ({ page 
 
 test('light, dark and match device are in the account menu and are kept', async ({ page }) => {
   await signIn(page);
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   await expect(page.locator('sub-user-menu')).toHaveCount(1);
   const pick = async (name: string) => {
     await page.locator('sub-user-menu').locator('visible=true').getByRole('button').first().click();
@@ -95,7 +95,7 @@ test('the activity list shows work under way, what ended, and failures in words'
     owner ??= site;
     return route.fulfill({ json: site === owner ? { runs: runs(), active: 1 } : { runs: [], active: 0 } });
   });
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   // On a phone the button is in the top bar, so the drawer stays shut.
   const button = page.getByRole('button', { name: /^Activity/ }).locator('visible=true');
   await expect(button).toHaveAccessibleName(/1 in progress, 1 failed/);

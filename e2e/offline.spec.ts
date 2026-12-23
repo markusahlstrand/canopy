@@ -184,7 +184,7 @@ test('sign-out in another tab clears native pins, bytes and the open saved previ
   await pin(page);
   await mirrorReady(page);
   const second = await context.newPage();
-  await second.goto('/');
+  await second.goto('/v1');
   await expect(second.getByRole('button', { name: /^Spaces, current/ })).toBeVisible();
   await context.setOffline(true);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();

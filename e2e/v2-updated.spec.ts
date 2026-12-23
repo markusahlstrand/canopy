@@ -49,7 +49,7 @@ async function go(page: Page, name: string) {
 }
 const alert = (page: Page) => page.getByRole('alert').filter({ visible: true });
 const press = (page: Page, name: string) => page.getByRole('button', { name, exact: true }).click();
-const tasks = (page: Page) => open(page, '/v2/tasks', task.title);
+const tasks = (page: Page) => open(page, '/tasks', task.title);
 const quickAdd = (page: Page) => page.getByRole('textbox', { name: 'New task' });
 
 test('a new version is loaded once, at the address the person was going to', async ({ page }) => {
@@ -57,11 +57,11 @@ test('a new version is loaded once, at the address the person was going to', asy
   await tasks(page);
   const state = await deploy(page);
   await page.evaluate(() => {
-    history.pushState(null, '', '/v2/documents?space=home');
+    history.pushState(null, '', '/documents?space=home');
     dispatchEvent(new Event('canopy-route'));
   });
   await expect(page.getByText(file.name).filter({ visible: true }).first()).toBeVisible();
-  await expect(page).toHaveURL(/\/v2\/documents\?space=home$/);
+  await expect(page).toHaveURL(/\/documents\?space=home$/);
   expect(state.loads).toBe(1);
 });
 
@@ -227,7 +227,7 @@ test('a write still on its way holds the reload back', async ({ page }) => {
 
 test('a document panel that cannot load leaves the list, and can be closed', async ({ page }) => {
   await mock(page);
-  await open(page, '/v2/documents?space=home', file.name);
+  await open(page, '/documents?space=home', file.name);
   await deploy(page, { published: false });
   await page.getByRole('link', { name: file.name }).filter({ visible: true }).first().click();
   await expect(alert(page)).toContainText('This document could not be loaded.');
@@ -238,7 +238,7 @@ test('a document panel that cannot load leaves the list, and can be closed', asy
 
 test('a new version met by the document panel reopens the same document', async ({ page }) => {
   await mock(page);
-  await open(page, '/v2/documents?space=home', file.name);
+  await open(page, '/documents?space=home', file.name);
   const state = await deploy(page);
   await page.getByRole('link', { name: file.name }).filter({ visible: true }).first().click();
   await expect(page.getByRole('complementary', { name: 'Document' }).getByText('Foxgloves')).toBeVisible();
@@ -271,7 +271,7 @@ test('an app whose own code is missing is not a blank screen', async ({ page }) 
   await mock(page);
   // index.html's own script comes, and the v2 app it asks for does not.
   await page.route('**/assets/main-*.js', (r) => r.fulfill({ status: 200, contentType: 'text/html', body: '<!doctype html>' }));
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   await expect(alert(page)).toContainText('Canopy could not be loaded.');
   await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
 });

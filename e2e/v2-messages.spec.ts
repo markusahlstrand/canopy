@@ -84,10 +84,10 @@ test('with no inbox yet, the Inbox points to Connections, where it is set up', a
       ? ((made = true), r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } }))
       : r.fulfill({ json: { inbox: made ? { slug: INBOX, ready: false } : null } }),
   );
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   await expect(block(page).getByText('nobody else in Canopy can read them')).toBeVisible();
   await block(page).getByRole('link', { name: 'Connect GitHub or Slack in Connections' }).click();
-  await expect(page).toHaveURL(/\/v2\/settings\/connections#connection-github$/);
+  await expect(page).toHaveURL(/\/settings\/connections#connection-github$/);
   await connection(page, 'GitHub').getByRole('button', { name: 'Set up' }).click();
   await expect(connection(page, 'GitHub').getByText('Setting up your inbox')).toBeVisible();
   expect(made).toBe(true);
@@ -97,7 +97,7 @@ test('connecting GitHub in Connections says what token to make, and asks for it 
   const mine: typeof sources = [];
   await world(page, { slug: INBOX, ready: true }, mine);
   const platform = await connects(page, '/messages');
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const github = connection(page, 'GitHub');
   await github.getByRole('button', { name: 'Connect GitHub' }).click();
   await expect(github.locator('wa-input[type="password"]')).toHaveCount(0);
@@ -118,7 +118,7 @@ test('connecting GitHub in Connections says what token to make, and asks for it 
 test('connecting Slack in Connections shows the read-only app to make, and says why it did not connect', async ({ page }) => {
   await world(page, { slug: INBOX, ready: true }, []);
   const platform = await connects(page, '/messages');
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const slack = connection(page, 'Slack');
   await slack.getByRole('button', { name: 'Connect Slack' }).click();
   await expect(slack.locator('pre.manifest')).toContainText('channels:history');
@@ -138,7 +138,7 @@ test('connecting Slack in Connections shows the read-only app to make, and says 
 
 test('Connections lists each provider\'s accounts apart, and the Inbox only links there', async ({ page }, info) => {
   await world(page, { slug: INBOX, ready: true });
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   await expect(block(page).getByText('@ada-example')).toBeVisible();
   await expect(block(page).getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
   await block(page).getByRole('link', { name: 'Connect or disconnect accounts in Connections' }).click();
@@ -158,7 +158,7 @@ test('Connections lists each provider\'s accounts apart, and the Inbox only link
 
 test('each account is shown apart, a private repo carries a lock, and a thread opens beside', async ({ page }, info) => {
   await world(page, { slug: INBOX, ready: true });
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const messages = block(page);
   await expect(messages.getByText('@ada-example')).toBeVisible();
   await expect(messages.getByText('@ada-at-work')).toBeVisible();
@@ -185,7 +185,7 @@ test('an account with many conversations shows more on request, keeping what it 
     last_message_at: new Date(Date.UTC(2026, 11, 16, 8) - i * 60_000).toISOString(),
   }));
   await world(page, { slug: INBOX, ready: true }, [sources[0]!], many);
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const messages = block(page);
   await expect(messages.getByText('Synthetic issue 20', { exact: true })).toBeVisible();
   await expect(messages.getByText('Synthetic issue 21', { exact: true })).toHaveCount(0);
@@ -204,7 +204,7 @@ test('a read that failed says so on its account, and trying again asks again', a
   ];
   let asked = 0;
   await page.route('**/api/messages/sync', (r) => r.fulfill(answers[Math.min(asked++, answers.length - 1)]!));
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const messages = block(page);
   await expect(messages.getByText('Could not ask for what is new')).toBeVisible();
   await messages.getByRole('button', { name: 'Try again' }).click();
@@ -219,7 +219,7 @@ test('coming back to the Inbox asks for what is new again', async ({ page }) => 
   await world(page, { slug: INBOX, ready: true });
   let asked = 0;
   await page.route('**/api/messages/sync', (r) => (asked++, r.fulfill({ json: { synced: [] } })));
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   await expect(block(page).getByText('@ada-example')).toBeVisible();
   await expect.poll(() => asked).toBe(1);
   await go(page, 'My Day');
@@ -234,7 +234,7 @@ test('an account erased on disconnect leaves no search hits behind', async ({ pa
     mine.splice(mine.findIndex((s) => s.id === 's-home'), 1);
     return r.fulfill({ json: { ...sources[0], state: 'disconnected', erased_at: '2026-12-17T10:00:00Z' } });
   });
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const messages = block(page);
   await messages.getByLabel('Search your conversations').fill('tomatoes');
   await messages.getByLabel('Search your conversations').press('Enter');
@@ -257,7 +257,7 @@ test('an inbox still not made is asked for again, once', async ({ page }) => {
       ? (posted++, r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } }))
       : r.fulfill({ json: { inbox: { slug: INBOX, ready: false } } }),
   );
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   await expect(block(page).getByText('Setting up your inbox')).toBeVisible();
   await expect.poll(() => posted).toBe(1);
   await page.waitForTimeout(3500);
@@ -273,7 +273,7 @@ test('setting up from one connection readies the other, with no second request',
       ? ((posted++, made = true), r.fulfill({ status: 202, json: { inbox: { slug: INBOX, ready: false } } }))
       : r.fulfill({ json: { inbox: made ? { slug: INBOX, ready: true } : null } }),
   );
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   await expect(connection(page, 'Slack').getByRole('button', { name: 'Set up' })).toBeVisible();
   await connection(page, 'GitHub').getByRole('button', { name: 'Set up' }).click();
   await expect(connection(page, 'Slack').getByRole('button', { name: 'Connect Slack' })).toBeVisible();
@@ -291,7 +291,7 @@ test('a lookup that failed stops saying so once the next one answers', async ({ 
         ? r.fulfill({ status: 503, json: { error: 'Try again in a moment' } })
         : r.fulfill({ json: { inbox: { slug: INBOX, ready: true } } }),
   );
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   // The first lookups fail: every panel says so, looks again, and stops saying so once one answers.
   const alerts = page.locator('.message-accounts [role=alert]');
   await expect(alerts.first()).toBeVisible();
@@ -301,13 +301,13 @@ test('a lookup that failed stops saying so once the next one answers', async ({ 
 
 test('a modified click on the Connections link leaves the Inbox where it is', async ({ page, context }) => {
   await world(page, { slug: INBOX, ready: true });
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const link = block(page).getByRole('link', { name: 'Connect or disconnect accounts in Connections' });
-  await expect(link).toHaveAttribute('href', '/v2/settings/connections#connection-github');
+  await expect(link).toHaveAttribute('href', '/settings/connections#connection-github');
   const opened = context.waitForEvent('page');
   await link.click({ modifiers: ['ControlOrMeta'] });
   await opened;
-  await expect(page).toHaveURL(/\/v2\/inbox$/);
+  await expect(page).toHaveURL(/\/inbox$/);
 });
 
 /** Two tokens of one GitHub user: her own repositories', and a club's. */
@@ -329,7 +329,7 @@ test('each GitHub token says its owner, how many repositories it reads and when 
   await world(page, { slug: INBOX, ready: true }, owned, threads, [
     account('s-home', { owner: 'ada-example', expiresAt: inDays(200) }), account('s-work', { expiresAt: inDays(90) }),
   ]);
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const github = connection(page, 'GitHub');
   await expect(github.getByText(/Owner ada-example · reads 12 repositories · token expires/)).toBeVisible();
   await expect(github.getByText(/Owner example-garden · reads 3 repositories · token expires/)).toBeVisible();
@@ -341,7 +341,7 @@ test('each GitHub token says its owner, how many repositories it reads and when 
 
 test('the form says one token per owner and the exact settings, and that a classic one can write', async ({ page }) => {
   await world(page, { slug: INBOX, ready: true }, owned, threads, [account('s-home', { owner: 'ada-example' }), account('s-work')]);
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const github = connection(page, 'GitHub');
   await github.getByRole('button', { name: 'Connect another GitHub token' }).click();
   const form = github.getByRole('form', { name: 'Connect GitHub' });
@@ -355,7 +355,7 @@ test('a token close to its end is warned about, and replaced on its own row', as
   const github = [account('s-home', { owner: 'ada-example', expiresAt: inDays(200) }), account('s-work', { expiresAt: inDays(5) })];
   await world(page, { slug: INBOX, ready: true }, owned, threads, github);
   const platform = await connects(page, '/messages');
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const panel = connection(page, 'GitHub');
   await expect(panel.locator('wa-callout')).toHaveCount(1);
   await expect(panel.getByText(/This token expires in 5 days/)).toBeVisible();
@@ -385,7 +385,7 @@ test('a token GitHub refuses is found out once, said on its row and replaceable 
     github[1] = account('s-work', { refused: true });
     return r.fulfill({ json: { account: github[1] } });
   });
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const panel = connection(page, 'GitHub');
   await expect(panel.getByRole('alert').getByText('GitHub refuses this token')).toBeVisible();
   await expect(panel.getByText('What was copied stays')).toBeVisible();
@@ -403,7 +403,7 @@ test('a token that reads nothing yet, one for another owner, and one at the limi
     github[1] = account('s-work', { ownerStated: true, otherOwner: 'example-club' });
     return r.fulfill({ json: { account: github[1] } });
   });
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const panel = connection(page, 'GitHub');
   await expect(panel.getByText('Canopy reads up to 50 repositories per token')).toBeVisible();
   await expect(panel.getByText('If example-garden has to approve it')).toBeVisible();
@@ -414,7 +414,7 @@ test('a token that reads nothing yet, one for another owner, and one at the limi
 test('an account whose repositories another one shows says where its conversations are', async ({ page }) => {
   const mine = [owned[0]!, { ...owned[1]!, threads: 0, messages: 0, shown_elsewhere: 1 }];
   await world(page, { slug: INBOX, ready: true }, mine, [threads[0]!], [account('s-home'), account('s-work')]);
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   await expect(block(page).getByText('their conversations are shown there')).toBeVisible();
   await expect(block(page).getByRole('button', { name: /Watering schedule drifts/ })).toHaveCount(1);
   await go(page, 'Connections');
@@ -428,7 +428,7 @@ test('disconnecting an account while its token is being replaced closes that for
     mine[1]!.state = 'disconnected';
     return r.fulfill({ json: mine[1] });
   });
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const panel = connection(page, 'GitHub');
   const row = panel.locator('.account').filter({ hasText: 'example-garden' });
   await row.getByRole('button', { name: 'Replace token' }).click();
@@ -442,7 +442,7 @@ test('disconnecting an account while its token is being replaced closes that for
 test('a token found refused while the Inbox was open is said on coming back to Connections', async ({ page }) => {
   const github = [account('s-home', { owner: 'ada-example' }), account('s-work')];
   await world(page, { slug: INBOX, ready: true }, owned, threads, github);
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const panel = connection(page, 'GitHub');
   await expect(panel.getByText(/Owner example-garden/)).toBeVisible();
   await expect(panel.getByRole('alert')).toHaveCount(0);

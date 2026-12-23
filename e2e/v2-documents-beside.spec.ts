@@ -4,7 +4,7 @@ test.use({ locale: 'en-GB', timezoneId: 'UTC' });
 
 // Invented data only, from the Documents mock.
 const list = { files: { root: sampleFiles } };
-const open = (page: Page, more = '') => page.goto('/v2/documents?space=home&folder=root' + more);
+const open = (page: Page, more = '') => page.goto('/documents?space=home&folder=root' + more);
 const panel = (page: Page) => page.getByRole('complementary', { name: 'Document' });
 const table = (page: Page) => page.locator('.documents-table');
 const row = (page: Page, name: string) => table(page).getByRole('row', { name: new RegExp(name) });
@@ -36,7 +36,7 @@ const shots = async (page: Page, name: string, info: TestInfo) => {
 test('a document opens beside the list, another swaps it, and Back closes', async ({ page }, info) => {
   await mockDrive(page, list);
   await open(page);
-  await expect(link(page, 'Budget.xlsx')).toHaveAttribute('href', '/v2/documents?space=home&file=f4');
+  await expect(link(page, 'Budget.xlsx')).toHaveAttribute('href', '/documents?space=home&file=f4');
   await link(page, 'Budget.xlsx').click();
   await expect(title(page, 'Budget.xlsx')).toBeFocused();
   await expect(panel(page)).toContainText('Notes for Budget.xlsx');
@@ -174,7 +174,7 @@ test('Enter opens, Escape closes, focus returns to the row, and a modified click
     const opened = context.waitForEvent('page');
     await link(page, 'Budget.xlsx').click(how);
     const tabbed = await opened;
-    await expect(tabbed).toHaveURL(/\/v2\/documents\?space=home&file=f4/);
+    await expect(tabbed).toHaveURL(/\/documents\?space=home&file=f4/);
     await tabbed.close();
     await expect(panel(page)).toHaveCount(0);
   }

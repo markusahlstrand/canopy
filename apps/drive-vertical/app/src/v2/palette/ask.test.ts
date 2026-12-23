@@ -26,7 +26,7 @@ describe('reading the assistant stream', () => {
   });
 
   it('links a source to its file in v2, and nothing else', () => {
-    expect(sourceHref('home/f1')).toBe('/v2/documents?space=home&file=f1');
+    expect(sourceHref('home/f1')).toBe('/documents?space=home&file=f1');
     for (const ref of [null, undefined, '', 'home', '/f1', 'home/']) expect(sourceHref(ref)).toBeNull();
   });
 });
@@ -41,7 +41,7 @@ describe('a conversation', () => {
     model.send('When does the lease end?');
     const [turn] = (await rest(model)).turns;
     expect(answerOf(turn!)).toBe('In June.');
-    expect(turn!.citations[0]).toMatchObject({ ref: 'home/f1', url: 'https://canopy.example/v2/documents?space=home&file=f1' });
+    expect(turn!.citations[0]).toMatchObject({ ref: 'home/f1', url: 'https://canopy.example/documents?space=home&file=f1' });
     model.send('And the notice?');
     await rest(model);
     const [url, init] = fetch.mock.calls[1]!;

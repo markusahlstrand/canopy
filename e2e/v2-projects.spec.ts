@@ -101,14 +101,14 @@ for (const mode of ['light', 'dark'])
     await mock(page);
     const shot = (name: string) =>
       page.screenshot({ path: `${shots}/${name}-${info.project.name}-${mode}.png`, animations: 'disabled', scale: 'css' });
-    await page.goto('/v2/tasks/projects');
+    await page.goto('/tasks/projects');
     await expect(page.getByText(/Autumn exhibition/)).toBeVisible();
     await shot('list');
     await page.getByRole('button', { name: 'New project' }).first().click();
     await expect(field(page, 'Name')).toBeVisible();
     await shot('new');
     await page.keyboard.press('Escape');
-    await page.goto('/v2/tasks/projects?label=garden');
+    await page.goto('/tasks/projects?label=garden');
     await expect(names(page)).toHaveCount(2);
     await shot('filtered');
     await row(page, 'Vegetable beds').click();
@@ -122,7 +122,7 @@ for (const mode of ['light', 'dark'])
 
 test('one list over every space, in one order, each row with its space', async ({ page }, info) => {
   await mock(page);
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expectInOrder(names(page), ORDER);
   // A space is a tag on its rows, not a heading, and one without projects takes no room.
   await expect(page.getByRole('heading', { name: 'Home' })).toHaveCount(0);
@@ -143,7 +143,7 @@ test('one list over every space, in one order, each row with its space', async (
 
 test('opens the right project when two spaces use the same ID, and goes back to the whole list', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await row(page, 'Autumn exhibition').click();
   await expect(page).toHaveURL(/projects\?space=studio&id=p1$/);
   await expect(page.getByText('From first prints to opening day')).toBeVisible();
@@ -157,21 +157,21 @@ test('opens the right project when two spaces use the same ID, and goes back to 
 
 test('the sidebar and ?space= narrow the list, and an empty result says why', async ({ page }) => {
   const state = await mock(page);
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expect(names(page)).toHaveCount(5);
   await show(page, 'Personal');
   await expectInOrder(names(page), ['🌱 Vegetable beds', '🎨 Repaint the hall', 'Attic insulation']);
   state.projects.home = [];
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expect(names(page)).toHaveCount(2);
   await show(page, 'Personal');
   await expect(page.getByText('No projects in your Personal spaces. Choose All in the sidebar to see every space.')).toBeVisible();
-  await page.goto('/v2/tasks/projects?space=studio');
+  await page.goto('/tasks/projects?space=studio');
   await expectInOrder(names(page), ['Autumn exhibition', 'New website']);
-  await page.goto('/v2/tasks/projects?space=club');
+  await page.goto('/tasks/projects?space=club');
   await expect(page.getByText('No projects in Garden club yet.')).toBeVisible();
   state.projects.studio = [];
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expect(page.getByText('No projects yet.')).toBeVisible();
 });
 
@@ -179,7 +179,7 @@ test('a slow or failing space keeps the others on screen and is named', async ({
   const state = await mock(page);
   state.projects.studio = [];
   state.held = (slug, operation) => slug === 'home' && operation === 'drive/list-projects';
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expect(page.locator('.projects .loading[data-shown] wa-skeleton').first()).toBeVisible();
   // Two spaces have answered with nothing; the third may still have some.
   await expect(page.getByText(/^No projects/)).toHaveCount(0);
@@ -188,14 +188,14 @@ test('a slow or failing space keeps the others on screen and is named', async ({
 
   state.projects = world();
   state.held = (slug, operation) => slug === 'home' && operation === 'drive/list-projects';
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expectInOrder(names(page), ['Autumn exhibition', 'New website']);
   await expect(page.locator('.projects .loading')).toContainText('Still loading Home');
   state.held = () => false;
   await expectInOrder(names(page), ORDER);
 
   state.failing = (slug, operation) => slug === 'studio' && operation === 'drive/list-projects';
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expectInOrder(names(page), ['🌱 Vegetable beds', '🎨 Repaint the hall', 'Attic insulation']);
   await expect(page.getByText(/Studio · Projects · Could not refresh/)).toBeVisible();
   state.failing = () => false;
@@ -205,7 +205,7 @@ test('a slow or failing space keeps the others on screen and is named', async ({
   // A failed space may hold projects, so an otherwise empty list does not claim there are none.
   state.projects = { home: [], studio: [], club: [] };
   state.failing = (slug, operation) => slug === 'studio' && operation === 'drive/list-projects';
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expect(page.getByText(/Studio · Projects · Could not refresh/)).toBeVisible();
   await expect(page.getByText(/^No projects/)).toHaveCount(0);
 });
@@ -213,7 +213,7 @@ test('a slow or failing space keeps the others on screen and is named', async ({
 test('a new project asks for a space the person may write in, and remembers it', async ({ page }) => {
   const state = await mock(page);
   state.readOnly = ['club'];
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expect(names(page)).toHaveCount(5);
   await expect(button(page, 'New project')).toHaveCount(1);
   await button(page, 'New project').click();
@@ -240,7 +240,7 @@ test('a new project asks for a space the person may write in, and remembers it',
 test('nobody is offered a new project where they may only read', async ({ page }) => {
   const state = await mock(page);
   state.readOnly = ['home', 'studio', 'club'];
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expectInOrder(names(page), ORDER);
   await expect(button(page, 'New project')).toHaveCount(0);
 });
@@ -248,7 +248,7 @@ test('nobody is offered a new project where they may only read', async ({ page }
 test('a column header sorts across spaces', async ({ page }, info) => {
   test.skip(info.project.name === 'mobile', 'A phone has one column, without sorting.');
   await mock(page);
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expectInOrder(names(page), ORDER);
   const table = page.locator('.projects sub-entity-table');
   await table.getByRole('button', { name: 'Target' }).click();
@@ -259,7 +259,7 @@ test('a column header sorts across spaces', async ({ page }, info) => {
 const filter = (page: Page) => page.getByRole('group', { name: 'Filter by label' });
 test('a label gathers projects across spaces, whatever its case, and stays in the address', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await expectInOrder(names(page), ORDER);
   await expect(filter(page).getByRole('button')).toHaveText(['house 3', 'garden 2', 'paint 1', 'print 1']);
   await filter(page).getByRole('button', { name: /^garden/ }).click();
@@ -293,13 +293,13 @@ test('a label gathers projects across spaces, whatever its case, and stays in th
 
 test('a label with the sidebar or ?space= that leaves nothing says so and shows the way back', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2/tasks/projects?label=print');
+  await page.goto('/tasks/projects?label=print');
   await expect(names(page)).toHaveCount(1);
   await show(page, 'Personal');
   await expect(page.getByText('No project here has the label “print”.')).toBeVisible();
   await button(page, 'Show all projects').click();
   await expect(names(page)).toHaveCount(3);
-  await page.goto('/v2/tasks/projects?space=studio&label=garden');
+  await page.goto('/tasks/projects?space=studio&label=garden');
   await expectInOrder(names(page), ['Autumn exhibition']);
   await button(page, 'Show all projects').click();
   await expect(page).toHaveURL(/projects\?space=studio$/);
@@ -309,7 +309,7 @@ test('a label with the sidebar or ?space= that leaves nothing says so and shows 
 test('labels are typed or picked from those of every space, and saved with the project', async ({ page }) => {
   const state = await mock(page);
   // Suggestions come from spaces the sidebar hides as well.
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await show(page, 'Personal');
   await row(page, 'Attic insulation').click();
   await button(page, 'Edit project').click();
@@ -337,13 +337,13 @@ test('labels on a real space survive a reload and an edit that does not name the
   await signIn(page);
   const name = info.project.name + ' Summer house';
   const label = info.project.name + ' cabin';
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await button(page, 'New project').click();
   await field(page, 'Name').fill(name);
   await field(page, 'Labels').fill(label);
   await field(page, 'Labels').press('Enter');
   await button(page, 'Save project').click();
-  await page.goto('/v2/tasks/projects?label=' + encodeURIComponent(label.toUpperCase()));
+  await page.goto('/tasks/projects?label=' + encodeURIComponent(label.toUpperCase()));
   await expectInOrder(names(page), [name]);
 
   const { projects } = (await (await page.request.get('/api/projects')).json()) as { projects: Project[] };

@@ -1,6 +1,7 @@
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ArrowLeft, ExternalLink } from 'lucide-react';
 import { ApiError, deleteSite, getSpaceSettings, listSites, updateSpaceSettings, whoami } from '../../api';
+import { inV1 } from '../../address';
 import { spaceLink } from '../../space-navigation';
 import { holdReload } from '../../updated';
 import { AllSpaces, reads, SpaceList, useActive, useReads, useSources, type Space } from '../data';
@@ -31,10 +32,10 @@ export async function stillThere(slug: string) {
   if (!(await listSites(null)).some((site) => site.slug === slug)) throw new Error(GONE);
 }
 
-const toList = () => navigate('/v2/settings/spaces');
+const toList = () => navigate('/settings/spaces');
 const Back = () => (
   <p className="back">
-    <SectionLink href="/v2/settings/spaces">
+    <SectionLink href="/settings/spaces">
       <ArrowLeft size={16} aria-hidden /> All spaces
     </SectionLink>
   </p>
@@ -221,7 +222,7 @@ function InV1({ space }: { space: Space }) {
         <dd>The space’s menu, Space settings.</dd>
       </dl>
       <p>
-        <a href={spaceLink(space.site.slug)} target="_blank" rel="noopener">
+        <a href={inV1(spaceLink(space.site.slug))} target="_blank" rel="noopener">
           Open {space.site.name} in v1 <ExternalLink size={14} aria-hidden />
           <span className="wa-visually-hidden"> (opens a new tab)</span>
         </a>

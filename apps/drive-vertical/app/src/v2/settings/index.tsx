@@ -10,9 +10,9 @@ import Spaces from './spaces';
 import './style.css';
 
 const TABS = [
-  ['appearance', 'Appearance', '/v2/settings'],
-  ['connections', 'Connections', '/v2/settings/connections'],
-  ['spaces', 'Spaces', '/v2/settings/spaces'],
+  ['appearance', 'Appearance', '/settings'],
+  ['connections', 'Connections', '/settings/connections'],
+  ['spaces', 'Spaces', '/settings/spaces'],
 ] as const;
 
 /** Settings in three tabs, each with an address of its own. A space's page is under Spaces. */

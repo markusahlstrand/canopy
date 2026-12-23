@@ -5,7 +5,7 @@ import { change, mockDrive, sampleFiles, type Mock, openFolder } from './documen
 import { newItem, openNew, v2Menu } from './support';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
-const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'docs') => page.goto('/documents?space=home&folder=' + folder);
 const row = (page: Page, name: string) => page.getByRole('row', { name: new RegExp(name) });
 const link = (page: Page, name: string) => page.locator('.item-name').getByRole('link', { name: new RegExp(name) });
 const menu = (page: Page, name: string) => page.getByRole('button', { name: 'Actions for ' + name }).click();
@@ -171,7 +171,7 @@ test.describe('One file is deleted at once, with Undo', () => {
 
   test('from its own page, which goes to the folder; Undo is still there', async ({ page }) => {
     const { log } = await start(page);
-    await page.goto('/v2/documents?space=home&file=f4');
+    await page.goto('/documents?space=home&file=f4');
     await page.getByRole('button', { name: 'Actions', exact: true }).click();
     await choose(page, 'Delete');
     await expect(page).toHaveURL(/folder=docs/);
@@ -286,7 +286,7 @@ test.describe('One file is deleted at once, with Undo', () => {
 
   test('not while a fact is being written on the file’s own page: that is asked about', async ({ page }) => {
     const { log } = await start(page);
-    await page.goto('/v2/documents?space=home&file=f4');
+    await page.goto('/documents?space=home&file=f4');
     await expect(page.getByRole('button', { name: 'Actions', exact: true })).toBeVisible();
     // The form as the page shows it; its own specs are with Memory.
     await page.evaluate(() => document.getElementById('page')!.querySelector('.documents')!.insertAdjacentHTML('beforeend', '<fieldset class="fact-form"><input value="half a fact"></fieldset>'));

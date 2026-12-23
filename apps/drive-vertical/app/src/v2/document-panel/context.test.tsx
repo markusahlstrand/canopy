@@ -18,7 +18,7 @@ const doc = () => new URLSearchParams(location.search).get('doc');
 
 beforeEach(() => {
   localStorage.clear();
-  history.replaceState(null, '', '/v2/documents?space=home&folder=root');
+  history.replaceState(null, '', '/documents?space=home&folder=root');
 });
 afterEach(() => {
   cleanup();
@@ -37,7 +37,7 @@ test('the size is beside the list until chosen otherwise, and is kept under the 
 });
 
 test('a list is taken as what to step between only when the open document is in it', () => {
-  history.replaceState(null, '', '/v2/documents?space=home&folder=root&doc=b&in=home');
+  history.replaceState(null, '', '/documents?space=home&folder=root&doc=b&in=home');
   mount();
   expect(panel.sources).toEqual([{ space: 'home', fileId: 'b' }]);
   act(() => panel.offer([file('x'), file('y')]));
@@ -48,7 +48,7 @@ test('a list is taken as what to step between only when the open document is in 
 });
 
 test('the source of a fact is not taken for a file of the list', () => {
-  history.replaceState(null, '', '/v2/documents?doc=b&in=home&claim=c1');
+  history.replaceState(null, '', '/documents?doc=b&in=home&claim=c1');
   mount();
   act(() => panel.offer([file('a'), file('b')]));
   expect(panel.sources).toHaveLength(1);

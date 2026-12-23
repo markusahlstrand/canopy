@@ -9,7 +9,7 @@ const href = (text: string) => (/^[a-z][a-z0-9+.-]*:/i.test(text) ? text : 'http
 const safe = (text: string) => /^https?:\/\//i.test(href(text));
 /** Where a contact is in Memory: the same id, in the same space. */
 export const memoryAddress = (space: Space, id: string) =>
-  '/v2/memory/entity?' + new URLSearchParams({ space: space.site.slug, id });
+  '/memory/entity?' + new URLSearchParams({ space: space.site.slug, id });
 
 function Part({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (

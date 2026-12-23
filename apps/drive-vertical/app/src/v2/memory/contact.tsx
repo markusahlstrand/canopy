@@ -37,7 +37,7 @@ export function ContactLink({ space, entity }: { space: Space; entity: GraphEnti
           <span className={'avatar ' + (kind === 'org' ? 'org' : '')} aria-hidden>
             {initialsOf(card.name)}
           </span>
-          <SectionLink href={'/v2/contacts?' + new URLSearchParams({ space: space.site.slug, id: card.id })}>
+          <SectionLink href={'/contacts?' + new URLSearchParams({ space: space.site.slug, id: card.id })}>
             Open contact card
           </SectionLink>
         </>

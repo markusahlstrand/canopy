@@ -93,17 +93,17 @@ const chosen = (page: Page) => page.getByRole('option', { selected: true });
 
 test('the shortcut opens it from inside a field in every section, and Escape gives the focus back', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   const combo = await keys(page);
   for (const section of ['', '/inbox', '/calendar', '/tasks', '/documents', '/memory', '/settings/connections', '/settings']) {
-    await page.goto('/v2' + section);
+    await page.goto('/' + section);
     await expect(opener(page)).toBeVisible();
     await page.keyboard.press(combo);
     await expect(box(page)).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(dialog(page)).toBeHidden();
   }
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const field = page.getByRole('textbox', { name: 'New task' });
   await field.fill('Water the basil');
   await page.keyboard.press(combo);
@@ -120,7 +120,7 @@ test('the shortcut opens it from inside a field in every section, and Escape giv
 
 test('Connections is found by its name and by what can be connected', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   for (const [name, words] of [['Spaces', ['a3doc', 'qonto', 's3', 'spaces']], ['Connections', ['conn', 'github', 'slack']]] as const)
     for (const word of words) {
@@ -128,12 +128,12 @@ test('Connections is found by its name and by what can be connected', async ({ p
       await expect(page.getByRole('group', { name: 'Go to' }).getByRole('option', { name })).toBeVisible();
     }
   await page.getByRole('option', { name: 'Connections' }).click();
-  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
+  await expect(page).toHaveURL(/\/settings\/connections$/);
 });
 
 test('a visible button opens it, and it takes a phone screen whole', async ({ page }, info) => {
   await mock(page);
-  await page.goto('/v2/calendar');
+  await page.goto('/calendar');
   await opener(page).click();
   await expect(box(page)).toBeFocused();
   await expect(page.getByRole('option').first()).toHaveText('My Day');
@@ -150,7 +150,7 @@ test('a visible button opens it, and it takes a phone screen whole', async ({ pa
 
 test('results come from every space, by type, and open from the keyboard', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   await box(page).fill('garden');
   const results = page.getByRole('listbox', { name: 'Results' });
@@ -169,13 +169,13 @@ test('results come from every space, by type, and open from the keyboard', async
   await expect(box(page)).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(dialog(page)).toBeHidden();
-  await expect(page).toHaveURL(/\/v2\/documents\?space=studio&file=f3$/);
+  await expect(page).toHaveURL(/\/documents\?space=studio&file=f3$/);
   await expect(page.getByRole('heading', { name: 'Garden photo brief.pdf' })).toBeVisible();
 });
 
 test('a task, an event, an entity and a conversation each open where they live', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   const combo = await keys(page);
   const open = async (term: string, name: RegExp) => {
     await opener(page).click();
@@ -189,7 +189,7 @@ test('a task, an event, an entity and a conversation each open where they live',
   await expect(row).toHaveAttribute('aria-expanded', 'true');
   await expect(row).toBeFocused();
   await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Photograph the garden');
-  await expect(page).toHaveURL(/\/v2\/tasks$/);
+  await expect(page).toHaveURL(/\/tasks$/);
   // The same one again, from the page it is already on.
   await row.click();
   await expect(row).toHaveAttribute('aria-expanded', 'false');
@@ -208,7 +208,7 @@ test('a task, an event, an entity and a conversation each open where they live',
   await expect(title).toBeFocused();
 
   await open('party', /Garden party/);
-  await expect(page).toHaveURL(/\/v2\/calendar\/day\/2026-06-20\?space=home&event=e1$/);
+  await expect(page).toHaveURL(/\/calendar\/day\/2026-06-20\?space=home&event=e1$/);
   // It opens over another dialog too, and what it finds takes that dialog's place.
   const editor = page.getByRole('dialog', { name: 'Edit event' });
   await expect(editor).toBeVisible();
@@ -222,13 +222,13 @@ test('a task, an event, an entity and a conversation each open where they live',
   await expect(panel.getByText('The garden path is all mud.')).toBeVisible();
   await panel.getByRole('button', { name: 'Close' }).click();
   await expect(panel).toBeHidden();
-  await expect(page).toHaveURL(/\/v2\/inbox$/);
+  await expect(page).toHaveURL(/\/inbox$/);
 });
 
 test('a result opened over the drawer closes it and takes the focus to the page', async ({ page }, info) => {
   test.skip(info.project.name !== 'mobile', 'the sidebar is a drawer only on a narrow screen');
   await mock(page);
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const combo = await keys(page);
   for (const [term, name, target] of [
     ['garden lease', /Garden lease 2026/, page.locator('#page')],
@@ -246,7 +246,7 @@ test('a result opened over the drawer closes it and takes the focus to the page'
 
 test('a result in a space the sidebar has filtered away shows that space again', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   await showSpaces(page, 'Work');
   await opener(page).click();
   await box(page).fill('seeds');
@@ -261,7 +261,7 @@ test('a result in a space the sidebar has filtered away shows that space again',
 test('a search that went wrong is said, beside what was found', async ({ page }) => {
   const down = ['drive/graph-entities'];
   await mock(page, down);
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   await box(page).fill('party');
   await expect(dialog(page).getByRole('alert')).toContainText('Memory');
@@ -276,7 +276,7 @@ test('a search that went wrong is said, beside what was found', async ({ page })
 
 test('a term a search would refuse is left out and said, not reported as a failure', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   const status = dialog(page).getByRole('status');
   const alert = dialog(page).getByRole('alert');
@@ -301,7 +301,7 @@ test('asking answers in the same dialog, links what it read, and takes a follow-
     asked.push(r.request().postDataJSON().messages);
     return r.fulfill(asked.length === 1 ? answer('The lease ends on 30 September 2026.', [lease]) : answer('Three months, in writing.'));
   });
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   await box(page).fill('When does the garden lease end?');
   await page.getByRole('option', { name: /Ask Canopy/ }).click();
@@ -310,7 +310,7 @@ test('asking answers in the same dialog, links what it read, and takes a follow-
   await expect(ask.getByText('Searched your documents')).toBeVisible();
   await expect(ask.getByText('Uses documents in Home and Studio.')).toBeVisible();
   const source = ask.getByRole('link', { name: /Garden lease 2026.pdf/ });
-  await expect(source).toHaveAttribute('href', /\/v2\/documents\?space=home&file=f1$/);
+  await expect(source).toHaveAttribute('href', /\/documents\?space=home&file=f1$/);
   const field = ask.getByRole('textbox', { name: 'Ask a question' });
   await expect(field).toBeFocused();
   await field.fill('And the notice period?');
@@ -330,7 +330,7 @@ test('asking answers in the same dialog, links what it read, and takes a follow-
   await page.getByRole('option', { name: /Back to your conversation/ }).click();
   await source.click();
   await expect(ask).toBeHidden();
-  await expect(page).toHaveURL(/\/v2\/documents\?space=home&file=f1$/);
+  await expect(page).toHaveURL(/\/documents\?space=home&file=f1$/);
   expect(page.context().pages()).toHaveLength(1);
 });
 
@@ -344,7 +344,7 @@ test('an answer can be stopped, and a refusal asked again', async ({ page }) => 
     if (mode === 'hang') return;
     return r.fulfill(mode === 'down' ? { status: 503, json: { detail: 'The assistant is not available on this install.' } } : answer('In September.'));
   });
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   await box(page).fill('When does the lease end?');
   // The keyboard way to ask, whatever the search has found.
@@ -366,7 +366,7 @@ test('an answer can be stopped, and a refusal asked again', async ({ page }) => 
 test('it keeps still for someone who asked for less motion', async ({ page }) => {
   await mock(page);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   expect(await dialog(page).evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
 });
@@ -380,7 +380,7 @@ test('the real worker finds a document, a task and an event, and says when it ca
   await post('/tasks', { title: 'Prune the ' + word });
   const start = new Date(Date.now() + 86_400_000);
   await post('/events', { title: word + ' tasting', allDay: false, start: start.toISOString(), end: new Date(+start + 3_600_000).toISOString(), timeZone: 'UTC' });
-  await page.goto('/v2');
+  await page.goto('/');
   await opener(page).click();
   await box(page).fill(word);
   for (const name of [word + '-notes.txt', 'Prune the ' + word, word + ' tasting'])
@@ -406,7 +406,7 @@ for (const theme of themes)
       await page.addInitScript(([theme, mode]) => {
         for (const who of ['', ':ada']) localStorage.setItem('canopy.v2.appearance' + who, JSON.stringify({ theme, mode, density: 'comfortable' }));
       }, [theme, mode]);
-      await page.goto('/v2');
+      await page.goto('/');
       await opener(page).click();
       await box(page).fill('garden');
       await expect(dialog(page).getByRole('status')).toHaveText('9 results');

@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { change, mockDrive, sampleFiles, type Mock } from './documents-mock';
 
 const storage = { provider: 'canopy.s3', canUpload: true };
-const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'docs') => page.goto('/documents?space=home&folder=' + folder);
 const menu = (page: Page, name: string) => page.getByRole('button', { name: 'Actions for ' + name }).click();
 const choose = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true }).click();
 const dialog = (page: Page) => page.getByRole('dialog');
@@ -152,7 +152,7 @@ test.describe('The way up', () => {
 
   test('is on a file’s own page, up to its folder', async ({ page }) => {
     await mockDrive(page, { files: { docs: [...sampleFiles] } });
-    await page.goto('/v2/documents?space=home&file=f4');
+    await page.goto('/documents?space=home&file=f4');
     const up = page.getByRole('link', { name: 'Up to Invoices' });
     await expect(up).toBeVisible();
     await expect(path(page)).toHaveCount(1);

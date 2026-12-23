@@ -36,7 +36,7 @@ test('text saves create versions and a concurrent browser write preserves the co
   await panel.getByRole('button', { name: 'Edit text', exact: true }).click();
   await panel.getByRole('textbox', { name: 'File text' }).fill(draft);
   const other = await context.newPage();
-  await other.goto('/');
+  await other.goto('/v1');
   await action(other, folder, 'Open');
   await other.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(changed) });
   await expect(other.getByRole('region', { name: 'Uploads' }).getByText('Uploaded', { exact: true })).toBeVisible();

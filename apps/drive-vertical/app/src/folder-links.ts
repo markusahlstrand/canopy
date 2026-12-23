@@ -1,3 +1,4 @@
+import { V1 } from './address';
 import { currentSite, LOGIN_URL, ROOT_FOLDER_ID } from './api';
 import { fileLink, linkedFileId } from './file-links';
 
@@ -88,8 +89,8 @@ export function folderLoginUrl(): string {
   const id = linkedFolderId();
   const path = folderPath();
   const view = linkedView();
-  if (!fileId && !id && !path && view === 'drive' && !currentSite()) return LOGIN_URL;
+  if (!fileId && !id && !path && view === 'drive' && !currentSite()) return `${LOGIN_URL}?returnTo=${encodeURIComponent(V1)}`;
   const target = new URL(fileId ? fileLink(fileId) : id ? folderIdLink(id) : folderLink(path));
   if (view !== 'drive') target.searchParams.set('view', view);
-  return `${LOGIN_URL}?returnTo=${encodeURIComponent(target.pathname + target.search)}`;
+  return `${LOGIN_URL}?returnTo=${encodeURIComponent(V1 + target.search)}`;
 }

@@ -78,7 +78,7 @@ async function server(page: Page, sources: Record<string, object>, answers: (Ans
 const button = (page: Page, space: string, name: string) => files(page).getByRole('button', { name: `${name} (${space})`, exact: true });
 /** The part of a space's page about where its files are. */
 const files = (page: Page) => region(page, 'Files');
-const open = (page: Page, slug: string) => page.goto('/v2/settings/spaces/' + slug);
+const open = (page: Page, slug: string) => page.goto('/settings/spaces/' + slug);
 const tab = (page: Page, name: string) => page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: new RegExp('^' + name) });
 const LAST_PAGE = 'https://a3doc.wolterskluwer.es/mfa/success?mfaCompletionId=invented-1';
 const region = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
@@ -98,20 +98,20 @@ async function settings(page: Page) {
 
 test('the account menu leads to Settings, with accounts and spaces on tabs of their own', async ({ page }) => {
   await world(page);
-  await page.goto('/v2');
+  await page.goto('/');
   await v2Menu(page);
   const links = page.locator('canopy-app-shell .links a');
   await expect(links).toHaveText(['My Day', 'Inbox', 'Calendar', 'Tasks', 'Documents', 'Contacts', 'Memory', 'Flows']);
   await page.keyboard.press('Escape');
   await settings(page);
-  await expect(page).toHaveURL(/\/v2\/settings$/);
+  await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
   await expect(region(page, 'Appearance')).toBeVisible();
   await expect(region(page, 'Account')).toContainText('Ada Green');
   await shot(page, 'appearance');
 
   await tab(page, 'Connections').click();
-  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
+  await expect(page).toHaveURL(/\/settings\/connections$/);
   await expect(region(page, 'Your accounts')).toContainText('Only you can see these');
   await expect(region(page, 'GitHub').getByRole('button', { name: 'Set up' })).toBeVisible();
   await expect(region(page, 'Slack').getByRole('button', { name: 'Set up' })).toBeVisible();
@@ -120,7 +120,7 @@ test('the account menu leads to Settings, with accounts and spaces on tabs of th
   await shot(page, 'connections-empty');
 
   await tab(page, 'Spaces').click();
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces$/);
+  await expect(page).toHaveURL(/\/settings\/spaces$/);
   const rows = region(page, 'Spaces').getByRole('listitem');
   await expect(rows).toHaveCount(4);
   await expect(rows.first()).toHaveText(/HomeFiles are kept in Canopy/);
@@ -131,13 +131,13 @@ test('the account menu leads to Settings, with accounts and spaces on tabs of th
   await page.reload();
   await expect(tab(page, 'Spaces')).toHaveAttribute('aria-current', 'page');
   await page.goBack();
-  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
+  await expect(page).toHaveURL(/\/settings\/connections$/);
   await expect(tab(page, 'Connections')).toHaveAttribute('aria-current', 'page');
 });
 
 test('what needs a new sign-in stands first, and its row opens the space', async ({ page }) => {
   const asked = await world(page, { sources: connected, inbox: true, accounts: ACCOUNTS });
-  await page.goto('/v2');
+  await page.goto('/');
   await expect(page.getByRole('heading', { level: 1 }).first()).toBeVisible();
   await v2Menu(page);
   // My Day asks for it together with the day: no request of its own.
@@ -168,7 +168,7 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   // By keyboard into the space.
   await rows.nth(0).getByRole('link').focus();
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
+  await expect(page).toHaveURL(/\/settings\/spaces\/books$/);
   await expect(page.getByRole('heading', { name: 'Birch Books', level: 2 })).toBeFocused();
   await expect(files(page)).toContainText('a3doc now asks for a code when this user signs in.');
   await expect(files(page)).toContainText('2 files wait to be sent');
@@ -185,7 +185,7 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   await expect(files(page)).toContainText('all 412 documents read, one file here for each');
   await files(page).getByText('Files not updated in 1 folder').click();
   await expect(files(page)).toContainText('taxi-0412.pdf: a person changed this file here.');
-  await expect(files(page).getByRole('link', { name: 'Receipts/2026' })).toHaveAttribute('href', '/v2/documents?space=photos&folder=f-receipts');
+  await expect(files(page).getByRole('link', { name: 'Receipts/2026' })).toHaveAttribute('href', '/documents?space=photos&folder=f-receipts');
   await expect(page.getByRole('link', { name: 'Open Photo archive in v1' })).toHaveAttribute('href', /\/\?site=photos$/);
   await expect(region(page, 'Still only in Canopy v1')).toContainText('Categories, views, flows and email');
   expect(await fits(page)).toBeTruthy();
@@ -202,7 +202,7 @@ test('what needs a new sign-in stands first, and its row opens the space', async
 test('the sign goes once the sign-in is done, also while My Day still holds the older answer', async ({ page }) => {
   const now = { ...connected };
   const asked = await world(page, { sources: now, inbox: true });
-  await page.goto('/v2');
+  await page.goto('/');
   await v2Menu(page);
   const sign = page.locator('.space-links .attention');
   await expect(sign).toBeVisible();
@@ -222,7 +222,7 @@ test('the sign goes once the sign-in is done, also while My Day still holds the 
 
 test('someone who does not manage a space sees it read-only, and is told why', async ({ page }) => {
   await world(page, { sources: connected, manages: (slug) => slug === 'studio' });
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   await expect(page.getByText('That is Home, which you don’t manage.')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Set up' })).toHaveCount(0);
   await open(page, 'books');
@@ -483,28 +483,28 @@ test('a failed sync says why, for a bucket too', async ({ page }) => {
 
 test('once there is an inbox, anyone may connect to it', async ({ page }) => {
   await world(page, { inbox: true, manages: () => false });
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   await expect(region(page, 'GitHub').getByRole('button', { name: 'Connect GitHub' })).toBeVisible();
   await expect(region(page, 'Slack').getByRole('button', { name: 'Connect Slack' })).toBeVisible();
 });
 
 test('old addresses lead to the same connection or space, with the keyboard there', async ({ page }) => {
   await world(page, { sources: connected, inbox: true, accounts: ACCOUNTS });
-  for (const from of ['/v2/settings#connection-github', '/v2/connections#connection-github']) {
+  for (const from of ['/settings#connection-github', '/connections#connection-github']) {
     await page.goto(from);
-    await expect(page).toHaveURL(/\/v2\/settings\/connections#connection-github$/);
+    await expect(page).toHaveURL(/\/settings\/connections#connection-github$/);
     await expect(region(page, 'GitHub')).toBeFocused();
   }
-  await page.goto('/v2/connections');
-  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
-  await page.goto('/v2/connections#source-books');
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
+  await page.goto('/connections');
+  await expect(page).toHaveURL(/\/settings\/connections$/);
+  await page.goto('/connections#source-books');
+  await expect(page).toHaveURL(/\/settings\/spaces\/books$/);
   await expect(page.getByRole('heading', { name: 'Birch Books', level: 2 })).toBeFocused();
   // One of them followed while Settings itself is open.
-  await page.goto('/v2/settings');
+  await page.goto('/settings');
   await expect(region(page, 'Appearance')).toBeVisible();
   await page.evaluate(() => (location.hash = '#connection-slack'));
-  await expect(page).toHaveURL(/\/v2\/settings\/connections#connection-slack$/);
+  await expect(page).toHaveURL(/\/settings\/connections#connection-slack$/);
   await expect(region(page, 'Slack')).toBeFocused();
   await expect(region(page, 'Slack')).toBeInViewport();
   await page.goBack();
@@ -513,7 +513,7 @@ test('old addresses lead to the same connection or space, with the keyboard ther
 
 test('a space’s source link opens its settings in v1 at the source, once', async ({ page }) => {
   await signIn(page);
-  await page.goto('/?settings=source');
+  await page.goto('/v1?settings=source');
   const section = page.getByRole('dialog').getByRole('region', { name: 'Source' });
   await expect(section).toBeVisible();
   await expect(section).toBeFocused();
@@ -528,14 +528,14 @@ test('a space’s source link opens its settings in v1 at the source, once', asy
 test('Settings in every theme', async ({ page }, info) => {
   test.skip(!process.env.V2_SHOTS, 'Screenshots only');
   await world(page, { sources: connected, inbox: true, accounts: ACCOUNTS });
-  await page.goto('/v2/settings');
+  await page.goto('/settings');
   for (const [theme, modes] of Object.entries({ canopy: ['dark'], paper: ['light', 'dark'], night: ['dark'], meadow: ['light'] }))
     for (const mode of modes) {
       await page.evaluate((value) => {
         localStorage.setItem('canopy.v2.appearance', value);
         localStorage.setItem(JSON.stringify(['canopy.v2.appearance', 'ada']), value);
       }, JSON.stringify({ theme, mode, density: 'comfortable' }));
-      await page.goto('/v2/settings/spaces');
+      await page.goto('/settings/spaces');
       await expect(page.locator('html')).toHaveClass(new RegExp('theme-' + theme));
       await expect(page.locator('.space-list li')).toHaveCount(4);
       await shot(page, `theme-${theme}-${mode}-spaces`, info.project.name === 'mobile');
@@ -562,9 +562,9 @@ test('a sign-in half done in a space is still there after looking at other tabs,
   await expect(files(page)).toHaveCount(0);
   await tab(page, 'Connections').click();
   await tab(page, 'Spaces').click();
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces$/);
+  await expect(page).toHaveURL(/\/settings\/spaces$/);
   await page.locator('#page').getByRole('link', { name: /Birch Books/ }).first().click();
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
+  await expect(page).toHaveURL(/\/settings\/spaces\/books$/);
   await expect(address).toHaveValue(LAST_PAGE);
 });
 
@@ -579,16 +579,16 @@ test('a delete answered "not found" keeps the space and what this browser saved 
   await dialog.getByRole('button', { name: 'Delete this space' }).click();
   await expect(page.getByRole('alert')).toContainText('Could not confirm that it was deleted');
   expect(asked).toBe(1);
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces\/books$/);
+  await expect(page).toHaveURL(/\/settings\/spaces\/books$/);
   await tab(page, 'Spaces').click();
   await expect(region(page, 'Spaces').getByRole('listitem').filter({ hasText: 'Birch Books' })).toHaveCount(1);
 });
 
 test('a space address with a broken percent sign says it is not available, rather than failing', async ({ page }) => {
   await world(page);
-  await page.goto('/v2/settings/spaces');
+  await page.goto('/settings/spaces');
   // The browser tidies an address typed into it, so it is set the way a stray link or script would.
-  for (const path of ['/v2/settings/spaces/%E0%A4%A', '/v2/settings/spaces/%E0%A4%A/extra', '/v2/settings/spaces/%/extra']) {
+  for (const path of ['/settings/spaces/%E0%A4%A', '/settings/spaces/%E0%A4%A/extra', '/settings/spaces/%/extra']) {
     await page.evaluate((to) => {
       history.pushState({}, '', to);
       dispatchEvent(new PopStateEvent('popstate'));
@@ -598,6 +598,6 @@ test('a space address with a broken percent sign says it is not available, rathe
     await expect(page.locator('.space-page')).toHaveCount(0);
   }
   // A real percent sign in a slug is still a space address.
-  await page.goto('/v2/settings/spaces/%25');
+  await page.goto('/settings/spaces/%25');
   await expect(page.getByText('This space isn’t there any more.')).toBeVisible();
 });

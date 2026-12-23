@@ -1,6 +1,7 @@
 import { DocLink } from '../document-panel/context';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../api';
+import { inV1 } from '../../address';
 import { spaceLink } from '../../space-navigation';
 import { reads, useActive, useReads, useSources, type Space } from '../data';
 import { Loading, ReadError, SectionLink, SpaceLabel } from '../ui';
@@ -8,7 +9,7 @@ import { outcome, reason, subscribe } from './approvals';
 
 function OpenSpace({ space }: { space: Space }) {
   return (
-    <a target="_blank" rel="noopener" href={spaceLink(space.site.slug)}>
+    <a target="_blank" rel="noopener" href={inV1(spaceLink(space.site.slug))}>
       Open {space.site.name} in v1
     </a>
   );
@@ -150,7 +151,7 @@ export function Attention({ visible }: { visible: Space[] }) {
                       </>
                     )}
                   </div>
-                  <SectionLink href={'/v2/settings/spaces/' + space.site.slug}>See it in Settings</SectionLink>
+                  <SectionLink href={'/settings/spaces/' + space.site.slug}>See it in Settings</SectionLink>
                 </div>
               </div>
             );
@@ -189,7 +190,7 @@ export function Attention({ visible }: { visible: Space[] }) {
           )}
           <div className="row muted">
             Inbox shows up to 200 failed flow deliveries. Check individual upload errors on the file in{' '}
-            <a href="/">v1</a>.
+            <a href="/v1">v1</a>.
           </div>
         </div>
       </section>

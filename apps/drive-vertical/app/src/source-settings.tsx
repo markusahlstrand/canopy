@@ -55,7 +55,7 @@ export function BackupFolders({ backup, disabled, onSaved }: { backup: string[] 
 
 const message = (error: unknown) => error instanceof Error ? error.message || 'Could not reach the source.' : String(error);
 /** The page where a space is connected: its settings in the new version. */
-const connectHere = () => window.location.assign(`/v2/settings/spaces/${encodeURIComponent(currentSite() ?? '')}`);
+const connectHere = () => window.location.assign(`/settings/spaces/${encodeURIComponent(currentSite() ?? '')}`);
 /** In the space itself: files here are no longer kept up to date, and who can fix that. */
 export function SourceSignInBanner({ signIn, provider, waiting, onSignIn }: { signIn: SourceSignIn; provider: string; waiting?: number; onSignIn?: () => void }) {
   return <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">

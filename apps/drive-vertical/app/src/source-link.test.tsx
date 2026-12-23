@@ -5,7 +5,7 @@ import { forgetSourceLink, linkedToSource, spaceSourceLink } from './space-navig
 afterEach(() => window.history.replaceState(null, '', '/'));
 
 it('a link to a space’s source names the space and nothing of the page it was made on', () => {
-  window.history.replaceState(null, '', '/v2/connections?file=f1#connection-github');
+  window.history.replaceState(null, '', '/connections?file=f1#connection-github');
   const url = new URL(spaceSourceLink('studio'));
   expect(url.pathname + url.search + url.hash).toBe('/?site=studio&settings=source');
 });

@@ -13,7 +13,7 @@ const rows = (page: Page) => page.getByRole('region', { name: 'Spaces', exact: t
 
 test('creates a space from Settings → Spaces, lists it, and opens it', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/settings/spaces');
+  await page.goto('/settings/spaces');
   await shot(page, 'create-space-before');
   await page.getByRole('button', { name: 'Create space' }).click();
   const dialog = page.getByRole('dialog', { name: 'Create a space' });
@@ -41,12 +41,12 @@ test('creates a space from Settings → Spaces, lists it, and opens it', async (
   const mine = made.find((s) => s.name === name)!;
   expect(mine).toMatchObject({ icon: 'star', color: '#10b981' });
   await ready.getByRole('link', { name: `Open ${name}` }).click();
-  await expect(page).toHaveURL(new RegExp('/v2/documents\\?space=' + mine.slug));
+  await expect(page).toHaveURL(new RegExp('/documents\\?space=' + mine.slug));
 });
 
 test('closes the dialog without making anything', async ({ page }) => {
   await signIn(page);
-  await page.goto('/v2/settings/spaces');
+  await page.goto('/settings/spaces');
   await expect(rows(page).first()).toBeVisible();
   await page.getByRole('button', { name: 'Create space' }).click();
   const dialog = page.getByRole('dialog', { name: 'Create a space' });
