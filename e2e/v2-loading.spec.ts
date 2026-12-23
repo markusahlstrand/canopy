@@ -66,6 +66,7 @@ async function mock(page: Page) {
         case 'drive/list-folders': return space.folders.map((name) => ({ id: name, name }));
         case 'drive/list-folder': return space.files;
         case 'drive/list-shared-folders': return { folders: [] };
+        case 'drive/list-recent': return { entries: [], next: null };
         case 'drive/get-source': return { source: null };
         case 'drive/get-file': return { file: space.files.find((f) => f.id === input.fileId), version: { id: 'v1', mime: 'text/plain', size: 40, source: 'blob', blob_ref: 'b1', created_at: '2026-06-01T08:00:00Z' }, canWrite: true };
         case 'drive/file-details': return { labels: [], description: '', revision: 1, category: null, canWrite: true };

@@ -426,6 +426,7 @@ test.describe('The drop target fills the view', () => {
       const log = await mockDrive(page, mock);
       await open(page, folder);
       await page.getByRole('heading', { level: 1 }).waitFor();
+      await page.locator('.dropzone').waitFor();
       const target = await page.evaluateHandle(() => {
         const el = document.elementFromPoint(innerWidth / 2 + 100, innerHeight - 120);
         return el?.closest('.dropzone') ?? null;

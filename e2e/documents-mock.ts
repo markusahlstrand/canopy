@@ -206,6 +206,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
             : { id: folder, name: nameOf(folder), path: nameOf(folder), parent_id: mock.parents?.[folder] ?? 'root' }) as Record<string, unknown>;
           const results: Record<string, unknown> = {
             'drive/get-folder': { ...meta, canWrite: writable, canManage: writable },
+            'drive/list-recent': { entries: [], next: null },
             'drive/get-source': sourceJson(),
             'drive/people-access': { canManage: writable },
             'drive/list-people': { people: [] },

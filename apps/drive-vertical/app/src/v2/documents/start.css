@@ -1,0 +1,267 @@
+/* Documents, before a space is chosen. */
+.docs-start {
+  container: docs-start / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--wa-space-xl);
+}
+.docs-start section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--wa-space-s);
+}
+.docs-start h2 {
+  margin: 0;
+}
+.docs-start ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.docs-start .pick-up ul {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--wa-space-m);
+}
+.docs-start .card {
+  min-width: 0;
+  min-height: 11.5rem;
+}
+.docs-start .card > .loading,
+.docs-start .card > .loading .bones {
+  height: 100%;
+}
+.docs-start .card > a {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: 14px;
+  background: var(--wa-color-surface-default);
+  color: inherit;
+  text-decoration: none;
+}
+.docs-start .card > a[aria-current] {
+  border-color: var(--wa-color-brand-fill-loud);
+}
+.docs-start .sheet-box {
+  display: flex;
+  justify-content: center;
+  height: 7rem;
+  overflow: hidden;
+  background: var(--wa-color-brand-fill-quiet);
+}
+.docs-start .sheet-box > img {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+}
+.docs-start .sheet-page {
+  box-sizing: border-box;
+  width: 72%;
+  max-width: 11rem;
+  margin-top: 18px;
+  padding: 8px 10px;
+  border-radius: 4px 4px 0 0;
+  background: var(--wa-color-surface-raised);
+  box-shadow: var(--wa-shadow-s), 0 0 0 1px var(--wa-color-surface-border);
+  transition: transform 0.2s ease-out;
+}
+.docs-start .sheet-page .item-icon {
+  justify-items: start;
+}
+.docs-start .sheet-about {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.625rem;
+  line-height: 1.35;
+}
+.docs-start .card-text {
+  display: grid;
+  gap: 2px;
+  padding: 10px 14px 12px;
+}
+.docs-start .card-text > *,
+.docs-start .place-text > *,
+.docs-start .recent .grow {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.docs-start :is(.card-text, .place-text) strong {
+  font-weight: 550;
+}
+
+.docs-start .places {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
+  gap: var(--wa-space-s);
+}
+.docs-start .places > a {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: 14px;
+  color: inherit;
+  text-decoration: none;
+}
+.docs-start .space-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--wa-border-radius-m);
+  background: color-mix(in srgb, var(--space-color) 16%, transparent);
+  color: var(--space-color);
+}
+.docs-start .place-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+/* On the name's own line, so a tile is as high before it is known. */
+.docs-start .place-name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--wa-space-xs);
+}
+.docs-start .place-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.docs-start .place-name small {
+  flex: none;
+  margin-inline-start: auto;
+}
+.docs-start .place-last {
+  display: flex;
+  gap: 0.35em;
+}
+.docs-start .place-last > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.docs-start .recent h3 {
+  margin: 0 0 2px;
+  padding-inline: 6px;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+  font-weight: 600;
+}
+/* The rows that come have no heading row and no frame. */
+.docs-start .recent .bones-table {
+  border: 0;
+}
+.docs-start .recent .bones-table > div:first-child {
+  display: none;
+}
+.docs-start .recent .item {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 11rem) 5rem;
+  min-height: 46px;
+}
+.docs-start .recent h3 + .item {
+  border-top: 0;
+}
+.docs-start .recent-space {
+  overflow: hidden;
+  color: var(--wa-color-text-quiet);
+  font-size: var(--wa-font-size-s);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (hover: hover) {
+  .docs-start :is(.card, .places) > a {
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .docs-start :is(.card, .places) > a:hover {
+    border-color: var(--wa-color-neutral-border-normal);
+    box-shadow: var(--wa-shadow-m);
+  }
+  .docs-start .card > a:hover .sheet-page {
+    transform: translateY(-5px);
+  }
+}
+/* What was read arrives one card after the other, once. */
+@media (prefers-reduced-motion: no-preference) {
+  .docs-start .card > a {
+    animation: start-in 0.28s ease-out backwards;
+    animation-delay: calc(var(--i, 0) * 40ms);
+  }
+  .docs-start .recent .item {
+    animation: start-fade 0.2s ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .docs-start .sheet-page {
+    transition: none;
+  }
+  .docs-start .card > a:hover .sheet-page {
+    transform: none;
+  }
+}
+@keyframes start-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+}
+@keyframes start-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* With the panel beside the page, or on a small screen, the cards go two by two. */
+@container docs-start (max-width: 760px) {
+  .docs-start .pick-up ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+/* On a phone both are strips to swipe along, so what is new is not a screen away. */
+@media (max-width: 690px) {
+  .docs-start {
+    gap: var(--wa-space-l);
+    padding-top: var(--wa-space-s);
+  }
+  .docs-start .pick-up ul,
+  .docs-start .places {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+    /* Out to the edges of the screen, so nothing is cut off before them. */
+    margin-inline: calc((100% - 100vw) / 2);
+    padding-inline: calc((100vw - 100%) / 2);
+    scroll-padding-inline: 1.2rem;
+  }
+  .docs-start .pick-up .card {
+    flex: 0 0 11.5rem;
+    scroll-snap-align: start;
+  }
+  .docs-start .places > a {
+    flex: 0 0 13rem;
+    scroll-snap-align: start;
+  }
+  .docs-start .recent .item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    min-height: 52px;
+  }
+  .docs-start .recent-space {
+    display: none;
+  }
+}

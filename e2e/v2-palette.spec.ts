@@ -60,6 +60,7 @@ async function mock(page: Page, down: string[] = []) {
         case 'drive/file-graph': return { claims: [] };
         case 'drive/file-tasks': return { tasks: [] };
         case 'drive/list-tasks': return { tasks: space.tasks, steps: [], lists: [], me: 'ada', settings: { showDaysBefore: 7 }, canWrite: true };
+        case 'drive/list-recent': return { entries: [], next: null };
         case 'drive/get-source': return { source: null };
         case 'drive/graph-suggestions': return { claims: [] };
         default: return [];

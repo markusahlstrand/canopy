@@ -1,4 +1,6 @@
-import { DocumentIcon, Spaces, displayDate } from './display';
+import { DocumentIcon, displayDate } from './display';
+import { StartPage } from './start';
+import { useNoteOpened } from './opened';
 import { SourceNote } from './source';
 import { useEffect, useState, type ReactNode } from 'react';
 import { ROOT_FOLDER_ID as root } from '../../api';
@@ -191,6 +193,7 @@ function Placeholder({ space, id }: { space: Space; id: string }) {
 }
 function Open({ space, id }: { space: Space; id: string }) {
   const { data, error, loading } = useRead(space, reads.getFile({ fileId: id }));
+  useNoteOpened(space, data?.file.id);
   const mode = useNameMode();
   return (
     <>
@@ -207,43 +210,19 @@ function Open({ space, id }: { space: Space; id: string }) {
     </>
   );
 }
-function Start(props: SectionProps) {
-  const term = useRoute().query.get('q')?.trim() ?? '';
-  const [text, set] = useState(term);
-  useEffect(() => set(term), [term]);
-  const results = useReads(term.length >= 2 ? props.visible : [], reads.search({ term }));
+/** Every document that matches, from "All documents with …" in the search. */
+function Results({ visible, term }: { visible: Space[]; term: string }) {
+  const results = useReads(term.length >= 2 ? visible : [], reads.search({ term }));
   const hits = results.flatMap(({ data, space, error }) =>
     error ? [] : (data?.hits.map((file) => ({ file, space })) ?? []),
   );
   return (
     <>
-      <form
-        className="tools"
-        onSubmit={(e) => {
-          e.preventDefault();
-          navigate(text.trim() ? base + '?' + new URLSearchParams({ q: text.trim() }) : base);
-        }}
-      >
-        <input
-          className="grow"
-          aria-label="Search documents"
-          placeholder="Search visible spaces"
-          value={text}
-          onChange={(e) => set(e.target.value)}
-        />
-        <wa-button
-          disabled={text.trim().length < 2}
-          onClick={() => navigate(base + '?' + new URLSearchParams({ q: text.trim() }))}
-        >
-          Search
-        </wa-button>
-        {term && <Link href={base}>Spaces</Link>}
-      </form>
-      {(text.trim().length === 1 || term.length === 1) && (
-        <small role="status">Enter at least two characters to search.</small>
-      )}
+      <nav>
+        <Link href={base}>Documents</Link>
+      </nav>
       {term.length < 2 ? (
-        <Spaces {...props} />
+        <Empty>Enter at least two characters to search.</Empty>
       ) : (
         <>
           <h2>Results for “{term}”</h2>
@@ -265,6 +244,10 @@ function Start(props: SectionProps) {
       )}
     </>
   );
+}
+function Start(props: SectionProps) {
+  const term = useRoute().query.get('q')?.trim();
+  return term ? <Results visible={props.visible} term={term} /> : <StartPage {...props} />;
 }
 /** Better or original names: the choice the person made in v1, which this browser keeps. */
 function useShownNames(): NameMode {

@@ -7,17 +7,6 @@ section.documents {
 .documents a {
   color: var(--wa-color-text-link);
 }
-.documents .places .row {
-  padding-block: var(--wa-space-s);
-}
-/* Space icons as stamp tiles, as in the handover's document rows. */
-.documents .places .row > svg:first-child {
-  box-sizing: content-box;
-  padding: 7px;
-  border-radius: var(--wa-border-radius-m);
-  background: var(--wa-color-brand-fill-normal);
-  color: var(--wa-color-brand-on-normal);
-}
 .documents form input {
   min-height: var(--wa-form-control-height);
   box-sizing: border-box;
@@ -30,33 +19,6 @@ section.documents {
 }
 .documents form input::placeholder {
   color: var(--wa-color-text-quiet);
-}
-.documents .top-folders {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 var(--wa-space-m);
-  padding: 0 6px var(--wa-space-s) calc(6px + 34px + var(--wa-space-s));
-}
-.documents .top-folders a {
-  display: flex;
-  align-items: center;
-  gap: var(--wa-space-xs);
-  min-width: 0;
-  max-width: 100%;
-  min-height: 2rem;
-  color: var(--wa-color-brand-on-quiet);
-  text-decoration: none;
-  font-size: var(--wa-font-size-s);
-}
-/* As high as the links that come. */
-.documents .top-folders .loading {
-  padding-block: calc((2rem - 1lh) / 2);
-}
-.documents .top-folders a:hover {
-  text-decoration: underline;
-}
-.documents .top-folders + a {
-  border-top: 1px solid var(--wa-color-surface-border);
 }
 .documents .item-icon {
   display: grid;
