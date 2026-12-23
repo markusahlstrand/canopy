@@ -1223,6 +1223,8 @@ const operations = {
       throw substratError('validation_failed', 'the root folder has nowhere to go');
     }
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(folder.parent_id)));
+    // And the folder itself: a restricted folder's parent is an ordinary one.
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(folder.id)));
     if (folder.parent_id === input.parentId) return folder;
 
     const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [
@@ -1292,7 +1294,8 @@ const operations = {
   },
 
   'drive/source-changes': async (ctx) => {
-    const changes: SourceChange[] = [], all = (await driveCheck(ctx, DRIVE_PERM.read)).allowed;
+    // Reading the space is a shortcut only while nothing in it is hidden from the caller.
+    const changes: SourceChange[] = [], all = (await driveCheck(ctx, DRIVE_PERM.read)).allowed && !(await hiddenFolders(ctx)).length;
     const readable = async (ref: ReturnType<typeof folderRef | typeof fileRef>) => all || (await driveCheck(ctx, DRIVE_PERM.read, ref)).allowed;
     for (const change of listChanges(ctx)) {
       if (!(await readable(changedRef(change)))) continue;

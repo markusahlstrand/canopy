@@ -374,6 +374,14 @@ it('keeps an S3 change request from a folder only owners see, and from paths the
     await expect(ask(w.human, { op: 'move', kind: 'folder', from, to: `Shed/Safe/${from.split('/').at(-1)}` })).rejects.toThrow('cannot go inside another one');
   }
   expect(await ask(w.human, { op: 'move', kind: 'folder', from: 'Archive/Vault', to: 'Vault' })).toMatchObject({ id: ROOT_FOLDER_ID });
+  // A change the owner asked for inside Vault is listed for the owner, and for nobody who does not see it.
+  // Its own folder, so no request above holds its path.
+  const cellar = (await w.land(w.upsert('Cellar', 'Cellar', 'folder'))).entity;
+  w.restrict(cellar.entityId);
+  await w.human.invoke('drive/rename-folder', { folderId: cellar.entityId, name: 'Strongroom' });
+  const changes = async (who: typeof w.human) => JSON.stringify(await who.invoke('drive/source-changes', {}));
+  expect(await changes(w.human)).toContain('Strongroom');
+  for (const secret of [cellar.entityId, 'Cellar', 'Strongroom']) expect(await changes(w.member)).not.toContain(secret);
   // Moving Archive is not deleting it, and the owner sees Vault.
   expect(await ask(w.member, { op: 'mkdir', path: 'Archive/Other' })).toMatchObject({ id: ROOT_FOLDER_ID });
   expect(await ask(w.human, { op: 'mkdir', path: 'Archive/Vault/New' })).toMatchObject({ id: ROOT_FOLDER_ID });

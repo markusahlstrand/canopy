@@ -19,6 +19,7 @@ import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '../src/index.js';
+import { driveOperations } from '../spec/model.js';
 import { ROLES } from '../src/provision.js';
 
 let dir: string;
@@ -297,6 +298,9 @@ describe('changing what is inside', () => {
       () => without.invoke('drive/move-file', { fileId: homeFile.id, folderId: year.id }),
       () => without.invoke('drive/move-file', { fileId: bankFile.id, folderId: home.id }),
       () => without.invoke('drive/move-folder', { folderId: home.id, parentId: bank.id }),
+      // The restricted folder itself, whose parent is an ordinary one: not moved, and not answered with.
+      () => without.invoke('drive/move-folder', { folderId: bank.id, parentId: ROOT_FOLDER_ID }),
+      () => without.invoke('drive/move-folder', { folderId: bank.id, parentId: home.id }),
       () => without.invoke('drive/trash-file', { fileId: bankFile.id }),
       () => without.invoke('drive/ensure-folder-path', { parentId: ROOT_FOLDER_ID, path: 'Bank/New' }),
       () => reader.invoke('drive/create-folder', { parentId: year.id, name: 'By Dana' }),
@@ -335,5 +339,172 @@ describe('what a member was told', () => {
     for (const text of refusals) {
       for (const secret of [bank.id, year.id, vault.id, 'Bank', 'Statements2026', 'Vault', 'drive:read-restricted']) expect(text, text).not.toContain(secret);
     }
+  });
+});
+
+/**
+ * Every operation, as a member and as an editor without "Can see", aimed at the restricted
+ * folder and a file in it. The classification test proves an operation was thought about;
+ * this proves it hides. Each operation is in exactly one list below, so a new one cannot be
+ * added without saying which.
+ *
+ * Passing: not_found, or a refusal or an answer that holds no hidden id, name, path or text,
+ * and nothing hidden changed in the database.
+ */
+type Op = keyof typeof driveOperations;
+interface Targets { bank: string; year: string; file: string; version: string; comment: string; home: string; homeFile: string }
+
+/** Everything that can name or return a folder or file, with inputs aimed at Bank. */
+const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
+  // One folder.
+  'drive/get-folder': (t) => [{ folderId: t.bank }, { folderId: t.year }],
+  'drive/folder-by-path': () => [{ path: 'Bank' }, { path: 'Bank/Statements2026' }],
+  'drive/list-folder': (t) => [{ folderId: t.year }],
+  'drive/list-file-entries': (t) => [{ folderId: t.year }],
+  'drive/file-by-name': (t) => [{ folderId: t.year, name: 'ledger-bank.txt' }],
+  'drive/list-folders': (t) => [{ folderId: t.bank }, { folderId: ROOT_FOLDER_ID }],
+  'drive/list-subtree-files': (t) => [{ folderId: t.bank }, { folderId: ROOT_FOLDER_ID, limit: 500 }],
+  'drive/folder-contents': (t) => [{ folderId: t.bank }, { folderId: ROOT_FOLDER_ID }],
+  'drive/list-folder-shares': (t) => [{ folderId: t.bank }],
+  'drive/create-folder': (t) => [{ parentId: t.year, name: 'probe' }],
+  'drive/ensure-folder-path': (t) => [{ parentId: t.bank, path: 'probe' }, { parentId: ROOT_FOLDER_ID, path: 'Bank/Statements2026/probe' }],
+  'drive/ensure-file': (t) => [{ folderId: t.year, name: 'probe.txt' }],
+  'drive/rename-folder': (t) => [{ folderId: t.bank, name: 'probe' }, { folderId: t.year, name: 'probe' }],
+  'drive/move-folder': (t) => [{ folderId: t.bank, parentId: t.home }, { folderId: t.bank, parentId: ROOT_FOLDER_ID }, { folderId: t.year, parentId: t.home }, { folderId: t.home, parentId: t.year }],
+  'drive/delete-folder': (t) => [{ folderId: t.bank, confirm: 'delete-for-good' }, { folderId: t.year, confirm: 'delete-for-good' }],
+  'drive/share-folder': (t) => [{ folderId: t.bank, principal: erik, permission: 'drive:read-restricted' }, { folderId: t.year, principal: erik, permission: 'drive:write' }],
+  'drive/unshare-folder': (t) => [{ folderId: t.bank, principal: dana, permission: 'drive:read-restricted' }],
+  'drive/restrict-folder': (t) => [{ folderId: t.bank, restricted: false }],
+  'drive/request-folder-refresh': (t) => [{ folderId: t.year }],
+  'drive/settle-folder-refresh': (t) => [{ folderId: t.year, outcome: 'checked' }],
+  'drive/request-s3-change': (t) => [{ folderId: t.year, request: { op: 'mkdir', path: 'Bank/Statements2026/probe' } }, { folderId: ROOT_FOLDER_ID, request: { op: 'mkdir', path: 'Bank/probe' } }],
+  // One file.
+  'drive/get-file': (t) => [{ fileId: t.file }],
+  'drive/file-details': (t) => [{ fileId: t.file }],
+  'drive/file-text': (t) => [{ fileId: t.file }],
+  'drive/file-text-excerpt': (t) => [{ fileId: t.file }],
+  'drive/file-versions': (t) => [{ fileId: t.file }],
+  // A visible file with something hidden that belongs to another one: each must be checked as the hidden file's.
+  'drive/get-version': (t) => [{ fileId: t.file, versionId: t.version }, { fileId: t.homeFile, versionId: t.version }],
+  'drive/keep-version': (t) => [{ fileId: t.file, versionId: t.version, keep: true }, { fileId: t.homeFile, versionId: t.version, keep: true }],
+  'drive/restore-version': (t) => [{ fileId: t.file, versionId: t.version }, { fileId: t.homeFile, versionId: t.version }],
+  'drive/record-version': (t) => [{ fileId: t.file, location: { source: 'external', externalKey: 'probe', mime: 'text/plain', size: 1 } }],
+  'drive/list-comments': (t) => [{ fileId: t.file }],
+  'drive/add-comment': (t) => [{ fileId: t.file, body: 'probe' }],
+  'drive/delete-comment': (t) => [{ fileId: t.file, commentId: t.comment }, { fileId: t.homeFile, commentId: t.comment }],
+  'drive/file-tasks': (t) => [{ fileId: t.file }],
+  'drive/file-facts': (t) => [{ fileId: t.file }],
+  'drive/file-graph': (t) => [{ fileId: t.file }],
+  'drive/record-graph-suggestions': (t) => [{ fileId: t.file, versionId: t.version, extractedBy: 'probe', entities: [], claims: [] }, { fileId: t.homeFile, versionId: t.version, extractedBy: 'probe', entities: [], claims: [] }],
+  'drive/decide-graph-claims': (t) => [{ fileId: t.file, claimIds: ['probe'], decision: 'reject' }],
+  'drive/correct-graph-fact': (t) => [{ fileId: t.file, edit: { action: 'undo', groupId: 'probe' } }],
+  'drive/rename-file': (t) => [{ fileId: t.file, name: 'probe.txt' }],
+  'drive/move-file': (t) => [{ fileId: t.file, folderId: t.home }, { fileId: t.homeFile, folderId: t.year }],
+  'drive/trash-file': (t) => [{ fileId: t.file }],
+  'drive/restore-file': (t) => [{ fileId: t.file }],
+  'drive/update-file-details': (t) => [{ fileId: t.file, description: 'probe', labels: [], expectedRevision: 1 }],
+  'drive/set-file-category': (t) => [{ fileId: t.file, category: 'probe', source: 'person' }],
+  'drive/set-file-name': (t) => [{ fileId: t.file, name: 'probe.txt', source: 'person' }],
+  'drive/send-source-file': (t) => [{ fileId: t.file }, { fileId: t.homeFile, alsoIn: [t.year] }],
+  'drive/send-s3-file': (t) => [{ fileId: t.file }],
+  'drive/retry-source-send': (t) => [{ fileId: t.file }],
+  'drive/record-file-origin': (t) => [{ fileId: t.file, flowId: 'probe', sourceScope: 'probe', sourceFileId: 'probe', sourceVersionId: 'probe' }],
+  'drive/record-flow-delivery': (t) => [{ flowId: 'probe', fileId: t.file, versionId: t.version, state: 'done' }, { flowId: 'probe', fileId: t.homeFile, versionId: t.version, state: 'done' }],
+  'drive/answer-source-change': () => [{ changeId: 'probe', answer: 'dismiss' }],
+  'drive/source-changes': () => [{}],
+  // Many.
+  'drive/list-tree': () => [{}],
+  'drive/changes': () => [{ limit: 100 }],
+  'drive/list-recent': () => [{ limit: 100 }],
+  'drive/list-mail': () => [{ limit: 100 }],
+  'drive/list-trash': () => [{}],
+  'drive/list-shared-folders': () => [{}],
+  'drive/resolve-files': (t) => [{ fileIds: [t.file, t.homeFile] }],
+  'drive/search': () => [{ term: 'ledger' }, { term: 'cobaltsecret' }, { term: 'ledgerlabel' }, { term: 'crowdword', limit: 1 }],
+  'drive/flow-candidates': () => [{ since: '2000-01-01T00:00:00.000Z' }],
+  'drive/flow-deliveries': (t) => [{ fileId: t.file }],
+  'drive/automation-pending': () => [{}],
+  'drive/automation-claim': () => [{}],
+  'drive/automation-ack': () => [{ upTo: 1000000 }],
+  // A connector's own reads: refused to people, probed to show it.
+  'drive/source-folder-requests': () => [{}],
+  'drive/source-folder-checked': (t) => [{ folderId: t.year, changes: 0 }],
+  'drive/source-write-journal': () => [{ key: 'change:probe' }],
+};
+
+/** Neither names nor returns a folder or file of the drive, and why. */
+const NOT_PROBED: Partial<Record<Op, string>> = Object.fromEntries([
+  ...['add-message-source', 'remove-message-source', 'message-sources', 'list-message-threads', 'get-message-thread', 'search-messages',
+    'relevant-threads', 'vote-message-thread', 'put-away-message-thread', 'relevance-weights', 'set-relevance-weight']
+    .map((op) => [op, 'a person\'s own conversations in their inbox scope: no drive file or folder']),
+  ...['land-source-change', 'land-message-changes', 'receive-mail']
+    .map((op) => [op, 'a connector\'s or the mail route\'s own key (drive:land-source, drive:land-messages, drive:receive-mail), never held by a person']),
+  ...['get-source', 'source-access', 'record-source', 'clear-source', 'disconnect-source', 'start-connect', 'advance-connects', 'answer-connect-code', 'cancel-connect']
+    .map((op) => [op, 'the storage connection: account and settings, no drive folder or file']),
+  ...['mail-access', 'change-mail-address'].map((op) => [op, 'the space\'s mail address, owners only']),
+  ...['delete-flow', 'legacy-flows', 'record-model-usage', 'release-model-usage']
+    .map((op) => [op, 'flows and model usage: owners only (drive:manage), and every owner sees every restricted folder']),
+  ...['record-person', 'forget-person', 'list-people', 'people-access'].map((op) => [op, 'the people of the space, no folder or file']),
+  ...['request-space', 'archive-space', 'space-requests'].map((op) => [op, 'the space itself, owners only']),
+  ...['list-plugins', 'plugin-source', 'save-plugin', 'toggle-plugin', 'remove-plugin'].map((op) => [op, 'installed plugin code, no drive content']),
+  ...['update-task-settings', 'create-task-list', 'update-task-list', 'delete-task-list', 'list-stores', 'create-store', 'update-store', 'delete-store']
+    .map((op) => [op, 'task lists and stores: names a person gave them, no folder or file']),
+].map(([op, why]) => [`drive/${op}`, why]));
+
+/**
+ * Left to PR 3 (#514 row 2): what is read OUT of files — Memory, tasks, projects, calendar,
+ * contacts. PR 3 moves each of these to PROBES and empties this list.
+ */
+const PR3: Partial<Record<Op, string>> = Object.fromEntries([
+  'graph-suggestions', 'graph-entity', 'graph-entities', 'find-in-memory', 'merge-graph-entities', 'remove-graph-entity', 'manage-address-aliases',
+  'list-tasks', 'get-task', 'reorder-steps', 'add-task-note', 'delete-task-note', 'link-task', 'unlink-task', 'task-activity', 'create-task', 'update-task', 'delete-task',
+  'list-suggestions', 'snooze-suggestion', 'shopping', 'store-view',
+  'list-projects', 'get-project', 'create-project', 'update-project', 'delete-project',
+  'calendar', 'create-event', 'update-event', 'delete-event',
+  'list-contacts', 'get-contact', 'create-contact', 'update-contact', 'delete-contact',
+].map((op) => [`drive/${op}`, 'reads Memory, a task, project, event or contact drawn from files: PR 3']));
+
+describe('every operation, aimed at a restricted folder', () => {
+  it('is in exactly one list', () => {
+    const all = Object.keys(driveOperations).sort();
+    const listed = [...Object.keys(PROBES), ...Object.keys(NOT_PROBED), ...Object.keys(PR3)];
+    expect(listed.filter((op, i) => listed.indexOf(op) !== i), 'listed twice').toEqual([]);
+    expect([...listed].sort()).toEqual(all);
+  });
+
+  it('gives a member and an editor without "Can see" nothing of it, and changes nothing in it', async () => {
+    const owner = await as(ada);
+    const file = await owner.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: bankFile.id });
+    const comments = await owner.invoke<{ entries: { id: string }[] }>('drive/list-comments', { fileId: bankFile.id });
+    const t: Targets = { bank: bank.id, year: year.id, file: bankFile.id, version: file.file.current_version_id, comment: comments.entries[0]!.id, home: home.id, homeFile: homeFile.id };
+    const hiddenState = () => JSON.stringify([
+      db().prepare("SELECT * FROM drive_folders WHERE path = 'Bank' OR path LIKE 'Bank/%' OR path LIKE 'Archive/Vault%' ORDER BY id").all(),
+      db().prepare("SELECT f.* FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE d.path = 'Bank' OR d.path LIKE 'Bank/%' OR d.path LIKE 'Archive/Vault%' ORDER BY f.id").all(),
+      db().prepare('SELECT * FROM drive_file_details ORDER BY file_id').all(),
+      db().prepare('SELECT * FROM drive_file_comments ORDER BY id').all(),
+      db().prepare('SELECT * FROM drive_folder_shares ORDER BY folder_id, principal, permission').all(),
+      db().prepare('SELECT id, file_id, keep FROM drive_file_versions ORDER BY id').all(),
+    ]);
+    const before = hiddenState();
+    const failures: string[] = [];
+    for (const [op, inputs] of Object.entries(PROBES) as [Op, (t: Targets) => object[]][]) {
+      for (const input of inputs(t)) {
+        for (const [who, name] of [[bjorn, 'member'], [erik, 'editor']] as const) {
+          const where = `${op} ${JSON.stringify(input)} as ${name}`;
+          let text: string;
+          try {
+            text = JSON.stringify(await (await as(who)).invoke(op, input));
+          } catch (error) {
+            const e = error as { name?: string; code?: string; message?: string };
+            if (e.name === 'ZodError') { failures.push(`${where}: the probe's input is not valid: ${e.message}`); continue; }
+            if (e.code === 'not_found') continue;
+            text = JSON.stringify({ message: e.message, ...(error as object) });
+          }
+          for (const secret of secrets) if (text.includes(secret)) failures.push(`${where}: gave away ${secret}`);
+          if (hiddenState() !== before) { failures.push(`${where}: changed what is in Bank`); break; }
+        }
+      }
+    }
+    expect(failures).toEqual([]);
   });
 });
