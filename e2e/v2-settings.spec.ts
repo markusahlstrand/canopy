@@ -212,7 +212,7 @@ test('every theme on My Day, Tasks and Calendar', async ({ page }, info) => {
         localStorage.setItem(JSON.stringify(['canopy.v2.appearance', 'ada']), value);
       }, appearance);
       for (const path of pages) {
-        await page.goto('/' + path);
+        await page.goto(path || '/');
         await expect(page.locator('html')).toHaveClass(new RegExp('theme-' + theme));
         await page.waitForTimeout(600);
         await page.mouse.move(0, 0);

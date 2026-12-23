@@ -196,7 +196,7 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   await page.goto('/settings/spaces/' + slug);
   await expect(page.getByText('This space isn’t there any more.')).toBeVisible();
   // v1 opens on the home space again.
-  await page.goto('/');
+  await page.goto('/v1');
   await expect(page.getByRole('button', { name: 'Spaces, current: Acceptance Drive' })).toBeVisible();
 });
 

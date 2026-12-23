@@ -186,7 +186,7 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   await files(page).getByText('Files not updated in 1 folder').click();
   await expect(files(page)).toContainText('taxi-0412.pdf: a person changed this file here.');
   await expect(files(page).getByRole('link', { name: 'Receipts/2026' })).toHaveAttribute('href', '/documents?space=photos&folder=f-receipts');
-  await expect(page.getByRole('link', { name: 'Open Photo archive in v1' })).toHaveAttribute('href', /\/\?site=photos$/);
+  await expect(page.getByRole('link', { name: 'Open Photo archive in v1' })).toHaveAttribute('href', /\/v1\?site=photos$/);
   await expect(region(page, 'Still only in Canopy v1')).toContainText('Categories, views, flows and email');
   expect(await fits(page)).toBeTruthy();
   await shot(page, 'space-connected');
@@ -577,7 +577,7 @@ test('a delete answered "not found" keeps the space and what this browser saved 
   const dialog = page.getByRole('dialog', { name: 'Delete Birch Books' });
   await dialog.getByRole('textbox').fill('Birch Books');
   await dialog.getByRole('button', { name: 'Delete this space' }).click();
-  await expect(page.getByRole('alert')).toContainText('Could not confirm that it was deleted');
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not confirm that it was deleted' })).toBeVisible();
   expect(asked).toBe(1);
   await expect(page).toHaveURL(/\/settings\/spaces\/books$/);
   await tab(page, 'Spaces').click();
@@ -594,7 +594,7 @@ test('a space address with a broken percent sign says it is not available, rathe
       dispatchEvent(new PopStateEvent('popstate'));
     }, path);
     expect(await page.evaluate(() => location.pathname)).not.toContain('%25');
-    await expect(page.getByText('This section isn’t available in v2 yet.')).toBeVisible();
+    await expect(page.getByText('There is no page at this address.')).toBeVisible();
     await expect(page.locator('.space-page')).toHaveCount(0);
   }
   // A real percent sign in a slug is still a space address.

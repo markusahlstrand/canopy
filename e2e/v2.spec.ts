@@ -110,7 +110,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
     for (const path of ['', '/tasks']) {
-      await page.goto('/' + path);
+      await page.goto(path || '/');
       await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toBeVisible();
       await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
       if (!path) await expect(page.getByText('Morning swim', { exact: false })).toBeVisible();
@@ -367,7 +367,7 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   const styles = () => page.evaluate(() => Array.from(document.styleSheets, (s) => s.href).filter(Boolean));
   expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/main-.*css/));
   await openAccountMenu(page);
-  await page.getByRole('menuitem', { name: 'Try Canopy v2' }).click();
+  await page.getByRole('menuitem', { name: 'Back to the new Canopy' }).click();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
   expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/v1-.*css/));
   await v2Menu(page);
