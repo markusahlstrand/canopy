@@ -262,6 +262,12 @@ h2 {
 .page {
   padding-bottom: calc(96px + var(--canopy-bottom));
 }
+/* Under the bar, where the heading is: every page starts at the same height. On a phone its own heading keeps the distance. */
+@media (min-width: 941px) {
+  .page > .wrap {
+    padding-top: 24px;
+  }
+}
 /* Focused after a search result opens, so reading goes on from here. It is not a control. */
 .page:focus-visible {
   outline: 0;
@@ -341,6 +347,11 @@ small,
   flex-wrap: wrap;
   gap: 4px;
   margin-block: 15px;
+}
+/* First on the page, the page keeps the distance. */
+nav.tabs:first-child,
+.task-nav[aria-label="Task views"] {
+  margin-top: 0;
 }
 .tabs > button {
   min-height: var(--canopy-touch);

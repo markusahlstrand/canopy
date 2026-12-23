@@ -5,7 +5,7 @@
     border-bottom: 1px solid var(--wa-color-surface-border);
   }
   .calendar-toolbar .tabs {
-    margin-block: 6px 12px;
+    margin-block: 0 12px;
   }
   .range {
     margin-block: var(--wa-space-m) var(--wa-space-s);
