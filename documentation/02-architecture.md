@@ -22,10 +22,9 @@ The router asserts the tenant and home scope. The app can select another space i
 | <code>packages/scope-drive</code> | File tree, versions, sharing, search operations, model, and scope-local migrations |
 | <code>apps/drive-vertical</code> | Hosted worker, OIDC flow, attachment routes, people routes, and React drive |
 | <code>packages/ui</code> | UI primitives used by the drive |
-| <code>packages/store</code>, <code>apps/api</code> | Earlier shared-database implementation and remaining legacy services |
-| <code>packages/mirror</code>, <code>packages/connectors/*</code> | Existing mechanisms to reconcile or port later |
+| <code>packages/connectors/*</code> | The sources a space can use |
 
-The old shared database placed many spaces in one store and filtered on a space ID. The vertical uses the scope as the isolation boundary. A migration of existing data is still outstanding; deploying the vertical does not copy legacy spaces into it.
+The scope is the isolation boundary between spaces.
 
 ## Reads, writes, and bytes
 

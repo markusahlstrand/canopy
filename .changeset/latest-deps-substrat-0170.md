@@ -1,20 +1,13 @@
 ---
-"@canopy/api": patch
-"@canopy/docworker-service": patch
 "@canopy/drive-vertical": patch
 "@canopy/model-editor-demo": patch
 "canopy-model-editor": patch
 "@canopy/connector-a3docs": patch
-"@canopy/connector-local": patch
-"@canopy/connector-synology": patch
-"@canopy/docworker": patch
-"@canopy/mirror": patch
 "@canopy/model-editor": patch
 "@canopy/plugin-sdk": patch
 "@canopy/plugin-sources": patch
 "@canopy/plugin-validator": patch
 "@canopy/scope-drive": patch
-"@canopy/store": patch
 "@canopy/ui": patch
 ---
 

@@ -43,7 +43,6 @@ on:
       # apps/drive-vertical happens to change. Found when a PR adding two operations to
       # @canopy/scope-drive produced no preview at all. The connectors are bundled the same way.
       - 'packages/scope-drive/**'
-      - 'packages/docworker/**'
       - 'packages/ui/**'
       - 'packages/connectors/**'
       - '.github/workflows/**'
@@ -66,7 +65,6 @@ on:
       # apps/drive-vertical happens to change. Found when a PR adding two operations to
       # @canopy/scope-drive produced no preview at all. The connectors are bundled the same way.
       - 'packages/scope-drive/**'
-      - 'packages/docworker/**'
       - 'packages/ui/**'
       - 'packages/connectors/**'
       - '.github/workflows/**'

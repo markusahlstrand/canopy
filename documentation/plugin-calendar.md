@@ -7,7 +7,7 @@ both your **own** calendars and any connected data source.
 
 Calendar renders an aggregated stream of events: your **owned** calendars (events you
 create and store in Canopy) plus live events from any connected [data source](how-plugins-work)
-like [GitHub](plugin-github) (releases, milestones). It owns no rendering data of its own —
+like GitHub (releases, milestones). It owns no rendering data of its own —
 it reads the merged stream through the host's calendar capability. With nothing connected
 and nothing created, it falls back to project-flavoured sample data so the surface is never
 empty. A **"Add to calendar"** action appears in the context menu for documents, notes, and
@@ -48,6 +48,6 @@ renders at read time — the same shape a future iCal/CalDAV import would up-con
 ## See also
 
 - [Tasks](plugin-tasks) — its task-list sibling, fed by the same owned + connected sources.
-- [GitHub](plugin-github) — connect a repo to populate the calendar with live events.
+- GitHub — connect a repo to populate the calendar with live events.
 - [Sharing and spaces](sharing-and-spaces) — folders, folder grants, and how a calendar shares.
 - [How plugins work](how-plugins-work) — data sources and the rail/detail-view roles.
