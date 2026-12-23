@@ -192,7 +192,8 @@ export function DocLink({
 }: {
   space: Space;
   source: DocSourceIn;
-  sources?: DocSourceIn[];
+  /** In the same space, unless one says otherwise. */
+  sources?: (DocSourceIn & { space?: string })[];
   /** This is the document the panel shows. */
   current?: boolean;
   children: ReactNode;
@@ -207,7 +208,7 @@ export function DocLink({
       onClick={(e) => {
         if (!panel || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
-        panel.open({ ...source, space: slug }, sources?.map((s) => ({ ...s, space: slug })), e.currentTarget);
+        panel.open({ ...source, space: slug }, sources?.map((s) => ({ space: slug, ...s })), e.currentTarget);
       }}
     >
       {children}

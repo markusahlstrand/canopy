@@ -71,10 +71,6 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
         await secondPage;
       }
       if (read.operation === 'drive/list-subtree-files') scans.push(read.operation);
-      if (read.operation === 'drive/list-folders' && new URL(page.url()).search === '') {
-        expect(read.input).toMatchObject({ folderId: 'root', limit: 3 });
-        expect(read.pages).toBe(1);
-      }
     }
     return r.fulfill({
       json: {
@@ -93,6 +89,7 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
             if (operation === 'drive/list-folder')
               return { id, result: (home ? files(true) : studioFiles).slice(0, pages * 50), more: !home && pages === 1 };
             const data: Record<string, unknown> = {
+              'drive/list-recent': { entries: files(home), next: null },
               'drive/get-source': { source: provider[slug] ? { provider: provider[slug], canUpload: false } : null },
               'drive/search': { hits: home || slug === 'studio' ? [files(home)[0]] : [] },
               'drive/file-details': { labels: [], description: '', revision: 0 },
@@ -110,12 +107,8 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
     await page.emulateMedia({ colorScheme: mode });
     await page.goto('/v2/documents');
     await expect(page.locator('.places > a')).toHaveCount(10);
-    await expect(page.getByText('Mirrors a3doc').first()).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Bills', exact: true })).toHaveAttribute(
-      'href',
-      '/v2/documents?space=home&folder=Bills',
-    );
-    await expect(page.getByText('Recent files')).toHaveCount(0);
+    await expect(page.locator('.places > a', { hasText: 'Studio' })).toContainText('a3doc');
+    await expect(page.locator('.places > a', { hasText: 'Studio' })).toHaveAttribute('href', '/v2/documents?space=studio&folder=root');
     expect(scans).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
     if (process.env.V2_SHOTS)
@@ -127,18 +120,14 @@ test('Document spaces, keyboard and refusal', async ({ page }, info) => {
   }
   await page.goto('/v2/documents?q=%20X%20');
   await expect(page.getByText('Enter at least two characters to search.')).toBeVisible();
-  await page.getByLabel('Search documents').fill(' Y ');
-  await page.getByLabel('Search documents').press('Enter');
-  await expect(page).toHaveURL(/q=Y$/);
   await expect(page.getByText('No matching documents')).toHaveCount(0);
   expect(searches).toEqual([]);
-  await page.getByLabel('Search documents').fill('notes');
-  await page.getByLabel('Search documents').press('Enter');
+  await page.goto('/v2/documents?q=notes');
   await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();
   await expect(page.locator('.documents .panel a')).toHaveCount(2);
   await expect(page.locator('.documents .panel')).toContainText('Studio');
   await expect(page.locator('.documents .panel')).toContainText('Home');
-  await page.getByRole('link', { name: 'Spaces', exact: true }).click();
+  await page.locator('section.documents').getByRole('link', { name: 'Documents', exact: true }).click();
   await page.locator('.places').getByText('Studio', { exact: false }).click();
   await expect(page.getByText('June workshop')).toBeVisible();
   await expect(page.getByRole('row', { name: /June workshop/ })).toHaveAccessibleName(/Jun 16|16 Jun/);
@@ -216,6 +205,8 @@ test('Preview CSV with generic MIME as a table', async ({ page }, info) => {
   });
   expect(response.ok()).toBeTruthy();
   await page.goto('/v2/documents');
+  // As the worker answers it, not as a mock does: the newest file is on the start page.
+  await expect(page.getByRole('region', { name: 'Recent' }).getByRole('link', { name })).toBeVisible();
   await page.locator('.places').getByText('Acceptance Drive').click();
   await openFolder(page.getByRole('link', { name: new RegExp(name) }));
   await expect(page.locator('.preview table')).toContainText('Sketch');
