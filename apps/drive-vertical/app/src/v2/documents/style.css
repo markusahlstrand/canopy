@@ -161,14 +161,13 @@ section.documents {
 }
 .bar-heading .documents .docs-head {
   flex-wrap: nowrap;
+  gap: 5px;
   padding-top: 0;
 }
 .bar-heading .documents .docs-head h1 {
   display: block;
   flex: 0 1 auto;
   min-height: 0;
-  font-size: 1.6rem;
-  font-weight: var(--wa-font-weight-heading);
 }
 /* The heading is in the top bar there, so the list needs its own air above. */
 @media (min-width: 941px) {
@@ -178,19 +177,31 @@ section.documents {
   }
 }
 .bar-heading .documents .path {
-  flex: 0 3 auto;
-  /* The arrow, the menu and the start of the nearest folder's name. */
-  min-width: 8.75rem;
+  flex: 0 1 auto;
+  gap: var(--wa-space-s);
 }
 .bar-heading .documents .path ol {
   flex-wrap: nowrap;
 }
-.bar-heading .documents .path li {
-  min-width: 0;
+.bar-heading .documents .path nav {
+  overflow: hidden;
 }
-/* The nearest folder gives way first, then the name. */
-.bar-heading .documents .path li:has(wa-button) {
+/* Whole names, or in the menu. Only the last one left is cut. */
+.bar-heading .documents .path li {
   flex: none;
+}
+.bar-heading .documents .path li:only-child,
+.bar-heading .documents .path li:has(wa-button) + li:last-child {
+  flex: 0 1 auto;
+}
+/* One line in one style, as it is one place: where you are is only darker. */
+.bar-heading .documents :is(.docs-head h1, .path li) {
+  font: 500 1.2rem/1.35 var(--wa-font-family-body);
+  letter-spacing: -0.012em;
+}
+.bar-heading .documents .docs-head h1 {
+  flex: 0 1 auto;
+  color: var(--wa-color-text-normal);
 }
 .bar-heading .documents .docs-head > :not(.path, h1) {
   flex: none;
@@ -264,9 +275,9 @@ section.documents {
   align-items: center;
   min-width: 0;
 }
-.documents .path li + li::before {
-  content: '/';
-  padding-inline: var(--wa-space-xs);
+.documents .path .then {
+  flex: none;
+  margin-inline: 3px;
   color: var(--wa-color-text-quiet);
 }
 .documents .path li a {
@@ -274,8 +285,9 @@ section.documents {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  padding-block: var(--wa-space-2xs);
-  color: var(--wa-color-text-normal);
+  padding: var(--wa-space-2xs) 7px;
+  border-radius: var(--wa-border-radius-m);
+  color: var(--wa-color-text-quiet);
   text-decoration: none;
 }
 .documents .path li wa-button::part(base) {
@@ -284,7 +296,8 @@ section.documents {
   padding-inline: var(--wa-space-2xs);
 }
 .documents .path li a:hover {
-  text-decoration: underline;
+  background: var(--wa-color-neutral-fill-quiet);
+  color: var(--wa-color-text-normal);
 }
 .documents .file-actions {
   display: flex;

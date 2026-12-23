@@ -36,7 +36,7 @@ test.describe('Folder view', () => {
     // A phone has the step up only; a wider window the whole path beside it.
     await expect(page.getByRole('link', { name: 'Up to Home' })).toBeVisible();
     if (info.project.name !== 'mobile')
-      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link')).toHaveText(['Home']);
+      await expect(page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('link')).toHaveText(['Documents', 'Home']);
     // Nothing about uploads or access above the list; the first row is near the top.
     await expect(page.getByText('Upload to')).toHaveCount(0);
     await expect(page.getByText('Or drop files here')).toHaveCount(0);
