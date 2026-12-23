@@ -21,7 +21,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
-import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_WITHIN } from './access.js';
+import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -578,6 +578,11 @@ const operations = {
     const takes = request.op === 'delete' ? request.items.filter((i) => i.kind === 'folder').map((i) => i.path) : [];
     if (!paths.every((path) => within(path) && !isHidden(hidden, path)) || takes.some((path) => hiddenWithin(hidden, path))) {
       throw substratError('forbidden', 'the request names a path outside the folder it was made in');
+    }
+    // Restricted folders do not nest, whichever way a folder moves (as `drive/move-folder` refuses).
+    if (request.op === 'move' && request.kind === 'folder' && ctx.sql.query(RESTRICTED_ABOVE_PATH, [request.to]).length
+      && ctx.sql.query(RESTRICTED_WITHIN, [request.from, request.from, request.from]).length) {
+      throw substratError('conflict', 'A folder only the space\'s owners see cannot go inside another one.');
     }
     if (request.op === 'delete') refuseUnconfirmed(input.confirm);
     for (const path of paths) refuseWhileChanging(ctx, path);

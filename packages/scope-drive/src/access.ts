@@ -160,7 +160,11 @@ export const hiddenWithin = (hidden: readonly HiddenFolder[], path: string) =>
 export const RESTRICTED_WITHIN =
   "SELECT id FROM drive_folders WHERE restricted = 1 AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/') LIMIT 1";
 
-/** Whether a folder path is at or below a hidden folder. */
+/** A restricted folder strictly above a path (twice the path). */
+export const RESTRICTED_ABOVE_PATH =
+  "SELECT id FROM drive_folders WHERE restricted = 1 AND substr(?, 1, length(path) + 1) = path || '/' AND path != '' LIMIT 1";
+
+/** Whether a path is at or below a hidden folder. */
 export const isHidden = (hidden: readonly HiddenFolder[], path: string) =>
   hidden.some((h) => path === h.path || path.startsWith(`${h.path}/`));
 

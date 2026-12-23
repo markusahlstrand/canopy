@@ -369,6 +369,11 @@ it('keeps an S3 change request from a folder only owners see, and from paths the
   const here = async (who: typeof w.human) => (await who.invoke<{ here: boolean }>('drive/folder-contents', { folderId: shed.id })).here;
   expect(await here(w.human)).toBe(false);
   expect(await here(w.member)).toBe(true);
+  // Restricted folders do not nest, asked of the storage either: not Vault, nor a folder holding it.
+  for (const from of ['Archive/Vault', 'Archive']) {
+    await expect(ask(w.human, { op: 'move', kind: 'folder', from, to: `Shed/Safe/${from.split('/').at(-1)}` })).rejects.toThrow('cannot go inside another one');
+  }
+  expect(await ask(w.human, { op: 'move', kind: 'folder', from: 'Archive/Vault', to: 'Vault' })).toMatchObject({ id: ROOT_FOLDER_ID });
   // Moving Archive is not deleting it, and the owner sees Vault.
   expect(await ask(w.member, { op: 'mkdir', path: 'Archive/Other' })).toMatchObject({ id: ROOT_FOLDER_ID });
   expect(await ask(w.human, { op: 'mkdir', path: 'Archive/Vault/New' })).toMatchObject({ id: ROOT_FOLDER_ID });
