@@ -8,8 +8,14 @@
  * its copy by. `test/access.test.ts` fails for a handler that asks the kernel itself,
  * and for an operation nobody has said how it is guarded (`OPERATION_ACCESS`).
  *
- * Today the answer is the kernel's and nothing more: `driveCheck` is `ctx.check`.
- * What it adds later is added here.
+ * The kernel answers first. What it cannot say is the one thing added here: a folder
+ * only the space's owners see (`drive_folders.restricted`). Everything at or below one
+ * also needs `drive:read-restricted` on it, which only the owner role holds and an owner
+ * may grant on that folder ("Can see"). The kernel has no deny (substrat#4855), so a
+ * scope-wide `drive:read` cannot be narrowed there; it is narrowed here instead.
+ *
+ * Restricted folders do not nest (owner decision on #514, 2026-12-23): a folder has at
+ * most one restricted folder at or above it.
  */
 import type { Decision, EntityRef, PermissionKey } from '@substrat-run/contracts';
 import { assertAllowed, type OperationContext } from '@substrat-run/kernel';
@@ -21,12 +27,41 @@ export const fileRef = (id: string) => ({ entityType: 'file', entityId: id }) as
 export const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as const;
 
 /**
+ * The restricted folder at or above a file or folder, if there is one. Anything else
+ * (a task, a comment, the space) is in none.
+ */
+export function restrictedAbove(ctx: OperationContext, entity: EntityRef): string | null {
+  const folder = entity.entityType === 'folder' ? 'SELECT ? AS id'
+    : entity.entityType === 'file' ? 'SELECT folder_id AS id FROM drive_files WHERE id = ?'
+      : null;
+  if (!folder) return null;
+  // Most spaces have none: one probe of the partial index, and nothing more is asked.
+  if (!ctx.sql.query('SELECT 1 FROM drive_folders WHERE restricted = 1 LIMIT 1', []).length) return null;
+  // The partial index keeps the outer scan to the restricted folders, which are few.
+  return ctx.sql.query<{ id: string }>(
+    `SELECT r.id FROM drive_folders r JOIN drive_folders d ON d.id = (${folder})
+      WHERE r.restricted = 1 AND (d.path = r.path OR substr(d.path, 1, length(r.path) + 1) = r.path || '/')
+      LIMIT 1`, [entity.entityId])[0]?.id ?? null;
+}
+
+/**
  * May the caller do `key`, in the space or on one entity. The drive's `read`, `write`
  * and `manage` are asked through this and nothing else; other keys (messages, landing,
  * mail) may be asked of the kernel directly, since they guard no file or folder.
+ *
+ * At or below a restricted folder the caller needs `key` AND `drive:read-restricted` on
+ * that folder. So someone given "Can see" there does what their role lets them do: an
+ * editor changes what is in it, a viewer only reads it. A refusal for the second reason
+ * reads exactly like one for the first, naming `key` and nothing about the folder.
  */
-export function driveCheck(ctx: OperationContext, key: PermissionKey, entity?: EntityRef): Promise<Decision> {
-  return entity ? ctx.check(key, entity) : ctx.check(key);
+export async function driveCheck(ctx: OperationContext, key: PermissionKey, entity?: EntityRef): Promise<Decision> {
+  if (!entity) return ctx.check(key);
+  const decision = await ctx.check(key, entity);
+  if (!decision.allowed) return decision;
+  const restricted = restrictedAbove(ctx, entity);
+  if (!restricted) return decision;
+  const seen = await ctx.check(DRIVE_PERM.readRestricted, folderRef(restricted));
+  return seen.allowed ? decision : { allowed: false, checked: key, node: seen.node };
 }
 
 /** Whether the caller may read a live file, asked once per file per call. */
@@ -91,12 +126,17 @@ export async function readableFolders(ctx: OperationContext): Promise<{ from: st
 export interface HiddenFolder { id: string; path: string }
 
 /**
- * The folders the caller may not see into although the kernel lets them read the space:
- * none yet. A listing drawn straight from SQL keeps to `outside` these, since no
+ * The restricted folders the caller may not see into, although the kernel may let them
+ * read the space. A listing drawn straight from SQL keeps to `outside` these, since no
  * per-row question is asked there.
  */
-export async function hiddenFolders(_ctx: OperationContext): Promise<HiddenFolder[]> {
-  return [];
+export async function hiddenFolders(ctx: OperationContext): Promise<HiddenFolder[]> {
+  const restricted = ctx.sql.query<HiddenFolder>('SELECT id, path FROM drive_folders WHERE restricted = 1 ORDER BY path', []);
+  const hidden: HiddenFolder[] = [];
+  for (const folder of restricted) {
+    if (!(await ctx.check(DRIVE_PERM.readRestricted, folderRef(folder.id))).allowed) hidden.push(folder);
+  }
+  return hidden;
 }
 
 /**
@@ -111,6 +151,14 @@ export function outside(hidden: readonly HiddenFolder[], pathColumn: string): { 
     params: hidden.flatMap(({ path }) => [path, path, path]),
   };
 }
+
+/** Whether a folder at `path` holds a hidden folder, at or below it. */
+export const hiddenWithin = (hidden: readonly HiddenFolder[], path: string) =>
+  hidden.some((h) => !path || h.path === path || h.path.startsWith(`${path}/`));
+
+/** A restricted folder at or below a folder path (three times the path). */
+export const RESTRICTED_WITHIN =
+  "SELECT id FROM drive_folders WHERE restricted = 1 AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/') LIMIT 1";
 
 /** Whether a folder path is at or below a hidden folder. */
 export const isHidden = (hidden: readonly HiddenFolder[], path: string) =>
@@ -282,6 +330,7 @@ export const OPERATION_ACCESS = {
   // Sharing and people.
   'drive/share-folder': 'entity',
   'drive/unshare-folder': 'entity',
+  'drive/restrict-folder': 'entity',
   'drive/list-folder-shares': 'entity',
   'drive/list-shared-folders': 'listing',
   'drive/record-person': 'space',

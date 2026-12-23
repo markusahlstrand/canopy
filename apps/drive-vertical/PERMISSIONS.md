@@ -5,7 +5,7 @@
 
 # Permission snapshot — @canopy/drive-vertical
 
-7 keys · 1 modules · 4 roles
+8 keys · 1 modules · 4 roles
 
 ## 1. Registry — every key a registered manifest declares
 
@@ -16,6 +16,7 @@
 | `drive:manage` | Share a folder and delete what is in it | `@canopy/scope-drive` |
 | `drive:read` | See a folder and the files in it | `@canopy/scope-drive` |
 | `drive:read-messages` | Read and disconnect the GitHub and Slack conversations you connected yourself | `@canopy/scope-drive` |
+| `drive:read-restricted` | See into a folder only the space's owners see, and use your other access there | `@canopy/scope-drive` |
 | `drive:receive-mail` | File mail forwarded to this space's address | `@canopy/scope-drive` |
 | `drive:write` | Add files and folders, and supersede a file with a new version | `@canopy/scope-drive` |
 
@@ -27,7 +28,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | --- | --- |
 | `editor` | `drive:read`, `drive:write` |
 | `member` | `drive:read` |
-| `owner` | `drive:manage`, `drive:read`, `drive:read-messages`, `drive:write` |
+| `owner` | `drive:manage`, `drive:read`, `drive:read-messages`, `drive:read-restricted`, `drive:write` |
 | `viewer` | `drive:read` |
 
 ## 3. Coverage — which roles hold each key
@@ -39,6 +40,7 @@ Identical in every tenant. Per-tenant customisation is a runtime concern.
 | `drive:manage` | `owner` |
 | `drive:read` | `editor`, `member`, `owner`, `viewer` |
 | `drive:read-messages` | `owner` |
+| `drive:read-restricted` | `owner` |
 | `drive:receive-mail` | — no role — |
 | `drive:write` | `editor`, `owner` |
 
@@ -49,7 +51,7 @@ no role in §3 but listed here is deliberate, not a gap.
 
 | Entity type | Permissions granted per entity |
 | --- | --- |
-| `folder` | `drive:manage`, `drive:write` |
+| `folder` | `drive:manage`, `drive:read-restricted`, `drive:write` |
 
 ## 5. Provider connections — what each provider's connections may do here
 
@@ -202,6 +204,7 @@ shapes.
 | `drive/resolve-files` | `drive:read` | one `file`, resolved in the handler: many files at once — the handler checks each one and drops what the caller may not read | `@canopy/scope-drive` |
 | `drive/restore-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/restore-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/restrict-folder` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/retry-source-send` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/save-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/search` | `drive:read` | the scope | `@canopy/scope-drive` |

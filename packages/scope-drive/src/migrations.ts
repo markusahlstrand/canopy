@@ -832,4 +832,12 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
   /** Viewers of one's own: the code in the attachment store, and the kinds of file each is always used for. */
   { version: '0043', sql: `ALTER TABLE drive_plugin_installs ADD COLUMN code_ref TEXT;
 ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT '[]';` },
+  /**
+   * A folder only the space's owners see (#514). Every existing folder is an ordinary one (0), so
+   * nothing changes until an owner restricts one, and nobody can until the release that keeps every
+   * read to it. Additive: an older worker never reads the column. The partial index holds only the
+   * restricted folders, which every check walks.
+   */
+  { version: '0044', sql: `ALTER TABLE drive_folders ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0 CHECK (restricted IN (0, 1));
+  CREATE INDEX drive_folders_restricted ON drive_folders (path) WHERE restricted = 1;` },
 ];

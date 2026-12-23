@@ -21,7 +21,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
-import { driveCheck, hiddenFolders, isHidden, outside } from './access.js';
+import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_WITHIN } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -68,7 +68,10 @@ import {
   operationsFor,
   readAttachmentText,
   requestMailInAddressChange,
+  searchIndexPlans,
+  searchLimit,
   searchMatchExpression,
+  searchQuery,
   ulid,
   type ModuleRegistration,
   type OperationContext,
@@ -154,6 +157,24 @@ const contentSearchSql = (away: string) => `
    WHERE _substrat_search__attachments MATCH ? AND ${away}
    ORDER BY rank
    LIMIT ?`;
+
+/** The drive's own search indexes, as the kernel plans them: what `ctx.search` would query. */
+const searchPlans = new Map(searchIndexPlans(driveManifest.id, driveManifest.searchables ?? []).map((plan) => [plan.entityType, plan]));
+
+/**
+ * `ctx.search` over a file's names or its details, kept outside the folders the caller may
+ * not see BEFORE the limit. `ctx.search` takes no condition, so hits from a hidden folder
+ * would fill its capped page and leave a member fewer hits than there are. The kernel's own
+ * query, with one condition added (the ask for it in the kernel: substrat#4982).
+ */
+function searchNames(ctx: OperationContext, entityType: 'file' | 'file_details', term: string, limit: number, away: { sql: string; params: string[] }) {
+  const plan = searchPlans.get(entityType)!;
+  const folder = entityType === 'file' ? 'src.folder_id' : '(SELECT f.folder_id FROM drive_files f WHERE f.id = src.file_id)';
+  const where = away.params.length ? `${folder} IN (SELECT d.id FROM drive_folders d WHERE ${away.sql})` : undefined;
+  const q = searchQuery(plan, searchMatchExpression(term, plan.tokenizer), searchLimit(limit), where);
+  const [match, cap] = q.params;
+  return ctx.sql.query<{ id: string; rank: number }>(q.sql, [match, ...away.params, cap]);
+}
 
 /**
  * The file row, or a refusal — and a TRASHED file is a refusal.
@@ -547,7 +568,9 @@ const operations = {
     const within = (path: string) => !folder.path || path === folder.path || path.startsWith(`${folder.path}/`);
     const { request } = input;
     const paths = request.op === 'delete' ? request.items.map((i) => i.path) : request.op === 'move' ? [request.from, request.to] : [request.path];
-    if (!paths.every(within)) throw substratError('forbidden', 'the request names a path outside the folder it was made in');
+    // A folder the caller may not see is outside it too, though it is below.
+    const hidden = await hiddenFolders(ctx);
+    if (!paths.every((path) => within(path) && !isHidden(hidden, path))) throw substratError('forbidden', 'the request names a path outside the folder it was made in');
     if (request.op === 'delete') refuseUnconfirmed(input.confirm);
     for (const path of paths) refuseWhileChanging(ctx, path);
     // The bucket would move, and the sync would then land the item onto a path the space already
@@ -1193,6 +1216,10 @@ const operations = {
       input.parentId,
     ])[0];
     if (!parent) throw substratError('not_found', `folder not found: ${input.parentId}`);
+    // Restricted folders do not nest. Only someone who sees both can get here: writing into one takes seeing it.
+    if (restrictedAbove(ctx, folderRef(parent.id)) && ctx.sql.query(RESTRICTED_WITHIN, [folder.path, folder.path, folder.path]).length) {
+      throw substratError('conflict', 'A folder only the space\'s owners see cannot go inside another one.');
+    }
     if (source) return sentOrMade(ctx, folder, askForChange(ctx, source, { op: 'move', kind: 'folder', id: folder.id, to: parent }));
 
     return moveFolder(ctx, folder, parent);
@@ -1235,6 +1262,8 @@ const operations = {
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
     if (folder.id === ROOT_FOLDER_ID) throw substratError('validation_failed', 'the root folder cannot be deleted');
+    // It would take a folder with it that the caller may not see. Said without naming it.
+    if (hiddenWithin(await hiddenFolders(ctx), folder.path)) throw substratError('forbidden', 'Only the space\'s owners can delete this folder.');
     const source = sourceOf(ctx);
     if (!source) throw substratError('conflict', 'this space is not connected to a source: move the files in the folder to the trash instead');
     const change = askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id, confirm: input.confirm, seen: input.seen });
@@ -1245,7 +1274,7 @@ const operations = {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
-    const { files, folders, copies, objects, here, seen } = folderContents(ctx, folder.path);
+    const { files, folders, copies, objects, here, seen } = folderContents(ctx, folder.path, outside(await hiddenFolders(ctx), 'd.path'));
     return { files, folders, copies, objects, here, seen };
   },
 
@@ -1762,6 +1791,14 @@ const operations = {
     };
   },
 
+  'drive/restrict-folder': async (ctx, input) => {
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId)));
+    // Not yet: until every read keeps to restricted folders, marking one would protect it on
+    // some paths and not others. The release that covers the last read lifts this, and asks
+    // `drive:read-restricted` on the folder beside `drive:manage` then, before it writes.
+    throw substratError('conflict', 'Folders only the space\'s owners see are not available yet.');
+  },
+
   'drive/unshare-folder': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId)));
 
@@ -1945,11 +1982,11 @@ const operations = {
     const away = outside(await hiddenFolders(ctx), 'd.path');
 
     const [byName, byText, byDetails] = await Promise.all([
-      !input.via || input.via === 'name' ? ctx.search('file', input.term, { limit: reach }) : [],
+      !input.via || input.via === 'name' ? searchNames(ctx, 'file', input.term, reach, away) : [],
       !input.via || input.via === 'content'
         ? ctx.sql.query<{ file_id: string; rank: number }>(contentSearchSql(away.sql), [searchMatchExpression(input.term, 'prefix'), ...away.params, reach])
         : [],
-      metadata ? ctx.search('file_details', input.term, { limit: reach }) : [],
+      metadata ? searchNames(ctx, 'file_details', input.term, reach, away) : [],
     ]);
 
     // One row per matching file: a file whose current text matched.

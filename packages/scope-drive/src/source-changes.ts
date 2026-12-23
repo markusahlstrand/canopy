@@ -185,23 +185,30 @@ export function refuseUnconfirmed(confirm: string | undefined, undoable = false)
   }
 }
 
-/** The folder, and every folder and live file in it. */
-const idsWithin = (ctx: OperationContext, path: string) => ctx.sql.query<{ id: string }>(
-  `SELECT d.id FROM drive_folders d WHERE ${WITHIN} UNION ALL SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN}`,
-  [...within(path), ...within(path)]).map((row) => row.id);
+/** Every folder: nothing left out. */
+const ALL = { sql: '1', params: [] as string[] };
 
-/** What a folder holds, as a person is told before they change it. */
-export function folderContents(ctx: OperationContext, path: string) {
+/** The folder, and every folder and live file in it, outside `away`. */
+const idsWithin = (ctx: OperationContext, path: string, away = ALL) => ctx.sql.query<{ id: string }>(
+  `SELECT d.id FROM drive_folders d WHERE ${WITHIN} AND ${away.sql} UNION ALL SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN} AND ${away.sql}`,
+  [...within(path), ...away.params, ...within(path), ...away.params]).map((row) => row.id);
+
+/**
+ * What a folder holds, as a person is told before they change it. `away`: folders the person
+ * may not see (`access.ts` `outside`, on `d.path`), left out of what they are told. Left out
+ * nowhere else: what the source is asked to do takes everything.
+ */
+export function folderContents(ctx: OperationContext, path: string, away = ALL) {
   const source = readSourceRow(ctx);
   const files = ctx.sql.query<{ id: string; current_version_id: string | null; item: number; sending: number }>(
     `SELECT f.id, f.current_version_id,
         EXISTS (SELECT 1 FROM drive_source_items i WHERE i.kind = 'file' AND i.entity_id = f.id AND i.connection_id = ? AND i.status NOT IN ('removed', 'claimed')) AS item,
         EXISTS (SELECT 1 FROM drive_source_pending p WHERE p.file_id = f.id AND p.last_error IS NULL) AS sending
-       FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN}`, [source?.connection_id ?? '', ...within(path)]);
+       FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN} AND ${away.sql}`, [source?.connection_id ?? '', ...within(path), ...away.params]);
   const stands = files.filter((file) => file.sending).map((file) => sendStands(ctx, file.id));
   const folders = ctx.sql.query<{ id: string; empty: number }>(
     `SELECT d.id, NOT EXISTS (SELECT 1 FROM drive_folders c WHERE c.parent_id = d.id) AND NOT EXISTS (SELECT 1 FROM drive_files f WHERE f.folder_id = d.id AND f.state = 'live') AS empty
-       FROM drive_folders d WHERE ${WITHIN}`, within(path));
+       FROM drive_folders d WHERE ${WITHIN} AND ${away.sql}`, [...within(path), ...away.params]);
   return {
     files: files.length, folders: folders.length - 1,
     /** Files Canopy holds a copy of: what the trash can keep. */
@@ -210,7 +217,7 @@ export function folderContents(ctx: OperationContext, path: string) {
     objects: files.length + folders.filter((folder) => folder.empty).length,
     onlyHere: files.filter((file) => !file.item).length, sending: stands.filter((s) => s === 'going').length, unconfirmed: stands.filter((s) => s === 'unconfirmed').length,
     here: foldersHereFirst(ctx) && isOnlyHere(ctx, path),
-    seen: fingerprint(idsWithin(ctx, path)),
+    seen: fingerprint(idsWithin(ctx, path, away)),
   };
 }
 

@@ -160,6 +160,8 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
     'drive/update-file-details': { description: 'test', labels: ['contract'], expectedRevision: 0 },
     'drive/keep-version': { versionId: 'fixture-created-in-invoke', keep: true },
     'drive/create-folder': { name: 'conformance' },
+    // Refused for everyone until the last read is covered: the allowed half is a conflict.
+    'drive/restrict-folder': { restricted: true },
     'drive/ensure-folder-path': { path: 'conformance/2026' },
     'drive/request-s3-change': { request: { op: 'mkdir', path: 'conformance' } },
     'drive/settle-folder-refresh': { outcome: 'checked' },

@@ -35,7 +35,8 @@ export const ROLES: RoleDefinition[] = [
     // `drive:read-messages` is the owner's alone: a person's GitHub and Slack conversations land in
     // their own inbox scope, where they are the owner, and every read also checks that the caller
     // connected the source. No other role holds it and no entity grant offers it.
-    permissions: [DRIVE_PERM.read, DRIVE_PERM.write, DRIVE_PERM.manage, DRIVE_PERM.readMessages],
+    // `drive:read-restricted` too: a folder only the space's owners see is seen by them (#514).
+    permissions: [DRIVE_PERM.read, DRIVE_PERM.write, DRIVE_PERM.manage, DRIVE_PERM.readMessages, DRIVE_PERM.readRestricted],
     source: 'vertical',
   },
   { key: 'viewer', permissions: [DRIVE_PERM.read], source: 'vertical' },
@@ -59,7 +60,8 @@ export const INVITABLE_ROLE_KEYS = ['viewer', 'editor', MEMBER_ROLE_KEY];
  * reviewer reads instead.
  */
 export const ENTITY_GRANTS: { entityType: string; permissions: PermissionKey[] }[] = [
-  { entityType: 'folder', permissions: [DRIVE_PERM.write, DRIVE_PERM.manage] },
+  // `drive:read-restricted` on a folder only owners see is "Can see": an owner gives it to one person there.
+  { entityType: 'folder', permissions: [DRIVE_PERM.write, DRIVE_PERM.manage, DRIVE_PERM.readRestricted] },
 ];
 
 /**

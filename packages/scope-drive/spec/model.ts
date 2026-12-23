@@ -456,6 +456,9 @@ export const DRIVE_PERMISSIONS = [
   // A person's own GitHub and Slack conversations (`spec/messages.ts`): read by the owner role
   // only, landed only by the connection.
   'drive:read-messages', 'drive:land-messages',
+  // A folder only the space's owners see (#514): held by the owner role, and grantable on that
+  // folder alone ("Can see"). Asked beside the usual key for anything at or below such a folder.
+  'drive:read-restricted',
 ] as const;
 
 /**
@@ -2334,16 +2337,18 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * elevation.
    *
    * Read is not shareable, and its absence is the model: a member already reads the whole
-   * space, so "share read" would be a no-op dressed as an action.
+   * space, so "share read" would be a no-op dressed as an action. `drive:read-restricted` is
+   * the exception that proves it: on a folder only the space's owners see, it is "Can see",
+   * and with it the person does there what their role lets them do everywhere else.
    */
   'drive/share-folder': {
-    summary: 'Give someone write or manage on a folder and everything under it',
+    summary: 'Give someone write or manage on a folder and everything under it, or let them see a folder only owners see',
     permission: { key: 'drive:manage', entity: 'folder', idFrom: 'folderId' },
     input: z.object({
       folderId: z.string(),
       /** Who gets it. A principal, which is why the roster exists to put a name to one. */
       principal: z.string().min(1),
-      permission: z.enum(['drive:write', 'drive:manage']),
+      permission: z.enum(['drive:write', 'drive:manage', 'drive:read-restricted']),
     }),
     output: driveShare,
     http: { method: 'POST', path: '/folders/{folderId}/shares' },
@@ -2376,7 +2381,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({
       folderId: z.string(),
       principal: z.string().min(1),
-      permission: z.enum(['drive:write', 'drive:manage']),
+      permission: z.enum(['drive:write', 'drive:manage', 'drive:read-restricted']),
     }),
     output: z.object({ folder_id: z.string(), principal: z.string(), permission: z.string() }),
     http: { method: 'DELETE', path: '/folders/{folderId}/shares' },
@@ -2389,6 +2394,22 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       subjectId: 'principal',
       payload: ['principal', 'permission'],
     },
+  },
+
+  /**
+   * Make a folder one only the space's owners see, or an ordinary one again (#514).
+   *
+   * An owner's act: `drive:manage` and `drive:read-restricted` on the folder. Refused for
+   * everyone until every read keeps to restricted folders, so the space is never half
+   * protected; the release that covers the last read turns it on. Restricted folders do
+   * not nest, and the root is never one.
+   */
+  'drive/restrict-folder': {
+    summary: 'Make a folder one only the space\'s owners see, or an ordinary one again',
+    permission: { key: 'drive:manage', entity: 'folder', idFrom: 'folderId' },
+    input: z.object({ folderId: z.string(), restricted: z.boolean() }),
+    output: z.object({ id: z.string(), restricted: z.boolean() }),
+    http: { method: 'POST', path: '/folders/{folderId}/restricted' },
   },
 
   /**
