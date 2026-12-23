@@ -117,7 +117,19 @@
       overflow-wrap: anywhere;
     }
   }
+  .space-reading p {
+    margin: 0;
+    font-size: var(--wa-font-size-s);
+  }
+  .space-reading div > p {
+    margin: 4px 0 0 3.1rem;
+  }
+  .space-reading p[role='status']:empty {
+    display: none;
+  }
+
   .space-name,
+  .space-reading,
   .space-more,
   .space-delete {
     display: grid;

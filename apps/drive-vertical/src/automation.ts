@@ -48,7 +48,7 @@ import {
   type LegacyFlow,
 } from '@canopy/scope-drive/spec/model';
 import { sendOnward, type Written } from './source-sends.js';
-import { fenceSafe } from './document-ai.js';
+import { ANSWER_TOKENS, fenceSafe } from './document-ai.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
 import type { DeliveryDetail } from './flow-contract.js';
 
@@ -553,7 +553,7 @@ async function ask(deps: AutomationDeps, node: Node, scope: Scope, facts: FileFa
   const answered = await model.host.run({
     spec: model.spec, attribution: model.attribution, system: QUESTION_SYSTEM,
     prompt: `Question: ${fenceSafe(question)}\nFile name: ${name}\n\n<document>\n${fenceSafe(excerpt.text)}\n</document>`,
-    temperature: 0, maxOutputTokens: 20,
+    temperature: 0, maxOutputTokens: ANSWER_TOKENS.question, stream: true,
   });
   // The call is paid for whatever the answer turns out to be: reported before it is read.
   await reportUsage(scope, answered.line);

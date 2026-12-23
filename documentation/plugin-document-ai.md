@@ -29,8 +29,8 @@ model.
 
 - Reads the extracted text, not the file itself. Scans and images without a text layer are
   skipped.
-- Reads the first 12,000 characters.
-- Runs for browser uploads, WebDAV and the text editor, not for files in connected sources.
+- Reads the first 50,000 characters, about 20 pages.
+- Runs for every file whose content Canopy holds: uploads, WebDAV, mail and what a source syncs in. A file that stays at its source is not read.
 - The document's text is untrusted. The model is told not to follow instructions in it, and
   links and mail addresses are removed from what it writes, but a document can still steer
   the wording of its own description.

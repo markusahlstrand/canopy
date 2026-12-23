@@ -23,8 +23,8 @@ import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
 import { reportUsage } from './model-usage.js';
-import { ENTITY_TYPES, PREDICATES, type GraphExtraction } from '@canopy/scope-drive/spec/model';
-import { fenceSafe, firstObject, MAX_TEXT_CHARS, TEXT_WAIT_RETRY } from './document-ai.js';
+import { ENTITY_TYPES, predicateById, PREDICATES, type GraphExtraction } from '@canopy/scope-drive/spec/model';
+import { ANSWER_TOKENS, fenceSafe, firstObject, MAX_TEXT_CHARS, TEXT_WAIT_RETRY } from './document-ai.js';
 import { isLockedName } from './editable-text.js';
 
 export const EXTRACT_ENTITIES_JOB = 'extract-entities';
@@ -65,6 +65,38 @@ export const EXTRACT_SYSTEM =
   'one entity per real-world party; values as they appear (dates as YYYY-MM-DD, money as "1234.56 EUR"). ' +
   'Return ONLY the JSON object.';
 
+/** What is copied letter by letter, and wrong when one letter is: how to compare it, and how to find it in a quote. */
+const code = (s: string) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+const COPIED: Partial<Record<string, { bare: (s: string) => string; find?: RegExp }>> = {
+  email: { bare: (s) => s.toLowerCase().replace(/^mailto:/, '').replace(/\s/g, ''), find: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g },
+  url: { bare: (s) => s.toLowerCase().replace(/\s/g, '').replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/\/+$/, '') },
+  // The last eight: a country code or a leading zero is often written in one place and not the other.
+  telephone: { bare: (s) => s.replace(/\D/g, '').slice(-8) },
+  iban: { bare: code },
+  // So is a country's two letters, and the century of a personnummer.
+  vatID: { bare: (s) => code(s).replace(/^[A-Z]{2}(?=[A-Z0-9]{8})/, '') },
+  'es:nif': { bare: (s) => code(s).replace(/^ES(?=[A-Z0-9]{9})/, '') },
+  'se:orgnr': { bare: code },
+  'se:personnummer': { bare: (s) => code(s).slice(-10) },
+};
+/**
+ * A value as the document has it, or null when the document does not hold it. A model that copies
+ * an address one letter wrong has still quoted the line it stands in, so an email is taken from
+ * there; anything else that is not in the text is a misreading, and is dropped.
+ */
+export function copiedValue(predicate: string, value: string, quote: string, text: string): string | null {
+  const range = predicateById(predicate)?.range;
+  const kind = range && 'value' in range ? range.value : '';
+  const rule = COPIED[kind];
+  if (!rule) return value;
+  const bare = rule.bare(value);
+  const squeezed = kind === 'telephone' ? text.replace(/\D/g, '')
+    : kind === 'email' || kind === 'url' ? text.toLowerCase().replace(/\s/g, '') : code(text);
+  if (bare && squeezed.includes(bare)) return value;
+  const inQuote = rule.find ? [...new Set(quote.match(rule.find) ?? [])] : [];
+  return inQuote.length === 1 ? inQuote[0]! : null;
+}
+
 /** Whitespace- and case-insensitive: did the document really say this? */
 const squash = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
@@ -102,6 +134,11 @@ export function parseExtraction(raw: string, text: string): Omit<GraphExtraction
     let quote = str(x.quote, LIMITS.quote).trim();
     // A quote that is not in the document is the model's own words: no evidence, and less sure.
     if (quote && !haystack.includes(squash(quote))) { quote = ''; confidence = Math.min(confidence, 0.5); }
+    if ('value' in object) {
+      const exact = copiedValue(predicate, object.value!, quote, text);
+      if (exact === null) return [];
+      object.value = exact;
+    }
     if ('ref' in object) {
       const person = entities.find(e => e.ref === subject)?.name;
       const target = entities.find(e => e.ref === object.ref)?.name;
@@ -259,7 +296,7 @@ export function extractEntitiesJob(deps: ExtractDeps): JobHandler {
         const answered = await model.host.run({
           spec: model.spec, attribution: model.attribution, system: EXTRACT_SYSTEM,
           prompt: `File name: ${name}\n\n<document>\n${text}\n</document>`,
-          temperature: 0, maxOutputTokens: 2000,
+          temperature: 0, maxOutputTokens: ANSWER_TOKENS.entities, stream: true,
         });
         // The call is paid for whatever the answer turns out to be: reported before it is read.
         await reportUsage(scope, answered.line);
