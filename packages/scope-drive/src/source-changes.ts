@@ -24,6 +24,7 @@
 import { substratError } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
+import { outside, type HiddenFolder } from './access.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow as Folder } from './folders.js';
 import { sendToBucket } from './source-writes.js';
 import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite, sendBegan, sendStands } from './source-send.js';
@@ -81,6 +82,8 @@ const under = (path: string, name: string) => (path ? `${path}/${name}` : name);
 /** SQL for "this folder or one below it", which for the root is every folder. Binds its path four times. LIKE would read `%` and `_` in a name as wildcards. */
 const WITHIN = "(? = '' OR d.path = ? OR substr(d.path, 1, length(?) + 1) = ? || '/')";
 const within = (path: string) => [path, path, path, path];
+/** Every folder: nothing left out. */
+const ALL = { sql: '1', params: [] as string[] };
 const contains = (path: string, other: string) => path === other || other.startsWith(`${path}/`);
 
 const folderById = (ctx: OperationContext, id: string) => ctx.sql.query<Folder>('SELECT * FROM drive_folders WHERE id = ?', [id])[0];
@@ -111,11 +114,11 @@ const isSending = (ctx: OperationContext, change: Asked) => change.state === 'se
 const isMarker = (change: Asked) => change.op === 'create-folder' && change.entityId !== null;
 
 /** Does the source have neither this folder nor anything in it, as far as anyone has told? */
-function isOnlyHere(ctx: OperationContext, path: string): boolean {
+function isOnlyHere(ctx: OperationContext, path: string, away = ALL): boolean {
   return !ctx.sql.query(`SELECT i.item_id FROM drive_source_items i WHERE i.status != 'removed' AND (
-      (i.kind = 'folder' AND i.entity_id IN (SELECT d.id FROM drive_folders d WHERE ${WITHIN}))
-      OR (i.kind = 'file' AND i.entity_id IN (SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE ${WITHIN}))) LIMIT 1`,
-    [...within(path), ...within(path)]).length;
+      (i.kind = 'folder' AND i.entity_id IN (SELECT d.id FROM drive_folders d WHERE ${WITHIN} AND ${away.sql}))
+      OR (i.kind = 'file' AND i.entity_id IN (SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE ${WITHIN} AND ${away.sql}))) LIMIT 1`,
+    [...within(path), ...away.params, ...within(path), ...away.params]).length;
 }
 const foldersHereFirst = (ctx: OperationContext) => connectorOf(readSourceRow(ctx)?.provider).changes?.newFolders === 'here-first';
 
@@ -185,8 +188,6 @@ export function refuseUnconfirmed(confirm: string | undefined, undoable = false)
   }
 }
 
-/** Every folder: nothing left out. */
-const ALL = { sql: '1', params: [] as string[] };
 
 /** The folder, and every folder and live file in it, outside `away`. */
 const idsWithin = (ctx: OperationContext, path: string, away = ALL) => ctx.sql.query<{ id: string }>(
@@ -194,11 +195,12 @@ const idsWithin = (ctx: OperationContext, path: string, away = ALL) => ctx.sql.q
   [...within(path), ...away.params, ...within(path), ...away.params]).map((row) => row.id);
 
 /**
- * What a folder holds, as a person is told before they change it. `away`: folders the person
- * may not see (`access.ts` `outside`, on `d.path`), left out of what they are told. Left out
- * nowhere else: what the source is asked to do takes everything.
+ * What a folder holds, as a person is told before they change it. `hidden`: folders the person
+ * may not see, left out of everything they are told, an empty folder's emptiness included.
+ * Left out nowhere else: what the source is asked to do takes everything.
  */
-export function folderContents(ctx: OperationContext, path: string, away = ALL) {
+export function folderContents(ctx: OperationContext, path: string, hidden: readonly HiddenFolder[] = []) {
+  const away = outside(hidden, 'd.path'), awayChild = outside(hidden, 'c.path');
   const source = readSourceRow(ctx);
   const files = ctx.sql.query<{ id: string; current_version_id: string | null; item: number; sending: number }>(
     `SELECT f.id, f.current_version_id,
@@ -207,8 +209,8 @@ export function folderContents(ctx: OperationContext, path: string, away = ALL) 
        FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${WITHIN} AND ${away.sql}`, [source?.connection_id ?? '', ...within(path), ...away.params]);
   const stands = files.filter((file) => file.sending).map((file) => sendStands(ctx, file.id));
   const folders = ctx.sql.query<{ id: string; empty: number }>(
-    `SELECT d.id, NOT EXISTS (SELECT 1 FROM drive_folders c WHERE c.parent_id = d.id) AND NOT EXISTS (SELECT 1 FROM drive_files f WHERE f.folder_id = d.id AND f.state = 'live') AS empty
-       FROM drive_folders d WHERE ${WITHIN} AND ${away.sql}`, [...within(path), ...away.params]);
+    `SELECT d.id, NOT EXISTS (SELECT 1 FROM drive_folders c WHERE c.parent_id = d.id AND ${awayChild.sql}) AND NOT EXISTS (SELECT 1 FROM drive_files f WHERE f.folder_id = d.id AND f.state = 'live') AS empty
+       FROM drive_folders d WHERE ${WITHIN} AND ${away.sql}`, [...awayChild.params, ...within(path), ...away.params]);
   return {
     files: files.length, folders: folders.length - 1,
     /** Files Canopy holds a copy of: what the trash can keep. */
@@ -216,7 +218,7 @@ export function folderContents(ctx: OperationContext, path: string, away = ALL) 
     /** What the source counts: each file, and each empty folder, which is an object of its own there. */
     objects: files.length + folders.filter((folder) => folder.empty).length,
     onlyHere: files.filter((file) => !file.item).length, sending: stands.filter((s) => s === 'going').length, unconfirmed: stands.filter((s) => s === 'unconfirmed').length,
-    here: foldersHereFirst(ctx) && isOnlyHere(ctx, path),
+    here: foldersHereFirst(ctx) && isOnlyHere(ctx, path, away),
     seen: fingerprint(idsWithin(ctx, path, away)),
   };
 }

@@ -253,6 +253,10 @@ describe('many folders or files', () => {
     expect(owner.files - member.files).toBe(2 + crowd.length);
     expect(member.seen).not.toBe(owner.seen);
     await refused((await as(bjorn)).invoke('drive/folder-contents', { folderId: bank.id }));
+    // Archive holds only Vault: to a member it is one empty folder, as if Vault were not there.
+    const archived = async (who: Who) => (await as(who)).invoke<{ files: number; folders: number; objects: number }>('drive/folder-contents', { folderId: archive.id });
+    expect(await archived(bjorn)).toMatchObject({ files: 0, folders: 0, objects: 1 });
+    expect(await archived(ada)).toMatchObject({ files: 1, folders: 1 });
   });
 
   it('changes, resolve-files and the trash', async () => {

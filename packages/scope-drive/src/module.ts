@@ -568,9 +568,17 @@ const operations = {
     const within = (path: string) => !folder.path || path === folder.path || path.startsWith(`${folder.path}/`);
     const { request } = input;
     const paths = request.op === 'delete' ? request.items.map((i) => i.path) : request.op === 'move' ? [request.from, request.to] : [request.path];
-    // A folder the caller may not see is outside it too, though it is below.
+    // Only a path the storage takes as written: it tidies each level, so `Bank /x` would be `Bank/x` there.
+    const canonical = (path: string) => path.split('/').map((level) => level.trim()).filter(Boolean).join('/');
+    const bad = paths.find((path) => path !== canonical(path));
+    if (bad !== undefined) throw substratError('validation_failed', `'${bad}' is not a valid path`);
+    // A folder the caller may not see is outside it too, though it is below, and so is a folder
+    // holding one when the request would delete it.
     const hidden = await hiddenFolders(ctx);
-    if (!paths.every((path) => within(path) && !isHidden(hidden, path))) throw substratError('forbidden', 'the request names a path outside the folder it was made in');
+    const takes = request.op === 'delete' ? request.items.filter((i) => i.kind === 'folder').map((i) => i.path) : [];
+    if (!paths.every((path) => within(path) && !isHidden(hidden, path)) || takes.some((path) => hiddenWithin(hidden, path))) {
+      throw substratError('forbidden', 'the request names a path outside the folder it was made in');
+    }
     if (request.op === 'delete') refuseUnconfirmed(input.confirm);
     for (const path of paths) refuseWhileChanging(ctx, path);
     // The bucket would move, and the sync would then land the item onto a path the space already
@@ -1274,7 +1282,7 @@ const operations = {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [input.folderId])[0];
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
-    const { files, folders, copies, objects, here, seen } = folderContents(ctx, folder.path, outside(await hiddenFolders(ctx), 'd.path'));
+    const { files, folders, copies, objects, here, seen } = folderContents(ctx, folder.path, await hiddenFolders(ctx));
     return { files, folders, copies, objects, here, seen };
   },
 

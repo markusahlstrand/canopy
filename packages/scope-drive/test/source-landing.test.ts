@@ -37,7 +37,10 @@ async function world() {
   const emitted = async (type: string) => (await host.admin.queryScope(staff, t, s, { sql: `SELECT COUNT(*) FROM _substrat_outbox WHERE type = '${type}'` })).rows[0]![0];
   /** The payload of the newest event of `type`. */
   const lastPayload = async (type: string) => JSON.parse(String((await host.admin.queryScope(staff, t, s, { sql: `SELECT payload FROM _substrat_outbox WHERE type = '${type}' ORDER BY id DESC LIMIT 1` })).rows[0]![0])) as unknown;
-  return { land, upsert, bytes, stub, human, member, connect, emitted, lastPayload };
+  /** Make a folder one only the space's owners see, as the migration's column records it (nobody can through the drive yet). */
+  const restrict = (folderId: string) => (host as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...a: string[]): unknown } } })
+    .scopeDbFor(t, s).prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(folderId);
+  return { land, upsert, bytes, stub, human, member, connect, emitted, lastPayload, restrict };
 }
 
 it('keeps item and version identity on redelivery and appends changed content', async () => {
@@ -336,6 +339,39 @@ it('lands an oversized S3 object that replaced a sent file before its first sync
   expect(await w.stub.invoke('drive/get-file', { fileId: file.id })).toMatchObject({ file: { current_version_id: original.current_version_id } });
   await w.land({ ...oversized, change: 'delete', reason: 'deleted' });
   await expect(w.stub.invoke('drive/get-file', { fileId: file.id })).rejects.toThrow('file not found');
+});
+
+it('keeps an S3 change request from a folder only owners see, and from paths the storage would tidy', async () => {
+  const w = await world();
+  await w.connect(true, 'connection', 'canopy.s3');
+  await w.land(w.upsert('Archive', 'Archive', 'folder'));
+  const vault = (await w.land(w.upsert('Vault', 'Archive/Vault', 'folder'))).entity;
+  w.restrict(vault.entityId);
+  const ask = (who: typeof w.human, request: object) => who.invoke('drive/request-s3-change', { folderId: ROOT_FOLDER_ID, request, confirm: 'delete-for-good' });
+  // An editor who does not see Vault: not it, not below it, and not a folder whose delete would take it.
+  for (const request of [
+    { op: 'delete', items: [{ kind: 'folder', path: 'Archive' }] },
+    { op: 'delete', items: [{ kind: 'folder', path: 'Archive/Vault' }] },
+    { op: 'delete', items: [{ kind: 'file', path: 'Archive/Vault/deed.txt' }] },
+    { op: 'mkdir', path: 'Archive/Vault/New' },
+    { op: 'move', kind: 'file', from: 'Archive/Vault/deed.txt', to: 'deed.txt' },
+  ]) await expect(ask(w.member, request), JSON.stringify(request)).rejects.toThrow('outside the folder');
+  // The storage tidies each level, so `Archive /Vault` would be Vault there: refused as written, for everyone.
+  for (const who of [w.member, w.human]) {
+    await expect(ask(who, { op: 'mkdir', path: 'Archive /Vault/New' })).rejects.toThrow('is not a valid path');
+    await expect(ask(who, { op: 'move', kind: 'file', from: 'a.txt', to: 'Archive/ Vault/a.txt' })).rejects.toThrow('is not a valid path');
+  }
+  // A folder made here and not yet at the storage is "only here" to someone who does not see
+  // the folder inside it that the storage already has.
+  const shed = await w.human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Shed' });
+  const safe = (await w.land(w.upsert('Safe', 'Shed/Safe', 'folder'))).entity;
+  w.restrict(safe.entityId);
+  const here = async (who: typeof w.human) => (await who.invoke<{ here: boolean }>('drive/folder-contents', { folderId: shed.id })).here;
+  expect(await here(w.human)).toBe(false);
+  expect(await here(w.member)).toBe(true);
+  // Moving Archive is not deleting it, and the owner sees Vault.
+  expect(await ask(w.member, { op: 'mkdir', path: 'Archive/Other' })).toMatchObject({ id: ROOT_FOLDER_ID });
+  expect(await ask(w.human, { op: 'mkdir', path: 'Archive/Vault/New' })).toMatchObject({ id: ROOT_FOLDER_ID });
 });
 
 it('bounds an S3 change request by the folder it was made in', async () => {
