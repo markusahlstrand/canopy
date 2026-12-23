@@ -13,6 +13,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   type driveOperations,
@@ -130,7 +131,7 @@ type AutomationOp =
 
 export const automationHandlers = {
   'drive/set-file-category': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string | null }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
     if (input.expectedVersionId !== undefined && input.expectedVersionId !== file.current_version_id) {
@@ -161,14 +162,14 @@ export const automationHandlers = {
   },
 
   'drive/delete-flow': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     if (input.deliveries !== false) ctx.sql.exec('DELETE FROM drive_flow_deliveries WHERE flow_id = ?', [input.id]);
     ctx.sql.exec('DELETE FROM drive_flows WHERE id = ?', [input.id]);
     return { ok: true as const };
   },
 
   'drive/flow-deliveries': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const where: string[] = [], args: string[] = [];
     if (input.flowId) { where.push('d.flow_id = ?'); args.push(input.flowId); }
     if (input.state) { where.push('d.state = ?'); args.push(input.state); }
@@ -182,19 +183,19 @@ export const automationHandlers = {
   },
 
   'drive/legacy-flows': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     return { flows: flowRows(ctx).map(legacyFrom) };
   },
 
   'drive/automation-pending': async (ctx) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const queued = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_automation_queue')[0]?.n ?? 0;
     const legacyFlows = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_flows')[0]?.n ?? 0;
     return { queued, legacyFlows };
   },
 
   'drive/automation-claim': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const rows = ctx.sql.query<{ seq: number; file_id: string; version_id: string | null; trigger: 'arrived' | 'classified'; actor: string | null }>(
       'SELECT seq, file_id, version_id, trigger, actor FROM drive_automation_queue ORDER BY seq LIMIT ?', [input.limit ?? 25],
     );
@@ -202,21 +203,21 @@ export const automationHandlers = {
   },
 
   'drive/automation-ack': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const n = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_automation_queue WHERE seq <= ?', [input.upTo])[0]?.n ?? 0;
     ctx.sql.exec('DELETE FROM drive_automation_queue WHERE seq <= ?', [input.upTo]);
     return { dropped: n };
   },
 
   'drive/file-facts': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     const facts = factsOf(ctx, input.fileId);
     if (!facts) throw substratError('not_found', `file not found: ${input.fileId}`);
     return facts;
   },
 
   'drive/flow-candidates': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const limit = input.limit ?? 100;
     const rows = ctx.sql.query<FactsRow>(
       `${FACTS_SQL} WHERE f.state = 'live' AND v.id IS NOT NULL AND (? IS NULL OR v.created_at > ?) AND f.id > ?
@@ -228,7 +229,7 @@ export const automationHandlers = {
   },
 
   'drive/record-flow-delivery': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.manage));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
     const key = [input.flowId, input.fileId, input.versionId];
     const prior = ctx.sql.query<DeliveryRow>('SELECT * FROM drive_flow_deliveries WHERE flow_id = ? AND file_id = ? AND version_id = ?', key)[0];
     const previous = prior?.state ?? 'none';
@@ -250,7 +251,7 @@ export const automationHandlers = {
   },
 
   'drive/record-file-origin': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string }>('SELECT state FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
     if (input.release) {

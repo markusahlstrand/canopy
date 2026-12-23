@@ -25,6 +25,7 @@ import { DRIVE_PERM } from './manifest.js';
 import { putWrite, readWrite } from './source-send.js';
 import { sendUnsent } from './source-writes.js';
 import type { driveOperations, FolderRefresh } from '../spec/model.js';
+import { driveCheck } from './access.js';
 
 /** How long a check stays fresh when the worker names no throttle of its own. */
 export const DEFAULT_REFRESH_THROTTLE_MS = 60_000;
@@ -107,7 +108,7 @@ function finish(ctx: OperationContext, folderId: string, error: string | null, c
 
 export const folderRefreshHandlers = {
   'drive/request-folder-refresh': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const path = folderPath(ctx, input.folderId);
     const provider = hasSource(ctx);
     if (!provider) return { decision: 'unsupported' as const, provider: null, refresh: null };
@@ -128,7 +129,7 @@ export const folderRefreshHandlers = {
   },
 
   'drive/settle-folder-refresh': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, folderRef(input.folderId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));
     const path = folderPath(ctx, input.folderId);
     const row = rowOf(ctx, input.folderId);
     // Only a request still open: a connector that answered for the folder said more than a poll can.

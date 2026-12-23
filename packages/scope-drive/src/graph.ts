@@ -34,6 +34,7 @@ import { distinctPeople, holdersReadable, humanProof, identifierInfo, ownership,
 import { addressBook } from './address-book.js';
 import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
+import { driveCheck, fileReader } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
@@ -51,19 +52,8 @@ export type ClaimRow = {
   valid_time: string | null; ingest_time: string; status: GraphClaim['status']; decided_by: string | null; decided_at: string | null;
 };
 
-/** Whether the caller may read a file, asked once per file per call. */
-export function readability(ctx: OperationContext) {
-  const known = new Map<string, boolean>();
-  return async (fileId: string): Promise<boolean> => {
-    let ok = known.get(fileId);
-    if (ok === undefined) {
-      const live = ctx.sql.query<{ n: number }>("SELECT 1 AS n FROM drive_files WHERE id = ? AND state = 'live'", [fileId]).length > 0;
-      ok = live && (await ctx.check(DRIVE_PERM.read, fileRef(fileId))).allowed;
-      known.set(fileId, ok);
-    }
-    return ok;
-  };
-}
+/** Whether the caller may read a live file, asked once per file per call: the drive's own check (`access.ts`). */
+export const readability = fileReader;
 
 const entityOf = (row: EntityRow): GraphEntity => ({ id: row.id, type: row.type, name: row.name, status: row.status });
 
@@ -368,7 +358,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       : { kind: 'value', valueKind: row.object_kind as ValueKind, value: row.object_value!, display: display(row.object_kind, row.object_value!) };
     if (!subject || !object) continue;
     if (mode && !writable.has(row.file_id))
-      writable.set(row.file_id, (await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed);
+      writable.set(row.file_id, (await driveCheck(ctx, DRIVE_PERM.write, fileRef(row.file_id))).allowed);
     if (mode !== 'queue' && writable.get(row.file_id) && !heads.has(row.file_id))
       heads.set(row.file_id, headVersion(ctx, row.file_id));
     const head = heads.get(row.file_id);
@@ -405,7 +395,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const factValue = meaning ? display(row.object_kind, await factShown(ctx, row, meaning, readable)) : undefined;
     let aliases: GraphClaim['aliases'], aliasRevision: string | undefined;
     if (wordable && (row.status === 'accepted' || formerValue(row))) {
-      changesMemory ??= (await ctx.check(DRIVE_PERM.write)).allowed;
+      changesMemory ??= (await driveCheck(ctx, DRIVE_PERM.write)).allowed;
       const fact = factAliases(ctx, row);
       aliasRevision = await sha256(JSON.stringify([row.subject_id, row.predicate, employer ?? null, factKey(ctx, row), fact.map(a => a.id)]));
       aliases = [];
@@ -640,7 +630,7 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
   for (const row of rows) {
     // Earlier decisions can be reopened independently. Other edits stay atomic.
     const optional = earlierId && row.claim_id !== earlierId;
-    if (!await readable(row.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(row.file_id))).allowed) {
+    if (!await readable(row.file_id) || !(await driveCheck(ctx, DRIVE_PERM.write, fileRef(row.file_id))).allowed) {
       if (optional) continue;
       throw editConflict();
     }
@@ -759,7 +749,7 @@ async function moveIdentifier(ctx: OperationContext, fileId: string, edit: Move,
   for (const source of edit.sources) {
     if (files.has(source.fileId) || !await readable(source.fileId)) throw editConflict();
     files.add(source.fileId);
-    assertAllowed(await ctx.check(DRIVE_PERM.write,fileRef(source.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write,fileRef(source.fileId)));
     const head = headVersion(ctx,source.fileId);
     for (const item of source.claims) {
       const row = claimById(ctx,item.id);
@@ -1026,7 +1016,7 @@ async function sweepSame(ctx: OperationContext, anchor: ClaimRow, readable: (id:
     const wording = meaningKey(c.object_value ?? '');
     if (!keys.has(wording) || c.decided_by?.startsWith('reopened:') || removedClaim(ctx, c)) continue;
     if (replacements(ctx, c).length) continue;
-    if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+    if (!await readable(c.file_id) || !(await driveCheck(ctx, DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
     const safe = titleGuard(ctx, [c]);
     ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:same', decided_at=? WHERE id=?", [now, c.id]);
     setMeaning(ctx, c.id, { fact_key: key, fact_text: shownValue(ctx, fact), alias_id: keys.get(wording) ?? null,
@@ -1058,7 +1048,7 @@ function factWordings(ctx: OperationContext, row: Pick<ClaimRow, 'subject_type' 
 async function reconcileAddress(ctx: OperationContext, row: ClaimRow, book: ReturnType<typeof addressBook>,
   readable: (id:string) => Promise<boolean>) {
   if (!row.object_value || row.status !== 'suggested' || !await readable(row.file_id) ||
-      !(await ctx.check(DRIVE_PERM.write,fileRef(row.file_id))).allowed) return false;
+      !(await driveCheck(ctx, DRIVE_PERM.write,fileRef(row.file_id))).allowed) return false;
   const { spellings } = await book.group(row.object_value);
   if (spellings.length < 2) return false;
   const current: ClaimRow[] = [];
@@ -1091,7 +1081,7 @@ type GraphOp = 'drive/record-graph-suggestions' | 'drive/file-graph' | 'drive/de
 
 export const graphHandlers = {
   'drive/record-graph-suggestions': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string | null }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
     if (input.extractedBy.startsWith('manual:')) throw substratError('validation_failed', 'Reserved source marker.');
@@ -1368,15 +1358,15 @@ export const graphHandlers = {
   },
 
   'drive/file-graph': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
-    const canWrite = (await ctx.check(DRIVE_PERM.write, fileRef(input.fileId))).allowed;
+    const canWrite = (await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId))).allowed;
     return { ...await fileClaims(ctx, input.fileId, file.current_version_id), canWrite };
   },
 
   'drive/manage-address-aliases': async (ctx, {edit: input}) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const readable = readability(ctx);
     const book = addressBook(ctx, readable);
     const now = ctx.now();
@@ -1413,7 +1403,7 @@ export const graphHandlers = {
     const source = async (id: string, version: string) => {
       const c = claimById(ctx,id);
       if (!c || c.predicate !== 'address' || !c.object_value || removedClaim(ctx,c) || !await readable(c.file_id) ||
-          !(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
+          !(await driveCheck(ctx, DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
           !(c.status === 'accepted' || (c.status === 'suggested' && currentVersion(ctx,c)) ||
             (c.status === 'superseded' && c.decided_by?.startsWith('earlier:')))) throw editConflict();
       const group = await book.group(c.object_value);
@@ -1494,7 +1484,7 @@ export const graphHandlers = {
   },
 
   'drive/correct-graph-fact': async (ctx, { fileId, edit }) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(fileId)));
     const readable = readability(ctx);
     if (!await readable(fileId)) throw editConflict();
     if (edit.action === 'moveIdentifier') return moveIdentifier(ctx,fileId,edit,readable);
@@ -1539,7 +1529,7 @@ export const graphHandlers = {
         const expected = new Map(edit.replaceTitles?.map(c => [c.id, c.expected]));
         if (prior.length !== expected.size || prior.length !== (edit.replaceTitles?.length ?? 0)) throw editConflict();
         for (const c of prior) {
-          if (!(await ctx.check(DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
+          if (!(await driveCheck(ctx, DRIVE_PERM.write,fileRef(c.file_id))).allowed ||
               expected.get(c.id) !== await reviewToken(ctx, c, [], headVersion(ctx,c.file_id))) throw editConflict();
         }
         const before = new Map([row, ...prior].map(c => [c.id, titleSnapshot(ctx,c)]));
@@ -1583,7 +1573,7 @@ export const graphHandlers = {
           const otherEmployer = employerId(ctx,other);
           if (otherEmployer !== employer) continue;
           if (other.status === 'suggested' && !currentVersion(ctx, other)) continue;
-          if (await readable(other.file_id) && (await ctx.check(DRIVE_PERM.write, fileRef(other.file_id))).allowed)
+          if (await readable(other.file_id) && (await driveCheck(ctx, DRIVE_PERM.write, fileRef(other.file_id))).allowed)
             before.set(other.id, withMeaning(ctx, other));
         }
       }
@@ -1615,7 +1605,7 @@ export const graphHandlers = {
   },
 
   'drive/decide-graph-claims': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(input.fileId)));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId)));
     const file = ctx.sql.query<{ state: string; current_version_id: string }>('SELECT state, current_version_id FROM drive_files WHERE id = ?', [input.fileId])[0];
     if (!file || file.state !== 'live') throw substratError('not_found', `file not found: ${input.fileId}`);
     // Validate the entire selection before writing anything, including every extra file.
@@ -1636,8 +1626,8 @@ export const graphHandlers = {
       const source = sourceFiles?.[i] ?? input.fileId;
       let version = file.current_version_id;
       if (sourceFiles) {
-        assertAllowed(await ctx.check(DRIVE_PERM.read, fileRef(source)));
-        assertAllowed(await ctx.check(DRIVE_PERM.write, fileRef(source)));
+        assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(source)));
+        assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, fileRef(source)));
         const current = ctx.sql.query<{ current_version_id: string }>(
           "SELECT current_version_id FROM drive_files WHERE id = ? AND state = 'live'", [source],
         )[0];
@@ -1760,7 +1750,7 @@ export const graphHandlers = {
       for (const c of candidates) {
         if (c.decided_by?.startsWith('reopened:')) continue;
         if (c.predicate === 'jobTitle' && replacements(ctx,c).length) continue;
-        if (!await readable(c.file_id) || !(await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+        if (!await readable(c.file_id) || !(await driveCheck(ctx, DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
         if (earlier) {
           if (removedClaim(ctx,c) || employerId(ctx,c)) continue;
           ctx.sql.exec("UPDATE graph_claims SET status='superseded', decided_by='auto:earlier', decided_at=? WHERE id=?", [now,c.id]);
@@ -1798,7 +1788,7 @@ export const graphHandlers = {
 
   'drive/graph-suggestions': async (ctx, input) => {
     // The gate on ASKING; each claim is then gated by the file it was read from.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const limit = input.limit ?? 50;
     const readable = readability(ctx);
     const out: ClaimRow[] = [];
@@ -1838,7 +1828,7 @@ export const graphHandlers = {
   },
 
   'drive/graph-entity': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const readable = readability(ctx);
     // A merged entity answers as the one it was merged into.
     const row = canonicalEntity(ctx, input.entityId);
@@ -1925,8 +1915,8 @@ export const graphHandlers = {
 
   'drive/graph-entities': async (ctx, input) => {
     // The gate on ASKING, like suggestions; each entity is then shown only through files the caller reads.
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
-    const canMerge = (await ctx.check(DRIVE_PERM.write)).allowed;
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
+    const canMerge = (await driveCheck(ctx, DRIVE_PERM.write)).allowed;
     if (input.facts) return {
       entities: [], canMerge,
       ...await factPage(ctx, input.facts, input.afterFacts, input.limit ?? 20),
@@ -1982,7 +1972,7 @@ export const graphHandlers = {
   },
 
   'drive/remove-graph-entity': async (ctx, { entityId, expected, undo }) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     if (undo) {
       const row = ctx.sql.query('SELECT entity_id FROM graph_removals WHERE entity_id = ? AND removal_id = ? AND actor_id = ?',
         [entityId, expected, ctx.principal])[0];
@@ -2018,7 +2008,7 @@ export const graphHandlers = {
 
   'drive/merge-graph-entities': async (ctx, input) => {
     // Space-wide write: a merge moves what every document says about these entities, not one file's claims.
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const readable = readability(ctx);
     const notFound = (id: string) => substratError('not_found', `entity not found: ${id}`);
     const confirmed = async (id: string) => {
@@ -2215,7 +2205,7 @@ export const graphHandlers = {
       const { prior, matching } = currentEvidence(ctx, c, spellings);
       if (matching.length) {
         if (!prior.length && currentVersion(ctx, c) && await readable(c.file_id) &&
-            (await ctx.check(DRIVE_PERM.write, fileRef(c.file_id))).allowed && await matchState(matching, readable) === 'visible') {
+            (await driveCheck(ctx, DRIVE_PERM.write, fileRef(c.file_id))).allowed && await matchState(matching, readable) === 'visible') {
           settle(c, 'accepted', 'auto:corroborates');
           bindSettled(c);
         }

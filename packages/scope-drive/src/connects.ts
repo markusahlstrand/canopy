@@ -16,6 +16,7 @@ import {
 } from '@substrat-run/contracts';
 import { assertAllowed, requestConnectCredential, requestConnectionBind, requestConnectionUnbind, ulid, type OperationContext } from '@substrat-run/kernel';
 import { connectState, startConnectInput, type ConnectView } from '../spec/connects.js';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import type { DriveSource } from '../spec/model.js';
 
@@ -178,7 +179,7 @@ export function connectHandlers(deps: ConnectDeps) {
 
   return {
     'drive/start-connect': async (ctx: OperationContext, raw: z.input<typeof startConnectInput>) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.manage));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
       const input = startConnectInput.parse(raw);
       const message = input.kind === 'messages' && (input.sourceId || input.again || input.credential === 'stored') ? messageSource(ctx, input.sourceId, input.provider) : null;
       const file = input.kind === 'files' ? deps.sourceOf(ctx) : null;
@@ -211,7 +212,7 @@ export function connectHandlers(deps: ConnectDeps) {
     },
 
     'drive/advance-connects': async (ctx: OperationContext) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.manage));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
       const since = new Date(Date.parse(ctx.now()) - SHOWN_FOR_MS).toISOString();
       const rows = ctx.sql.query<Row>(`SELECT * FROM drive_connects WHERE owner = ? AND (state IN ${OPEN} OR updated_at >= ?) ORDER BY created_at DESC LIMIT 20`, [ctx.principal, since]);
       const connected = new Set<string>();
@@ -224,7 +225,7 @@ export function connectHandlers(deps: ConnectDeps) {
     },
 
     'drive/answer-connect-code': async (ctx: OperationContext, { id, completion }: { id: string; completion: string }) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.manage));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
       const row = own(ctx, id);
       if (row.state !== 'code') throw substratError('conflict', 'This sign-in is over. Start again.');
       bind(ctx, row, { codeCompletion: completion });
@@ -232,7 +233,7 @@ export function connectHandlers(deps: ConnectDeps) {
     },
 
     'drive/cancel-connect': async (ctx: OperationContext, { id }: { id: string }) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.manage));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
       const row = own(ctx, id);
       if (row.state === 'binding' && row.kind === 'messages') await failed(ctx, row, '');
       if (row.state === 'form' || row.state === 'code' || row.state === 'binding') end(ctx, row);
@@ -242,7 +243,7 @@ export function connectHandlers(deps: ConnectDeps) {
 
     /** Files stay, and keep their identities for the same account again. */
     'drive/disconnect-source': async (ctx: OperationContext) => {
-      assertAllowed(await ctx.check(DRIVE_PERM.manage));
+      assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
       const source = deps.sourceOf(ctx);
       endOthers(ctx, 'files', null);
       if (source) { letGo(ctx, source.connectionId); deps.clearSource(ctx); }

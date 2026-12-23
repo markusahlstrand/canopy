@@ -31,6 +31,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { driveCheck } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { copySteps, hasSteps, LISTED_PARAMS, LISTED_SQL, logActivity, logChanges, moveSteps, removeSteps, stepPlace, stepsOfMany, stepsUntouched } from './task-work.js';
 import {
@@ -100,7 +101,7 @@ export const OPEN_IN = `status IN (${OPEN_TASK_STATUSES.map(() => '?').join(', '
 /** Open first by date, undated after; the order a to-do list is read in. */
 const OPEN_ORDER = 'ORDER BY due IS NULL, due, created_at, id';
 
-export const canWrite = async (ctx: OperationContext) => (await ctx.check(DRIVE_PERM.write)).allowed;
+export const canWrite = async (ctx: OperationContext) => (await driveCheck(ctx, DRIVE_PERM.write)).allowed;
 
 export function liveTask(ctx: OperationContext, id: string): TaskRow {
   const row = ctx.sql.query<TaskRow>('SELECT * FROM drive_tasks WHERE id = ? AND deleted_at IS NULL', [id])[0];
@@ -288,7 +289,7 @@ type SchedulingOp = 'drive/list-tasks' | 'drive/create-task' | 'drive/update-tas
 
 export const schedulingHandlers = {
   'drive/list-tasks': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     if (input.listId) liveList(ctx, input.listId);
     if (input.projectId) assertProject(ctx, input.projectId);
     const parts = onList(input.listId, input.projectId);
@@ -312,7 +313,7 @@ export const schedulingHandlers = {
   },
 
   'drive/create-task': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const now = ctx.now();
     const status = input.status ?? 'needs-action';
     const due = input.due ?? null;
@@ -348,7 +349,7 @@ export const schedulingHandlers = {
   },
 
   'drive/update-task': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const before = liveTask(ctx, input.taskId);
     sameRevision(before.revision, input.revision, 'this task');
     const status = input.status ?? before.status;
@@ -411,7 +412,7 @@ export const schedulingHandlers = {
   },
 
   'drive/delete-task': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const row = liveTask(ctx, input.taskId);
     removeTask(ctx, row.id);
     if (row.parent_id) logActivity(ctx, row.parent_id, 'step-removed', { ref_id: row.id, title: row.title });
@@ -419,7 +420,7 @@ export const schedulingHandlers = {
   },
 
   'drive/update-task-settings': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     ctx.sql.exec(
       `INSERT INTO drive_task_settings (id, show_days_before, updated_at, updated_by) VALUES (1, ?, ?, ?)
        ON CONFLICT (id) DO UPDATE SET show_days_before = excluded.show_days_before, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
@@ -429,7 +430,7 @@ export const schedulingHandlers = {
   },
 
   'drive/create-task-list': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     // Projects' lists do not count against the space's own; every list counts against what one read returns.
     if (listCount(ctx, true) >= LIST_LIMIT || listCount(ctx) >= ALL_LISTS_LIMIT) {
       throw substratError('validation_failed', `a space keeps at most ${LIST_LIMIT} lists`);
@@ -447,7 +448,7 @@ export const schedulingHandlers = {
   },
 
   'drive/update-task-list': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const before = liveList(ctx, input.listId);
     sameRevision(before.revision, input.revision, 'this list');
     if (before.project_id && input.kind && input.kind !== before.kind) throw substratError('conflict', 'a project’s list of things to buy stays a shopping list');
@@ -467,7 +468,7 @@ export const schedulingHandlers = {
   },
 
   'drive/delete-task-list': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const row = liveList(ctx, input.listId);
     if (row.project_id) throw substratError('conflict', 'this is a project’s list of things to buy: it goes when the project does, and stays as a list then');
     const now = ctx.now();
@@ -480,7 +481,7 @@ export const schedulingHandlers = {
   },
 
   'drive/list-suggestions': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const list = liveList(ctx, input.listId);
     if (list.kind !== 'shopping') return { suggestions: [], known: [] };
     const read = purchasesOn(ctx, list.id);
@@ -491,7 +492,7 @@ export const schedulingHandlers = {
   },
 
   'drive/snooze-suggestion': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const list = liveList(ctx, input.listId);
     const key = itemKey(input.key);
     if (!key) throw substratError('validation_failed', 'name the item to hold back');
@@ -509,7 +510,7 @@ export const schedulingHandlers = {
   },
 
   'drive/calendar': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.read));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     // All-day rows are local dates with an inclusive end: they overlap [from, to) when they
     // start before `to` and end on or after `from`.
     const allDay = ctx.sql.query<EventRow>(
@@ -535,7 +536,7 @@ export const schedulingHandlers = {
   },
 
   'drive/create-event': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const now = ctx.now();
     const row: EventRow = {
       id: ulid(), title: input.title, notes: input.notes ?? '', location: input.location ?? '',
@@ -553,7 +554,7 @@ export const schedulingHandlers = {
   },
 
   'drive/update-event': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const before = liveEvent(ctx, input.eventId);
     sameRevision(before.revision, input.revision, 'this event');
     const allDay = input.allDay ?? before.all_day === 1;
@@ -578,7 +579,7 @@ export const schedulingHandlers = {
   },
 
   'drive/delete-event': async (ctx, input) => {
-    assertAllowed(await ctx.check(DRIVE_PERM.write));
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const row = liveEvent(ctx, input.eventId);
     ctx.sql.exec('UPDATE drive_events SET deleted_at = ?, updated_at = ?, updated_by = ?, revision = revision + 1 WHERE id = ?',
       [ctx.now(), ctx.now(), ctx.principal, row.id]);

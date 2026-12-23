@@ -1,8 +1,8 @@
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
-import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { type OperationHandler } from '@substrat-run/kernel';
 import type { driveOperations } from '../spec/model.js';
 import { DRIVE_PERM } from './manifest.js';
-import { ROOT_FOLDER_ID } from './migrations.js';
+import { driveCheck, fileRef, hiddenFolders, outside, readableFolders as readable } from './access.js';
 
 type Ops = typeof driveOperations;
 type Recent = HandlerOutput<Ops['drive/list-recent']>['entries'][number];
@@ -18,34 +18,10 @@ function boundary(after?: string): string[] {
   throw substratError('validation_failed', 'Invalid page cursor');
 }
 
-// A root grant covers the whole tree, just like list-subtree-files. For a
-// folder-only grant, the kernel enumerates live, checked descendants. Never
-// use the share projection here: it only records write and manage grants.
-async function readable(ctx: OperationContext) {
-  const root = await ctx.check(DRIVE_PERM.read, { entityType: 'folder', entityId: ROOT_FOLDER_ID });
-  const all = { from: '', where: '', params: [] as string[] };
-  if (root.allowed) return all;
-  const ids = new Set<string>();
-  let cursor: string | undefined;
-  do {
-    const page = await ctx.grantedEntities(DRIVE_PERM.read, 'folder', { cursor });
-    if (page.kind === 'all') return all;
-    if (page.kind === 'incomplete') { assertAllowed(root); break; }
-    for (const id of page.ids) ids.add(id);
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
-  if (!ids.size) assertAllowed(root);
-  // CROSS JOIN pins the small set of readable folders as the outer loop.
-  return {
-    from: 'json_each(?) AS visible CROSS JOIN ',
-    where: 'r.folder_id = visible.value AND ',
-    params: [JSON.stringify([...ids])],
-  };
-}
-
 export const newestHandlers = {
   'drive/list-recent': async (ctx, { after, limit = 50 }) => {
     const access = await readable(ctx);
+    const away = outside(await hiddenFolders(ctx), 'd.path');
     const cursor = boundary(after);
     const rows = ctx.sql.query<Omit<Recent, 'labels'> & { labels_json: string | null }>(
       `SELECT r.*, d.path AS folder_path, x.labels_json, c.category,
@@ -55,9 +31,9 @@ export const newestHandlers = {
          LEFT JOIN drive_file_details x ON x.file_id = r.id
          LEFT JOIN drive_file_categories c ON c.file_id = r.id
          LEFT JOIN drive_file_versions v ON v.id = r.current_version_id
-        WHERE ${access.where}r.state = 'live' ${cursor.length ? 'AND (r.updated_at, r.id) < (?, ?)' : ''}
+        WHERE ${access.where}r.state = 'live' AND ${away.sql} ${cursor.length ? 'AND (r.updated_at, r.id) < (?, ?)' : ''}
         ORDER BY r.updated_at DESC, r.id DESC LIMIT ?`,
-      [...access.params, ...cursor, limit + 1],
+      [...access.params, ...away.params, ...cursor, limit + 1],
     );
     const entries = rows.slice(0, limit).map(({ labels_json, ...file }) => ({
       ...file, labels: labels_json ? JSON.parse(labels_json) as string[] : [],
@@ -68,14 +44,15 @@ export const newestHandlers = {
 
   'drive/list-mail': async (ctx, { after, limit = 50 }) => {
     const access = await readable(ctx);
+    const away = outside(await hiddenFolders(ctx), 'd.path');
     const cursor = boundary(after);
     const rows = ctx.sql.query<Omit<Message, 'parts'>>(
       `SELECT r.message_id AS id, r.received_at, r.folder_id, d.name AS folder_name
          FROM ${access.from}drive_mail_messages r
          JOIN drive_folders d ON d.id = r.folder_id
-        WHERE ${access.where}1 ${cursor.length ? 'AND (r.received_at, r.message_id) < (?, ?)' : ''}
+        WHERE ${access.where}${away.sql} ${cursor.length ? 'AND (r.received_at, r.message_id) < (?, ?)' : ''}
         ORDER BY r.received_at DESC, r.message_id DESC LIMIT ?`,
-      [...access.params, ...cursor, limit + 1],
+      [...access.params, ...away.params, ...cursor, limit + 1],
     );
     const entries: Message[] = rows.slice(0, limit).map(row => ({ ...row, parts: [] }));
     const messages = new Map(entries.map(m => [m.id, m]));
@@ -92,7 +69,7 @@ export const newestHandlers = {
       [JSON.stringify([...messages.keys()])],
     );
     for (const { message_id, part, ...file } of parts) {
-      if ((await ctx.check(DRIVE_PERM.read, { entityType: 'file', entityId: file.file_id })).allowed) {
+      if ((await driveCheck(ctx, DRIVE_PERM.read, fileRef(file.file_id))).allowed) {
         messages.get(message_id)!.parts.push({ ...file, raw: part === 'raw' });
       }
     }
