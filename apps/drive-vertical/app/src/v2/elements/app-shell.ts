@@ -95,14 +95,14 @@ class AppShell extends LitElement {
     .frame {
       display: contents;
     }
-    /* The heading takes what it needs, search keeps to the middle, and the buttons stay whole. */
+    /* The heading has what the rest leaves: a path needs the room. Search stands with the buttons at the end. */
     .topbar {
       grid-column: 2;
       position: sticky;
       top: 0;
       z-index: 9;
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(10rem, 20rem) minmax(max-content, 1fr);
+      grid-template-columns: minmax(0, 1fr) clamp(10rem, 22vw, 19rem) max-content;
       align-items: center;
       gap: 14px;
       box-sizing: border-box;

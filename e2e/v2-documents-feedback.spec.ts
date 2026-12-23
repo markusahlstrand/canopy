@@ -102,7 +102,7 @@ test.describe('Notifications in the corner', () => {
 });
 
 test.describe('The way up', () => {
-  test('is before the name, with the nearest folder written out and the rest in a menu', async ({ page }) => {
+  test('is before the name, with the folders that fit written out in one style and the first ones in a menu', async ({ page }) => {
     await mockDrive(page, deep);
     await open(page, 'e');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Photos');
@@ -119,10 +119,19 @@ test.describe('The way up', () => {
       await expect(crumbs(page)).toBeHidden();
     } else {
       expect(row!.x + row!.width).toBeLessThanOrEqual(heading!.x);
-      await expect(crumbs(page).getByRole('link')).toHaveText(['Winter storm']);
+      await expect(crumbs(page).getByRole('link')).toHaveText(['Insurance', 'Claims', 'Winter storm']);
+      const style = (el: Element) => (({ fontSize, fontFamily, fontWeight }) => [fontSize, fontFamily, fontWeight].join())(getComputedStyle(el));
+      expect(await crumbs(page).getByRole('link').first().evaluate(style)).toBe(await page.getByRole('heading', { level: 1 }).evaluate(style));
       await crumbs(page).getByRole('button', { name: 'Folders above' }).click();
-      await expect(page.getByRole('menuitem')).toHaveText(['Documents', 'Home', 'Household', 'Insurance', 'Claims']);
+      await expect(page.getByRole('menuitem')).toHaveText(['Documents', 'Home', 'Household']);
       await page.keyboard.press('Escape');
+      // More room, more of it written out; and the other way.
+      const size = page.viewportSize()!;
+      await page.setViewportSize({ width: 1900, height: size.height });
+      await expect(crumbs(page).getByRole('link')).toHaveText(['Documents', 'Home', 'Household', 'Insurance', 'Claims', 'Winter storm']);
+      await page.setViewportSize({ width: 960, height: size.height });
+      await expect(crumbs(page).getByRole('link')).toHaveText(['Winter storm']);
+      await page.setViewportSize(size);
     }
     await up.click();
     await expect(page).toHaveURL(/folder=d$/);

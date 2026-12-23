@@ -1,5 +1,5 @@
-import { useEffect, type ReactNode } from 'react';
-import { ArrowLeft } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { reads, useRead, type Space } from '../data';
 import { recall, remember } from './known';
@@ -42,11 +42,35 @@ function Walk({
   );
 }
 
+/**
+ * How many of the first levels do not fit and go into the menu. Written out they keep their whole names, so
+ * it is counted: one more goes until the line holds, and with more room it starts over.
+ */
+function useFolded(most: number, names: string) {
+  const line = useRef<HTMLElement>(null);
+  const [{ folded, room }, set] = useState({ folded: 0, room: 0 });
+  useLayoutEffect(() => set((was) => ({ ...was, folded: 0 })), [names]);
+  useLayoutEffect(() => {
+    const el = line.current;
+    if (el?.clientWidth && folded < most && el.scrollWidth > el.clientWidth) set((was) => ({ ...was, folded: was.folded + 1 }));
+  }, [folded, most, names, room]);
+  useLayoutEffect(() => {
+    // The bar and not the line itself, which is as wide as what is in it.
+    const bar = line.current?.closest('.bar-heading');
+    if (!bar) return;
+    const observer = new ResizeObserver(() => set((was) => (was.room === bar.clientWidth ? was : { folded: 0, room: bar.clientWidth })));
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
+  return [line, Math.min(folded, most)] as const;
+}
+
+const Then = () => <ChevronRight className="then" size={18} aria-hidden />;
 function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
-  // The nearest folder is written out and the rest is in a menu: they share a line with the name.
+  // The step up and the folder right above are always written out; the first ones go into a menu when there is no room.
   // While what is right above is not known yet, there is only the menu.
-  const above = whole ? levels.slice(0, -1) : levels;
-  const nearest = whole ? levels[levels.length - 1]! : null;
+  const [line, folded] = useFolded(whole ? levels.length - 1 : 0, levels.map((level) => level.name).join('/'));
+  const inMenu = whole ? levels.slice(0, folded) : levels;
   // While the folder above is not known, the step up is to the nearest one that is.
   const up = levels[levels.length - 1]!;
   return (
@@ -55,25 +79,28 @@ function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
         <ArrowLeft size={18} aria-hidden />
         <span>{up.name}</span>
       </Link>
-      <nav aria-label="Breadcrumb">
+      <nav aria-label="Breadcrumb" ref={line}>
         <ol>
-          {above.length > 0 && (
+          {inMenu.length > 0 && (
             <li>
               <Menu
-                items={above.map(({ name, href }) => ({ value: href, label: name }))}
+                items={inMenu.map(({ name, href }) => ({ value: href, label: name }))}
                 appearance="plain"
                 placement="bottom-start"
                 onSelect={(href) => navigate(href)}
               >
                 …<span className="sr-only">Folders above</span>
               </Menu>
+              <Then />
             </li>
           )}
-          {nearest && (
-            <li>
-              <Link href={nearest.href}>{nearest.name}</Link>
-            </li>
-          )}
+          {whole &&
+            levels.slice(folded).map(({ name, href }) => (
+              <li key={href}>
+                <Link href={href}>{name}</Link>
+                <Then />
+              </li>
+            ))}
         </ol>
       </nav>
     </div>
@@ -81,7 +108,7 @@ function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
 }
 
 /**
- * The way up: one step, the nearest folder, and a menu of what is above it. `upTo` is the nearest folder
+ * The way up: one step, and the folders above as they are nested, the first of them in a menu when there is no room. `upTo` is the nearest folder
  * above what is shown: null at the top of a space, and absent while that is not known yet.
  */
 export function Path({ space, upTo }: { space: Space; upTo?: string | null }) {
