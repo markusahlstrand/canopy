@@ -431,6 +431,9 @@ function withListed(ctx: OperationContext, page: Page<FileRow>) {
 }
 
 /** Who may see or answer a change: whoever may see or change what it is about, or the folder a new one goes in. */
+/** The folder a changed file or folder is in now, here. */
+const holderOf = (ctx: OperationContext, change: Pick<SourceChange, 'entityId' | 'kind' | 'parentId'>) =>
+  (change.entityId && ctx.sql.query<{ id: string }>(change.kind === 'file' ? 'SELECT folder_id AS id FROM drive_files WHERE id = ?' : 'SELECT parent_id AS id FROM drive_folders WHERE id = ?', [change.entityId])[0]?.id) || ROOT_FOLDER_ID;
 const changedRef = (change: Pick<SourceChange, 'entityId' | 'kind' | 'parentId'>) =>
   change.entityId === null ? folderRef(change.parentId) : change.kind === 'file' ? fileRef(change.entityId) : folderRef(change.entityId);
 
@@ -1301,8 +1304,11 @@ const operations = {
       if (!(await readable(changedRef(change)))) continue;
       // A reason may name what is in the folder it is in, or in the one it was to go to.
       const to = !change.toParentId || (await readable(folderRef(change.toParentId)));
-      const told = to && (await readable(folderRef(change.parentId)));
-      changes.push(told ? change : { ...change, toParentId: to ? change.toParentId : null, error: change.error && 'The storage did not make this change.', taken: false });
+      const from = await readable(folderRef(change.parentId)), told = to && from;
+      // A hidden origin is named by a folder the caller reads: where it was going, or where it is now
+      // (a readable file or folder sits in a readable folder, since restricted folders do not nest).
+      const parentId = from ? change.parentId : to && change.toParentId ? change.toParentId : holderOf(ctx, change);
+      changes.push(told ? change : { ...change, parentId, toParentId: to ? change.toParentId : null, error: change.error && 'The storage did not make this change.', taken: false });
     }
     return { changes };
   },

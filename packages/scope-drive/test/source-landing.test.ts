@@ -40,7 +40,10 @@ async function world() {
   /** Make a folder one only the space's owners see, as the migration's column records it (nobody can through the drive yet). */
   const restrict = (folderId: string) => (host as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...a: string[]): unknown } } })
     .scopeDbFor(t, s).prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(folderId);
-  return { land, upsert, bytes, stub, human, member, connect, emitted, lastPayload, restrict };
+  /** Put a file somewhere here without asking the storage, as a change that outlived its move leaves it. */
+  const placeHere = (fileId: string, folderId: string) => (host as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...a: string[]): unknown } } })
+    .scopeDbFor(t, s).prepare('UPDATE drive_files SET folder_id = ? WHERE id = ?').run(folderId, fileId);
+  return { land, upsert, bytes, stub, human, member, connect, emitted, lastPayload, restrict, placeHere };
 }
 
 it('keeps item and version identity on redelivery and appends changed content', async () => {
@@ -382,6 +385,16 @@ it('keeps an S3 change request from a folder only owners see, and from paths the
   const changes = async (who: typeof w.human) => JSON.stringify(await who.invoke('drive/source-changes', {}));
   expect(await changes(w.human)).toContain('Strongroom');
   for (const secret of [cellar.entityId, 'Cellar', 'Strongroom']) expect(await changes(w.member)).not.toContain(secret);
+  // A move out of a hidden folder, whose file has left it since: listed without naming where it came from.
+  const attic = (await w.land(w.upsert('Attic', 'Attic', 'folder'))).entity;
+  const note = (await w.land(w.upsert('Attic/note.txt', 'Attic/note.txt'))).entity;
+  w.restrict(attic.entityId);
+  await w.human.invoke('drive/move-file', { fileId: note.entityId, folderId: ROOT_FOLDER_ID });
+  w.placeHere(note.entityId, ROOT_FOLDER_ID);
+  const moved = JSON.stringify(await w.member.invoke('drive/source-changes', {}));
+  expect(moved).toContain(note.entityId);
+  expect(moved).not.toContain(attic.entityId);
+  expect(await changes(w.human)).toContain(attic.entityId);
   // Moving Archive is not deleting it, and the owner sees Vault.
   expect(await ask(w.member, { op: 'mkdir', path: 'Archive/Other' })).toMatchObject({ id: ROOT_FOLDER_ID });
   expect(await ask(w.human, { op: 'mkdir', path: 'Archive/Vault/New' })).toMatchObject({ id: ROOT_FOLDER_ID });
