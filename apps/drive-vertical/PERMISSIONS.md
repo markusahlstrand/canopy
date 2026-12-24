@@ -146,6 +146,7 @@ shapes.
 | `drive/graph-entity` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/graph-suggestions` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/keep-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/keep-viewer` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/land-message-changes` | `drive:land-messages` | the scope | `@canopy/scope-drive` |
 | `drive/land-source-change` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/legacy-flows` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -235,6 +236,7 @@ shapes.
 | `drive/update-task` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-task-list` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/update-task-settings` | `drive:write` | the scope | `@canopy/scope-drive` |
+| `drive/use-viewer` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/vote-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 
 ## 7. Not covered by this artifact

@@ -2640,7 +2640,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'}, http: {method: 'PUT', path: '/plugins'},
   },
   'drive/keep-viewer': {
-    summary: 'Install or update a viewer whose code is an attachment of the install', permission: 'drive:read',
+    summary: 'Install or update a viewer whose code is an attachment of the install', permission: 'drive:write',
     // The id is the caller's, since the bytes are stored on it before there is a row.
     input: z.object({ id: z.string().min(1).max(50), manifest: installedPluginManifest, codeRef: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/), acceptCapabilities: installedPluginManifest.shape.capabilities, provenance: pluginProvenance.optional(), expectedRevision: z.string().nullable() }), output: storedPlugin,
     emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'},
