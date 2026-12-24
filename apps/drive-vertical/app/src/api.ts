@@ -856,7 +856,8 @@ export async function uploadFile(folderId: string, file: File, selectedSite: str
     const detail =
       problem && typeof problem === 'object' && 'detail' in problem
         ? String((problem as { detail: unknown }).detail)
-        : res.statusText;
+        : // Refused by something in front of Canopy, in no words of its own.
+          res.status === 413 ? 'The file is too large to upload.' : res.statusText || `Canopy did not take the file and gave no reason (${res.status}). Try again.`;
     throw new ApiError(res.status, detail);
   }
   return (await res.json()) as DriveFile;

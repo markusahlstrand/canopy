@@ -308,6 +308,7 @@ section.documents {
   flex: 1;
 }
 .documents .documents-table .item-name a,
+.documents .documents-table .item-name .pending-file,
 .documents .documents-table .item-name .folder-name {
   display: flex;
   align-items: center;
@@ -315,6 +316,10 @@ section.documents {
   padding-block: 7px;
   color: inherit;
   text-decoration: none;
+}
+/* On its way: in its place, and quieter until it is there. */
+.documents .documents-table .item-name .pending-file {
+  color: var(--wa-color-text-quiet);
 }
 .documents .documents-table .item-name a:hover strong,
 .documents .documents-table .item-name .folder-name:hover strong {
@@ -348,6 +353,7 @@ section.documents {
     padding-inline: var(--wa-space-2xs);
   }
   .documents .documents-table .item-name a,
+  .documents .documents-table .item-name .pending-file,
   .documents .documents-table .item-name .folder-name {
     gap: var(--wa-space-xs);
   }
@@ -566,4 +572,8 @@ section.documents {
   display: flex;
   flex-wrap: wrap;
   gap: 0 var(--wa-space-xs);
+}
+/* The reason has a line of its own, so that it never squeezes the name. */
+.documents .upload-row [role='alert'] {
+  flex: 1 0 100%;
 }

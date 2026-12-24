@@ -1,4 +1,7 @@
 import { HTTPException } from 'hono/http-exception';
+import { MAX_UPLOAD, MAX_UPLOAD_BYTES } from './upload-size.js';
+
+export { MAX_UPLOAD_BYTES };
 
 /**
  * The largest upload this vertical accepts, and why there is a number at all.
@@ -11,7 +14,6 @@ import { HTTPException } from 'hono/http-exception';
  * video in. 25 MB is a document store's honest ceiling; raising it is a decision about
  * isolate memory, not a config tweak.
  */
-export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 /**
  * Read the body, refusing anything past the cap — WITHOUT trusting `content-length`.
@@ -21,7 +23,7 @@ export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
  * lie, and a cap that a lying header defeats is not a cap. So the read is bounded too,
  * and stops the moment the accumulated length passes the limit rather than after.
  */
-export async function readBounded(req: Request, limit = MAX_UPLOAD_BYTES, refusal = `upload exceeds ${limit} bytes`): Promise<Uint8Array> {
+export async function readBounded(req: Request, limit = MAX_UPLOAD_BYTES, refusal = `A file may be up to ${MAX_UPLOAD}.`): Promise<Uint8Array> {
   const declared = Number(req.headers.get('content-length') ?? '');
   if (Number.isFinite(declared) && declared > limit) {
     throw new HTTPException(413, { message: refusal });

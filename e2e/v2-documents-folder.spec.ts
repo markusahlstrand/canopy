@@ -282,6 +282,46 @@ test.describe('Uploads', () => {
     await expect.poll(() => log.uploads.filter((n) => n === 'bad.txt').length).toBe(2);
   });
 
+  test('a file that is too large is not sent, and one refused without a reason says so', async ({ page }, info) => {
+    const log = await mockDrive(page);
+    // As the network in front of Canopy answers: a page of its own, and no words in the status line.
+    await page.route('**/api/folders/*/content?name=Silent.txt*', (r) => r.fulfill({ status: 413, contentType: 'text/html', body: '<html></html>' }));
+    let go = () => {};
+    const wait = new Promise<void>((resolve) => (go = resolve));
+    await page.route('**/api/folders/*/content?name=Slow.mp4*', async (r) => {
+      await wait;
+      await r.fallback();
+    });
+    await open(page);
+    await expect(page.locator('.dropzone')).toBeAttached();
+    await page.evaluate(() => {
+      const large = new File(['x'], 'Film.mp4', { type: 'video/mp4' });
+      Object.defineProperty(large, 'size', { value: 1_050_000_000 });
+      const data = new DataTransfer();
+      const files = [large, new File(['x'], 'Silent.txt'), new File(['x'], 'Slow.mp4', { type: 'video/mp4' })];
+      Object.defineProperty(data, 'items', { value: files.map((file) => ({ kind: 'file', getAsFile: () => file })) });
+      Object.defineProperty(data, 'types', { value: ['Files'] });
+      document.querySelector('.dropzone')!.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: data }));
+    });
+    // While it is on its way its icon stands before its name, as for any other file.
+    const row = page.locator('.pending-file').filter({ hasText: 'Slow.mp4' });
+    const icon = (await row.locator('svg').boundingBox())!;
+    const name = (await row.getByText('Slow.mp4').boundingBox())!;
+    expect(icon.x + icon.width).toBeLessThanOrEqual(name.x);
+    expect(Math.abs(icon.y + icon.height / 2 - (name.y + name.height / 2))).toBeLessThan(6);
+    await shot(page, info, 'upload-pending');
+    go();
+    const panel = page.getByRole('region', { name: 'Uploads' });
+    await expect(panel.getByRole('status')).toHaveText('1 of 3 uploaded · 2 failed');
+    await expect(panel.getByText('It is 1001 MB, and a file may be up to 25 MB.')).toBeVisible();
+    await expect(panel.getByText('The file is too large to upload.')).toBeVisible();
+    await shot(page, info, 'upload-too-large');
+    // Only what may go another time is sent again.
+    await panel.getByRole('button', { name: 'Retry failed uploads' }).click();
+    await expect(panel.getByRole('status')).toHaveText('0 of 1 uploaded · 1 failed');
+    expect(log.uploads).toEqual(['Slow.mp4']);
+  });
+
   test('where uploads are not allowed the drag says so and nothing is sent', async ({ page }, info) => {
     const log = await mockDrive(page, { writable: false });
     await open(page);
