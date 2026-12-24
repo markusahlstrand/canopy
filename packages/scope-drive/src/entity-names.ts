@@ -8,13 +8,13 @@
  *
  * The table does not say where a name was read. This works it out instead: a name is the
  * reader's when a person wrote it on a contact card, when the entity was made from a document
- * they can read, or when such a document about the entity has the name in its text (then shown
- * as that document spells it).
- * Otherwise the entity is told of without a name. For a reader nothing is hidden from, and for
- * an entity no hidden document speaks of, the name is simply the name.
+ * they can read or before any hidden document was there, or when a document they can read about
+ * the entity has the name in its text (then shown as that document spells it).
+ * Otherwise the entity is told of without a name. For a reader nothing is hidden from, the name
+ * is simply the name.
  */
 import type { OperationContext } from '@substrat-run/kernel';
-import { filesOutside, hiddenFolders, type HiddenFolder } from './access.js';
+import { fileRef, filesOutside, hiddenFolders, isHidden, reader, type HiddenFolder } from './access.js';
 import { nameKey, type EntityType, type GraphEntity } from '../spec/model.js';
 
 export type NamedEntity = { id: string; type: EntityType; name: string; name_key: string; status: 'suggested' | 'accepted' };
@@ -46,6 +46,7 @@ export function spelledIn(text: string, name: string, key: string): string | nul
 
 export function entityNames(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>) {
   let hidden: Promise<HiddenFolder[]> | undefined;
+  const open = reader(ctx);
   const known = new Map<string, Promise<string | null>>();
   const texts = new Map<string, string>();
   const textOf = (blob: string) => {
@@ -57,27 +58,41 @@ export function entityNames(ctx: OperationContext, readable: (fileId: string) =>
     return text;
   };
 
+  /** When the first file hidden from the caller had content: nothing hidden can have named what is older. */
+  let since: string | null | undefined;
+  const hiddenSince = (away: readonly HiddenFolder[]) => {
+    if (since === undefined) {
+      const seen = filesOutside(away, 'v.file_id');
+      since = ctx.sql.query<{ at: string | null }>(`SELECT min(v.created_at) AS at FROM drive_file_versions v WHERE NOT (${seen.sql})`, seen.params)[0]?.at ?? null;
+    }
+    return since;
+  };
+
+  /**
+   * That no hidden document speaks of the entity now proves nothing: one may have named it and been
+   * read again since. So a name is told only for something that shows it is the caller's to know.
+   */
   async function find(row: NamedEntity, about: string): Promise<string | null> {
     const away = await (hidden ??= hiddenFolders(ctx));
     if (!away.length) return row.name;
-    const naming = "((c.subject_type = 'entity' AND c.subject_id = ?) OR c.object_entity_id = ?)";
-    const seen = filesOutside(away, 'c.file_id');
-    // No hidden document speaks of it, so none can have named it.
-    if (!ctx.sql.query(`SELECT 1 FROM graph_claims c WHERE ${naming} AND NOT (${seen.sql}) LIMIT 1`, [about, about, ...seen.params]).length) return row.name;
     // What a person wrote on a card is the space's.
     if (ctx.sql.query('SELECT 1 FROM drive_contacts WHERE id = ? AND name = ?', [about, row.name]).length) return row.name;
-    // Read or typed together with the entity itself, so this document is where the name is from. Two
-    // documents read in the same instant cannot be told apart: a hidden one there settles nothing.
-    const first = ctx.sql.query<{ at: string }>('SELECT created_at AS at FROM graph_entities WHERE id = ?', [row.id])[0]?.at ?? '';
-    const shared = ctx.sql.query(`SELECT 1 FROM graph_claims c WHERE ${naming} AND c.ingest_time = ? AND NOT (${seen.sql}) LIMIT 1`, [about, about, first, ...seen.params]).length > 0;
-    const rows = ctx.sql.query<{ file_id: string; blob_ref: string | null; quote: string | null; ingest_time: string }>(
-      `SELECT c.file_id, v.blob_ref, c.quote, c.ingest_time
-        FROM graph_claims c LEFT JOIN drive_file_versions v ON v.id = c.version_id
-        WHERE ${naming} AND c.status <> 'rejected' AND ${seen.sql} ORDER BY c.ingest_time DESC, c.id`, [about, about, ...seen.params]);
+    const first = ctx.sql.query<{ at: string }>('SELECT created_at AS at FROM graph_entities WHERE id = ?', [row.id])[0]?.at;
+    const from = hiddenSince(away);
+    if (first && (from === null || first < from)) return row.name;
+    const rows = ctx.sql.query<{ file_id: string; path: string; blob_ref: string | null; quote: string | null; ingest_time: string; status: string }>(
+      `SELECT c.file_id, d.path, v.blob_ref, c.quote, c.ingest_time, c.status
+        FROM graph_claims c JOIN drive_files f ON f.id = c.file_id JOIN drive_folders d ON d.id = f.folder_id
+          LEFT JOIN drive_file_versions v ON v.id = c.version_id
+        WHERE (c.subject_type = 'entity' AND c.subject_id = ?) OR c.object_entity_id = ? ORDER BY c.ingest_time DESC, c.id`, [about, about]);
+    // Read or typed together with the entity itself, so this document is where the name is from: also
+    // one since put in the trash, or whose statement was rejected. Two documents read in the same
+    // instant cannot be told apart, so a hidden one there settles nothing.
+    const origin = rows.filter((c) => c.ingest_time === first);
+    if (!origin.some((c) => isHidden(away, c.path))) for (const c of origin) if (await open(fileRef(c.file_id))) return row.name;
     const documents = new Set<string>();
     for (const c of rows) {
-      if (!(await readable(c.file_id))) continue;
-      if (!shared && c.ingest_time === first) return row.name;
+      if (c.status === 'rejected' || !(await readable(c.file_id))) continue;
       const quoted = c.quote && spelledIn(c.quote, row.name, row.name_key);
       if (quoted) return quoted;
       if (c.blob_ref && documents.size < DOCUMENTS_MAX) documents.add(c.blob_ref);

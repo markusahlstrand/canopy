@@ -77,6 +77,13 @@ const removedClaim = (ctx: OperationContext, row: ClaimRow) =>
   (row.subject_type === 'entity' && removed(ctx, row.subject_id)) || (!!row.object_entity_id && removed(ctx, row.object_entity_id));
 export const visibleClaim = `${retained()} AND (${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
 
+/**
+ * A document that no longer says anything about an entity, kept because the entity was made and
+ * named from it (`entity-names.ts`). It states nothing, so it is in no profile, list or count.
+ */
+const NAMED_HERE = 'read:name';
+const states = `COALESCE(decided_by, '') <> '${NAMED_HERE}'`;
+
 /** Whether anything still said about an entity comes from a live file the caller can read. */
 export async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
   const files = ctx.sql.query<{ file_id: string }>(
@@ -117,7 +124,7 @@ async function factPage(ctx: OperationContext, kind: 'entity' | 'document', curs
   // Before the budget: how much of it a page used, and that it ran out, are told to the caller.
   const away = filesOutside(await hiddenFolders(ctx), 'file_id');
   const rows = ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested' AND ${retained()} AND ${away.sql}
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested' AND ${states} AND ${retained()} AND ${away.sql}
       ORDER BY subject_id, id LIMIT ? OFFSET ?`, [kind, subject, id, ...away.params, budget + 1, skipped * budget],
   );
   const readable = readability(ctx);
@@ -510,6 +517,12 @@ async function fileClaims(ctx: OperationContext, fileId: string, currentVersion:
  * A merged one stays: it is where an old link lands, and its name is an alias of the one kept.
  */
 function pruneEntities(ctx: OperationContext): void {
+  // Having named it does not keep an entity nothing else is said of.
+  ctx.sql.exec(`DELETE FROM graph_claims WHERE decided_by = ? AND EXISTS (SELECT 1 FROM graph_entities e WHERE e.id = graph_claims.object_entity_id
+      AND e.status = 'suggested' AND NOT EXISTS (SELECT 1 FROM graph_entities m WHERE m.merged_into = e.id)
+      AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id)
+      AND NOT EXISTS (SELECT 1 FROM graph_claims c WHERE ((c.subject_type = 'entity' AND c.subject_id = e.id) OR c.object_entity_id = e.id) AND COALESCE(c.decided_by, '') <> ?))`,
+  [NAMED_HERE, NAMED_HERE]);
   ctx.sql.exec(`DELETE FROM graph_entities WHERE status = 'suggested'
     AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = graph_entities.id)
     AND NOT EXISTS (SELECT 1 FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = graph_entities.id)
@@ -1095,6 +1108,12 @@ export const graphHandlers = {
     // version replaces its own. Decisions stay either way.
     ctx.sql.exec("UPDATE graph_claims SET status = 'superseded', decided_at = ? WHERE file_id = ? AND status = 'suggested' AND version_id <> ?",
       [now, input.fileId, input.versionId]);
+    // What an entity was named from stays on record, as a mention that states nothing.
+    ctx.sql.exec(`UPDATE graph_claims SET predicate = 'mentions', status = 'superseded', quote = NULL, confidence = NULL, decided_by = ?, decided_at = ?
+      WHERE id IN (SELECT min(c.id) FROM graph_claims c JOIN graph_entities e ON c.object_entity_id IN (e.id, e.merged_into) AND e.created_at = c.ingest_time
+        WHERE c.file_id = ? AND c.version_id = ? AND c.subject_type = 'document' AND c.status = 'suggested'
+          AND COALESCE(c.decided_by, '') NOT LIKE 'reopened:%' AND ${retained('c.')} GROUP BY e.id)`,
+    [NAMED_HERE, now, input.fileId, input.versionId]);
     // Hidden suggestions cannot be rebuilt while their endpoint is removed. Preserve them for undo.
     ctx.sql.exec(`DELETE FROM graph_claims WHERE file_id = ? AND version_id = ? AND status = 'suggested'
       AND COALESCE(decided_by,'') NOT LIKE 'reopened:%' AND ${retained()}`, [input.fileId, input.versionId]);
@@ -1855,7 +1874,7 @@ export const graphHandlers = {
     // Profile values and their evidence must not be truncated at the connection walk's edge limit.
     const rows = input.profile ? ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND ${retained()} AND NOT (predicate = 'mentions' AND status = 'suggested')
+        AND ${retained()} AND ${states} AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [id, id],
     ) : touching(id, ['suggested', 'accepted']);
     for (const c of rows) if (await readable(c.file_id)) claims.push(c);
@@ -2013,7 +2032,7 @@ export const graphHandlers = {
     const claims: ClaimRow[] = [];
     for (const c of ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND ${retained()} AND NOT (predicate = 'mentions' AND status = 'suggested')
+        AND ${retained()} AND ${states} AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [entityId, entityId])) if (await readable(c.file_id)) claims.push(c);
     if (expected !== await removalToken(entity, claims)) throw editConflict();
     const undoId = ulid();
@@ -2258,7 +2277,7 @@ export const graphHandlers = {
     // What is hidden moved too, but is not counted for one who may not know of it.
     const count = async (rows: Iterable<ClaimRow>) => {
       let n = 0;
-      for (const row of rows) if (await told(row)) n++;
+      for (const row of rows) if (row.decided_by !== NAMED_HERE && await told(row)) n++;
       return n;
     };
     return { entity: await names.entityOf(kept), merged: merging.size, moved: await count(moving), superseded: await count(settled) };

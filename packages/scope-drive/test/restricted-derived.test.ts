@@ -338,6 +338,134 @@ describe('what an entity is called', () => {
   });
 });
 
+/** The name is kept when what gave it is gone, so what is left has to show whose name it is (#571's review). */
+describe('a name whose source is gone', () => {
+  const provider = (ref: string): [string, string, { ref: string }] => ['document', 'provider', { ref }];
+  const seenAs = async (id: string) => Promise.all(without.map(async (reader) => (await profile(reader, id)).entity.name));
+
+  /** A hidden file names a company, and a visible one, calling it something else, joins it by email. */
+  async function joined(n: number) {
+    const email = `join${n}@open.example`, name = `Tresor${n} Holdings`;
+    const secret = await write(bank, `join-hidden-${n}.txt`, name), bill = await write(open, `join-open-${n}.txt`, `Bill ${n}`);
+    await read(secret, [['a', 'Organization', name]], [['a', 'email', email]]);
+    await read(bill, [['a', 'Organization', `Bill ${n} Ltd`]], [provider('a'), ['a', 'email', email]]);
+    const id = entityId(name);
+    expect(await seenAs(id)).toEqual(['Unnamed organization', 'Unnamed organization']);
+    return { id, secret, name };
+  }
+  const stillKept = async ({ id, name }: { id: string; name: string }) => {
+    expect(await seenAs(id)).toEqual(['Unnamed organization', 'Unnamed organization']);
+    for (const reader of without) {
+      expect(await find(reader, name)).toEqual([]);
+      expect(JSON.stringify(await listed(reader, { limit: 500 }))).not.toContain(name);
+    }
+    expect((await profile('owner', id)).entity.name).toBe(name);
+  };
+
+  it('is still not told after the hidden file is read again without it', async () => {
+    const at = await joined(1);
+    await read(at.secret, [], []);
+    await stillKept(at);
+    // What it was made from is on record, and said to nobody.
+    expect((await call<{ claims: GraphClaim[] }>('owner', 'drive/file-graph', { fileId: at.secret.id })).claims).toEqual([]);
+    const told = JSON.stringify([await profile('owner', at.id), await listed('owner', { facts: 'document' })]);
+    expect(told).not.toContain(at.secret.id);
+    // One read again before that was kept has nothing left: still not told.
+    db().prepare('DELETE FROM graph_claims WHERE file_id = ?').run(at.secret.id);
+    await stillKept(at);
+  });
+
+  it('nor after what it said is rejected, or it is replaced or put in the trash', async () => {
+    const rejected = await joined(2);
+    const { claims } = await call<{ claims: GraphClaim[] }>('owner', 'drive/file-graph', { fileId: rejected.secret.id });
+    await call('owner', 'drive/decide-graph-claims', { fileId: rejected.secret.id, claimIds: claims.map((c) => c.id), expected: claims.map((c) => c.reviewToken), decision: 'reject' });
+    await stillKept(rejected);
+
+    const replaced = await joined(3);
+    const next = await write(bank, 'join-hidden-3.txt', 'nothing now');
+    expect(next.id).toBe(replaced.secret.id);
+    await read(next, [], []);
+    await stillKept(replaced);
+
+    const trashed = await joined(4);
+    await call('owner', 'drive/trash-file', { fileId: trashed.secret.id });
+    await stillKept(trashed);
+  });
+
+  it('is told as before when only visible files ever named it', async () => {
+    // The names are not in the documents' text, so only where they are from can tell.
+    const named = async (n: number) => {
+      const file = await write(open, `named-${n}.txt`, 'a scan'), other = await write(open, `other-${n}.txt`, 'a scan');
+      await read(file, [['a', 'Organization', `Linden${n} Office`]], [provider('a'), ['a', 'email', `n${n}@linden.example`]]);
+      await read(other, [['a', 'Organization', `L${n}`]], [provider('a'), ['a', 'email', `n${n}@linden.example`]]);
+      return { file, other, id: entityId(`Linden${n} Office`), name: `Linden${n} Office` };
+    };
+    const kept = async ({ id, name }: { id: string; name: string }) => {
+      expect(await seenAs(id)).toEqual([name, name]);
+      for (const reader of without) expect((await find(reader, name)).map((m) => m.name)).toEqual([name]);
+    };
+    const again = await named(1);
+    await read(again.file, [['a', 'Organization', again.name]], [provider('a'), ['a', 'email', 'n1@linden.example']]);
+    await kept(again);
+
+    const rejected = await named(2);
+    const { claims } = await call<{ claims: GraphClaim[] }>('owner', 'drive/file-graph', { fileId: rejected.file.id });
+    await call('owner', 'drive/decide-graph-claims', { fileId: rejected.file.id, claimIds: claims.map((c) => c.id), expected: claims.map((c) => c.reviewToken), decision: 'reject' });
+    await kept(rejected);
+
+    const trashed = await named(3);
+    await call('owner', 'drive/trash-file', { fileId: trashed.file.id });
+    await kept(trashed);
+
+    const newer = await named(4);
+    const next = await write(open, 'named-4.txt', 'another scan');
+    await read(next, [], []);
+    await kept(newer);
+  });
+
+  it('is told when no file hidden now was there yet to give it', async () => {
+    const early = await write(open, 'early.txt', 'a scan'), other = await write(open, 'early-other.txt', 'a scan');
+    await read(early, [['a', 'Organization', 'Maple Office']], [provider('a'), ['a', 'email', 'm@maple.example']]);
+    await read(other, [['a', 'Organization', 'M']], [provider('a'), ['a', 'email', 'm@maple.example']]);
+    const id = entityId('Maple Office');
+    // Read again without it, the file is still where the name is from.
+    await read(early, [], []);
+    expect(await seenAs(id)).toEqual(['Maple Office', 'Maple Office']);
+    // Unless that was before this was kept: then nothing left says so.
+    db().prepare('DELETE FROM graph_claims WHERE file_id = ?').run(early.id);
+    expect(await seenAs(id)).toEqual(['Unnamed organization', 'Unnamed organization']);
+    db().prepare("UPDATE graph_entities SET created_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+    expect(await seenAs(id)).toEqual(['Maple Office', 'Maple Office']);
+  });
+
+  it('what is kept of it is not counted when two are merged', async () => {
+    const file = await write(open, 'count.txt', 'a scan'), other = await write(open, 'count-other.txt', 'a scan'), third = await write(open, 'count-third.txt', 'a scan');
+    const email: [string, string, string] = ['a', 'email', 'c@count.example'];
+    await read(file, [['a', 'Organization', 'Count Office']], [provider('a'), email]);
+    await read(other, [['a', 'Organization', 'C']], [provider('a'), email]);
+    await read(third, [['a', 'Organization', 'Tally Office']], [provider('a')]);
+    await read(file, [], []);
+    const id = entityId('Count Office');
+    const said = db().prepare("SELECT count(*) AS n FROM graph_claims WHERE (subject_id = ? OR object_entity_id = ?) AND file_id = ?");
+    expect(said.get(id, id, file.id)).toEqual({ n: 1 });
+    const { n } = said.get(id, id, other.id) as { n: number };
+    const merged = await call<{ moved: number; superseded: number }>('owner', 'drive/merge-graph-entities', { entityId: entityId('Tally Office'), mergeIds: [id] });
+    expect(merged).toMatchObject({ moved: n, superseded: 0 });
+    // And it still tells whose name the merged one's is.
+    for (const reader of without) expect((await find(reader, 'Count Office')).map((m) => m.id)).toEqual([entityId('Tally Office')]);
+  });
+
+  it('an entity nothing is said of any more goes, whatever named it', async () => {
+    const file = await write(open, 'gone.txt', 'a scan');
+    const entities: [string, string, string][] = [['a', 'Organization', 'Gone Office']];
+    await read(file, entities, [provider('a')]);
+    await read(file, entities, [provider('a')]);
+    const id = entityId('Gone Office');
+    await read(file, [], []);
+    expect(db().prepare('SELECT 1 FROM graph_entities WHERE id = ?').get(id)).toBeUndefined();
+  });
+});
+
 describe('contacts', () => {
   it('a card for someone only hidden files know is made as for a stranger', async () => {
     const zera = entityId('Zerafina Quill');
