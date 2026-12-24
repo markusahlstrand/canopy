@@ -16,6 +16,9 @@ function SandboxInstance({plugin,file,onSave,onRetry}:SandboxProps & {onRetry:()
  const [error,setError]=useState<string|null>(null),[blocked,setBlocked]=useState(false),[dirty,setDirty]=useState(false),[savingFile,setSavingFile]=useState(false);
  useUnsavedDraft(dirty);
  const manifest=pluginManifest(plugin),hosts=manifest.capabilities.filter(cap=>cap.kind==='net:fetch').flatMap(cap=>cap.hosts??[]);
+
+ // What it asks for, and also what it was given: a viewer may have been added without leave to save.
+ const mayWrite=(plugin.granted_capabilities ? JSON.parse(plugin.granted_capabilities) as {kind:string}[] : manifest.capabilities).some(cap=>cap.kind==='item:write') && manifest.capabilities.some(cap=>cap.kind==='item:write');
  useEffect(()=>{
   retired.current=false;const abort=new AbortController();abortRef.current=abort;let ready=false,saving=false;
   let timer=window.setTimeout(()=>setError('Plugin did not start. Choose the built-in preview or retry.'),15000);
@@ -23,12 +26,12 @@ function SandboxInstance({plugin,file,onSave,onRetry}:SandboxProps & {onRetry:()
   const reply=(value:unknown)=>{if(!retired.current)frame.current?.contentWindow?.postMessage(value,'*');};
   const receive=async(event:MessageEvent)=>{
    if(retired.current || event.origin!=='null' || event.source!==frame.current?.contentWindow || !event.data?.canopyPlugin)return;
-   if(event.data.type==='dirty' && saveRef.current && manifest.capabilities.some(cap=>cap.kind==='item:write'))setDirty(true);
+   if(event.data.type==='dirty' && saveRef.current && mayWrite)setDirty(true);
    if(event.data.type==='rendered'){clearTimeout(timer);return;}
    if(event.data.type==='error'){clearTimeout(timer);setError(String(event.data.data).slice(0,500));return;}
    if(event.data.type==='action' && event.data.data?.action==='clean' && !saving){setDirty(false);return;}
    if(event.data.type==='action' && event.data.data?.action==='save' && !saving){
-    if(!saveRef.current || !manifest.capabilities.some(cap=>cap.kind==='item:write')){reply({type:'canopy:save-result',ok:false,error:'This file is read-only.'});return;}
+    if(!saveRef.current || !mayWrite){reply({type:'canopy:save-result',ok:false,error:'This file is read-only.'});return;}
     const text=event.data.data.data?.content;
     if(typeof text!=='string' || new TextEncoder().encode(text).length>200000){reply({type:'canopy:save-result',ok:false,error:'Text exceeds the 200 KB save limit.'});return;}
     saving=true;setSavingFile(true);
@@ -44,7 +47,7 @@ function SandboxInstance({plugin,file,onSave,onRetry}:SandboxProps & {onRetry:()
     const loaded=await pluginSource(plugin.id,plugin.updated_at);
     let bytes=new ArrayBuffer(0);
     if(file){const response=await checkedApiFetch(versionContentUrl(file.id,file.versionId),{signal:abort.signal});if(!response.ok)throw Error('Could not load this file version.');bytes=await response.arrayBuffer();if(bytes.byteLength>20000000)throw Error('Plugin previews support files up to 20 MB.');}
-    if(!abort.signal.aborted && !retired.current)frame.current?.contentWindow?.postMessage({type:'render',source:loaded.source,file:file?{name:file.name,mime:file.mime,bytes,writable:!!saveRef.current && manifest.capabilities.some(cap=>cap.kind==='item:write')}:undefined},'*',[bytes]);
+    if(!abort.signal.aborted && !retired.current)frame.current?.contentWindow?.postMessage({type:'render',source:loaded.source,file:file?{name:file.name,mime:file.mime,bytes,writable:!!saveRef.current && mayWrite}:undefined},'*',[bytes]);
    }catch(error){if(!abort.signal.aborted){clearTimeout(timer);setError(error instanceof Error?error.message:String(error));}}
   };
   window.addEventListener('message',receive);

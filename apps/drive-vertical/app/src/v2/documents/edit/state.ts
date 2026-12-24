@@ -1,0 +1,41 @@
+import { useSyncExternalStore } from 'react';
+import { editableTextMime, isLockedName } from '../../../../../src/editable-text';
+import { TEXT_EDIT_LIMIT } from '../../../api';
+import type { File, FileVersion } from '../../api.generated';
+import { reads, useRead, type Space } from '../../data';
+import { abilities } from '../abilities';
+
+/** Is it text that can be written here? A character takes four bytes at most, so a larger file is never one. */
+export const isEditable = (file: { name: string }, version: { source: string; mime: string; size?: number | null } | null | undefined) =>
+  version?.source === 'blob' && !isLockedName(file.name) && editableTextMime(version.mime, file.name) && (version.size ?? 0) <= TEXT_EDIT_LIMIT * 4;
+
+/** The same, and the person and the space's source allow it. Nothing until the source has said. */
+export function useMayEdit(space: Space, file: File, version: FileVersion | null, canWrite: boolean) {
+  const source = useRead(space, reads.getSource());
+  if (!canWrite || !isEditable(file, version)) return false;
+  if (!source.data && !source.error) return undefined;
+  return abilities({ known: !source.error && !!source.data, canWrite, connection: source.data?.source ?? null }).edit;
+}
+
+/** What is changed in a viewer of one's own is known to its frame only. */
+export const mayDiscard = () => !document.querySelector('.viewer.own[data-changed]') || window.confirm('Discard what you have changed and not saved?');
+
+// The documents whose text is open for writing. Asked for in the header, and shown where the preview is.
+const open = new Set<string>();
+const hearing = new Set<() => void>();
+const keyOf = (space: Space, id: string) => space.site.slug + ' ' + id;
+export function setEditing(space: Space, id: string, on: boolean) {
+  const key = keyOf(space, id);
+  if (open.has(key) === on) return;
+  if (on) open.add(key);
+  else open.delete(key);
+  hearing.forEach((tell) => tell());
+}
+export const useEditing = (space: Space, id: string) =>
+  useSyncExternalStore(
+    (tell) => {
+      hearing.add(tell);
+      return () => hearing.delete(tell);
+    },
+    () => open.has(keyOf(space, id)),
+  );

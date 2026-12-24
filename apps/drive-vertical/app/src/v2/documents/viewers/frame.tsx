@@ -3,6 +3,10 @@ import { checkedApiFetch, viewerCode } from '../../../api';
 import { pluginDocument } from '../../../sandbox-document';
 import { Loading } from '../../ui';
 import { useActive } from '../../data';
+import { useLeaveWarning } from '../../unsaved';
+import { ConflictNotice } from '../edit/conflict';
+import { useSaveText } from '../edit/save';
+import '../edit/edit.css';
 import type { OwnViewer } from './own';
 import type { ViewerProps } from './types';
 import './frame.css';
@@ -52,11 +56,36 @@ export default function OwnFrame(props: Props) {
  * handed the bytes of this one file and the quote to mark. It may fetch from the addresses it asked for and was
  * given, and nowhere else; that it leads itself away is stopped by the page's own policy (index.html) and ends it.
  */
-function Frame({ viewer, file, space, url, mark, fail }: Props & { fail: (why: string) => void }) {
+function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail: (why: string) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const loads = useRef(0);
   const [drawn, setDrawn] = useState(false);
   const ended = useRef(false);
+  const [changed, setChanged] = useState(false);
+  const [sending, send] = useState(false);
+  const saver = useSaveText(space, file.id);
+  const may = saving === 'asking' ? undefined : saving;
+  const latest = useRef({ saving: may, saver });
+  latest.current = { saving: may, saver };
+  /** What the next save is made on top of. */
+  const base = useRef(file.versionId);
+  useLeaveWarning(changed);
+  const changing = (now: boolean) => {
+    setChanged(now);
+    latest.current.saving?.changing(now);
+  };
+  const answer = (error?: string) => frame.current?.contentWindow?.postMessage({ type: 'canopy:save-result', ok: !error, error }, '*');
+  const write = async (text: string, over = base.current) => {
+    send(true);
+    const id = await latest.current.saver.save(text, over);
+    send(false);
+    if (id) {
+      base.current = id;
+      latest.current.saving?.saved(id);
+      changing(false);
+    }
+    answer(id ? undefined : 'It was not saved.');
+  };
   const end = (why: string) => {
     if (ended.current) return;
     ended.current = true;
@@ -74,6 +103,16 @@ function Frame({ viewer, file, space, url, mark, fail }: Props & { fail: (why: s
         clearTimeout(timer);
         return setDrawn(true);
       }
+      if (event.data.type === 'dirty' && latest.current.saving) return changing(true);
+      if (event.data.type === 'action') {
+        const { action, data } = event.data.data ?? {};
+        if (action === 'clean') return changing(false);
+        if (action !== 'save') return;
+        if (!latest.current.saving) return answer('This file is read-only here.');
+        if (typeof data?.content !== 'string') return answer('Only text can be saved.');
+        changing(true);
+        return void write(data.content);
+      }
       if (event.data.type !== 'ready' || ready) return;
       ready = true;
       clearTimeout(timer);
@@ -89,7 +128,7 @@ function Frame({ viewer, file, space, url, mark, fail }: Props & { fail: (why: s
         if (bytes.byteLength > LARGEST) return end('files over 20 MB are more than a viewer of your own is given');
         timer = setTimeout(() => end('it did not finish'), SLOW);
         frame.current?.contentWindow?.postMessage(
-          { type: 'render', source, mark, dark: document.documentElement.classList.contains('wa-dark'), file: { name: file.name, mime: file.mime, bytes, writable: false } },
+          { type: 'render', source, mark, dark: document.documentElement.classList.contains('wa-dark'), file: { name: file.name, mime: file.mime, bytes, writable: !!latest.current.saving } },
           '*',
           [bytes],
         );
@@ -100,12 +139,31 @@ function Frame({ viewer, file, space, url, mark, fail }: Props & { fail: (why: s
     addEventListener('message', hear);
     return () => {
       gone.abort();
+      latest.current.saving?.changing(false);
       clearTimeout(timer);
       removeEventListener('message', hear);
     };
   }, []);
+  const { conflict } = saver;
   return (
-    <div className="viewer own" aria-busy={!drawn}>
+    <>
+    {saver.error && (
+      <p className="edit-trouble" role="alert">
+        Not saved. {saver.error}
+      </p>
+    )}
+    {conflict && (
+      <ConflictNotice
+        conflict={conflict}
+        busy={sending}
+        onMine={() => void write(conflict.mine, conflict.theirs.id)}
+        onTheirs={() => {
+          saver.settle();
+          changing(false);
+        }}
+      />
+    )}
+    <div className="viewer own" aria-busy={!drawn || sending} data-changed={changed || undefined}>
       <iframe
         ref={frame}
         title={`${file.name} in ${viewer.title}`}
@@ -123,5 +181,6 @@ function Frame({ viewer, file, space, url, mark, fail }: Props & { fail: (why: s
         </div>
       )}
     </div>
+    </>
   );
 }

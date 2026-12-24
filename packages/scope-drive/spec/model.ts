@@ -2646,8 +2646,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'},
   },
   'drive/use-viewer': {
-    summary: 'Choose the kinds of file an installed viewer is always used for', permission: 'drive:read',
-    input: z.object({ id: z.string(), kinds: z.array(fileKind).max(100) }), output: z.object({ id: z.string(), kinds: z.array(z.string()) }),
+    summary: 'Choose the kinds of file an installed viewer is always used for, and whether it may save them', permission: 'drive:read',
+    input: z.object({ id: z.string(), kinds: z.array(fileKind).max(100), /** Only for one that asks to. Left out, it stays as it was. */ maySave: z.boolean().optional() }), output: z.object({ id: z.string(), kinds: z.array(z.string()) }),
     emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'}, http: {method: 'PUT', path: '/plugins/{id}/kinds'},
   },
   'drive/toggle-plugin': {

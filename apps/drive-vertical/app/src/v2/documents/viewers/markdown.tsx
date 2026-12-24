@@ -9,7 +9,7 @@ import './markdown.css';
 
 const WAYS = ['Formatted', 'Source'] as const;
 
-function Formatted({ text, mark }: { text: string; mark?: string }) {
+export function Formatted({ text, mark }: { text: string; mark?: string }) {
   const page = useRef<HTMLDivElement>(null);
   const [settings, body] = frontMatter(text);
   useLayoutEffect(() => {

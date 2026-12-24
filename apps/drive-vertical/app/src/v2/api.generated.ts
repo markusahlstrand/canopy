@@ -1195,11 +1195,11 @@ export interface DriveClient {
   updateTaskSettings(input: { showDaysBefore: number }): Promise<{ showDaysBefore: number }>;
 
   /**
-   * Choose the kinds of file an installed viewer is always used for
+   * Choose the kinds of file an installed viewer is always used for, and whether it may save them
    *
    * `PUT /plugins/{id}/kinds` — `drive/use-viewer`
    */
-  useViewer(input: { id: string; kinds: string[] }): Promise<{ id: string; kinds: string[] }>;
+  useViewer(input: { id: string; kinds: string[]; maySave?: boolean }): Promise<{ id: string; kinds: string[] }>;
 
   /**
    * See more or less of what a conversation is about: its channel, who wrote, or just this one

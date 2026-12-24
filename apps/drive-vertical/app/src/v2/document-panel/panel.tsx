@@ -7,6 +7,9 @@ import { reads, useRead, useReads, type Space } from '../data';
 import type { File, FileVersion } from '../api.generated';
 import { Loading } from '../loading';
 import { navigate, useLocation } from '../route';
+import { EditButton } from '../documents/edit/button';
+import { Newest } from '../documents/edit/newest';
+import { useEditing } from '../documents/edit/state';
 import { Preview } from '../documents/preview';
 import { UnsavedText, useUnsavedText } from '../documents/drafts';
 import { DownloadLink, FileMenu, Segments, SIDES, type Props as FileProps, type Side } from '../documents/file';
@@ -64,17 +67,25 @@ function Versions({
   wanted,
   quote,
   read,
+  canWrite,
+  newest,
+  setNewest,
 }: {
   space: Space;
   loaded: Loaded;
   wanted?: string;
   quote?: string;
   read: boolean;
+  canWrite: boolean;
+  /** The newest was asked for, whichever is `wanted`. */
+  newest: boolean;
+  setNewest: (on: boolean) => void;
 }) {
   const current = loaded.version;
-  const [newest, setNewest] = useState(false);
+  const editing = useEditing(space, loaded.file.id);
   if (!current) return <p className="doc-message">No stored content available.</p>;
-  if (!wanted || wanted === current.id || newest)
+  // A newer version may arrive, or be made, while this one is being written.
+  if (!wanted || wanted === current.id || newest || editing)
     return (
       <>
         {newest && wanted && wanted !== current.id && (
@@ -85,7 +96,7 @@ function Versions({
             </wa-button>
           </p>
         )}
-        <Preview key={current.id} space={space} file={loaded.file} version={current} mark={quote} />
+        <Newest key={loaded.file.id} space={space} file={loaded.file} version={current} canWrite={canWrite} mark={quote} onStay={() => wanted && setNewest(true)} />
       </>
     );
   return <Earlier space={space} loaded={loaded} wanted={wanted} quote={quote} read={read} newer={() => setNewest(true)} />;
@@ -213,6 +224,8 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
         : view;
   if (now !== view) setView(now);
   const { tab, seen } = now;
+  const [newestOf, setNewestOf] = useState('');
+  const newest = newestOf === key + ' ' + from;
   const { error, loading } = read;
   const data = read.data?.file ? read.data : undefined;
   const file = data?.file;
@@ -247,6 +260,9 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
             </h2>
           </div>
           <div className="doc-window">
+            {data && (!target.versionId || target.versionId === data.version?.id || newest) && (
+              <EditButton space={space} {...data} canWrite={data.canWrite && !error} onEdit={() => pick('Preview')} />
+            )}
             {data && <DownloadLink space={space} {...data} />}
             {data && <FileMenu space={space} {...data} canWrite={data.canWrite && !error} />}
             <button
@@ -342,6 +358,9 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
                     wanted={target.versionId}
                     quote={quote}
                     read={!!target.claimId}
+                    canWrite={data.canWrite && !error}
+                    newest={newest}
+                    setNewest={(on) => setNewestOf(on ? key + ' ' + from : '')}
                   />
                 </>
               )}

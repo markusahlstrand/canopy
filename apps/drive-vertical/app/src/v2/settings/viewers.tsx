@@ -3,7 +3,7 @@ import { Blocks, Plus, Trash2 } from 'lucide-react';
 import { fetched } from '../../updated';
 import type { SectionProps } from '../data';
 import { BUILT_IN, viewerFor } from '../documents/viewers';
-import { always, removeViewer, takes, useOwnViewers, type OwnViewer } from '../documents/viewers/own';
+import { always, letSave, removeViewer, takes, useOwnViewers, type OwnViewer } from '../documents/viewers/own';
 import { PageGuard } from '../page-guard';
 import { Confirm, Pending, ReadError } from '../ui';
 import { why } from './why';
@@ -56,10 +56,13 @@ export default function Viewers({ visible, current }: Pick<SectionProps, 'visibl
     }
   };
   const rows = choices(viewers);
+  /** As it was just ticked, until the space says the same. */
+  const [ticked, tick] = useState<{ id: string; on: boolean }>();
+  if (ticked && viewers.find((v) => v.id === ticked.id)?.saves === ticked.on) tick(undefined);
   return (
     <section aria-label="Viewers" className="viewers-page">
       <div className="viewers-head">
-        <p className="muted">A viewer shows one kind of file. Those you add work in all your spaces, and each is shut in: it is given the file you open, and nothing else.</p>
+        <p className="muted">A viewer shows one kind of file. Those you add work in all your spaces, and each is shut in: it is given the file you open, and nothing else. It can change that file only if you let it.</p>
         <wa-button variant="brand" size="small" onClick={() => add(true)}>
           <Plus slot="start" size={16} aria-hidden />
           Add a viewer
@@ -106,6 +109,16 @@ export default function Viewers({ visible, current }: Pick<SectionProps, 'visibl
                     {v.hosts.length ? `May fetch from ${v.hosts.join(', ')}` : 'Has no network'} · {v.everyone ? `For everyone in ${v.space.site.name}` : `Kept in ${v.space.site.name}`}
                     {v.row.source_ref && ` · From ${v.row.source_ref}`}
                   </small>
+                  {v.asksToSave && (
+                    <label className="may-save">
+                      <input type="checkbox" checked={ticked?.id === v.id ? ticked.on : v.saves} disabled={busy} onChange={(e) => {
+                        const on = e.currentTarget.checked;
+                        tick({ id: v.id, on });
+                        void work(() => letSave(v, on)).then((done) => done || tick(undefined));
+                      }} />
+                      <span>May save the text files you open with it</span>
+                    </label>
+                  )}
                 </div>
                 <wa-button size="small" appearance="plain" title="Remove" disabled={busy} onClick={() => remove(v)}>
                   <Trash2 size={18} aria-hidden />

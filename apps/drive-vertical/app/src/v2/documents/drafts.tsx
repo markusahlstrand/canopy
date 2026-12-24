@@ -6,6 +6,8 @@ type Fields = {
   details: { description: string; labels: string; revision: number };
   pin: string;
   comment: { body: string; key: string; pending?: boolean; error?: string };
+  /** The file's own text, the version it was made from, and what that said. */
+  text: { body: string; base: string; was: string };
 };
 function identity(value: Fields[keyof Fields] | undefined) {
   return typeof value === 'object' && 'key' in value ? value.key : value;
@@ -54,15 +56,32 @@ export function useFileDraft<K extends keyof Fields>(space: Space, id: string, f
   return [value, change] as const;
 }
 
+/** The text of a file as it is being written. The editor says when it is no more, so nothing here compares. */
+export function useTextDraft(space: Space, id: string) {
+  const { values, set } = useContext(Context)!;
+  const key = JSON.stringify([space.site.slug, id, 'text']);
+  const change = (next: Fields['text'] | undefined) =>
+    set((previous) => {
+      if (!next && !previous.has(key)) return previous;
+      const updated = new Map(previous);
+      if (next) updated.set(key, next);
+      else updated.delete(key);
+      return updated;
+    });
+  return [values.get(key) as Fields['text'] | undefined, change] as const;
+}
+
 /** Is there text typed about this file that was never saved? For one that is asked about after the page it was typed on has gone. */
 export function useHasUnsavedText() {
   const store = useContext(Context);
   return (space: Space, id: string) =>
-    (['comment', 'details', 'pin'] as const).some((field) => {
+    (['text', 'comment', 'details', 'pin'] as const).some((field) => {
       const value = store?.values.get(JSON.stringify([space.site.slug, id, field])) as
         | { body?: string; description?: string; labels?: string }
         | string
         | undefined;
+      // An emptied text is a change like any other.
+      if (field === 'text') return !!value;
       return typeof value === 'string' ? !!value.trim() : !!(value?.body?.trim() || value?.description?.trim() || value?.labels?.trim());
     });
 }
@@ -73,6 +92,7 @@ export function useUnsavedText(space: Space, id: string) {
   const of = <K extends keyof Fields>(field: K) => store?.values.get(key(field)) as Fields[K] | undefined;
   const details = of('details');
   const texts = [
+    { label: 'Text', text: of('text')?.body },
     { label: 'Comment', text: of('comment')?.body },
     { label: 'Description', text: details?.description },
     { label: 'Labels', text: details?.labels },
@@ -81,7 +101,7 @@ export function useUnsavedText(space: Space, id: string) {
   const discard = () =>
     store?.set((previous) => {
       const next = new Map(previous);
-      for (const field of ['comment', 'details', 'pin'] as const) next.delete(key(field));
+      for (const field of ['text', 'comment', 'details', 'pin'] as const) next.delete(key(field));
       return next;
     });
   return { texts, discard };

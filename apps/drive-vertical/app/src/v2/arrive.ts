@@ -42,7 +42,8 @@ const into = (site: string | null): Arrival => {
 /** Takes in whoever came by a link, before the page asks who they are: until then they may be nobody here. */
 export async function arrive(): Promise<Arrival> {
   const url = new URL(location.href);
-  const kind = (['claim', 'invite'] as const).find((k) => url.searchParams.get(k));
+  // Beside an open document `claim` is the fact it was opened from (document-panel/address.ts), and no way in.
+  const kind = (['claim', 'invite'] as const).find((k) => url.searchParams.get(k) && !(k === 'claim' && url.searchParams.has('doc')));
   const link: Link | null = kind ? { kind, token: url.searchParams.get(kind)!, site: url.searchParams.get('site') } : kept();
   if (kind) history.replaceState(history.state, '', '/');
   if (!link) return {};

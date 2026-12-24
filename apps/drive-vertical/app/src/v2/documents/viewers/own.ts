@@ -18,6 +18,10 @@ export type OwnViewer = {
   kinds: string[];
   /** Where its code may fetch from, and could send to. */
   hosts: string[];
+  /** It asks to save files as well. */
+  asksToSave: boolean;
+  /** It was given leave to. Never one for everyone: that nobody but the person can give. */
+  saves: boolean;
   row: PluginInstall;
 };
 type Named = { name: string; mime: string };
@@ -36,6 +40,8 @@ export function takes(match: readonly string[], { name, mime }: Named): boolean 
   return match.some((m) => (m.startsWith('.') ? name.toLowerCase().endsWith(m.toLowerCase()) : viewerMatches([m], { mime: type, ext: kindOf({ name, mime }) })));
 }
 
+const granted = (row: PluginInstall) => (JSON.parse(row.granted_capabilities || '[]') as { kind: string }[]).map((c) => c.kind);
+
 export function ownViewers(answers: { space: Space; plugins: PluginInstall[] }[]): OwnViewer[] {
   const found = new Map<string, OwnViewer>();
   for (const { space, plugins } of answers)
@@ -53,6 +59,8 @@ export function ownViewers(answers: { space: Space; plugins: PluginInstall[] }[]
         match: viewers.flatMap((v) => v.match),
         kinds: JSON.parse(row.used_for_json || '[]') as string[],
         hosts: manifest.capabilities.flatMap((c) => (c.kind === 'net:fetch' ? (c.hosts ?? []) : [])),
+        asksToSave: !everyone && manifest.capabilities.some((c) => c.kind === 'item:write'),
+        saves: !everyone && manifest.capabilities.some((c) => c.kind === 'item:write') && granted(row).includes('item:write'),
         row,
       };
       // Added in two spaces, it is one viewer: the newer.
@@ -88,7 +96,7 @@ export function useOwnViewers() {
   const loading = answers.some((a) => a.loading && !a.data);
   const viewers = useMemo(
     () => ownViewers(answers.flatMap((a) => (a.data?.plugins ? [{ space: a.space, plugins: a.data.plugins }] : []))),
-    [answers.map((a) => a.space.site.slug + ' ' + JSON.stringify(a.data?.plugins?.map((p) => [p.id, p.updated_at, p.enabled, p.used_for_json]))).join('\n')],
+    [answers.map((a) => a.space.site.slug + ' ' + JSON.stringify(a.data?.plugins?.map((p) => [p.id, p.updated_at, p.enabled, p.used_for_json, p.granted_capabilities]))).join('\n')],
   );
   useEffect(() => {
     // Of a space that did not answer nothing is known, so what was known stays.
@@ -114,6 +122,10 @@ export async function always(kinds: string[], viewer: OwnViewer | undefined, all
     touched.add(other.space);
   }
   for (const space of touched) space.refresh();
+}
+export async function letSave(viewer: OwnViewer, on: boolean) {
+  await setViewerKinds(viewer.id, viewer.kinds, viewer.space.site.slug, on);
+  viewer.space.refresh();
 }
 export async function removeViewer(viewer: OwnViewer) {
   await removePlugin(viewer.id, viewer.space.site.slug);

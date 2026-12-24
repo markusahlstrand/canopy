@@ -8,7 +8,7 @@ import { abilities } from './abilities';
 import { useChanges } from './changes';
 import { History } from './history';
 import { OpenWith } from './open-with';
-import { Preview } from './preview';
+import { Newest } from './edit/newest';
 import { Segments } from './segments';
 import './sections.css';
 
@@ -49,7 +49,7 @@ export function FileView(props: Props) {
     <>
     <SourceStatus {...props} />
     <div className="file-view">
-      {version ? <Preview key={version.id} {...props} version={version} /> : <p>No stored content available</p>}
+      {version ? <Newest key={props.file.id} {...props} version={version} /> : <p>No stored content available</p>}
       <div className="file-side">
         <Segments of={SIDES} on={side} onPick={show} label="Document sections" />
         <div hidden={side !== 'About'}>

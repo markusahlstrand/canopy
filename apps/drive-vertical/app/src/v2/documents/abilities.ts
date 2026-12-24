@@ -12,6 +12,8 @@ export function abilities({ known, canWrite, connection }: { known: boolean; can
     create: may && source.createFolder,
     rename: may && source.rename,
     move: may && source.move,
+    /** New content for a file that is there. */
+    edit: may && source.newVersions,
     trash: may && source.delete,
     /** Canopy's own trash takes files only; a source deletes a folder with all in it. */
     trashFolder: may && source.delete && !!connection,
