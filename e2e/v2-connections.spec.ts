@@ -187,7 +187,7 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   await expect(files(page)).toContainText('taxi-0412.pdf: a person changed this file here.');
   await expect(files(page).getByRole('link', { name: 'Receipts/2026' })).toHaveAttribute('href', '/documents?space=photos&folder=f-receipts');
   await expect(page.getByRole('link', { name: 'Open Photo archive in v1' })).toHaveAttribute('href', /\/v1\?site=photos$/);
-  await expect(region(page, 'Still only in Canopy v1')).toContainText('Categories, views, flows and email');
+  await expect(region(page, 'Still only in Canopy v1')).toContainText('Email files into the space');
   expect(await fits(page)).toBeTruthy();
   await shot(page, 'space-connected');
   await page.getByRole('link', { name: 'All spaces' }).click();

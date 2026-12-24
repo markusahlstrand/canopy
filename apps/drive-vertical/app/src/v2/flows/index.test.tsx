@@ -2,9 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { DeliveryView, FlowView } from '../../api';
 
-const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn() }));
-vi.mock('../../api', () => api);
+const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn(), getSpaceViews: vi.fn() }));
+vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), ...api }));
 vi.mock('../ui', async (original) => ({ ...(await original<typeof import('../ui')>()), PageActions: () => null }));
+import { readLocation, RouteContext } from '../route';
 import Flows from './index';
 
 const graph = (on = 'arrived') => ({
@@ -25,13 +26,18 @@ const delivery = (over: Record<string, unknown> = {}) =>
   ({ flowId: 'f1', flowName: 'File invoices', space: 'home', fileId: 'a', versionId: 'v1', fileName: 'Lease.pdf', state: 'done', detail: {}, attempts: 1, createdAt: '2026-12-01T10:00:00Z', updatedAt: '2026-12-01T10:00:00Z', ...over }) as unknown as DeliveryView;
 const owned = [{ slug: 'home', name: 'Home', a3doc: false }, { slug: 'books', name: 'Accounts', a3doc: false }];
 const space = (slug: string) => ({ site: { slug, name: slug } }) as never;
-const mount = (filter = 'All') => render(<Flows visible={[space('home'), space('books')]} filter={filter} day="2026-12-21" />);
+const mount = (filter = 'All', visible = ['home', 'books']) => render(
+  <RouteContext.Provider value={readLocation('/flows')}>
+    <Flows visible={visible.map(space)} filter={filter} day="2026-12-21" />
+  </RouteContext.Provider>,
+);
 
 beforeEach(() => {
   api.listFlows.mockResolvedValue({ flows: [flow()], spaces: owned });
   api.flowDeliveries.mockImplementation(async ({ state }: { state?: string } = {}) =>
     state === 'proposed' ? [delivery({ state: 'proposed', fileId: 'p1' }), delivery({ state: 'proposed', fileId: 'p2' })] : [delivery({ state: 'failed', fileId: 'x', fileName: 'Broken.pdf', detail: { error: 'No access' } }), delivery()],
   );
+  api.getSpaceViews.mockResolvedValue({ views: [], categories: [] });
   api.saveFlow.mockResolvedValue({});
   api.runFlow.mockResolvedValue({ started: true });
 });
@@ -58,11 +64,12 @@ it('shows recent runs with their state and why one failed', async () => {
   expect(within(card).getByText('Lease.pdf').closest('li')!.textContent).toContain('Done');
 });
 
-it('links to the flow’s approvals in Inbox, counting them, and to v1 to edit', async () => {
+it('links to the flow’s approvals in Inbox, counting them, and to its editor', async () => {
   mount();
   const card = (await screen.findByRole('heading', { name: 'File invoices' })).closest('li')!;
   expect(within(card).getByText('2 approvals waiting for you').getAttribute('href')).toBe('/inbox?flow=f1');
-  expect(within(card).getByText('Edit in v1').getAttribute('href')).toBe('/v1');
+  expect(within(card).getByRole('link', { name: /^Edit ?File invoices$/ }).getAttribute('href')).toBe('/flows/f1');
+  expect(within(card).getByRole('link', { name: /^Make a copy ?of File invoices$/ }).getAttribute('href')).toBe('/flows/new?from=f1');
 });
 
 it('switches a flow off by saving it again, whole, and reads again', async () => {
@@ -100,7 +107,7 @@ it('leaves a flow alone for someone who does not own every space it touches', as
   await screen.findByRole('heading', { name: 'File invoices' });
   expect(document.querySelector('wa-switch')!.hasAttribute('disabled')).toBe(true);
   expect(screen.getByText('Run now').closest('wa-button')!.hasAttribute('disabled')).toBe(true);
-  expect(screen.queryByText('Edit in v1')).toBeNull();
+  expect(screen.queryByRole('link', { name: /^Edit/ })).toBeNull();
   expect(screen.getByText(/Only someone who owns every space/)).toBeTruthy();
 });
 
@@ -122,14 +129,14 @@ it('says a flow is paused, and why', async () => {
 });
 
 it('narrows to the spaces the sidebar shows, and says when none match', async () => {
-  render(<Flows visible={[space('elsewhere')]} filter="Work" day="2026-12-21" />);
+  mount('Work', ['elsewhere']);
   expect(await screen.findByText('No flow touches the spaces shown.')).toBeTruthy();
 });
 
 it('says there are no flows yet', async () => {
   api.listFlows.mockResolvedValue({ flows: [], spaces: owned });
   mount();
-  expect(await screen.findByText('No flows yet. Start one in v1.')).toBeTruthy();
+  expect(await screen.findByText('No flows yet.')).toBeTruthy();
 });
 
 it('shows why the list could not be read, with a way to try again', async () => {

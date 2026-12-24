@@ -65,8 +65,8 @@
     transform: translateY(120px);
     visibility: hidden;
   }
-  /* While things are picked, the bar for them has the bottom to itself. */
-  canopy-app-shell:has(.selection-bar) .new-fab {
+  /* While things are picked, the bar for them has the bottom to itself. So has the one that saves a flow. */
+  canopy-app-shell:is(:has(.selection-bar), :has(.wrap:not([hidden]) .flow-save)) .new-fab {
     display: none;
   }
 }

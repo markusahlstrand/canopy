@@ -231,7 +231,7 @@ function InV1({ space }: { space: Space }) {
     <section aria-labelledby="space-v1" className="panel space-more">
       <h3 id="space-v1">Still only in Canopy v1</h3>
       <dl>
-        <dt>Making flows, and email</dt>
+        <dt>Email files into the space</dt>
         <dd>The space’s menu, Space settings.</dd>
       </dl>
       <p>
