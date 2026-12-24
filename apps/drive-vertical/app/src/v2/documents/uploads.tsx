@@ -2,14 +2,19 @@ import { createContext, useContext, useEffect, useRef, useState, type CSSPropert
 import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { uploadFile } from '../../api';
+import { humanSize } from '../../human-size';
+import { MAX_UPLOAD, MAX_UPLOAD_BYTES } from '../../../../src/upload-size';
 import { useLeaveWarning } from '../unsaved';
 import { useActive, type Space } from '../data';
 import { takeAsked } from '../new/target';
 import { useDocPanel } from '../document-panel/context';
 import { docs, uploadTo } from './queue';
-type Transfer = { file: File; state: string; error?: string };
+type Transfer = { file: File; state: string; error?: string; /** Sending it again would end the same way. */ final?: boolean };
 export type Connection = Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
 type Target = { space: Space; id: string; path: string; connection: Connection };
+/** The browser's own words for a lost connection say little to a person. */
+const whyNot = (e: unknown) => (e instanceof TypeError ? 'The connection was lost. Try again.' : (e instanceof Error && e.message) || 'The upload failed. Try again.');
+const tooLarge = (file: File) => `It is ${humanSize(file.size)}, and a file may be up to ${MAX_UPLOAD}.`;
 const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void }>({
   busy: false,
   send: () => {},
@@ -86,6 +91,15 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
           queue.drop(drawn[at]!);
           continue;
         }
+        // Said before anything is sent: a large file would otherwise go all the way to be refused.
+        if (row.file.size > MAX_UPLOAD_BYTES) {
+          row.state = 'Too large';
+          row.error = tooLarge(row.file);
+          row.final = true;
+          queue.drop(drawn[at]!);
+          update();
+          continue;
+        }
         row.state = 'Uploading';
         update();
         try {
@@ -105,7 +119,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
           space.saved();
           row.state = connected ? 'Uploaded · check file for send status' : 'Uploaded';
         } catch (e) {
-          row.error = e instanceof Error ? e.message : 'Upload failed';
+          row.error = whyNot(e);
           queue.drop(drawn[at]!, row.error);
           row.state = 'Failed';
         }
@@ -125,6 +139,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
   const under = useUnder();
   const done = rows.filter((r) => r.state.startsWith('Uploaded')).length;
   const failed = rows.filter((r) => r.error).length;
+  const again = rows.filter((r) => r.error && !r.final).map((r) => r.file);
   const summary = busy
     ? `Uploading ${Math.min(done + failed + 1, rows.length)} of ${rows.length}`
     : `${done} of ${rows.length} uploaded${failed ? ` · ${failed} failed` : ''}`;
@@ -172,14 +187,11 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
               </>
             ) : (
               <>
-                {!target.connection && failed > 0 && (
+                {!target.connection && again.length > 0 && (
                   <wa-button
                     size="small"
                     onClick={() =>
-                      send(
-                        target,
-                        rows.filter((r) => r.error).map((r) => r.file),
-                      )
+                      send(target, again)
                     }
                   >
                     Retry failed uploads
@@ -206,7 +218,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
                   </span>
                   {r.error && (
                     <span role="alert">
-                      {r.error} {target.connection && 'Check the stored file before trying again.'}
+                      {r.error} {target.connection && !r.final && 'Check the stored file before trying again.'}
                     </span>
                   )}
                 </div>
