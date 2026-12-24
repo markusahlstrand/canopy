@@ -117,7 +117,7 @@ beforeAll(async () => {
   db().prepare('INSERT INTO drive_mail_parts (message_id, part, file_id) VALUES (?, ?, ?)').run('mail-home', '1', homeFile.id);
   await host.runDueJobs(tenant, scope);
 
-  // What 0043 leaves is every folder ordinary; the owner's act is not available yet.
+  // What 0044 leaves is every folder ordinary; the owner's act is not available yet.
   expect(db().prepare('SELECT count(*) AS n FROM drive_folders WHERE restricted != 0').get()).toEqual({ n: 0 });
   db().prepare('UPDATE drive_folders SET restricted = 1 WHERE id IN (?, ?)').run(bank.id, vault.id);
 
@@ -446,7 +446,7 @@ const NOT_PROBED: Partial<Record<Op, string>> = Object.fromEntries([
     .map((op) => [op, 'flows and model usage: owners only (drive:manage), and every owner sees every restricted folder']),
   ...['record-person', 'forget-person', 'list-people', 'people-access'].map((op) => [op, 'the people of the space, no folder or file']),
   ...['request-space', 'archive-space', 'space-requests'].map((op) => [op, 'the space itself, owners only']),
-  ...['list-plugins', 'plugin-source', 'save-plugin', 'toggle-plugin', 'remove-plugin'].map((op) => [op, 'installed plugin code, no drive content']),
+  ...['list-plugins', 'plugin-source', 'save-plugin', 'keep-viewer', 'use-viewer', 'toggle-plugin', 'remove-plugin'].map((op) => [op, 'installed plugin code, no drive content']),
   ...['update-task-settings', 'create-task-list', 'update-task-list', 'delete-task-list', 'list-stores', 'create-store', 'update-store', 'delete-store']
     .map((op) => [op, 'task lists and stores: names a person gave them, no folder or file']),
 ].map(([op, why]) => [`drive/${op}`, why]));
