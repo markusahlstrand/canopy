@@ -2,12 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Building2, CalendarDays, ChevronDown, FileText, ListChecks, MapPin, Plus, UserRound, X, type LucideIcon } from 'lucide-react';
 import { documentFields, keptEarlier, predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import { isLockedName } from '../../../../src/editable-text';
-import { getSpaceSettings } from '../../api';
 import { inV1 } from '../../address';
 import { fileLink } from '../../file-links';
 import { betterName, betterNameSource, originalName } from '../../names';
 import { shortDate } from '../../schedule-dates';
 import { reads, useRead, type Space } from '../data';
+import { useSpaceViews } from '../space-views';
 import type { DriveClient } from '../api.generated';
 import { Corrections, EditFact, SourceActions, type Receipt } from '../memory/corrections';
 import { dateLabel, EntityLink, label } from '../memory/evidence';
@@ -507,27 +507,23 @@ function ShownName({ space, file, writable }: { space: Space; file: Props['file'
 
 function Category({ space, file, details, writable }: { space: Space; file: Props['file']; details: Details; writable: boolean }) {
   const { run, busy, status } = useWrite(space);
-  const [choices, set] = useState<Awaited<ReturnType<typeof getSpaceSettings>>['categories']>();
+  const { data } = useSpaceViews(space);
+  const [choosing, choose] = useState(false);
   const select = useRef<HTMLSelectElement>(null);
   useEffect(() => {
-    if (choices) select.current?.focus();
-  }, [choices]);
+    if (choosing) select.current?.focus();
+  }, [choosing]);
   const current = details.category?.id ?? '';
+  const known = data?.categories ?? [];
+  const save = (category: string | null) => run(['category', category], (c) => c.setFileCategory({ fileId: file.id, category }), () => choose(false));
+  if (!current && !known.length) return null;
   return (
     <Row name="Category">
-      {choices && writable ? (
-        <select
-          ref={select}
-          aria-label="Category"
-          disabled={busy}
-          value={current}
-          onChange={(e) => {
-            const category = e.target.value || null;
-            void run(['category', category], (c) => c.setFileCategory({ fileId: file.id, category }), () => set(undefined));
-          }}
-        >
+      {choosing && writable ? (
+        <select ref={select} aria-label="Category" disabled={busy} value={current} onChange={(e) => void save(e.target.value || null)}>
           <option value="">None</option>
-          {choices.map((c) => (
+          {current && !known.some((c) => c.id === current) && <option value={current}>{current}</option>}
+          {known.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
             </option>
@@ -535,15 +531,15 @@ function Category({ space, file, details, writable }: { space: Space; file: Prop
         </select>
       ) : (
         <>
-          {current || 'None'}
-          {current && details.category?.source === 'ai' && ' (AI)'}{' '}
-          {writable && (
-            <button
-              type="button"
-              className="text-button"
-              disabled={busy}
-              onClick={() => run('categories', async () => set((await getSpaceSettings(space.site.slug)).categories ?? []))}
-            >
+          {known.find((c) => c.id === current)?.name ?? (current || 'None')}
+          {current && details.category?.source === 'ai' && ' (suggested)'}{' '}
+          {writable && current && details.category?.source === 'ai' && (
+            <button type="button" className="text-button" disabled={busy} onClick={() => void save(current)}>
+              Confirm<span className="sr-only"> category</span>
+            </button>
+          )}{' '}
+          {writable && known.length > 0 && (
+            <button type="button" className="text-button" disabled={busy} onClick={() => choose(true)}>
               Change<span className="sr-only"> category</span>
             </button>
           )}

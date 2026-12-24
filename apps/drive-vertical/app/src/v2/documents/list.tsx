@@ -4,7 +4,8 @@ import { ArrowDown, ArrowUp, Download, ExternalLink, FolderInput, FolderOpen, Fo
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
 import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entity-table-model';
-import { versionContentUrl } from '../../api';
+import { ROOT_FOLDER_ID, versionContentUrl } from '../../api';
+import { FOLDERS_VIEW } from '../../../../src/space-settings';
 import { NameModeContext, shownName } from '../../names';
 import { reads, useActive, type Space } from '../data';
 import { navigate } from '../route';
@@ -16,13 +17,13 @@ import { DocumentIcon, FolderIcon, displayDate } from './display';
 import { remember } from './known';
 import { useUnder } from './notices';
 import { Names } from './index';
-import { url } from './links';
+import { url, viewHref } from './links';
 import { DocLink, useDocPanel, type DocSource } from '../document-panel/context';
 import type { Abilities } from './abilities';
 import { changeNote, type Changes } from './changes';
 import { useUndo } from './undo';
 import { docs as queueOf, isPending, moveTo as moveItem, takeAway } from './queue';
-import { asked, folderOrder, readSort, saveSort, SORTS, type Listed, type Sort, type SortKey } from './sort';
+import { asked, folderOrder, readSort, saveSort, sorted, SORTS, type Listed, type Sort, type SortKey } from './sort';
 import { humanSize } from '../../human-size';
 
 type FolderItem = Extract<Item, { path: string }>;
@@ -115,6 +116,8 @@ function download(space: Space, file: Listed) {
   link.download = file.name;
   link.click();
 }
+/** The folder itself, also at the top of a space that opens in a view. */
+const folderHref = (space: Space, id: string) => (id === ROOT_FOLDER_ID ? viewHref(space, FOLDERS_VIEW) : url(space, 'folder', id));
 const hrefOf = (space: Space, row: Row) => url(space, isFolder(row) ? 'folder' : 'file', row.id);
 const icon = { size: 16, 'aria-hidden': true } as const;
 
@@ -242,8 +245,12 @@ type ListProps = {
   /** What may be done here is known, or cannot be found out. */
   known: boolean;
   emptyText: string;
+  /** Files from anywhere in the space, all of them here already, instead of what is in the folder. */
+  of?: { files?: (Listed & { folder_path: string })[]; loading: boolean; error?: string };
+  /** What stands in the row above the list, before the order. */
+  tools?: ReactNode;
 };
-function Level({ space, folderId, label, can, changes, from, emptyText, known: canKnown, copy }: ListProps & { copy: RefObject<number | undefined> }) {
+function Level({ space, folderId, label, can, changes, from, emptyText, known: canKnown, of, tools, copy }: ListProps & { copy: RefObject<number | undefined> }) {
   const table = useRef<Table>(null);
   const names = useContext(NameModeContext);
   const touch = useTouch();
@@ -256,8 +263,11 @@ function Level({ space, folderId, label, can, changes, from, emptyText, known: c
   const folders = usePaged(
     space,
     reads.listFolders({ folderId, limit: SIZE, sort: 'name', order: folderOrder(sort) }),
+    !of,
   );
-  const files = usePaged(space, reads.listFolder({ folderId, limit: SIZE, ...asked(sort), names }));
+  const inFolder = usePaged(space, reads.listFolder({ folderId, limit: SIZE, ...asked(sort), names }), !of);
+  const gathered = useMemo(() => of?.files && sorted([...of.files], sort, names), [of?.files, sort, names]);
+  const files: Omit<typeof inFolder, 'rows'> & { rows?: Listed[] } = of ? { ...inFolder, rows: gathered, loading: of.loading, error: of.error } : inFolder;
   const fromCopy = folders.cached ?? files.cached;
   // Kept once set: a dialog, a selection or a menu can hold a row of the copy after the list has answered.
   useLayoutEffect(() => {
@@ -514,9 +524,11 @@ function Level({ space, folderId, label, can, changes, from, emptyText, known: c
       ...(!isFolder(row) && row.current_version_id ? [{ value: 'download', label: 'Download', icon: <Download {...icon} />, quick: true }] : []),
       accessItem,
     ]);
+    const apart = !isFolder(row) && of;
     return [
       { value: 'open', label: 'Open', icon: <FolderOpen {...icon} />, keys: 'Enter' },
       { value: 'tab', label: 'Open in new tab', icon: <ExternalLink {...icon} /> },
+      ...(apart ? [{ value: 'there', label: 'Go to its folder', icon: <FolderInput {...icon} /> }] : []),
       ...(isFolder(row) && can.create ? [{ value: 'new', label: 'New folder inside', icon: <FolderPlus {...icon} /> }] : []),
       ...(first ? [{ ...first, divided: true }, ...rest] : []),
     ];
@@ -524,6 +536,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, known: c
   function act(action: string, row: Row, from: HTMLElement | null) {
     if (action === 'open') openRow(row);
     else if (action === 'tab') window.open(hrefOf(space, row), '_blank', 'noopener');
+    else if (action === 'there' && !isFolder(row)) navigate(folderHref(space, row.folder_id));
     else if (action === 'download' && !isFolder(row)) download(space, row);
     else if (action === 'move-all') setMany({ mode: 'move', items: selected });
     else if (action === 'trash-all') setMany({ mode: 'trash', items: selected });
@@ -684,9 +697,10 @@ function Level({ space, folderId, label, can, changes, from, emptyText, known: c
     <>
       <ReadError space={space} name="Folders" error={folders.error} />
       <ReadError space={space} name="Files" error={files.error} />
-      {(!started || !!rows.length) && (
+      {(!started || !!rows.length || tools) && (
         <div className="list-tools">
-          <SortMenu sort={sort} set={setSort} />
+          {tools}
+          {(!started || !!rows.length) && <SortMenu sort={sort} set={setSort} />}
         </div>
       )}
       {!started && (
@@ -751,6 +765,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, known: c
                   <DocLink space={space} source={{ fileId: row.id, listed: true }} sources={docs} current={row.id === openId}>
                     <DocumentIcon name={row.name} />
                     <Names file={row}>
+                      {of && 'folder_path' in row && !!row.folder_path && <small className="item-folder">{String(row.folder_path)}</small>}
                       <ChangeNote changes={changes} row={row} />
                     </Names>
                   </DocLink>

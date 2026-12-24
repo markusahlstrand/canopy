@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { FlowsDialog } from './flows-dialog';
 import { FileAutomation } from './file-automation';
-import { categoryIdFor } from './categories-editor';
+import { categoryIdFor } from './space-views';
 import { addStep, connect, describeFlow, describeStep, newGraph, removeSteps, type Names } from './flow-graph-edit';
 import type { DeliveryView, FileDetails, FlowGraph, FlowView } from './api';
 import { fileRow, fileRows, rowText } from './test-table';

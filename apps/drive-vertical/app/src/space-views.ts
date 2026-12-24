@@ -49,6 +49,15 @@ const monthLabel = (month: string) => {
   return new Date(year!, number! - 1, 1).toLocaleDateString(undefined, { year: 'numeric', month: 'long' });
 };
 
+/** What a value under a key is called, for a heading as for its group. An id no category has any more is its own name. */
+export function labelOf(key: ViewKey, value: string, categoryNames: ReadonlyMap<string, string>): string {
+  if (value === MISSING) return MISSING_LABEL[key];
+  if (key === 'category') return categoryNames.get(value) ?? value;
+  if (key === 'month') return /^\d{4}-\d{2}$/.test(value) ? monthLabel(value) : value;
+  if (key === 'type') return KIND_LABEL[value as FileKind] ?? value;
+  return value;
+}
+
 /** Where a file sits under one key: one value, several (labels), or none. */
 export function valuesOf(file: ViewFile, key: ViewKey, categoryNames: ReadonlyMap<string, string>): GroupValue[] {
   switch (key) {
@@ -154,13 +163,17 @@ export function activeView(choice: string | null, spaceViews: Pick<SpaceViews, '
   return find(choice) ?? find(spaceViews.defaultView);
 }
 
-/** A view id from its name: stable once saved, like a category's. */
-export function viewIdFor(name: string, taken: readonly string[]): string {
-  const base = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'view';
+/** An id from a name: stable once saved, so a later rename breaks nothing that names it. */
+function idFor(name: string, taken: readonly string[], otherwise: string): string {
+  const base = name.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || otherwise;
   let id = base;
-  for (let n = 2; taken.includes(id) || id === FOLDERS_VIEW; n++) id = `${base}-${n}`;
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
   return id;
 }
+/** A person's own pick of a view is kept by its id. */
+export const viewIdFor = (name: string, taken: readonly string[]) => idFor(name, [FOLDERS_VIEW, ...taken], 'view');
+/** Flows match on a category's id, and documents keep it. */
+export const categoryIdFor = (name: string, taken: readonly string[]) => idFor(name, taken, 'category');
 
 export const VIEW_CHOICE_KEY = 'canopy.drive.space-view';
 

@@ -643,6 +643,8 @@ const subtreeFile = driveEntities.file.fields.extend({
   folder_path: z.string(), labels: z.array(z.string()),
   category: z.string().nullable(), category_source: z.enum(['ai', 'person']).nullable(),
   mime: z.string().nullable(),
+  // As `drive/list-folder` gives them, for a list that shows files from many folders.
+  size: z.number().nullable(), added_by: z.string().nullable(), added_by_label: z.string().nullable(),
 });
 const newestPage = z.object({
   after: z.string().optional(),

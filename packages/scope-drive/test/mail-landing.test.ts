@@ -216,8 +216,10 @@ it('pages visible mail and recent files from a shared tree, without counting hid
   expect([recent.entries[0]!.id, older.entries[0]!.id].sort()).toEqual(visible.sort());
   const full = await w.reader.invoke<RecentPage>('drive/list-recent', {});
   expect(full.entries).toHaveLength(5);
-  const subtree = await w.reader.invoke<RecentPage>('drive/list-subtree-files', { folderId: ROOT_FOLDER_ID });
-  expect(full.entries).toEqual(subtree.entries.sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)));
+  const subtree = await w.reader.invoke<{ entries: (RecentPage['entries'][number] & { size: number | null; added_by: string | null; added_by_label: string | null })[] }>('drive/list-subtree-files', { folderId: ROOT_FOLDER_ID });
+  expect(subtree.entries.every((file) => file.size! > 0)).toBe(true);
+  // The same rows, with what a list of files from many folders shows beside the name.
+  expect(full.entries).toEqual(subtree.entries.map(({ size: _size, added_by: _by, added_by_label: _label, ...file }) => file).sort((a, b) => b.updated_at.localeCompare(a.updated_at) || b.id.localeCompare(a.id)));
   const one = await w.reader.invoke<RecentPage>('drive/list-recent', { limit: 1 });
   const rest = await w.reader.invoke<RecentPage>('drive/list-recent', { after: one.next });
   expect([...one.entries, ...rest.entries]).toEqual(full.entries);

@@ -1036,7 +1036,7 @@ export const deleteEvent = (eventId: string, selectedSite = site) => call<{ ok: 
 /** The selected space's settings, or (for a flow's categories) another space's the caller can read. */
 export const getSpaceSettings = (selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', undefined, selectedSite);
 /** The space's saved metadata views, which any member may read and only an owner edits. */
-export const getSpaceViews = () => call<import('./space-views').SpaceViews>('/space-views');
+export const getSpaceViews = (selectedSite = site) => call<import('./space-views').SpaceViews>('/space-views', undefined, selectedSite);
 export const updateSpaceSettings = (settings: import('../../src/space-settings').SpaceSettings, selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', {method:'PATCH',body:JSON.stringify(settings)}, selectedSite);
 export type DriveSource = import('../../src/source-routes').DriveSource;
 /** The a3doc folder a space mirrors, or null; any member may read it, to know what the space allows. */

@@ -1,10 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { extractEntities, getSpaceSettings, labelWithAi, updateSpaceSettings, type LabelResult } from '../../api';
-import type { SpaceSettings } from '../../../../src/space-settings';
-import { holdReload } from '../../updated';
-import { useActive, type Space } from '../data';
+import { useState } from 'react';
+import { extractEntities, labelWithAi, type LabelResult } from '../../api';
+import type { Space } from '../data';
 import { Loading } from '../ui';
-import { stillThere, why } from './space';
+import { useWork, type Settings } from './use-settings';
 
 const CHOICES = [
   { key: 'autoLabel', label: 'Summaries', about: 'Writes a short summary, says what kind of document it is, and suggests a name. What people wrote themselves is kept.' },
@@ -13,78 +11,41 @@ const CHOICES = [
 type Key = (typeof CHOICES)[number]['key'];
 
 /** Every file under the space's top folder, a few hundred at a time: one request takes no more. */
-async function all(ask: (after?: string) => Promise<LabelResult>, told: (queued: number) => void) {
+async function all(ask: (after?: string) => Promise<LabelResult>) {
   let after: string | undefined;
+  let queued = 0;
   do {
     const page = await ask(after);
-    told(page.queued);
+    queued += page.queued;
     // A page without a place to go on from is the last, whatever else it says.
     after = page.more && page.next !== after ? page.next : undefined;
   } while (after);
+  return queued;
 }
+/** Has a model read the space's documents: those it has not read, or all of them `again`. */
+export const readDocuments = (slug: string, again = false) =>
+  all((after) => labelWithAi({ folderId: 'root', ...(again ? { relabel: true } : {}), ...(after ? { after } : {}) }, slug));
+export const underWay = (n: number) => `Reading ${n === 1 ? '1 document' : `${n} documents`}. Follow it in Activity.`;
 
 /** Whether a model reads what comes into the space, and a way to read what was there before. */
-export function Reading({ space }: { space: Space }) {
+export function Reading({ space, settings, unread, change }: { space: Space } & Settings) {
   const { slug } = space.site;
-  const active = useActive();
-  const [settings, setSettings] = useState<SpaceSettings>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [said, say] = useState('');
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => void (alive.current = false);
-  }, []);
-  useEffect(() => {
-    if (!active) return;
-    let left = false;
-    void stillThere(slug)
-      .then(() => getSpaceSettings(slug))
-      .then(
-        (now) => !left && setSettings(now),
-        (e) => !left && setError(why(e)),
-      );
-    return () => void (left = true);
-  }, [active, slug]);
-
-  async function work(task: () => Promise<void>) {
-    setBusy(true);
-    setError('');
-    say('');
-    const letGo = holdReload();
-    try {
-      await stillThere(slug);
-      await task();
-    } catch (e) {
-      if (alive.current) setError(why(e));
-    } finally {
-      letGo();
-      if (alive.current) setBusy(false);
-    }
-  }
+  const { busy, error, said, work } = useWork(slug);
+  /** As it will be, while that is being saved. */
+  const [next, expect] = useState<{ key: Key; on: boolean }>();
   const turn = (key: Key, on: boolean) => {
-    const before = settings;
-    setSettings((was) => was && { ...was, [key]: on || undefined });
+    expect({ key, on });
     void work(async () => {
-      try {
-        // On what is there now: the server takes the whole of it, and someone may have changed the rest.
-        const now = await getSpaceSettings(slug);
-        setSettings(await updateSpaceSettings({ ...now, [key]: on || undefined }, slug));
-        say('Saved.');
-      } catch (e) {
-        setSettings(before);
-        throw e;
-      }
-    });
+      await change((now) => ({ ...now, [key]: on || undefined }));
+      return 'Saved.';
+    }).finally(() => expect(undefined));
   };
   const readAll = () =>
     work(async () => {
-      const counts = { autoLabel: 0, extractEntities: 0 };
-      if (settings?.autoLabel) await all((after) => labelWithAi({ folderId: 'root', ...(after ? { after } : {}) }, slug), (n) => (counts.autoLabel += n));
-      if (settings?.extractEntities) await all((after) => extractEntities({ folderId: 'root', ...(after ? { after } : {}) }, slug), (n) => (counts.extractEntities += n));
-      const most = Math.max(counts.autoLabel, counts.extractEntities);
-      say(most ? `Reading ${most === 1 ? '1 document' : `${most} documents`}. Follow it in Activity.` : 'Every document here has been read.');
+      const labelled = settings?.autoLabel ? await readDocuments(slug) : 0;
+      const extracted = settings?.extractEntities ? await all((after) => extractEntities({ folderId: 'root', ...(after ? { after } : {}) }, slug)) : 0;
+      const most = Math.max(labelled, extracted);
+      return most ? underWay(most) : 'Every document here has been read.';
     });
 
   const on = !!(settings?.autoLabel || settings?.extractEntities);
@@ -95,7 +56,12 @@ export function Reading({ space }: { space: Space }) {
       {settings
         ? CHOICES.map(({ key, label, about }) => (
             <div key={key}>
-              <wa-switch checked={!!settings[key]} disabled={busy} aria-describedby={'reading-' + key} onChange={(e: Event) => turn(key, (e.currentTarget as HTMLInputElement).checked)}>
+              <wa-switch
+                checked={next?.key === key ? next.on : !!settings[key]}
+                disabled={busy}
+                aria-describedby={'reading-' + key}
+                onChange={(e: Event) => turn(key, (e.currentTarget as HTMLInputElement).checked)}
+              >
                 {label}
               </wa-switch>
               <p id={'reading-' + key} className="muted">
@@ -103,7 +69,7 @@ export function Reading({ space }: { space: Space }) {
               </p>
             </div>
           ))
-        : !error && <Loading as="rows" rows={2}>Loading what is read here…</Loading>}
+        : !unread && <Loading as="rows" rows={2}>Loading what is read here…</Loading>}
       {on && (
         <div className="actions">
           <wa-button size="small" appearance="outlined" disabled={busy} onClick={readAll}>
@@ -111,7 +77,7 @@ export function Reading({ space }: { space: Space }) {
           </wa-button>
         </div>
       )}
-      {error && <p role="alert">{error}</p>}
+      {(error || unread) && <p role="alert">{error || unread}</p>}
       <p role="status">{busy ? 'Working…' : said}</p>
     </section>
   );

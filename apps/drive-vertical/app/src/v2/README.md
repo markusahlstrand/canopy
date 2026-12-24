@@ -68,6 +68,14 @@ documents/about.tsx (what is known: readings, description, tags, connections, th
 documents/history.tsx (versions and comments in one line of time) are the same in the panel beside
 a list, over the whole page and on the document's own page. SourceStatus stands above all of them.
 
+## Views and categories
+
+A space's owners keep its categories and views in Settings › Spaces (settings/sorting.ts changes them, on what is saved
+right then). Everyone in it reads them with useSpaceViews() (space-views.ts). documents/views.tsx shows the top of a space
+in a view: `view` in the address is which one (`folders` for none) and each `at` a value gone into. It is worked out here
+from every file the person can read; List shows the last level with `of`. What a person chose is kept in their browser,
+and otherwise the space opens as its default.
+
 ## Viewers
 
 documents/viewers/ shows one version of one file. index.tsx lists the viewers in the order they are asked, each with

@@ -851,3 +851,186 @@
   margin: 0.15rem 0 0;
   accent-color: var(--wa-color-brand-fill-loud);
 }
+
+/* Categories and views: a chip or a line for each, and the dialog that changes one. */
+.space-sorting {
+  display: grid;
+  gap: var(--wa-space-s);
+  padding: var(--wa-space-m);
+  p[role='status']:empty {
+    display: none;
+  }
+  ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .sorting-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .sorting-head wa-button svg {
+    margin-inline-end: 5px;
+    vertical-align: -3px;
+  }
+  .category-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .category-list button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 34px;
+    padding: 0 14px;
+    border: 1px solid transparent;
+    border-radius: 99px;
+    background: var(--wa-color-neutral-fill-quiet);
+    color: inherit;
+    font: inherit;
+    font-size: 0.93rem;
+    cursor: pointer;
+  }
+  .category-list button:hover {
+    border-color: var(--wa-color-neutral-border-normal);
+  }
+  .category-list .add {
+    border: 1px dashed var(--wa-color-neutral-border-normal);
+    background: none;
+    color: var(--wa-color-text-quiet);
+  }
+  .view-list li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .view-list li + li {
+    border-top: 1px solid var(--wa-color-surface-border);
+  }
+  .view-list button {
+    flex: 1;
+    min-width: 0;
+    min-height: 56px;
+    padding: 6px 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .view-list button:hover strong {
+    text-decoration: underline;
+  }
+  .view-list strong {
+    font-weight: 500;
+  }
+  .view-list small {
+    display: block;
+    color: var(--wa-color-text-quiet);
+  }
+  .view-list a {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--canopy-touch);
+  }
+  :is(button, h3):focus-visible {
+    outline: 2px solid var(--wa-color-focus);
+    outline-offset: 2px;
+  }
+  @media (pointer: coarse) {
+    .category-list button {
+      min-height: var(--canopy-touch);
+    }
+  }
+}
+.sorting-form {
+  display: grid;
+  gap: 18px;
+  p,
+  fieldset {
+    margin: 0;
+  }
+  > label:not(.tick) {
+    display: grid;
+    gap: 6px;
+    font-weight: 500;
+  }
+  legend {
+    margin-bottom: 6px;
+    font-weight: 500;
+  }
+  small {
+    display: block;
+    color: var(--wa-color-text-quiet);
+    font-weight: 400;
+  }
+  :is(input[type='text'], textarea, select) {
+    box-sizing: border-box;
+    min-height: var(--canopy-touch);
+    max-width: 100%;
+    padding: 6px 10px;
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-m);
+    background: var(--wa-color-surface-default);
+    color: inherit;
+    font: inherit;
+    font-weight: 400;
+  }
+  textarea {
+    resize: vertical;
+  }
+  .levels {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .levels li {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .levels button {
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    min-height: var(--canopy-touch);
+    padding: 0 6px;
+    border: 0;
+    border-radius: var(--wa-border-radius-m);
+    background: none;
+    color: var(--wa-color-text-quiet);
+    font: inherit;
+    cursor: pointer;
+  }
+  .levels button:hover {
+    background: var(--wa-color-neutral-fill-quiet);
+    color: var(--wa-color-text-normal);
+  }
+  .levels .more {
+    color: var(--wa-color-text-link);
+  }
+  .tick {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    cursor: pointer;
+  }
+  .tick input {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 2px 0 0;
+    accent-color: var(--wa-color-brand-fill-loud);
+  }
+  .apart {
+    margin-inline-end: auto;
+  }
+}

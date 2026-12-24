@@ -11,7 +11,10 @@ import { Confirm, Loading, ReadError, SectionLink } from '../ui';
 import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './space-changes';
 import { LookPicks } from './look-picks';
 import { People } from './people';
+import { Categories } from './categories';
 import { Reading } from './reading';
+import { useSettings } from './use-settings';
+import { Views } from './views';
 import { SpaceIcon } from './space-icon';
 import { why } from './why';
 
@@ -110,7 +113,7 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
           )}
         </div>
       </div>
-      {canManage && <Reading space={space} />}
+      {canManage && <Contents space={space} />}
       {canManage && <InV1 space={space} />}
       {canManage && <Delete space={space} source={read?.data} />}
     </div>
@@ -211,12 +214,24 @@ function Name({ space, draft, setDrafts, saves }: { space: Space; draft?: Draft;
   );
 }
 
+/** What is done with the documents of a space. The three share its settings, so each sees what another just saved. */
+function Contents({ space }: { space: Space }) {
+  const settings = useSettings(space);
+  return (
+    <>
+      <Reading space={space} {...settings} />
+      <Categories space={space} {...settings} />
+      <Views space={space} {...settings} />
+    </>
+  );
+}
+
 function InV1({ space }: { space: Space }) {
   return (
     <section aria-labelledby="space-v1" className="panel space-more">
       <h3 id="space-v1">Still only in Canopy v1</h3>
       <dl>
-        <dt>Categories, views, flows and email</dt>
+        <dt>Making flows, and email</dt>
         <dd>The space’s menu, Space settings.</dd>
       </dl>
       <p>

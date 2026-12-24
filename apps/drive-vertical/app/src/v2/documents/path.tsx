@@ -8,7 +8,7 @@ import { Menu } from '../menu';
 import { navigate } from '../route';
 import { base, url } from './links';
 
-type Level = { name: string; href: string };
+export type Level = { name: string; href: string };
 
 /** Reads from a folder up to the top. `whole` is false while what is above the levels given is not known yet. */
 function Walk({
@@ -66,7 +66,7 @@ function useFolded(most: number, names: string) {
 }
 
 const Then = () => <ChevronRight className="then" size={18} aria-hidden />;
-function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
+export function Trail({ levels, whole }: { levels: Level[]; whole: boolean }) {
   // The step up and the folder right above are always written out; the first ones go into a menu when there is no room.
   // While what is right above is not known yet, there is only the menu.
   const [line, folded] = useFolded(whole ? levels.length - 1 : 0, levels.map((level) => level.name).join('/'));

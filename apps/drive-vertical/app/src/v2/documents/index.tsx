@@ -26,7 +26,8 @@ import { Here } from './here';
 import { base, url } from './links';
 import { sourceLabel } from '../../source-notes';
 import { Link } from './link';
-import { Path } from './path';
+import { Path, Trail } from './path';
+import { InView, trailOf, useView, ViewMenu } from './views';
 import { recall, remember } from './known';
 import { docs, isPending } from './queue';
 export { Link };
@@ -86,6 +87,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
   const source = useRead(space, reads.getSource());
   const snapshot = useRead(space, reads.getFolder({ folderId: id }));
   const changes = useChanges(space, !!source.data?.source);
+  const inView = useView(space, id === root);
   const { data, error, loading } = snapshot;
   useEffect(() => {
     if (data) remember(space, [data]);
@@ -114,6 +116,8 @@ function Browse({ space, id }: { space: Space; id: string }) {
       </div>
     );
   const name = id === root ? space.site.name : data.name;
+  const down = trailOf(space, inView);
+  const tools = id === root && <ViewMenu space={space} {...inView} />;
   const ready = !error && snapshot.cached === undefined && !source.error && !!source.data;
   const connection = source.data?.source ?? null;
   const can = abilities({ known: ready, canWrite: data.canWrite, connection });
@@ -140,8 +144,8 @@ function Browse({ space, id }: { space: Space; id: string }) {
       mayCreate={can.create}
     >
       <Head>
-        <Path space={space} upTo={above} />
-        <h1>{name}</h1>
+        {down ? <Trail levels={down.above} whole /> : <Path space={space} upTo={above} />}
+        <h1>{down?.name ?? name}</h1>
         <FolderTools
           space={space}
           folder={data}
@@ -161,15 +165,20 @@ function Browse({ space, id }: { space: Space; id: string }) {
       <SourceNote space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
       {connection && <ChangeStatus space={space} changes={changes} can={can} />}
-      <List
-        space={space}
-        folderId={id}
-        label={'Documents in ' + name}
-        can={can}
-        changes={changes}
-        known={settled}
-        emptyText={mayUpload ? 'This folder is empty. Drop files here or add them with New.' : 'This folder is empty.'}
-      />
+      {inView.waiting || inView.view ? (
+        <InView space={space} {...inView} can={can} changes={changes} known={settled} tools={tools} />
+      ) : (
+        <List
+          space={space}
+          folderId={id}
+          label={'Documents in ' + name}
+          can={can}
+          changes={changes}
+          known={settled}
+          tools={tools}
+          emptyText={mayUpload ? 'This folder is empty. Drop files here or add them with New.' : 'This folder is empty.'}
+        />
+      )}
     </DropZone>
   );
 }
