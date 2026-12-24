@@ -1775,6 +1775,11 @@ const operations = {
     if (!folder) throw substratError('not_found', `folder not found: ${input.folderId}`);
 
     const permission = permissionKey.parse(input.permission);
+    // "Can see" is given on a restricted folder itself. A grant reaches down the tree, so on an
+    // ordinary folder it would see into a restricted one below without anyone giving that.
+    if (permission === DRIVE_PERM.readRestricted && folder.restricted !== 1) {
+      throw substratError('validation_failed', '"Can see" is given on a folder only the space\'s owners see, not on another folder.');
+    }
     const granted_at = ctx.now();
 
     /**
@@ -1817,7 +1822,10 @@ const operations = {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage, folderRef(input.folderId)));
     // Not yet: until every read keeps to restricted folders, marking one would protect it on
     // some paths and not others. The release that covers the last read lifts this, and asks
-    // `drive:read-restricted` on the folder beside `drive:manage` then, before it writes.
+    // `drive:read-restricted` on the folder beside `drive:manage` then, before it writes. It must
+    // also keep "Can see" on restricted folders only (see `drive/share-folder`): refuse to restrict
+    // below a folder that has a `drive:read-restricted` share, and withdraw a folder's shares of it
+    // when it is no longer restricted.
     throw substratError('conflict', 'Folders only the space\'s owners see are not available yet.');
   },
 

@@ -12,6 +12,8 @@ export interface FolderRow {
   name: string;
   created_at: string;
   created_by: string;
+  /** 1 for a folder only the space's owners see (#514). Present on a row read with `SELECT *`. */
+  restricted?: number;
 }
 const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as const;
 export const folderPath = (parent: { path: string } | undefined, name: string) => (parent?.path ? `${parent.path}/${name}` : name);

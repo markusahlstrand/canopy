@@ -27,6 +27,19 @@ export const fileRef = (id: string) => ({ entityType: 'file', entityId: id }) as
 export const folderRef = (id: string) => ({ entityType: 'folder', entityId: id }) as const;
 
 /**
+ * SQL: the path `path` is strictly below the folder path `folder`. Compared as bytes, since
+ * SQLite's `length()` of text stops at a NUL, which a name may hold: `Arch\0ive/Vault` would
+ * otherwise have a length of 4 and nothing would be found below it. `substr`, not LIKE: a
+ * name may hold `%` or `_`. Each argument is a column or a `?`, and a `?` is used once each
+ * time it appears. `substr` of an empty BLOB is NULL, not empty, and a NULL here would drop the
+ * root folder (path '') from `NOT pathAtOrBelow(...)`: hence the COALESCE.
+ */
+export const pathBelow = (path: string, folder: string) =>
+  `COALESCE(substr(CAST(${path} AS BLOB), 1, length(CAST(${folder} AS BLOB)) + 1), x'') = CAST(${folder} || '/' AS BLOB)`;
+/** SQL: `path` is the folder path `folder` or below it (see `pathBelow`). */
+export const pathAtOrBelow = (path: string, folder: string) => `(${path} = ${folder} OR ${pathBelow(path, folder)})`;
+
+/**
  * The restricted folder at or above a file or folder, if there is one. Anything else
  * (a task, a comment, the space) is in none.
  */
@@ -40,7 +53,7 @@ export function restrictedAbove(ctx: OperationContext, entity: EntityRef): strin
   // The partial index keeps the outer scan to the restricted folders, which are few.
   return ctx.sql.query<{ id: string }>(
     `SELECT r.id FROM drive_folders r JOIN drive_folders d ON d.id = (${folder})
-      WHERE r.restricted = 1 AND (d.path = r.path OR substr(d.path, 1, length(r.path) + 1) = r.path || '/')
+      WHERE r.restricted = 1 AND ${pathAtOrBelow('d.path', 'r.path')}
       LIMIT 1`, [entity.entityId])[0]?.id ?? null;
 }
 
@@ -141,13 +154,13 @@ export async function hiddenFolders(ctx: OperationContext): Promise<HiddenFolder
 
 /**
  * A condition on a folder path column, true for a row neither at nor below any hidden
- * folder. `substr`, not LIKE: a folder's name may hold `%` or `_`. With nothing hidden
- * it is `1`, so a query asks nothing more than before.
+ * folder, compared as `pathAtOrBelow` does. With nothing hidden it is `1`, so a query asks
+ * nothing more than before.
  */
 export function outside(hidden: readonly HiddenFolder[], pathColumn: string): { sql: string; params: string[] } {
   if (!hidden.length) return { sql: '1', params: [] };
   return {
-    sql: hidden.map(() => `NOT (${pathColumn} = ? OR substr(${pathColumn}, 1, length(?) + 1) = ? || '/')`).join(' AND '),
+    sql: hidden.map(() => `NOT ${pathAtOrBelow(pathColumn, '?')}`).join(' AND '),
     params: hidden.flatMap(({ path }) => [path, path, path]),
   };
 }
@@ -158,11 +171,11 @@ export const hiddenWithin = (hidden: readonly HiddenFolder[], path: string) =>
 
 /** A restricted folder at or below a folder path (three times the path). */
 export const RESTRICTED_WITHIN =
-  "SELECT id FROM drive_folders WHERE restricted = 1 AND (path = ? OR substr(path, 1, length(?) + 1) = ? || '/') LIMIT 1";
+  `SELECT id FROM drive_folders WHERE restricted = 1 AND ${pathAtOrBelow('path', '?')} LIMIT 1`;
 
 /** A restricted folder strictly above a path (the path is its one parameter). */
 export const RESTRICTED_ABOVE_PATH =
-  "SELECT id FROM drive_folders WHERE restricted = 1 AND substr(?, 1, length(path) + 1) = path || '/' AND path != '' LIMIT 1";
+  `SELECT id FROM drive_folders WHERE restricted = 1 AND ${pathBelow('?', 'path')} AND path != '' LIMIT 1`;
 
 /** Whether a path is at or below a hidden folder. */
 export const isHidden = (hidden: readonly HiddenFolder[], path: string) =>

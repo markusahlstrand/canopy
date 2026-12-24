@@ -324,6 +324,36 @@ describe('changing what is inside', () => {
     await owner.invoke('drive/move-folder', { folderId: home.id, parentId: ROOT_FOLDER_ID });
   });
 
+  it('"Can see" is given on a restricted folder, never on one above it', async () => {
+    const owner = await as(ada);
+    // A grant reaches down the tree: on Archive it would open Vault, which nobody gave.
+    for (const folderId of [archive.id, home.id]) {
+      await expect(owner.invoke('drive/share-folder', { folderId, principal: erik, permission: 'drive:read-restricted' })).rejects.toThrow(/not on another folder/);
+    }
+    await refused((await as(erik)).invoke('drive/get-file', { fileId: vaultFile.id }));
+    // On the restricted folder itself it is what an owner gives.
+    await owner.invoke('drive/share-folder', { folderId: vault.id, principal: erik, permission: 'drive:read-restricted' });
+    expect(((await (await as(erik)).invoke('drive/get-file', { fileId: vaultFile.id })) as { file: File }).file.id).toBe(vaultFile.id);
+    await owner.invoke('drive/unshare-folder', { folderId: vault.id, principal: erik, permission: 'drive:read-restricted' });
+    await refused((await as(erik)).invoke('drive/get-file', { fileId: vaultFile.id }));
+  });
+
+  it('a NUL in the name of a folder above one hides nothing from the checks', async () => {
+    const owner = await as(ada);
+    // SQLite's length() of text stops at a NUL, so `Arch\0ive/Vault` would be four characters long.
+    await owner.invoke('drive/rename-folder', { folderId: archive.id, name: 'Arch\u0000ive' });
+    try {
+      expect(db().prepare('SELECT path FROM drive_folders WHERE id = ?').get(vault.id)).toEqual({ path: 'Arch\u0000ive/Vault' });
+      // One entity (restrictedAbove), a listing drawn from SQL (outside), and nesting (RESTRICTED_WITHIN).
+      await refused((await as(erik)).invoke('drive/get-file', { fileId: vaultFile.id }));
+      await refused((await as(bjorn)).invoke('drive/get-folder', { folderId: vault.id }));
+      expect(await (await as(bjorn)).invoke('drive/folder-contents', { folderId: archive.id })).toMatchObject({ files: 0, folders: 0, objects: 1 });
+      await expect(owner.invoke('drive/move-folder', { folderId: archive.id, parentId: year.id })).rejects.toThrow(/cannot go inside another one/);
+    } finally {
+      await owner.invoke('drive/rename-folder', { folderId: archive.id, name: 'Archive' });
+    }
+  });
+
   it('nobody can restrict a folder yet, and only an owner is told why', async () => {
     await expect((await as(ada)).invoke('drive/restrict-folder', { folderId: home.id, restricted: true })).rejects.toThrow(/not available yet/);
     await refused((await as(bjorn)).invoke('drive/restrict-folder', { folderId: home.id, restricted: true }));
@@ -405,6 +435,7 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/update-file-details': (t) => [{ fileId: t.file, description: 'probe', labels: [], expectedRevision: 1 }],
   'drive/set-file-category': (t) => [{ fileId: t.file, category: 'probe', source: 'person' }],
   'drive/set-file-name': (t) => [{ fileId: t.file, name: 'probe.txt', source: 'person' }],
+  // With no storage these stop at "not connected"; the next test connects one and reaches each check.
   'drive/send-source-file': (t) => [{ fileId: t.file }, { fileId: t.homeFile, alsoIn: [t.year] }],
   'drive/send-s3-file': (t) => [{ fileId: t.file }],
   'drive/retry-source-send': (t) => [{ fileId: t.file }],
@@ -506,5 +537,44 @@ describe('every operation, aimed at a restricted folder', () => {
       }
     }
     expect(failures).toEqual([]);
+  });
+
+  /**
+   * The storage operations above stop at "not connected" for anyone, so their probes say
+   * little. Here there is a storage, a send waiting and a change made under Bank, so each
+   * gets past everything but the check: a member and an editor without "Can see" must be
+   * refused by the check itself, as for any folder they may not write in.
+   */
+  it('with a storage connected and something waiting, refuses at the check itself', async () => {
+    const owner = await as(ada);
+    const denied = async (who: Who, op: Op, input: object) => {
+      const text = await refused((await as(who)).invoke(op, input));
+      expect(text, `${op} ${JSON.stringify(input)}`).toMatch(/permission denied: drive:write/);
+    };
+    const shown = db().prepare('SELECT v.blob_ref FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ?').get(bankFile.id) as { blob_ref: string };
+    db().prepare('INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?)').run(bankFile.id, shown.blob_ref);
+
+    // A bucket: its sends, and the changes asked of it.
+    await owner.invoke('drive/record-source', { provider: 'canopy.s3', connectionId: 'probe-s3', account: 'probe', folder: '', canUpload: true });
+    // In a connected space a new folder is asked of the storage, and waits there as a change.
+    await owner.invoke('drive/create-folder', { parentId: year.id, name: 'Probe' });
+    const { changes } = await owner.invoke<{ changes: { id: string; name: string }[] }>('drive/source-changes', {});
+    const change = changes.find((c) => c.name === 'Probe');
+    expect(change, JSON.stringify(changes)).toBeDefined();
+    for (const who of [bjorn, erik]) {
+      await denied(who, 'drive/send-s3-file', { fileId: bankFile.id });
+      await denied(who, 'drive/retry-source-send', { fileId: bankFile.id });
+      await denied(who, 'drive/request-s3-change', { folderId: year.id, request: { op: 'mkdir', path: 'Bank/Statements2026/Other' } });
+      await denied(who, 'drive/answer-source-change', { changeId: change!.id, answer: 'dismiss' });
+    }
+
+    // A storage that files documents: its own send, and its retry.
+    await owner.invoke('drive/clear-source', {});
+    await owner.invoke('drive/record-source', { provider: 'canopy.a3doc', connectionId: 'probe-a3doc', account: 'probe', folder: '', canUpload: true });
+    for (const who of [bjorn, erik]) {
+      await denied(who, 'drive/send-source-file', { fileId: bankFile.id });
+      await denied(who, 'drive/send-source-file', { fileId: homeFile.id, alsoIn: [year.id] });
+      await denied(who, 'drive/retry-source-send', { fileId: bankFile.id });
+    }
   });
 });
