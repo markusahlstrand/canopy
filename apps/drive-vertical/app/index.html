@@ -37,9 +37,15 @@
       .boot-day .boot-head { height: 15rem; padding: 7.5rem 5% 0; background: linear-gradient(var(--page) 4rem, var(--head) 0); }
       .boot-bones > div > div { width: 90%; max-width: 1170px; margin-inline: auto; }
       .boot i { display: block; height: 12px; margin-bottom: 29px; border-radius: 8px; background: var(--bone); }
+      .boot-bones > div > div > i:nth-child(n + 5) { display: none; }
       .boot-side i { width: 55%; }
       .boot-side .boot-brand { margin-bottom: 34px; }
       .boot .boot-title { width: min(19rem, 60%); height: 2rem; margin: 0; }
+      /* A folder: the bones of its list, as in src/v2/loading.css. */
+      .boot-list .boot-head { margin-bottom: 56px; }
+      .boot-list .boot-bones > div + div > div { box-sizing: border-box; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+      .boot-list .boot-bones > div > div > i { --at: 12px; --icon: 73.5px; --name: 107.5px; display: block; box-sizing: border-box; height: 44px; margin: 0; border-radius: 0; border-top: 1px solid var(--line); background: linear-gradient(var(--bone) 0 0) var(--at) 50% / 18px 18px no-repeat, linear-gradient(var(--bone) 0 0) var(--icon) 50% / 22px 22px no-repeat, linear-gradient(var(--bone) 0 0) var(--name) 50% / 38% 12px no-repeat; }
+      .boot-list .boot-bones > div > div > i:first-child { border: 0; background: var(--side); }
       .boot-bones { animation: boot 0.2s 0.18s backwards; }
       .boot-said { position: absolute; clip-path: inset(50%); }
       @keyframes boot { from { opacity: 0; } }
@@ -57,6 +63,9 @@
       }
       @media (max-width: 690px) {
         .boot-side { height: calc(2.75rem + 15px); }
+        .boot-list .boot-head { margin-bottom: 64px; }
+        .boot-list .boot-bones > div + div > div { width: calc(100% - 37px); }
+        .boot-list .boot-bones > div > div > i { --at: 4px; --icon: 57.5px; --name: 87.5px; }
       }
       @media (prefers-reduced-motion: reduce) {
         .boot-bones { animation-duration: 1ms; }
@@ -75,7 +84,7 @@
           <p class="boot-said" role="status">Opening Canopy…</p>
           <div class="boot-bones" aria-hidden="true">
             <div class="boot-head"><i class="boot-title"></i></div>
-            <div><div><i></i><i></i><i></i><i></i></div></div>
+            <div><div><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
           </div>
         </div>
       </div>
@@ -97,6 +106,7 @@
           if (localStorage.getItem('canopy.v2.sidebar-collapsed') === '1' && matchMedia('(min-width: 941px)').matches) root.firstElementChild.classList.add('boot-rail');
         } catch (e) {}
         if (/^(\/v2)?(\/my-day)?\/?$/.test(location.pathname) && !/[?&]site=/.test(location.search)) root.firstElementChild.classList.add('boot-day');
+        if (/^(\/v2)?\/documents\/?$/.test(location.pathname) && /[?&]space=/.test(location.search) && !/[?&]file=/.test(location.search)) root.firstElementChild.classList.add('boot-list');
       }
     </script>
     <script type="module" src="/src/main.tsx"></script>

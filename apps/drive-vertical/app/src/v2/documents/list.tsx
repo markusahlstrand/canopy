@@ -133,6 +133,35 @@ function useMedia(media: string) {
   return matches;
 }
 
+const READ_ONLY = 'canopy.v2.read-only';
+function readOnly(): string[] {
+  try {
+    const list: unknown = JSON.parse(localStorage.getItem(READ_ONLY) ?? '[]');
+    return Array.isArray(list) ? list.filter((slug) => typeof slug === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+/**
+ * Whether the list has boxes to tick. The list can be on screen before the space has said what may be done
+ * in it, and a column that came then would push every name aside. So it is there from the start, unless
+ * nothing could be picked in this space the last time. What is ticked meanwhile can only be done once known.
+ */
+function useBoxes(slug: string, known: boolean, pick: boolean) {
+  const [before] = useState(() => !readOnly().includes(slug));
+  useEffect(() => {
+    if (!known) return;
+    const was = readOnly();
+    if (was.includes(slug) !== pick) return;
+    try {
+      localStorage.setItem(READ_ONLY, JSON.stringify(pick ? was.filter((one) => one !== slug) : [...was, slug]));
+    } catch {
+      /* storage unavailable: the column may come and go once */
+    }
+  }, [slug, known, pick]);
+  return known ? pick : before;
+}
+
 /** One level as a paged read: the folders first, page by page, then the files. Each is ordered by the server. */
 function levelSource(
   space: Space,
@@ -210,9 +239,11 @@ type ListProps = {
   changes: Changes;
   /** What the space's files come from, where they come from somewhere. */
   from?: string;
+  /** What may be done here is known, or cannot be found out. */
+  known: boolean;
   emptyText: string;
 };
-function Level({ space, folderId, label, can, changes, from, emptyText, copy }: ListProps & { copy: RefObject<number | undefined> }) {
+function Level({ space, folderId, label, can, changes, from, emptyText, known: canKnown, copy }: ListProps & { copy: RefObject<number | undefined> }) {
   const table = useRef<Table>(null);
   const names = useContext(NameModeContext);
   const touch = useTouch();
@@ -442,6 +473,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
   const [point, setPoint] = useState<{ row: Row; x: number; y: number; from: HTMLElement }>();
 
   const pick = can.move || can.trash;
+  const boxes = useBoxes(slug, canKnown, pick);
   const most = can.limits?.deleteItems ?? Infinity;
   // Why a selection can't go in one delete, where it can't.
   const tooMuch = !can.trash
@@ -658,10 +690,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
         </div>
       )}
       {!started && (
-        <div className="panel">
-          {folders.loading && <Loading as="rows" rows={3}>Loading folders…</Loading>}
-          {files.loading && <Loading as="rows" rows={3}>Loading files…</Loading>}
-        </div>
+        <Loading as="folder" rows={6}>Loading folder…</Loading>
       )}
       {started && (
         <sub-entity-table
@@ -670,7 +699,7 @@ function Level({ space, folderId, label, can, changes, from, emptyText, copy }: 
           hidden={(failed && !rows.length) || undefined}
           label={label}
           paging="scroll"
-          selectable={pick || undefined}
+          selectable={boxes || undefined}
           row-select={!touch || undefined}
           row-open={!touch || undefined}
           row-click

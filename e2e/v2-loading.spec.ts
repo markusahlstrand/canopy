@@ -176,6 +176,50 @@ for (const [name, { href, says, has }] of Object.entries(VIEWS))
     await expect(loaders(page)).toHaveCount(0);
   });
 
+test('a folder keeps its place, from the first bones to its rows', async ({ page }) => {
+  const state = await mock(page);
+  const script = await gate(page, '**/assets/*.js', (r) => r.continue());
+  const signIn = await gate(page, '**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  state.held = () => true;
+  /** Where the frame of the list is, whoever draws it, and the search and the first link beside it. */
+  const place = async (selector: string) => {
+    const list = page.locator(selector).filter({ visible: true });
+    await expect(list).toHaveCount(1);
+    const { x, y, width } = (await list.boundingBox())!;
+    return [x, y, width];
+  };
+  const near = (now: number[], then: number[]) => now.forEach((n, i) => expect(Math.abs(n - then[i]!), `${now} was ${then}`).toBeLessThan(1.5));
+  await page.goto('/documents?space=home&folder=root', { waitUntil: 'commit' });
+  const first = await place('.boot-list .boot-bones > div + div > div');
+
+  script();
+  near(await place('.opening-folder .bones-folder'), first);
+  const nav = page.locator('.links a').first();
+  // A phone has a button for the search, among those at the end of the bar.
+  const search = page.getByRole('button', { name: /Search/ }).filter({ visible: true }).first();
+  const frame = async () => [(await nav.boundingBox())!.y, (await search.boundingBox())!.x];
+  const opening = await frame();
+
+  signIn();
+  await expect(page.locator('#page').getByRole('heading', { name: 'Home' }).or(page.getByRole('heading', { name: 'Home' })).first()).toBeAttached();
+  near(await place('.documents .bones-folder'), first);
+  near(await frame(), opening);
+  // The folder has answered, and its list has not.
+  state.held = (_slug, operation) => /list-folder/.test(operation);
+  await expect(page.locator('.sort-menu')).toBeVisible();
+  near(await place('.documents .bones-folder'), first);
+  const bones = await page.locator('.bones-folder > div').nth(1).locator('wa-skeleton').evaluateAll((all) => all.slice(0, 3).map((b) => Math.round(b.getBoundingClientRect().x)));
+
+  state.held = () => false;
+  await expect(page.getByRole('link', { name: 'Garden lease 2026.pdf' })).toBeVisible();
+  near(await place('sub-entity-table'), first);
+  near(await frame(), opening);
+  // The box to tick, the icon and the name are where their bones were.
+  const row = page.locator('.documents-table .item-name').first();
+  const boxes = [page.locator('sub-entity-table tbody wa-checkbox').first(), row.locator('svg').first(), row.locator('strong')];
+  for (const [i, part] of boxes.entries()) expect(Math.abs((await part.boundingBox())!.x - bones[i]!)).toBeLessThan(5);
+});
+
 test('a slow space does not hold up the others', async ({ page }) => {
   const state = await mock(page);
   state.held = (slug) => slug === 'studio';

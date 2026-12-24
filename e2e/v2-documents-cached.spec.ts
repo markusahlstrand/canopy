@@ -118,6 +118,33 @@ for (const [kind, source] of [['an ordinary space', null], ['a connected space',
     await expect(roof(page)).toBeVisible();
   });
 
+for (const [kind, source, boxes] of [['takes changes', { provider: 'canopy.s3', canUpload: true }, 1], ['is only read', { provider: 'canopy.a3docs', canUpload: false }, 0]] as const)
+  test(`a space that ${kind}: the names stay where they are when it says what may be done`, async ({ page }) => {
+    const { state } = await setup(page, { source });
+    const box = page.locator('sub-entity-table thead wa-checkbox');
+    await open(page);
+    await expect(link(page, 'Invoices')).toBeVisible();
+    await expect(box).toHaveCount(boxes);
+    await ready(page, state);
+    const { held, open: answer } = gate();
+    state.reads = held;
+    await openFolder(link(page, 'Invoices'));
+    await openFolder(link(page, '2026'));
+    await expect(roof(page)).toBeVisible();
+    await expect(box).toHaveCount(boxes);
+    const before = await roof(page).boundingBox();
+    // Something can be ticked before that, and nothing is offered for it.
+    if (boxes) {
+      await box.click();
+      await expect(page.locator('.selection-bar')).toHaveCount(0);
+      await box.click();
+    }
+    answer();
+    await page.waitForTimeout(600);
+    await expect(box).toHaveCount(boxes);
+    expect((await roof(page).boundingBox())!.x).toBe(before!.x);
+  });
+
 /** The space has said what may be done here: New has files and folders to offer. */
 async function mayAdd(page: Page) {
   await openNew(page);

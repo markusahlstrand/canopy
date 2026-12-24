@@ -106,6 +106,46 @@
 .bones-table > div > :last-child:not(:first-child) {
   margin-left: auto;
 }
+/* As the list of a folder: `.documents-table` in documents/style.css. */
+.bones-folder {
+  box-sizing: border-box;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  overflow: hidden;
+}
+.bones-folder > div {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  height: 2.75rem;
+  padding-inline: 12px 5.5rem;
+}
+.bones-folder > div:first-child {
+  background: var(--wa-color-surface-lowered);
+}
+.bones-folder > div + div {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.bones-folder wa-skeleton:nth-child(2) {
+  margin-inline: 43.5px var(--wa-space-s);
+}
+.bones-folder wa-skeleton:nth-child(3) {
+  flex: 0 1 auto;
+}
+.bones-folder wa-skeleton:nth-child(4) {
+  margin-inline-start: auto;
+}
+@media (max-width: 690px) {
+  .bones-folder > div {
+    padding-inline: 4px 2.75rem;
+  }
+  .bones-folder wa-skeleton:nth-child(2) {
+    margin-inline: 35.5px var(--wa-space-xs);
+  }
+  .bones-folder wa-skeleton:nth-child(3) {
+    max-width: 45%;
+  }
+}
 .bones-event {
   display: flex;
   gap: 14px;
@@ -150,6 +190,26 @@
   display: grid;
   gap: var(--wa-space-m);
   margin-top: var(--wa-space-m);
+}
+/* The activity button and the picture of who is signed in. */
+.account-coming {
+  display: block;
+  width: 5.375rem;
+  height: 2.25rem;
+}
+@media (max-width: 690px) {
+  .account-coming {
+    width: 5.625rem;
+  }
+}
+/* Where the list of a folder begins: below the room for its Sort menu, and on a phone below its name too. */
+.opening-folder {
+  margin-top: 2rem;
+}
+@media (max-width: 940px) {
+  .opening-folder {
+    margin-top: 9.75rem;
+  }
 }
 .opening-day .masthead {
   background: var(--canopy-masthead);
