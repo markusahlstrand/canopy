@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Building2, CalendarDays, ChevronDown, FileText, ListChecks, MapPin, Plus, UserRound, X, type LucideIcon } from 'lucide-react';
 import { documentFields, keptEarlier, predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
+import { isLockedName } from '../../../../src/editable-text';
 import { getSpaceSettings } from '../../api';
 import { inV1 } from '../../address';
 import { fileLink } from '../../file-links';
@@ -47,9 +48,11 @@ export function About(props: Props) {
         <h3 id={'file-' + fileId}>File</h3>
         <FileFacts {...props} details={details.data} writable={writable} />
         <Access inherited space={space} id={file.folder_id} />
-        <p className="about-v1">
-          <a href={inV1(fileLink(fileId, space.site.slug))}>Plugins and text editing in v1</a>
-        </p>
+        {isLockedName(file.name) && (
+          <p className="about-v1">
+            <a href={inV1(fileLink(fileId, space.site.slug))}>Open with Locked Notes in v1</a>
+          </p>
+        )}
       </section>
     </div>
   );

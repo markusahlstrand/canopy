@@ -889,10 +889,10 @@ export const LOGIN_URL = `${API}/auth/login`;
 export const LOGOUT_URL = `${API}/auth/logout`;
 
 /** Conditional text save: the server preserves MIME and compares the version atomically. */
-export function saveText(fileId: string, expectedVersion: string, text: string): Promise<DriveFile> {
+export function saveText(fileId: string, expectedVersion: string, text: string, selectedSite = site): Promise<DriveFile> {
   return call(`/files/${encodeURIComponent(fileId)}/content?expectedVersion=${encodeURIComponent(expectedVersion)}`, {
     method: 'PUT', headers: { 'content-type': 'text/plain; charset=utf-8' }, body: text,
-  });
+  }, selectedSite);
 }
 
 export interface SpaceRequest { id: string; slug: string; name: string; status: 'pending' | 'done' | 'failed'; error: string | null; requestedAt?: string }
@@ -1118,9 +1118,9 @@ export async function pluginSource(id: string, revision: string): Promise<Plugin
 /** Add a viewer of one's own to a space, or replace the one there with the same id. */
 export const keepViewer = (viewer: { manifest: unknown; source: string; acceptCapabilities: unknown; provenance?: PluginProvenance; expectedRevision: string | null }, selectedSite: string) =>
   call<{ id: string }>('/viewers', { method: 'PUT', body: JSON.stringify({ ...viewer, importToken: viewer.provenance?.token }) }, selectedSite);
-/** The kinds of file a viewer is always used for. */
-export const setViewerKinds = (id: string, kinds: string[], selectedSite: string) =>
-  call<{ kinds: string[] }>(`/plugins/${encodeURIComponent(id)}/kinds`, { method: 'PUT', body: JSON.stringify({ kinds }) }, selectedSite);
+/** The kinds of file a viewer is always used for, and whether it may save them. */
+export const setViewerKinds = (id: string, kinds: string[], selectedSite: string, maySave?: boolean) =>
+  call<{ kinds: string[] }>(`/plugins/${encodeURIComponent(id)}/kinds`, { method: 'PUT', body: JSON.stringify({ kinds, maySave }) }, selectedSite);
 
 /** A WebDAV app password as listed: the secret itself is only returned once, at creation. */
 export interface AppPassword { id: string; name: string; created_at: number; last_used_at: number | null }

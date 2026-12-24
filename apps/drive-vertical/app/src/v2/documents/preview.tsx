@@ -5,15 +5,17 @@ import { fetched } from '../../updated';
 import type { File, FileVersion } from '../api.generated';
 import type { Space } from '../data';
 import { Loading, SectionLink } from '../ui';
+import { isEditable } from './edit/state';
 import { Guarded, View, viewerFor } from './viewers';
+import type { Saving } from './viewers/types';
 import { fitting, kindOf, kindName, mayHaveOwn, useOwnViewers, usePicked } from './viewers/own';
 
 const OwnFrame = lazy(fetched(() => import('./viewers/frame')));
 
-type Props = { file: File; version: FileVersion; space: Space; /** Text to find and mark: the quote a fact rests on. */ mark?: string };
+type Props = { file: File; version: FileVersion; space: Space; /** Text to find and mark: the quote a fact rests on. */ mark?: string; saving?: Saving | 'asking' };
 
 /** One version of a document, shown by the viewer chosen for its kind or the one that comes with Canopy (viewers/). */
-export function Preview({ file, version, space, mark }: Props) {
+export function Preview({ file, version, space, mark, saving }: Props) {
   const url = versionContentUrl(file.id, version.id, space.site.slug);
   const { viewers, loading } = useOwnViewers();
   const picked = usePicked(file.id);
@@ -41,13 +43,14 @@ export function Preview({ file, version, space, mark }: Props) {
       Canopy cannot show {kindName(kind)}. <a href={url} download={file.name}>Download it</a>, or <SectionLink href="/settings/viewers">add a viewer</SectionLink>.
     </p>
   );
+  const saves = !!chosen?.saves && isEditable(file, version);
   return (
     <div className="panel preview" data-viewer={chosen ? 'own' : builtIn?.id}>
-      {!chosen && loading && (!builtIn || mayHaveOwn(kind)) ? (
+      {(!chosen && loading && (!builtIn || mayHaveOwn(kind))) || (saves && saving === 'asking') ? (
         <Loading as="fill">Loading preview…</Loading>
       ) : chosen ? (
         <Guarded url={url + chosen.row.updated_at}>
-          <OwnFrame key={chosen.id + chosen.row.updated_at} viewer={chosen} size={version.size ?? null} instead={byCanopy} {...props} />
+          <OwnFrame key={chosen.id + chosen.row.updated_at} viewer={chosen} size={version.size ?? null} instead={byCanopy} {...props} saving={saves ? saving : undefined} />
         </Guarded>
       ) : (
         byCanopy

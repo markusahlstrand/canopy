@@ -59,7 +59,7 @@ async function world() {
     return {
       call,
       keep: (body: object) => call('/api/viewers', { method: 'PUT', body: JSON.stringify(body) }),
-      list: async () => (await (await host.getScope(people.get(who)!, t, s)).invoke<{ plugins: (InstalledRow & { used_for_json: string; source_kind: string; source_ref: string })[] }>('drive/list-plugins', {})).plugins,
+      list: async () => (await (await host.getScope(people.get(who)!, t, s)).invoke<{ plugins: (InstalledRow & { used_for_json: string; granted_capabilities: string; source_kind: string; source_ref: string })[] }>('drive/list-plugins', {})).plugins,
       invoke: async <T,>(op: string, input: object) => (await host.getScope(people.get(who)!, t, s)).invoke<T>(op, input),
       stored: async (id: string) => (await (await host.attachments(people.get(who)!, t, s)).list(entity(id))).length,
     };
@@ -98,6 +98,27 @@ describe('a viewer of one’s own', () => {
     expect((await ada.call(`/api/plugins/${id}`, { method: 'DELETE' })).status).toBe(200);
     expect(await ada.list()).toEqual([]);
     expect(await ada.stored(id)).toBe(0);
+  });
+
+  it('may save only when it was let, and that can be taken back', async () => {
+    const { as } = await world();
+    const ada = as('ada');
+    const asks = manifest('shed-plans', { capabilities: [{ kind: 'item:read' }, { kind: 'item:write' }] });
+    const granted = async () => (JSON.parse((await ada.list())[0]!.granted_capabilities) as { kind: string }[]).map((c) => c.kind);
+    // Everything else it asks for must be agreed to.
+    expect((await ada.keep({ manifest: manifest('other', { capabilities: [{ kind: 'item:read' }, { kind: 'net:fetch', hosts: ['a.example'] }] }), source: code(), acceptCapabilities: read })).status).toBe(409);
+    expect((await ada.keep({ manifest: manifest(), source: code(), acceptCapabilities: asks.capabilities })).status).toBe(409);
+    const { id, updated_at } = await (await ada.keep({ manifest: asks, source: code(), acceptCapabilities: read })).json() as InstalledRow;
+    expect(await granted()).toEqual(['item:read']);
+    await ada.invoke('drive/use-viewer', { id, kinds: ['.shed'], maySave: true });
+    expect(await granted()).toEqual(['item:read', 'item:write']);
+    // Choosing what it is used for says nothing about saving.
+    await ada.invoke('drive/use-viewer', { id, kinds: [] });
+    expect(await granted()).toEqual(['item:read', 'item:write']);
+    await ada.invoke('drive/use-viewer', { id, kinds: [], maySave: false });
+    expect(await granted()).toEqual(['item:read']);
+    await ada.keep({ manifest: manifest(), source: code(2), acceptCapabilities: read, expectedRevision: updated_at });
+    await expect(ada.invoke('drive/use-viewer', { id, kinds: [], maySave: true })).rejects.toThrow('does not ask to save');
   });
 
   it('is its owner’s alone, and takes the right to add files', async () => {

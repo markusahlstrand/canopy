@@ -1,0 +1,263 @@
+/* On its own page the text lies on the page itself, so that the bar can stay in sight while the page scrolls. */
+.documents .file-view > .preview.editing {
+  padding: 0;
+  border: 0;
+  overflow: visible;
+}
+.documents .doc-body .preview.editing {
+  background: none;
+}
+/* What is written has the screen: the button for something new would lie on it. */
+:root:has(.text-edit) .new-fab {
+  display: none;
+}
+.icon-button[aria-pressed='true'] {
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+}
+.text-edit {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--wa-space-s);
+  min-width: 0;
+}
+.text-edit > [hidden] {
+  display: none;
+}
+.edit-bar {
+  position: sticky;
+  top: var(--canopy-top);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-block: 6px;
+  background: var(--wa-color-surface-default);
+}
+/* In the panel the body scrolls, not the page; the bar covers the space above it too. */
+.doc-body .edit-bar {
+  top: calc(-1 * var(--wa-space-m));
+  margin-top: calc(-1 * var(--wa-space-s));
+  background: var(--wa-color-surface-lowered);
+}
+.edit-bar .segments button {
+  min-height: 1.75rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.edit-state {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 6px;
+  overflow: hidden;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.86rem;
+  text-align: end;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.edit-state[data-state='unsaved'] {
+  color: var(--wa-color-warning-on-quiet);
+}
+.edit-trouble,
+.edit-conflict {
+  margin: 0;
+  padding: var(--wa-space-s) var(--wa-space-m);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-warning-fill-quiet);
+  color: var(--wa-color-warning-on-quiet);
+}
+.documents :is(.edit-trouble, .edit-conflict p) {
+  color: var(--wa-color-warning-on-quiet);
+}
+.edit-conflict p {
+  margin: 0 0 var(--wa-space-s);
+}
+.edit-conflict > div,
+.edit-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.edit-error p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+.text-edit > div:has(> .code-editor) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.text-edit > div[hidden]:has(> .code-editor) {
+  display: none;
+}
+.code-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 55vh;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+}
+.code-editor:focus-within {
+  border-color: var(--wa-color-brand-fill-loud);
+}
+.code-editor .cm-editor {
+  flex: 1;
+  min-width: 0;
+  border-radius: inherit;
+  color: var(--wa-color-text-normal);
+}
+.code-editor :is(.cm-editor.cm-focused, .cm-content:focus-visible) {
+  outline: 0;
+}
+.code-editor .cm-scroller {
+  font-family: var(--wa-font-family-code, ui-monospace, monospace);
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+/* 16px and up, or an iPhone zooms the page when the text is touched. */
+@media (pointer: coarse) {
+  .code-editor .cm-scroller {
+    font-size: 1rem;
+  }
+}
+.code-editor[data-prose] .cm-content {
+  box-sizing: border-box;
+  max-width: 48rem;
+  margin-inline: auto;
+  padding: var(--wa-space-l);
+}
+.code-editor .cm-cursor {
+  border-left-color: var(--wa-color-text-normal);
+}
+.code-editor .cm-editor .cm-selectionBackground,
+.code-editor .cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: var(--wa-color-brand-fill-normal);
+}
+.code-editor .cm-editor .cm-gutters {
+  border: 0;
+  border-start-start-radius: inherit;
+  background: none;
+  color: var(--wa-color-text-quiet);
+}
+.code-editor .cm-editor :is(.cm-activeLine, .cm-activeLineGutter) {
+  background: color-mix(in srgb, var(--wa-color-neutral-fill-quiet) 60%, transparent);
+}
+.code-editor .cm-editor .cm-selectionMatch {
+  background: var(--wa-color-neutral-fill-normal);
+}
+.code-editor .cm-editor .cm-searchMatch {
+  background: var(--wa-color-warning-fill-quiet);
+}
+.code-editor .cm-editor .cm-searchMatch-selected {
+  background: var(--wa-color-warning-fill-normal);
+}
+.code-editor .cm-editor .cm-panels {
+  border-color: var(--wa-color-surface-border);
+  border-radius: inherit;
+  background: var(--wa-color-surface-default);
+  color: inherit;
+}
+.code-editor .cm-panel.cm-search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 36px 8px 8px;
+  font-family: inherit;
+}
+.code-editor .cm-panel.cm-search br {
+  flex-basis: 100%;
+  height: 0;
+}
+.code-editor .cm-panel.cm-search :is(.cm-textfield, .cm-button) {
+  min-height: 2rem;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--wa-form-control-border-color);
+  border-radius: 8px;
+  background: var(--wa-color-surface-default);
+  color: inherit;
+  font: inherit;
+  font-size: 0.86rem;
+}
+.code-editor .cm-panel.cm-search .cm-textfield {
+  flex: 1 1 9rem;
+  max-width: 18rem;
+}
+.code-editor .cm-panel.cm-search .cm-button {
+  cursor: pointer;
+  text-transform: capitalize;
+}
+.code-editor .cm-panel.cm-search label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+}
+.code-editor .cm-panel.cm-search input[type='checkbox'] {
+  display: inline-block;
+  width: auto;
+  min-height: 0;
+  accent-color: var(--wa-color-brand-fill-loud);
+}
+.code-editor .cm-panel.cm-search [name='close'] {
+  top: 8px;
+  right: 8px;
+  width: 1.75rem;
+  height: 1.75rem;
+  color: inherit;
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+
+/* The kinds of thing in a text. Four colours, each readable on both themes. */
+.code-editor {
+  --code-key: light-dark(#7a3e9d, #cfa7ee);
+  --code-text: light-dark(#1e6b4b, #96d6ae);
+  --code-name: light-dark(#1d5c91, #93c5f2);
+  --code-number: light-dark(#9a4a13, #eab089);
+}
+.code-editor :is(.tok-keyword, .tok-operatorKeyword, .tok-atom, .tok-bool) {
+  color: var(--code-key);
+}
+.code-editor :is(.tok-string, .tok-string2, .tok-inserted) {
+  color: var(--code-text);
+}
+.code-editor :is(.tok-propertyName, .tok-typeName, .tok-className, .tok-labelName, .tok-link, .tok-url) {
+  color: var(--code-name);
+}
+.code-editor :is(.tok-number, .tok-literal, .tok-deleted, .tok-invalid) {
+  color: var(--code-number);
+}
+.code-editor :is(.tok-comment, .tok-meta, .tok-punctuation) {
+  color: var(--wa-color-text-quiet);
+}
+.code-editor .tok-heading {
+  font-weight: 700;
+}
+.code-editor .tok-strong {
+  font-weight: 700;
+}
+.code-editor .tok-emphasis {
+  font-style: italic;
+}
+.code-editor .tok-strikethrough {
+  text-decoration: line-through;
+}
+@media (max-width: 560px) {
+  .edit-state {
+    padding: 0;
+  }
+  .edit-bar .segments button {
+    padding-inline: 7px;
+  }
+  .code-editor[data-prose] .cm-content {
+    padding: var(--wa-space-m);
+  }
+}

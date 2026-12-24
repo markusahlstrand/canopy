@@ -215,6 +215,8 @@ function Review({ found, spaces, current, viewers, busy, error, work, back, onCl
   const { manifest, source, provenance } = found;
   const before = viewers.find((v) => v.row.plugin_id === manifest.id && !v.everyone);
   const [slug, setSlug] = useState((before?.space ?? current ?? spaces[0])?.site.slug ?? '');
+  const asksToSave = manifest.capabilities.some((c) => c.kind === 'item:write');
+  const [maySave, letSave] = useState(!!before?.saves);
   const hosts = manifest.capabilities.flatMap((c) => (c.kind === 'net:fetch' ? c.hosts : []));
   const match = manifest.contributes.viewers!.flatMap((v) => v.match);
   const space = before?.space ?? spaces.find((s) => s.site.slug === slug);
@@ -229,10 +231,16 @@ function Review({ found, spaces, current, viewers, busy, error, work, back, onCl
           <dd>The file you open with it, and nothing else. It cannot see your sign-in or other documents.</dd>
           <dt>Network</dt>
           <dd>{hosts.length ? `Fetches from ${hosts.join(', ')}. What is in the file could be sent there too, so add it only if you trust who made it.` : 'None. What it is shown stays here.'}</dd>
-          {manifest.capabilities.some((c) => c.kind === 'item:write') && (
+          {asksToSave && (
             <>
               <dt>Changes</dt>
-              <dd>It asks to save files too. Here it can only show them.</dd>
+              <dd>
+                <label className="may-save">
+                  <input type="checkbox" checked={maySave} disabled={busy} onChange={(e) => letSave(e.currentTarget.checked)} />
+                  <span>Let it save the files you open with it</span>
+                </label>
+                <small>For text files. Each save is a new version, and those before it stay in History.</small>
+              </dd>
             </>
           )}
           <dt>From</dt>
@@ -264,7 +272,7 @@ function Review({ found, spaces, current, viewers, busy, error, work, back, onCl
               void work(async () => {
                 const kept = found.site && found.site.slug !== space!.site.slug ? await found.site.fetch(space!.site.slug) : found;
                 if (kept.source !== source || JSON.stringify(kept.manifest) !== JSON.stringify(manifest)) throw new Error('It has changed since you looked. Go back and fetch it again.');
-                await keepViewer({ manifest, source, acceptCapabilities: manifest.capabilities, provenance: kept.provenance, expectedRevision: before?.row.updated_at ?? null }, space!.site.slug);
+                await keepViewer({ manifest, source, acceptCapabilities: manifest.capabilities.filter((c) => c.kind !== 'item:write' || maySave), provenance: kept.provenance, expectedRevision: before?.row.updated_at ?? null }, space!.site.slug);
                 space!.refresh();
                 done();
               })

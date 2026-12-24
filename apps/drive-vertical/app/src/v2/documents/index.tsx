@@ -6,6 +6,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { ROOT_FOLDER_ID as root } from '../../api';
 import { betterName, originalName, betterNameSource, NameModeContext, useNameMode, type NameMode } from '../../names';
 import { readViewPreferences, watchViewPreferences } from '../../view-preferences';
+import { EditButton } from './edit/button';
 import { DownloadLink, FileMenu, FileView } from './file';
 import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
 import type { File } from '../api.generated';
@@ -209,6 +210,7 @@ function Open({ space, id }: { space: Space; id: string }) {
       <Head>
         <Path space={space} upTo={data?.file.folder_id} />
         <h1>{data ? (mode === 'original' ? originalName(data.file) : betterName(data.file)) : loading ? '\u00a0' : 'Document'}</h1>
+        {data && <EditButton space={space} {...data} canWrite={data.canWrite && !error} />}
         {data && <DownloadLink space={space} {...data} />}
         {data && <FileMenu space={space} {...data} canWrite={data.canWrite && !error} />}
       </Head>

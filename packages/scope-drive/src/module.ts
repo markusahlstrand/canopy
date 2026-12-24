@@ -714,7 +714,10 @@ const operations = {
     if ((previous?.updated_at ?? null) !== input.expectedRevision) throw substratError('conflict', 'This viewer changed. Reload before replacing it.');
     if (previous ? previous.id !== input.id : ctx.sql.query('SELECT 1 FROM drive_plugin_installs WHERE id = ?', [input.id]).length)
       throw substratError('conflict', 'This viewer is kept under another id.');
-    if (JSON.stringify(capabilityKeys(input.acceptCapabilities)) !== JSON.stringify(capabilityKeys(manifest.capabilities))) throw substratError('conflict', 'Approve everything the viewer asks for before it is added.');
+    // Saving is the one thing that may be left out: without it the viewer still shows files.
+    const saves = input.acceptCapabilities.some((c) => c.kind === 'item:write');
+    const granted = manifest.capabilities.filter((c) => c.kind !== 'item:write' || saves);
+    if (JSON.stringify(capabilityKeys(input.acceptCapabilities)) !== JSON.stringify(capabilityKeys(granted))) throw substratError('conflict', 'Approve everything the viewer asks for before it is added.');
     const count = ctx.sql.query<{n: number}>('SELECT count(*) AS n FROM drive_plugin_installs WHERE principal = ?', [ctx.principal])[0]!.n;
     if (!previous && count >= 40) throw substratError('conflict', 'Remove a viewer before adding another (40 per person in a space).');
     const code = ctx.sql.query<{ entity_type: string; entity_id: string; size: number }>('SELECT entity_type, entity_id, size FROM _substrat_attachments WHERE id = ?', [input.codeRef])[0];
@@ -723,7 +726,7 @@ const operations = {
     const row: PluginRow = {
       id: input.id, plugin_id: manifest.id, principal: ctx.principal, manifest_json: JSON.stringify(manifest), source: '', enabled: previous?.enabled ?? 1, updated_at: ulid(),
       source_kind: input.provenance?.kind ?? 'inline', source_ref: input.provenance?.ref ?? 'A file you chose', resolved: input.provenance?.resolved ?? '',
-      source_sha256: input.sha256, granted_capabilities: JSON.stringify(manifest.capabilities), code_ref: input.codeRef, used_for_json: previous?.used_for_json ?? '[]',
+      source_sha256: input.sha256, granted_capabilities: JSON.stringify(granted), code_ref: input.codeRef, used_for_json: previous?.used_for_json ?? '[]',
     };
     writePlugin(ctx, row);
     ctx.emit({type: 'drive.plugin-saved', schemaVersion: 1, entity: {entityType: 'plugin_install', entityId: row.id}, piiClass: 'none', payload: {pluginId: manifest.id}});
@@ -732,6 +735,12 @@ const operations = {
   'drive/use-viewer': async (ctx, input) => {
     const row = await pluginForMutation(ctx, input.id);
     const kinds = [...new Set(input.kinds)].sort();
+    if (input.maySave !== undefined) {
+      const save = (JSON.parse(row.manifest_json) as { capabilities: { kind: string }[] }).capabilities.filter((c) => c.kind === 'item:write');
+      if (input.maySave && !save.length) throw substratError('conflict', 'This viewer does not ask to save files.');
+      const others = (JSON.parse(row.granted_capabilities) as { kind: string }[]).filter((c) => c.kind !== 'item:write');
+      ctx.sql.exec('UPDATE drive_plugin_installs SET granted_capabilities = ? WHERE id = ?', [JSON.stringify(input.maySave ? [...others, ...save] : others), row.id]);
+    }
     // One viewer for a kind, so choosing this one takes the kind from whichever had it.
     for (const other of ctx.sql.query<{ id: string; used_for_json: string }>('SELECT id, used_for_json FROM drive_plugin_installs WHERE principal = ? AND id <> ?', [row.principal, row.id])) {
       const had = JSON.parse(other.used_for_json) as string[];

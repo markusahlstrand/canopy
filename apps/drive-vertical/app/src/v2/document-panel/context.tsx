@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import type { Space } from '../data';
 import { setAddress, useLocation, readLocation } from '../route';
+import { mayDiscard } from '../documents/edit/state';
 import { url } from '../documents/links';
 import { linkKey, readTarget, sameTarget, withTarget, type DocTarget } from './address';
 
@@ -55,9 +56,10 @@ function storedMode(): Mode {
     return 'split';
   }
 }
-/** A half-filled fact form lives in the panel only, so leaving its document asks first. */
+/** A half-filled fact form, and what is changed in a viewer of one's own, live in the panel only: leaving asks first. */
 const mayLeave = () =>
-  !document.querySelector('.doc-panel .fact-form') || window.confirm('Discard the unfinished fact?');
+  (!document.querySelector('.doc-panel .fact-form') || window.confirm('Discard the unfinished fact?')) &&
+  mayDiscard();
 const PanelContext = createContext<Panel | null>(null);
 /** Null where no panel is mounted, so a link there is a plain link to the document's page. */
 export const useDocPanel = () => useContext(PanelContext);
