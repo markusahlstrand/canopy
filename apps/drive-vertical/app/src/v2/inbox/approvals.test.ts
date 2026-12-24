@@ -88,6 +88,32 @@ it('checks fixed destinations once per folder and does not hide another flow on 
   expect(page.rows[0]?.actions.join(' ')).toMatch(/June.*Tax/);
 });
 
+it('approves past a check for a folder by id only while the document is in it', async () => {
+  const [delivery] = setup(1);
+  const list = await listFlows();
+  const graph = {
+    versions: 'first' as const,
+    nodes: [
+      { id: 'start', type: 'trigger' as const, on: 'arrived' as const, spaces: ['home'] },
+      { id: 'in', type: 'check' as const, condition: { field: 'in-folder' as const, space: 'home', folderId: 'bank', below: true } },
+      { id: 'wait', type: 'approval' as const },
+      { id: 'copy', type: 'copy' as const, space: 'books', folderId: 'f', alsoIn: [] },
+    ],
+    edges: [
+      { from: 'start', to: 'in', branch: 'next' as const },
+      { from: 'in', to: 'wait', branch: 'yes' as const },
+      { from: 'wait', to: 'copy', branch: 'next' as const },
+    ],
+  };
+  vi.mocked(listFlows).mockResolvedValue({ ...list, flows: list.flows.map((f) => ({ ...f, graph })) });
+  const proposed = (fileId: string, folderIds: string[]) => ({ ...delivery!, fileId, folderIds, detail: { path: ['start', 'in', 'wait', 'copy'] } });
+  vi.mocked(flowDeliveries).mockResolvedValue([proposed('still-in', ['y2026', 'bank']), proposed('moved-out', ['other'])]);
+  const { rows } = await proposals(['home']);
+  await decide(rows.filter((r) => r.delivery.flowId === 'review').slice(0, 2), 'approve');
+  expect(vi.mocked(decideDeliveries).mock.calls.flatMap(([items]) => items.map((i) => i.fileId))).toEqual(['still-in']);
+  expect(outcome().errors.join()).toContain('Document changed');
+});
+
 it('stops when the destination changed or access was lost', async () => {
   setup(1);
   const { rows } = await proposals(['home']);

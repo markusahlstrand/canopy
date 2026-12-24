@@ -10,8 +10,15 @@ import { flowGraph, type FlowDelivery, type FlowGraph, type StoredFlow } from '@
 /** A space a flow touches: it watches it (the trigger), writes to it (a copy), or both. */
 export interface FlowSpace { slug: string; name: string; watch: boolean; write: boolean }
 
+/**
+ * A folder one of a flow's checks looks for by id, as whoever asks sees it now. `missing`: it is
+ * gone or not theirs to see (which of the two is not said), so no document counts as in it.
+ * `unknown`: its space could not be asked just now.
+ */
+export type FlowFolder = { space: string; folderId: string } & ({ state: 'found'; path: string } | { state: 'missing' | 'unknown' });
+
 /** A flow as the app shows it. */
-export interface FlowView extends StoredFlow { spaces: FlowSpace[] }
+export interface FlowView extends StoredFlow { spaces: FlowSpace[]; folders: FlowFolder[] }
 
 /** `GET /api/flows`. */
 export interface FlowList {
@@ -63,6 +70,8 @@ export interface FlowPreview {
   /** Documents looked at, and whether the watched spaces hold more than a preview reads. */
   scanned: number;
   truncated: boolean;
+  /** The folders its checks look for by id: a `missing` one is why nothing counts as in it. */
+  folders: FlowFolder[];
 }
 
 /**
@@ -73,6 +82,8 @@ export interface FlowPreview {
 export interface DeliveryView extends FlowDelivery {
   space: string; flowName: string;
   folderPath?: string;
+  /** That folder and those above it by id, as the caller sees them: what an "in this folder" check looks through. */
+  folderIds?: string[];
   /** As in a preview: 'space › path' for each copy that works its folder out from the document's. */
   filedIn?: string[];
 }

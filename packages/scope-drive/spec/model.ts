@@ -516,6 +516,8 @@ export const fileDetails = z.object({
 /** What the automation runner needs of one file: where it is, what it is, and its bytes' handle. */
 export const fileFacts = z.object({
   fileId: z.string(), name: z.string(), folderId: z.string(), folderPath: z.string(), state: z.string(),
+  /** Its folder and every one above it that the caller may see, by id; never the top folder. */
+  folderIds: z.array(z.string()),
   versionId: z.string().nullable(), blobRef: z.string().nullable(), mime: z.string().nullable(), size: z.number().nullable(),
   versionCreatedAt: z.string().nullable(),
   labels: z.array(z.string()), category: fileCategory.nullable(), copiedByFlow: z.boolean(),

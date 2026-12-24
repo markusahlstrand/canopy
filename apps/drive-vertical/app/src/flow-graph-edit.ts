@@ -28,8 +28,10 @@ export function freshId(graph: FlowGraph, type: StepType): string {
   for (let i = 1; ; i++) if (!taken.has(`${type}-${i}`)) return `${type}-${i}`;
 }
 
-export function blankCondition(field: FlowCondition['field'], categories: readonly SpaceCategory[] = []): FlowCondition {
+/** `spaces`: those the flow watches, for a check that looks in one of them. */
+export function blankCondition(field: FlowCondition['field'], categories: readonly SpaceCategory[] = [], spaces: readonly string[] = []): FlowCondition {
   switch (field) {
+    case 'in-folder': return { field, space: spaces[0] ?? '', folderId: '', below: true };
     case 'folder': return { field, op: 'under', path: '' };
     case 'name': return { field, op: 'contains', value: '' };
     case 'extension': return { field, values: ['pdf'] };
@@ -81,6 +83,7 @@ export function stepProblems(graph: FlowGraph): GraphProblem[] {
       case 'check': {
         const c = n.condition;
         if ((c.field === 'name' || c.field === 'label') && !c.value.trim()) add('Fill in what to look for.');
+        if (c.field === 'in-folder' && !(c.space && c.folderId)) add('Choose the folder to look for.');
         if (c.field === 'ask' && c.question.trim().length < 3) add('Write the question for the AI.');
         if ((c.field === 'category' || c.field === 'extension') && !c.values.length) add(c.field === 'category' ? 'Choose at least one category.' : 'Name at least one file type.');
         break;
@@ -115,6 +118,17 @@ export interface Names {
   category: (id: string) => string;
   /** A folder's path in a space, when known. */
   folder: (space: string, folderId: string) => string | undefined;
+  /** Whether a folder a check looks for is known to be gone, or not this person's to see. */
+  missing?: (space: string, folderId: string) => boolean;
+}
+
+/** What the list says of a flow whose check looks for a folder that is gone or can't be seen; null when all are there. */
+export function missingFolders(flow: { folders?: readonly { state: string }[] }): string | null {
+  const n = flow.folders?.filter((f) => f.state === 'missing').length ?? 0;
+  if (!n) return null;
+  return n === 1
+    ? 'A folder this flow looks for is gone, or you can’t see it. No document counts as in it until you choose another.'
+    : `${n} folders this flow looks for are gone, or you can’t see them. No document counts as in them until you choose others.`;
 }
 
 const quoted = (text: string) => `‘${text}’`;
@@ -122,8 +136,14 @@ const list = (items: string[], joiner = ' or ') =>
   items.length <= 1 ? items.join('') : `${items.slice(0, -1).join(', ')}${joiner}${items[items.length - 1]}`;
 
 /** A check as the question it asks of a document. */
-export function describeCondition(c: FlowCondition, names: Pick<Names, 'category'>): string {
+export function describeCondition(c: FlowCondition, names: Pick<Names, 'category' | 'folder' | 'missing'>): string {
   switch (c.field) {
+    case 'in-folder': {
+      if (!c.folderId) return 'Is it in the folder…?';
+      if (names.missing?.(c.space, c.folderId)) return 'Is it in a folder that is gone, or that you can’t see?';
+      const where = names.folder(c.space, c.folderId) ?? 'the chosen folder';
+      return c.below ? `Is it in ${where}, or a folder in it?` : `Is it directly in ${where}?`;
+    }
     case 'folder':
       if (c.op === 'matches') return `Is its folder like ${c.path || 'the top level'}?`;
       return c.op === 'is' ? `Is it in ${c.path || 'the top level'}?` : c.path ? `Is it in ${c.path}, or a folder in it?` : 'Is it anywhere in the space?';

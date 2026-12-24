@@ -164,7 +164,9 @@ async function verify({ delivery: d, graph }: Proposal) {
     graph,
     {
       name: file.name,
+      folderId: file.folder_id,
       folderPath: d.folderPath!,
+      folderIds: d.folderIds ?? [],
       labels: details.labels,
       category:
         details.category?.source === 'ai' && details.category.versionId !== d.versionId

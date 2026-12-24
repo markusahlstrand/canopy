@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
+import { substratError } from '@substrat-run/contracts';
 import { invocationLog, MCP_PROTOCOL_VERSIONS, problemResponse } from '@substrat-run/vertical-host';
 import { driveOperations, type FlowGraph } from '@canopy/scope-drive/spec/model';
 import type { ScopeStub } from '@substrat-run/kernel';
@@ -65,8 +66,9 @@ function harness(opts: { flows?: ReturnType<typeof stored>[]; log?: boolean } = 
       const id = (input as { folderId: string }).folderId;
       if (id === 'bancos' || id === 'root') return { id, canWrite: true };
       if (id === 'read-only') return { id, canWrite: false };
-      throw new Error('not_found');
+      throw substratError('not_found', 'folder not found');
     },
+    'drive/flow-candidates': { files: [], next: null },
     'drive/list-folders': (input: unknown) => {
       const { folderId, cursor } = input as { folderId: string; cursor?: string };
       if (folderId === 'root' && !cursor) return { entries: [{ id: 'bancos', name: 'Bancos' }], nextCursor: 'p2' };
@@ -660,6 +662,34 @@ describe('flows over MCP', () => {
     expect(refused.isError).toBe(true);
     expect(refused.text).toBe("Only someone who owns the space 'shared' can use it in a flow.");
     expect(h.store.save).not.toHaveBeenCalled();
+  });
+
+  it('saves, reads and previews a check for a folder by id, and says when the folder is gone', async () => {
+    const looking = (folderId: string, space = 'a3docs') => graph({
+      nodes: [
+        { id: 't', type: 'trigger', on: 'arrived', spaces: ['a3docs'] },
+        { id: 'in', type: 'check', condition: { field: 'in-folder', space, folderId, below: true } },
+        { id: 'l', type: 'label', value: 'bank' },
+      ],
+      edges: [{ from: 't', to: 'in', branch: 'next' }, { from: 'in', to: 'l', branch: 'yes' }],
+    });
+    const h = harness({ flows: [stored('mine', { watch: ['s-a3'], write: [] }, { graph: looking('bancos') })] });
+    const folders = [expect.objectContaining({ space: 'a3docs', folderId: 'bancos', state: 'found' })];
+    const saved = await h.tool('drive_save-flow', { name: 'Bank', enabled: true, graph: looking('bancos') });
+    expect(saved.isError).toBe(false);
+    expect(saved.value).toMatchObject({ folders });
+    expect((await h.tool('drive_get-flow', { id: 'mine' })).value).toMatchObject({ graph: looking('bancos'), folders });
+    expect((await h.tool('drive_preview-flow', { graph: looking('bancos') })).value).toMatchObject({ matched: 0, folders });
+    expect((await h.tool('drive_preview-flow', { graph: looking('gone') })).value).toMatchObject({ matched: 0, folders: [{ space: 'a3docs', folderId: 'gone', state: 'missing' }] });
+    expect(await h.tool('drive_save-flow', { name: 'Bank', enabled: true, graph: looking('gone') })).toMatchObject({ isError: true, text: expect.stringContaining('or that you can’t see') as string });
+    const wrongSpace = await h.tool('drive_save-flow', { name: 'Bank', enabled: true, graph: looking('bancos', 'bank') });
+    expect(wrongSpace).toMatchObject({ isError: true, text: expect.stringContaining('a space the flow doesn’t watch') as string });
+    // The guide the model reads names the check and where its id comes from.
+    const { result } = await (await h.rpc('tools/list')).json() as { result: { tools: { name: string; description: string; inputSchema: unknown }[] } };
+    const save = result.tools.find((t) => t.name === 'drive_save-flow')!;
+    expect(save.description).toContain('in-folder { space, folderId');
+    expect(save.description).toContain('drive_list-space-folders');
+    expect(JSON.stringify(save.inputSchema)).toContain('in-folder');
   });
 
   it('refuses a copy into a folder the caller cannot add files to', async () => {
