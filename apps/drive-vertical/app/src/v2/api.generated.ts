@@ -96,6 +96,8 @@ export interface PluginInstall {
   resolved: string;
   source_sha256: string;
   granted_capabilities: string;
+  code_ref: string | null;
+  used_for_json: string;
 }
 
 /** `drive_folders` — declared in @canopy/scope-drive/spec/model. */
@@ -796,7 +798,7 @@ export interface DriveClient {
    *
    * `GET /plugins` — `drive/list-plugins`
    */
-  listPlugins(input: Record<string, never>): Promise<{ plugins: { id: string; plugin_id: string; principal: string; manifest_json: string; enabled: number; updated_at: string; source_kind: string; source_ref: string; resolved: string; source_sha256: string; granted_capabilities: string }[] }>;
+  listPlugins(input: Record<string, never>): Promise<{ plugins: ({ id: string; plugin_id: string; principal: string; manifest_json: string; enabled: number; updated_at: string; source_kind: string; source_ref: string; resolved: string; source_sha256: string; granted_capabilities: string; code_ref: string | null; used_for_json: string })[] }>;
 
   /**
    * List the space's projects
@@ -1191,6 +1193,13 @@ export interface DriveClient {
    * `PUT /task-settings` — `drive/update-task-settings`
    */
   updateTaskSettings(input: { showDaysBefore: number }): Promise<{ showDaysBefore: number }>;
+
+  /**
+   * Choose the kinds of file an installed viewer is always used for
+   *
+   * `PUT /plugins/{id}/kinds` — `drive/use-viewer`
+   */
+  useViewer(input: { id: string; kinds: string[] }): Promise<{ id: string; kinds: string[] }>;
 
   /**
    * See more or less of what a conversation is about: its channel, who wrote, or just this one
@@ -1645,6 +1654,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/task-lists/${encodeURIComponent(String(input.listId))}`, "PATCH", omit(input, ["listId"]), undefined),
     updateTaskSettings: (input: Args) =>
       send("/task-settings", "PUT", input, undefined),
+    useViewer: (input: Args) =>
+      send(`/plugins/${encodeURIComponent(String(input.id))}/kinds`, "PUT", omit(input, ["id"]), undefined),
     voteMessageThread: (input: Args) =>
       send("/messages/vote", "POST", input, undefined),
     askReads: (body: unknown) => raw(`${baseUrl}/reads`, 'POST', body),

@@ -14,6 +14,7 @@ import { bindSpaceCreator, reserveSpaceCreation } from './space-creation.js';
 import { importGithubPlugin } from './github-plugin-import.js';
 import { importNpmPlugin } from './npm-plugin-import.js';
 import { normalizeNpmRegistry } from '@canopy/plugin-sources';
+import { mountViewers } from './viewer-routes.js';
 import { signPluginImport, verifyPluginImport } from './plugin-import-attestation.js';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import { createModelHost } from '@substrat-run/vertical-host/model';
@@ -725,7 +726,7 @@ app.use('*', invocationLog<Env>({
   allowUnsigned: (env) => env.ALLOW_DEV_NODE === 'true',
 }));
 app.use('/api/*', async (c, next) => {
-  const jsonMutation = ['POST','PUT','PATCH'].includes(c.req.method) && /^\/api\/(sites|space-settings|plugins(?:\/[^/]+)?|plugin-import\/(?:github|npm)|invites|source|accept-invite|claim-owner|app-passwords|assistant|flows(?:\/preview|\/[^/]+\/run)?|flow-deliveries\/decide|label)$/.test(c.req.path);
+  const jsonMutation = ['POST','PUT','PATCH'].includes(c.req.method) && /^\/api\/(sites|space-settings|plugins(?:\/[^/]+(?:\/kinds)?)?|viewers|plugin-import\/(?:github|npm)|invites|source|accept-invite|claim-owner|app-passwords|assistant|flows(?:\/preview|\/[^/]+\/run)?|flow-deliveries\/decide|label)$/.test(c.req.path);
   if (jsonMutation && c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new HTTPException(415, {message:'Use application/json for this request.'});
   const origin = c.req.header('origin');
   if (jsonMutation && origin && origin !== new URL(c.req.url).origin) throw new HTTPException(403, {message:'Cross-origin mutations are not allowed.'});
@@ -1346,6 +1347,27 @@ app.put('/api/plugins', async (c) => {
   const provenance = await verifyPluginImport(c.env.ROUTER_SECRET, body.importToken, principal, node.scopeId, body.manifest, body.source, Date.now());
   const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
   return c.json(await scope.invoke('drive/save-plugin', {...body, provenance: provenance ?? undefined}));
+});
+
+mountViewers(app, async (c) => {
+  const principal = await principalFor(c.env, c.req.raw);
+  if (!principal) return null;
+  const node = await nodeFor(c.req.raw, c.env);
+  const host = hostFor(c.env);
+  const scope = await host.getScope(principal, node.tenantId, node.scopeId);
+  const attachments = () => host.attachments(principal, node.tenantId, node.scopeId);
+  const entityOf = (id: string) => ({ entityType: 'plugin_install', entityId: id });
+  return {
+    invoke: (operation, input) => scope.invoke(operation, input),
+    store: async (id, name, body) => (await (await attachments()).upload({
+      // Not as JavaScript: its text is not something to search for.
+      entity: entityOf(id), filename: name, contentType: 'application/octet-stream', visibility: 'internal', body,
+    })).id,
+    stored: async (id) => (await (await attachments()).list(entityOf(id))).map((a) => a.id),
+    open: async (ref) => (await attachments()).openStream(ref),
+    discard: async (ref) => (await attachments()).remove(ref),
+    verify: (token, manifest, source) => verifyPluginImport(c.env.ROUTER_SECRET, token, principal, node.scopeId, manifest, source, Date.now()),
+  };
 });
 
 /** The authenticated, reachable space roster shared by the picker and grant discovery. */

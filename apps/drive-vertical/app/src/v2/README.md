@@ -76,6 +76,12 @@ same props (types.ts): the file, the address of its bytes and the quote to mark.
 own interface; what it fetches by itself is copied to `/pdfjs/<version>/` by vite.config.ts. Markdown may come from
 anybody: render-markdown.ts lets a list of plain elements through, and loads no pictures.
 
+A viewer of one's own (own.ts) is an install in one space, used in all of a person's. Its code is an attachment of the
+install, kept with PUT /api/viewers and fetched by its SHA-256. frame.tsx runs it in an `<iframe sandbox>` with an origin
+nothing shares, and hands it the open file. The policy in that frame says where it may fetch from; the one in index.html
+(`frame-src`) stops it from leading itself to another site with the file. Which kinds of file it is always used for is on
+the install too (`drive/use-viewer`); a file's kind is its extension. Settings › Viewers adds, chooses and removes.
+
 ## Menus
 
 menu/ has the one menu: Menu on a button, PointMenu and useMenuAt for a right-click. With a finger both

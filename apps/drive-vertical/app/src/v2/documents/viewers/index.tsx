@@ -1,4 +1,4 @@
-import { lazy, Suspense, type ComponentType } from 'react';
+import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import { viewerMatches } from '@canopy/core';
 import { editableTextMime } from '../../../../../src/editable-text';
 import { fetched } from '../../../updated';
@@ -10,8 +10,8 @@ import type { ViewerProps } from './types';
 export type { ViewerProps };
 
 /**
- * A way to show a kind of file. Those here come with Canopy and run in its page. A viewer of one's own is to be
- * one more of these: the same props, drawn by a frame that keeps its code away from the page.
+ * A way to show a kind of file. Those here come with Canopy and run in its page. A viewer of one's own (own.ts) is
+ * given the same, and is drawn by a frame that keeps its code away from the page (frame.tsx).
  */
 export type Viewer = {
   id: string;
@@ -42,15 +42,20 @@ export function viewerFor(file: { name: string; mime: string }): Viewer | undefi
   return BUILT_IN.find((viewer) => viewerMatches([...viewer.match], { mime, ext }) || viewer.accepts?.({ name: file.name, mime }));
 }
 
-/** The viewer, kept to its own box: one that cannot be fetched or that breaks leaves the rest of the document alone. */
-export function View({ viewer, ...props }: ViewerProps & { viewer: Viewer }) {
-  const Shown = viewer.view;
+/** Keeps a viewer to its own box: one that cannot be fetched or that breaks leaves the rest of the document alone. */
+export function Guarded({ url, children }: { url: string; children: ReactNode }) {
   const waiting = <Loading as="fill">Loading preview…</Loading>;
   return (
-    <PageGuard what="document" auto={false} resetKey={props.url} waiting={waiting}>
-      <Suspense fallback={waiting}>
-        <Shown {...props} />
-      </Suspense>
+    <PageGuard what="document" auto={false} resetKey={url} waiting={waiting}>
+      <Suspense fallback={waiting}>{children}</Suspense>
     </PageGuard>
+  );
+}
+export function View({ viewer, ...props }: ViewerProps & { viewer: Viewer }) {
+  const Shown = viewer.view;
+  return (
+    <Guarded url={props.url}>
+      <Shown {...props} />
+    </Guarded>
   );
 }

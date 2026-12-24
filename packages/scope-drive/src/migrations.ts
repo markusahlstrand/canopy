@@ -829,4 +829,7 @@ UPDATE drive_plugin_installs SET granted_capabilities = CASE WHEN json_valid(man
    * source has no version to take it from. Null until the source next reports the file. Additive.
    */
   { version: '0042', sql: 'ALTER TABLE drive_source_items ADD COLUMN size INTEGER;' },
+  /** Viewers of one's own: the code in the attachment store, and the kinds of file each is always used for. */
+  { version: '0043', sql: `ALTER TABLE drive_plugin_installs ADD COLUMN code_ref TEXT;
+ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT '[]';` },
 ];

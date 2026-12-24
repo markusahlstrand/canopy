@@ -1059,6 +1059,19 @@
           },
           "granted_capabilities": {
             "type": "string"
+          },
+          "code_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "used_for_json": {
+            "type": "string"
           }
         },
         "required": [
@@ -1073,7 +1086,9 @@
           "source_ref",
           "resolved",
           "source_sha256",
-          "granted_capabilities"
+          "granted_capabilities",
+          "code_ref",
+          "used_for_json"
         ],
         "additionalProperties": false
       },

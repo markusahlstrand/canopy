@@ -4,6 +4,8 @@ The current drive vertical installs sandboxed file viewers and standalone app pl
 
 The old portal's build-time registration files are retired. Runtime source runs in an opaque-origin iframe and must export a default `render(ctx)` function. Declare `item:read` for a viewer, `item:write` only for save-back, and public `net:fetch` hosts for CDN imports. Studio asks for capability approval before saving a personal or space install. See [Build a plugin with AI](09-build-a-plugin-with-ai.md) for a prompt handoff.
 
+In the new Canopy a viewer is added under **Settings → Viewers**: one that comes ready, a ZIP or a `.js` file, or one from GitHub or npm. Its code may be up to 5 MB and is kept in the space's file storage. `render(ctx)` gets `container`, `file` (`name`, `mime`, `bytes`, `writable`), `mark` (a quote to show, if the file was opened from a fact) and `dark` (whether Canopy is dark). Saving back is not there yet, so `file.writable` is `false`.
+
 ### Validate a plugin before importing it
 
 Run `pnpm plugin:validate path/to/plugin` (or pass its `canopy.json`). The command

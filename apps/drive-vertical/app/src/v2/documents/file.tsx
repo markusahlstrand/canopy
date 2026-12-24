@@ -7,6 +7,7 @@ import { Actions } from './actions';
 import { abilities } from './abilities';
 import { useChanges } from './changes';
 import { History } from './history';
+import { OpenWith } from './open-with';
 import { Preview } from './preview';
 import { Segments } from './segments';
 import './sections.css';
@@ -16,14 +17,20 @@ export { Segments };
 export const SIDES = ['About', 'History'] as const;
 export type Side = (typeof SIDES)[number];
 
-/** Rename, move, delete, and who may open it. */
-export function FileMenu({ space, file, canWrite }: Props) {
+/** What shows it, rename, move, delete, and who may open it. */
+export function FileMenu({ space, file, version, canWrite }: Props) {
+  const [asking, ask] = useState(false);
   const source = useRead(space, reads.getSource());
   const details = useRead(space, reads.fileDetails({ fileId: file.id }));
   const connection = source.data?.source ?? null;
   const can = abilities({ known: !source.error && !!source.data, canWrite, connection });
   const changes = useChanges(space, !!connection, details.data?.send?.state === 'sending');
-  return <Actions item={file} space={space} can={can} busy={changes.busy(file.id)} />;
+  return (
+    <>
+      <Actions item={file} space={space} can={can} busy={changes.busy(file.id)} openWith={version?.source === 'blob' ? () => ask(true) : undefined} />
+      {asking && version && <OpenWith space={space} file={file} version={version} onClose={() => ask(false)} />}
+    </>
+  );
 }
 export function DownloadLink({ space, file, version }: Props) {
   if (version?.source !== 'blob') return null;

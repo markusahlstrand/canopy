@@ -83,6 +83,12 @@ export const driveManifest = moduleManifest.parse({
       readPermission: DRIVE_PERM.read,
       writePermission: DRIVE_PERM.receiveMail,
     },
+    /** A viewer's code, on its install. It is fetched through the install, which says whose it is. */
+    {
+      entityType: 'plugin_install',
+      readPermission: DRIVE_PERM.read,
+      writePermission: DRIVE_PERM.write,
+    },
   ],
   // Live frames carry only the changed id. The scope checks drive:read on that
   // exact entity for each subscriber before it sends an invalidation.

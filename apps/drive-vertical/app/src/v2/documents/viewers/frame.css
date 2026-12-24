@@ -1,0 +1,31 @@
+.documents .viewer.own {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  /* The frame's page is white unless it says otherwise. */
+  background: #fff;
+}
+.viewer.own iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  color-scheme: light;
+}
+.own-wait {
+  position: absolute;
+  inset: 0;
+  background: var(--wa-color-surface-lowered);
+}
+.viewer-failed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 var(--wa-space-m);
+}
+.viewer-failed span {
+  flex: 1 1 14rem;
+}
