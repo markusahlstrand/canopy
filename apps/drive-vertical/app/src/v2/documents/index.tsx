@@ -96,13 +96,21 @@ function Browse({ space, id }: { space: Space; id: string }) {
   if (!data)
     // Without the folder there is still a heading and the way back to the start page.
     return (
-      <>
+      <div className="folder-coming">
         <Head>
           <Path space={space} upTo={above} />
           <h1>{id === root || error ? space.site.name : (seen?.name ?? '\u00a0')}</h1>
         </Head>
-        {loading ? <Loading as="rows">Loading folder…</Loading> : <ReadError space={space} name="Folder" error={error} />}
-      </>
+        {loading ? (
+          <>
+            {/* The room its Sort menu will take. */}
+            <div className="list-tools" />
+            <Loading as="folder" rows={6}>Loading folder…</Loading>
+          </>
+        ) : (
+          <ReadError space={space} name="Folder" error={error} />
+        )}
+      </div>
     );
   const name = id === root ? space.site.name : data.name;
   const ready = !error && snapshot.cached === undefined && !source.error && !!source.data;
@@ -158,6 +166,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
         label={'Documents in ' + name}
         can={can}
         changes={changes}
+        known={settled}
         emptyText={mayUpload ? 'This folder is empty. Drop files here or add them with New.' : 'This folder is empty.'}
       />
     </DropZone>

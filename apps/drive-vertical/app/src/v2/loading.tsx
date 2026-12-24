@@ -1,13 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from 'react';
 import '@awesome.me/webawesome/dist/components/skeleton/skeleton.js';
 import { useActive, type Space } from './data';
+import { useLocation } from './route';
 import './loading.css';
 
 /**
  * What stands in for content that is on its way. `spinner` is for a small area or a shape nobody
  * knows yet, `said` only tells a screen reader; the rest are drawn like what is coming, so the page keeps its place when it lands.
  */
-export type Shape = 'spinner' | 'line' | 'said' | 'text' | 'bar' | 'fill' | 'rows' | 'table' | 'section' | 'agenda' | 'detail' | 'calendar';
+export type Shape = 'spinner' | 'line' | 'said' | 'text' | 'bar' | 'fill' | 'rows' | 'table' | 'section' | 'agenda' | 'detail' | 'calendar' | 'folder';
 
 /** A load faster than this shows nothing at all. */
 export const DELAY = 180;
@@ -110,6 +111,20 @@ const shapes: Record<Exclude<Shape, 'spinner' | 'line' | 'said'>, (rows: number)
       {table(rows)}
     </>
   ),
+  // A folder's list, to the pixel: a heading row, then a box to tick, an icon, a name and a date.
+  folder: (rows) => (
+    <div className="bones-folder">
+      <div />
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i}>
+          <Bone w="18px" h="18px" />
+          <Bone w="22px" h="22px" />
+          <Bone w={width(i)} />
+          <Bone w="3rem" />
+        </div>
+      ))}
+    </div>
+  ),
   agenda: (rows) =>
     Array.from({ length: rows }, (_, i) => (
       <div className="bones-event" key={i}>
@@ -205,7 +220,7 @@ const OPENING: Record<string, [bars: number, shape: Shape, rows?: number]> = {
   inbox: [0, 'rows', 3],
   calendar: [2, 'calendar'],
   tasks: [2, 'section', 5],
-  documents: [1, 'rows', 4],
+  documents: [0, 'section', 5],
   memory: [2, 'rows', 5],
   contacts: [2, 'rows', 5],
   flows: [0, 'rows', 3],
@@ -213,6 +228,14 @@ const OPENING: Record<string, [bars: number, shape: Shape, rows?: number]> = {
 };
 /** A section whose code, or whose reader, is not here yet. */
 export function SectionLoading({ section }: { section: string }) {
+  const { query } = useLocation();
+  // The same bones here, while the folder is read and while its list is: one wait to look at, not three.
+  if (section === 'documents' && query.has('space') && !query.has('file'))
+    return (
+      <div className="opening-folder">
+        <Loading as="folder" rows={6}>Loading folder…</Loading>
+      </div>
+    );
   const [bars, shape, rows] = OPENING[section] ?? [0, 'rows', 4];
   if (section === 'my-day')
     return (

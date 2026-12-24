@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { apple, SearchButton } from './palette/search-button';
@@ -158,9 +158,20 @@ export function Opening() {
       page={section}
       collapsed={collapsed}
       onCollapse={toggle}
+      // As large as what comes in their places, so the links and the search do not move when it does.
+      add={
+        <div slot="new" className="new-button" inert>
+          <wa-button variant="brand" disabled>
+            <Plus size={18} aria-hidden />
+            <span className="label">New</span>
+          </wa-button>
+        </div>
+      }
       account={
-        <span className="wa-visually-hidden">
-          <Loading as="text">Opening Canopy</Loading>
+        <span className="account-coming">
+          <span className="wa-visually-hidden">
+            <Loading as="text">Opening Canopy</Loading>
+          </span>
         </span>
       }
     >

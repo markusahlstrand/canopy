@@ -133,7 +133,7 @@ section.documents {
 }
 /* The heading is in the top bar there, so the list needs its own air above. */
 @media (min-width: 941px) {
-  .page .documents .dropzone {
+  .page .documents :is(.dropzone, .folder-coming) {
     padding-top: var(--wa-space-l);
     box-sizing: border-box;
   }
@@ -440,7 +440,7 @@ section.documents {
   display: block;
 }
 /* Dropping files: the whole folder view takes them. */
-.documents .dropzone {
+.documents :is(.dropzone, .folder-coming) {
   position: relative;
   display: grid;
   align-content: start;
@@ -451,7 +451,7 @@ section.documents {
 }
 /* From the bar itself, so what is dropped right under it counts too. Its own first line keeps the distance. */
 @media (min-width: 941px) {
-  .documents .dropzone {
+  .documents :is(.dropzone, .folder-coming) {
     margin-top: -24px;
   }
 }
