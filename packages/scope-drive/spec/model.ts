@@ -2428,6 +2428,18 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    * `drive:manage` to look: who else has access is an administrative question about a
    * folder, not something every reader of it needs to know.
    */
+  /**
+   * The folders only the space's owners see, and who else "Can see" each: what saving a flow
+   * compares its destinations with, to warn when a copy would reach more people (#514). An
+   * owner's read, and not a route: only the flow routes ask.
+   */
+  'drive/restricted-folders': {
+    summary: 'The folders only the space\'s owners see, and who else was given sight of each',
+    permission: 'drive:manage',
+    input: z.object({}),
+    output: z.object({ folders: z.array(z.object({ id: z.string(), path: z.string(), people: z.array(z.string()) })) }),
+  },
+
   'drive/list-folder-shares': {
     summary: 'Who this folder is shared with, as the drive recorded it',
     permission: { key: 'drive:manage', entity: 'folder', idFrom: 'folderId' },

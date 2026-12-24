@@ -165,6 +165,20 @@ export function outside(hidden: readonly HiddenFolder[], pathColumn: string): { 
   };
 }
 
+/**
+ * The same for a column holding a file's id: true for a file in none of the hidden folders.
+ * What is read out of files is drawn through this, so a limit or a count is of rows the
+ * caller may be told about, and a hidden one never takes a place in a page.
+ */
+export function filesOutside(hidden: readonly HiddenFolder[], fileColumn: string): { sql: string; params: string[] } {
+  if (!hidden.length) return { sql: '1', params: [] };
+  const away = outside(hidden, 'hd.path');
+  return {
+    sql: `${fileColumn} NOT IN (SELECT hf.id FROM drive_files hf JOIN drive_folders hd ON hd.id = hf.folder_id WHERE NOT (${away.sql}))`,
+    params: away.params,
+  };
+}
+
 /** Whether a folder at `path` holds a hidden folder, at or below it. */
 export const hiddenWithin = (hidden: readonly HiddenFolder[], path: string) =>
   hidden.some((h) => !path || h.path === path || h.path.startsWith(`${path}/`));
@@ -348,6 +362,7 @@ export const OPERATION_ACCESS = {
   'drive/share-folder': 'entity',
   'drive/unshare-folder': 'entity',
   'drive/restrict-folder': 'entity',
+  'drive/restricted-folders': 'listing',
   'drive/list-folder-shares': 'entity',
   'drive/list-shared-folders': 'listing',
   'drive/record-person': 'space',

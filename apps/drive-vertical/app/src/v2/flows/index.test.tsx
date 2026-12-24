@@ -85,6 +85,17 @@ it('switches a flow off by saving it again, whole, and reads again', async () =>
   expect(await screen.findByText('File invoices is off.')).toBeTruthy();
 });
 
+it('says what a flow switched on can copy to more people', async () => {
+  api.listFlows.mockResolvedValue({ flows: [flow({ enabled: false })], spaces: owned });
+  api.saveFlow.mockResolvedValue({ ...flow(), warnings: ['Only owners see “Bank” in Home.'] });
+  mount();
+  await screen.findByRole('heading', { name: 'File invoices' });
+  const toggle = document.querySelector('wa-switch') as unknown as HTMLInputElement;
+  toggle.checked = true;
+  fireEvent.change(toggle);
+  expect(await screen.findByText(/File invoices is on\. Only owners see “Bank” in Home\./)).toBeTruthy();
+});
+
 it('runs a flow over the documents already there', async () => {
   mount();
   await screen.findByRole('heading', { name: 'File invoices' });

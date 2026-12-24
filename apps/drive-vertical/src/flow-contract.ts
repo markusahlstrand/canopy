@@ -26,6 +26,11 @@ export interface FlowList {
 /** `PUT /api/flows`. */
 export interface FlowSave { id?: string; name: string; enabled: boolean; graph: FlowGraph }
 
+/** Its answer: the flow as saved, and what whoever saved it should know. Nothing in `warnings` stopped it. */
+export interface FlowSaved extends FlowView { warnings: string[] }
+/** What a flow just saved should be read with, in one text; empty for anything else. */
+export const savedWarnings = (saved: unknown) => ((saved as { warnings?: string[] } | undefined)?.warnings ?? []).join(' ');
+
 /**
  * What `PUT /api/flows` accepts. The route checks every save with it, and the app checks a flow
  * edited as JSON with it before sending, so both refuse the same things.

@@ -467,6 +467,64 @@ describe('filing by the folders a document came from', () => {
   });
 });
 
+describe('a document in a folder only owners see', () => {
+  // Carla may write here, but is not an owner and has no "Can see".
+  it('is never copied for an author who may not see it, whenever they lost sight of it', async () => {
+    const secret = await folder(source, 'Payroll');
+    const open = await folder(source, 'Copies');
+    const restrict = (on: number) => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(tenant, source)
+      .prepare('UPDATE drive_folders SET restricted = ? WHERE id = ?').run(on, secret);
+    const editor = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: editor, roleKey: 'editor', node: { tenantId: tenant, scopeId: source } });
+    const principalIn = deps.principalIn, open_ = deps.bytesAs;
+    deps.principalIn = async (n, sub) => (sub === 'carla' ? editor : principalIn(n, sub));
+    const opened = vi.fn();
+    deps.bytesAs = async (n, p) => {
+      const bytes = await open_(n, p);
+      return { ...bytes, open: (ref) => { opened(); return bytes.open(ref); } };
+    };
+    const definition = { trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'folder', op: 'under', path: 'Payroll' }],
+      actions: [{ type: 'copy', space: 'qonto', folderId: open, alsoIn: [] }] };
+    const flow = saveFlow(source, 'Carla copies', definition, 'carla');
+    try {
+      restrict(1);
+      await upload(source, secret, 'salaries-hidden.txt', 'salaries');
+      await settle(source);
+      expect(await filesIn(source, open)).toEqual([]);
+      expect(await deliveries(source, flow.id)).toEqual([]);
+
+      // Sight is lost after the run loaded the document: between that and the copy.
+      restrict(0);
+      const scopeAs = deps.scopeAs;
+      deps.scopeAs = async (n, p) => {
+        const scope = await scopeAs(n, p);
+        return { ...scope, invoke: async (op: string, input?: Record<string, unknown>) => {
+          const got = await scope.invoke(op as never, input as never);
+          if (op === 'drive/file-facts' && p === editor) restrict(1);
+          return got;
+        } } as typeof scope;
+      };
+      const late = await upload(source, secret, 'late-hidden.txt', 'salaries');
+      await settle(source);
+      deps.scopeAs = scopeAs;
+      expect(await filesIn(source, open)).toEqual([]);
+      expect(opened).not.toHaveBeenCalled();
+      expect(await deliveries(source, flow.id)).toMatchObject([{ fileId: late.id, state: 'failed' }]);
+      directory.deleteFlow(sql, flow.id);
+
+      // An owner's flow copies it: the flow runs as whoever saved it.
+      const owners = saveFlow(source, 'Ada copies', definition);
+      await upload(source, secret, 'for-ada.txt', 'salaries');
+      await settle(source);
+      expect((await filesIn(source, open)).map((f) => f.name)).toEqual(['for-ada.txt']);
+      directory.deleteFlow(sql, owners.id);
+    } finally {
+      deps.principalIn = principalIn;
+      deps.bytesAs = open_;
+    }
+  });
+});
+
 describe('parseAnswer', () => {
   it('reads yes or no, and nothing else', () => {
     expect(parseAnswer('{"answer": "YES"}')).toBe(true);

@@ -2,6 +2,7 @@ import type { OperationContext } from '@substrat-run/kernel';
 import { holderIdentifier, type GraphClaim, type GraphEntity } from '../spec/model.js';
 import { DRIVE_PERM } from './manifest.js';
 import { driveCheck } from './access.js';
+import type { entityNames, NamedEntity } from './entity-names.js';
 
 type Evidence = { subject_id: string; predicate: string; object_value: string | null };
 type Proof = { id: string; subject_id: string; file_id: string; decided_by: string | null };
@@ -54,6 +55,7 @@ export async function identifierInfo(
   },
   readable: Readable,
   editable: boolean,
+  names: ReturnType<typeof entityNames>,
 ): Promise<GraphClaim['identifier']> {
   if (!holderIdentifier(row.predicate)) return;
   const auto = row.decided_by === 'auto:holder';
@@ -66,8 +68,8 @@ export async function identifierInfo(
   const holders: GraphEntity[] = [];
   for (const id of ids) {
     if (id === row.subject_id) continue;
-    const entity = ctx.sql.query<GraphEntity>('SELECT id,type,name,status FROM graph_entities WHERE id=?', [id])[0];
-    if (entity) holders.push(entity);
+    const entity = ctx.sql.query<NamedEntity>('SELECT id,type,name,name_key,status FROM graph_entities WHERE id=?', [id])[0];
+    if (entity) holders.push(await names.entityOf(entity));
   }
   return {
     state: conflict ? 'conflict' : auto && other ? 'belongs' : 'check',
