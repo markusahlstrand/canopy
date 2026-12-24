@@ -12,7 +12,8 @@ export interface FlowSpace { slug: string; name: string; watch: boolean; write: 
 
 /**
  * A folder one of a flow's checks looks for by id, as whoever asks sees it now. `missing`: it is
- * gone or not theirs to see (which of the two is not said), so no document counts as in it.
+ * gone or not theirs to see (which of the two is not said). The flow itself runs with its author's
+ * access, so it can still match one that only this person can't see.
  * `unknown`: its space could not be asked just now.
  */
 export type FlowFolder = { space: string; folderId: string } & ({ state: 'found'; path: string } | { state: 'missing' | 'unknown' });
@@ -70,7 +71,7 @@ export interface FlowPreview {
   /** Documents looked at, and whether the watched spaces hold more than a preview reads. */
   scanned: number;
   truncated: boolean;
-  /** The folders its checks look for by id: a `missing` one is why nothing counts as in it. */
+  /** The folders its checks look for by id: a `missing` one is why nothing counts as in it here, as a preview reads as whoever asks. */
   folders: FlowFolder[];
 }
 

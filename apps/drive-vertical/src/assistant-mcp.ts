@@ -308,7 +308,7 @@ export const assistantOperations = {
   },
   'drive/list-flows': {
     summary: 'List flows',
-    mcp: { description: 'List the install\'s flows you can see (those all of whose spaces you own), each with its graph, whether it is on, failures, the spaces it watches or writes, and `folders`: the folders its "in-folder" checks look for, with the path each has now (state "missing": gone or not visible to you, so no document counts as in it; tell the person and offer to choose another); plus `spaces`: the spaces you own, which a flow you save may use (a3doc: true means what arrives there goes on to a3doc and cannot be deleted).' },
+    mcp: { description: 'List the install\'s flows you can see (those all of whose spaces you own), each with its graph, whether it is on, failures, the spaces it watches or writes, and `folders`: the folders its "in-folder" checks look for, with the path each has now (state "missing": gone or not visible to you; if gone, no document counts as in it, but a flow runs with the access of whoever saved it last, so it may still match a folder only you cannot see; tell the person and offer to choose another); plus `spaces`: the spaces you own, which a flow you save may use (a3doc: true means what arrives there goes on to a3doc and cannot be deleted).' },
     http: { method: 'GET', path: '/flows' },
   },
   'drive/get-flow': {

@@ -127,8 +127,8 @@ export function missingFolders(flow: { folders?: readonly { state: string }[] })
   const n = flow.folders?.filter((f) => f.state === 'missing').length ?? 0;
   if (!n) return null;
   return n === 1
-    ? 'A folder this flow looks for is gone, or you can’t see it. No document counts as in it until you choose another.'
-    : `${n} folders this flow looks for are gone, or you can’t see them. No document counts as in them until you choose others.`;
+    ? 'A folder this flow looks for is gone, or you can’t see it. If it is gone, no document counts as in it. The flow checks with the access of whoever saved it last.'
+    : `${n} folders this flow looks for are gone, or you can’t see them. No document counts as in one that is gone. The flow checks with the access of whoever saved it last.`;
 }
 
 const quoted = (text: string) => `‘${text}’`;
