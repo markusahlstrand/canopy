@@ -1,14 +1,8 @@
 import { useRef } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
 import type { SpaceCategory } from '../../src/space-settings';
+import { categoryIdFor } from './space-views';
 
-/** A category id from its name: stable once made, so renaming a category never breaks a flow. */
-export function categoryIdFor(name: string, taken: readonly string[]): string {
-  const base = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 36) || 'category';
-  let id = base;
-  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
-  return id;
-}
 
 /**
  * The space's categories, edited in place. Document AI picks one per document from this list,

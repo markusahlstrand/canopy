@@ -383,6 +383,45 @@ section.documents {
   display: none;
 }
 
+/* The groups of a view, as folders are in a list. */
+.documents .view-groups {
+  margin: 0;
+  padding: 0;
+  overflow: clip;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-l);
+  list-style: none;
+  li + li {
+    border-top: 1px solid var(--wa-color-surface-border);
+  }
+  a {
+    display: flex;
+    align-items: center;
+    gap: var(--wa-space-s);
+    box-sizing: border-box;
+    min-height: 2.75rem;
+    padding: 7px var(--wa-space-s);
+    color: inherit;
+    text-decoration: none;
+  }
+  a:hover {
+    background: var(--wa-color-neutral-fill-quiet);
+  }
+  strong {
+    flex: 1;
+    min-width: 0;
+    font-weight: 500;
+  }
+  [data-missing] strong,
+  .count {
+    color: var(--wa-color-text-quiet);
+  }
+  .count {
+    font-size: var(--wa-font-size-s);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
 /* Search results: name first, date to the right. */
 .documents .item {
   position: relative;
@@ -438,7 +477,10 @@ section.documents {
   height: 2.25rem;
   margin-block: calc(-1 * var(--wa-space-s)) calc(-1 * var(--wa-space-2xs));
 }
-.documents .sort-menu svg {
+.documents .list-tools > .view-menu {
+  margin-inline-end: auto;
+}
+.documents :is(.sort-menu, .view-menu) svg {
   margin-inline-start: 5px;
   vertical-align: -2px;
 }

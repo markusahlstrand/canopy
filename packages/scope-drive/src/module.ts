@@ -412,7 +412,7 @@ function listBy(
 }
 
 /** The same page with each file's size and who saved its current version. */
-function withListed(ctx: OperationContext, page: Page<FileRow>) {
+function withListed<P extends { entries: FileRow[] }>(ctx: OperationContext, page: P) {
   const facts = new Map(ctx.sql.query<{ id: string; size: number | null; added_by: string | null; name: string | null; email: string | null }>(
     `SELECT drive_files.id, ${SIZE} AS size, w.created_by AS added_by, p.name, p.email
        FROM drive_files
@@ -423,7 +423,7 @@ function withListed(ctx: OperationContext, page: Page<FileRow>) {
   ).map((row) => [row.id, row]));
   return {
     ...page,
-    entries: page.entries.map((file) => {
+    entries: page.entries.map((file: P['entries'][number]) => {
       const fact = facts.get(file.id);
       return { ...file, size: fact?.size ?? null, added_by: fact?.added_by ?? null, added_by_label: fact?.name || fact?.email || null };
     }),
@@ -1729,8 +1729,9 @@ const operations = {
       [input.after ?? '', folder.path, folder.path, folder.path, folder.path, ...away.params, limit + 1],
     );
     const page = rows.slice(0, limit);
+    const { entries } = withListed(ctx, { entries: page.map(({ labels_json, ...file }) => ({ ...file, labels: labels_json ? JSON.parse(labels_json) as string[] : [] })) });
     return {
-      entries: page.map(({ labels_json, ...file }) => ({ ...file, labels: labels_json ? JSON.parse(labels_json) as string[] : [] })),
+      entries,
       next: rows.length > limit ? page.at(-1)!.id : null,
     };
   },

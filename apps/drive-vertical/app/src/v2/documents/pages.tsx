@@ -1,18 +1,18 @@
 import { useState, type ReactNode } from 'react';
 import type { ReadOf } from '@substrat-run/app-client';
-import { unlessLost, useRead, type Result, type Space } from '../data';
+import { unlessLost, useReads, type Result, type Space } from '../data';
 import { Loading, ReadError } from '../ui';
 
 /**
  * A paged read, live, as deep as has been asked for. The rows already read stay while the next page loads,
- * and when that page cannot be read. Not those of this browser's copy, once it was taken away.
+ * and when that page cannot be read. Not those of this browser's copy, once it was taken away. Without `ask` there is nothing to read.
  */
-export function usePaged<T>(space: Space, query: ReadOf<T[]>) {
+export function usePaged<T>(space: Space, query: ReadOf<T[]>, ask = true) {
   const key = JSON.stringify(query);
   const [state, set] = useState<{ key: string; depth: number; previous?: Result<T[]> }>({ key, depth: 1 });
   // Another question starts from its first page.
   const page = state.key === key ? state : { key, depth: 1, previous: undefined };
-  const result = useRead(space, query, page.depth);
+  const result: Result<T[]> = useReads(ask ? [space] : [], query, page.depth)[0] ?? { space, loading: false };
   const { data, loading, error, denied, hasMore, asOf } = result;
   const before = page.previous && unlessLost(page.previous);
   const shown = data === undefined && (loading || (error && !denied)) ? before : result;

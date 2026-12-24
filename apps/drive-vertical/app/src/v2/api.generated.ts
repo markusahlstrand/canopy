@@ -812,7 +812,7 @@ export interface DriveClient {
    *
    * `GET /recent` — `drive/list-recent`
    */
-  listRecent(input: { after?: string; limit?: number }): Promise<{ entries: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; folder_path: string; labels: string[]; category: string | null; category_source: "ai" | "person" | null; mime: string | null })[]; next: string | null }>;
+  listRecent(input: { after?: string; limit?: number }): Promise<{ entries: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; folder_path: string; labels: string[]; category: string | null; category_source: "ai" | "person" | null; mime: string | null; size: number | null; added_by: string | null; added_by_label: string | null })[]; next: string | null }>;
 
   /**
    * Folders shared directly with the caller in this space
@@ -833,7 +833,7 @@ export interface DriveClient {
    *
    * `GET /folders/{folderId}/all-files` — `drive/list-subtree-files`
    */
-  listSubtreeFiles(input: { folderId: string; after?: string; limit?: number }): Promise<{ entries: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; folder_path: string; labels: string[]; category: string | null; category_source: "ai" | "person" | null; mime: string | null })[]; next: string | null }>;
+  listSubtreeFiles(input: { folderId: string; after?: string; limit?: number }): Promise<{ entries: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; folder_path: string; labels: string[]; category: string | null; category_source: "ai" | "person" | null; mime: string | null; size: number | null; added_by: string | null; added_by_label: string | null })[]; next: string | null }>;
 
   /**
    * Suggest what to buy again
