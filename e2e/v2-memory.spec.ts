@@ -652,7 +652,7 @@ test('Review counts one statement and decides only its writable sources', async 
     return r.fulfill({ json: { changed: 2, claims: rows.slice(0, 2).map((c) => ({ ...c, status: 'accepted' })) } });
   });
   await page.route('**/api/flow-deliveries*', (r) => r.fulfill({ json: { deliveries: [] } }));
-  for (const path of ['/inbox', '/']) {
+  for (const path of ['/inbox?show=you', '/']) {
     await page.goto(path);
     const decisions = page.getByRole('region', { name: 'Decisions' });
     await expect(decisions.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(1);
@@ -1505,7 +1505,7 @@ test('Earlier without a current value in Inbox, My Day, Review and profile histo
       }
     };
     for (const [name, path] of [
-      ['inbox', '/inbox'],
+      ['inbox', '/inbox?show=you'],
       ['day', '/'],
       ['review', '/memory/review'],
     ] as const) {

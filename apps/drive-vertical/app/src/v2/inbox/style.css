@@ -45,7 +45,7 @@
 .inbox-decisions [role='alert'] {
   color: var(--wa-color-danger-on-quiet);
 }
-.inbox-addresses:not(:has(.row)) {
+.inbox-addresses .panel:not(:has(.row)) {
   display: none;
 }
 .inbox-addresses,
@@ -58,37 +58,7 @@
 .inbox-messages [role='alert'] {
   color: var(--wa-color-danger-on-quiet);
 }
-.inbox-messages .account + .account {
-  margin-top: var(--wa-space-m);
-}
-.inbox-messages .threads {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.inbox-messages .thread {
-  display: flex;
-  flex-direction: column;
-  gap: var(--wa-space-3xs);
-  width: 100%;
-  padding: var(--wa-space-xs) var(--wa-space-s);
-  border: 0;
-  border-top: 1px solid var(--wa-color-surface-border);
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-}
-.inbox-messages .thread:hover {
-  background: var(--wa-color-neutral-fill-quiet);
-}
-.inbox-messages .thread .where {
-  font-size: var(--wa-font-size-s);
-  color: var(--wa-color-text-quiet);
-}
-.message-accounts .connect,
-.inbox-messages .search {
+.message-accounts .connect {
   display: flex;
   flex-direction: column;
   gap: var(--wa-space-s);
@@ -141,9 +111,6 @@
   display: flex;
   justify-content: flex-end;
   gap: var(--wa-space-xs);
-}
-.inbox-messages .connections-link {
-  margin: var(--wa-space-m) 0 0;
 }
 /* A connected account: its buttons stay together, and wrap below on a phone; a form takes the whole row. */
 .message-accounts .account {
@@ -325,5 +292,308 @@
   }
   .relevance .scale i {
     transition: none;
+  }
+}
+
+/* The Inbox: a list, and beside it what is open. Where there is no room for both, one at a time. */
+.inbox.wrap {
+  container: inbox / inline-size;
+}
+.inbox-messages .threads {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.inbox-messages li {
+  position: relative;
+  border-bottom: 1px solid var(--wa-color-surface-border);
+}
+.inbox-messages .thread {
+  display: flex;
+  gap: 11px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 11px 14px 12px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.inbox-messages .thread:hover {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.inbox-messages .thread:focus-visible {
+  outline: 2px solid var(--wa-color-focus);
+  outline-offset: -2px;
+}
+.inbox-messages .said {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+.inbox-messages .said > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inbox-messages .said strong {
+  font-weight: 550;
+}
+.inbox-messages .said small,
+.inbox-messages .where {
+  color: var(--wa-color-text-quiet);
+  font-size: 0.86rem;
+}
+.inbox-messages .said .where {
+  display: flex;
+  gap: 8px;
+}
+.inbox-messages .where > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inbox-messages .where svg {
+  margin-inline-end: 4px;
+  vertical-align: -1px;
+}
+.inbox-messages .face {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.inbox-messages .face[data-shape] {
+  border-radius: 10px;
+  background: var(--wa-color-neutral-fill-quiet);
+  color: var(--wa-color-text-quiet);
+}
+.inbox-messages h2 {
+  display: block;
+  margin: 0;
+  padding: 14px 14px 5px;
+  color: var(--wa-color-text-quiet);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+/* With a pointer, on the row itself. By touch it is in what the row opens. */
+.inbox-messages .done {
+  position: absolute;
+  top: 7px;
+  right: 9px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--wa-color-surface-default);
+  box-shadow: 0 1px 5px #0e2e2226;
+  color: var(--wa-color-brand-on-quiet);
+  cursor: pointer;
+  opacity: 0;
+}
+.inbox-messages li:hover > .done,
+.inbox-messages .done:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .inbox-messages .done {
+    display: none;
+  }
+}
+.inbox-filters {
+  display: grid;
+  gap: var(--wa-space-s);
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--wa-color-surface-border);
+}
+.inbox-filters .segments button {
+  min-height: 1.9rem;
+  padding: 0 6px;
+  font-size: 0.86rem;
+}
+.inbox-filters input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--wa-form-control-height);
+  padding: 0 12px;
+  border: 1px solid var(--wa-form-control-border-color);
+  border-radius: 10px;
+  background: var(--wa-color-surface-default);
+  color: inherit;
+  font: inherit;
+}
+.inbox-filters .search .threads {
+  margin: var(--wa-space-s) -14px -12px;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.inbox-messages > p,
+.inbox-messages .accounts,
+.inbox-messages .empty {
+  margin: 0;
+  padding: 12px 14px;
+}
+.inbox-messages > .accounts + .note {
+  padding-top: 0;
+}
+.inbox-messages .accounts small {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--wa-color-text-quiet);
+}
+.inbox-messages .accounts p {
+  margin: 0;
+}
+.inbox-messages .note,
+.inbox-messages .connections-link {
+  font-size: 0.9rem;
+}
+.inbox-pane:focus-visible {
+  outline: 0;
+}
+.inbox-pane [hidden] {
+  display: none;
+}
+.inbox-thread .body {
+  max-width: 68ch;
+}
+.inbox-messages li:hover:has(> .done) time {
+  visibility: hidden;
+}
+@media (hover: none) {
+  .inbox-messages li:hover:has(> .done) time {
+    visibility: visible;
+  }
+}
+.inbox-pane :is(.inbox-decisions, .inbox-addresses) > h2 {
+  margin-top: 0;
+}
+.inbox-thread p:has(> small) {
+  margin: 0 0 14px;
+}
+.inbox-thread small svg {
+  margin-inline-end: 5px;
+  vertical-align: -1px;
+}
+.inbox-title {
+  color: var(--canopy-heading, inherit);
+  font-family: var(--wa-font-family-heading);
+  font-weight: 400;
+  letter-spacing: -0.035em;
+  display: block;
+  margin: 0 0 4px;
+  font-size: 1.7rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.inbox-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  margin-bottom: 8px;
+}
+.inbox-bar .grow {
+  flex: 1;
+}
+.inbox-bar > p,
+.inbox-bar .less {
+  flex: 1 0 100%;
+  margin: 0;
+}
+.inbox-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--canopy-touch);
+  margin-inline-start: -8px;
+  padding: 0 10px 0 6px;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-brand-on-quiet);
+  font: inherit;
+  font-weight: 550;
+  cursor: pointer;
+}
+@container inbox (max-width: 779px) {
+  .inbox-two:not([data-open]) > .inbox-pane,
+  .inbox-two[data-open] > .inbox-list {
+    display: none;
+  }
+}
+/* A document opened beside it takes the list's room, not that of what it was opened from. */
+@media (min-width: 1100px) {
+  @container inbox (max-width: 779px) {
+    .split:has(> .doc-panel) .inbox-two > .inbox-pane {
+      display: block;
+    }
+    .split:has(> .doc-panel) .inbox-two > .inbox-list {
+      display: none;
+    }
+  }
+}
+@container inbox (min-width: 780px) {
+  .inbox-two {
+    display: grid;
+    grid-template-columns: clamp(20rem, 36cqi, 25rem) minmax(0, 1fr);
+    height: calc(100dvh - var(--canopy-top) - var(--canopy-bottom));
+  }
+  .inbox-list,
+  .inbox-pane {
+    position: relative;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .inbox-list {
+    border-inline-end: 1px solid var(--wa-color-surface-border);
+  }
+  .inbox-pane {
+    padding: 16px 28px 32px;
+  }
+  .inbox-messages [data-current] {
+    background: var(--wa-color-brand-fill-quiet);
+  }
+  .inbox-messages [data-current] .face {
+    background: var(--wa-color-surface-default);
+  }
+  .inbox-back {
+    display: none;
+  }
+}
+/* It takes the whole page, so that each side scrolls by itself. On a phone the page is as any other. */
+@media (min-width: 941px) {
+  .page:has(> .inbox:not([hidden])) {
+    padding-bottom: 0;
+  }
+  .page > .inbox.wrap {
+    width: auto;
+    max-width: none;
+    padding: 0;
+  }
+}
+@media (max-width: 940px) {
+  .inbox-messages {
+    margin-inline: -14px;
+  }
+  /* What is open has its own heading, and a way back. */
+  .page:has(> .inbox:not([hidden]) [data-open]) .page-head {
+    display: none;
   }
 }

@@ -25,9 +25,10 @@ async function world(page: Page) {
     const { reads } = r.request().postDataJSON() as { reads: { id: string; operation: string; input?: { provider?: string } }[] };
     const answer = (operation: string, input?: { provider?: string }) =>
       operation === 'drive/message-sources' ? { sources: state.feeds }
-        : operation === 'drive/list-message-threads' ? { entries: input?.provider === 'canopy.feed' ? articles : [], next: null }
+        : operation === 'drive/list-message-threads' ? { entries: articles, next: null }
           : operation === 'drive/get-message-thread' ? { ...articles[1], messages_in_order: [{ id: 'm1', kind: 'message', sender_name: null, from_receiver: 0, body: 'Synthetic text of the article', sent_at: '2026-06-16T06:00:00Z', edited_at: null, deleted_at: null }] }
             : operation === 'drive/people-access' ? { canManage: true, people: [] }
+              : operation === 'drive/relevant-threads' ? { needs: [], worth: [], held: { total: 0, entries: [] }, since: '' }
               : { claims: [], canWrite: true, source: null, entries: [], next: null };
     return r.fulfill({ json: { answers: reads.map(({ id, operation, input }) => ({ id, result: answer(operation, input) })) } });
   });
@@ -41,13 +42,13 @@ test('the Inbox shows every feed together, and opens an article', async ({ page 
   await world(page);
   await page.goto('/inbox');
   const messages = page.getByRole('region', { name: 'Messages' });
-  await expect(messages.getByText('Feeds · 2 feeds')).toBeVisible();
+  await expect(messages.getByText('Feeds · 2 feeds · 3 articles')).toBeVisible();
   await expect(messages.getByRole('button', { name: /Garden Weekly.*Tulips came early.*Sam Sample: / })).toBeVisible();
   // One feed failed; the articles of both stay.
   await expect(messages.getByText('Could not be read just now: Type Notes')).toBeVisible();
   await shot(page, 'feeds', info.project.name);
-  await messages.getByRole('button', { name: /A serif for long reading/ }).click();
-  const panel = page.getByRole('dialog');
+  await messages.getByRole('button', { name: /^Type Notes.*A serif for long reading/ }).click();
+  const panel = page.getByRole('region', { name: 'Conversation' });
   await expect(panel.getByText('Synthetic text of the article')).toBeVisible();
   await expect(panel.getByRole('link', { name: 'Open the article' })).toHaveAttribute('href', 'https://garden.example/a2');
 });

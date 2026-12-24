@@ -218,11 +218,10 @@ test('a task, an event, an entity and a conversation each open where they live',
   await expect(editor).toBeHidden();
   await expect(page.getByRole('heading', { name: 'Sam Gardener' })).toBeVisible();
   await open('mud', /Garden path needs gravel/);
-  const panel = page.getByRole('dialog', { name: 'Garden path needs gravel' });
-  await expect(panel.getByText('The garden path is all mud.')).toBeVisible();
-  await panel.getByRole('button', { name: 'Close' }).click();
-  await expect(panel).toBeHidden();
-  await expect(page).toHaveURL(/\/inbox$/);
+  const reading = page.getByRole('region', { name: 'Conversation' });
+  await expect(reading.getByRole('heading', { name: 'Garden path needs gravel' })).toBeVisible();
+  await expect(reading.getByText('The garden path is all mud.')).toBeVisible();
+  await expect(page).toHaveURL(/\/inbox\?thread=t1$/);
 });
 
 test('a result opened over the drawer closes it and takes the focus to the page', async ({ page }, info) => {

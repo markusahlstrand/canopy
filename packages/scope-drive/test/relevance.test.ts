@@ -133,6 +133,32 @@ describe('what needs the person', () => {
     await w.maya.invoke('drive/put-away-message-thread', { threadId: row!.id, away: false });
     expect(titles((await w.relevant()).needs)).toEqual(['Issue 1']);
   });
+
+  it('put away, is out of the list until something new is written, and can be found among those put away', async () => {
+    const w = await world();
+    await w.land('gh', [...issue('garden', '1', [{ ago: 5 }]), ...issue('garden', '2', [{ ago: 4 }]), ...issue('shed', '3', [{ ago: 3 }])]);
+    const list = async (away?: boolean, limit?: number, after?: string) =>
+      w.maya.invoke<{ entries: { id: string; title: string }[]; next: string | null }>('drive/list-message-threads', { ...(away === undefined ? {} : { away }), ...(limit ? { limit } : {}), ...(after ? { after } : {}) });
+    const all = (await list()).entries;
+    expect(all).toHaveLength(3);
+    const garden = all.find((t) => t.title === 'Issue 2')!;
+    expect((await list(true)).entries).toEqual([]);
+    await w.maya.invoke('drive/put-away-message-thread', { threadId: garden.id, away: true });
+    expect((await list(true)).entries.map((t) => t.id)).toEqual([garden.id]);
+    expect((await list()).entries).toHaveLength(3);
+    // The others stay, and pages count what is left.
+    const first = await list(false, 1);
+    const second = await list(false, 1, first.next!);
+    expect([...first.entries, ...second.entries].map((t) => t.id)).toEqual(all.filter((t) => t.id !== garden.id).map((t) => t.id));
+    expect(second.next).toBeNull();
+    expect(await w.maya.invoke('drive/get-message-thread', { threadId: garden.id })).toMatchObject({ away: true, vote: null });
+
+    await w.land('gh', [{ change: 'message', channel: 'garden', thread: '2', externalId: '2-new', kind: 'comment', senderRef: 'gh-2', senderName: 'Sam Sample', body: 'Any news?', bodyFormat: 'markdown', sentAt: hoursAgo(1) }]);
+    expect((await list(true)).entries).toEqual([]);
+    expect(await w.maya.invoke('drive/get-message-thread', { threadId: garden.id })).toMatchObject({ away: false });
+    // Another person's marks are not hers.
+    expect((await (await w.person('owner')).invoke<{ entries: unknown[] }>('drive/list-message-threads', { away: true })).entries).toEqual([]);
+  });
 });
 
 describe('what is worth knowing', () => {

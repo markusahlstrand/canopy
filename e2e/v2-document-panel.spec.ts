@@ -303,7 +303,7 @@ test('a suggestion with several sources steps between them in Inbox', async ({ p
   await page.route('**/api/flows', (r) => r.fulfill({ json: { spaces: sites, flows: [] } }));
   await page.route('**/api/flow-deliveries?*', (r) => r.fulfill({ json: { deliveries: [] } }));
   await page.route('**/api/source', (r) => r.fulfill({ json: { source: null } }));
-  await page.goto('/inbox');
+  await page.goto('/inbox?show=you');
   const link = page.getByRole('link', { name: 'New invoice.txt' });
   await link.click();
   await expect(panel(page)).toBeVisible();

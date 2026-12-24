@@ -26,7 +26,7 @@ const thread = {
 type Github = { sourceId: string; owner: string | null; ownerStated: boolean; otherOwner: string | null; expiresAt: string | null; refused: boolean; failing: boolean };
 const account = (sourceId: string, over: Partial<Github> = {}): Github => ({ sourceId, owner: 'example-garden', ownerStated: false, otherOwner: null, expiresAt: null, refused: false, failing: false, ...over });
 
-async function world(page: Page, inbox: { slug: string; ready: boolean } | null, mine = sources, all = threads, github: Github[] = []) {
+async function world(page: Page, inbox: { slug: string; ready: boolean } | null, mine = sources, all = threads, github: Github[] = [], says: (operation: string, input?: { away?: boolean; threadId?: string }) => unknown = () => undefined) {
   await page.route('**/api/messages/github', (r) => r.fulfill({ json: { accounts: github } }));
   await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
   await page.route('**/api/sites', (r) => r.fulfill({ json: [{ slug: 'home', name: 'Home', current: true }] }));
@@ -55,9 +55,11 @@ async function world(page: Page, inbox: { slug: string; ready: boolean } | null,
           : operation === 'drive/list-message-threads'
             ? page(input)
             : operation === 'drive/get-message-thread'
-              ? thread
-              : {};
-    return r.fulfill({ json: { answers: reads.map(({ id, operation, input }) => ({ id, result: result(operation, input) })) } });
+              ? { ...thread, away: false, vote: null }
+              : operation === 'drive/relevant-threads'
+                ? { needs: [], worth: [], held: { total: 0, entries: [] }, since: '' }
+                : {};
+    return r.fulfill({ json: { answers: reads.map(({ id, operation, input }) => ({ id, result: (inInbox && says(operation, input as object)) || result(operation, input) })) } });
   });
 }
 
@@ -163,20 +165,62 @@ test('each account is shown apart, a private repo carries a lock, and a thread o
   await expect(messages.getByText('@ada-example')).toBeVisible();
   await expect(messages.getByText('@ada-at-work')).toBeVisible();
   await expect(messages.getByText('reads as Ada Green').first()).toBeVisible();
-  const garden = messages.getByRole('button', { name: /Watering schedule drifts/ });
-  const notes = messages.getByRole('button', { name: /Add drip irrigation/ });
+  const garden = messages.locator('.thread').filter({ hasText: 'Watering schedule drifts' });
+  const notes = messages.locator('.thread').filter({ hasText: 'Add drip irrigation' });
   await expect(garden.getByLabel('Private')).toBeVisible();
   await expect(notes.getByLabel('Private')).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (process.env.V2_SHOTS)
     await page.screenshot({ path: process.env.V2_SHOTS + '/messages-' + info.project.name + '.png', fullPage: true, animations: 'disabled', scale: 'css' });
   await garden.click();
-  const panel = page.getByRole('dialog');
+  const panel = page.getByRole('region', { name: 'Conversation' });
   await expect(panel.getByText('Synthetic answer from Ada')).toBeVisible();
   await expect(panel.getByText('You', { exact: true })).toBeVisible();
   await expect(panel.getByText('This message was deleted.')).toBeVisible();
   if (process.env.V2_SHOTS)
     await page.screenshot({ path: process.env.V2_SHOTS + '/messages-thread-' + info.project.name + '.png', animations: 'disabled', scale: 'css' });
+});
+
+test('done, a conversation leaves the list, and is found and brought back', async ({ page }, info) => {
+  const away = new Set<string>();
+  await world(page, { slug: INBOX, ready: true }, sources, threads, [], (operation, input) =>
+    operation === 'drive/get-message-thread'
+      ? { ...thread, ...threads.find((t) => t.id === input?.threadId), away: away.has(input!.threadId!), vote: null }
+      : operation === 'drive/relevant-threads'
+        ? { needs: away.has('t-garden') ? [] : [{ ...threads[0], why: 'mention', about: 'Sam Sample', vote: null }], worth: [], held: { total: 0, entries: [] }, since: '' }
+        : operation === 'drive/list-message-threads'
+          ? { entries: threads.filter((t) => away.has(t.id) === !!input?.away), next: null }
+          : undefined);
+  await page.route('**/api/messages/put-away', (r) => {
+    const { threadId, away: on } = r.request().postDataJSON() as { threadId: string; away: boolean };
+    if (on) away.add(threadId);
+    else away.delete(threadId);
+    return r.fulfill({ json: { away: on } });
+  });
+  await page.goto('/inbox');
+  const list = block(page);
+  const row = (title: string) => list.locator('.thread').filter({ hasText: title });
+  // Who waits for an answer stands first, and only there.
+  await expect(list.getByRole('heading')).toHaveText(['Needs an answer', 'The rest']);
+  await expect(row('Watering schedule drifts')).toHaveCount(1);
+  if (process.env.V2_SHOTS) await page.screenshot({ path: `${process.env.V2_SHOTS}/${info.project.name}-inbox-list.png`, animations: 'disabled', scale: 'css' });
+  await row('Watering schedule drifts').click();
+  await expect(page).toHaveURL(/thread=t-garden/);
+  const reading = page.getByRole('region', { name: 'Conversation' });
+  await expect(reading.getByRole('heading', { name: 'Watering schedule drifts' })).toBeVisible();
+  if (process.env.V2_SHOTS) await page.screenshot({ path: `${process.env.V2_SHOTS}/${info.project.name}-inbox-open.png`, animations: 'disabled', scale: 'css' });
+  await reading.getByRole('button', { name: 'Done', exact: true }).click();
+  if (info.project.name === 'desktop') await expect(reading.getByRole('heading', { name: 'Add drip irrigation' })).toBeVisible();
+  else await expect(reading).toHaveCount(0);
+  await expect(row('Watering schedule drifts')).toHaveCount(0);
+  await expect(list.getByRole('heading')).toHaveCount(0);
+  if (info.project.name === 'desktop') await page.goBack();
+  await expect(page).toHaveURL(/\/inbox$/);
+  await list.getByRole('button', { name: 'Done', exact: true }).click();
+  await row('Watering schedule drifts').click();
+  await reading.getByRole('button', { name: 'Bring back' }).click();
+  await expect(reading.getByRole('button', { name: 'Done', exact: true })).toBeVisible();
+  expect([...away]).toEqual([]);
 });
 
 test('an account with many conversations shows more on request, keeping what it showed', async ({ page }) => {
@@ -240,6 +284,8 @@ test('an account erased on disconnect leaves no search hits behind', async ({ pa
   await messages.getByLabel('Search your conversations').press('Enter');
   const hits = messages.locator('.search').getByRole('button', { name: /Synthetic reply about tomatoes/ });
   await expect(hits).toBeVisible();
+  // Escape on the way would empty the field.
+  await messages.getByLabel('Search your conversations').blur();
   // Disconnected in Connections, while the Inbox keeps its search open.
   await go(page, 'Connections');
   await connection(page, 'GitHub').getByRole('button', { name: 'Disconnect' }).first().click();
@@ -415,8 +461,8 @@ test('an account whose repositories another one shows says where its conversatio
   const mine = [owned[0]!, { ...owned[1]!, threads: 0, messages: 0, shown_elsewhere: 1 }];
   await world(page, { slug: INBOX, ready: true }, mine, [threads[0]!], [account('s-home'), account('s-work')]);
   await page.goto('/inbox');
-  await expect(block(page).getByText('their conversations are shown there')).toBeVisible();
-  await expect(block(page).getByRole('button', { name: /Watering schedule drifts/ })).toHaveCount(1);
+  await expect(block(page).getByText('1 more shown under another connection')).toBeVisible();
+  await expect(block(page).locator('.thread').filter({ hasText: 'Watering schedule drifts' })).toHaveCount(1);
   await go(page, 'Connections');
   await expect(connection(page, 'GitHub').getByText('1 more shown under another connection')).toBeVisible();
 });

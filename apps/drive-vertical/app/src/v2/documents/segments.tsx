@@ -1,3 +1,5 @@
+import './segments.css';
+
 /** A choice of a few, one of them on. */
 export function Segments<T extends string>({ of, on, onPick, label }: { of: readonly T[]; on: T; onPick: (one: T) => void; label: string }) {
   return (
