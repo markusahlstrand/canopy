@@ -20,6 +20,7 @@ export const DRIVE_PERM = {
   landSource: permissionKey.parse('drive:land-source'),
   receiveMail: permissionKey.parse('drive:receive-mail'),
   readMessages: permissionKey.parse('drive:read-messages'),
+  readRestricted: permissionKey.parse('drive:read-restricted'),
   landMessages: permissionKey.parse('drive:land-messages'),
 } as const;
 
@@ -35,6 +36,7 @@ export const driveManifest = moduleManifest.parse({
       'drive:read': 'See a folder and the files in it',
       'drive:write': 'Add files and folders, and supersede a file with a new version',
       'drive:manage': 'Share a folder and delete what is in it',
+      'drive:read-restricted': 'See into a folder only the space\'s owners see, and use your other access there',
       'drive:read-messages': 'Read and disconnect the GitHub and Slack conversations you connected yourself',
       'drive:land-messages': 'Copy what a connected GitHub or Slack account sees into its owner\'s inbox',
     },

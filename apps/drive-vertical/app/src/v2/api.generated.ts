@@ -1006,6 +1006,13 @@ export interface DriveClient {
   restoreVersion(input: { fileId: string; versionId: string }): Promise<File>;
 
   /**
+   * Make a folder one only the space's owners see, or an ordinary one again
+   *
+   * `POST /folders/{folderId}/restricted` — `drive/restrict-folder`
+   */
+  restrictFolder(input: { folderId: string; restricted: boolean }): Promise<{ id: string; restricted: boolean }>;
+
+  /**
    * Send a file to a3doc again after a failure
    *
    * `POST /files/{fileId}/retry-send` — `drive/retry-source-send`
@@ -1069,11 +1076,11 @@ export interface DriveClient {
   setRelevanceWeight(input: { kind: "channel" | "sender"; key: string; weight: number }): Promise<{ kind: "channel" | "sender"; key: string; weight: number }>;
 
   /**
-   * Give someone write or manage on a folder and everything under it
+   * Give someone write or manage on a folder and everything under it, or let them see a folder only owners see
    *
    * `POST /folders/{folderId}/shares` — `drive/share-folder`
    */
-  shareFolder(input: { folderId: string; principal: string; permission: "drive:write" | "drive:manage" }): Promise<{ folder_id: string; principal: string; permission: string; granted_at: string; granted_by: string }>;
+  shareFolder(input: { folderId: string; principal: string; permission: "drive:write" | "drive:manage" | "drive:read-restricted" }): Promise<{ folder_id: string; principal: string; permission: string; granted_at: string; granted_by: string }>;
 
   /**
    * Everything still to buy in the space
@@ -1136,7 +1143,7 @@ export interface DriveClient {
    *
    * `DELETE /folders/{folderId}/shares` — `drive/unshare-folder`
    */
-  unshareFolder(input: { folderId: string; principal: string; permission: "drive:write" | "drive:manage" }): Promise<{ folder_id: string; principal: string; permission: string }>;
+  unshareFolder(input: { folderId: string; principal: string; permission: "drive:write" | "drive:manage" | "drive:read-restricted" }): Promise<{ folder_id: string; principal: string; permission: string }>;
 
   /**
    * Change a contact
@@ -1600,6 +1607,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/files/${encodeURIComponent(String(input.fileId))}/restore`, "POST", omit(input, ["fileId"]), undefined),
     restoreVersion: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/versions/${encodeURIComponent(String(input.versionId))}/restore`, "POST", omit(input, ["fileId","versionId"]), undefined),
+    restrictFolder: (input: Args) =>
+      send(`/folders/${encodeURIComponent(String(input.folderId))}/restricted`, "POST", omit(input, ["folderId"]), undefined),
     retrySourceSend: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/retry-send`, "POST", omit(input, ["fileId"]), undefined),
     savePlugin: (input: Args) =>

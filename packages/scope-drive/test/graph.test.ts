@@ -992,7 +992,7 @@ describe('grouped facts', () => {
     const db = new DatabaseSync(':memory:');
     try {
       db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (subject_type, subject_id, id, status, file_id, predicate, object_kind, object_value);
-        CREATE TABLE drive_files (id PRIMARY KEY, name, state);
+        CREATE TABLE drive_files (id PRIMARY KEY, name, state); CREATE TABLE drive_folders (id PRIMARY KEY, path, restricted DEFAULT 0);
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1000)
         INSERT INTO drive_files SELECT 'hidden-' || i, 'Private', 'live' FROM n;
         INSERT INTO drive_files VALUES ('visible', 'Public', 'live');
@@ -1048,7 +1048,7 @@ describe('graph suggestions', () => {
     const db = new DatabaseSync(':memory:');
     try {
       db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (subject_type, subject_id, object_entity_id, file_id, predicate, status, version_id, decided_by);
-        CREATE TABLE drive_files (id PRIMARY KEY, state, current_version_id);
+        CREATE TABLE drive_files (id PRIMARY KEY, state, current_version_id); CREATE TABLE drive_folders (id PRIMARY KEY, path, restricted DEFAULT 0);
         CREATE TABLE graph_entities (id, type, name, name_key, status, merged_into);
         INSERT INTO graph_entities VALUES ('a','Place','Fir Park','fir park','accepted',NULL);
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 5003)
@@ -1069,7 +1069,7 @@ describe('graph suggestions', () => {
     try {
       db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_entity_id, status, quote, decided_by,
           version_id DEFAULT 'v', ingest_time DEFAULT '2026-03-19');
-        CREATE TABLE drive_files (id, name, state, current_version_id DEFAULT 'v');
+        CREATE TABLE drive_files (id, name, state, current_version_id DEFAULT 'v'); CREATE TABLE drive_folders (id PRIMARY KEY, path, restricted DEFAULT 0);
         CREATE TABLE graph_entities (id, type, name, status, merged_into, name_key);
         CREATE TABLE drive_contacts (id, deleted_at);
         INSERT INTO drive_files (id, name, state) VALUES ('doc', 'Guide.pdf', 'live');
@@ -1275,7 +1275,7 @@ describe('graph suggestions', () => {
     const db = new DatabaseSync(':memory:');
     try {
       db.exec(`CREATE TABLE graph_removals (entity_id PRIMARY KEY); CREATE TABLE graph_claims (id, subject_type, subject_id, file_id, predicate, object_kind, object_value, status, quote, version_id, decided_by);
-        CREATE TABLE drive_files (id, name, state, current_version_id);
+        CREATE TABLE drive_files (id, name, state, current_version_id); CREATE TABLE drive_folders (id PRIMARY KEY, path, restricted DEFAULT 0);
         INSERT INTO drive_files VALUES ('doc','Receipt.pdf','live','v2');
         INSERT INTO graph_claims VALUES ('a','document','doc','doc','identifier','text','A','accepted','Number A','v1',NULL),
           ('b','document','doc','doc','identifier','text','B','rejected','Number B','v1',NULL),
