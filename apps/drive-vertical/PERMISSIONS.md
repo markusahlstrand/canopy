@@ -205,6 +205,7 @@ shapes.
 | `drive/restore-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/restore-version` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/restrict-folder` | `drive:manage` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
+| `drive/restricted-folders` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/retry-source-send` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/save-plugin` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/search` | `drive:read` | the scope | `@canopy/scope-drive` |
