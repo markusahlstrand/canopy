@@ -60,7 +60,7 @@ beforeEach(() => {
   slotRef('page-actions')(document.body.firstElementChild as HTMLElement);
   HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
   HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); };
-  history.replaceState(null, '', '/v2/contacts');
+  history.replaceState(null, '', '/contacts');
   hidden = [];
   store = { home: { contacts: [card(), org], canWrite: true }, studio: { contacts: [card({ id: 'z1', name: 'Zoe Stone', givenName: 'Zoe', surname: 'Stone', organization: '', title: '' })], canWrite: false } };
   api = {
@@ -140,7 +140,7 @@ it('opens a card with everything on it, and a way into Memory', async () => {
   expect(within(dialog).getByText('April 23, 1990')).toBeTruthy();
   expect(within(dialog).getByText('Met at the fair.')).toBeTruthy();
   const memory = within(dialog).getByText(/Open in Memory/);
-  expect(memory.getAttribute('href')).toBe('/v2/memory/entity?space=home&id=c1');
+  expect(memory.getAttribute('href')).toBe('/memory/entity?space=home&id=c1');
   await waitFor(() => expect(memory.textContent).toContain('3 documents name them'));
 });
 
@@ -250,20 +250,20 @@ it('keeps Undo for a delete that is retried and then succeeds', async () => {
 });
 
 it('opens a card by its id when the list does not hold it, and does not edit one in a read-only space', async () => {
-  history.replaceState(null, '', '/v2/contacts?space=studio&id=z1&edit=1');
+  history.replaceState(null, '', '/contacts?space=studio&id=z1&edit=1');
   store.studio!.contacts = [];
   hidden = [card({ id: 'z1', name: 'Zoe Stone' })];
   mount('studio');
   await act(async () => {});
   expect(screen.queryByRole('dialog', { name: 'Edit contact' })).toBeNull();
-  history.replaceState(null, '', '/v2/contacts?space=studio&id=z1');
+  history.replaceState(null, '', '/contacts?space=studio&id=z1');
   cleanup();
   mount('studio');
   expect(await screen.findByRole('article', { name: 'Zoe Stone' })).toBeTruthy();
 });
 
 it('says so when the contact is no longer there', async () => {
-  history.replaceState(null, '', '/v2/contacts?space=home&id=gone');
+  history.replaceState(null, '', '/contacts?space=home&id=gone');
   mount('home');
   expect(await screen.findByText('This contact is not here any more.')).toBeTruthy();
 });
@@ -290,7 +290,7 @@ function Link({ space, entity }: { space: Space; entity: never }) {
 it('opens the contact card from a Memory person who has one', async () => {
   link();
   const open = await screen.findByText('Open contact card');
-  expect(open.getAttribute('href')).toBe('/v2/contacts?space=home&id=c1');
+  expect(open.getAttribute('href')).toBe('/contacts?space=home&id=c1');
   expect(screen.queryByText('Make a contact')).toBeNull();
 });
 

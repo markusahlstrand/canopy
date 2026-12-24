@@ -115,7 +115,7 @@ it('stores the offline identity under the slug the address now names', async () 
 it('reads a view only from a link for the active space, and carries it through sign-in', () => {
   selectSite('home'); history.replaceState(null, '', '/?site=home&view=trash&invite=secret');
   expect(linkedView()).toBe('trash');
-  expect(new URL(folderLoginUrl(), location.origin).searchParams.get('returnTo')).toBe('/?site=home&view=trash');
+  expect(new URL(folderLoginUrl(), location.origin).searchParams.get('returnTo')).toBe('/v1?site=home&view=trash');
   selectSite('other'); expect(linkedView()).toBe('drive');
   history.replaceState(null, '', '/?view=search'); expect(linkedView()).toBe('drive');
 });

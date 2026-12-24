@@ -18,7 +18,7 @@ test('shopping list and store share real items', async ({ page }, info) => {
   const name = info.project.name + ' Market';
   const list = info.project.name + ' Pantry';
   const item = info.project.name + ' bananas';
-  await page.goto('/v2/tasks/stores');
+  await page.goto('/tasks/stores');
   await button(page, 'New store').press('Enter');
   await field(page, 'Name').fill(name);
   await page.getByRole('checkbox', { name: 'Groceries' }).press('Space');
@@ -79,7 +79,7 @@ test('a project milestone and its note survive reload', async ({ page }, info) =
   await signIn(page);
   const name = info.project.name + ' Terrace';
   const task = info.project.name + ' Plant lavender';
-  await page.goto('/v2/tasks/projects');
+  await page.goto('/tasks/projects');
   await button(page, 'New project').click();
   await field(page, 'Name').fill(name);
   await field(page, 'Start date').fill('2026-06-01');
@@ -195,7 +195,7 @@ test('My Day approves only displayed proposals and retains individual refusals',
       },
     });
   });
-  await page.goto('/v2');
+  await page.goto('/');
   await showSpaces(page, 'Personal');
   if (!existsSync('apps/drive-vertical/app/src/v2/inbox/decisions.tsx')) {
     await expect(page.getByRole('link', { name: 'Review in v1' })).toHaveCount(2);
@@ -292,7 +292,7 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
       },
     });
   });
-  await page.goto('/v2/tasks/lists');
+  await page.goto('/tasks/lists');
   await button(page, 'New list').first().click();
   await field(page, 'Name').fill('Plans');
   await button(page, 'Save list').click();
@@ -349,7 +349,7 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
 test('keyboard board moves persist and a timed quick add goes to Calendar', async ({ page }, info) => {
   await signIn(page);
   await page.clock.setFixedTime(new Date(2026, 5, 16, 9));
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const task = info.project.name + ' Send samples';
   const input = field(page, 'New task');
   await input.fill(task + ' tomorrow');
@@ -375,14 +375,14 @@ test('keyboard board moves persist and a timed quick add goes to Calendar', asyn
   await input.fill(title + ' tomorrow at 09:00');
   await button(page, 'Add to calendar').click();
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
-  await page.goto('/v2/calendar/day/2026-06-17');
+  await page.goto('/calendar/day/2026-06-17');
   await expect(page.getByRole('button', { name: new RegExp(title) })).toBeVisible();
 });
 
 test('corrections preserve Board dates and parse quick-add tokens again', async ({ page }, info) => {
   await signIn(page);
   await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
-  await page.goto('/v2/tasks/lists');
+  await page.goto('/tasks/lists');
   const name = info.project.name + ' Errands';
   await button(page, 'New list').click();
   await field(page, 'Name').fill(name);
@@ -414,7 +414,7 @@ test('corrections preserve Board dates and parse quick-add tokens again', async 
 
 test('step removal and reordering wait for the real step ID', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const name = info.project.name + ' Pack for the hike';
   const input = field(page, 'New task');
   await input.fill(name);
@@ -501,7 +501,7 @@ for (const lookup of ['stores', 'projects']) {
       writes.push(draft);
       return r.fulfill({ json: { ...draft, id: 'item', revision: 1, status: 'needs-action' } });
     });
-    await page.goto('/v2/tasks/lists?space=home&id=list');
+    await page.goto('/tasks/lists?space=home&id=list');
     const input = field(page, 'Shopping item');
     const add = button(page, 'Add item');
     await input.fill('1/2 litre paint');
@@ -561,7 +561,7 @@ for (const lookup of ['people', 'projects']) {
       }
       return r.fulfill({ json: { ...draft, id: 'task', revision: 1, status: 'needs-action' } });
     });
-    await page.goto('/v2/tasks');
+    await page.goto('/tasks');
     const error = page.getByText(new RegExp(lookup + ' · Could not refresh', 'i'));
     const input = field(page, 'New task');
     const add = button(page, 'Add');
@@ -606,7 +606,7 @@ for (const lookup of ['people', 'projects']) {
 
 test('two board moves use the saved revision before the list refresh arrives', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/tasks/board');
+  await page.goto('/tasks/board');
   const title = info.project.name + ' Pack samples';
   const input = field(page, 'Task title');
   await input.fill(title);

@@ -25,7 +25,7 @@ import { useLeaveWarning } from '../unsaved';
 import { Editor, type Draft } from './editor';
 import './style.css';
 
-const go = (mode: Mode, date: string) => navigate('/v2/calendar/' + mode + '/' + date);
+const go = (mode: Mode, date: string) => navigate('/calendar/' + mode + '/' + date);
 const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0') + ':00');
 const labels = weekdayNames();
 function Quarter({ spaces, start, today }: { spaces: Space[]; start: string; today: string }) {
@@ -99,7 +99,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
   const pending = !!(id && match && events(match.space).pending.has(id));
   const original = match && !pending ? confirmed(match).find((e) => e.id === id) : undefined;
   useEffect(() => {
-    if (pending && active) navigate('/v2/calendar/' + mode + '/' + day, true);
+    if (pending && active) navigate('/calendar/' + mode + '/' + day, true);
   }, [pending, active, mode, day]);
   // A grid selection belongs to its route. Explicit event links own the
   // selection even while loading, but do not replace other unsaved forms.
@@ -120,7 +120,7 @@ export default function Calendar({ visible, day: today }: SectionProps) {
       return next;
     });
   useLeaveWarning(forms.size > 0);
-  const base = '/v2/calendar/' + mode + '/' + day;
+  const base = '/calendar/' + mode + '/' + day;
   // New, in the frame: the form opens once it is known where an event may go.
   const asked = query.has('new');
   const answered = !rows.some((r) => r.loading);

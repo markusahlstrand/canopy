@@ -110,7 +110,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
     for (const path of ['', '/tasks']) {
-      await page.goto('/v2' + path);
+      await page.goto(path || '/');
       await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toBeVisible();
       await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
       if (!path) await expect(page.getByText('Morning swim', { exact: false })).toBeVisible();
@@ -179,7 +179,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByRole('menuitemcheckbox', { name: 'Light', exact: true }).click();
   await expect(page.locator('html')).not.toHaveClass(/wa-dark/);
-  await page.goto('/v2/tasks?site=studio');
+  await page.goto('/tasks?site=studio');
   await v2Menu(page);
   await page.getByRole('button', { name: /^Show spaces:/ }).click();
   await page.getByRole('menuitem', { name: /Sort spaces · 1 not sorted/ }).click();
@@ -190,7 +190,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem(JSON.stringify(['canopy.v2.group', 'studio', 'p2']))))
     .toBe('Work');
-  await page.goto('/v2/tasks?site=home');
+  await page.goto('/tasks?site=home');
   await showSpaces(page, 'Work');
   await expect(page.getByRole('checkbox', { name: 'Complete Send print proofs' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: 'Complete Book train tickets' })).toHaveCount(0);
@@ -235,7 +235,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
 test('v2 quick add starts undated repeats today and respects valid show dates', async ({ page }, info) => {
   await signIn(page);
   await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const input = page.getByRole('textbox', { name: 'New task' });
   const add = async (text: string) => {
     await input.fill(info.project.name + ' ' + text);
@@ -283,7 +283,7 @@ test('v2 quick add starts undated repeats today and respects valid show dates', 
 test('v2 keeps edits through invalid dates and a refused save', async ({ page }, info) => {
   await signIn(page);
   await page.clock.setFixedTime(new Date(2026, 5, 16, 12));
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const name = info.project.name + ' Check seedlings';
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill(name + ' every monday show from today');
@@ -329,7 +329,7 @@ test('v2 keeps edits through invalid dates and a refused save', async ({ page },
 
 test('v2 retries an expired session edit with the same notes and key after reads recover', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const name = info.project.name + ' Repot plants';
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill(name);
@@ -367,7 +367,7 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   const styles = () => page.evaluate(() => Array.from(document.styleSheets, (s) => s.href).filter(Boolean));
   expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/main-.*css/));
   await openAccountMenu(page);
-  await page.getByRole('menuitem', { name: 'Try Canopy v2' }).click();
+  await page.getByRole('menuitem', { name: 'Back to the new Canopy' }).click();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
   expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/v1-.*css/));
   await v2Menu(page);
@@ -408,7 +408,7 @@ test('v2 nested history restores the route, filter and draft without background 
       for (const read of request.postDataJSON().reads) operations.push(read.operation);
     if (request.url().includes('/api/flow-deliveries')) operations.push('approvals');
   });
-  const path = '/v2/tasks/open/list?date=2026-06-15&title=A%20B';
+  const path = '/tasks/open/list?date=2026-06-15&title=A%20B';
   await page.goto(path);
   const input = page.getByRole('textbox', { name: 'New task' });
   await expect(input).toBeVisible();
@@ -424,7 +424,7 @@ test('v2 nested history restores the route, filter and draft without background 
   await expect(page).toHaveURL(path);
   await expect(page.locator('.space-links header wa-button')).toHaveText(/Work\s*$/);
   await page.goForward();
-  await expect(page).toHaveURL('/v2/inbox');
+  await expect(page).toHaveURL('/inbox');
   await v2Menu(page);
   await page.getByRole('link', { name: 'Tasks' }).click();
   await expect(page).toHaveURL(path);
@@ -434,7 +434,7 @@ test('v2 nested history restores the route, filter and draft without background 
 
 test('task draft survives navigation and a transient first read', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/tasks');
+  await page.goto('/tasks');
   const input = page.getByRole('textbox', { name: 'New task' });
   const name = info.project.name + ' Transplant';
   await input.fill(name);

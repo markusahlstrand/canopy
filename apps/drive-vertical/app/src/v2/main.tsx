@@ -9,6 +9,7 @@ import './canopy-theme.css';
 import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
+import { V1 } from '../address';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
 import { Active, AllSpaces, askEarly, Space, SpaceList, type SectionProps } from './data';
 import { announceRemoved, forgetSpace, onSpaceRemoved, readerOf } from '../forget-space';
@@ -150,7 +151,7 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
           new Map(
             [...was].flatMap(([name, at]) => {
               if (![...at.path, ...at.query.values()].includes(slug)) return [[name, at] as const];
-              return name === 'settings' ? [[name, { ...at, href: '/v2/settings/spaces', path: ['spaces'], query: new URLSearchParams() }] as const] : [];
+              return name === 'settings' ? [[name, { ...at, href: '/settings/spaces', path: ['spaces'], query: new URLSearchParams() }] as const] : [];
             }),
           ),
       );
@@ -265,8 +266,8 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
                   // Choosing the one that is on toggles its mark off, and nothing changes to put it back.
                   (event as CustomEvent).detail.item.checked = true;
                 }
-                if (value === 'settings') navigate(attention ? '/v2/settings/spaces' : (leftAt('settings') ?? '/v2/settings'));
-                if (value === 'v1') location.assign('/');
+                if (value === 'settings') navigate(attention ? '/settings/spaces' : (leftAt('settings') ?? '/settings'));
+                if (value === 'v1') location.assign(V1);
               };
               el.addEventListener('wa-select', select);
               el.addEventListener('sub-sign-out', logout);
@@ -411,7 +412,7 @@ whoami(null)
       <main className="stopped">
         <img src="/favicon.svg" width="48" height="48" alt="" />
         {error.status === 401 ? (
-          <wa-button variant="brand" href={LOGIN_URL}>
+          <wa-button variant="brand" href={LOGIN_URL + '?returnTo=' + encodeURIComponent(location.pathname + location.search)}>
             Sign in to Canopy
           </wa-button>
         ) : (

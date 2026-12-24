@@ -66,7 +66,7 @@ test('The start page: what was open last, the spaces, and what is new in all of 
     ['home', 'list', '2026-07-09T08:00:00Z'],
   ]);
   await drive(page);
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   const cards = pickUp(page).getByRole('listitem');
   await expect(cards).toHaveCount(4);
   await expect(cards.nth(0)).toContainText('Garden sketch.png');
@@ -93,7 +93,7 @@ test('The start page: what was open last, the spaces, and what is new in all of 
 
 test('Opening one steps through the list in every space, and is there to pick up again', async ({ page }) => {
   await drive(page);
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await expect(recent(page).getByRole('link')).toHaveCount(4);
   // Nothing was opened yet, so nothing is said about it.
   await expect(pickUp(page)).toHaveCount(0);
@@ -112,7 +112,7 @@ test('Opening one steps through the list in every space, and is there to pick up
 test('What can no longer be read is not offered, and a space that refuses says so', async ({ page }) => {
   await opened(page, [['home', 'roof', '2026-07-16T08:00:00Z'], ['home', 'sketch', '2026-07-15T08:00:00Z']]);
   await drive(page, { gone: ['roof'], refused: 'studio' });
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await expect(pickUp(page).getByRole('listitem')).toHaveCount(1);
   await expect(pickUp(page)).toContainText('Garden sketch.png');
   await expect(recent(page)).toContainText('Studio · Recent documents · Access refused');
@@ -123,7 +123,7 @@ test('While the spaces answer, the page keeps the shape of what is coming', asyn
   let answer!: () => void;
   await opened(page, [['home', 'sketch', '2026-07-16T09:10:00Z'], ['home', 'roof', '2026-07-16T08:00:00Z']]);
   await drive(page, { slow: new Promise<void>((done) => (answer = done)) });
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await expect(page.locator('.pick-up .card')).toHaveCount(2);
   await expect(page.locator('.recent .loading[data-shown]')).toBeVisible();
   const at = () => recent(page).boundingBox();

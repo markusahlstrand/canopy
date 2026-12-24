@@ -109,7 +109,7 @@ test('Memory keeps evidence and matching names in their own spaces', async ({ pa
   });
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
-    await page.goto('/v2/memory');
+    await page.goto('/memory');
     const robin = page.getByRole('link', { name: 'Robin Vale' });
     await expect(robin).toHaveCount(2);
     if (process.env.V2_SHOTS)
@@ -312,7 +312,7 @@ test('Review compares readable sources, retries safely and merges only within th
     merged = true;
     return r.fulfill({ json: { entity, merged: 1, moved: 1, superseded: 0 } });
   });
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await expect(button('Review 3')).toBeVisible();
   await expect(page.getByText('Read only')).toBeVisible();
@@ -364,13 +364,13 @@ test('Review compares readable sources, retries safely and merges only within th
   await expect(page.getByText('Merge a duplicate in Home')).toHaveCount(0);
   expect(merged).toBe(true);
   capped = true;
-  await page.goto('/v2/memory');
+  await page.goto('/memory');
   await expect(button('Review 101+')).toBeVisible();
 });
 
 test('Memory reads the disposable worker graph', async ({ page }) => {
   await signIn(page);
-  await page.goto('/v2/memory');
+  await page.goto('/memory');
   await expect(page.getByText('No matching people in the visible spaces.')).toBeVisible();
   await page.getByRole('button', { name: 'Facts', exact: true }).click();
   await expect(page.getByText(/No matching facts in Acceptance Drive/).first()).toBeVisible();
@@ -419,7 +419,7 @@ test('Review restores scroll and focuses the next suggestion when the original d
       }));
     return r.fulfill({ json: { answers } });
   });
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const original = page.getByRole('link', { name: 'Member 7' });
   await original.focus();
   const position = await page.evaluate(() => scrollY);
@@ -535,7 +535,7 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
         fullPage: name === 'profile',
       });
   };
-  await page.goto('/v2/memory/facts');
+  await page.goto('/memory/facts');
   const value = page.locator('.fact-value summary').filter({ hasText: 'leona@example.org' });
   await expect(value).toHaveCount(1);
   await expect(value).toContainText('3 documents');
@@ -566,7 +566,7 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await expect(page.locator('.fact-history a[data-entity]')).toHaveCount(0);
   await page.locator('.fact-value summary').first().press('Enter');
   const profile = page.getByRole('link', { name: 'Leona Brooks' });
-  await expect(profile).toHaveAttribute('href', '/v2/memory/entity?space=library&id=p');
+  await expect(profile).toHaveAttribute('href', '/memory/entity?space=library&id=p');
   await profile.click();
   await expect(page.getByRole('heading', { name: 'Leona Brooks' })).toBeVisible();
   await expect(page.getByText('events@example.org')).toBeVisible();
@@ -583,7 +583,7 @@ test('Memory groups repeated evidence by attribute', async ({ page }, info) => {
   await page.getByRole('button', { name: 'Show all 7 documents' }).click();
   await expect(page.locator('.memory > section .row a')).toHaveCount(7);
   await expect(page.getByRole('link', { name: 'Gazette.pdf' })).toBeVisible();
-  await page.goto('/v2/memory/places');
+  await page.goto('/memory/places');
   await expect(page.getByRole('link', { name: 'Monteclaro' })).toBeVisible();
   await capture('places-before');
   includeLocalities = false;
@@ -652,7 +652,7 @@ test('Review counts one statement and decides only its writable sources', async 
     return r.fulfill({ json: { changed: 2, claims: rows.slice(0, 2).map((c) => ({ ...c, status: 'accepted' })) } });
   });
   await page.route('**/api/flow-deliveries*', (r) => r.fulfill({ json: { deliveries: [] } }));
-  for (const path of ['/v2/inbox', '/v2']) {
+  for (const path of ['/inbox', '/']) {
     await page.goto(path);
     const decisions = page.getByRole('region', { name: 'Decisions' });
     await expect(decisions.getByRole('button', { name: 'Accept', exact: true })).toHaveCount(1);
@@ -666,7 +666,7 @@ test('Review counts one statement and decides only its writable sources', async 
       saved = false;
     }
   }
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   await expect(page.getByRole('button', { name: 'Review 1' })).toBeVisible();
   for (const row of rows) await expect(page.getByRole('link', { name: row.fileName })).toBeVisible();
   await expect(page.getByText('Applies to 2 writable documents only.')).toBeVisible();
@@ -721,7 +721,7 @@ test('Document readings show evidence for the displayed version and stay out of 
       },
     });
   });
-  await page.goto('/v2/documents?space=home&file=paper');
+  await page.goto('/documents?space=home&file=paper');
   const section = page.getByRole('region', { name: 'Read from document' });
   await expect(section).toContainText('Not confirmed by a person');
   for (const item of readings) {
@@ -731,7 +731,7 @@ test('Document readings show evidence for the displayed version and stay out of 
   await expect(section).not.toContainText('OLD-42');
   expect(await section.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
   await expect(section.getByRole('button')).toHaveCount(0);
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   await expect(page.getByText(/No matching suggestions in Home/)).toBeVisible();
   await expect(page.getByRole('button', { name: 'Review', exact: true })).toBeVisible();
 });
@@ -802,7 +802,7 @@ test('An older proposal can be kept as history without replacing the current val
     saved = true;
     return r.fulfill({ json: { ...graph(), changed: 1 } });
   });
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const card = page.locator('.memory article');
   const earlier = card.getByRole('button', { name: 'Was true earlier' });
   await expect(earlier).toBeEnabled();
@@ -839,7 +839,7 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
   const file = await uploaded.json();
   expect(file.name).toBe(name);
   try {
-    await page.goto('/v2/documents');
+    await page.goto('/documents');
     await page.locator('.places').getByText('Acceptance Drive').click();
     await filePage(page.getByRole('link', { name: new RegExp(name) }));
     const panel = page.getByRole('region', { name: 'Connected' });
@@ -903,7 +903,7 @@ test('add a fact from a document and keep the draft after refusal', async ({ pag
     expect(updated.ok()).toBeTruthy();
     const head = await updated.json();
     expect(head.current_version_id).not.toBe(file.current_version_id);
-    await page.goto('/v2/memory');
+    await page.goto('/memory');
     await page.getByRole('link', { name: 'Ena Brook' }).click();
     const memory = page.locator('.memory');
     await memory.locator('summary').filter({ hasText: 'Reed Lab' }).click();
@@ -1033,7 +1033,7 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
     saved = true;
     return r.fulfill({ json: { revision: 'linked', changeId: 'group' } });
   });
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   await page.getByRole('button', { name: 'Review spellings' }).click();
   await page.getByRole('checkbox', { name: values[2] }).uncheck();
   await page.getByLabel('Preferred spelling').fill(preferred);
@@ -1042,7 +1042,7 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await capture('question');
   await page.getByRole('button', { name: 'Confirm same address' }).click();
   await expect(page.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
-  await page.goto('/v2/memory/entity?space=library&id=p');
+  await page.goto('/memory/entity?space=library&id=p');
   const current = page.locator('.fact-value summary').filter({ hasText: preferred });
   await expect(current).toContainText('2 documents');
   await current.click();
@@ -1054,10 +1054,10 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await page.getByRole('button', { name: 'Unlink', exact: true }).last().click();
   await page.getByRole('button', { name: 'Dismiss' }).click();
   await expect(page.getByText('Conflicting values')).toBeVisible();
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   await expect(page.getByRole('button', { name: 'Replace current' })).toBeEnabled();
   await expect(page.getByRole('button', { name: 'Same address', exact: true })).toHaveCount(0);
-  await page.goto('/v2/memory/entity?space=library&id=p');
+  await page.goto('/memory/entity?space=library&id=p');
   await page.getByRole('button', { name: 'Link spellings' }).click();
   await page.getByLabel('Preferred spelling').fill(preferred);
   await page.getByLabel('Preferred spelling').blur();
@@ -1071,15 +1071,15 @@ test('Address spellings keep selected evidence and a typed label', async ({ page
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page.getByText(/Other accepted spellings keep/)).toBeVisible();
   await capture('reject-spelling');
-  await page.goto('/v2/memory/facts');
+  await page.goto('/memory/facts');
   await page.getByRole('searchbox', { name: 'Search Memory' }).fill(preferred);
   await expect(current).toContainText('2 documents');
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   await expect(page.getByRole('button', { name: 'Same address', exact: true })).toBeVisible();
 
   // Only one of the linked spellings belongs to this person. Leave that group out.
   extra = true;
-  await page.goto('/v2/memory/entity?space=library&id=p');
+  await page.goto('/memory/entity?space=library&id=p');
   await current.click();
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.getByText(/Reject only/)).toBeVisible();
@@ -1157,7 +1157,7 @@ test('Review compares a proposed title only with titles at the same employer', a
       },
     }),
   );
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const card = page.locator('.memory article');
   await expect(card.getByRole('button', { name: 'Replace current' })).toBeEnabled();
   await expect(card.getByRole('button', { name: 'Was true earlier' })).toBeEnabled();
@@ -1232,7 +1232,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
     saved = true;
     return r.fulfill({ json: { undoId: 'promotion' } });
   });
-  await page.goto('/v2/memory/entity?space=home&id=p');
+  await page.goto('/memory/entity?space=home&id=p');
   await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
   await page.getByLabel('Employer').selectOption('link');
   await page.getByRole('button', { name: 'Save employer' }).click();
@@ -1245,7 +1245,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
     });
   unavailable = false;
   // A partial Facts page must still check the complete profile before replacing a title.
-  await page.goto('/v2/memory/facts');
+  await page.goto('/memory/facts');
   const search = page.getByRole('searchbox', {name:'Search Memory'});
   await search.fill('Fern Studio');
   await expect(page.getByText('Curator · Fern Studio')).toBeVisible();
@@ -1254,7 +1254,7 @@ test('Assigning a promotion requires explicit replacement of the reviewed title'
   await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
   await page.getByLabel('Employer').selectOption('link');
   await expect(page.getByRole('button', { name: 'Replace current title' })).toBeEnabled();
-  await page.goto('/v2/memory/entity?space=home&id=p');
+  await page.goto('/memory/entity?space=home&id=p');
   await page.locator('.fact-value summary').filter({ hasText: 'Director' }).click();
   await page.getByLabel('Employer').selectOption('link');
   await expect(page.getByText('Replacing the current title', { exact: false })).toBeVisible();
@@ -1389,7 +1389,7 @@ test('Identifier moves list editable evidence and undo the whole selection', asy
     moved = true;
     return r.fulfill({ json: { undoId: 'movement' } });
   });
-  await page.goto('/v2/memory/review');
+  await page.goto('/memory/review');
   const move = page.getByRole('button', { name: 'Belongs to someone else' });
   await expect(move).toBeVisible();
   await expect(page.getByText('Private quote')).toHaveCount(0);
@@ -1505,9 +1505,9 @@ test('Earlier without a current value in Inbox, My Day, Review and profile histo
       }
     };
     for (const [name, path] of [
-      ['inbox', '/v2/inbox'],
-      ['day', '/v2'],
-      ['review', '/v2/memory/review'],
+      ['inbox', '/inbox'],
+      ['day', '/'],
+      ['review', '/memory/review'],
     ] as const) {
       saved = false;
       await page.goto(path);
@@ -1521,7 +1521,7 @@ test('Earlier without a current value in Inbox, My Day, Review and profile histo
       await expect(earlier).toHaveCount(0);
       expect(saved).toBe(true);
     }
-    await page.goto('/v2/memory/entity?space=home&id=elm');
+    await page.goto('/memory/entity?space=home&id=elm');
     await expect(page.getByText('No verified facts yet.')).toBeVisible();
     await page.locator('.fact-history > summary').filter({ hasText: 'History' }).click();
     await expect(page.getByRole('heading', { name: 'Was true earlier' })).toBeVisible();

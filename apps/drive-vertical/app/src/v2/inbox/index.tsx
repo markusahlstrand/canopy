@@ -11,7 +11,7 @@ export default function Inbox({ visible }: SectionProps) {
     <>
       <p className="muted">
         Canopy stores forwarded mail as files. There’s no connected mailbox or mail list here yet.{' '}
-        <a href="/">Browse files in v1</a>
+        <a href="/v1">Browse files in v1</a>
       </p>
       <Corrections>
         <Decisions visible={visible} addressReview flow={flow} />

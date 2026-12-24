@@ -57,11 +57,11 @@ function useNew(spaces: Space[], documents?: string) {
     if (kind === 'upload') return folder ? folder.upload?.() : picker.current?.click();
     if (kind === 'photo') return camera.current?.click();
     const here = readLocation();
-    if (kind === 'task') return navigate('/v2/tasks?new=1');
-    if (kind === 'contact') return navigate('/v2/contacts?new=1');
+    if (kind === 'task') return navigate('/tasks?new=1');
+    if (kind === 'contact') return navigate('/contacts?new=1');
     // On a day already in view, unless it is a whole year.
     const at = here.section === 'calendar' && here.path.length && here.path[0] !== 'year' ? '/' + here.path.join('/') : '';
-    navigate('/v2/calendar' + at + '?new=1');
+    navigate('/calendar' + at + '?new=1');
   }
   const parts = (
     <>

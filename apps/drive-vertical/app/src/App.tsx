@@ -1,3 +1,4 @@
+import { V1 } from './address';
 import { watchImageViewerPreference } from './image-viewer';
 /**
  * The drive's own front end.
@@ -260,7 +261,7 @@ export default function App() {
               // and still better than a link nobody can redeem.
               stash(kind, token)
                 ? folderLoginUrl()
-                : `${LOGIN_URL}?returnTo=${encodeURIComponent(`/?${LINKS[kind].param}=${token}${currentSite() ? `&site=${encodeURIComponent(currentSite()!)}` : ''}`)}`,
+                : `${LOGIN_URL}?returnTo=${encodeURIComponent(`${V1}?${LINKS[kind].param}=${token}${currentSite() ? `&site=${encodeURIComponent(currentSite()!)}` : ''}`)}`,
             );
             return null;
           }
@@ -427,7 +428,7 @@ export default function App() {
           key={mount}
           onError={setError}
           auth={{ user: session.user ?? {}, principal: session.principal }}
-          onSignIn={() => (window.location.href = LOGIN_URL)}
+          onSignIn={() => (window.location.href = folderLoginUrl())}
           onSignOut={() => {
             if (!confirmNavigation()) return;
             void clearMirror()

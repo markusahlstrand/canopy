@@ -16,7 +16,7 @@ const files = (...names: string[]) => {
     return transfer;
   };
 };
-const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'docs') => page.goto('/documents?space=home&folder=' + folder);
 /** New still has the rest: an event, a task, a contact. */
 async function nothingGoesHere(page: Page) {
   await openNew(page);
@@ -89,7 +89,7 @@ test.describe('Folder view', () => {
     await open(page);
     await expect(page.getByText('Read only here: add and change files at the source.')).toBeVisible();
     await expect(page.getByText(/Waiting for sign-in · 2 queued/)).toBeVisible();
-    await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/v2/connections#source-home');
+    await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/connections#source-home');
     // Where the files come from is in Connections, not here.
     await expect(page.getByText(/studio@example.com/)).toHaveCount(0);
     await nothingGoesHere(page);
@@ -449,11 +449,11 @@ test.describe('The drop target fills the view', () => {
 
 test('the start page and search results keep the space name', async ({ page }, info) => {
   await mockDrive(page);
-  await page.goto('/v2/documents');
+  await page.goto('/documents');
   await expect(page.getByRole('heading', { level: 1, name: 'Documents' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Spaces' })).toBeVisible();
   await shot(page, info, 'start');
-  await page.goto('/v2/documents?q=garden');
+  await page.goto('/documents?q=garden');
   await expect(page.getByRole('heading', { name: /Results for/ })).toBeVisible();
   await expect(page.locator('.documents .item').filter({ hasText: 'Garden sketch' })).toContainText('Home');
   await shot(page, info, 'search');

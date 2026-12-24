@@ -3,7 +3,7 @@ import { showSpaces, signIn, v2Menu } from './support';
 
 test('calendar saves, moves and deletes an all-day event on the worker', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/calendar/day/2026-06-16');
+  await page.goto('/calendar/day/2026-06-16');
   const name = info.project.name + ' Picnic';
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await expect(button('New event')).toBeEnabled();
@@ -105,12 +105,12 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
         scale: 'css',
       });
   };
-  await page.goto('/v2/calendar/year/2026-06-16');
+  await page.goto('/calendar/year/2026-06-16');
   const date = page.getByRole('button', { name: /June 16, has entries/ });
   await expect(date).toBeVisible();
   await shot('year');
   await date.press('Enter');
-  await expect(page).toHaveURL('/v2/calendar/day/2026-06-16');
+  await expect(page).toHaveURL('/calendar/day/2026-06-16');
   const swim = page.getByRole('button', { name: /Morning swim/ });
   await expect(swim).toBeVisible();
   await expect(page.locator('.due:visible')).toContainText('Collect library books');
@@ -138,7 +138,7 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
       name: 'Friends and family summer trip planning group ' + i,
     })),
   );
-  await page.goto('/v2/calendar/week/2026-06-16');
+  await page.goto('/calendar/week/2026-06-16');
   const toggles = page.locator('.calendars wa-checkbox');
   await expect(toggles).toHaveCount(10);
   expect(
@@ -153,7 +153,7 @@ test('calendar drills into the same date, separates spaces, opens My Day and ret
   await shot('spaces');
   sites.splice(2);
   await page.emulateMedia({ colorScheme: 'dark' });
-  await page.goto('/v2');
+  await page.goto('/');
   await page.getByRole('button', { name: /Design review/ }).press('Enter');
   await expect(page.getByRole('dialog')).toContainText('Studio');
   const title = page.getByRole('textbox', { name: 'Title' });
@@ -240,7 +240,7 @@ test.describe('repeated hour', () => {
       edits.push(patch);
       return r.fulfill({ json: { ...event, ...patch, revision: patch.revision + 1 } });
     });
-    await page.goto('/v2/calendar/day/2026-10-25');
+    await page.goto('/calendar/day/2026-10-25');
     const row = page.getByRole('button', { name: /Early train/ });
     for (const n of [1, 2]) {
       await row.click();
@@ -301,7 +301,7 @@ test('My Day links select their event and new calendar drafts remain independent
   };
   const title = page.getByRole('textbox', { name: 'Title', exact: true });
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
-  await page.goto('/v2');
+  await page.goto('/');
   await calendar.click();
   await page.getByRole('button', { name: /Swim/ }).click();
   await title.fill('Pool draft');
@@ -371,7 +371,7 @@ test.describe('independent endpoints in the repeated hour', () => {
       await page.route('**/api/events/*', (r) =>
         r.fulfill({ json: { ...event, ...r.request().postDataJSON(), revision: 2 } }),
       );
-      await page.goto('/v2/calendar/day/2026-10-25?space=home&event=rail');
+      await page.goto('/calendar/day/2026-10-25?space=home&event=rail');
       const time = page.getByRole('textbox', { name: endpoint + ' time' });
       const save = page.getByRole('button', { name: 'Save event' });
       if (!start) {
@@ -394,7 +394,7 @@ test('a linked edit remains copyable after another tab deletes the event', async
   await signIn(page);
   const title = info.project.name + ' Garden walk';
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  await page.goto('/v2/calendar');
+  await page.goto('/calendar');
   await button('New event').click();
   await page.getByRole('textbox', { name: 'Title' }).fill(title);
   await page.getByRole('checkbox', { name: 'All day' }).press('Space');
@@ -432,7 +432,7 @@ test('a linked edit remains copyable after another tab deletes the event', async
 
 test('typing the start year preserves the chosen calendar span', async ({ page }, info) => {
   await signIn(page);
-  await page.goto('/v2/calendar/day/2026-06-16');
+  await page.goto('/calendar/day/2026-06-16');
   await page.getByRole('button', { name: 'New event', exact: true }).click();
   await page.getByRole('textbox', { name: 'Title' }).fill(info.project.name + ' Summer festival');
   await page.getByRole('checkbox', { name: 'All day' }).press('Space');

@@ -7,7 +7,7 @@ from ../data. The shell supplies today's local day and visible spaces. The
 filter narrows display only. Respect each response's access flags.
 
 useRoute() returns section, path (encoded segments after the section), query
-(URLSearchParams) and href. Call navigate('/v2/documents/folder?q=tax') from
+(URLSearchParams) and href. Call navigate('/documents/folder?q=tax') from
 ../route. Pass true as the second argument to replace history. Visited pages
 retain their route and local state. Use useLeaveWarning(dirty) for drafts.
 Use useActive() to pause custom effects when hidden.
@@ -81,7 +81,7 @@ only drawn there, and the list answers it with pressed(). `quick` puts an item a
 palette/ is the dialog behind Cmd+K, Ctrl+K and the search button. It covers every space the
 person can read, whatever the sidebar shows. To make a new type findable, add its read to
 useFound in palette/index.tsx and its rows to groupResults in palette/results.ts. Each result
-needs an address that opens it, such as /v2/tasks?space=…&task=… or /v2/inbox?thread=….
+needs an address that opens it, such as /tasks?space=…&task=… or /inbox?thread=….
 Cmd+K in an editor of your own: call preventDefault and the palette stays closed. Asking is
 `<sub-assistant>` over POST /api/assistant, which answers an event stream when asked for one.
 

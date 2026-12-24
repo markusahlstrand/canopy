@@ -103,10 +103,10 @@ test('Flows lists flows, switches and runs them, and leads to their approvals in
   );
 
   // From the sidebar, in the drawer on a phone.
-  await page.goto('/v2');
+  await page.goto('/');
   await v2Menu(page);
   await page.getByRole('link', { name: 'Flows', exact: true }).click();
-  await expect(page).toHaveURL(/\/v2\/flows$/);
+  await expect(page).toHaveURL(/\/flows$/);
   await expect(page.getByRole('heading', { level: 1, name: 'Flows' })).toBeVisible();
 
   const receipts = page.locator('[data-flow="receipts"]');
@@ -147,7 +147,7 @@ test('Flows lists flows, switches and runs them, and leads to their approvals in
 
   // A flow's approvals, and only those, in Inbox.
   await receipts.getByRole('link', { name: '1 approval waiting for you' }).click();
-  await expect(page).toHaveURL(/\/v2\/inbox\?flow=receipts$/);
+  await expect(page).toHaveURL(/\/inbox\?flow=receipts$/);
   await expect(page.getByRole('link', { name: 'Lamp receipt.pdf' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Paper order.pdf' })).toHaveCount(0);
   await expect(page.getByText(/Showing what “File receipts” waits on/)).toBeVisible();

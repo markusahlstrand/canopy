@@ -50,7 +50,7 @@ export function leftOut(term: string, inbox: boolean): string {
   return inbox && !conversations ? 'This is too long to search conversations for.' : '';
 }
 
-const link = (path: string, query: Record<string, string>) => '/v2/' + path + '?' + new URLSearchParams(query);
+const link = (path: string, query: Record<string, string>) => '/' + path + '?' + new URLSearchParams(query);
 const folded = (text: string) => text.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase();
 /** Titles that start with the words first, then those with a word that does. The order is otherwise kept. */
 function byTitle(term: string, items: Item[]) {
@@ -169,7 +169,7 @@ export function groupResults(term: string, found: Found, pages: Page[], day: str
         folded(p.label).startsWith(folded(words)) ||
         (words.length >= SHORTEST && p.also?.some((name) => folded(name).startsWith(folded(words)))),
     )
-    .map((p) => ({ id: 'page-' + p.path, kind: 'page', title: p.label, detail: '', href: p.path === 'my-day' ? '/v2' : '/v2/' + p.path }));
+    .map((p) => ({ id: 'page-' + p.path, kind: 'page', title: p.label, detail: '', href: p.path === 'my-day' ? '/' : '/' + p.path }));
   const all: [string, string, Item[]][] = [['page', 'Go to', sections]];
   if (words.length >= SHORTEST)
     all.push(

@@ -14,7 +14,7 @@ export function useMemoryReview(spaces: Space[]) {
       count: result.data ? groups.length : undefined,
       boundedScan: true,
       atLimit: result.data?.claims.length === limit,
-      href: '/v2/memory/review',
+      href: '/memory/review',
     };
   });
 }

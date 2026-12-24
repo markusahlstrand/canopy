@@ -63,7 +63,7 @@ async function setup(page: Page, more: Partial<Mock> = {}) {
     state.sessionStatus ? refuse(r, state.sessionStatus) : r.fulfill({ json: { principal: state.me, user: { name: state.me, email: state.me + '@example.com' } } }));
   return { log, state };
 }
-const open = (page: Page, folder = 'root') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'root') => page.goto('/documents?space=home&folder=' + folder);
 const link = (page: Page, name: string) => page.getByRole('link', { name: new RegExp(name) });
 const roof = (page: Page) => link(page, 'Kitchen roof');
 const kept = (page: Page) =>
@@ -244,7 +244,7 @@ test.describe('What is on screen from the copy goes', () => {
     const other = await context.newPage();
     const { state } = await setup(other);
     state.spaceStatus = 403;
-    await other.goto('/v2/documents?space=home&folder=y26');
+    await other.goto('/documents?space=home&folder=y26');
     await expect(roof(page)).toHaveCount(0);
     await expect.poll(() => kept(page)).toBe(0);
   });
@@ -274,7 +274,7 @@ test.describe('What is on screen from the copy goes', () => {
     const { state } = await setup(other);
     if (how === 'refused') state.spaceStatus = 403;
     if (how === 'another login') state.me = 'bo';
-    await other.goto('/v2/documents?space=home&folder=y26');
+    await other.goto('/documents?space=home&folder=y26');
     if (how !== 'signed out') return;
     await expect(roof(other)).toBeVisible();
     await other.locator('sub-user-menu').first().evaluate((el) => el.dispatchEvent(new CustomEvent('sub-sign-out', { cancelable: true })));
@@ -385,7 +385,7 @@ test.describe('What is on screen from the copy goes', () => {
     const other = await context.newPage();
     const { state } = await setup(other);
     state.me = 'bo';
-    await other.goto('/v2/documents?space=home&folder=y26');
+    await other.goto('/documents?space=home&folder=y26');
     await expect(roof(other)).toBeVisible();
     await expect(roof(page)).toHaveCount(0);
   });
@@ -393,7 +393,7 @@ test.describe('What is on screen from the copy goes', () => {
     await drawn(page);
     const other = await context.newPage();
     await setup(other);
-    await other.goto('/v2/documents?space=home&folder=y26');
+    await other.goto('/documents?space=home&folder=y26');
     await expect(roof(other)).toBeVisible();
     await other.locator('sub-user-menu').first().evaluate((el) => el.dispatchEvent(new CustomEvent('sub-sign-out', { cancelable: true })));
     await expect(roof(page)).toHaveCount(0);
@@ -462,7 +462,7 @@ test('on the worker: the space is read whole once, followed after a change, and 
   await createFolder(page, name);
   const asked: string[] = [];
   page.on('response', async (r) => /\/api\/(tree|changes)/.test(r.url()) && asked.push(r.status() + ' ' + new URL(r.url()).pathname));
-  await page.goto('/v2/documents?space=local-drive');
+  await page.goto('/documents?space=local-drive');
   await expect(link(page, name)).toBeVisible();
   await expect.poll(() => asked).toContain('200 /api/changes');
   expect(asked.filter((a) => a === '200 /api/tree')).toHaveLength(1);

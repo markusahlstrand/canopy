@@ -7,7 +7,7 @@ const SHOTS = process.env.V2_SHOTS;
 async function shot(page: Page, info: { project: { name: string } }, name: string) {
   if (SHOTS) await page.screenshot({ path: `${SHOTS}/${info.project.name}-optimistic-${name}.png`, animations: 'disabled', scale: 'css' });
 }
-const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'docs') => page.goto('/documents?space=home&folder=' + folder);
 const menu = (page: Page, name: string) => page.getByRole('button', { name: 'Actions for ' + name }).click();
 const choose = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true }).click();
 const dialog = (page: Page) => page.getByRole('dialog');

@@ -46,7 +46,7 @@ test('turns reading on and off for a space, and reads what is already there', as
     asked.push(`${new URL(route.request().url()).pathname.split('/').pop()} ${route.request().headers()['x-site']} ${body.folderId} ${body.after ?? '-'}`);
     await route.fulfill({ status: 202, json: { queued: body.after ? 5 : 200, skipped: 0, more: !body.after, ...(body.after ? {} : { next: 'f200' }) } });
   });
-  await page.goto('/v2/settings/spaces/' + slug);
+  await page.goto('/settings/spaces/' + slug);
   const reading = page.getByRole('region', { name: 'Reading documents' });
   const summaries = reading.getByRole('switch', { name: 'Summaries' });
   const facts = reading.getByRole('switch', { name: 'Facts for Memory' });
@@ -73,7 +73,7 @@ test('turns reading on and off for a space, and reads what is already there', as
 test('renames a space for everyone in v2, and keeps the settings the page does not show', async ({ page }, info) => {
   await signIn(page);
   const slug = await makeSpace(page, `Maple ${info.project.name}`);
-  await page.goto('/v2/settings/spaces/' + slug);
+  await page.goto('/settings/spaces/' + slug);
   await expect(page.getByRole('heading', { level: 2, name: `Maple ${info.project.name}` })).toBeFocused();
   await expect(save(page)).toHaveCount(0);
   await shot(page, 'space-own');
@@ -129,7 +129,7 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   const name = `Birch ${info.project.name}`;
   const slug = await makeSpace(page, name);
   // v1 has it selected, and saves a copy of it.
-  await page.goto('/?site=' + slug);
+  await page.goto('/v1?site=' + slug);
   await expect(page.getByRole('button', { name: `Spaces, current: ${name}` })).toBeVisible();
   await page.evaluate(
     (space) =>
@@ -163,10 +163,10 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   expect(await saved()).toEqual({ pins: 1, selected: slug });
 
   const other = await context.newPage();
-  await other.goto('/v2/settings/spaces');
+  await other.goto('/settings/spaces');
   await expect(rows(other).filter({ hasText: name })).toHaveCount(1);
 
-  await page.goto('/v2/settings/spaces/' + slug);
+  await page.goto('/settings/spaces/' + slug);
   await page.getByRole('button', { name: 'Delete space…' }).click();
   const dialog = page.getByRole('dialog', { name: `Delete ${name}` });
   await expect(dialog).toContainText('Canopy has no way to bring it back.');
@@ -178,7 +178,7 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   await shot(page, 'delete-dialog', false);
   await confirm.click();
 
-  await expect(page).toHaveURL(/\/v2\/settings\/spaces$/);
+  await expect(page).toHaveURL(/\/settings\/spaces$/);
   await expect(rows(page).first()).toBeVisible();
   await expect(rows(page).filter({ hasText: name })).toHaveCount(0);
   await expect(rows(other).filter({ hasText: name })).toHaveCount(0);
@@ -193,17 +193,17 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   await expect(page.locator('#page')).toContainText('Acceptance Drive');
   await expect(page.locator('#page').getByText(name)).toHaveCount(0);
   // The old address says so.
-  await page.goto('/v2/settings/spaces/' + slug);
+  await page.goto('/settings/spaces/' + slug);
   await expect(page.getByText('This space isn’t there any more.')).toBeVisible();
   // v1 opens on the home space again.
-  await page.goto('/');
+  await page.goto('/v1');
   await expect(page.getByRole('button', { name: 'Spaces, current: Acceptance Drive' })).toBeVisible();
 });
 
 test('the home space says why it cannot be deleted, and offers no button', async ({ page }) => {
   await signIn(page);
   const home = (await sites(page)).find((s) => s.name === 'Acceptance Drive')!;
-  await page.goto('/v2/settings/spaces/' + home.slug);
+  await page.goto('/settings/spaces/' + home.slug);
   const section = page.getByRole('region', { name: 'Delete space' });
   await expect(section).toContainText('This is the home space');
   await expect(section.getByRole('button')).toHaveCount(0);

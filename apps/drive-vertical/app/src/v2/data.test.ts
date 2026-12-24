@@ -83,7 +83,7 @@ it('serializes refreshes, discards pre-save answers and forgets refused data', a
 
 it('scopes the optional signal socket by URL because it cannot send x-site', async () => {
   const urls: string[] = [];
-  vi.stubGlobal('location', { href: 'https://example.test/v2' });
+  vi.stubGlobal('location', { href: 'https://example.test/' });
   vi.stubGlobal(
     'WebSocket',
     class {

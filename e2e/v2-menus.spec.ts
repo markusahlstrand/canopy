@@ -27,7 +27,7 @@ const ask = (page: Page, project: string, on: Locator) => (project === 'mobile' 
 test('a document: the same menu for a right button and a held finger, with what takes away last', async ({ page }, info) => {
   const { name: project } = info.project;
   const log = await mockDrive(page, list);
-  await page.goto('/v2/documents?space=home');
+  await page.goto('/documents?space=home');
   const budget = page.locator('.item-name').filter({ hasText: 'Budget.xlsx' });
   await expect(budget).toBeVisible();
   await ask(page, project, budget);
@@ -50,7 +50,7 @@ test('a document: the same menu for a right button and a held finger, with what 
 test('a sheet closes by a tap beside it, and a short tap still opens the document', async ({ page }, info) => {
   test.skip(info.project.name !== 'mobile', 'A finger');
   await mockDrive(page, list);
-  await page.goto('/v2/documents?space=home');
+  await page.goto('/documents?space=home');
   const budget = page.locator('.item-name').filter({ hasText: 'Budget.xlsx' });
   await hold(page, budget);
   await expect(page.getByRole('dialog', { name: 'Actions for Budget.xlsx' })).toBeVisible();
@@ -71,7 +71,7 @@ test('keys do the same from a row, for all that is picked, and never while typin
   // Watched from the start: the browser is told to hand over its file picker a moment after the first asks.
   let choosers = 0;
   page.on('filechooser', () => choosers++);
-  await page.goto('/v2/documents?space=home');
+  await page.goto('/documents?space=home');
   await row(page, 'Budget.xlsx').focus();
   await page.keyboard.press('F2');
   await expect(page.getByRole('dialog', { name: 'Rename file' })).toBeVisible();
@@ -103,7 +103,7 @@ test('keys do the same from a row, for all that is picked, and never while typin
 test('empty space has a menu for the folder, and a read-only one offers only to refresh', async ({ page }, info) => {
   const { name: project } = info.project;
   await mockDrive(page, list);
-  await page.goto('/v2/documents?space=home');
+  await page.goto('/documents?space=home');
   await expect(page.locator('.item-name').first()).toBeVisible();
   const below = async () => {
     const table = (await page.locator('.documents-table').boundingBox())!;
@@ -132,7 +132,7 @@ test('a task is done, put off and deleted from its menu', async ({ page }, info)
   await signIn(page);
   const title = 'Menu task ' + project + ' ' + Date.now();
   expect((await page.request.post('/api/tasks', { data: { title } })).ok()).toBeTruthy();
-  await page.goto('/v2/tasks/all');
+  await page.goto('/tasks/all');
   const task = page.getByRole('button', { name: new RegExp(title) });
   await expect(task).toBeVisible();
   await ask(page, project, task);
@@ -157,14 +157,14 @@ test('an event is moved a day, duplicated and deleted from its menu', async ({ p
   const next = project === 'mobile' ? '2027-03-11' : '2027-03-18';
   const made = await page.request.post('/api/events', { data: { title, allDay: true, start: day, end: next } });
   expect(made.ok(), await made.text()).toBeTruthy();
-  await page.goto('/v2/calendar/day/' + day);
+  await page.goto('/calendar/day/' + day);
   const event = page.getByRole('button', { name: new RegExp(title) }).locator('visible=true');
   await ask(page, project, event);
   await expect(items(page)).toHaveText(['Open', 'Move to the next day', 'Duplicate', 'Delete']);
   await shot(page, project, 'event');
   await item(page, 'Move to the next day').click();
   await expect(event).toHaveCount(0);
-  await page.goto('/v2/calendar/day/' + next);
+  await page.goto('/calendar/day/' + next);
   await ask(page, project, event);
   await item(page, 'Duplicate').click();
   await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue(title);

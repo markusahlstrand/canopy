@@ -7,7 +7,7 @@ import { holdReload } from '../../updated';
 export function sourceHref(ref: string | null | undefined): string | null {
   const cut = ref?.indexOf('/') ?? -1;
   if (!ref || cut < 1 || cut === ref.length - 1) return null;
-  return '/v2/documents?' + new URLSearchParams({ space: ref.slice(0, cut), file: ref.slice(cut + 1) });
+  return '/documents?' + new URLSearchParams({ space: ref.slice(0, cut), file: ref.slice(cut + 1) });
 }
 
 /**

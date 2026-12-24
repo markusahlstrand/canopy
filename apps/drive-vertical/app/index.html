@@ -8,7 +8,7 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <!--
-      Canopy v2 until its own styles arrive: the frame, in the theme last chosen in this browser.
+      Canopy until its own styles arrive: the frame, in the theme last chosen in this browser.
       Values are copied from src/v2/canopy-theme.css and src/v2/themes; src/v2/boot.test.ts compares them.
     -->
     <style>
@@ -82,7 +82,7 @@
     </template>
     <script>
       // Version 1 draws its own page and keeps the root empty.
-      if (/^\/v2(\/|$)/.test(location.pathname)) {
+      if (!/^\/v1(\/|$)/.test(location.pathname) && !(location.pathname === '/' && /[?&](claim|invite|path)=/.test(location.search))) {
         var chosen = {};
         try {
           chosen = JSON.parse(localStorage.getItem('canopy.v2.appearance')) || {};
@@ -96,7 +96,7 @@
         try {
           if (localStorage.getItem('canopy.v2.sidebar-collapsed') === '1' && matchMedia('(min-width: 941px)').matches) root.firstElementChild.classList.add('boot-rail');
         } catch (e) {}
-        if (/^\/v2(\/my-day)?\/?$/.test(location.pathname)) root.firstElementChild.classList.add('boot-day');
+        if (/^(\/v2)?(\/my-day)?\/?$/.test(location.pathname) && !/[?&]site=/.test(location.search)) root.firstElementChild.classList.add('boot-day');
       }
     </script>
     <script type="module" src="/src/main.tsx"></script>

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flowDeliveries, listFlows, runFlow, saveFlow, type FlowList, type FlowView } from '../../api';
+import { V1 } from '../../address';
 import { describeFlow, type Names } from '../../flow-graph-edit';
 import type { SectionProps } from '../data';
 import { useActive } from '../data';
@@ -9,8 +10,6 @@ import './style.css';
 
 /** How often the page looks again, for what runs finished and proposed in the background. */
 const REFRESH_MS = 10_000;
-/** Where flows are drawn and edited, until v2 has a canvas. */
-const V1 = '/';
 const reason = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const when = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
@@ -205,7 +204,7 @@ function FlowCard({
         <wa-button size="small" variant="brand" disabled={!editable || busy || !canRunNow(flow)} onClick={onRun}>
           Run now
         </wa-button>
-        <SectionLink href={'/v2/inbox?flow=' + encodeURIComponent(flow.id)}>
+        <SectionLink href={'/inbox?flow=' + encodeURIComponent(flow.id)}>
           {waiting ? waiting + (waiting === 1 ? ' approval' : ' approvals') + ' waiting for you' : 'Approvals in Inbox'}
         </SectionLink>
         {editable && <a href={V1}>Edit in v1</a>}

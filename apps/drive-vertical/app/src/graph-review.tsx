@@ -65,7 +65,7 @@ export function ClaimLine({ claim, selfFileId, showFile = false }: { claim: Grap
           showFile && claim.fileName ? `in ${claim.fileName}` : null,
         ].filter(Boolean).join(' · ')}
         {claim.currentDocuments && claim.subject.kind === 'entity' && site && (
-          <> · <a href={'/v2/memory/entity?' + new URLSearchParams({ space: site, id: claim.subject.entity.id })}>
+          <> · <a href={'/memory/entity?' + new URLSearchParams({ space: site, id: claim.subject.entity.id })}>
             {claim.currentDocuments} {claim.currentDocuments === 1 ? 'document' : 'documents'}
           </a></>
         )}
@@ -79,7 +79,7 @@ function DecideButtons({ disabled, claim, onDecide }: { disabled: boolean; claim
   const blocked = disabled || !!claim.identifier || claim.replacementUnavailable || (options.conflict && !claim.reviewToken);
   return (
     <div className="flex flex-wrap gap-1">
-      {claim.identifier && <a href="/v2/memory/review">Needs checking in Memory</a>}
+      {claim.identifier && <a href="/memory/review">Needs checking in Memory</a>}
       {options.earlier && <Button type="button" size="sm" variant={options.recommendEarlier ? 'default' : 'outline'}
         disabled={blocked || !claim.reviewToken} onClick={() => onDecide('earlier')}>Was true earlier</Button>}
       <Button type="button" size="sm" variant={options.recommendAccept ? 'default' : 'outline'} disabled={blocked} onClick={() => onDecide('accept')}>

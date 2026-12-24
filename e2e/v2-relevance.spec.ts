@@ -82,7 +82,7 @@ const titles = (page: Page) => worth(page).locator('.open strong').allInnerTexts
 
 test('My Day keeps what waits for the person apart from what is worth knowing', async ({ page }, info) => {
   const state = await world(page);
-  await page.goto('/v2/');
+  await page.goto('/');
   await expect(waiting(page).getByRole('button', { name: /Which seeds do we order\?.*Sam Sample mentions you/ })).toBeVisible();
   await expect(waiting(page).getByRole('button', { name: /Robin Vale wrote to you/ })).toBeVisible();
   // Nothing here is ranked, so there is no thumb to press.
@@ -100,7 +100,7 @@ test('My Day keeps what waits for the person apart from what is worth knowing', 
 
 test('a thumbs up moves its repository first, and pressed again takes it back', async ({ page }) => {
   const state = await world(page);
-  await page.goto('/v2/');
+  await page.goto('/');
   const up = worth(page).getByRole('button', { name: 'More like this: Tulips are up' });
   await up.click();
   await expect(up).toHaveAttribute('aria-pressed', 'true');
@@ -113,7 +113,7 @@ test('a thumbs up moves its repository first, and pressed again takes it back', 
 
 test('a thumbs down asks what to see less of, in place, and can be undone', async ({ page }, info) => {
   const state = await world(page);
-  await page.goto('/v2/');
+  await page.goto('/');
   await worth(page).getByRole('button', { name: 'Less like this: New roof for the shed' }).click();
   const ask = worth(page).getByRole('group', { name: /Less of what\?/ });
   await expect(ask).toBeVisible();
@@ -135,7 +135,7 @@ test('a thumbs down asks what to see less of, in place, and can be undone', asyn
 test('what was held back says why, and its weight can be changed there', async ({ page }, info) => {
   const state = await world(page);
   state.weights['example/shed'] = -1;
-  await page.goto('/v2/');
+  await page.goto('/');
   await worth(page).getByRole('button', { name: '3 held back' }).click();
   const panel = page.getByRole('dialog');
   await expect(panel.getByText('You asked for less from example/shed').first()).toBeVisible();
@@ -149,7 +149,7 @@ test('what was held back says why, and its weight can be changed there', async (
 
 test('a refused change is told and leaves the list as it was', async ({ page }) => {
   const state = await world(page);
-  await page.goto('/v2/');
+  await page.goto('/');
   await expect.poll(() => titles(page)).toHaveLength(3);
   state.refuse = true;
   await worth(page).getByRole('button', { name: 'Less like this: Tulips are up' }).click();
@@ -159,7 +159,7 @@ test('a refused change is told and leaves the list as it was', async ({ page }) 
 
 test('someone with no inbox sees neither list', async ({ page }) => {
   await world(page, null);
-  await page.goto('/v2/');
+  await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Today', exact: true })).toBeVisible();
   await expect(waiting(page)).toHaveCount(0);
   await expect(worth(page)).toHaveCount(0);

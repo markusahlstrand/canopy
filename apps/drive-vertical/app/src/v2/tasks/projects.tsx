@@ -21,7 +21,7 @@ type Sort = 'name' | 'status' | 'open' | 'buy' | 'target' | 'space';
 /** Addresses of the list and of a project. The label chosen stays in both, so going back finds the same list. */
 export function projectsLink(to: { space?: string | null; id?: string; label?: string | null }) {
   const query = new URLSearchParams(Object.entries(to).filter((e): e is [string, string] => !!e[1]));
-  return '/v2/tasks/projects' + (query.size ? '?' + query : '');
+  return '/tasks/projects' + (query.size ? '?' + query : '');
 }
 
 /**

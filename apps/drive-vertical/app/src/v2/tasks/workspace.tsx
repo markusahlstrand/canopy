@@ -39,7 +39,7 @@ export function Tabs() {
           aria-pressed={current === m ? 'true' : 'false'}
           variant={current === m ? 'brand' : 'neutral'}
           appearance={current === m ? 'filled' : 'plain'}
-          onClick={() => navigate('/v2/tasks' + (m === 'Overview' ? '' : '/' + m.toLowerCase()))}
+          onClick={() => navigate('/tasks' + (m === 'Overview' ? '' : '/' + m.toLowerCase()))}
         >
           {m}
         </wa-button>
@@ -49,7 +49,7 @@ export function Tabs() {
 }
 type Context = { s: TaskSpace; editor: TaskEditor; day: string };
 function link(mode: string, s: TaskSpace, id: string) {
-  return '/v2/tasks/' + mode + '?' + new URLSearchParams({ space: s.site.slug, id });
+  return '/tasks/' + mode + '?' + new URLSearchParams({ space: s.site.slug, id });
 }
 export function Workspace({
   visible,
@@ -74,7 +74,7 @@ export function Workspace({
   return (
     <>
       {slug && (
-        <wa-button appearance="plain" size="small" onClick={() => navigate(mode === 'projects' ? projectsLink({ label }) : '/v2/tasks/' + mode)}>
+        <wa-button appearance="plain" size="small" onClick={() => navigate(mode === 'projects' ? projectsLink({ label }) : '/tasks/' + mode)}>
           ← All {mode}
         </wa-button>
       )}
@@ -467,7 +467,7 @@ function Research({ project, s }: { project: Project; s: TaskSpace }) {
       {project.folderId && (
         <>
           <a href={folderIdLink(project.folderId, s.site.slug)} target="_blank" rel="noreferrer">
-            Open project folder in v1
+            Open project folder
           </a>
           <ReadError name="Project documents" space={s.space} error={rows?.error} />
           {rows?.loading && <Loading as="line">Loading project documents…</Loading>}

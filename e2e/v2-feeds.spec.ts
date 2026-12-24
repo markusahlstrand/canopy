@@ -39,7 +39,7 @@ const shot = async (page: Page, name: string, project: string) => {
 
 test('the Inbox shows every feed together, and opens an article', async ({ page }, info) => {
   await world(page);
-  await page.goto('/v2/inbox');
+  await page.goto('/inbox');
   const messages = page.getByRole('region', { name: 'Messages' });
   await expect(messages.getByText('Feeds · 2 feeds')).toBeVisible();
   await expect(messages.getByRole('button', { name: /Garden Weekly.*Tulips came early.*Sam Sample: / })).toBeVisible();
@@ -55,7 +55,7 @@ test('the Inbox shows every feed together, and opens an article', async ({ page 
 test('Connections follows a feed in the platform\'s form, and says why one cannot be followed', async ({ page }, info) => {
   const state = await world(page);
   const platform = await connects(page, '/messages');
-  await page.goto('/v2/settings/connections');
+  await page.goto('/settings/connections');
   const panel = page.getByRole('region', { name: 'Feeds', exact: true });
   await expect(panel.getByText('Garden Weekly')).toBeVisible();
   await panel.getByRole('button', { name: 'Follow another feed' }).click();

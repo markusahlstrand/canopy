@@ -64,10 +64,10 @@ async function mock(page: Page) {
 
 test('Settings keeps a theme, light or dark and density, and has Connections as a tab', async ({ page }) => {
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   await page.locator('sub-user-menu').getByRole('button').first().click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
-  await expect(page).toHaveURL(/\/v2\/settings$/);
+  await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
 
   const html = page.locator('html');
@@ -100,7 +100,7 @@ test('Settings keeps a theme, light or dark and density, and has Connections as 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toHaveCount(0);
   await page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Connections' }).click();
-  await expect(page).toHaveURL(/\/v2\/settings\/connections$/);
+  await expect(page).toHaveURL(/\/settings\/connections$/);
   await expect(page.getByRole('region', { name: 'GitHub', exact: true })).toBeVisible();
 });
 
@@ -109,13 +109,13 @@ test('Settings keeps a theme, light or dark and density, and has Connections as 
 test('a neutral button looks like a button in every theme, and reads well', async ({ page }, info) => {
   test.setTimeout(120_000);
   await mock(page);
-  await page.goto('/v2');
+  await page.goto('/');
   for (const [theme, mode] of THEMED) {
     await page.evaluate((value) => {
       localStorage.setItem('canopy.v2.appearance', value);
       localStorage.setItem(JSON.stringify(['canopy.v2.appearance', 'ada']), value);
     }, JSON.stringify({ theme, mode, density: 'comfortable' }));
-    await page.goto('/v2');
+    await page.goto('/');
     await expect(page.locator('html')).toHaveClass(new RegExp('theme-' + theme));
     await page.getByRole('button', { name: /Morning swim/ }).click();
     await page.getByRole('textbox', { name: 'Title' }).fill('Evening swim');
@@ -203,7 +203,7 @@ test('every theme on My Day, Tasks and Calendar', async ({ page }, info) => {
   await mock(page);
   const modes = { canopy: ['light', 'dark'], paper: ['light', 'dark'], crisp: ['light', 'dark'], night: ['dark'], meadow: ['light', 'dark'] };
   const pages = info.project.name === 'desktop' ? ['', '/tasks', '/calendar/week/2026-06-16'] : ['', '/tasks'];
-  await page.goto('/v2');
+  await page.goto('/');
   for (const [theme, kinds] of Object.entries(modes))
     for (const mode of kinds) {
       const appearance = JSON.stringify({ theme, mode, density: 'comfortable' });
@@ -212,7 +212,7 @@ test('every theme on My Day, Tasks and Calendar', async ({ page }, info) => {
         localStorage.setItem(JSON.stringify(['canopy.v2.appearance', 'ada']), value);
       }, appearance);
       for (const path of pages) {
-        await page.goto('/v2' + path);
+        await page.goto(path || '/');
         await expect(page.locator('html')).toHaveClass(new RegExp('theme-' + theme));
         await page.waitForTimeout(600);
         await page.mouse.move(0, 0);
@@ -228,7 +228,7 @@ test('every theme on My Day, Tasks and Calendar', async ({ page }, info) => {
       localStorage.setItem('canopy.v2.appearance', value);
       localStorage.setItem(JSON.stringify(['canopy.v2.appearance', 'ada']), value);
     }, JSON.stringify({ theme, mode: 'light', density: 'comfortable' }));
-    await page.goto('/v2/settings');
+    await page.goto('/settings');
     await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
     await page.screenshot({ path: `${process.env.V2_SHOTS}/${info.project.name}-settings-${theme}.png`, fullPage: true });
   }

@@ -6,20 +6,20 @@ afterEach(() => history.replaceState(null, '', '/'));
 
 it.each([
   // Connections' own page, and its accounts and spaces.
-  ['/v2/connections', '/v2/settings/connections'],
-  ['/v2/connections/', '/v2/settings/connections'],
-  ['/v2/connections#connection-github', '/v2/settings/connections#connection-github'],
-  ['/v2/connections#source-family', '/v2/settings/spaces/family'],
-  ['/v2/connections#elsewhere', '/v2/settings/connections'],
+  ['/connections', '/settings/connections'],
+  ['/connections/', '/settings/connections'],
+  ['/connections#connection-github', '/settings/connections#connection-github'],
+  ['/connections#source-family', '/settings/spaces/family'],
+  ['/connections#elsewhere', '/settings/connections'],
   // Where accounts were before that.
-  ['/v2/settings#connection-github', '/v2/settings/connections#connection-github'],
-  ['/v2/settings/#connection-slack', '/v2/settings/connections#connection-slack'],
-  ['/v2/settings#source-family', '/v2/settings/spaces/family'],
+  ['/settings#connection-github', '/settings/connections#connection-github'],
+  ['/settings/#connection-slack', '/settings/connections#connection-slack'],
+  ['/settings#source-family', '/settings/spaces/family'],
   // Left alone.
-  ['/v2/settings', '/v2/settings'],
-  ['/v2/settings#account', '/v2/settings#account'],
-  ['/v2/settings/spaces/family', '/v2/settings/spaces/family'],
-  ['/v2/inbox#connection-github', '/v2/inbox#connection-github'],
+  ['/settings', '/settings'],
+  ['/settings#account', '/settings#account'],
+  ['/settings/spaces/family', '/settings/spaces/family'],
+  ['/inbox#connection-github', '/inbox#connection-github'],
 ])('%s leads to %s, opened or followed', (from, to) => {
   history.replaceState({ kept: true }, '', from);
   followMoved();

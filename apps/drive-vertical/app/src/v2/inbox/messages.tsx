@@ -27,7 +27,7 @@ const KIND: Record<string, string> = { issue: 'Issue', pull_request: 'Pull reque
 
 /** A link to Connections, where GitHub and Slack accounts are connected and disconnected. */
 const ConnectionsLink = ({ provider = 'github', children }: { provider?: string; children: ReactNode }) => (
-  <SectionLink href={'/v2/settings/connections#connection-' + provider}>{children}</SectionLink>
+  <SectionLink href={'/settings/connections#connection-' + provider}>{children}</SectionLink>
 );
 
 /**
@@ -128,7 +128,7 @@ function Conversations({ slug }: { slug: string }) {
           threadId={open}
           onClose={() => {
             setOpen(null);
-            if (linked) navigate('/v2/inbox', true);
+            if (linked) navigate('/inbox', true);
           }}
         />
       )}

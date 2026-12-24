@@ -23,7 +23,7 @@ export function Empty({ children }: { children: ReactNode }) {
 export function Unavailable() {
   return (
     <p className="row">
-      This section isn’t available in v2 yet. <a href="/">Open Canopy v1</a>
+      There is no page at this address. <a href="/">Go to My Day</a>
     </p>
   );
 }

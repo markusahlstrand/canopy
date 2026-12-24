@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mockDrive, sampleFiles } from './documents-mock';
 
-const open = (page: Page, folder = 'docs') => page.goto('/v2/documents?space=home&folder=' + folder);
+const open = (page: Page, folder = 'docs') => page.goto('/documents?space=home&folder=' + folder);
 const row = (page: Page, name: string) => page.getByRole('row', { name: new RegExp(name) });
 const selected = (page: Page) => page.locator('.documents-table').getByRole('row', { selected: true });
 const link = (page: Page, name: string) => page.getByRole('link', { name: new RegExp(name) });
@@ -41,7 +41,7 @@ test.describe('One list', () => {
     test.skip(info.project.name === 'mobile', 'Pointer only');
     await mockDrive(page, list);
     await open(page, 'root');
-    await expect(link(page, 'Trips')).toHaveAttribute('data-href', '/v2/documents?space=home&folder=trips');
+    await expect(link(page, 'Trips')).toHaveAttribute('data-href', '/documents?space=home&folder=trips');
     await link(page, 'Trips').click();
     await expect(selected(page)).toHaveCount(1);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');

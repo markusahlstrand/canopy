@@ -47,7 +47,7 @@ function Undo({ receipt, close }: { receipt: Receipt; close: () => void }) {
           disabled={busy}
           onClick={() => {
             close();
-            if ('entityId' in receipt) navigate('/v2/memory');
+            if ('entityId' in receipt) navigate('/memory');
           }}
         >
           Dismiss

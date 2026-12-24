@@ -91,7 +91,7 @@ it('creates a space, then lists it and offers to open it', async () => {
   const post = asked.find((a) => a.init?.method === 'POST')!;
   expect(JSON.parse(post.init!.body as string)).toMatchObject({ name: 'Family', settings: { name: 'Family', icon: 'folder' } });
   const link = (await screen.findByText('Open Family')) as HTMLAnchorElement;
-  expect(link.getAttribute('href')).toBe('/v2/documents?space=family-1');
+  expect(link.getAttribute('href')).toBe('/documents?space=family-1');
   // The dialog is gone; the button is back for another.
   expect(document.querySelector('form.create-space')).toBeNull();
   expect(screen.getByText('Create space')).toBeTruthy();

@@ -14,7 +14,7 @@ export function displayName(entity: GraphEntity) {
   );
 }
 export function EntityLink({ space, entity }: { space: Space; entity: GraphEntity }) {
-  const href = '/v2/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: entity.id });
+  const href = '/memory/entity?' + new URLSearchParams({ space: space.site.slug, id: entity.id });
   return (
     <a
       data-entity=""

@@ -39,12 +39,12 @@ it('shows what the space mirrors and how it syncs, and disconnects it', async ()
 it('asks for no login itself: connecting and signing in again are in the new version', async () => {
   platform(null);
   const { unmount } = render(<SourceSettings disabled={false} onChanged={() => {}} />);
-  expect(await leadsTo('Connect a source')).toMatch(/^\/v2\/settings\/spaces\//);
+  expect(await leadsTo('Connect a source')).toMatch(/^\/settings\/spaces\//);
   expect(document.querySelector('input')).toBeNull();
   unmount();
   platform();
   render(<SourceSettings disabled={false} onChanged={() => {}} />);
-  expect(await leadsTo('Change or sign in again')).toMatch(/^\/v2\/settings\/spaces\//);
+  expect(await leadsTo('Change or sign in again')).toMatch(/^\/settings\/spaces\//);
 });
 
 it('offers only what a3doc can do on a mirrored row (the AI items aside, which the space owns)', () => {
