@@ -39,6 +39,15 @@
     border-bottom-color: var(--wa-color-brand-fill-loud);
     color: var(--wa-color-text-normal);
   }
+  @media (max-width: 690px) {
+    .settings-tabs {
+      gap: 2px;
+    }
+    .settings-tabs a {
+      flex: 1 0 auto;
+      padding: 0 8px;
+    }
+  }
   .settings-tabs a:focus-visible {
     outline: 2px solid var(--wa-color-focus);
     outline-offset: -2px;
@@ -550,4 +559,134 @@
     flex-wrap: wrap;
     gap: var(--wa-space-xs);
   }
+}
+
+/* Viewers: what is used for what, those added, and the dialog that adds one. */
+.viewers-page {
+  display: grid;
+  gap: 18px;
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  p {
+    margin: 0;
+  }
+  > .panel {
+    display: grid;
+    gap: 12px;
+    padding: var(--wa-space-m);
+  }
+}
+.viewers-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 24px;
+  p {
+    flex: 1 1 22rem;
+  }
+}
+.viewer-kinds label {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+.viewer-kinds select {
+  width: 100%;
+}
+:is(.viewer-kinds, .add-viewer) select,
+.add-viewer input[type='text'] {
+  box-sizing: border-box;
+  min-height: var(--canopy-touch);
+  max-width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  color: inherit;
+  font: inherit;
+}
+.viewer-list ul,
+.add-viewer ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.viewer-list li,
+.add-viewer li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 0;
+  > div {
+    flex: 1;
+    min-width: 0;
+  }
+  small {
+    display: block;
+    color: var(--wa-color-text-quiet);
+    overflow-wrap: anywhere;
+  }
+}
+.viewer-list li + li,
+.add-viewer li + li {
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.viewer-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-brand-fill-quiet);
+  color: var(--wa-color-brand-on-quiet);
+}
+.add-viewer {
+  display: grid;
+  gap: 22px;
+  h3 {
+    margin: 0 0 6px;
+    font-size: 1rem;
+  }
+  p {
+    margin: 0 0 8px;
+  }
+  li {
+    align-items: center;
+  }
+  .tools input {
+    flex: 1;
+    min-width: 0;
+  }
+  label {
+    display: grid;
+    gap: 6px;
+    font-weight: 500;
+  }
+  label small {
+    color: var(--wa-color-text-quiet);
+    font-weight: 400;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+    gap: 10px 14px;
+    margin: 0;
+  }
+  dt {
+    color: var(--wa-color-text-quiet);
+  }
+  dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+}
+.viewer-about {
+  display: grid;
+  gap: 14px;
 }

@@ -3,7 +3,8 @@ import { init, parse } from 'es-module-lexer';
 
 const MAX_ARCHIVE_BYTES = 8 * 1024 * 1024;
 const MAX_INFLATED_BYTES = 16 * 1024 * 1024;
-const MAX_SOURCE_BYTES = 256_000;
+/** As much as one may keep (`MAX_VIEWER_BYTES`). */
+const MAX_SOURCE_BYTES = 5_000_000;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
 const plainPath = (path: string) => path.length > 0 && !path.includes('\\') && !path.includes('\0') &&

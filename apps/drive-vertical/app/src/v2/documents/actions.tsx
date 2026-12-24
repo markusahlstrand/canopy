@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Download, FolderInput, MoreHorizontal, Pencil, Trash2, Users } from 'lucide-react';
+import { AppWindow, Download, FolderInput, MoreHorizontal, Pencil, Trash2, Users } from 'lucide-react';
 import { DELETE_CONFIRMED } from '@canopy/scope-drive/spec/model';
 import { ROOT_FOLDER_ID as root, versionContentUrl } from '../../api';
 import { reads, useActive, useRead, type Space } from '../data';
@@ -469,14 +469,17 @@ export const changeItems = (can: Abilities, file: boolean, busy: boolean, also: 
 export const accessItem: MenuItem = { value: 'access', label: 'Who has access?', icon: <Users {...icon} />, quick: true };
 const unkeyed = (items: MenuItem[]) => items.map((item) => ({ ...item, keys: undefined }));
 /** A document's own menu: rename, move and trash where the space takes writes, and who may open it. */
-export function Actions({ space, item, can, busy }: Props & { busy: boolean }) {
+export function Actions({ space, item, can, busy, openWith }: Props & { busy: boolean; /** Asks which viewer is to show it. */ openWith?: () => void }) {
   const dialog = useDialog();
   // No keys are said here: they belong to a row in a list.
-  const items = unkeyed(changeItems(can, true, busy, [accessItem]));
+  const items = [
+    ...(openWith ? [{ value: 'open-with', label: 'Open with…', icon: <AppWindow {...icon} /> }] : []),
+    ...unkeyed(changeItems(can, true, busy, [accessItem])),
+  ];
   return (
     <>
       <div className="file-actions">
-        <Menu items={items} about={item.name} appearance="plain" onSelect={(v, t) => dialog.open(v as Mode, t)}>
+        <Menu items={items} about={item.name} appearance="plain" onSelect={(v, t) => (v === 'open-with' ? openWith?.() : dialog.open(v as Mode, t))}>
           <MoreHorizontal {...icon} />
           {sr('Actions')}
         </Menu>

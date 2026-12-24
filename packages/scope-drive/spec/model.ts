@@ -93,7 +93,16 @@ export const installedPluginManifest = z.object({
     creators: z.array(z.object({id: z.string().min(1).max(50), label: z.string().trim().min(1).max(100), icon: z.string().max(50).optional(), defaultName: z.string().trim().min(1).max(100), extension: z.string().regex(/^\.[A-Za-z0-9][A-Za-z0-9.-]{0,19}$/), mime: z.string().max(100).optional(), template: z.string().max(100_000).optional()})).max(5).optional(),
   }).refine(value => !!value.viewers?.length || !!value.detailView, 'A plugin needs a viewer or app contribution'),
 });
-export const storedPlugin = z.object({ id: z.string(), plugin_id: z.string(), principal: z.string(), manifest_json: z.string(), source: z.string(), enabled: z.number().int(), updated_at: z.string(), source_kind: z.string(), source_ref: z.string(), resolved: z.string(), source_sha256: z.string(), granted_capabilities: z.string() });
+/** A kind of file as a viewer is chosen for it: its extension, or the MIME type of one that has none. */
+export const fileKind = z.string().max(100).regex(/^(?:\.[a-z0-9][a-z0-9_+-]{0,19}|[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*)$/);
+/** Code kept in the attachment store may be far larger than what fits in a row. */
+export const MAX_VIEWER_BYTES = 5_000_000;
+export const pluginProvenance = z.object({kind:z.enum(['inline','github','npm','zip','bundled']),ref:z.string().max(500),resolved:z.string().max(200)});
+export const storedPlugin = z.object({ id: z.string(), plugin_id: z.string(), principal: z.string(), manifest_json: z.string(), source: z.string(), enabled: z.number().int(), updated_at: z.string(), source_kind: z.string(), source_ref: z.string(), resolved: z.string(), source_sha256: z.string(), granted_capabilities: z.string(),
+  /** The attachment that holds the code. Null for one saved with its code in `source`. */
+  code_ref: z.string().nullable(),
+  /** The kinds of file it is always used for: extensions (`.pdf`) and MIME types, as JSON. */
+  used_for_json: z.string() });
 
 export const driveEntities = defineEntities({
   plugin_install: { table: 'drive_plugin_installs', fields: storedPlugin, key: ['principal', 'plugin_id'] },
@@ -2627,8 +2636,19 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/plugin-source': {summary:'Load one accessible plugin source revision',permission:'drive:read',input:z.object({id:z.string(),revision:z.string()}),output:storedPlugin,http:{method:'GET',path:'/plugins/{id}/source'}},
   'drive/save-plugin': {
     summary: 'Install or update a sandboxed plugin', permission: 'drive:read',
-    input: z.object({manifest: installedPluginManifest, source: z.string().min(1).max(256000), forSpace: z.boolean().optional(), acceptCapabilities: installedPluginManifest.shape.capabilities.optional(), provenance: z.object({kind:z.enum(['inline','github','npm','zip','bundled']),ref:z.string().max(500),resolved:z.string().max(200)}).optional(), expectedRevision: z.string().nullable()}), output: storedPlugin,
+    input: z.object({manifest: installedPluginManifest, source: z.string().min(1).max(256000), forSpace: z.boolean().optional(), acceptCapabilities: installedPluginManifest.shape.capabilities.optional(), provenance: pluginProvenance.optional(), expectedRevision: z.string().nullable()}), output: storedPlugin,
     emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'}, http: {method: 'PUT', path: '/plugins'},
+  },
+  'drive/keep-viewer': {
+    summary: 'Install or update a viewer whose code is an attachment of the install', permission: 'drive:write',
+    // The id is the caller's, since the bytes are stored on it before there is a row.
+    input: z.object({ id: z.string().min(1).max(50), manifest: installedPluginManifest, codeRef: z.string().min(1), sha256: z.string().regex(/^[0-9a-f]{64}$/), acceptCapabilities: installedPluginManifest.shape.capabilities, provenance: pluginProvenance.optional(), expectedRevision: z.string().nullable() }), output: storedPlugin,
+    emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'},
+  },
+  'drive/use-viewer': {
+    summary: 'Choose the kinds of file an installed viewer is always used for', permission: 'drive:read',
+    input: z.object({ id: z.string(), kinds: z.array(fileKind).max(100) }), output: z.object({ id: z.string(), kinds: z.array(z.string()) }),
+    emits: {type: 'drive.plugin-saved', entity: 'plugin_install', entityIdFrom: 'id', schemaVersion: 1, piiClass: 'none'}, http: {method: 'PUT', path: '/plugins/{id}/kinds'},
   },
   'drive/toggle-plugin': {
     summary: 'Enable or disable an installed plugin', permission: 'drive:read', input: z.object({id: z.string(), enabled: z.boolean()}), output: storedPlugin,

@@ -7,15 +7,17 @@ import { useLeaveWarning } from '../unsaved';
 import AppearanceTab from './appearance';
 import SpacePage, { type Drafts } from './space';
 import Spaces from './spaces';
+import Viewers from './viewers';
 import './style.css';
 
 const TABS = [
   ['appearance', 'Appearance', '/settings'],
   ['connections', 'Connections', '/settings/connections'],
   ['spaces', 'Spaces', '/settings/spaces'],
+  ['viewers', 'Viewers', '/settings/viewers'],
 ] as const;
 
-/** Settings in three tabs, each with an address of its own. A space's page is under Spaces. */
+/** Settings in four tabs, each with an address of its own. A space's page is under Spaces. */
 /** A bad percent sign in an address is not a space, rather than an error. */
 function decoded(slug: string) {
   try {
@@ -85,6 +87,7 @@ export default function Settings({ visible, current, name, email }: SectionProps
           </Active.Provider>
         </div>
       )}
+      {known && tab === 'viewers' && <Viewers visible={visible} current={current} />}
       {known && tab === 'spaces' && !slug && <Spaces visible={visible} />}
       {(here && !opened.includes(here) ? [...opened, here] : opened).map((s) => (
         <div key={s} hidden={!known || s !== here}>

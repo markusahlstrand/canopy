@@ -3,6 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- A frame holds somebody's own viewer with one open file. It may not lead itself to another site, taking the file along. -->
+    <meta http-equiv="Content-Security-Policy" content="frame-src 'self' blob:" />
     <title>Canopy Drive</title>
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />

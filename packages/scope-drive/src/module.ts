@@ -75,7 +75,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { driveOperations, installedPluginManifest, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
+import { driveOperations, installedPluginManifest, MAX_VIEWER_BYTES, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
 
@@ -262,7 +262,7 @@ interface MirrorChangeEvent {
   entity_id: string;
 }
 
-interface PluginRow { id: string; plugin_id: string; principal: string; manifest_json: string; source: string; enabled: number; updated_at: string; source_kind: string; source_ref: string; resolved: string; source_sha256: string; granted_capabilities: string }
+interface PluginRow { id: string; plugin_id: string; principal: string; manifest_json: string; source: string; enabled: number; updated_at: string; source_kind: string; source_ref: string; resolved: string; source_sha256: string; granted_capabilities: string; code_ref: string | null; used_for_json: string }
 async function pluginForMutation(ctx: OperationContext, id: string, mutate = true) {
   assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
   const row = ctx.sql.query<PluginRow>('SELECT * FROM drive_plugin_installs WHERE id = ?', [id])[0];
@@ -270,6 +270,15 @@ async function pluginForMutation(ctx: OperationContext, id: string, mutate = tru
   if (mutate && row.principal === 'space') assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
   return row;
 }
+/** The whole row, whether or not there is one. */
+const writePlugin = (ctx: OperationContext, row: PluginRow) => {
+  const columns = Object.keys(row) as (keyof PluginRow)[];
+  ctx.sql.exec(
+    `INSERT INTO drive_plugin_installs (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})
+     ON CONFLICT(id) DO UPDATE SET ${columns.filter((c) => c !== 'id').map((c) => `${c}=excluded.${c}`).join(', ')}`,
+    columns.map((c) => row[c]),
+  );
+};
 const capabilityKeys = (caps: {kind:string;hosts?:string[]}[]) => [...new Set(caps.flatMap(cap => cap.kind === 'net:fetch' ? (cap.hosts ?? []).map(host => `net:fetch:${host}`) : [cap.kind]))].sort();
 /**
  * This caller's space-creation requests. A journal row that no longer decodes is skipped
@@ -666,7 +675,7 @@ const operations = {
   },
   'drive/list-plugins': async (ctx) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
-    const rows = ctx.sql.query<Omit<PluginRow,'source'>>('SELECT id, plugin_id, principal, manifest_json, enabled, updated_at, source_kind, source_ref, resolved, source_sha256, granted_capabilities FROM drive_plugin_installs WHERE principal IN (?, ?) ORDER BY plugin_id LIMIT 100', [ctx.principal, 'space']);
+    const rows = ctx.sql.query<Omit<PluginRow,'source'>>('SELECT id, plugin_id, principal, manifest_json, enabled, updated_at, source_kind, source_ref, resolved, source_sha256, granted_capabilities, code_ref, used_for_json FROM drive_plugin_installs WHERE principal IN (?, ?) ORDER BY plugin_id LIMIT 100', [ctx.principal, 'space']);
     const valid = rows.filter(row => {try {return installedPluginManifest.safeParse(JSON.parse(row.manifest_json)).success;}catch{return false;}});
     // Installs saved before fingerprints were recorded have none; the client compares it with the bundled source.
     return {plugins: await Promise.all(valid.map(async row => row.source_sha256 ? row : {...row, source_sha256: await sourceDigest(
@@ -692,10 +701,47 @@ const operations = {
     if(bytes>256000 || used - (previous ? new pluginWeb.TextEncoder().encode(previous.source).length : 0) + bytes > 5000000) throw substratError('conflict','Plugin source storage is limited to 256 KB per install and 5 MB per space.');
     const count = ctx.sql.query<{n: number}>('SELECT count(*) AS n FROM drive_plugin_installs WHERE principal = ?', [principal])[0]!.n;
     if (!previous && count >= 40) throw substratError('conflict', 'Uninstall a plugin before installing another (40 per person or space).');
-    const row: PluginRow = {id: previous?.id ?? ulid(), plugin_id: manifest.id, principal, manifest_json: JSON.stringify(manifest), source: input.source, enabled: previous?.enabled ?? 1, updated_at: ulid(), source_kind: input.provenance?.kind ?? 'inline', source_ref: input.provenance?.ref ?? 'Client-supplied JavaScript', resolved: input.provenance?.resolved ?? '', source_sha256: await sourceDigest(input.source), granted_capabilities: JSON.stringify(manifest.capabilities)};
-    ctx.sql.exec('INSERT INTO drive_plugin_installs (id, plugin_id, principal, manifest_json, source, enabled, updated_at, source_kind, source_ref, resolved, source_sha256, granted_capabilities) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET manifest_json=excluded.manifest_json, source=excluded.source, updated_at=excluded.updated_at, source_kind=excluded.source_kind, source_ref=excluded.source_ref, resolved=excluded.resolved, source_sha256=excluded.source_sha256, granted_capabilities=excluded.granted_capabilities', [row.id, row.plugin_id, row.principal, row.manifest_json, row.source, row.enabled, row.updated_at, row.source_kind, row.source_ref, row.resolved, row.source_sha256, row.granted_capabilities]);
+    const row: PluginRow = {id: previous?.id ?? ulid(), plugin_id: manifest.id, principal, manifest_json: JSON.stringify(manifest), source: input.source, enabled: previous?.enabled ?? 1, updated_at: ulid(), source_kind: input.provenance?.kind ?? 'inline', source_ref: input.provenance?.ref ?? 'Client-supplied JavaScript', resolved: input.provenance?.resolved ?? '', source_sha256: await sourceDigest(input.source), granted_capabilities: JSON.stringify(manifest.capabilities), code_ref: null, used_for_json: previous?.used_for_json ?? '[]'};
+    writePlugin(ctx, row);
     ctx.emit({type: 'drive.plugin-saved', schemaVersion: 1, entity: {entityType: 'plugin_install', entityId: row.id}, piiClass: 'none', payload: {pluginId: manifest.id}});
     return row;
+  },
+  'drive/keep-viewer': async (ctx, input) => {
+    // Keeping bytes in a space takes what keeping a file there does.
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
+    const manifest = installedPluginManifest.parse(input.manifest);
+    const previous = ctx.sql.query<PluginRow>('SELECT * FROM drive_plugin_installs WHERE principal = ? AND plugin_id = ?', [ctx.principal, manifest.id])[0];
+    if ((previous?.updated_at ?? null) !== input.expectedRevision) throw substratError('conflict', 'This viewer changed. Reload before replacing it.');
+    if (previous ? previous.id !== input.id : ctx.sql.query('SELECT 1 FROM drive_plugin_installs WHERE id = ?', [input.id]).length)
+      throw substratError('conflict', 'This viewer is kept under another id.');
+    if (JSON.stringify(capabilityKeys(input.acceptCapabilities)) !== JSON.stringify(capabilityKeys(manifest.capabilities))) throw substratError('conflict', 'Approve everything the viewer asks for before it is added.');
+    const count = ctx.sql.query<{n: number}>('SELECT count(*) AS n FROM drive_plugin_installs WHERE principal = ?', [ctx.principal])[0]!.n;
+    if (!previous && count >= 40) throw substratError('conflict', 'Remove a viewer before adding another (40 per person in a space).');
+    const code = ctx.sql.query<{ entity_type: string; entity_id: string; size: number }>('SELECT entity_type, entity_id, size FROM _substrat_attachments WHERE id = ?', [input.codeRef])[0];
+    if (!code || code.entity_type !== 'plugin_install' || code.entity_id !== input.id) throw substratError('not_found', 'The code of this viewer is not stored on it.');
+    if (code.size < 1 || code.size > MAX_VIEWER_BYTES) throw substratError('validation_failed', 'A viewer may be up to 5 MB.');
+    const row: PluginRow = {
+      id: input.id, plugin_id: manifest.id, principal: ctx.principal, manifest_json: JSON.stringify(manifest), source: '', enabled: previous?.enabled ?? 1, updated_at: ulid(),
+      source_kind: input.provenance?.kind ?? 'inline', source_ref: input.provenance?.ref ?? 'A file you chose', resolved: input.provenance?.resolved ?? '',
+      source_sha256: input.sha256, granted_capabilities: JSON.stringify(manifest.capabilities), code_ref: input.codeRef, used_for_json: previous?.used_for_json ?? '[]',
+    };
+    writePlugin(ctx, row);
+    ctx.emit({type: 'drive.plugin-saved', schemaVersion: 1, entity: {entityType: 'plugin_install', entityId: row.id}, piiClass: 'none', payload: {pluginId: manifest.id}});
+    return row;
+  },
+  'drive/use-viewer': async (ctx, input) => {
+    const row = await pluginForMutation(ctx, input.id);
+    const kinds = [...new Set(input.kinds)].sort();
+    // One viewer for a kind, so choosing this one takes the kind from whichever had it.
+    for (const other of ctx.sql.query<{ id: string; used_for_json: string }>('SELECT id, used_for_json FROM drive_plugin_installs WHERE principal = ? AND id <> ?', [row.principal, row.id])) {
+      const had = JSON.parse(other.used_for_json) as string[];
+      const left = had.filter((kind) => !kinds.includes(kind));
+      if (left.length < had.length) ctx.sql.exec('UPDATE drive_plugin_installs SET used_for_json = ? WHERE id = ?', [JSON.stringify(left), other.id]);
+    }
+    // The revision stays: what it is used for is no change of the viewer itself.
+    ctx.sql.exec('UPDATE drive_plugin_installs SET used_for_json = ? WHERE id = ?', [JSON.stringify(kinds), row.id]);
+    ctx.emit({type: 'drive.plugin-saved', schemaVersion: 1, entity: {entityType: 'plugin_install', entityId: row.id}, piiClass: 'none', payload: {pluginId: row.plugin_id}});
+    return { id: row.id, kinds };
   },
   'drive/toggle-plugin': async (ctx, input) => {
     const row = await pluginForMutation(ctx, input.id);

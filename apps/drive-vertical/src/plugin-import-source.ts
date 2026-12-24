@@ -1,4 +1,5 @@
-const MAX_SOURCE_BYTES = 256_000;
+/** As much as one may keep (`MAX_VIEWER_BYTES`). */
+const MAX_SOURCE_BYTES = 5_000_000;
 
 /** Fetch one bundled JavaScript entry without buffering an unbounded response in the Worker. */
 export async function fetchPluginSource(url: string, fetchEntry: typeof fetch): Promise<string> {

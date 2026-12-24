@@ -490,3 +490,44 @@
     animation: none;
   }
 }
+
+/* Which viewer shows a file. */
+.open-with {
+  display: grid;
+  gap: 14px;
+}
+.open-with fieldset {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.open-with label {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: var(--canopy-touch);
+  padding: 6px 10px;
+  border-radius: var(--wa-border-radius-m);
+  cursor: pointer;
+}
+.open-with fieldset label:hover,
+.open-with label:has(:checked[type='radio']) {
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.open-with input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--wa-color-brand-fill-loud);
+}
+.open-with small {
+  display: block;
+  color: var(--wa-color-text-quiet);
+}
+.dialog-actions .grow {
+  margin-inline-end: auto;
+  align-self: center;
+}

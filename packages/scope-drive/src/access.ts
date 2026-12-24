@@ -296,6 +296,8 @@ export const OPERATION_ACCESS = {
   'drive/list-plugins': 'space',
   'drive/plugin-source': 'space',
   'drive/save-plugin': 'space',
+  'drive/keep-viewer': 'space',
+  'drive/use-viewer': 'space',
   'drive/toggle-plugin': 'space',
   'drive/remove-plugin': 'space',
   // What a device keeps its copy by.

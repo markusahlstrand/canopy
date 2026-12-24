@@ -12,6 +12,9 @@ import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './sp
 import { LookPicks } from './look-picks';
 import { Reading } from './reading';
 import { SpaceIcon } from './space-icon';
+import { why } from './why';
+
+export { why };
 import '../connections/style.css';
 
 /** An edit not saved yet: what the person saw when they began, and what they have now. */
@@ -19,11 +22,6 @@ export type Draft = { base: Looks; mine: Looks; error?: string };
 export type Drafts = Record<string, Draft>;
 
 const GONE = 'This space isn’t there any more. Someone may have deleted it.';
-export function why(error: unknown) {
-  if (!(error instanceof ApiError)) return error instanceof Error && error.message ? error.message : 'Could not reach Canopy. Try again.';
-  if (error.status === 401) return 'You are signed out of Canopy. Sign in again in another tab, then try again here.';
-  return error.message || 'Something went wrong. Try again.';
-}
 /**
  * The server takes an address it no longer knows for the home space, so a change to a space that
  * has been deleted would land there. Asked right before every write.

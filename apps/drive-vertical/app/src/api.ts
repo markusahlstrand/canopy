@@ -1089,16 +1089,30 @@ export type FolderRefreshAnswer = import('../../src/source-routes').FolderRefres
  */
 export const refreshSourceFolder = (folderId: string, force = false) =>
   call<FolderRefreshAnswer>(`/source/folders/${encodeURIComponent(folderId)}/refresh`, { method: 'POST', body: JSON.stringify({ force }) });
-export interface PluginInstall { id: string; plugin_id: string; principal: string; manifest_json: string; source?: string; source_kind?: string; source_ref?: string; resolved?: string; source_sha256?: string; granted_capabilities?: string; enabled: number; updated_at: string }
+export interface PluginInstall { id: string; plugin_id: string; principal: string; manifest_json: string; source?: string; source_kind?: string; source_ref?: string; resolved?: string; source_sha256?: string; code_ref?: string | null; used_for_json?: string; granted_capabilities?: string; enabled: number; updated_at: string }
 export const listPlugins = () => call<{ plugins: PluginInstall[] }>('/plugins');
 export type PluginProvenance = { kind: 'inline' | 'github' | 'npm' | 'zip' | 'bundled'; ref: string; resolved: string; token?: string };
-export const importGithubPlugin = (repo: string, ref?: string, path?: string) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/github', {method:'POST', body:JSON.stringify({repo,ref:ref || undefined,path:path || undefined})});
-export const importNpmPlugin = (name: string, version?: string) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/npm', {method:'POST', body:JSON.stringify({name,version:version || undefined})});
+export const importGithubPlugin = (repo: string, ref?: string, path?: string, selectedSite = site) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/github', {method:'POST', body:JSON.stringify({repo,ref:ref || undefined,path:path || undefined})}, selectedSite);
+export const importNpmPlugin = (name: string, version?: string, selectedSite = site) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/npm', {method:'POST', body:JSON.stringify({name,version:version || undefined})}, selectedSite);
 export const savePlugin = (manifest: unknown, source: string, expectedRevision: string | null, forSpace = false, acceptCapabilities?: unknown, provenance?: PluginProvenance) => call<PluginInstall>('/plugins', {method: 'PUT', body: JSON.stringify({manifest, source, expectedRevision, forSpace, acceptCapabilities, importToken: provenance?.token})});
 export const togglePlugin = (id: string, enabled: boolean) => call<PluginInstall>(`/plugins/${encodeURIComponent(id)}`, {method: 'PATCH', body: JSON.stringify({enabled})});
-export const removePlugin = (id: string) => call<{id: string}>(`/plugins/${encodeURIComponent(id)}`, {method: 'DELETE'});
+export const removePlugin = (id: string, selectedSite = site) => call<{id: string}>(`/plugins/${encodeURIComponent(id)}`, {method: 'DELETE'}, selectedSite);
 
-export const pluginSource = (id:string,revision:string) => call<PluginInstall & {source:string}>(`/plugins/${encodeURIComponent(id)}/source?revision=${encodeURIComponent(revision)}`);
+/** The code of an install, by its fingerprint: that address never answers anything else. */
+export async function viewerCode(id: string, sha256: string, selectedSite = site): Promise<string> {
+  return (await request(`/plugins/${encodeURIComponent(id)}/code/${encodeURIComponent(sha256)}`, undefined, selectedSite)).text();
+}
+export async function pluginSource(id: string, revision: string): Promise<PluginInstall & { source: string }> {
+  const row = await call<PluginInstall & { source: string }>(`/plugins/${encodeURIComponent(id)}/source?revision=${encodeURIComponent(revision)}`);
+  // One added in the new Canopy keeps its code in the store and not in the row.
+  return row.code_ref ? { ...row, source: await viewerCode(id, row.source_sha256!) } : row;
+}
+/** Add a viewer of one's own to a space, or replace the one there with the same id. */
+export const keepViewer = (viewer: { manifest: unknown; source: string; acceptCapabilities: unknown; provenance?: PluginProvenance; expectedRevision: string | null }, selectedSite: string) =>
+  call<{ id: string }>('/viewers', { method: 'PUT', body: JSON.stringify({ ...viewer, importToken: viewer.provenance?.token }) }, selectedSite);
+/** The kinds of file a viewer is always used for. */
+export const setViewerKinds = (id: string, kinds: string[], selectedSite: string) =>
+  call<{ kinds: string[] }>(`/plugins/${encodeURIComponent(id)}/kinds`, { method: 'PUT', body: JSON.stringify({ kinds }) }, selectedSite);
 
 /** A WebDAV app password as listed: the secret itself is only returned once, at creation. */
 export interface AppPassword { id: string; name: string; created_at: number; last_used_at: number | null }
