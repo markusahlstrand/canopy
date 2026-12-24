@@ -1,0 +1,139 @@
+.markdown-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wa-space-m);
+  min-width: 0;
+}
+.markdown-view > .segments {
+  align-self: flex-end;
+}
+.markdown-view > .segments button {
+  min-height: 1.75rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+.markdown {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 48rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.62;
+}
+.doc-panel .markdown {
+  padding: var(--wa-space-l);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+  box-shadow: var(--wa-shadow-s);
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown :is(h1, h2, h3, h4, h5, h6) {
+  display: block;
+  margin: 1.5em 0 0.5em;
+  font-family: var(--wa-font-family-heading);
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.markdown h1 {
+  font-size: 1.6rem;
+}
+.markdown h2 {
+  font-size: 1.28rem;
+}
+.markdown h3 {
+  font-size: 1.1rem;
+}
+.markdown :is(h4, h5, h6) {
+  font-size: 1rem;
+}
+.markdown :is(p, ul, ol, blockquote, pre, .wide, dl, details) {
+  margin: 0 0 1em;
+}
+.markdown :is(ul, ol) {
+  padding-inline-start: 1.5em;
+}
+.markdown li > :is(ul, ol) {
+  margin-bottom: 0;
+}
+.markdown li + li {
+  margin-top: 0.25em;
+}
+.markdown li:has(> input[type='checkbox'], > p > input[type='checkbox']) {
+  list-style: none;
+  margin-inline-start: -1.4em;
+}
+.documents .markdown input[type='checkbox'] {
+  display: inline-block;
+  width: auto;
+  margin: 0 0.45em 0 0;
+  vertical-align: -0.1em;
+  accent-color: var(--wa-color-brand-fill-loud);
+}
+.markdown blockquote {
+  padding-inline-start: 1em;
+  border-inline-start: 3px solid var(--wa-color-surface-border);
+  color: var(--wa-color-text-quiet);
+}
+.markdown a:not([href]) {
+  color: inherit;
+}
+.markdown code {
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: var(--wa-color-neutral-fill-quiet);
+  font-size: 0.88em;
+}
+.documents .markdown pre {
+  max-height: none;
+  padding: 0.9em 1em;
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-neutral-fill-quiet);
+  box-shadow: none;
+  overflow: auto;
+  white-space: pre;
+}
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+.documents .markdown-view pre.settings {
+  color: var(--wa-color-text-quiet);
+  font-size: 0.82rem;
+}
+.markdown .wide {
+  overflow-x: auto;
+}
+.markdown table {
+  border-collapse: collapse;
+  font-size: 0.93em;
+}
+.documents .markdown :is(th, td) {
+  padding: 0.45em 0.8em;
+  border: 1px solid var(--wa-color-surface-border);
+  vertical-align: top;
+}
+.markdown th {
+  background: var(--wa-color-neutral-fill-quiet);
+  font-weight: 600;
+  text-align: start;
+}
+.markdown hr {
+  margin: 1.8em 0;
+  border: 0;
+  border-top: 1px solid var(--wa-color-surface-border);
+}
+.markdown .picture::before {
+  content: '▨ ';
+  color: var(--wa-color-text-quiet);
+}
+.markdown mark {
+  background: var(--wa-color-warning-fill-normal);
+  color: inherit;
+  border-radius: 2px;
+}

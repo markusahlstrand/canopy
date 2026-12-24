@@ -68,6 +68,14 @@ documents/about.tsx (what is known: readings, description, tags, connections, th
 documents/history.tsx (versions and comments in one line of time) are the same in the panel beside
 a list, over the whole page and on the document's own page. SourceStatus stands above all of them.
 
+## Viewers
+
+documents/viewers/ shows one version of one file. index.tsx lists the viewers in the order they are asked, each with
+the types it takes, as in a plugin's manifest; the large ones (PDF, Markdown) are fetched the first time. All get the
+same props (types.ts): the file, the address of its bytes and the quote to mark. The PDF viewer is pdf.js without its
+own interface; what it fetches by itself is copied to `/pdfjs/<version>/` by vite.config.ts. Markdown may come from
+anybody: render-markdown.ts lets a list of plain elements through, and loads no pictures.
+
 ## Menus
 
 menu/ has the one menu: Menu on a button, PointMenu and useMenuAt for a right-click. With a finger both

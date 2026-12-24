@@ -1,0 +1,271 @@
+/* The bar, the desk and what lies on it. Page, text and link layers follow the shape pdf.js (Apache-2.0) builds;
+   its own stylesheet is mostly for editing and forms, and speaks for the whole page. */
+.documents .viewer.pdf {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--wa-color-surface-border);
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-surface-default);
+}
+/* Beside a list the document takes the height there is, so that nothing but its pages scrolls. */
+.documents .doc-body .preview .viewer.pdf {
+  min-height: min(60vh, 20rem);
+}
+/* On a page of its own, the height of the window. */
+.documents .file-view .viewer.pdf {
+  height: calc(100dvh - var(--canopy-top) - var(--canopy-bottom) - 7rem);
+}
+.pdf-bar,
+.pdf-find {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--wa-color-surface-border);
+  font-size: 0.86rem;
+  font-variant-numeric: tabular-nums;
+}
+.pdf-pages {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--wa-color-text-quiet);
+  white-space: nowrap;
+}
+.documents .pdf-pages input {
+  box-sizing: content-box;
+  padding: 4px 6px;
+  font: inherit;
+  text-align: center;
+  color: var(--wa-color-text-normal);
+}
+.pdf-size {
+  display: flex;
+  align-items: center;
+  margin-inline: auto 0;
+}
+.pdf-bar button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.pdf-fit {
+  min-width: 3.6em;
+  min-height: calc(var(--canopy-touch) - 4px);
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--wa-border-radius-m);
+  background: none;
+  color: var(--wa-color-text-quiet);
+  font: inherit;
+  cursor: pointer;
+}
+.pdf-fit:hover:not(:disabled) {
+  background: var(--wa-color-neutral-fill-quiet);
+  color: var(--wa-color-text-normal);
+}
+.documents .pdf-find input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font: inherit;
+  appearance: textfield;
+}
+/* Closing it is a button of its own. */
+.pdf-find input::-webkit-search-cancel-button {
+  display: none;
+}
+.pdf-find [role='status'] {
+  margin-inline: 4px;
+  color: var(--wa-color-text-quiet);
+  white-space: nowrap;
+}
+.pdf-desk {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--wa-color-surface-lowered);
+}
+.pdf-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  /* One finger scrolls; two are the viewer's, which draws the page sharp at the new size. */
+  touch-action: pan-x pan-y;
+}
+.pdf-scroll:focus-visible {
+  outline-offset: -2px;
+}
+.pdf-wait {
+  position: absolute;
+  inset: 0;
+  background: var(--wa-color-surface-lowered);
+}
+.pdf-locked {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+}
+.pdf-locked label {
+  display: grid;
+  gap: 8px;
+  width: min(18rem, 100%);
+  font-weight: 600;
+}
+
+.pdfViewer {
+  --scale-factor: 1;
+}
+.pdfViewer .page {
+  --user-unit: 1;
+  --total-scale-factor: calc(var(--scale-factor) * var(--user-unit));
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+  position: relative;
+  direction: ltr;
+  margin: 0 auto 10px;
+  /* Canopy's own pages go by the same name, and leave room below. */
+  padding: 0;
+  /* Paper is white in the dark as well. */
+  background: #fff;
+  box-shadow: 0 1px 4px #0003;
+}
+.pdfViewer .page:last-child {
+  margin-bottom: 0;
+}
+.pdfViewer .canvasWrapper {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+.pdfViewer .canvasWrapper canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  contain: content;
+}
+.pdfViewer .canvasWrapper canvas.detailView {
+  image-rendering: pixelated;
+}
+.pdfViewer .canvasWrapper .selection {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: #005aff38;
+}
+.pdfViewer .canvasWrapper .selection svg {
+  display: block;
+}
+.pdfViewer .textLayer {
+  --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: clip;
+  color-scheme: only light;
+  line-height: 1;
+  letter-spacing: normal;
+  word-spacing: normal;
+  text-align: initial;
+  text-size-adjust: none;
+  -webkit-text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+}
+.pdfViewer .textLayer :is(span, br) {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.pdfViewer .textLayer > :not(.markedContent),
+.pdfViewer .textLayer .markedContent span:not(.markedContent) {
+  --font-height: 0;
+  --scale-x: 1;
+  --rotate: 0deg;
+  z-index: 1;
+  font-size: calc(var(--text-scale-factor) * var(--font-height));
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.pdfViewer .textLayer .markedContent {
+  display: contents;
+}
+.pdfViewer .textLayer span[role='img'] {
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+/* Found text. It lies over the drawn page, so it lets the words through. */
+.pdfViewer .textLayer .highlight {
+  margin: -1px;
+  padding: 1px;
+  border-radius: 3px;
+  background: #ffd23f59;
+}
+.pdfViewer .textLayer .highlight.appended {
+  position: initial;
+}
+.pdfViewer .textLayer .highlight.selected {
+  background: #ff9d0073;
+  scroll-margin-top: 50px;
+}
+.pdfViewer .textLayer ::selection {
+  background: #005aff38;
+  color: transparent;
+}
+.pdfViewer .textLayer.selectionRendering ::selection,
+.pdfViewer .textLayer br::selection {
+  background: transparent;
+}
+.pdfViewer .textLayer .endOfContent {
+  position: absolute;
+  inset: 100% 0 0;
+  display: block;
+  z-index: 0;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pdfViewer .textLayer.selecting .endOfContent {
+  top: 0;
+}
+.pdfViewer .annotationLayer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color-scheme: only light;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+.pdfViewer .annotationLayer section {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  pointer-events: auto;
+  transform-origin: 0 0;
+}
+.pdfViewer .annotationLayer :is(.linkAnnotation, .buttonWidgetAnnotation.pushButton) > a {
+  position: absolute;
+  inset: 0;
+}
+.pdfViewer .annotationLayer .linkAnnotation > a:hover {
+  border-radius: 2px;
+  background: #ffd23f40;
+}
+/* Notes in the margin are drawn on the page; their windows are not. */
+.pdfViewer .annotationLayer :is(.popupAnnotation, [hidden]) {
+  display: none;
+}

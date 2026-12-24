@@ -196,16 +196,16 @@
   max-width: 56rem;
   margin-inline: auto;
 }
-.doc-body .preview {
+/* Said for .documents too: that style sheet comes later, and would make this a second box that scrolls. */
+.documents .doc-body .preview {
   display: flex;
   flex-direction: column;
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 auto;
   padding: 0;
   border: 0;
   overflow: visible;
 }
-.doc-body .preview .viewer {
+.documents .doc-body .preview .viewer {
   flex: 1;
   height: auto;
   min-height: 60vh;
