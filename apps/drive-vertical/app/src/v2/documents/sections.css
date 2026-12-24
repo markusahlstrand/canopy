@@ -44,35 +44,6 @@
 }
 
 /* A few choices, one of them on. */
-.segments {
-  display: flex;
-  gap: 2px;
-  padding: 3px;
-  border-radius: calc(var(--wa-border-radius-m) + 2px);
-  background: var(--wa-color-neutral-fill-normal);
-}
-.segments button {
-  flex: 1;
-  min-height: calc(var(--canopy-touch) - 4px);
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--wa-border-radius-m);
-  background: none;
-  color: var(--wa-color-text-quiet);
-  font: inherit;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-.segments button:hover {
-  color: var(--wa-color-text-normal);
-}
-.segments button[aria-pressed='true'] {
-  background: var(--wa-color-surface-default);
-  color: var(--wa-color-brand-on-normal);
-  font-weight: 600;
-  box-shadow: 0 1px 3px #18312820;
-}
-
 .documents .about,
 .documents .history {
   display: grid;

@@ -158,7 +158,7 @@ const VIEWS: Record<string, { href: string; says: string; has: string }> = {
   Document: { href: '/documents?space=home&file=f2', says: 'Loading document…', has: 'Foxgloves' },
   Memory: { href: '/memory', says: 'Loading Memory…', has: 'Sam Gardener' },
   Entity: { href: '/memory/entity?space=home&id=p1', says: 'Loading…', has: 'Person · Home' },
-  Inbox: { href: '/inbox', says: 'Loading decisions…', has: 'No decisions to show.' },
+  Inbox: { href: '/inbox?show=you', says: 'Loading decisions…', has: 'No decisions to show.' },
 };
 for (const [name, { href, says, has }] of Object.entries(VIEWS))
   test(`${name} is drawn in shapes, then with what came`, async ({ page }) => {

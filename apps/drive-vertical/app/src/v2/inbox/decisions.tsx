@@ -27,7 +27,7 @@ import { useCurrentEvidence } from '../memory/current-evidence';
 import { Spellings } from '../memory/spellings';
 import './style.css';
 
-type Props = { visible: Space[]; limit?: number; addressReview?: boolean; /** Only this flow's proposals. */ flow?: string };
+type Props = { visible: Space[]; limit?: number; addressReview?: boolean; /** Only this flow's proposals. */ flow?: string; /** Told how many there are, once that is known. */ onCount?: (n: number) => void };
 type Claim = Awaited<ReturnType<DriveClient['graphSuggestions']>>['claims'][number];
 const evidence = (site: string, file: string) => '/v1?' + new URLSearchParams({ site, file });
 const label = (n: Claim['subject']) =>
@@ -201,7 +201,7 @@ export function Decisions(props: Props) {
   return active ? <List key={JSON.stringify(props.visible.map((s) => s.site.slug))} {...props} /> : null;
 }
 
-function List({ visible, limit, addressReview, flow }: Props) {
+function List({ visible, limit, addressReview, flow, onCount }: Props) {
   const status = useSyncExternalStore(subscribe, outcome);
   const [page, setPage] = useState<Page>();
   const [selected, setSelected] = useState<string[]>([]);
@@ -243,6 +243,12 @@ function List({ visible, limit, addressReview, flow }: Props) {
   const claims = (flow ? [] : suggestions)
     .flatMap((r) => reviewGroups(r.data?.claims ?? []).map((group) => ({ group, space: r.space, stale: !!r.error })))
     .slice(0, limit === undefined ? undefined : limit - rows.length);
+  const known = !!page && !suggestions.some((s) => s.loading);
+  const number = rows.length + claims.length;
+  // One flow's are not all of them.
+  useEffect(() => {
+    if (known && !flow) onCount?.(number);
+  }, [known, flow, number, onCount]);
   const busy = status.running;
   const scope = chosen.length ? 'selected' : 'all';
   if (!visible.length) return null;
@@ -255,11 +261,11 @@ function List({ visible, limit, addressReview, flow }: Props) {
             · {claims.length} suggested {claims.length === 1 ? 'fact' : 'facts'}
           </small>
         )}{' '}
-        {limit && <a href="/inbox">See all in Inbox</a>}
+        {limit && <a href="/inbox?show=you">See all in Inbox</a>}
       </h2>
       {flow && (
         <p role="status">
-          Showing what {flowName ? '“' + flowName + '”' : 'one flow'} waits on. <SectionLink href="/inbox">Show everything</SectionLink>{' '}
+          Showing what {flowName ? '“' + flowName + '”' : 'one flow'} waits on. <SectionLink href="/inbox?show=you">Show everything</SectionLink>{' '}
           · <SectionLink href="/flows">Flows</SectionLink>
         </p>
       )}

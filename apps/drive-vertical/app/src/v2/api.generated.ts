@@ -664,7 +664,7 @@ export interface DriveClient {
    *
    * `GET /messages/thread` — `drive/get-message-thread`
    */
-  getMessageThread(input: { threadId: string }): Promise<{ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; messages_in_order: ({ id: string; thread_id: string; source_id: string; external_id: string; kind: string; sender_ref: string | null; sender_name: string | null; from_receiver: number; body: string | null; body_format: string; url: string | null; sent_at: string; source_updated_at: string | null; edited_at: string | null; deleted_at: string | null; landed_at: string })[] }>;
+  getMessageThread(input: { threadId: string }): Promise<{ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; away: boolean; vote: "up" | "down" | null; messages_in_order: ({ id: string; thread_id: string; source_id: string; external_id: string; kind: string; sender_ref: string | null; sender_name: string | null; from_receiver: number; body: string | null; body_format: string; url: string | null; sent_at: string; source_updated_at: string | null; edited_at: string | null; deleted_at: string | null; landed_at: string })[] }>;
 
   /**
    * Read one project
@@ -784,7 +784,7 @@ export interface DriveClient {
    *
    * `GET /messages/threads` — `drive/list-message-threads`
    */
-  listMessageThreads(input: { sourceId?: string; provider?: "canopy.github" | "canopy.slack" | "canopy.feed"; after?: string; limit?: number }): Promise<{ entries: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null })[]; next: string | null }>;
+  listMessageThreads(input: { sourceId?: string; provider?: "canopy.github" | "canopy.slack" | "canopy.feed"; away?: boolean; after?: string; limit?: number }): Promise<{ entries: ({ id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; channel: { id: string; name: string | null; kind: string; visibility: string; audience: string; state: string }; messages: number; from_others: number; latest: { sender_name: string | null; excerpt: string | null; sent_at: string } | null })[]; next: string | null }>;
 
   /**
    * The people this install has seen in this space

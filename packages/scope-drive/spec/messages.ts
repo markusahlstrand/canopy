@@ -153,6 +153,8 @@ export const listMessageThreadsInput = z.object({
   sourceId: id.optional(),
   /** Every source of one kind, together: all the feeds. */
   provider: messageProvider.optional(),
+  /** Only those the person put away (`put-away-message-thread`), or only the rest. Left out: both. */
+  away: z.boolean().optional(),
   after: z.string().optional(),
   limit: z.number().int().min(1).max(100).optional(),
 });
@@ -173,6 +175,9 @@ export const messageThreadPage = z.object({ entries: z.array(messageThreadSummar
 export const getMessageThreadInput = z.object({ threadId: id });
 export const messageView = messageFields.omit({ landed_by: true });
 export const messageThreadView = messageThreadSummary.omit({ latest: true }).extend({
+  /** Put away, and nothing new is written in it since. */
+  away: z.boolean(),
+  vote: z.enum(['up', 'down']).nullable(),
   messages_in_order: z.array(messageView),
 });
 

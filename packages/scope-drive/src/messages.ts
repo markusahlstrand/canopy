@@ -94,6 +94,11 @@ export const VISIBLE = `NOT (c.kind = 'repo' AND EXISTS (
        AND NOT EXISTS (SELECT 1 FROM drive_messages theirs WHERE theirs.source_id = other.id AND theirs.external_id = only_here.external_id AND theirs.deleted_at IS NULL)
        AND NOT EXISTS (SELECT 1 FROM drive_message_deletions gone WHERE gone.source_id = other.id AND gone.kind = 'message' AND gone.channel_external_id = '' AND gone.external_id = only_here.external_id))))`;
 
+/** The person's mark on a thread (`relevance.ts` keeps them), by the source's own ids. */
+const MARKED = `k.thread_key = (SELECT s.provider FROM drive_message_sources s WHERE s.id = c.source_id) || '|' || c.external_id || '|' || t.external_id`;
+/** Put away by the person bound here, and nothing new written in it since. */
+const AWAY = `EXISTS (SELECT 1 FROM drive_message_marks k WHERE k.owner = ? AND ${MARKED} AND k.away_at >= t.last_message_at)`;
+
 function sourceView(ctx: OperationContext, source: Source) {
   const { owner: _owner, ...rest } = source;
   const count = (sql: string) => ctx.sql.query<{ n: number }>(sql, [source.id])[0]?.n ?? 0;
@@ -599,7 +604,7 @@ export const messageHandlers = {
     return { sources: [...(await ownSources(ctx)).values()].map((s) => sourceView(ctx, s)) };
   },
 
-  'drive/list-message-threads': async (ctx, { sourceId, provider, after, limit = 50 }) => {
+  'drive/list-message-threads': async (ctx, { sourceId, provider, away, after, limit = 50 }) => {
     assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
     const ids = (sourceId ? [await ownSource(ctx, sourceId)] : [...(await ownSources(ctx)).values()]).filter((s) => !provider || s.provider === provider).map((s) => s.id);
     if (!ids.length) return { entries: [], next: null };
@@ -607,9 +612,10 @@ export const messageHandlers = {
     const rows = ctx.sql.query<ThreadRow>(
       `${THREAD_SELECT}
         WHERE c.source_id IN (SELECT value FROM json_each(?)) AND t.deleted_at IS NULL AND ${VISIBLE}
+          ${away === undefined ? '' : `AND ${away ? '' : 'NOT '}${AWAY}`}
           ${cursor.length ? 'AND (t.last_message_at, t.id) < (?, ?)' : ''}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
-      [JSON.stringify(ids), ...cursor, limit + 1],
+      [JSON.stringify(ids), ...(away === undefined ? [] : [ctx.principal]), ...cursor, limit + 1],
     );
     const entries = rows.slice(0, limit).map((row) => threadSummary(ctx, row));
     const last = entries.at(-1);
@@ -622,7 +628,10 @@ export const messageHandlers = {
       'SELECT * FROM drive_messages WHERE thread_id = ? ORDER BY sent_at, id', [row.id],
     ).map(({ landed_by: _by, ...m }) => m);
     const { latest: _latest, ...summary } = threadSummary(ctx, row);
-    return { ...summary, messages_in_order: messages as HandlerOutput<Ops['drive/get-message-thread']>['messages_in_order'] };
+    const mark = ctx.sql.query<{ vote: 'up' | 'down' | null; away: number }>(
+      `SELECT (SELECT k.vote FROM drive_message_marks k WHERE k.owner = ? AND ${MARKED}) AS vote, ${AWAY} AS away
+        FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id WHERE t.id = ?`, [ctx.principal, ctx.principal, row.id])[0];
+    return { ...summary, vote: mark?.vote ?? null, away: !!mark?.away, messages_in_order: messages as HandlerOutput<Ops['drive/get-message-thread']>['messages_in_order'] };
   },
 
   'drive/search-messages': async (ctx, { term, limit = 20 }) => {

@@ -5,7 +5,7 @@ import { reads, useActive, useRead, useReads, type Space } from '../data';
 import { Empty, Loading, ReadError, SidePanel } from '../ui';
 import { reason } from './approvals';
 import { askForNewSometimes, useInboxSpace, useMessageInbox, when } from './inbox-state';
-import { ThreadPanel } from './messages';
+import { ThreadPanel } from './thread';
 import './style.css';
 
 type Relevant = Awaited<ReturnType<DriveClient['relevantThreads']>>;
@@ -65,12 +65,14 @@ export function useRelevance(): Relevance {
 }
 
 /** One change at a time per list, saved at once; the lists are read again after it. */
-function useSave(space: Space) {
+export function useSave(space: Space) {
   const [error, setError] = useState('');
+  const [saving, setSaving] = useState(0);
   const busy = useRef(new Set<string>());
   async function save(id: string, change: (api: DriveClient) => Promise<unknown>): Promise<boolean> {
     if (busy.current.has(id)) return false;
     busy.current.add(id);
+    setSaving((n) => n + 1);
     setError('');
     try {
       await change(space.client(crypto.randomUUID()));
@@ -81,10 +83,36 @@ function useSave(space: Space) {
       return false;
     } finally {
       busy.current.delete(id);
+      setSaving((n) => n - 1);
       space.refresh();
     }
   }
-  return { error, save };
+  return { error, save, busy: saving > 0 };
+}
+
+/** What a thumbs down is about. Nothing has to be answered: until then it is just this one. */
+export function LessOf({ name, channel, sender, onLess, onJust, onUndo }: { name: string; channel?: string | null; sender?: string | null; onLess: (about: 'channel' | 'sender') => void; onJust: () => void; onUndo: () => void }) {
+  return (
+    <div className="row less" role="group" aria-label={'Less of what? ' + name}>
+      <span>Less of what?</span>
+      {channel && (
+        <button type="button" onClick={() => onLess('channel')}>
+          {channel}
+        </button>
+      )}
+      {sender && (
+        <button type="button" onClick={() => onLess('sender')}>
+          {sender}
+        </button>
+      )}
+      <button type="button" onClick={onJust}>
+        Just this one
+      </button>
+      <button type="button" className="undo" onClick={onUndo}>
+        Undo
+      </button>
+    </div>
+  );
 }
 
 function Title({ thread, onOpen }: { thread: RelevantThread; onOpen: () => void }) {
@@ -173,25 +201,15 @@ function WorthList({ space, data }: { space: Space; data: Relevant }) {
         <div className="panel">
           {list.map(({ thread: t, asking }, at) =>
             asking ? (
-              <div className="row less" role="group" aria-label={'Less of what? ' + titleOf(t)} key={t.id}>
-                <span>Less of what?</span>
-                {t.channel.name && (
-                  <button type="button" onClick={async () => (await vote(t.id, 'down', 'channel')) && settle(t.id)}>
-                    {t.channel.name}
-                  </button>
-                )}
-                {t.latest?.sender_name && (
-                  <button type="button" onClick={async () => (await vote(t.id, 'down', 'sender')) && settle(t.id)}>
-                    {t.latest.sender_name}
-                  </button>
-                )}
-                <button type="button" onClick={() => settle(t.id)}>
-                  Just this one
-                </button>
-                <button type="button" className="undo" onClick={async () => (await vote(t.id, null)) && settle(t.id)}>
-                  Undo
-                </button>
-              </div>
+              <LessOf
+                key={t.id}
+                name={titleOf(t)}
+                channel={t.channel.name}
+                sender={t.latest?.sender_name}
+                onLess={async (about) => (await vote(t.id, 'down', about)) && settle(t.id)}
+                onJust={() => settle(t.id)}
+                onUndo={async () => (await vote(t.id, null)) && settle(t.id)}
+              />
             ) : (
               <div className="row" key={t.id}>
                 <Title thread={t} onOpen={() => setOpen(t.id)} />

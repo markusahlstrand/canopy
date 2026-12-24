@@ -127,7 +127,7 @@ test('Inbox reviews only confirmed deliveries and isolates failed decisions', as
   const all = page.getByRole('button', { name: 'Approve all (2)' });
   for (const mode of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme: mode });
-    await page.goto('/inbox');
+    await page.goto('/inbox?show=you');
     await expect(all).toBeVisible();
     await expect(page.getByText('Accept', { exact: true }).first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
@@ -287,14 +287,16 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
       ? r.fulfill({ json: { connected, address: { address: 'letters@example.com', allowlist: ['@maple.example'] } } })
       : r.fulfill({ status: 403, json: { error: 'No settings access' } }),
   );
-  await page.goto('/inbox');
+  await page.goto('/inbox?show=you');
   await expect(page.getByText(/Birch Books needs a new sign-in.*2 sends waiting/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'See it in Settings' })).toHaveAttribute('href', '/settings/spaces/home');
-  await expect(page.locator('.inbox-addresses')).toContainText('Forward mail to');
   failed = true;
   await page.clock.fastForward(61000);
   await expect(page.getByText(/Delivery failed.*Folder removed/)).toBeVisible();
   await expect(page.getByRole('link', { name: 'Letter.pdf' })).toHaveAttribute('href', '/documents?space=studio&file=letter');
+  await expect(page.getByText('2 problems')).toHaveCount(1);
+  await page.goto('/inbox?show=addresses');
+  await expect(page.locator('.inbox-addresses')).toContainText('Forward mail to');
   const addresses = page.locator('.inbox-addresses');
   await expect(addresses).toContainText('letters@example.com');
   await expect(addresses).toContainText('@maple.example');
@@ -434,7 +436,7 @@ test('Inbox links address spellings across writable sources and keeps Undo after
       if (count === 4) expect(boxes[1]!.x).toBe(boxes[3]!.x);
     }
   };
-  await page.goto('/inbox');
+  await page.goto('/inbox?show=you');
   await expect(row.getByRole('button', { name: 'Replace current' })).toBeVisible();
   await expect(section.getByText('Letter.pdf')).toBeVisible();
   await expect(same).toBeVisible();
@@ -483,7 +485,7 @@ test('Inbox links address spellings across writable sources and keeps Undo after
   for (const scenario of ['denied', 'readonly', 'multiple', 'changed', 'plain'] as const) {
     mode = scenario;
     profiles.length = 0;
-    await page.goto('/inbox');
+    await page.goto('/inbox?show=you');
     await expect(row.getByText('Lease.pdf')).toBeVisible();
     if (mode === 'multiple' || mode === 'changed') await expect.poll(() => profiles.length).toBeGreaterThan(0);
     if (mode === 'denied') await checkPhoneGrid(3);
@@ -494,7 +496,7 @@ test('Inbox links address spellings across writable sources and keeps Undo after
     await expect(same).toHaveCount(0);
   }
   mode = 'single';
-  await page.goto('/inbox');
+  await page.goto('/inbox?show=you');
   await same.click();
   await field.fill(preferred);
   await confirm.click();

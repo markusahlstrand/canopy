@@ -4,7 +4,7 @@ import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../ap
 import { inV1 } from '../../address';
 import { spaceLink } from '../../space-navigation';
 import { reads, useActive, useReads, useSources, type Space } from '../data';
-import { Loading, ReadError, SectionLink, SpaceLabel } from '../ui';
+import { Empty, Loading, ReadError, SectionLink, SpaceLabel } from '../ui';
 import { outcome, reason, subscribe } from './approvals';
 
 function OpenSpace({ space }: { space: Space }) {
@@ -122,7 +122,7 @@ function Address({ space }: { space: Space }) {
   );
 }
 
-export function Attention({ visible }: { visible: Space[] }) {
+export function Attention({ visible, onCount }: { visible: Space[]; /** Told how many problems there are, once that is known. */ onCount?: (n: number) => void }) {
   const sources = useSources(visible);
   const { revision } = useSyncExternalStore(subscribe, outcome);
   const failures = useLookup(
@@ -130,8 +130,14 @@ export function Attention({ visible }: { visible: Space[] }) {
     JSON.stringify([revision, visible.map((s) => s.site.slug)]),
     true,
   );
+  const known = !failures.loading && !sources.some((r) => r.loading);
+  const number =
+    sources.filter(({ data, error }) => !error && data?.source && data.signIn).length +
+    (failures.data?.filter((d) => d.state === 'failed' && visible.some((s) => s.site.slug === d.space)).length ?? 0);
+  useEffect(() => {
+    if (known) onCount?.(number);
+  }, [known, number, onCount]);
   return (
-    <>
       <section className="inbox-attention">
         <h2>Needs attention</h2>
         <div className="panel">
@@ -188,20 +194,26 @@ export function Attention({ visible }: { visible: Space[] }) {
               <Loading as="line">Checking what needs attention…</Loading>
             </div>
           )}
-          <div className="row muted">
+          {known && !number && !failures.error && !sources.some((r) => r.error) && <Empty>Nothing needs attention.</Empty>}
+          {!!failures.data?.length && <div className="row muted">
             Inbox shows up to 200 failed flow deliveries. Check individual upload errors on the file in{' '}
             <a href="/v1">v1</a>.
-          </div>
+          </div>}
         </div>
       </section>
-      <section className="inbox-addresses">
-        <h2>Forwarding addresses</h2>
-        <div className="panel">
-          {visible.map((space) => (
-            <Address key={space.site.slug} space={space} />
-          ))}
-        </div>
-      </section>
-    </>
+  );
+}
+
+export function Addresses({ visible }: { visible: Space[] }) {
+  return (
+    <section className="inbox-addresses" aria-label="Forwarding addresses">
+      <h2>Forwarding addresses</h2>
+      <p className="muted">Mail forwarded to a space is saved there as files. There’s no connected mailbox here yet.</p>
+      <div className="panel">
+        {visible.map((space) => (
+          <Address key={space.site.slug} space={space} />
+        ))}
+      </div>
+    </section>
   );
 }
