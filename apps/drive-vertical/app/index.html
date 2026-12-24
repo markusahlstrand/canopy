@@ -93,7 +93,7 @@
     </template>
     <script>
       // Version 1 draws its own page and keeps the root empty.
-      if (!/^\/v1(\/|$)/.test(location.pathname) && !(location.pathname === '/' && /[?&](claim|invite|path)=/.test(location.search))) {
+      if (!/^\/v1(\/|$)/.test(location.pathname) && !(location.pathname === '/' && /[?&]path=/.test(location.search))) {
         var chosen = {};
         try {
           chosen = JSON.parse(localStorage.getItem('canopy.v2.appearance')) || {};

@@ -36,9 +36,6 @@ test('Addresses from before the move still open what they name', async ({ page }
   await page.goto(`/?site=${slug}&file=${file}`);
   await expect(page).toHaveURL(new RegExp(`/documents\\?space=${slug}&file=${file}$`));
   await expect(page.getByRole('heading', { name: 'address-check.txt' })).toBeVisible();
-  // An invitation is still taken in by version 1.
-  await page.goto('/?invite=not-a-real-one');
-  await expect(page).toHaveURL(/\/v1$/);
 });
 
 test('Version 1 is a step away, and back', async ({ page }) => {

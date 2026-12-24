@@ -318,18 +318,18 @@ export const whoami = (selectedSite = site) => call<{ principal: string | null; 
  *
  * Requires a session: the claim binds whoever is signed in to the seat it opens.
  */
-export const claimOwner = (token: string) =>
+export const claimOwner = (token: string, selectedSite = site) =>
   call<{ principal: string }>('/claim-owner', {
     method: 'POST',
     body: JSON.stringify({ token }),
-  });
+  }, selectedSite);
 
 /**
  * An open invitation, as the directory records it.
  *
  * `principal` is pre-minted and already holds its role, so it is the id a revoke names —
- * the person it is for may not exist yet, and `email` is a note on the invitation rather
- * than an address the platform has verified.
+ * the person it is for may not exist yet. One with an `email` is accepted only by someone whose
+ * sign-in has verified that address; one without, by whoever has the link.
  */
 export interface Invite {
   principal: string;
@@ -522,17 +522,25 @@ export async function unshareFolder(
  * who still reads everything. Refuses removing yourself: somebody has to be left who can
  * administer the space.
  */
-export const removePerson = (principal: string) =>
+export const removePerson = (principal: string, selectedSite = site) =>
   call<{ principal: string; revoked: number; unbound: number }>(
     `/people/${encodeURIComponent(principal)}`,
     { method: 'DELETE' },
+    selectedSite,
   );
+
+export type { Member } from '../../src/members-route';
+/** Everyone who can get into a space, at what role, and the roles this person may give. Only for who manages it. */
+export const listMembers = (selectedSite: string) =>
+  call<{ members: import('../../src/members-route').Member[]; roles: string[] }>('/members', undefined, selectedSite);
+export const setMemberRole = (principal: string, role: string, selectedSite: string) =>
+  call<import('../../src/members-route').Member>(`/members/${encodeURIComponent(principal)}`, { method: 'PUT', body: JSON.stringify({ role }) }, selectedSite);
 
 /** Whether this login administers the people in this space — `drive/people-access`. */
 export const peopleAccess = () => call<{ canManage: boolean }>('/people/access');
 
 /** The open invitations, and the roles a teammate may be invited at. Owner only. */
-export const listInvites = () => call<{ roles: string[]; invites: Invite[] }>('/invites');
+export const listInvites = (selectedSite = site) => call<{ roles: string[]; invites: Invite[] }>('/invites', undefined, selectedSite);
 
 /**
  * Invite someone, at a role. Owner only.
@@ -541,15 +549,15 @@ export const listInvites = () => call<{ roles: string[]; invites: Invite[] }>('/
  * IS that link. Nothing is emailed — the platform verifies no address here, so the link
  * is handed to whoever is inviting and they pass it on.
  */
-export const createInvite = (roleKey: string, email?: string) =>
+export const createInvite = (roleKey: string, email?: string, selectedSite = site) =>
   call<{ principal: string; roleKey: string; email: string | null; acceptUrl: string }>('/invites', {
     method: 'POST',
     body: JSON.stringify(email ? { roleKey, email } : { roleKey }),
-  });
+  }, selectedSite);
 
 /** Withdraw an invitation. The pre-minted principal loses its role with the row. */
-export const revokeInvite = (principal: string) =>
-  call<void>(`/invites/${encodeURIComponent(principal)}/revoke`, { method: 'POST' });
+export const revokeInvite = (principal: string, selectedSite = site) =>
+  call<void>(`/invites/${encodeURIComponent(principal)}/revoke`, { method: 'POST' }, selectedSite);
 
 /**
  * Accept an invitation — the same shape as `claimOwner` and for the same reasons.
@@ -558,11 +566,11 @@ export const revokeInvite = (principal: string) =>
  * string lands in history, logs and the `Referer` of everything the page loads next.
  * Requires a session, because accepting binds whoever is signed in to the invited seat.
  */
-export const acceptInvite = (token: string) =>
+export const acceptInvite = (token: string, selectedSite = site) =>
   call<{ ok: true; principal: string }>('/accept-invite', {
     method: 'POST',
     body: JSON.stringify({ token }),
-  });
+  }, selectedSite);
 
 /**
  * The files directly inside a folder.

@@ -82,6 +82,14 @@ nothing shares, and hands it the open file. The policy in that frame says where 
 (`frame-src`) stops it from leading itself to another site with the file. Which kinds of file it is always used for is on
 the install too (`drive/use-viewer`); a file's kind is its extension. Settings › Viewers adds, chooses and removes.
 
+## People
+
+Settings › Spaces › one space lists who can get in (`GET /api/members`: the kernel's roles joined to the logins the
+directory has bound), changes a role (`PUT /api/members/:principal`) and invites. An invitation is a link that works
+once; with an address it is only for whoever signs in with it. arrive.ts takes in whoever opens such a link, or the one
+that makes someone the owner, before the page asks who they are. The token leaves the address at once and waits in the
+tab's session storage while they sign in.
+
 ## Menus
 
 menu/ has the one menu: Menu on a button, PointMenu and useMenuAt for a right-click. With a finger both

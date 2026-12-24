@@ -10,6 +10,7 @@ import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
 import { V1 } from '../address';
+import { arrive } from './arrive';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
 import { Active, AllSpaces, askEarly, Space, SpaceList, type SectionProps } from './data';
 import { announceRemoved, forgetSpace, onSpaceRemoved, readerOf } from '../forget-space';
@@ -75,8 +76,9 @@ type Login = Awaited<ReturnType<typeof whoami>>;
 /** This browser's copy of the folders, once it is this person's. Nothing waits for it, and nothing of it is shown before the space has answered. */
 let copy: Promise<unknown> = Promise.resolve();
 
-function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
+function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /** How it went with the link they came by. */ said?: string }) {
   const [spaces, setSpaces] = useState(opened);
+  const [heard, setHeard] = useState(!said);
   const all = useRef(spaces);
   all.current = spaces;
   const signingOut = useRef(false);
@@ -327,8 +329,16 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
       <PanelLayout>
       <div className="page" id="page" tabIndex={-1}>
         <PageHead page={page} />
-        {(sorting || lingering || !titles.has(page)) && (
+        {(!heard || sorting || lingering || !titles.has(page)) && (
           <div className="wrap notices">
+            {!heard && (
+              <p role="alert" className="arrived">
+                {said}{' '}
+                <wa-button size="small" appearance="outlined" onClick={() => setHeard(true)}>
+                  OK
+                </wa-button>
+              </p>
+            )}
             {sorting && <SpaceGroups spaces={spaces} groupsForViewer={groups} />}
             {lingering && (
               <p className="muted" role="status">
@@ -377,6 +387,22 @@ function App({ login, spaces: opened }: { login: Login; spaces: Space[] }) {
     </AppearanceContext.Provider>
   );
 }
+/** Signed in, and in no space: nothing to open yet, and a way to come back as someone else. */
+function NoSpace({ login, said }: { login: Login; said?: string }) {
+  const who = login.user?.email ?? login.user?.name;
+  return (
+    <main className="stopped">
+      <img src="/favicon.svg" width="48" height="48" alt="" />
+      <h1>You are not in a space yet</h1>
+      {said && <p role="alert">{said}</p>}
+      <p>
+        {who ? `You are signed in as ${who}. ` : ''}Ask someone who manages a space to invite you, and open the link they give you. An invitation to an address works only for whoever signs in with it.
+      </p>
+      <wa-button href={LOGOUT_URL}>Sign out</wa-button>
+    </main>
+  );
+}
+
 document.documentElement.classList.add('canopy');
 followMoved();
 // Listens before the page does, so the page never sees the old address.
@@ -394,23 +420,33 @@ const { section, query } = readLocation();
 if (titles.has(section)) sections[section as keyof typeof sections]().then((module) => void here.set(section, module.default), () => {});
 const opened = query.get('space');
 if (section === 'documents' && opened) void askEarly(opened).catch(() => {});
-whoami(null)
-  .then(async (login) => {
+const leaving = Symbol('leaving');
+arrive()
+  .then(async (arrival) => {
+    if (arrival === 'leaving') throw leaving;
+    const login = await whoami(null).catch((error) => {
+      // Signed out, with words about the link: they come before the button.
+      throw Object.assign(error, { said: arrival.said });
+    });
     const sites = await listSites();
+    if (!sites.length) return root.render(<NoSpace login={login} said={arrival.said} />);
     copy = openTree(login.user?.email ?? login.principal ?? '', sites.map((site) => site.slug)).catch(() => {});
     const spaces = sites.map((site) => new Space(site));
     // Around the frame as well, so a failure outside a section still leaves words and a button.
     root.render(
       <PageGuard frame={(message) => <main className="stopped">{message}</main>}>
-        <App login={login} spaces={spaces} />
+        <App login={login} spaces={spaces} said={arrival.said} />
       </PageGuard>,
     );
   })
   .catch((error) => {
+    // Another page is on its way: the still one stays until it comes.
+    if (error === leaving) return;
     if (error.status === 401) void clearTree().catch(() => {});
     root.render(
       <main className="stopped">
         <img src="/favicon.svg" width="48" height="48" alt="" />
+        {error.said && <p role="alert">{error.said}</p>}
         {error.status === 401 ? (
           <wa-button variant="brand" href={LOGIN_URL + '?returnTo=' + encodeURIComponent(location.pathname + location.search)}>
             Sign in to Canopy

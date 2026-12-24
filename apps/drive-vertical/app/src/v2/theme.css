@@ -252,6 +252,14 @@ h2 {
   min-height: 100dvh;
   text-align: center;
 }
+.stopped :is(h1, p) {
+  max-width: 26rem;
+  margin: 0;
+  padding-inline: 20px;
+}
+.stopped h1 {
+  font-size: 1.5rem;
+}
 
 /* The page: white canvas, content at most 1170px wide. */
 .wrap {

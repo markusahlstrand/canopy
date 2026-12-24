@@ -1,6 +1,6 @@
 /**
- * Canopy is at the root. Before, it was at `/v2`, and version 1 at the root: copied links, bookmarks
- * and invitations still say so. No imports: this decides which of the two to fetch.
+ * Canopy is at the root. Before, it was at `/v2`, and version 1 at the root: copied links and bookmarks
+ * still say so. No imports: this decides which of the two to fetch.
  */
 export const V1 = '/v1';
 export const isV1 = (pathname: string) => /^\/v1(\/|$)/.test(pathname);
@@ -14,8 +14,10 @@ export function current({ pathname, search, hash }: Pick<URL, 'pathname' | 'sear
 
   const query = new URLSearchParams(search);
   const [space, file, folder] = ['site', 'file', 'folder'].map((key) => query.get(key));
-  // Version 1 takes in a new person or owner, and finds a folder by its path.
-  if (['claim', 'invite', 'path'].some((key) => query.has(key))) return V1 + search + hash;
+  // An invitation, or the link that makes someone the owner, names its space too: it is taken in first (v2/arrive.ts).
+  if (query.has('claim') || query.has('invite')) return pathname + search + hash;
+  // Version 1 finds a folder by its path.
+  if (query.has('path')) return V1 + search + hash;
   if (space && query.get('settings') === 'source') return '/settings/spaces/' + encodeURIComponent(space);
   if (space) return '/documents?' + new URLSearchParams({ space, ...(file ? { file } : { folder: folder || 'root' }) });
   // Without a space these mean the one version 1 has open.
