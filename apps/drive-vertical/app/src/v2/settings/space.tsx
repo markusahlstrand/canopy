@@ -10,6 +10,7 @@ import { navigate } from '../route';
 import { Confirm, Loading, ReadError, SectionLink } from '../ui';
 import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './space-changes';
 import { LookPicks } from './look-picks';
+import { People } from './people';
 import { Reading } from './reading';
 import { SpaceIcon } from './space-icon';
 import { why } from './why';
@@ -99,6 +100,7 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
       {canManage === false && <p className="muted">You can look, but only someone who manages this space can change it.</p>}
       {access?.loading && <Loading as="rows" rows={2}>Checking what you may change…</Loading>}
       {canManage && <Name space={space} draft={draft} setDrafts={setDrafts} saves={saves} />}
+      {canManage && <People space={space} />}
       <div className="connections-page">
         <div className="panel">
           {read?.data || read?.error ? (
@@ -214,8 +216,6 @@ function InV1({ space }: { space: Space }) {
     <section aria-labelledby="space-v1" className="panel space-more">
       <h3 id="space-v1">Still only in Canopy v1</h3>
       <dl>
-        <dt>People</dt>
-        <dd>The space’s menu, Manage members.</dd>
         <dt>Categories, views, flows and email</dt>
         <dd>The space’s menu, Space settings.</dd>
       </dl>

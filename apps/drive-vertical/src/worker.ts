@@ -3,6 +3,7 @@ import { connectors } from './connectors.js';
 import { hasFolderChecks } from './folder-checks.js';
 import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';
 import { mountMemberRemoval } from './member-removal-route.js';
+import { mountMembers } from './members-route.js';
 import { claimSafeInvite, claimSafeInviteByCapability, unbindProtectedPrincipal, mountInviteGuards, projectedInviteRoles } from './invite-safety.js';
 import { mountInviteSite } from './invite-site-route.js';
 import { mountSpaceSettings, mountSpaceViews } from './space-settings-routes.js';
@@ -726,7 +727,7 @@ app.use('*', invocationLog<Env>({
   allowUnsigned: (env) => env.ALLOW_DEV_NODE === 'true',
 }));
 app.use('/api/*', async (c, next) => {
-  const jsonMutation = ['POST','PUT','PATCH'].includes(c.req.method) && /^\/api\/(sites|space-settings|plugins(?:\/[^/]+(?:\/kinds)?)?|viewers|plugin-import\/(?:github|npm)|invites|source|accept-invite|claim-owner|app-passwords|assistant|flows(?:\/preview|\/[^/]+\/run)?|flow-deliveries\/decide|label)$/.test(c.req.path);
+  const jsonMutation = ['POST','PUT','PATCH'].includes(c.req.method) && /^\/api\/(sites|space-settings|plugins(?:\/[^/]+(?:\/kinds)?)?|viewers|plugin-import\/(?:github|npm)|invites|source|accept-invite|claim-owner|app-passwords|assistant|flows(?:\/preview|\/[^/]+\/run)?|flow-deliveries\/decide|label|members\/[^/]+)$/.test(c.req.path);
   if (jsonMutation && c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new HTTPException(415, {message:'Use application/json for this request.'});
   const origin = c.req.header('origin');
   if (jsonMutation && origin && origin !== new URL(c.req.url).origin) throw new HTTPException(403, {message:'Cross-origin mutations are not allowed.'});
@@ -860,10 +861,10 @@ async function requirePeopleAdmin(c: Context<{ Bindings: Env }>): Promise<Princi
   return principal;
 }
 
-mountInviteGuards(app, async c => {
- const principal=await requirePeopleAdmin(c),node=await nodeFor(c.req.raw,c.env);
- return projectedInviteRoles(INVITABLE_ROLE_KEYS,role=>hostFor(c.env).canAssign(node.tenantId,node.scopeId,principal,role));
-},async c => {
+/** The roles this person may give in this space: those an older space lacks are left out. */
+const offeredRoles = (env: Env, node: Node, principal: PrincipalId) =>
+  projectedInviteRoles(INVITABLE_ROLE_KEYS, (role) => hostFor(env).canAssign(node.tenantId, node.scopeId, principal, role));
+mountInviteGuards(app, async c => offeredRoles(c.env, await nodeFor(c.req.raw, c.env), await requirePeopleAdmin(c)),async c => {
  const node=await nodeFor(c.req.raw,c.env),subject=await(await providerFor(c.env,baseNode(c.req.raw,c.env))).resolve(c.req.raw.headers);
  return !!subject && !!await identityDo(c.env,node).existingBinding(node.scopeId,subject.sub);
 });
@@ -977,6 +978,26 @@ mountMemberRemoval(app, async (c,target) => {
       return ROLES.length;
     },
   }};
+});
+
+mountMembers(app, async (c) => {
+  const asking = await requirePeopleAdmin(c);
+  const node = await nodeFor(c.req.raw, c.env);
+  const host = hostFor(c.env);
+  const directory = identityDo(c.env, node);
+  return {
+    asking,
+    owner: await directory.getOwnerOfRecord(node.scopeId),
+    holders: () => host.listScopeRoleHolders(node.tenantId, node.scopeId),
+    bindings: () => directory.listMemberBindings(node.scopeId),
+    people: async () =>
+      (await (await host.getScope(asking, node.tenantId, node.scopeId)).invoke<{ people: { principal: string; name: string | null; email: string | null }[] }>('drive/list-people', {})).people,
+    offered: () => offeredRoles(c.env, node, asking),
+    change: (principal, from, to) =>
+      from
+        ? host.changeScopeRoleBounded(node.tenantId, node.scopeId, asking, principalId.parse(principal), from, to)
+        : host.assignScopeRoleBounded(node.tenantId, node.scopeId, asking, principalId.parse(principal), to),
+  };
 });
 
 /**

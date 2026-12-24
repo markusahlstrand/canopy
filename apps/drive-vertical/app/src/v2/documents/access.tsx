@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ROOT_FOLDER_ID as root, sharesByPerson, type Share, type PersonShare } from '../../api';
 import { useRead, reads, type Space } from '../data';
-import { Loading, ReadError, SidePanel } from '../ui';
+import { Loading, ReadError, SectionLink, SidePanel } from '../ui';
 import { useWrite } from './write';
 
 type Props = { space: Space; id: string; /** Told when an access write starts and settles. */ onBusy?: (busy: boolean) => void };
@@ -47,7 +47,10 @@ function SpaceAudience(props: Props & { inherited?: boolean }) {
           (access.data.canManage ? ' · You manage this space.' : ' · You can read this space.')}
       </p>
       <ReadError name="Space access" space={space} error={access.error} />
-      <p>Space roles also grant access. The full membership and each person’s role are unavailable here.</p>
+      <p>
+        Everyone in the space can see its folders.{' '}
+        {access.data?.canManage && <SectionLink href={'/settings/spaces/' + encodeURIComponent(space.site.slug)}>See who is in {space.site.name}</SectionLink>}
+      </p>
       <ReadError name="People" space={space} error={people.error} />
       {people.data && !people.error && (
         <details>
@@ -59,7 +62,6 @@ function SpaceAudience(props: Props & { inherited?: boolean }) {
         </details>
       )}
       <Grants {...props} people={people.error ? [] : (people.data?.people ?? [])} />
-      <a href={'/v1?site=' + encodeURIComponent(space.site.slug)}>Open {space.site.name} in v1 → People</a>
     </>
   );
 }

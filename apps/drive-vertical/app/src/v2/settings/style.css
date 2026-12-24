@@ -690,3 +690,143 @@
   display: grid;
   gap: 14px;
 }
+
+/* The people of a space, and the dialog that invites one. */
+.space-people {
+  padding: var(--wa-space-m);
+  .people-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+  ul {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    transition: opacity 0.15s;
+  }
+  li[data-busy] {
+    opacity: 0.5;
+  }
+  li + li {
+    border-top: 1px solid var(--wa-color-surface-border);
+  }
+  li > div {
+    flex: 1;
+    min-width: 0;
+  }
+  li strong {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+  li small {
+    display: block;
+    color: var(--wa-color-text-quiet);
+    overflow-wrap: anywhere;
+  }
+  .you {
+    margin-inline-start: 8px;
+    padding: 1px 7px;
+    border-radius: 99px;
+    background: var(--wa-color-neutral-fill-quiet);
+    color: var(--wa-color-text-quiet);
+    font-size: 0.78rem;
+    font-weight: 400;
+  }
+  .face {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--wa-color-brand-fill-quiet);
+    color: var(--wa-color-brand-on-quiet);
+    font-size: 0.82rem;
+    font-weight: 600;
+  }
+  .invited .face {
+    border: 1px dashed var(--wa-color-neutral-border-normal);
+    background: none;
+    color: var(--wa-color-text-quiet);
+  }
+  > ul > li > span.role:not(:has(*)) {
+    /* In line with the names on the buttons below it. */
+    padding-inline-end: 14px;
+  }
+  .role {
+    flex: none;
+    color: var(--wa-color-text-quiet);
+    font-size: 0.93rem;
+  }
+}
+.invite {
+  display: grid;
+  gap: 18px;
+  p {
+    margin: 0;
+  }
+  fieldset {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  legend {
+    padding: 0 0 6px;
+    font-weight: 500;
+  }
+  > label {
+    display: grid;
+    gap: 6px;
+    font-weight: 500;
+  }
+  small {
+    display: block;
+    color: var(--wa-color-text-quiet);
+    font-weight: 400;
+  }
+  :is(input[type='email'], input[type='text']) {
+    box-sizing: border-box;
+    flex: 1;
+    min-width: 0;
+    min-height: var(--canopy-touch);
+    padding: 6px 10px;
+    border: 1px solid var(--wa-color-surface-border);
+    border-radius: var(--wa-border-radius-m);
+    background: var(--wa-color-surface-default);
+    color: inherit;
+    font: inherit;
+  }
+  fieldset label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: var(--canopy-touch);
+    padding: 6px 10px;
+    border-radius: var(--wa-border-radius-m);
+    cursor: pointer;
+  }
+  fieldset label:is(:hover, :has(:checked)) {
+    background: var(--wa-color-neutral-fill-quiet);
+  }
+  input[type='radio'] {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--wa-color-brand-fill-loud);
+  }
+}
