@@ -3,3 +3,7 @@ packages:
   - "packages/connectors/*"
   - "apps/*"
   - "examples/plugins"
+
+# pdf.js draws on the browser's canvas; this one is for Node and ships a native binary.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"

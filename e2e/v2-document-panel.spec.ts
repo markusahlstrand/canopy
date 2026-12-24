@@ -323,17 +323,16 @@ test('a suggestion with several sources steps between them in Inbox', async ({ p
   await expect(link).toBeFocused();
 });
 
-test('a scanned PDF is shown in the panel, with the way to open it on its own', async ({ page }, info) => {
+test('a PDF is shown in the panel, with the way to keep it', async ({ page }, info) => {
   await mock(page);
   await page.goto('/memory/review?doc=scan&in=home&v=scan1');
   const pane = panel(page);
   await expect(pane.getByRole('heading', { name: 'Scanned letter.pdf' })).toBeVisible();
-  const viewer = pane.locator('object[type="application/pdf"]');
-  await expect(viewer).toHaveAttribute('data', /\/api\/files\/scan\/versions\/scan1\/content/);
+  const viewer = pane.getByRole('region', { name: 'Scanned letter.pdf' });
+  await expect(viewer.getByText(/^Synthetic scan\. Office at 7/)).toBeAttached();
   const box = (await viewer.boundingBox())!;
   expect(box.width).toBeGreaterThan(250);
   expect(box.height).toBeGreaterThan(300);
-  // The browser may have no PDF viewer of its own: then the way out is a link, not an empty box.
   await expect(pane.getByRole('link', { name: 'Download', exact: true })).toBeVisible();
   await page.waitForTimeout(500);
   if (process.env.V2_SHOTS) await shot(page, 'pdf', info);

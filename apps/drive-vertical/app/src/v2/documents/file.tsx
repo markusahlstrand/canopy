@@ -8,9 +8,11 @@ import { abilities } from './abilities';
 import { useChanges } from './changes';
 import { History } from './history';
 import { Preview } from './preview';
+import { Segments } from './segments';
 import './sections.css';
 
 export type { Props };
+export { Segments };
 export const SIDES = ['About', 'History'] as const;
 export type Side = (typeof SIDES)[number];
 
@@ -29,19 +31,6 @@ export function DownloadLink({ space, file, version }: Props) {
     <a className="icon-button" href={versionContentUrl(file.id, version.id, space.site.slug)} download={file.name} aria-label="Download" title="Download">
       <Download size={18} aria-hidden />
     </a>
-  );
-}
-
-/** A choice of a few, one of them on. */
-export function Segments<T extends string>({ of, on, onPick, label }: { of: readonly T[]; on: T; onPick: (one: T) => void; label: string }) {
-  return (
-    <div className="segments" role="group" aria-label={label}>
-      {of.map((one) => (
-        <button key={one} type="button" aria-pressed={one === on} onClick={() => onPick(one)}>
-          {one}
-        </button>
-      ))}
-    </div>
   );
 }
 

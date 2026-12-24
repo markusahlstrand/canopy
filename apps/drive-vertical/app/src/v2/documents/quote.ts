@@ -33,3 +33,9 @@ export function findQuote(text: string, quote?: string): readonly [number, numbe
   // The end is the end of the last character matched, which may be more than one code unit.
   return [at[start]!, last + String.fromCodePoint(text.codePointAt(last)!).length] as const;
 }
+
+/** The quote, and then its beginning and its end: the text a fact was read from may break elsewhere than the page's. */
+export function quoteTries(quote: string): string[] {
+  const words = quote.trim().split(/\s+/);
+  return words.length < 9 ? [words.join(' ')] : [words.join(' '), words.slice(0, 6).join(' '), words.slice(-6).join(' ')];
+}

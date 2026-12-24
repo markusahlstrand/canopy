@@ -1,0 +1,56 @@
+import { lazy, Suspense, type ComponentType } from 'react';
+import { viewerMatches } from '@canopy/core';
+import { editableTextMime } from '../../../../../src/editable-text';
+import { fetched } from '../../../updated';
+import { PageGuard } from '../../page-guard';
+import { Loading } from '../../ui';
+import { AudioViewer, CsvViewer, ImageViewer, TextViewer, VideoViewer } from './basic';
+import type { ViewerProps } from './types';
+
+export type { ViewerProps };
+
+/**
+ * A way to show a kind of file. Those here come with Canopy and run in its page. A viewer of one's own is to be
+ * one more of these: the same props, drawn by a frame that keeps its code away from the page.
+ */
+export type Viewer = {
+  id: string;
+  /** What it is called where one is chosen. */
+  title: string;
+  /** MIME types (`image/*`) and extensions (`.md`), as in a plugin's manifest. */
+  match: readonly string[];
+  /** For a kind that a list of types cannot tell. */
+  accepts?: (file: { name: string; mime: string }) => boolean;
+  view: ComponentType<ViewerProps>;
+};
+
+/** In the order they are asked: the first that takes the file shows it. The large ones are fetched when needed. */
+export const BUILT_IN: readonly Viewer[] = [
+  { id: 'pdf', title: 'PDF', match: ['application/pdf', '.pdf'], view: lazy(fetched(() => import('./pdf'))) },
+  { id: 'markdown', title: 'Markdown', match: ['text/markdown', '.md', '.markdown', '.mdx'], view: lazy(fetched(() => import('./markdown'))) },
+  { id: 'csv', title: 'Table', match: ['text/csv', '.csv'], view: CsvViewer },
+  { id: 'image', title: 'Picture', match: ['image/*'], view: ImageViewer },
+  { id: 'audio', title: 'Sound', match: ['audio/*'], view: AudioViewer },
+  // TypeScript's `.ts` is labelled as a video by many systems.
+  { id: 'text', title: 'Text', match: [], accepts: (file) => editableTextMime(file.mime, file.name), view: TextViewer },
+  { id: 'video', title: 'Video', match: ['video/*'], view: VideoViewer },
+];
+
+export function viewerFor(file: { name: string; mime: string }): Viewer | undefined {
+  const mime = file.mime.split(';')[0]!.trim().toLowerCase();
+  const ext = file.name.includes('.') ? file.name.split('.').pop() : undefined;
+  return BUILT_IN.find((viewer) => viewerMatches([...viewer.match], { mime, ext }) || viewer.accepts?.({ name: file.name, mime }));
+}
+
+/** The viewer, kept to its own box: one that cannot be fetched or that breaks leaves the rest of the document alone. */
+export function View({ viewer, ...props }: ViewerProps & { viewer: Viewer }) {
+  const Shown = viewer.view;
+  const waiting = <Loading as="fill">Loading preview…</Loading>;
+  return (
+    <PageGuard what="document" auto={false} resetKey={props.url} waiting={waiting}>
+      <Suspense fallback={waiting}>
+        <Shown {...props} />
+      </Suspense>
+    </PageGuard>
+  );
+}
