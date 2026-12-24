@@ -155,13 +155,16 @@ export async function hiddenFolders(ctx: OperationContext): Promise<HiddenFolder
 /**
  * A condition on a folder path column, true for a row neither at nor below any hidden
  * folder, compared as `pathAtOrBelow` does. With nothing hidden it is `1`, so a query asks
- * nothing more than before.
+ * nothing more than before. The folders go in as one JSON array of ids, however many there are:
+ * a Durable Object takes 100 bound parameters in a query. Their paths are read from the table.
  */
 export function outside(hidden: readonly HiddenFolder[], pathColumn: string): { sql: string; params: string[] } {
   if (!hidden.length) return { sql: '1', params: [] };
   return {
-    sql: hidden.map(() => `NOT ${pathAtOrBelow(pathColumn, '?')}`).join(' AND '),
-    params: hidden.flatMap(({ path }) => [path, path, path]),
+    // The inner select gives out one name only, so `pathColumn` is the caller's even when it is a bare `path`.
+    sql: `NOT EXISTS (SELECT 1 FROM (SELECT path AS hidden_path FROM drive_folders WHERE id IN (SELECT value FROM json_each(?)))
+      WHERE ${pathAtOrBelow(pathColumn, 'hidden_path')})`,
+    params: [JSON.stringify(hidden.map(({ id }) => id))],
   };
 }
 

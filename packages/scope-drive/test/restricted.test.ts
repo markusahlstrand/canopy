@@ -584,6 +584,12 @@ describe('every operation, aimed at a restricted folder', () => {
       db().prepare('SELECT * FROM graph_entities WHERE id = ?').all(derived.person),
       db().prepare('SELECT * FROM graph_removals').all(), db().prepare('SELECT * FROM drive_contacts WHERE id = ?').all(derived.person),
     ]);
+    // Many restricted folders: a query that binds something for each one is over the 100 parameters a
+    // Durable Object takes, and the adapter here refuses it in the same way.
+    const many = await owner.invoke<Folder>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Many' });
+    for (let i = 0; i < 40; i++) await owner.invoke('drive/create-folder', { parentId: many.id, name: `Kassaskrin ${i}` });
+    db().prepare('UPDATE drive_folders SET restricted = 1 WHERE parent_id = ?').run(many.id);
+    secrets.push('Kassaskrin');
     const before = hiddenState();
     const failures: string[] = [];
     for (const [op, inputs] of Object.entries(PROBES) as [Op, (t: Targets) => object[]][]) {
@@ -597,6 +603,8 @@ describe('every operation, aimed at a restricted folder', () => {
             const e = error as { name?: string; code?: string; message?: string };
             if (e.name === 'ZodError') { failures.push(`${where}: the probe's input is not valid: ${e.message}`); continue; }
             if (e.code === 'not_found') continue;
+            // A refusal has a code. Anything else is a crash, and proves nothing about what is hidden.
+            if (!e.code) { failures.push(`${where}: failed: ${e.message}`); continue; }
             text = JSON.stringify({ message: e.message, ...(error as object) });
           }
           for (const secret of secrets) if (text.includes(secret)) failures.push(`${where}: gave away ${secret}`);

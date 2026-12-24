@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { driveOperations } from '../spec/model.js';
-import { isHidden, OPERATION_ACCESS, outside, type HiddenFolder } from '../src/access.js';
+import { isHidden, OPERATION_ACCESS, filesOutside, outside, type HiddenFolder } from '../src/access.js';
 
 const SRC = join(import.meta.dirname, '..', 'src');
 
@@ -44,12 +44,13 @@ describe('the drive keys are asked only through access.ts', () => {
 
 describe('outside: rows at or below a hidden folder stay out', () => {
   const db = new DatabaseSync(':memory:');
-  db.exec('CREATE TABLE folders (path TEXT)');
+  db.exec('CREATE TABLE drive_folders (id TEXT PRIMARY KEY, path TEXT)');
   const paths = ['', 'Bank', 'Bank/2026', 'Bank/2026/Q1', 'Banking', 'Bank 2', 'a%b', 'a%b/x', 'aXb', 'a_b', 'a_b/y', 'acb'];
-  for (const path of paths) db.prepare('INSERT INTO folders (path) VALUES (?)').run(path);
+  for (const path of paths) db.prepare('INSERT INTO drive_folders (id, path) VALUES (?, ?)').run(`id:${path}`, path);
+  const folder = (path: string): HiddenFolder => ({ id: `id:${path}`, path });
   const kept = (hidden: HiddenFolder[]) => {
     const away = outside(hidden, 'path');
-    return (db.prepare(`SELECT path FROM folders WHERE ${away.sql} ORDER BY path`).all(...away.params) as { path: string }[]).map((r) => r.path);
+    return (db.prepare(`SELECT path FROM drive_folders WHERE ${away.sql} ORDER BY path`).all(...away.params) as { path: string }[]).map((r) => r.path);
   };
 
   it('asks nothing when nothing is hidden', () => {
@@ -58,15 +59,22 @@ describe('outside: rows at or below a hidden folder stay out', () => {
   });
 
   it('drops the folder and everything below it, not a sibling that shares its first letters', () => {
-    expect(kept([{ id: 'b', path: 'Bank' }])).toEqual(['', 'Bank 2', 'Banking', 'a%b', 'a%b/x', 'aXb', 'a_b', 'a_b/y', 'acb'].sort());
+    expect(kept([folder('Bank')])).toEqual(['', 'Bank 2', 'Banking', 'a%b', 'a%b/x', 'aXb', 'a_b', 'a_b/y', 'acb'].sort());
   });
 
   it('takes % and _ in a name as themselves', () => {
-    expect(kept([{ id: 'p', path: 'a%b' }, { id: 'u', path: 'a_b' }])).toEqual(['', 'Bank', 'Bank 2', 'Bank/2026', 'Bank/2026/Q1', 'Banking', 'aXb', 'acb'].sort());
+    expect(kept([folder('a%b'), folder('a_b')])).toEqual(['', 'Bank', 'Bank 2', 'Bank/2026', 'Bank/2026/Q1', 'Banking', 'aXb', 'acb'].sort());
+  });
+
+  it('binds one parameter, however many folders are hidden', () => {
+    const many = Array.from({ length: 500 }, (_, i) => folder(`Folder ${i}`));
+    expect(outside(many, 'path').params).toHaveLength(1);
+    expect(filesOutside(many, 'file_id').params).toHaveLength(1);
+    expect(kept([...many, folder('Bank')])).toEqual(kept([folder('Bank')]));
   });
 
   it('agrees with isHidden on every path', () => {
-    const hidden = [{ id: 'q', path: 'Bank/2026' }, { id: 'p', path: 'a%b' }];
+    const hidden = [folder('Bank/2026'), folder('a%b')];
     expect(kept(hidden)).toEqual(paths.filter((p) => !isHidden(hidden, p)).sort());
   });
 });
