@@ -47,6 +47,7 @@ function Following({ space }: { space: Space }) {
   const [weighed, weigh] = useState(false);
   const none = sources.data && !sources.data.sources.some((s) => s.provider === FEED && (s.state === 'active' || s.threads > 0));
   if (none) return <NoFeeds />;
+  const erased = new Set(sources.data?.sources.filter((s) => s.erased_at).map((s) => s.id));
   return (
     <div className="feeds-two">
       <section aria-label="Articles">
@@ -60,7 +61,7 @@ function Following({ space }: { space: Space }) {
             <SlidersHorizontal size={19} aria-hidden />
           </button>
         </div>
-        <Articles key={show} space={space} show={show} weighed={weighed} onAgain={() => weigh(false)} />
+        <Articles key={show} space={space} show={show} weighed={weighed} erased={erased} onAgain={() => weigh(false)} />
       </section>
       <aside aria-labelledby="feeds-more-of">
         <h2 id="feeds-more-of">What you see more of</h2>
@@ -77,11 +78,12 @@ function Following({ space }: { space: Space }) {
   );
 }
 
-function Articles({ space, show, weighed, onAgain }: { space: Space; show: Show; /** Something is weighed differently since the list was read. */ weighed: boolean; onAgain: () => void }) {
+function Articles({ space, show, weighed, onAgain, erased }: { space: Space; show: Show; /** Feeds whose articles were taken away since. */ erased: ReadonlySet<string>; /** Something is weighed differently since the list was read. */ weighed: boolean; onAgain: () => void }) {
   const { entries, next, error, loading, fresh, more, retry, restart, change } = usePages(space, show);
   const [open, setOpen] = useState<string | null>(null);
   const [asking, setAsking] = useState<string[]>([]);
   const { error: failed, save } = useSave(space);
+  const downs = useRef(new Map<string, Promise<boolean>>());
   const vote = async (t: Article, vote: 'up' | 'down' | null, about?: 'channel' | 'sender' | 'thread') => {
     const saved = await save(t.id, (api) => api.voteMessageThread({ threadId: t.id, vote, ...(about ? { about } : {}) }));
     if (saved) change(t.id, { vote });
@@ -96,7 +98,9 @@ function Articles({ space, show, weighed, onAgain }: { space: Space; show: Show;
     if (t.vote === 'down') return void vote(t, null);
     setAsking((all) => [...all, t.id]);
     // Just this one until they say more, as on My Day.
-    if (!(await vote(t, 'down', 'thread'))) settle(t.id);
+    const saved = vote(t, 'down', 'thread');
+    downs.current.set(t.id, saved);
+    if (!(await saved)) settle(t.id);
   }
   return (
     <>
@@ -108,7 +112,7 @@ function Articles({ space, show, weighed, onAgain }: { space: Space; show: Show;
         </div>
       )}
       {failed && <p role="alert">{failed}</p>}
-      {entries?.map((t) =>
+      {entries?.filter((t) => !erased.has(t.source_id)).map((t) =>
         asking.includes(t.id) ? (
           <LessOf
             key={t.id}
@@ -116,7 +120,8 @@ function Articles({ space, show, weighed, onAgain }: { space: Space; show: Show;
             channel={t.channel.name}
             sender={t.latest?.sender_name}
             onLess={async (about) => (await vote(t, 'down', about)) && settle(t.id, true)}
-            onJust={() => settle(t.id, true)}
+            // It goes once that is saved: answered sooner than that, and refused, it is still there.
+            onJust={async () => (await downs.current.get(t.id)) && settle(t.id, true)}
             onUndo={async () => (await vote(t, null)) && settle(t.id)}
           />
         ) : (

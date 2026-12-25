@@ -282,6 +282,44 @@ describe('reading on', () => {
     await expect(w.maya.invoke('drive/relevant-threads', { after: 'nonsense' })).rejects.toThrow('Invalid page cursor');
   });
 
+  it('goes on as it was ranked when it began, whatever is weighed on the way', async () => {
+    const w = await feed();
+    await w.land('fd', Array.from({ length: 21 }, (_, i) => article(i, i + 1)).flat());
+    const first = await w.maya.invoke<Page>('drive/relevant-threads', { provider: 'canopy.feed', limit: 20 });
+    await w.vote(first.worth[0]!.id, 'up');
+    const second = await w.maya.invoke<Page>('drive/relevant-threads', { provider: 'canopy.feed', limit: 20, after: first.next! });
+    expect(second.worth.map((t) => t.title)).toEqual(['Article 20']);
+    // Begun again, it is ranked anew.
+    expect((await w.maya.invoke<Page>('drive/relevant-threads', { provider: 'canopy.feed', limit: 1 })).worth[0]!.why).toBe('more-channel');
+  });
+
+  it('finishes a week with more than it takes up at once before it goes to the one before', async () => {
+    const w = await feed();
+    await w.land('fd', [{ change: 'channel', externalId: 'loud', kind: 'channel', name: 'Loud', visibility: 'public', audience: 'public-channel' }]);
+    const many = Array.from({ length: 400 }, (_, i) => article(i, 48 + i / 1000)).flat();
+    for (let i = 0; i < many.length; i += 100) await w.land('fd', many.slice(i, i + 100));
+    await w.land('fd', [...article(400, 72), ...article(401, 8 * 24).map((c) => ({ ...c, channel: 'loud' }) as MessageChange)]);
+    await w.maya.invoke('drive/set-relevance-weight', { kind: 'channel', key: 'canopy.feed|loud', weight: 3 });
+    const seen: string[] = [];
+    let after: string | null = null;
+    do {
+      const page: Page = await w.maya.invoke<Page>('drive/relevant-threads', { provider: 'canopy.feed', limit: 20, ...(after ? { after } : {}) });
+      seen.push(...page.worth.map((t) => t.title!));
+      after = page.next;
+    } while (after && seen.length < 500);
+    expect(new Set(seen).size).toBe(402);
+    expect(seen.slice(-2)).toEqual(['Article 400', 'Article 401']);
+  });
+
+  it('forgets the picture with the rest when the source is erased', async () => {
+    const w = await feed();
+    await w.land('fd', article(1, 1, 'https://cdn.example/1.jpg'));
+    const { sources } = await w.maya.invoke<{ sources: { id: string; provider: string }[] }>('drive/message-sources', {});
+    const [held] = (await w.maya.invoke<{ entries: { id: string }[] }>('drive/list-message-threads', { provider: 'canopy.feed' })).entries;
+    await w.maya.invoke('drive/remove-message-source', { sourceId: sources.find((s) => s.provider === 'canopy.feed')!.id });
+    expect(await w.maya.invoke('drive/get-message-thread', { threadId: held!.id })).toMatchObject({ title: null, image: null });
+  });
+
   it('keeps the address of a picture, changes it with the article, and takes only one over https', async () => {
     const w = await feed();
     const picture = async () => (await w.maya.invoke<{ entries: { image: string | null; vote: string | null; id: string }[] }>('drive/list-message-threads', { provider: 'canopy.feed' })).entries[0]!;

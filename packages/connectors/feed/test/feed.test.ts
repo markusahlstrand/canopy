@@ -36,6 +36,10 @@ describe('reading a feed', () => {
     // In its text: past what counts readers, and against the feed's own address.
     expect(image('<description>&lt;img src="https://count.example/p.gif" width="1" height="1"&gt;&lt;img alt="a" src="/pics/1.jpg"&gt; Words</description>')).toBe('https://garden.example/pics/1.jpg');
     expect(image('<content:encoded><![CDATA[<figure><img src="https://cdn.example/c.webp"></figure>]]></content:encoded>')).toBe('https://cdn.example/c.webp');
+    expect(image('<description><![CDATA[<img width=600 src=/photo.jpg>]]></description>')).toBe('https://garden.example/photo.jpg');
+    // One too long to keep once it is over https is left out, and does not stop the feed.
+    expect(image(`<enclosure url="http://cdn.example/${'a'.repeat(2000 - 'http://cdn.example/'.length)}" type="image/png"/>`)).toBeNull();
+    expect(image(`<content>${'<b/>'.repeat(150_000)}<img src="/last.jpg"/></content>`)).toBe('https://garden.example/last.jpg');
     expect(image('<description>&lt;img src="data:image/gif;base64,R0"&gt;&lt;img src="javascript:x"&gt;</description>')).toBeNull();
   });
 

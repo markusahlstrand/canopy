@@ -37,7 +37,7 @@ export const relevantThreadsInput = z.object({
   /** Only what came from one kind of source: the articles of feeds. */
   provider: messageProvider.optional(),
   /** The `next` of the page before. What needs the person and what was held back are on the first page only. */
-  after: z.string().max(300).optional(),
+  after: z.string().max(8000).optional(),
   /** How many are worth knowing, at most. What needs the person is never cut to fit. */
   limit: z.number().int().min(1).max(20).optional(),
   /** How many of the held-back ones to answer with. They are always counted. */

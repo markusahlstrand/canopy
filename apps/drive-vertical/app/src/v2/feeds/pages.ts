@@ -32,6 +32,8 @@ export function usePages(space: Space, show: Show) {
   /** Null when there is no more, undefined before the first answer. */
   const [next, setNext] = useState<string | null>();
   const [error, setError] = useState('');
+  /** Where the reading that failed began, undefined for the top. */
+  const failed = useRef<string>(undefined);
   const [loading, setLoading] = useState(false);
   const [fresh, setFresh] = useState(false);
   /** Counts the times the list was started over: an answer to an earlier one is dropped. */
@@ -54,7 +56,9 @@ export function usePages(space: Space, show: Show) {
         setNext(page.next);
         if (!after) setFresh(false);
       } catch (e) {
-        if (mine === round.current) setError(reason(e));
+        if (mine !== round.current) return;
+        failed.current = after;
+        setError(reason(e));
       } finally {
         if (mine === round.current) {
           busy.current = false;
@@ -93,8 +97,8 @@ export function usePages(space: Space, show: Show) {
   return {
     entries, next, error, loading, fresh,
     more: () => next && void read(next),
-    /** Reads again: from the top, or on from where it failed. */
-    retry: () => void read(entries && next ? next : undefined),
+    /** Reads again what failed. */
+    retry: () => void read(failed.current),
     restart: () => {
       scrollTo({ top: 0 });
       void read();

@@ -259,7 +259,7 @@ class AppShell extends LitElement {
   override connectedCallback() {
     super.connectedCallback();
     // The frame shown while Canopy opens gives way to the real one: a drawer opened in it stays open.
-    if (performance.now() - leftOpen < 100) this.model.toggle();
+    if (performance.now() - leftOpen < 100) this.open();
     leftOpen = -Infinity;
     this.wide.addEventListener('change', this.onWide);
     document.addEventListener('keydown', this.onKey);

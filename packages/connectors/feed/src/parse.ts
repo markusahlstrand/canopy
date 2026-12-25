@@ -50,8 +50,7 @@ const tiny = (width: number | null, height: number | null) => (width !== null &&
 
 /** An address a page over https can show. */
 function picture(raw: string | undefined, base: string): string | null {
-  const url = address(raw, base);
-  return url && url.replace(/^http:/, 'https:');
+  return address(address(raw, base)?.replace(/^http:/, 'https:'), base);
 }
 const isImage = (n: XmlNode) => {
   const said = `${n.attrs.medium ?? ''} ${n.attrs.type ?? ''}`.trim();
@@ -80,7 +79,11 @@ function imageOf(n: XmlNode, base: string): string | null {
 }
 function elements(n: XmlNode, name: string): XmlNode[] {
   const found: XmlNode[] = [], left = [n];
-  for (let next = left.shift(); next; next = left.shift()) { if (next.name === name) found.push(next); left.unshift(...next.children); }
+  // Last in, first out, so each node's children go in backwards to come out in the order they stand.
+  for (let next = left.pop(); next; next = left.pop()) {
+    if (next.name === name) found.push(next);
+    for (let i = next.children.length - 1; i >= 0; i--) left.push(next.children[i]!);
+  }
   return found;
 }
 

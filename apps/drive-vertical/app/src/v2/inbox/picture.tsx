@@ -19,7 +19,7 @@ export function Picture({ of }: { of: string | null | undefined }) {
         decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setBroken(of)}
-        onLoad={(e) => e.currentTarget.naturalWidth < SMALLEST && setBroken(of)}
+        onLoad={({ currentTarget: { naturalWidth: w, naturalHeight: h } }) => Math.min(w, h) < SMALLEST && setBroken(of)}
       />
     </span>
   );

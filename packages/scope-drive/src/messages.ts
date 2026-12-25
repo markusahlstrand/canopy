@@ -219,7 +219,7 @@ function siblingsOf(ctx: OperationContext, source: Source, repoId: string): Sour
 
 /** Erase a thread the source deleted, keeping that it was there. */
 function tombstoneThread(ctx: OperationContext, threadId: string, at: string): void {
-  ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, deleted_at = ? WHERE id = ?', [at, threadId]);
+  ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, image = NULL, deleted_at = ? WHERE id = ?', [at, threadId]);
   tombstoneMessages(ctx, 'thread_id = ?', [threadId], at);
 }
 
@@ -415,7 +415,7 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const sibling = siblingsOf(ctx, source, change.externalId)[0];
       if (sibling) handOver(ctx, source, sibling, change.externalId);
       ctx.sql.exec(`UPDATE drive_message_channels SET state = 'revoked', url = NULL, updated_at = ? WHERE id = ?`, [now, held.id]);
-      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id = ?', [held.id]);
+      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, image = NULL WHERE channel_id = ?', [held.id]);
       tombstoneMessages(ctx, 'thread_id IN (SELECT id FROM drive_message_threads WHERE channel_id = ?)', [held.id], now);
       return true;
     }
@@ -590,7 +590,7 @@ export const messageHandlers = {
     }
     if (!input.keep && !source.erased_at) {
       tombstoneMessages(ctx, 'source_id = ?', [source.id], now);
-      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)', [source.id]);
+      ctx.sql.exec('UPDATE drive_message_threads SET title = NULL, url = NULL, image = NULL WHERE channel_id IN (SELECT id FROM drive_message_channels WHERE source_id = ?)', [source.id]);
       ctx.sql.exec('UPDATE drive_message_channels SET name = NULL, url = NULL, updated_at = ? WHERE source_id = ?', [now, source.id]);
       // The account's name and the person's name there go too; the ids stay, so a reconnect can be matched.
       ctx.sql.exec('UPDATE drive_message_sources SET erased_at = ?, account_label = NULL, receiver_name = NULL WHERE id = ?', [now, source.id]);

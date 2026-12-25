@@ -144,7 +144,7 @@ test('an article opens with its picture, and a thumb says more or less without m
 });
 
 test('what is seen more of holds the feeds only, and the list changes when asked', async ({ page }, info) => {
-  await world(page);
+  const state = await world(page);
   await page.goto('/feeds');
   await expect(articles(page)).toHaveCount(20);
   const tune = page.getByRole('button', { name: 'What you see more of' });
@@ -157,7 +157,12 @@ test('what is seen more of holds the feeds only, and the list changes when asked
   await shot(page, 'feeds-weights', info.project.name);
   if (inPanel) await weights.getByRole('button', { name: 'Close' }).click();
   await expect(articles(page).first()).toContainText('Garden Weekly');
+  // Begun again and failed: what is tried again is that, not the rest of the old list.
+  state.fail = 'you:0';
   await page.getByRole('button', { name: 'Show with your changes' }).click();
+  await expect(page.getByRole('alert')).toContainText('Synthetic failure');
+  state.fail = '';
+  await page.getByRole('button', { name: 'Try again' }).click();
   await expect(articles(page).first()).toContainText('Harbour Post');
   await expect(page.getByRole('button', { name: 'Show with your changes' })).toHaveCount(0);
 });
