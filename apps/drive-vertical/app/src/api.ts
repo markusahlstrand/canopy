@@ -516,7 +516,7 @@ export const retrySourceSend = (fileId: string) => call(`/files/${encodeURICompo
 export type {
   FlowCondition, FlowDelivery, FlowEdge, FlowGraph, FlowNode, FlowNodeType, StoredFlow, DeliveryState, GraphProblem,
 } from '@canopy/scope-drive/spec/model';
-export type { DecisionResult, DeliveryDecision, DeliveryDetail, DeliveryView, FlowFolder, FlowList, FlowSave, FlowSpace, FlowView } from '../../src/flow-contract';
+export type { DecisionResult, DeliveryDecision, DeliveryDetail, DeliveryView, FlowList, FlowSave, FlowSpace, FlowView } from '../../src/flow-contract';
 
 // Flows belong to the install, not to the space this tab is in: these routes ignore the selected space.
 
@@ -567,8 +567,7 @@ export const listSharedFolders = () => call<{ folders: SharedFolder[] }>('/share
  * not read — the worker refuses indistinguishably on purpose, so a path cannot be used
  * to probe the tree one guess at a time.
  */
-export const getFolder = (folderId: string, selectedSite = site) =>
-  call<DriveFolder & { canManage: boolean }>(`/folders/${encodeURIComponent(folderId)}/metadata`, undefined, selectedSite);
+export const getFolder = (folderId: string) => call<DriveFolder & { canManage: boolean }>(`/folders/${encodeURIComponent(folderId)}/metadata`);
 
 export const folderByPath = (path: string) =>
   call<DriveFolder | null>(`/folders/by-path?path=${encodeURIComponent(path)}`);

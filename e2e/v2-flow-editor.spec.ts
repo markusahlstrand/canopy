@@ -211,8 +211,17 @@ test('a check for a chosen folder says where it is now, and when it is gone', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
   // Gone and not theirs to see are answered alike, and neither names a folder.
+  // Only a connected source deletes folders, so both answers are made here.
   await page.route(`**/api/folders/${bank}/metadata`, (route) => route.fulfill({ status: 404, json: { detail: 'folder not found' } }));
-  await page.reload();
+  await page.route('**/api/flows', async (route) => {
+    const response = await route.fetch();
+    const list = (await response.json()) as { flows: { folders: { space: string; folderId: string }[] }[] };
+    expect(list.flows[0]!.folders).toEqual([{ space: slug, folderId: bank, state: 'found', path: 'Statements' }]);
+    await route.fulfill({ response, json: { ...list, flows: list.flows.map((f) => ({ ...f, folders: [{ space: slug, folderId: bank, state: 'missing' }] })) } });
+  });
+  await page.goto('/flows');
+  await expect(page.getByText('A folder this flow looks for is gone, or you can’t see it.')).toBeVisible();
+  await page.getByRole('link', { name: 'Edit Mark what comes' }).click();
   await expect(check).toContainText('Is it in a folder that is gone, or that you can’t see?');
   await check.getByRole('button', { expanded: false }).click();
   await expect(check.getByRole('alert')).toContainText('This folder is gone, or you can’t see it.');
