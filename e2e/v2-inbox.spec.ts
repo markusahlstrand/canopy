@@ -219,7 +219,7 @@ test('a local flow decided in Inbox clears in My Day', async ({ page }) => {
   await v2Menu(page);
   await page.getByRole('link', { name: 'Inbox', exact: true }).click();
   // A phone has the list first, and what waits a step in.
-  if (page.viewportSize()!.width <= 940) await page.getByText('Waiting for you').click();
+  if (page.viewportSize()!.width <= 940) await page.getByText('Waiting for you').first().click();
   const row = page.locator('.inbox .row').filter({ has: page.getByRole('link', { name }) });
   await row.locator('wa-checkbox').click();
   await page.getByRole('button', { name: 'Approve selected (1)' }).click();
