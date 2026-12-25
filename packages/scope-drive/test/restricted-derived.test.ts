@@ -299,6 +299,43 @@ describe('what an entity is called', () => {
     }
   });
 
+  it('cannot be found by asking for the list from a name on, or from an entity', async () => {
+    const from = async (reader: Reader, key: string, id = '') => (await listed(reader, { cursor: JSON.stringify(['Organization', key, id, 0]) })).entities.map((e) => e.entity.id);
+    const hidden = db().prepare("SELECT name_key FROM graph_entities WHERE id = ?").get(hiddenFirst) as { name_key: string };
+    for (const reader of without) {
+      const all = await from(reader, '');
+      expect(all).toContain(hiddenFirst);
+      // Just before its name, just after it, and far from it: the same answer.
+      for (const key of ['a', hidden.name_key.slice(0, -1), `${hidden.name_key}a`, 'zzzz']) expect(await from(reader, key), key).toEqual(all);
+      // A cursor from when nothing was hidden from them names its place by name: the type starts over, and no one is skipped.
+      expect(await from(reader, hidden.name_key, 'zzzz')).toEqual(all);
+      // Each page is still in order of the names they may read, with the unnamed last.
+      const names = (await listed(reader)).entities.filter((e) => e.entity.type === 'Organization').map((e) => e.entity.name);
+      const named = names.filter((name) => !name.startsWith('Unnamed'));
+      expect(named.length).toBeGreaterThan(1);
+      expect(names.slice(0, named.length)).toEqual([...named].sort((x, y) => x.localeCompare(y)));
+      // An entity known only from hidden files answers as an id nobody has.
+      const nobody = entityId('Zerafina Quill');
+      expect(await from(reader, '', nobody)).toEqual(await from(reader, '', nobody.slice(0, -1) + (nobody.endsWith('0') ? '1' : '0')));
+    }
+  });
+
+  it('a list goes on from where it was when the entity it stopped at is renamed or gone', async () => {
+    for (const reader of without) {
+      const all = (await listed(reader)).entities.map((e) => e.entity.id);
+      for (const change of ["UPDATE graph_entities SET name_key = 'zzzz' WHERE id = ?", `UPDATE graph_entities SET merged_into = '${all.at(-1)}' WHERE id = ?`]) {
+        const first = await listed(reader, { limit: 1 });
+        const at = first.entities[0]!.entity.id;
+        const was = db().prepare('SELECT name_key, merged_into FROM graph_entities WHERE id = ?').get(at) as { name_key: string; merged_into: string | null };
+        db().prepare(change).run(at);
+        try {
+          const rest = await listed(reader, { cursor: first.nextCursor });
+          expect([at, ...rest.entities.map((e) => e.entity.id)].sort()).toEqual([...all].sort());
+        } finally { db().prepare('UPDATE graph_entities SET name_key = ?, merged_into = ? WHERE id = ?').run(was.name_key, was.merged_into, at); }
+      }
+    }
+  });
+
   it('is not in what a merge says, nor is what differs only in a hidden file', async () => {
     // Two companies whose numbers differ, one of the numbers read only from a hidden file.
     const a = await write(open, 'a.txt', 'Rowan Group'), b = await write(open, 'b.txt', 'Rowan Lund'), hidden = await write(bank, 'h.txt', 'Rowan Lund');

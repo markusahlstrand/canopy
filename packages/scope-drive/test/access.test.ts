@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { driveOperations } from '../spec/model.js';
-import { isHidden, OPERATION_ACCESS, filesOutside, outside, type HiddenFolder } from '../src/access.js';
+import { fileRef, isHidden, OPERATION_ACCESS, filesOutside, outside, reader, type HiddenFolder } from '../src/access.js';
 
 const SRC = join(import.meta.dirname, '..', 'src');
 
@@ -76,5 +76,17 @@ describe('outside: rows at or below a hidden folder stay out', () => {
   it('agrees with isHidden on every path', () => {
     const hidden = [folder('Bank/2026'), folder('a%b')];
     expect(kept(hidden)).toEqual(paths.filter((p) => !isHidden(hidden, p)).sort());
+  });
+});
+
+describe('reader: what the caller may read, asked once', () => {
+  it('is one check for one file, however many ask before it is answered', async () => {
+    let checks = 0;
+    const ctx = { check: async () => { checks++; return { allowed: false }; } } as unknown as Parameters<typeof reader>[0];
+    const may = reader(ctx);
+    expect(await Promise.all(Array.from({ length: 50 }, () => may(fileRef('one'))))).toEqual(Array(50).fill(false));
+    expect(checks).toBe(1);
+    await may(fileRef('other'));
+    expect(checks).toBe(2);
   });
 });

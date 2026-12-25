@@ -93,14 +93,12 @@ export function fileReader(ctx: OperationContext): (fileId: string) => Promise<b
 
 /** Whether the caller may read an entity, asked once per entity per call. Unlike `fileReader`, a trashed file still counts. */
 export function reader(ctx: OperationContext): (entity: EntityRef) => Promise<boolean> {
-  const known = new Map<string, boolean>();
-  return async (entity) => {
+  // The answer being waited for, so asking about one file many times at once is one check.
+  const known = new Map<string, Promise<boolean>>();
+  return (entity) => {
     const key = `${entity.entityType}:${entity.entityId}`;
     let ok = known.get(key);
-    if (ok === undefined) {
-      ok = (await driveCheck(ctx, DRIVE_PERM.read, entity)).allowed;
-      known.set(key, ok);
-    }
+    if (!ok) known.set(key, ok = driveCheck(ctx, DRIVE_PERM.read, entity).then((r) => r.allowed));
     return ok;
   };
 }

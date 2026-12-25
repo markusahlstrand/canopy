@@ -1950,19 +1950,24 @@ export const graphHandlers = {
     };
     const readable = readability(ctx);
     const names = entityNames(ctx, readable);
-    const [type, given, after, skipped] = entityCursor(input.cursor);
-    // A cursor without the name's key was cut at an entity whose name this caller may not read.
-    const key = given || !after ? given : ctx.sql.query<{ name_key: string }>('SELECT name_key FROM graph_entities WHERE id = ?', [after])[0]?.name_key;
-    if (key === undefined) throw substratError('validation_failed', 'Invalid list cursor');
-    const away = filesOutside(await hiddenFolders(ctx), 'file_id');
+    const hidden = await hiddenFolders(ctx);
+    const away = filesOutside(hidden, 'file_id');
+    // Cut by name, a list tells where a name it withholds stands: a cursor may hold any name, so asking
+    // often enough would spell it out. When something is hidden from the caller it is cut by id instead,
+    // which says nothing and never changes, and only each page is in order of the names they may read.
+    const byName = !hidden.length;
+    const order = byName ? 'e.name_key' : "''";
+    const [type, given, at, passed] = entityCursor(input.cursor);
+    // A cursor cut by name has no place in the other order: its type starts over, so nothing is left out.
+    const [key, after, skipped] = byName || !given ? [given, at, passed] : ['', '', 0];
     const scan = 5000;
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(
       `SELECT e.*, x.file_id FROM graph_entities e JOIN (
           SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND ${visibleClaim} AND ${away.sql}
           UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND ${visibleClaim} AND ${away.sql}
         ) x ON x.entity_id = e.id
-        WHERE e.merged_into IS NULL AND (e.type, e.name_key, e.id) > (?, ?, ?)
-        ORDER BY e.type, e.name_key, e.id, x.file_id LIMIT ? OFFSET ?`, [...away.params, ...away.params, type, key, after, scan + 1, skipped * scan],
+        WHERE e.merged_into IS NULL AND (e.type, ${order}, e.id) > (?, ?, ?)
+        ORDER BY e.type, ${order}, e.id, x.file_id LIMIT ? OFFSET ?`, [...away.params, ...away.params, type, key, after, scan + 1, skipped * scan],
     );
     const scanCut = rows.length > scan;
     if (scanCut) {
@@ -1990,7 +1995,7 @@ export const graphHandlers = {
     }
     const last = limited ? selected.at(-1)?.row : [...found.values()].at(-1)?.row;
     const nextCursor = limited || scanCut
-      ? JSON.stringify(last ? [last.type, await names.readableName(last) === null ? '' : last.name_key, last.id, 0] : [type, given, after, skipped + 1]) : undefined;
+      ? JSON.stringify(last ? [last.type, byName ? last.name_key : '', last.id, 0] : [type, key, after, skipped + 1]) : undefined;
     // Count automatic appearances only after readable evidence qualifies the entity.
     const mentions = ctx.sql.query<{ entity_id: string; file_id: string }>(
       `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
@@ -1999,10 +2004,11 @@ export const graphHandlers = {
           AND f.state = 'live'`, [JSON.stringify(selected.map(({ row }) => row.id))],
     );
     for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
-    // Listed by name, so where one without a readable name stands would hint at it: those go last.
+    if (!byName) selected.sort(({ row: a }, { row: b }) => a.type.localeCompare(b.type) || (a.name_key < b.name_key ? -1 : a.name_key > b.name_key ? 1 : 0));
+    // Where one without a readable name stands would hint at it: those go last, by id.
     const unnamed = new Set<EntityRow>();
     for (const { row } of selected) if (await names.readableName(row) === null) unnamed.add(row);
-    const ordered = [...selected.filter(({ row }) => !unnamed.has(row)), ...selected.filter(({ row }) => unnamed.has(row))];
+    const ordered = [...selected.filter(({ row }) => !unnamed.has(row)), ...selected.filter(({ row }) => unnamed.has(row)).sort((a, b) => (a.row.id < b.row.id ? -1 : 1))];
     const entities = await Promise.all(ordered.map(async ({ row, files }) => ({ entity: await names.entityOf(row), documents: files.size })));
     return { entities, canMerge, truncated: !!nextCursor, ...(nextCursor ? { nextCursor } : {}) };
   },

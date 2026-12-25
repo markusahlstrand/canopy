@@ -19,7 +19,7 @@ import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '../src/index.js';
-import { driveOperations } from '../spec/model.js';
+import { driveOperations, type GraphClaim } from '../spec/model.js';
 import { ROLES } from '../src/provision.js';
 
 let dir: string;
@@ -68,7 +68,8 @@ let crowdVisible: string;
 /** Every id and name below Bank or Vault: none may reach a member. */
 let secrets: string[];
 /** What was read out of the hidden file, or points at it: Memory, tasks, a project, an event, a contact. */
-let derived: { person: string; company: string; task: string; changing: string; leaving: string; step: string; link: string; note: string; project: string; event: string; contact: string };
+let derived: { person: string; company: string; task: string; changing: string; leaving: string; step: string; link: string; note: string; project: string; event: string; contact: string;
+  other: string; removed: { id: string; undoId: string }; linked: { changeId: string; revision: string } };
 
 async function write(folderId: string, name: string, text: string): Promise<File> {
   const owner = await as(ada);
@@ -123,11 +124,19 @@ beforeAll(async () => {
     extractedBy: 'test-model', entities, claims,
   });
   const company = { ref: 'c', type: 'Organization', name: 'Norrsken AB' };
-  await read(homeFile, [company], [{ subject: 'document', predicate: 'provider', object: { ref: 'c' } }, { subject: 'c', predicate: 'email', object: { value: 'office@norrsken.example' } }]);
+  await read(homeFile, [company], [{ subject: 'document', predicate: 'provider', object: { ref: 'c' } }, { subject: 'c', predicate: 'email', object: { value: 'office@norrsken.example' } },
+    { subject: 'c', predicate: 'address', object: { value: 'Storgatan 5, Lund' } }]);
   await read(bankFile, [company, { ref: 'p', type: 'Person', name: 'Zerafina Quill' }], [
     { subject: 'document', predicate: 'provider', object: { ref: 'c' } }, { subject: 'c', predicate: 'address', object: { value: 'Hemliga gatan 5, Lund' }, quote: 'Hemliga gatan 5' },
     { subject: 'p', predicate: 'email', object: { value: 'zera@hidden.example' } }, { subject: 'p', predicate: 'worksFor', object: { ref: 'c' } },
   ]);
+  // Another pair, for what an owner did and could undo: spellings linked as one, and a person taken out.
+  const homeLease = await write(home.id, 'lease-home.txt', 'a lease'), bankLease = await write(year.id, 'lease-bank.txt', 'a lease');
+  const renter = (value: string) => [[{ ref: 'r', type: 'Organization', name: 'Fjallbo AB' }], [{ subject: 'r', predicate: 'address', object: { value } }]] as const;
+  await read(homeLease, [...renter('Parkgatan 7, Lund')[0], { ref: 't', type: 'Person', name: 'Ture Visible' }],
+    [...renter('Parkgatan 7, Lund')[1], { subject: 't', predicate: 'email', object: { value: 'ture@example.org' } }]);
+  await read(bankLease, [...renter('Hemliga torget 7, Lund')[0], { ref: 'y', type: 'Person', name: 'Yrsa Quill' }],
+    [...renter('Hemliga torget 7, Lund')[1], { subject: 'y', predicate: 'email', object: { value: 'yrsa@hidden.example' } }]);
   const entity = (name: string) => (db().prepare('SELECT id FROM graph_entities WHERE name = ?').get(name) as { id: string }).id;
   // Tasks and the rest, made by a person, pointing at the hidden file and the folder.
   const made = async (op: string, input: object) => (await owner.invoke<{ id: string }>(op as 'drive/create-task', input)).id;
@@ -139,7 +148,10 @@ beforeAll(async () => {
   const row = (sql: string) => (db().prepare(sql).get(bankFile.id) as { id: string }).id;
   const project = await made('drive/create-project', { name: 'Garden' });
   db().prepare('UPDATE drive_projects SET folder_id = ? WHERE id = ?').run(year.id, project);
-  derived = {
+  const yrsa = entity('Yrsa Quill');
+  const { undoId } = await owner.invoke<{ undoId: string }>('drive/remove-graph-entity', { entityId: yrsa, expected: await removalTokenOf(yrsa) });
+  const linked = await owner.invoke<{ changeId: string; revision: string }>('drive/manage-address-aliases', await linkOf(homeLease.id, bankLease.id));
+  derived = { other: entity('Ture Visible'), removed: { id: yrsa, undoId }, linked,
     person: entity('Zerafina Quill'), company: entity('Norrsken AB'), task, step, project,
     changing: await made('drive/create-task', { title: 'Changing', projectId: project }), leaving: await made('drive/create-task', { title: 'Leaving' }),
     link: row('SELECT id FROM drive_task_links WHERE ref = ?'), note: row("SELECT id FROM drive_task_activity WHERE ref = ? AND kind = 'note'"),
@@ -155,10 +167,23 @@ beforeAll(async () => {
   for (const who of [cleo, dana]) await owner.invoke('drive/share-folder', { folderId: bank.id, principal: who, permission: 'drive:read-restricted' });
 
   secrets = [bank.id, year.id, vault.id, bankFile.id, vaultFile.id, ...crowd, 'Bank', 'Statements2026', 'Vault', 'ledger-bank', 'deed.txt', 'cobaltsecret', 'crowdword 0', 'mail-bank', 'Checked by the bank',
-    derived.person, 'Zerafina', 'zera@hidden', 'Hemliga'];
+    derived.person, 'Zerafina', 'zera@hidden', 'Hemliga', derived.removed.id, 'Yrsa', bankLease.id, 'lease-bank'];
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+/** What an owner's own screen would send to take an entity out, or to call two spellings of an address one. */
+const removalTokenOf = async (entityId: string) =>
+  (await (await as(ada)).invoke<{ removalToken: string }>('drive/graph-entity', { entityId, profile: true })).removalToken;
+async function linkOf(visible: string, hidden: string) {
+  const address = async (fileId: string) =>
+    (await (await as(ada)).invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims.find((c) => c.predicate === 'address')!;
+  const found = await address(visible);
+  if (found.status !== 'accepted') await (await as(ada)).invoke('drive/decide-graph-claims', { fileId: visible, claimIds: [found.id], expected: [found.reviewToken], decision: 'accept' });
+  const anchor = await address(visible), source = await address(hidden);
+  return { edit: { action: 'link', anchor: anchor.id, revision: anchor.addressGroup!.revision, preferred: anchor.object.kind === 'value' ? anchor.object.value : '',
+    sources: [{ id: source.id, expected: source.reviewToken, revision: source.addressGroup!.revision }] } };
+}
 
 /** Nothing hidden in what a member was handed. */
 const clean = (answer: unknown) => {
@@ -283,7 +308,7 @@ describe('many folders or files', () => {
     const contents = async (who: Who) => (await as(who)).invoke<{ files: number; folders: number; seen: string }>('drive/folder-contents', { folderId: ROOT_FOLDER_ID });
     const owner = await contents(ada), member = await contents(bjorn);
     expect(owner.folders - member.folders).toBe(3);
-    expect(owner.files - member.files).toBe(2 + crowd.length);
+    expect(owner.files - member.files).toBe(3 + crowd.length);
     expect(member.seen).not.toBe(owner.seen);
     await refused((await as(bjorn)).invoke('drive/folder-contents', { folderId: bank.id }));
     // Archive holds only Vault: to a member it is one empty folder, as if Vault were not there.
@@ -414,7 +439,7 @@ describe('what a member was told', () => {
  * and nothing hidden changed in the database.
  */
 type Op = keyof typeof driveOperations;
-interface Targets { bank: string; year: string; file: string; version: string; comment: string; home: string; homeFile: string; address: string; list: string; store: string; d: typeof derived }
+interface Targets { bank: string; year: string; file: string; version: string; comment: string; home: string; homeFile: string; token: string; link: object; list: string; store: string; d: typeof derived }
 
 /** Everything that can name or return a folder or file, with inputs aimed at Bank. */
 const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
@@ -498,11 +523,9 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/graph-entity': (t) => [{ entityId: t.d.person }, { entityId: t.d.company, profile: true, depth: 4 }],
   'drive/graph-entities': () => [{ limit: 500 }, { limit: 1 }, { facts: 'entity' }, { facts: 'document' }],
   'drive/find-in-memory': () => [{ query: 'Zeraf' }, { query: 'zera@' }, { query: 'Norrsken' }, { query: 'Hemlig' }],
-  'drive/merge-graph-entities': (t) => [{ entityId: t.d.person, mergeIds: [t.d.company] }, { entityId: t.d.company, mergeIds: [t.d.person] }],
-  'drive/remove-graph-entity': (t) => [{ entityId: t.d.person, expected: 'probe' }, { entityId: t.d.person, expected: 'probe', undo: true }],
-  'drive/manage-address-aliases': (t) => [
-    { edit: { action: 'link', anchor: t.address, revision: 'probe', sources: [{ id: t.address, expected: 'probe', revision: 'probe' }] } },
-    { edit: { action: 'undo', changeId: 'probe', revision: 'probe' } }],
+  'drive/merge-graph-entities': (t) => [{ entityId: t.d.other, mergeIds: [t.d.person] }, { entityId: t.d.person, mergeIds: [t.d.other] }],
+  'drive/remove-graph-entity': (t) => [{ entityId: t.d.person, expected: t.token }, { entityId: t.d.removed.id, expected: t.d.removed.undoId, undo: true }],
+  'drive/manage-address-aliases': (t) => [t.link, { edit: { action: 'undo', ...t.d.linked } }],
   // Tasks, projects, shopping and events are the space's; what they point at is its folder's.
   'drive/list-tasks': (t) => [{ show: 'all' }, { projectId: t.d.project }],
   'drive/get-task': (t) => [{ taskId: t.d.task }, { taskId: t.d.changing }],
@@ -570,7 +593,7 @@ describe('every operation, aimed at a restricted folder', () => {
     const file = await owner.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: bankFile.id });
     const comments = await owner.invoke<{ entries: { id: string }[] }>('drive/list-comments', { fileId: bankFile.id });
     const t: Targets = { bank: bank.id, year: year.id, file: bankFile.id, version: file.file.current_version_id, comment: comments.entries[0]!.id, home: home.id, homeFile: homeFile.id, d: derived,
-      address: (db().prepare("SELECT id FROM graph_claims WHERE file_id = ? AND predicate = 'address'").get(bankFile.id) as { id: string }).id,
+      token: await removalTokenOf(derived.person), link: await linkOf(homeFile.id, bankFile.id),
       list: (await owner.invoke<{ id: string }>('drive/create-task-list', { name: 'Groceries', kind: 'shopping' })).id,
       store: (await owner.invoke<{ id: string }>('drive/create-store', { name: 'Corner shop', types: ['groceries'] })).id };
     const hiddenState = () => JSON.stringify([
@@ -580,7 +603,8 @@ describe('every operation, aimed at a restricted folder', () => {
       db().prepare('SELECT * FROM drive_file_comments ORDER BY id').all(),
       db().prepare('SELECT * FROM drive_folder_shares ORDER BY folder_id, principal, permission').all(),
       db().prepare('SELECT id, file_id, keep FROM drive_file_versions ORDER BY id').all(),
-      db().prepare('SELECT * FROM graph_claims WHERE file_id = ? ORDER BY id').all(bankFile.id),
+      db().prepare("SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id JOIN drive_folders d ON d.id = f.folder_id WHERE d.path LIKE 'Bank/%' ORDER BY c.id").all(),
+      db().prepare('SELECT * FROM graph_address_aliases ORDER BY id').all(), db().prepare('SELECT * FROM graph_address_labels ORDER BY id').all(),
       db().prepare('SELECT * FROM graph_entities WHERE id = ?').all(derived.person),
       db().prepare('SELECT * FROM graph_removals').all(), db().prepare('SELECT * FROM drive_contacts WHERE id = ?').all(derived.person),
     ]);
@@ -613,6 +637,14 @@ describe('every operation, aimed at a restricted folder', () => {
       }
     }
     expect(failures).toEqual([]);
+
+    // It was who asked, not what was asked: the same inputs do these for the owner. A merge is last, as
+    // it cannot be undone.
+    const { undoId } = await owner.invoke<{ undoId: string }>('drive/remove-graph-entity', PROBES['drive/remove-graph-entity']!(t)[0]!);
+    await owner.invoke('drive/remove-graph-entity', { entityId: derived.person, expected: undoId, undo: true });
+    await owner.invoke('drive/remove-graph-entity', PROBES['drive/remove-graph-entity']!(t)[1]!);
+    for (const input of PROBES['drive/manage-address-aliases']!(t)) await owner.invoke('drive/manage-address-aliases', input);
+    expect(await owner.invoke('drive/merge-graph-entities', PROBES['drive/merge-graph-entities']!(t)[0]!)).toMatchObject({ merged: 1 });
   });
 
   /**
