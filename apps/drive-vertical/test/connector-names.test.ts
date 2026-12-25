@@ -46,6 +46,7 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/src/flow-routes.ts': ['a3doc', 0],
   'apps/drive-vertical/app/src/flow-editor.tsx': ['a3doc', 0],
   'apps/drive-vertical/app/src/flow-inspector.tsx': ['a3doc', 0],
+  'apps/drive-vertical/app/src/v2/flows/model.ts': ['a3doc', 0],
   'apps/drive-vertical/app/src/v2/inbox/approvals.ts': ['a3doc', 0],
   // GitHub, Slack and feeds bring conversations, not files; they have no declaration yet.
   'packages/scope-drive/spec/messages.ts': ['feed github slack', 3],

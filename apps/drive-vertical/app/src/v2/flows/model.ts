@@ -2,6 +2,9 @@ import type { DeliveryView, FlowList, FlowSpace, FlowView } from '../../api';
 
 type Owned = FlowList['spaces'];
 
+/** The spaces whose source keeps what it gets for good: a copy there cannot be taken back. */
+export const keepsForGood = (owned: Owned) => new Set(owned.filter((s) => s.a3doc).map((s) => s.slug));
+
 /** How a delivery is worded, by the state the flow left it in. */
 export const STATE_TEXT: Record<DeliveryView['state'], string> = {
   proposed: 'Waiting for you',

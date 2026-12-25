@@ -23,7 +23,7 @@ export const exitsOf = (node: FlowNode): FlowBranch[] => (node.type === 'check' 
 export const exitTo = (graph: FlowGraph, from: string, branch: FlowBranch) =>
   graph.edges.find((e) => e.from === from && e.branch === branch)?.to;
 
-function freshId(graph: FlowGraph, type: StepType): string {
+export function freshId(graph: FlowGraph, type: StepType): string {
   const taken = new Set(graph.nodes.map((n) => n.id));
   for (let i = 1; ; i++) if (!taken.has(`${type}-${i}`)) return `${type}-${i}`;
 }
@@ -39,7 +39,7 @@ export function blankCondition(field: FlowCondition['field'], categories: readon
   }
 }
 
-function blankStep(type: StepType, id: string, position: XY): FlowNode {
+export function blankStep(type: StepType, id: string, position: XY): FlowNode {
   switch (type) {
     case 'check': return { id, type, position, condition: blankCondition('extension') };
     case 'approval': return { id, type, position };

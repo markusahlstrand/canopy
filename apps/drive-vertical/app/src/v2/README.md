@@ -68,6 +68,14 @@ documents/about.tsx (what is known: readings, description, tags, connections, th
 documents/history.tsx (versions and comments in one line of time) are the same in the panel beside
 a list, over the whole page and on the document's own page. SourceStatus stands above all of them.
 
+## Flows
+
+flows/editor.tsx draws a flow as steps from the top down: /flows/new (`?from=` copies one) and /flows/<id>. The graph is the
+one the runner reads; steps.ts turns it into lines to draw (outline) and puts steps in and takes them out so that nothing is
+left hanging. A step two ways lead to is drawn once, and the other way says that it goes on there. fields.tsx is what can be
+set on a step. As soon as nothing is missing, matches.tsx asks which documents would be acted on, and each step shows how many
+get there. What is not saved is kept for as long as the page is open.
+
 ## Views and categories
 
 A space's owners keep its categories and views in Settings › Spaces (settings/sorting.ts changes them, on what is saved
