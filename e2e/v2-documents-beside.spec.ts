@@ -116,7 +116,7 @@ test('what is known about a document and its history are a tab away, and unsaved
   await tab(page, 'About').click();
   await expect(panel(page)).toContainText('Quote for the kitchen roof');
   await expect(panel(page).getByRole('list').getByRole('listitem').filter({ hasText: /^(House|Roof)$/ })).toHaveCount(2);
-  await expect(panel(page)).toContainText('CategoryInvoice (AI)');
+  await expect(panel(page)).toContainText('CategoryInvoice (suggested)');
   await expect(panel(page)).toContainText('INV-114');
   await expect(panel(page)).toContainText('Call the roofer');
   await expect(panel(page).locator('summary', { hasText: 'Who has access?' })).toBeVisible();
@@ -208,7 +208,7 @@ test('a connected space opens beside the list the same way', async ({ page }) =>
   await expect(panel(page)).not.toContainText('studio@example.com');
   // Nothing can be changed there yet, but who may open it can be seen.
   await panel(page).getByRole('button', { name: 'Actions', exact: true }).click();
-  await expect(page.getByRole('menuitem').filter({ visible: true })).toHaveText(['Who has access?']);
+  await expect(page.getByRole('menuitem').filter({ visible: true })).toHaveText([/^\s*Open with…/, 'Who has access?']);
 });
 
 test('with several rows ticked, Escape on a checkbox clears them before it closes the panel', async ({ page }, info) => {
