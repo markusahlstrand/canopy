@@ -162,6 +162,8 @@ function StepLine({ line, start, ...s }: Shared & { line: Line; start: Exit }) {
   );
 }
 
+const reason = (e: unknown) => (e instanceof Error && e.message ? e.message : 'Could not reach Canopy. Try again.');
+
 type Props = { id: string; start: Draft; saved?: FlowView; list: FlowList; spaceName: (slug: string) => string; onDone: (said: string) => void };
 /** One flow, read and changed from the top down: what starts it, and each step after that. */
 export function FlowEditor({ id, start, saved, list, spaceName, onDone }: Props) {
@@ -239,7 +241,7 @@ export function FlowEditor({ id, start, saved, list, spaceName, onDone }: Props)
       unsaved.delete(id);
       onDone(said);
     } catch (e) {
-      fail(e instanceof Error && e.message ? e.message : 'Could not reach Canopy. Try again.');
+      fail(reason(e));
       setBusy(false);
     } finally {
       letGo();
@@ -260,8 +262,16 @@ export function FlowEditor({ id, start, saved, list, spaceName, onDone }: Props)
       const kept = await saveFlow({ ...draft, name });
       // Should the run not start, saving again changes this flow and does not make another.
       keep((was) => ({ ...was, updatedAt: kept.updatedAt, draft: { ...was.draft, id: kept.id } }));
-      if (run) await runFlow(kept.id);
-      return [run ? `${name} is saved, and is looking at the documents already there.` : `${name} is saved.`, savedWarnings(kept)].filter(Boolean).join(' ');
+      const care = savedWarnings(kept);
+      if (run) {
+        try {
+          await runFlow(kept.id);
+        } catch (e) {
+          // It is saved all the same, so what to be careful with is said beside why the run did not start.
+          throw new Error([reason(e), care].filter(Boolean).join(' '), { cause: e });
+        }
+      }
+      return [run ? `${name} is saved, and is looking at the documents already there.` : `${name} is saved.`, care].filter(Boolean).join(' ');
     });
 
   return (

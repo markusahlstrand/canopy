@@ -113,6 +113,21 @@ it('says it too for one saved in the editor', async () => {
   expect((await screen.findByText(/^File bills is saved\./)).textContent).toBe('File bills is saved. Only owners see “Bank” in Home.');
 });
 
+it('says it as well when the flow is saved but its run does not start', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  api.previewFlow.mockResolvedValue({ matches: [{ space: 'home', fileId: 'a', name: 'S.pdf', folderPath: '', category: null, needsAnswer: false, handled: false }], matched: 1, uncertain: 0, reach: {}, maybe: {}, scanned: 1, truncated: false });
+  api.saveFlow.mockResolvedValue({ ...flow(), warnings: ['Only owners see “Bank” in Home.'] });
+  api.runFlow.mockRejectedValue(new Error('Could not start.'));
+  render(
+    <RouteContext.Provider value={readLocation('/flows/f1')}>
+      <Flows visible={['home', 'books'].map(space)} filter="All" day="2026-12-21" />
+    </RouteContext.Provider>,
+  );
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Act on these too when I save/ }, { timeout: 3000 }));
+  fireEvent.submit(screen.getByRole('form', { name: 'Edit flow' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Could not start. Only owners see “Bank” in Home.');
+});
+
 it('runs a flow over the documents already there', async () => {
   mount();
   await screen.findByRole('heading', { name: 'File invoices' });
