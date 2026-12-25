@@ -122,6 +122,9 @@ export interface Names {
   missing?: (space: string, folderId: string) => boolean;
 }
 
+/** What an editor says beside a check whose folder is gone or can't be seen. */
+export const FOLDER_MISSING = 'This folder is gone, or you can’t see it. The flow checks with the access of whoever saved it last: if they can’t see it either, or once you save, no document counts as in it and each one leaves by No. Choose another folder.';
+
 /** What the list says of a flow whose check looks for a folder that is gone or can't be seen; null when all are there. */
 export function missingFolders(flow: { folders?: readonly { state: string }[] }): string | null {
   const n = flow.folders?.filter((f) => f.state === 'missing').length ?? 0;

@@ -69,7 +69,7 @@ test('a flow is made from the top down, shows what it would act on, and is saved
   await add(page, page.getByRole('button', { name: 'Add a step here' }).first(), 'Check something');
   const check = page.locator('[data-step="check-1"]');
   await expect(check.getByRole('button', { expanded: true })).toBeFocused();
-  await check.getByRole('combobox', { name: 'Look at' }).selectOption('The folder it is in');
+  await check.getByRole('combobox', { name: 'Look at' }).selectOption('The path of its folder');
   await check.getByRole('button', { name: 'Choose…' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Invoices' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Choose this folder' }).click();
@@ -174,4 +174,48 @@ test('a flow is changed, left unsaved, gone back to, and never written over some
   await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Mark what comes (copy) is deleted.' })).toBeVisible();
   expect((await flows(page)).map((f) => f.name)).toEqual(['Mark what comes']);
+});
+
+test('a check for a chosen folder says where it is now, and when it is gone', async ({ page }) => {
+  const slug = await makeSpace(page, `Papers ${test.info().project.name}`);
+  const bank = await folder(page, slug, 'Bank');
+  await store(page, slug, 'June.pdf', await folder(page, slug, '2026', bank));
+  await store(page, slug, 'Loose.pdf');
+  await page.request.put('/api/flows', { data: simple(slug) });
+
+  await page.goto('/flows');
+  await page.getByRole('link', { name: 'Edit Mark what comes' }).click();
+  const check = page.locator('[data-step="check-1"]');
+  await check.getByRole('button', { expanded: false }).click();
+  await check.getByRole('combobox', { name: 'Look at' }).selectOption('The folder it is in');
+  await check.getByRole('button', { name: 'Choose…' }).click();
+  // The top level is every document there: not one to choose.
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Choose this folder' })).toBeDisabled();
+  await page.getByRole('dialog').getByRole('button', { name: 'Bank' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Choose this folder' }).click();
+  await expect(check).toContainText('Is it in Bank, or a folder in it?');
+  await expect(check.locator('.step-count')).toContainText('2');
+  await expect(page.locator('[data-step="label-1"] .step-count')).toContainText('1');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Mark what comes is saved.' })).toBeVisible();
+  expect((await flows(page))[0]!.graph.nodes[1]).toMatchObject({ condition: { field: 'in-folder', space: slug, folderId: bank, below: true } });
+
+  const moved = await page.request.patch(`/api/folders/${bank}`, { data: { name: 'Statements' }, headers: at(slug) });
+  expect(moved.ok(), await moved.text()).toBe(true);
+  await page.reload();
+  await page.getByRole('link', { name: 'Edit Mark what comes' }).click();
+  await expect(check).toContainText('Is it in Statements, or a folder in it?');
+  await expect(page.locator('[data-step="label-1"] .step-count')).toContainText('1');
+  await check.getByRole('button', { expanded: false }).click();
+  await shot(page, 'flow-folder');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  // Gone and not theirs to see are answered alike, and neither names a folder.
+  await page.route(`**/api/folders/${bank}/metadata`, (route) => route.fulfill({ status: 404, json: { detail: 'folder not found' } }));
+  await page.reload();
+  await expect(check).toContainText('Is it in a folder that is gone, or that you can’t see?');
+  await check.getByRole('button', { expanded: false }).click();
+  await expect(check.getByRole('alert')).toContainText('This folder is gone, or you can’t see it.');
+  await expect(check).not.toContainText('Statements');
+  await shot(page, 'flow-folder-gone');
 });
