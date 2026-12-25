@@ -30,6 +30,8 @@ export interface UploadTarget {
   scope: { invoke<T = unknown>(operation: string, input?: unknown): Promise<T> };
   /** Store bytes against a file through the attachment surface; the attachment id. */
   store(fileId: string, name: string, mime: string, body: Uint8Array): Promise<string>;
+  /** The bytes of an attachment, or null when it is gone or larger than `max`. */
+  read(attachment: string, max: number): Promise<Uint8Array | null>;
   /** Index the write and start the space's automation (it is already queued). */
   afterWrite(): Promise<void>;
 }

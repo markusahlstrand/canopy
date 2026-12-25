@@ -129,7 +129,7 @@ function harness(opts: { flows?: ReturnType<typeof stored>[]; log?: boolean } = 
       return stub;
     }),
     // Uploads are covered against the real drive module in test/upload.test.ts.
-    uploadsAs: async () => ({ store: async () => { throw new Error('unexpected upload'); }, afterWrite: async () => {} }),
+    uploadsAs: async () => ({ store: async () => { throw new Error('unexpected upload'); }, read: async () => null, afterWrite: async () => {} }),
     saveUploadLink: async () => ({ ok: true as const, expiresAt: 0 }),
   };
 
@@ -294,12 +294,12 @@ describe('what a connector client is told it may do', () => {
 
   it('marks the writes an assistant is asked for most as writes, and lists them', async () => {
     const byName = new Map((await listFor('test', '2025-06-18')).map((t) => [t.name, t]));
-    const writes = ['drive_create-folder', 'drive_upload-file', 'drive_create-upload-link', 'drive_move-file', 'drive_rename-file',
+    const writes = ['drive_create-folder', 'drive_upload-file', 'drive_create-upload-link', 'drive_save-text', 'drive_move-file', 'drive_rename-file',
       'drive_trash-file', 'drive_create-task', 'drive_update-task', 'drive_save-flow', 'drive_run-flow'];
     for (const name of writes) {
       expect(byName.get(name)?.annotations.readOnlyHint, name).toBe(false);
     }
-    for (const name of ['drive_list-spaces', 'drive_search-memory', 'drive_list-folder', 'drive_get-file', 'drive_list-flows']) {
+    for (const name of ['drive_list-spaces', 'drive_search-memory', 'drive_list-folder', 'drive_get-file', 'drive_read-text', 'drive_list-flows']) {
       expect(byName.get(name)?.annotations, name).toMatchObject({ readOnlyHint: true, destructiveHint: false });
     }
   });

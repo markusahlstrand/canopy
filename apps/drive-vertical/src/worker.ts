@@ -1763,6 +1763,15 @@ async function uploadTargetFor(c: Pick<Context, 'executionCtx'>, host: Cloudflar
     store: async (fileId, name, mime, body) => (await (await host.attachments(principal, node.tenantId, node.scopeId)).upload({
       entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body,
     })).id,
+    read: async (attachment, max) => {
+      const opened = await (await host.attachments(principal, node.tenantId, node.scopeId)).openStream(attachment);
+      if (!opened) return null;
+      if (opened.record.size > max) {
+        await opened.body.stream.getReader().cancel().catch(() => {});
+        return null;
+      }
+      return new Uint8Array(await new Response(opened.body.stream as unknown as ReadableStream<Uint8Array>).arrayBuffer());
+    },
     afterWrite: () => indexSoon(c, host, node, () => kickAutomation(host, node)),
   };
 }
@@ -1953,8 +1962,8 @@ mountAssistantMcp<{ Bindings: Env }>(app, driveOperations, async (c, headers) =>
     settings: (scope) => directory.readSpaceSettings(scope),
     scopeAs: (principal, scope) => host.getScope(principalId.parse(principal), base.tenantId, scopeId.parse(scope)),
     uploadsAs: async (principal, scope) => {
-      const { store, afterWrite } = await uploadTargetFor(c, host, { tenantId: base.tenantId, scopeId: scopeId.parse(scope) }, principalId.parse(principal));
-      return { store, afterWrite };
+      const { store, read, afterWrite } = await uploadTargetFor(c, host, { tenantId: base.tenantId, scopeId: scopeId.parse(scope) }, principalId.parse(principal));
+      return { store, read, afterWrite };
     },
     saveUploadLink: (link) => directory.createUploadLink(link),
   }, sub, (method, path, body) => {

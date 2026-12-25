@@ -136,7 +136,7 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
   };
 
   // ── the writers ──
-  const target: UploadTarget = { scope, store, afterWrite: async () => {} };
+  const target: UploadTarget = { scope, store, read: async () => null, afterWrite: async () => {} };
   const upload = (name: string, text: string, folderId = ROOT_FOLDER_ID, existing: 'version' | 'refuse' | 'keep' = 'version', alsoIn?: string[]) =>
     uploadToFolder(target, { folderId, name, mime: 'text/plain', body: async () => enc(text), existing, ...(alsoIn ? { alsoIn } : {}) });
   const app = new Hono();
@@ -191,7 +191,7 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
     }, true);
     if ('error' in flow) throw new Error(flow.error);
     const there = await host.getScope(people[desk]!, t, desk), bytes = await host.attachments(people[desk]!, t, desk);
-    await uploadToFolder({ scope: there, afterWrite: async () => {}, store: async (fileId, filename, contentType, body) =>
+    await uploadToFolder({ scope: there, read: async () => null, afterWrite: async () => {}, store: async (fileId, filename, contentType, body) =>
       (await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename, contentType, visibility: 'internal', body })).id },
     { folderId: ROOT_FOLDER_ID, name, mime: 'text/plain', body: async () => enc(text), existing: 'version' });
     for (let round = 0; round < 4; round++) {

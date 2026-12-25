@@ -244,6 +244,11 @@ untrusted input to the model. Nothing is sent until someone asks. No `AI` bindin
 means a 503. `ASSISTANT_MODEL` overrides the default model; usage lines are logged as
 `drive.assistant.usage`.
 
+An assistant outside Canopy (Claude, over `/api/mcp`, `src/assistant-mcp.ts`) has more tools, and
+writes only as its person may. `drive_read-text` gives a text file as it is and the extracted text
+of anything else; `drive_save-text` changes a text file that is there, with the checks of the app's
+own editor (`src/text-content.ts`), as a new version and never over one the caller has not seen.
+
 ## Live updates
 
 `GET /api/live` is Substrat's WebSocket subscription for authenticated pages. The
