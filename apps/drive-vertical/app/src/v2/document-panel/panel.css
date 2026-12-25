@@ -268,6 +268,8 @@
     width: auto;
     max-width: none;
     height: 100dvh;
+    box-sizing: border-box;
+    padding: 0 var(--canopy-safe-right) var(--canopy-safe-bottom) var(--canopy-safe-left);
     border-left: 0;
   }
   .doc-resize,
@@ -277,6 +279,7 @@
   .doc-head {
     position: sticky;
     top: 0;
+    padding-top: calc(var(--wa-space-s) + var(--canopy-safe-top));
   }
   .doc-head wa-button {
     min-height: var(--canopy-touch);

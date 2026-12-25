@@ -33,3 +33,14 @@ describe('the page before its styles arrive', () => {
     });
   }
 });
+
+it('is one app on a home screen, whatever page it was added from', () => {
+  expect(page).toContain('<link rel="manifest" href="/manifest.json" />');
+  const app = JSON.parse(read('../../public/manifest.json')) as { id: string; scope: string; start_url: string; display: string; icons: { src: string; sizes: string }[] };
+  expect(app).toMatchObject({ id: '/', scope: '/', start_url: '/', display: 'standalone' });
+  for (const { src, sizes } of app.icons) {
+    // A PNG says its width and height right after its header.
+    const png = readFileSync(new URL('../../public' + src, import.meta.url));
+    expect(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`).toBe(sizes);
+  }
+});

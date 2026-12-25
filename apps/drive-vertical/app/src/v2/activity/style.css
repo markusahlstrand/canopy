@@ -83,7 +83,7 @@ dialog.activity-panel header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 16px 12px 12px 20px;
+  padding: calc(16px + var(--canopy-safe-top)) 12px 12px 20px;
   border-bottom: 1px solid var(--wa-color-surface-border);
 }
 dialog.activity-panel h2 {
@@ -107,7 +107,7 @@ dialog.activity-panel .icon:hover {
 dialog.activity-panel .body {
   flex: 1;
   overflow: auto;
-  padding-bottom: 24px;
+  padding-bottom: calc(24px + var(--canopy-safe-bottom));
 }
 dialog.activity-panel h3 {
   margin: 0;
@@ -185,6 +185,9 @@ dialog.activity-panel .entry small {
     border-left: 0;
     border-top: 1px solid var(--wa-color-surface-border);
     border-radius: 18px 18px 0 0;
+  }
+  dialog.activity-panel header {
+    padding-top: 16px;
   }
   dialog.activity-panel[open] {
     animation-name: activity-up;
