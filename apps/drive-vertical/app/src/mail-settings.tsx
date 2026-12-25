@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { Button, Icon, Input } from '@canopy/ui';
 import { ApiError, changeSpaceMail, getSpaceMail, whoami, type SpaceMail } from './api';
 import { useUnsavedDraft } from './drafts';
+import { parseAllowlist } from './mail-senders';
 
-/** `a@x.com, @supplier.example` → entries, lowercased; blanks dropped. */
-export const parseAllowlist = (text: string) => text.split(/[\s,;]+/).map(entry => entry.trim().toLowerCase()).filter(Boolean);
 
 const message = (error: unknown) => error instanceof Error ? error.message || 'Could not reach the mail service.' : String(error);
 const messages = (n: number) => `${n} ${n === 1 ? 'message' : 'messages'}`;

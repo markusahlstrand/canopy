@@ -1,21 +1,12 @@
 import { DocLink } from '../document-panel/context';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { ApiError, flowDeliveries, getSpaceMail, type SpaceMail } from '../../api';
-import { inV1 } from '../../address';
-import { spaceLink } from '../../space-navigation';
 import { reads, useActive, useReads, useSources, type Space } from '../data';
 import { Empty, Loading, ReadError, SectionLink, SpaceLabel } from '../ui';
+import { spaceHref } from '../settings/spaces';
 import { outcome, reason, subscribe } from './approvals';
 
-function OpenSpace({ space }: { space: Space }) {
-  return (
-    <a target="_blank" rel="noopener" href={inV1(spaceLink(space.site.slug))}>
-      Open {space.site.name} in v1
-    </a>
-  );
-}
-
-// These v1 endpoints have no read subscription. Recheck permissions on return.
+// These have no read subscription. Recheck permissions on return.
 function useLookup<T>(load: () => Promise<T>, key: string, poll = false) {
   const active = useActive();
   const [result, set] = useState<{ key?: string; data?: T; error?: string }>({});
@@ -115,7 +106,10 @@ function Address({ space }: { space: Space }) {
           <div>No forwarding address yet.</div>
         )}
         <div>
-          <OpenSpace space={space} /> and choose Space settings → Email to this space.
+          <SectionLink href={spaceHref(slug) + '#space-mail'}>
+            {address ? 'Change it in Settings' : 'Get one in Settings'}
+            <span className="wa-visually-hidden"> for {space.site.name}</span>
+          </SectionLink>
         </div>
       </div>
     </div>
@@ -184,7 +178,7 @@ export function Attention({ visible, onCount }: { visible: Space[]; /** Told how
                     </DocLink>{' '}
                     · Delivery failed. {typeof why === 'string' && why}
                   </div>
-                  <OpenSpace space={space} /> and check Flows before retrying.
+                  <SectionLink href={'/flows/' + encodeURIComponent(d.flowId)}>Open the flow</SectionLink>
                 </div>
               </div>
             );
@@ -196,8 +190,7 @@ export function Attention({ visible, onCount }: { visible: Space[]; /** Told how
           )}
           {known && !number && !failures.error && !sources.some((r) => r.error) && <Empty>Nothing needs attention.</Empty>}
           {!!failures.data?.length && <div className="row muted">
-            Inbox shows up to 200 failed flow deliveries. Check individual upload errors on the file in{' '}
-            <a href="/v1">v1</a>.
+            Inbox shows up to 200 failed flow deliveries.
           </div>}
         </div>
       </section>

@@ -301,7 +301,7 @@ test('Inbox isolates source problems, failed flows and manager addresses', async
   await expect(addresses).toContainText('letters@example.com');
   await expect(addresses).toContainText('@maple.example');
   await expect(addresses).not.toContainText('Home');
-  await expect(addresses.getByRole('link')).toHaveAttribute('href', /\?site=studio$/);
+  await expect(addresses.getByRole('link')).toHaveAttribute('href', '/settings/spaces/studio#space-mail');
   connected = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await expect(addresses).toContainText("can't be filed until it is disconnected");

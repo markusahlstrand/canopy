@@ -70,7 +70,7 @@ function destinations(list: FlowList) {
       actions: [],
     };
     const detail = delivery.detail as DeliveryDetail;
-    const unknown = 'Cannot verify this delivery. Review the flow in v1.';
+    const unknown = 'Canopy can’t tell what this would do, so it can’t be approved here. Check the flow.';
     try {
       if (!detail?.path || !delivery.fileName || delivery.folderPath == null) throw Error(unknown);
       let dynamic = false;

@@ -1084,8 +1084,8 @@ export interface SpaceMail {
   pending?: boolean;
 }
 export const getSpaceMail = (selectedSite = site) => call<SpaceMail>('/mail', undefined, selectedSite);
-export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?: string[] } | { action: 'revoke' }) =>
-  call<SpaceMail>('/mail', { method: 'POST', body: JSON.stringify(body) });
+export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?: string[] } | { action: 'revoke' }, selectedSite = site) =>
+  call<SpaceMail>('/mail', { method: 'POST', body: JSON.stringify(body) }, selectedSite);
 export type SourceSyncOutcome = import('../../src/source-routes').SourceSyncOutcome;
 /** **Sync now**: poll the space's a3doc binding at once; the platform allows one a minute. */
 export const syncSource = (selectedSite = currentSite()) => call<SourceSyncOutcome>('/source/sync', { method: 'POST' }, selectedSite);
@@ -1170,7 +1170,8 @@ export const readShopping = (selectedSite = site, after: string | null = null) =
  */
 export interface MessageInbox { slug: string; ready: boolean }
 export const getMessageInbox = () => call<{ inbox: MessageInbox | null }>('/messages/inbox');
-export const createMessageInbox = () => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' });
+/** Takes someone who manages a space, any space: `selectedSite` only says which one proves it. */
+export const createMessageInbox = (selectedSite = site) => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' }, selectedSite);
 export type { GithubAccountStatus as GithubAccount } from '../../src/github-accounts';
 /** What each connected GitHub token is for, when it expires, and whether GitHub still takes it. */
 export const getGithubAccounts = () => call<{ accounts: GithubAccountStatus[] }>('/messages/github');

@@ -1,30 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import type { SpaceView, ViewKey } from '../../../../src/space-settings';
-import { useActive, type Space } from '../data';
+import type { Space } from '../data';
 import { LEVEL_NAME, levelsOf } from '../documents/levels';
 import { viewHref } from '../documents/links';
 import { Menu } from '../menu';
-import { useHash } from '../route';
 import { Loading, Modal, SectionLink } from '../ui';
 import { MOST_LEVELS, MOST_VIEWS, ready, saveView, unused, type ViewDraft } from './sorting';
-import { useWork, type Settings } from './use-settings';
+import { useArrival, useWork, type Settings } from './use-settings';
 
 /** Other ways to see the space's documents than by folder. */
 export function Views({ space, settings, unread, change }: { space: Space } & Settings) {
   const { slug } = space.site;
-  const active = useActive();
   const { busy, error, said, work, clear } = useWork(slug);
   const [open, edit] = useState<{ base?: SpaceView; draft: ViewDraft }>();
-  const heading = useRef<HTMLHeadingElement>(null);
-  const asked = useHash() === '#space-views';
-  const known = !!settings;
   // Sent here from the documents: the rest of the page is above.
-  useEffect(() => {
-    if (!active || !asked || !known) return;
-    heading.current?.scrollIntoView({ block: 'center' });
-    heading.current?.focus({ preventScroll: true });
-  }, [active, asked, known]);
+  const heading = useArrival<HTMLHeadingElement>('#space-views', !!settings);
   const views = settings?.views ?? [];
   const start = (draft: ViewDraft, base?: SpaceView) => {
     clear();
