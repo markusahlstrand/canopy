@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { current, isV1 } from './address';
+import { current } from './address';
 
 const at = (path: string) => current(new URL(path, 'https://canopy.example'));
 
@@ -10,20 +10,20 @@ it('leads an address under /v2 to the root', () => {
   expect(at('/v2//elsewhere.example/a')).toBe('/elsewhere.example/a');
   expect(at('/v2x')).toBe('/v2x');
 });
-it('leads a link copied in version 1 to the document, folder or space it names', () => {
-  expect(at('/?site=home&file=a%20b')).toBe('/documents?space=home&file=a+b');
-  expect(at('/?site=home&folder=plans')).toBe('/documents?space=home&folder=plans');
-  expect(at('/?site=home&view=trash')).toBe('/documents?space=home&folder=root');
-  expect(at('/?site=home')).toBe('/documents?space=home&folder=root');
-  expect(at('/?site=home&settings=source')).toBe('/settings/spaces/home');
-});
-it('leaves to version 1 what only it can open', () => {
-  expect(at('/?site=home&path=Papers')).toBe('/v1?site=home&path=Papers');
-  expect(at('/?file=a')).toBe('/v1?file=a');
-  expect(at('/?settings=source')).toBe('/v1?settings=source');
+it.each(['', 'v1', 'v1/'])('leads a link of the first version (/%s) to the document, folder or space it names', (root) => {
+  expect(at(`/${root}?site=home&file=a%20b`)).toBe('/documents?space=home&file=a+b');
+  expect(at(`/${root}?site=home&folder=plans`)).toBe('/documents?space=home&folder=plans');
+  expect(at(`/${root}?site=home&view=trash`)).toBe('/documents?space=home&folder=root');
+  expect(at(`/${root}?site=home&path=Papers`)).toBe('/documents?space=home&folder=root');
+  expect(at(`/${root}?site=home`)).toBe('/documents?space=home&folder=root');
+  expect(at(`/${root}?site=home&settings=source`)).toBe('/settings/spaces/home');
+  expect(at(`/${root}?settings=source`)).toBe('/settings/spaces');
+  expect(at(`/${root}?file=a`)).toBe('/documents');
+  expect(at(`/${root}?path=Papers`)).toBe('/documents');
+  expect(at(`/${root}`)).toBe('/');
+  expect(at(`/${root}?invite=secret&site=home`)).toBe('/?invite=secret&site=home');
 });
 it('leaves every other address as it is', () => {
-  for (const path of ['/', '/?invite=secret&site=home', '/?claim=secret', '/?doc=a&in=home', '/documents?space=home', '/v1?site=home&file=a', '/inbox#connection-github'])
+  for (const path of ['/', '/?invite=secret&site=home', '/?claim=secret', '/?doc=a&in=home', '/documents?space=home', '/v10?site=home', '/inbox#connection-github'])
     expect(at(path)).toBe(path);
-  expect([isV1('/v1'), isV1('/v1/'), isV1('/v10'), isV1('/')]).toEqual([true, true, false, false]);
 });

@@ -5,7 +5,7 @@ import { fetched } from '../../updated';
 import type { File, FileVersion } from '../api.generated';
 import type { Space } from '../data';
 import { Loading, SectionLink } from '../ui';
-import { isEditable } from './edit/state';
+import { isText } from './edit/state';
 import { Guarded, View, viewerFor } from './viewers';
 import type { Saving } from './viewers/types';
 import { fitting, kindOf, kindName, mayHaveOwn, useOwnViewers, usePicked } from './viewers/own';
@@ -20,16 +20,12 @@ export function Preview({ file, version, space, mark, saving }: Props) {
   const { viewers, loading } = useOwnViewers();
   const picked = usePicked(file.id);
   if (version.source !== 'blob') return <p>This version is kept where it came from, and can’t be shown here.</p>;
-  if (isLockedName(file.name))
-    return (
-      <div className="panel preview">
-        <p>Open with Locked Notes in v1.</p>
-      </div>
-    );
   const named = { name: file.name, mime: version.mime };
   const kind = kindOf(named);
   const own = fitting(viewers, named, space);
-  const builtIn = viewerFor(named);
+  const locked = isLockedName(file.name);
+  // What is in it is of no use to anyone before it is opened with its password.
+  const builtIn = locked ? undefined : viewerFor(named);
   // What was picked for this file, then what is always used for its kind. Where Canopy has nothing, one that can.
   const chosen =
     picked === builtIn?.id && builtIn
@@ -38,12 +34,16 @@ export function Preview({ file, version, space, mark, saving }: Props) {
   const props = { file: { id: file.id, versionId: version.id, ...named }, space, url, mark };
   const byCanopy = builtIn ? (
     <View viewer={builtIn} {...props} />
+  ) : locked ? (
+    <p>
+      This file is locked with a password. Open it with the viewer Locked notes, which you <SectionLink href="/settings/viewers">add in Settings</SectionLink>.
+    </p>
   ) : (
     <p>
       Canopy cannot show {kindName(kind)}. <a href={url} download={file.name}>Download it</a>, or <SectionLink href="/settings/viewers">add a viewer</SectionLink>.
     </p>
   );
-  const saves = !!chosen?.saves && isEditable(file, version);
+  const saves = !!chosen?.saves && isText(file, version);
   return (
     <div className="panel preview" data-viewer={chosen ? 'own' : builtIn?.id}>
       {(!chosen && loading && (!builtIn || mayHaveOwn(kind))) || (saves && saving === 'asking') ? (

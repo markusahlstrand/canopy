@@ -128,39 +128,21 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   await signIn(page);
   const name = `Birch ${info.project.name}`;
   const slug = await makeSpace(page, name);
-  // v1 has it selected, and saves a copy of it.
-  await page.goto('/v1?site=' + slug);
-  await expect(page.getByRole('button', { name: `Spaces, current: ${name}` })).toBeVisible();
-  await page.evaluate(
-    (space) =>
-      new Promise<void>((done, fail) => {
-        localStorage.setItem('canopy.site', space);
-        const open = indexedDB.open('canopy.scope-content');
-        open.onerror = () => fail(open.error);
-        open.onsuccess = () => {
-          const tx = open.result.transaction('pins', 'readwrite');
-          tx.objectStore('pins').put({ principal: 'invented', space, folderId: 'root', name: 'x', status: 'ready', updatedAt: 1 });
-          tx.oncomplete = () => (open.result.close(), done());
-        };
-      }),
-    slug,
-  );
-  const saved = () =>
+  // The browser keeps a copy of its names.
+  const kept = () =>
     page.evaluate(
       (space) =>
-        new Promise<{ pins: number; selected: string | null }>((done) => {
-          const open = indexedDB.open('canopy.scope-content');
+        new Promise<boolean>((done) => {
+          const open = indexedDB.open('canopy-tree');
           open.onsuccess = () => {
-            const all = open.result.transaction('pins').objectStore('pins').getAll();
-            all.onsuccess = () => {
-              open.result.close();
-              done({ pins: all.result.filter((p: { space: string }) => p.space === space).length, selected: localStorage.getItem('canopy.site') });
-            };
+            const session = open.result.transaction('session').objectStore('session').get('session');
+            session.onsuccess = () => (open.result.close(), done(!!session.result?.principals[space]));
           };
         }),
       slug,
     );
-  expect(await saved()).toEqual({ pins: 1, selected: slug });
+  await page.goto('/documents?space=' + slug + '&folder=root');
+  await expect.poll(kept).toBe(true);
 
   const other = await context.newPage();
   await other.goto('/settings/spaces');
@@ -182,7 +164,7 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   await expect(rows(page).first()).toBeVisible();
   await expect(rows(page).filter({ hasText: name })).toHaveCount(0);
   await expect(rows(other).filter({ hasText: name })).toHaveCount(0);
-  await expect.poll(saved).toEqual({ pins: 0, selected: null });
+  await expect.poll(kept).toBe(false);
   expect((await sites(page)).map((s) => s.slug)).not.toContain(slug);
   await shot(page, 'spaces-after-delete');
 
@@ -195,9 +177,6 @@ test('deletes a space, here, in another tab and in what this browser saved of it
   // The old address says so.
   await page.goto('/settings/spaces/' + slug);
   await expect(page.getByText('This space isn’t there any more.')).toBeVisible();
-  // v1 opens on the home space again.
-  await page.goto('/v1');
-  await expect(page.getByRole('button', { name: 'Spaces, current: Acceptance Drive' })).toBeVisible();
 });
 
 test('the home space says why it cannot be deleted, and offers no button', async ({ page }) => {

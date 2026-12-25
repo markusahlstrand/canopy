@@ -5,14 +5,17 @@ import type { File, FileVersion } from '../../api.generated';
 import { reads, useRead, type Space } from '../../data';
 import { abilities } from '../abilities';
 
-/** Is it text that can be written here? A character takes four bytes at most, so a larger file is never one. */
-export const isEditable = (file: { name: string }, version: { source: string; mime: string; size?: number | null } | null | undefined) =>
-  version?.source === 'blob' && !isLockedName(file.name) && editableTextMime(version.mime, file.name) && (version.size ?? 0) <= TEXT_EDIT_LIMIT * 4;
+type Version = { source: string; mime: string; size?: number | null };
+/** Is it text a viewer may save? One locked with a password is, by the viewer that locked it. A character takes four bytes at most, so a larger file is never text. */
+export const isText = (file: { name: string }, version: Version | null | undefined) =>
+  version?.source === 'blob' && editableTextMime(version.mime, file.name) && (version.size ?? 0) <= TEXT_EDIT_LIMIT * 4;
+/** Is it text that can be written here? */
+export const isEditable = (file: { name: string }, version: Version | null | undefined) => !isLockedName(file.name) && isText(file, version);
 
 /** The same, and the person and the space's source allow it. Nothing until the source has said. */
-export function useMayEdit(space: Space, file: File, version: FileVersion | null, canWrite: boolean) {
+export function useMayEdit(space: Space, file: File, version: FileVersion | null, canWrite: boolean, takes = isEditable) {
   const source = useRead(space, reads.getSource());
-  if (!canWrite || !isEditable(file, version)) return false;
+  if (!canWrite || !takes(file, version)) return false;
   if (!source.data && !source.error) return undefined;
   return abilities({ known: !source.error && !!source.data, canWrite, connection: source.data?.source ?? null }).edit;
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { checkedApiFetch, viewerCode } from '../../../api';
+import { viewerCode } from '../../../api';
 import { pluginDocument } from '../../../sandbox-document';
 import { Loading } from '../../ui';
 import { useActive } from '../../data';
@@ -119,7 +119,7 @@ function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail:
       try {
         const [source, bytes] = await Promise.all([
           viewerCode(viewer.id, viewer.row.source_sha256!, viewer.space.site.slug),
-          checkedApiFetch(url, { signal: gone.signal }, space.site.slug).then((r) => {
+          fetch(url, { signal: gone.signal }).then((r) => {
             if (!r.ok) throw Error('the file could not be read');
             return r.arrayBuffer();
           }),

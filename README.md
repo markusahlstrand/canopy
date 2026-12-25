@@ -2,7 +2,7 @@
 
 Canopy is a drive running as a [Substrat](https://github.com/substrat-run/substrat) vertical. The current product is a React app and same-origin API in <code>apps/drive-vertical</code>, backed by the scope-local <code>@canopy/scope-drive</code> module. One space is one Substrat scope.
 
-The drive supports folder navigation, uploads and downloads, rename and move, Trash and restore, version history, file preview and text editing, search by name, extracted content and metadata, invitations, and folder sharing. Plugins can be installed for a person or a space. OIDC supplies sign-in; the kernel checks roles and grants.
+The drive supports folder navigation, uploads and downloads, rename and move, Trash and restore, version history, file preview and text editing, search by name, extracted content and metadata, invitations, and folder sharing. Viewers of one's own can be added for kinds of file Canopy does not show. OIDC supplies sign-in; the kernel checks roles and grants.
 
 Folder sharing is the supported sharing unit in the current vertical. Individual-file sharing is outside the S12a UI closeout scope.
 
@@ -38,7 +38,7 @@ pnpm test:e2e
 
 This builds the SPA and runs desktop and mobile Chromium against the real Wrangler worker, OIDC login, SQLite Durable Objects, and R2 attachments. Each run provisions an empty drive in a disposable directory and removes it when the server stops. It uses ports 8987 and 8989 and refuses to reuse another server. Your local development data and hosted drives are separate.
 
-The drive suite checks navigation and empty states, folder and file rename/move, upload/download byte equality, Trash/restore, historical downloads, and collision/request-failure retries. A separate CI job runs it on every PR. Failure traces and screenshots are ignored by Git and retained as CI artifacts for seven days.
+The suite checks each section (Documents, Tasks, Calendar, Inbox, Memory, Flows, Settings) with a keyboard, on a desktop and on a phone, and what one person may see of another's. A separate CI job runs it on every PR. Failure traces and screenshots are ignored by Git and retained as CI artifacts for seven days.
 
 These checks establish browser behavior with the production bundle and real local services. Issue-specific hosted acceptance is recorded separately in `documentation/acceptance`.
 
@@ -55,7 +55,7 @@ pnpm push
 
 ## Migration status
 
-The vertical's uploaded bytes use the platform attachment surface and per-tenant blob stores. A durable text backfill revisits older and failed extractions. The browser saves file and folder names for offline browsing by default. A person can mark a folder to cache its readable files for read-only offline preview and download; offline writes still require a connection. The drive includes a bundled plugin catalog and can import a plugin from a ZIP, public GitHub repository, or npm package for review before installation. [Deployed UI acceptance](https://github.com/markusahlstrand/canopy/issues/78) is still in progress. Semantic search remains open.
+The vertical's uploaded bytes use the platform attachment surface and per-tenant blob stores. A durable text backfill revisits older and failed extractions. The browser keeps a copy of the names of files and folders, so that a folder is drawn at once; Canopy needs a connection. Settings has a few viewers to add, and takes others from a ZIP, a public GitHub repository, or an npm package after review. [Deployed UI acceptance](https://github.com/markusahlstrand/canopy/issues/78) is still in progress. Semantic search remains open.
 
 For more detail, read the [overview](documentation/01-overview.md), [architecture](documentation/02-architecture.md), [storage model](documentation/07-storage-and-files.md), and [deployment guide](documentation/06-deploying.md). The [convergence rail](documentation/planning/substrat-extraction-tickets.md) records the larger plan, though its September snapshot predates the newest vertical work.
 

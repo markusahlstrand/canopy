@@ -51,7 +51,12 @@ test('a task whose name is wider than a phone is shown whole', async ({ page }) 
   await expect(row).toBeVisible();
   if (process.env.V2_SHOTS) await page.screenshot({ path: `${process.env.V2_SHOTS}/edges-task.png` });
   const table = page.locator('.task-table').first();
-  const b = await box(page, row), t = await box(page, table);
-  expect(b.x + b.width).toBeLessThanOrEqual(t.x + t.width);
+  // The row is drawn again once the server has the task.
+  await expect
+    .poll(async () => {
+      const [b, t] = [await row.boundingBox(), await table.boundingBox()];
+      return !!b && !!t && b.x + b.width <= t.x + t.width;
+    })
+    .toBe(true);
   expect(await row.locator('.title').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 });

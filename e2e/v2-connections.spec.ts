@@ -529,19 +529,6 @@ test('old addresses lead to the same connection or space, with the keyboard ther
   await expect(region(page, 'Appearance')).toBeVisible();
 });
 
-test('a space’s source link opens its settings in v1 at the source, once', async ({ page }) => {
-  await signIn(page);
-  await page.goto('/v1?settings=source');
-  const section = page.getByRole('dialog').getByRole('region', { name: 'Source' });
-  await expect(section).toBeVisible();
-  await expect(section).toBeFocused();
-  await expect(section).toBeInViewport();
-  await expect(page).not.toHaveURL(/settings=/);
-  await page.reload();
-  await expect(page.getByRole('button', { name: 'Spaces, current: Acceptance Drive' })).toBeVisible();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-});
-
 // Pictures of the tabs and a space in every theme, only when asked for.
 test('Settings in every theme', async ({ page }, info) => {
   test.skip(!process.env.V2_SHOTS, 'Screenshots only');

@@ -1,14 +1,3 @@
-import { currentSite } from './api';
-
-/** Stable navigation URL; it grants no access and contains no names or credentials. */
-export function fileLink(fileId: string, site = currentSite()): string {
-  const url = new URL('/', window.location.origin);
-  if (site) url.searchParams.set('site', site);
-  url.searchParams.set('file', fileId);
-  return url.toString();
-}
-export function linkedFileId(): string {
-  const url = new URL(window.location.href);
-  const linkedSite = url.searchParams.get('site');
-  return linkedSite && linkedSite !== currentSite() ? '' : url.searchParams.get('file') ?? '';
-}
+/** Addresses that can be sent to somebody. They grant no access and contain no names. */
+export const fileLink = (fileId: string, space: string) => '/documents?' + new URLSearchParams({ space, file: fileId });
+export const folderLink = (folderId: string, space: string) => '/documents?' + new URLSearchParams({ space, folder: folderId });

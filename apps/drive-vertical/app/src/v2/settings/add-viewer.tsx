@@ -23,6 +23,7 @@ type Found = {
 const READY = [
   { id: 'eml-viewer', title: 'Mail', about: 'Reads a saved mail (.eml): who, when, the text and what was attached.' },
   { id: 'univer-office', title: 'Spreadsheets', about: 'Excel, OpenDocument and CSV, with sheets and formatting. To look at, not to change.' },
+  { id: 'locked-notes', title: 'Locked notes', about: 'Text files locked with a password (.locked), opened and saved only in your browser. A lost password cannot be recovered.' },
   { id: 'code-editor', title: 'Code', about: 'Source code in colour, in dozens of languages.' },
 ].flatMap((one) => pluginCatalog.filter((e) => e.manifest.id === one.id).map((e) => ({ ...e, ...one })));
 

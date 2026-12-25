@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { cn } from '@canopy/ui';
 
 const WIDTH_KEY = 'canopy.previewWidth';
 export const PREVIEW_WIDTH_VAR = '--preview-w';
@@ -36,11 +35,9 @@ export function usePreviewWidth(): [number, (width: number) => void] {
  * A drag writes the width straight onto that element and tells the host once, on release: the host
  * is the whole drive screen, which should not re-render for every pixel of mouse movement.
  */
-export function PreviewResizeHandle({ width, onChange, plain = false }: {
+export function PreviewResizeHandle({ width, onChange }: {
   width: number;
   onChange: (width: number) => void;
-  /** v2 has no utility classes: it styles the handle by these names (`doc-resize`) instead. */
-  plain?: boolean;
 }) {
   const handle = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; width: number; last: number } | null>(null);
@@ -101,14 +98,14 @@ export function PreviewResizeHandle({ width, onChange, plain = false }: {
       aria-valuemax={maxWidth(window.innerWidth)}
       tabIndex={0}
       title="Drag to resize. Double-click to reset."
-      className={plain ? 'doc-resize' : 'group absolute inset-y-0 -left-1.5 z-10 hidden w-3 cursor-col-resize touch-none outline-none md:block'}
+      className="doc-resize"
       onPointerDown={begin}
       onDoubleClick={() => onChange(clampPreviewWidth(PREVIEW_DEFAULT_WIDTH))}
       onKeyDown={key}
     >
-      <span data-dragging={dragging || undefined} className={plain ? 'doc-resize-line' : cn('absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 transition-colors group-hover:bg-primary/50 group-focus-visible:bg-primary', dragging && 'bg-primary')} />
+      <span data-dragging={dragging || undefined} className="doc-resize-line" />
     </div>
     {/* A PDF or plugin iframe under the pointer would otherwise take the drag's mouse events. */}
-    {dragging ? <div aria-hidden className={plain ? 'doc-resize-shield' : 'fixed inset-0 z-50 cursor-col-resize select-none'} /> : null}
+    {dragging ? <div aria-hidden className="doc-resize-shield" /> : null}
   </>;
 }

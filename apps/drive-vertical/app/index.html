@@ -95,24 +95,21 @@
       </div>
     </template>
     <script>
-      // Version 1 draws its own page and keeps the root empty.
-      if (!/^\/v1(\/|$)/.test(location.pathname) && !(location.pathname === '/' && /[?&]path=/.test(location.search))) {
-        var chosen = {};
-        try {
-          chosen = JSON.parse(localStorage.getItem('canopy.v2.appearance')) || {};
-        } catch (e) {}
-        var page = document.documentElement.classList;
-        var dark = chosen.mode === 'dark' || (chosen.mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
-        if (/^(paper|crisp|night|meadow)$/.test(chosen.theme)) page.add('theme-' + chosen.theme);
-        if (dark || chosen.theme === 'night') page.add('wa-dark');
-        var root = document.getElementById('root');
-        root.append(document.getElementById('boot').content.cloneNode(true));
-        try {
-          if (localStorage.getItem('canopy.v2.sidebar-collapsed') === '1' && matchMedia('(min-width: 941px)').matches) root.firstElementChild.classList.add('boot-rail');
-        } catch (e) {}
-        if (/^(\/v2)?(\/my-day)?\/?$/.test(location.pathname) && !/[?&]site=/.test(location.search)) root.firstElementChild.classList.add('boot-day');
-        if (/^(\/v2)?\/documents\/?$/.test(location.pathname) && /[?&]space=/.test(location.search) && !/[?&]file=/.test(location.search)) root.firstElementChild.classList.add('boot-list');
-      }
+      var chosen = {};
+      try {
+        chosen = JSON.parse(localStorage.getItem('canopy.v2.appearance')) || {};
+      } catch (e) {}
+      var page = document.documentElement.classList;
+      var dark = chosen.mode === 'dark' || (chosen.mode !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      if (/^(paper|crisp|night|meadow)$/.test(chosen.theme)) page.add('theme-' + chosen.theme);
+      if (dark || chosen.theme === 'night') page.add('wa-dark');
+      var root = document.getElementById('root');
+      root.append(document.getElementById('boot').content.cloneNode(true));
+      try {
+        if (localStorage.getItem('canopy.v2.sidebar-collapsed') === '1' && matchMedia('(min-width: 941px)').matches) root.firstElementChild.classList.add('boot-rail');
+      } catch (e) {}
+      if (/^(\/v2)?(\/my-day)?\/?$/.test(location.pathname) && !/[?&]site=/.test(location.search)) root.firstElementChild.classList.add('boot-day');
+      if (/^(\/v2)?\/documents\/?$/.test(location.pathname) && /[?&]space=/.test(location.search) && !/[?&]file=/.test(location.search)) root.firstElementChild.classList.add('boot-list');
     </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>

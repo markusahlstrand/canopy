@@ -207,6 +207,12 @@ test.describe('Folder view', () => {
     expect(log.reads.some((r) => r.operation === 'drive/list-folder' && r.input.by === 'size' && r.input.order === 'desc')).toBe(true);
     await choose('Smallest first');
     await expect(rows.first()).toHaveText('Budget.xlsx');
+    // The names files arrived with, instead of the better ones.
+    await choose('Original names');
+    expect(await page.evaluate(() => localStorage.getItem('canopy.drive.view'))).toContain('original');
+    expect(log.reads.some((r) => r.operation === 'drive/list-folder' && r.input.names === 'original')).toBe(true);
+    await choose('Original names');
+    expect(await page.evaluate(() => localStorage.getItem('canopy.drive.view'))).toBeNull();
     // The one that is on stays on.
     await choose('Smallest first');
     await sort.click();

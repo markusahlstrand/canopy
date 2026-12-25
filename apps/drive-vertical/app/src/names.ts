@@ -31,16 +31,3 @@ export const shownName = (file: NamedFile, mode: NameMode): string => (mode === 
 /** Where the better name comes from: a person's pin, Document AI, or neither (it is the file's own). */
 export const betterNameSource = (file: NamedFile): 'person' | 'ai' | null =>
   file.pinned_name ? 'person' : file.suggested_name ? 'ai' : null;
-
-/** What a name cell says about the other names, for its tooltip — empty when there is only one. */
-export function nameHint(file: { name: string; betterName?: string; originalName?: string; betterNameSource?: 'person' | 'ai' | null }, mode: NameMode): string {
-  const better = file.betterName ?? file.name;
-  const original = file.originalName ?? file.name;
-  const lines: string[] = [];
-  if (mode === 'better') {
-    if (file.betterNameSource === 'ai' && better !== file.name) lines.push('Name suggested by Document AI');
-    if (original !== better) lines.push(`Original name: ${original}`);
-  } else if (better !== original) lines.push(`Better name: ${better}`);
-  if (file.name !== better && file.name !== original) lines.push(`File name: ${file.name}`);
-  return lines.join('\n');
-}

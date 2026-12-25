@@ -459,14 +459,3 @@ export function parseQuickAdd(text: string, ctx: QuickAddContext): QuickAdd {
     ...(show?.showBefore ? { showBefore: show.showBefore } : {}),
   };
 }
-
-/**
- * The `+name` or `#list` being typed where the caret is, so the form can offer what it may be:
- * its sign, what is typed after it, and where it starts.
- */
-export function completing(text: string, caret: number): { kind: 'person' | 'list' | 'project'; query: string; start: number } | null {
-  const before = text.slice(0, caret);
-  const m = /(?:^|\s)([+#/])([^\s+#@/]*)$/u.exec(before);
-  if (!m) return null;
-  return { kind: m[1] === '+' ? 'person' : m[1] === '#' ? 'list' : 'project', query: m[2]!, start: caret - m[2]!.length - 1 };
-}

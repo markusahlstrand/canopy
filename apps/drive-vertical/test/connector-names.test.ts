@@ -30,22 +30,16 @@ const LEFT: Record<string, [names: string, ids: number]> = {
   'apps/drive-vertical/src/source-routes.ts': ['a3doc qonto s3', 9],
   'apps/drive-vertical/src/source-sends.ts': ['s3', 0],
   // What each source's page asks for and says about it. No login: that is the platform's form.
-  'apps/drive-vertical/app/src/source-settings.tsx': ['a3doc qonto s3', 2],
   'apps/drive-vertical/app/src/v2/connections/setup.tsx': ['a3doc qonto s3', 7],
   'apps/drive-vertical/app/src/v2/connections/source.tsx': ['a3doc qonto', 4],
   // Words on a screen or for the assistant.
   'apps/drive-vertical/app/src/source-notes.ts': ['a3doc github s3 synology', 3],
-  'apps/drive-vertical/app/src/drive.tsx': ['s3', 2],
-  'apps/drive-vertical/app/src/category-upload-dialog.tsx': ['a3doc', 0],
-  'apps/drive-vertical/app/src/space-settings-dialog.tsx': ['a3doc', 0],
   'apps/drive-vertical/app/src/v2/main.tsx': ['a3doc qonto s3', 0],
   'apps/drive-vertical/app/src/v2/documents/display.tsx': ['a3doc github qonto s3', 4],
   'apps/drive-vertical/src/assistant-mcp.ts': ['a3doc qonto', 0],
   // The `a3doc` field of `GET /api/flows`, which the assistant reads by that name. Its value comes from the declaration.
   'apps/drive-vertical/src/flow-contract.ts': ['a3doc', 0],
   'apps/drive-vertical/src/flow-routes.ts': ['a3doc', 0],
-  'apps/drive-vertical/app/src/flow-editor.tsx': ['a3doc', 0],
-  'apps/drive-vertical/app/src/flow-inspector.tsx': ['a3doc', 0],
   'apps/drive-vertical/app/src/v2/flows/model.ts': ['a3doc', 0],
   'apps/drive-vertical/app/src/v2/inbox/approvals.ts': ['a3doc', 0],
   // GitHub, Slack and feeds bring conversations, not files; they have no declaration yet.

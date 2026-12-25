@@ -122,14 +122,6 @@ test('the frame is there before the script and during sign-in', async ({ page })
   await expect(loaders(page)).toHaveCount(0);
 });
 
-test('version 1 keeps its own empty page until its script runs', async ({ page }) => {
-  await gate(page, '**/assets/*.js', (r) => r.continue());
-  await page.goto('/v1', { waitUntil: 'commit' });
-  await expect(page.locator('#root')).toBeAttached();
-  await expect(page.locator('#root')).toBeEmpty();
-  await expect(page.locator('html')).not.toHaveClass(/theme|wa-dark/);
-});
-
 test('an address that is no section still opens the frame', async ({ page }) => {
   await mock(page);
   await page.goto('/constructor');

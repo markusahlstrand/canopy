@@ -145,7 +145,8 @@ test('a link that gets no answer is kept for the next try', async ({ page }) => 
   await expect(page.getByText('The invitation could not be opened just now. Reload to try again.')).toBeVisible();
   await expect(page).toHaveURL((url) => url.search === '');
   down = false;
-  await page.reload();
+  // It moves on before it has finished loading, so the load itself is not waited for.
+  await page.reload({ waitUntil: 'commit' });
   await expect(page).toHaveURL(/\/documents\?space=local-drive&folder=root$/);
 });
 

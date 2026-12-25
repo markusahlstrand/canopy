@@ -9,11 +9,10 @@ import './canopy-theme.css';
 import './themes';
 import './theme.css';
 import { today } from '../schedule-dates';
-import { V1 } from '../address';
 import { arrive } from './arrive';
 import { listSites, whoami, LOGIN_URL, LOGOUT_URL } from '../api';
 import { Active, AllSpaces, askEarly, Space, SpaceList, type SectionProps } from './data';
-import { announceRemoved, forgetSpace, onSpaceRemoved, readerOf } from '../forget-space';
+import { announceRemoved, onSpaceRemoved } from '../removed-space';
 import { followMoved, navigate, readLocation, useLocation, RouteContext } from './route';
 import { Frame, Opening, PageHead, titles } from './frame';
 import { handOver, SectionLoading } from './loading';
@@ -21,8 +20,8 @@ import { Unavailable } from './ui';
 import { PageGuard } from './page-guard';
 import { fetched } from '../updated';
 import { accountSession } from '../account-session';
-import { clearMirror, onMirrorLogout } from '../scope-mirror';
-import { clearTree, lapse, openTree } from '../tree-store';
+import { clearForSignOut, clearFirstVersion, onSignedOut } from '../signed-out';
+import { clearTree, forgetSpace, lapse, openTree } from '../tree-store';
 import { SpaceGroups, SpaceLinks, useGroups } from './space-groups';
 import { NewButton, NewSheet } from './new';
 import { useLeaveWarning } from './unsaved';
@@ -106,7 +105,6 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
   useEffect(() => {
     for (const space of spaces) {
       void copy.then(space.follow);
-      // "current" follows the v1 site selection, while login uses the hostname default.
       void whoami(space.site.slug).then(
         (me) => {
           space.viewer = me.principal ?? undefined;
@@ -130,7 +128,7 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
     addEventListener('pageshow', back);
     const timer = setInterval(refresh, 60000);
     document.addEventListener('visibilitychange', refresh);
-    const off = onMirrorLogout(() => {
+    const off = onSignedOut(() => {
       if (!signingOut.current) location.replace('/');
     });
     return () => {
@@ -157,7 +155,7 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
             }),
           ),
       );
-      // Which space v1 has selected may have been this one.
+      // It may have been the one that is used when none is named.
       void listSites().then(
         (sites) => {
           for (const space of all.current) {
@@ -180,20 +178,16 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
         // A filter may not show it, and it is what the person just made.
         setFilter('All');
       },
-      remove: async (slug: string, principal?: string) => {
+      remove: async (slug: string) => {
         drop(slug);
-        const who = await readerOf(slug, principal);
-        announceRemoved(slug, who);
-        await forgetSpace(slug, who);
+        announceRemoved(slug);
+        await forgetSpace(slug);
       },
     };
   }, []);
   useEffect(
     () =>
-      onSpaceRemoved((slug, principal) => {
-        spaceList.drop(slug);
-        void forgetSpace(slug, principal);
-      }),
+      onSpaceRemoved((slug) => spaceList.drop(slug)),
     [spaceList],
   );
   const unsaved = spaces.some((s) => s.unsaved);
@@ -257,7 +251,7 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
               const logout = (e: Event) => {
                 e.preventDefault();
                 signingOut.current = true;
-                void clearMirror()
+                void clearForSignOut()
                   .catch(() => {})
                   .finally(() => location.assign(LOGOUT_URL));
               };
@@ -269,7 +263,6 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
                   (event as CustomEvent).detail.item.checked = true;
                 }
                 if (value === 'settings') navigate(attention ? '/settings/spaces' : (leftAt('settings') ?? '/settings'));
-                if (value === 'v1') location.assign(V1);
               };
               el.addEventListener('wa-select', select);
               el.addEventListener('sub-sign-out', logout);
@@ -307,8 +300,6 @@ function App({ login, spaces: opened, said }: { login: Login; spaces: Space[]; /
                 {text}
               </wa-dropdown-item>
             ))}
-            <wa-divider />
-            <wa-dropdown-item value="v1">Back to v1</wa-dropdown-item>
           </sub-user-menu>
           {attention > 0 && (
             <span className="attention" title="Needs a new sign-in">
@@ -430,6 +421,7 @@ arrive()
     });
     const sites = await listSites();
     if (!sites.length) return root.render(<NoSpace login={login} said={arrival.said} />);
+    clearFirstVersion();
     copy = openTree(login.user?.email ?? login.principal ?? '', sites.map((site) => site.slug)).catch(() => {});
     const spaces = sites.map((site) => new Space(site));
     // Around the frame as well, so a failure outside a section still leaves words and a button.

@@ -158,6 +158,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
     const file = fileNow(id);
     return file ? r.fulfill({ json: { file, canWrite: writable } }) : r.fulfill({ status: 404, json: { detail: 'gone' } });
   });
+  await page.route('**/api/source/folders/*/refresh', (r) => r.fulfill({ json: { refresh: null } }));
   await page.route('**/api/source/changes', (r) => r.fulfill({ json: { changes: mock.changes ?? [] } }));
   await page.route('**/api/source/changes/*', (r) => {
     const { pathname } = new URL(r.request().url());

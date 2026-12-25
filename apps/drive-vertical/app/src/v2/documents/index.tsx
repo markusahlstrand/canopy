@@ -2,10 +2,11 @@ import { DocumentIcon, displayDate } from './display';
 import { StartPage } from './start';
 import { useNoteOpened } from './opened';
 import { SourceNote } from './source';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { ROOT_FOLDER_ID as root } from '../../api';
-import { betterName, originalName, betterNameSource, NameModeContext, useNameMode, type NameMode } from '../../names';
-import { readViewPreferences, watchViewPreferences } from '../../view-preferences';
+import { betterName, originalName, betterNameSource, NameModeContext, useNameMode } from '../../names';
+import { useShownNames } from './shown-names';
+import { SourceCheck } from './source-check';
 import { EditButton } from './edit/button';
 import { DownloadLink, FileMenu, FileView } from './file';
 import { reads, useRead, useReads, type SectionProps, type Space } from '../data';
@@ -164,6 +165,7 @@ function Browse({ space, id }: { space: Space; id: string }) {
       <ReadError space={space} name="Folder" error={error} />
       <SourceNote space={space} info={source.data} writable={data.canWrite} />
       <ReadError name="Source" space={space} error={source.error} />
+      {connection && !source.data?.signIn && <SourceCheck key={space.site.slug + ' ' + id} space={space} id={id} />}
       {connection && <ChangeStatus space={space} changes={changes} can={can} />}
       {inView.waiting || inView.view ? (
         <InView space={space} {...inView} can={can} changes={changes} known={settled} tools={tools} />
@@ -268,12 +270,6 @@ function Results({ visible, term }: { visible: Space[]; term: string }) {
 function Start(props: SectionProps) {
   const term = useRoute().query.get('q')?.trim();
   return term ? <Results visible={props.visible} term={term} /> : <StartPage {...props} />;
-}
-/** Better or original names: the choice the person made in v1, which this browser keeps. */
-function useShownNames(): NameMode {
-  const [names, set] = useState<NameMode>(() => readViewPreferences().names ?? 'better');
-  useEffect(() => watchViewPreferences((value) => set(value.names ?? 'better')), []);
-  return names;
 }
 export default function Documents(props: SectionProps) {
   const names = useShownNames();

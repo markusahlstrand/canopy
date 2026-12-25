@@ -6,7 +6,7 @@ import { useTextDraft } from '../drafts';
 import { Preview } from '../preview';
 import { Guarded } from '../viewers';
 import type { Saving } from '../viewers/types';
-import { setEditing, useEditing, useMayEdit } from './state';
+import { isText, setEditing, useEditing, useMayEdit } from './state';
 
 const TextEditor = lazy(fetched(() => import('./editor')));
 
@@ -17,12 +17,13 @@ const TextEditor = lazy(fetched(() => import('./editor')));
 export function Newest({ space, file, version, canWrite, mark, onStay }: { space: Space; file: File; version: FileVersion; canWrite: boolean; mark?: string; /** Something is being changed here, or was saved: keep to the newest version. */ onStay?: () => void }) {
   const editing = useEditing(space, file.id);
   const [draft] = useTextDraft(space, file.id);
-  const may = useMayEdit(space, file, version, canWrite);
+  const may = useMayEdit(space, file, version, canWrite, isText);
   const [changing, setChanging] = useState(false);
-  const saved = useRef('');
+  // Every version saved here: news of one may come after the next was saved.
+  const saved = useRef(new Set<string>());
   const kept = useRef({ key: version.id, version });
   // One that is changed in its viewer stays until it is saved or given up.
-  if (version.id !== kept.current.version.id && !changing) kept.current = { key: version.id === saved.current ? kept.current.key : version.id, version };
+  if (version.id !== kept.current.version.id && !changing) kept.current = { key: saved.current.has(version.id) ? kept.current.key : version.id, version };
   const writing = editing || !!draft;
   // Text that was left unsaved is opened again where it was.
   useEffect(() => {
@@ -56,7 +57,7 @@ export function Newest({ space, file, version, canWrite, mark, onStay }: { space
               if (now) onStay?.();
             },
             saved: (id) => {
-              saved.current = id;
+              saved.current.add(id);
             },
           }
         : undefined;

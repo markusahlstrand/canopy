@@ -97,7 +97,7 @@ test('the shortcut opens it from inside a field in every section, and Escape giv
   const combo = await keys(page);
   for (const section of ['', '/inbox', '/calendar', '/tasks', '/documents', '/memory', '/settings/connections', '/settings']) {
     await page.goto(section || '/');
-    await expect(opener(page)).toBeVisible();
+    await expect(opener(page)).toBeEnabled();
     await page.keyboard.press(combo);
     await expect(box(page)).toBeFocused();
     await page.keyboard.press('Escape');

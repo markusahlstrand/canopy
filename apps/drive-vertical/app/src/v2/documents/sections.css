@@ -306,9 +306,6 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
-.about-v1 {
-  font-size: var(--wa-font-size-s);
-}
 
 /* The history: who, on a line that ties them together, and what they did. */
 .history ol {

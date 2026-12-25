@@ -64,7 +64,7 @@ test('a viewer is added from a zip, shows its files and is taken away', async ({
   await preview(page).getByRole('link', { name: 'add a viewer' }).click();
   await page.getByRole('button', { name: 'Add a viewer' }).click();
   const add = page.getByRole('dialog', { name: 'Add a viewer' });
-  await expect(add.getByRole('button', { name: /^Add/ })).toHaveCount(3);
+  await expect(add.getByRole('button', { name: /^Add/ })).toHaveCount(4);
   await shot(page, 'viewer-add', info);
   await add.getByLabel('Files of the viewer').setInputFiles({ name: 'shed.zip', mimeType: 'application/zip', buffer: Buffer.from(zipSync({ 'canopy.json': strToU8(JSON.stringify(manifest('shed-plans', 'Shed plans', ['.shed'], ['cdn.example.com']))), 'index.js': strToU8(shows('Plan')) })) });
   const review = page.getByRole('dialog', { name: 'Add Shed plans' });
@@ -171,4 +171,37 @@ test('one that breaks says why, and can be tried again', async ({ page }, info) 
   await shot(page, 'viewer-broken', info);
   await preview(page).getByRole('button', { name: 'Try again' }).click();
   await expect(preview(page).getByRole('alert')).toContainText('the lid is stuck');
+});
+
+test('a file locked with a password is opened, changed and saved here, and kept as nobody can read it', async ({ page }, info) => {
+  const id = await store(page, `Diary ${info.project.name}.locked`, '', 'text/plain');
+  await show(page, id);
+  await expect(preview(page)).toContainText('This file is locked with a password.');
+  await preview(page).getByRole('link', { name: 'add in Settings' }).click();
+  await page.getByRole('button', { name: 'Add a viewer' }).click();
+  await page.getByRole('dialog', { name: 'Add a viewer' }).getByRole('button', { name: 'Add Locked notes' }).click();
+  const review = page.getByRole('dialog', { name: 'Add Locked Notes' });
+  await review.getByRole('checkbox', { name: 'Let it save the files you open with it' }).check();
+  await review.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(review).toHaveCount(0);
+
+  await show(page, id);
+  const note = preview(page).frameLocator('iframe');
+  await note.getByPlaceholder('New password').fill('correct horse battery');
+  await note.getByPlaceholder('Repeat password').fill('correct horse battery');
+  await note.getByRole('button', { name: 'Encrypt', exact: true }).click();
+  await note.locator('textarea').fill('Only for me');
+  await note.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(note.getByText('Saved, encrypted ✓')).toBeVisible();
+  await shot(page, 'locked-note', info);
+  // Canopy's own editor is not offered: it would write plain text into it.
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  const kept = await (await page.request.get(`/api/files/${id}/content`)).text();
+  expect(kept).toContain('canopy-locked');
+  expect(kept).not.toContain('Only for me');
+
+  await page.reload();
+  await note.getByPlaceholder('Password').fill('correct horse battery');
+  await note.getByRole('button', { name: 'Unlock', exact: true }).click();
+  await expect(note.locator('textarea')).toHaveValue('Only for me');
 });

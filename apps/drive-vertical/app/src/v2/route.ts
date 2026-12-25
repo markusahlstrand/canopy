@@ -1,4 +1,3 @@
-import { isV1 } from '../address';
 import { createContext, useContext, useSyncExternalStore } from 'react';
 
 const changed = 'canopy-route';
@@ -32,7 +31,7 @@ export function followMoved() {
 }
 export function navigate(href: string, replace = false) {
   const target = moved(new URL(href, location.href));
-  if (target.origin !== location.origin || isV1(target.pathname)) throw new Error('Expected a place in this version');
+  if (target.origin !== location.origin) throw new Error('Expected a place in Canopy');
   if (replace) history.replaceState(null, '', target);
   else history.pushState(null, '', target);
   dispatchEvent(new Event(changed));
@@ -44,7 +43,7 @@ export function navigate(href: string, replace = false) {
  */
 export function setAddress(href: string, replace: boolean, state: unknown = null) {
   const target = new URL(href, location.href);
-  if (target.origin !== location.origin || isV1(target.pathname)) throw new Error('Expected a place in this version');
+  if (target.origin !== location.origin) throw new Error('Expected a place in Canopy');
   if (replace) history.replaceState(state, '', target);
   else history.pushState(state, '', target);
   dispatchEvent(new Event(changed));

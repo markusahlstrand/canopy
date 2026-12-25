@@ -484,11 +484,11 @@ test('without storage, Documents works as before', async ({ page }) => {
 
 test('on the worker: the space is read whole once, followed after a change, and drawn while the reads are held', async ({ page }) => {
   const { signIn, createFolder } = await import('./support');
+  const asked: string[] = [];
+  page.on('response', async (r) => /\/api\/(tree|changes)/.test(r.url()) && asked.push(r.status() + ' ' + new URL(r.url()).pathname));
   await signIn(page);
   const name = 'Kept ' + Date.now().toString(36);
   await createFolder(page, name);
-  const asked: string[] = [];
-  page.on('response', async (r) => /\/api\/(tree|changes)/.test(r.url()) && asked.push(r.status() + ' ' + new URL(r.url()).pathname));
   await page.goto('/documents?space=local-drive');
   await expect(link(page, name)).toBeVisible();
   await expect.poll(() => asked).toContain('200 /api/changes');

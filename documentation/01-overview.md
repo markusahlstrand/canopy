@@ -8,8 +8,8 @@ Canopy is a drive built as a [Substrat](https://github.com/substrat-run/substrat
 - File preview handles images, PDF, and text in the browser. Text files can be edited with revision checks. Version history is readable. Search matches names, current extracted content, descriptions, and labels.
 - OIDC signs people in. The install has an owner, members can be invited, and folder grants use the kernel permission checker.
 - Uploaded bytes use the platform attachment surface and a per-tenant blob store. Metadata and the file tree live inside the space's scope.
-- A bundled plugin catalog offers viewers and editors. People can review and install plugins personally or for a space, including imports from ZIP, public GitHub, and npm. Runtime plugin source runs in an opaque-origin iframe.
-- The browser mirrors file and folder names for offline browsing after a completed sync. A marked folder can also save readable file versions for read-only offline preview and download. Tasks and events are saved on the device by default, so those views open at once and show the saved copy when the server cannot be reached. Search and writes still require a connection.
+- A bundled plugin catalog offers viewers and editors. People review and add viewers in Settings, including imports from ZIP, public GitHub, and npm. Runtime plugin source runs in an opaque-origin iframe.
+- The browser keeps a copy of the names of files and folders, followed through the space's change feed, so that a folder is drawn at once. Files are not kept for use offline, and Canopy needs a connection.
 
 The source of truth for those features is <code>@canopy/scope-drive</code> in <code>packages/scope-drive</code>. The hosted worker and SPA live in <code>apps/drive-vertical</code>. See [Architecture](02-architecture.md) and [Storage & files](07-storage-and-files.md).
 
