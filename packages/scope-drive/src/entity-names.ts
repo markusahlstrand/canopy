@@ -112,17 +112,20 @@ export function entityNames(ctx: OperationContext, readable: (fileId: string) =>
     return name;
   }
 
-  /** What to call it: its name, else one it was merged from, else what kind of thing it is. */
-  async function nameOf(row: NamedEntity): Promise<string> {
+  /** The name it is shown by: its own, else one it was merged from, or null when neither may be told. */
+  async function shownName(row: NamedEntity): Promise<string | null> {
     const own = await readableName(row);
     if (own !== null) return own;
     for (const alias of ctx.sql.query<NamedEntity>('SELECT * FROM graph_entities WHERE merged_into = ? ORDER BY created_at, id', [row.id])) {
       const name = await readableName(alias, row.id);
       if (name !== null) return name;
     }
-    return `Unnamed ${row.type.toLowerCase()}`;
+    return null;
   }
 
+  /** What to call it: the name it is shown by, else what kind of thing it is. */
+  const nameOf = async (row: NamedEntity): Promise<string> => await shownName(row) ?? `Unnamed ${row.type.toLowerCase()}`;
+
   const entityOf = async (row: NamedEntity): Promise<GraphEntity> => ({ id: row.id, type: row.type, name: await nameOf(row), status: row.status });
-  return { readableName, nameOf, entityOf };
+  return { readableName, shownName, nameOf, entityOf };
 }

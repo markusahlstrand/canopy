@@ -2004,12 +2004,21 @@ export const graphHandlers = {
           AND f.state = 'live'`, [JSON.stringify(selected.map(({ row }) => row.id))],
     );
     for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
-    if (!byName) selected.sort(({ row: a }, { row: b }) => a.type.localeCompare(b.type) || (a.name_key < b.name_key ? -1 : a.name_key > b.name_key ? 1 : 0));
-    // Where one without a readable name stands would hint at it: those go last, by id.
-    const unnamed = new Set<EntityRow>();
-    for (const { row } of selected) if (await names.readableName(row) === null) unnamed.add(row);
-    const ordered = [...selected.filter(({ row }) => !unnamed.has(row)), ...selected.filter(({ row }) => unnamed.has(row)).sort((a, b) => (a.row.id < b.row.id ? -1 : 1))];
-    const entities = await Promise.all(ordered.map(async ({ row, files }) => ({ entity: await names.entityOf(row), documents: files.size })));
+    if (!byName) {
+      // In order of the names shown. Where one without a name stands would hint at it: those go last, by id.
+      const keys = new Map<string, string | null>();
+      for (const { row } of selected) {
+        const name = await names.shownName(row);
+        keys.set(row.id, name === null ? null : nameKey(row.type, name));
+      }
+      const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+      selected.sort(({ row: a }, { row: b }) => {
+        const x = keys.get(a.id) ?? null, y = keys.get(b.id) ?? null;
+        if (x === null || y === null) return Number(x === null) - Number(y === null) || compare(a.id, b.id);
+        return compare(a.type, b.type) || compare(x, y) || compare(a.id, b.id);
+      });
+    }
+    const entities = await Promise.all(selected.map(async ({ row, files }) => ({ entity: await names.entityOf(row), documents: files.size })));
     return { entities, canMerge, truncated: !!nextCursor, ...(nextCursor ? { nextCursor } : {}) };
   },
 

@@ -372,6 +372,13 @@ describe('what an entity is called', () => {
     // What a merge answers with is named for the reader too.
     const kept = await call<{ entity: GraphEntity }>('editor', 'drive/merge-graph-entities', { entityId: hiddenFirst, mergeIds: [entityId('Birch and Sons')] });
     expect(kept.entity).toMatchObject({ id: hiddenFirst, name: 'Birch and Sons' });
+    // Listed where that name belongs: not last with the unnamed, nor where its own name stands.
+    for (const reader of without) {
+      const names = (await listed(reader, { limit: 500 })).entities.filter((e) => e.entity.type === 'Organization').map((e) => e.entity.name);
+      const named = names.filter((name) => !name.startsWith('Unnamed '));
+      expect(named, reader).toContain('Birch and Sons');
+      expect(names.slice(0, named.length), reader).toEqual([...named].sort((x, y) => x.localeCompare(y)));
+    }
   });
 });
 
