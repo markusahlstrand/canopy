@@ -45,5 +45,3 @@ export function runStatus(run: ProcessingRun): string {
     case 'failed': return `Failed${run.error ? `: ${run.error}` : ''}`;
   }
 }
-
-export const isActive = (run: ProcessingRun) => run.state !== 'done' && run.state !== 'failed';

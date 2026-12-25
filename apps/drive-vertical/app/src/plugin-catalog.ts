@@ -12,7 +12,6 @@ import manifest5 from '@canopy/example-plugins/univer-office/canopy.json?raw';
 import source5 from '@canopy/example-plugins/univer-office/index.js?raw';
 import manifest6 from '@canopy/example-plugins/eml-viewer/canopy.json?raw';
 import source6 from '@canopy/example-plugins/eml-viewer/index.js?raw';
-import { isFileTypeQuery, viewerMatchesSearch } from './plugin-search';
 interface CatalogManifest {id:string;name:string;description:string;capabilities:{kind:string;hosts?:string[]}[];contributes?:{viewers?:{match:string[]}[]}}
 function entry(manifest: string, source: string, category: 'Viewers' | 'Editors', icon: string, color: string, hosts: string[] = []) {
   const parsed = JSON.parse(manifest) as CatalogManifest;
@@ -28,16 +27,3 @@ export const pluginCatalog = [
   entry(manifest4,source4,'Editors','lock','#3F7A55'),
   entry(manifest5,source5,'Editors','table-2','#0ea5e9',['unpkg.com','cdn.sheetjs.com']),
 ];
-/** File extensions and MIME patterns are what people often search for in a viewer catalog. */
-export function catalogSearchText(entry: (typeof pluginCatalog)[number]): string {
-  return [entry.manifest.name, entry.manifest.description, entry.category,
-    ...(entry.manifest.contributes?.viewers?.flatMap(viewer => viewer.match) ?? [])].join(' ').toLocaleLowerCase();
-}
-
-/** Match file-type searches with the same rules used when a file is opened. */
-export function catalogMatchesSearch(entry: (typeof pluginCatalog)[number], rawQuery: string): boolean {
-  const query = rawQuery.trim().toLowerCase();
-  if (!query) return true;
-  if (!isFileTypeQuery(query)) return catalogSearchText(entry).includes(query);
-  return entry.manifest.contributes?.viewers?.some(viewer => viewerMatchesSearch(viewer.match, query)) ?? false;
-}

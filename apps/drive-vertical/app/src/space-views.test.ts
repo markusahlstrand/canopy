@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
-import { activeView, filesUnder, MISSING, pathLabels, readViewChoice, saveViewChoice, suggestedPlacement, viewIdFor, viewLevel, VIEW_CHOICE_KEY, type ViewFile } from './space-views';
+import { activeView, filesUnder, MISSING, readViewChoice, saveViewChoice, viewIdFor, viewLevel, VIEW_CHOICE_KEY, type ViewFile } from './space-views';
 
 afterEach(() => localStorage.clear());
 
@@ -41,15 +41,8 @@ it('groups by type and top folder, and names each step of a path', () => {
   expect(types.kind === 'groups' && types.groups.map(g => g.label)).toEqual(['Images', 'PDFs']);
   const folders = viewLevel(files, ['folder'], [], names);
   expect(folders.kind === 'groups' && folders.groups.map(g => [g.label, g.count])).toEqual([['Inbox', 3], ['Top of the space', 1]]);
-  expect(pathLabels(files, ['category', 'month'], ['invoice', '2026-03'], names)).toEqual(['Invoices', new Date(2026, 2, 1).toLocaleDateString(undefined, { year: 'numeric', month: 'long' })]);
-  expect(pathLabels(files, ['category'], [MISSING], names)).toEqual(['No category']);
 });
 
-it('marks a file placed by an unconfirmed AI category only in views that group on category', () => {
-  expect(suggestedPlacement(files[1]!, ['category', 'year'])).toBe(true);
-  expect(suggestedPlacement(files[0]!, ['category'])).toBe(false);
-  expect(suggestedPlacement(files[1]!, ['year'])).toBe(false);
-});
 
 it('opens a person\'s own pick, else the space default, else the folders', () => {
   const views = [{ id: 'by-category', name: 'By category', groupBy: ['category' as const] }, { id: 'by-year', name: 'By year', groupBy: ['year' as const] }];
@@ -78,8 +71,6 @@ it('makes a view id from its name that is never "folders" or taken', () => {
 
 it('reads only the view\'s own levels from a path left over from a longer view', () => {
   const stale = ['invoice', '2026'];
-  expect(() => pathLabels(files, ['category'], stale, names)).not.toThrow();
-  expect(pathLabels(files, ['category'], stale, names)).toEqual(['Invoices']);
   expect(filesUnder(files, ['category'], stale, names).map(f => f.id)).toEqual(['a', 'b']);
   const level = viewLevel(files, ['category'], stale, names);
   expect(level.kind === 'files' && level.files.map(f => f.id)).toEqual(['a', 'b']);

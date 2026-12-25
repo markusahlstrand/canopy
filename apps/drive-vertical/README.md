@@ -161,14 +161,13 @@ run due extraction now with `POST /api/maintenance/text-backfill`.
 
 ## Viewers
 
-The first-party image viewer is a trusted component compiled into the drive. The
-drive also loads installed viewers and full-view apps from personal and space plugin
-installs at runtime. Those plugins run in opaque-origin iframes, receive only the
-capabilities approved for the install, and register their file matches or app view
-from `canopy.json`. The Plugins dialog offers bundled catalog entries, local source,
-and GitHub, npm, or ZIP imports. See [How plugins work](../../documentation/03-how-plugins-work.md)
-and [Writing a plugin](../../documentation/05-writing-a-plugin.md) for the current
-contract. The [viewer decision](../../documentation/planning/web-component-viewers.md)
+The viewers that come with Canopy (images, PDF, Markdown, text, CSV, sound and film) are in
+`app/src/v2/documents/viewers`. The drive also loads viewers people have added, at runtime. Those
+run in opaque-origin iframes, are handed the open file and nothing else, and register their file
+matches from `canopy.json`. Settings, Viewers offers ready-made ones, local files, and GitHub, npm
+or ZIP imports. See [How plugins work](../../documentation/03-how-plugins-work.md) and
+[Writing a plugin](../../documentation/05-writing-a-plugin.md) for the contract. The
+[viewer decision](../../documentation/planning/web-component-viewers.md)
 records the earlier bundled-viewer design. The old portal's build-time registration is retired.
 
 ## Event feed
@@ -177,44 +176,12 @@ records the earlier bundled-viewer design. The old portal's build-time registrat
 Substrat outbox, using event ids as exclusive cursors. Each returned entity is
 checked with `drive:read`; a trashed file is returned as a tombstone (`file: null`).
 The response contains current metadata so replaying an old event cannot resurrect
-an obsolete name or version. It contains no bytes. The browser applies pages into
-IndexedDB, committing rows and cursor together under the current scope principal.
-After an online listing, it catches up in the background. If the network fails while
-the signed-in drive is open, folder browsing falls back to those saved names. A person
-can mark a folder available offline on this device; the browser recursively downloads
-its current, readable file versions into a separate content store (20 MB per file,
-250 MB per space) and reports whether the download is complete. Those saved versions
-can be opened and downloaded read-only during an outage. Writes, search, and Trash
-remain unavailable until Refresh reconnects.
-The browser remembers the last authenticated principal for the current origin and
-selected site. Once the first feed pass has completed, a cold load can show that
-principal's saved names when `/api/me` is unreachable. An online 401 or sign-out
-clears the mirror, including the offline identity; sign-out in another tab also hides
-an already-open offline view.
-The content store is keyed by principal, space, file and version. Sign-out, an online
-401, and cross-tab logout clear both the metadata mirror and saved file bytes. A
-successful online folder walk removes deleted or superseded versions; a 403/404
-removes the affected folder pin and its bytes. A failed walk remains visibly incomplete.
-
-### Tasks and calendar on this device
-
-Every space's tasks and events are kept on the device by default
-(`app/src/schedule-store.ts`), so both views draw at once and read the server behind what
-is on screen. After sign-in the app reads the current space's tasks and the calendar from
-last month through next month; "All spaces" is read ahead only for someone who uses it.
-Saved changes are folded into the copy. Unsaved ones are only drawn over it
-(`pending-writes.ts`), so a refused or unsent change leaves nothing behind.
-
-A to-do list is picked out of the read of every to-do list. A shopping list is in no
-other read, so it keeps its own rows and is read ahead too (ten lists at most). A list
-that answers 404 takes only itself out of the copy. Shopping suggestions are not saved.
-
-Copies are keyed by the principal, which names one person in one space, and belong to the
-login: switching space keeps them, while sign-out, a 401, or another login removes them
-all, and a space that answers 403/404 loses its own. While the server cannot be reached
-the views show the copy and say so. A change made then fails visibly with "Try again";
-there is no queue that sends it later, and no service worker, so loading the app itself
-still needs the network.
+an obsolete name or version. It contains no bytes. The browser
+reads a space's tree once (`GET /api/tree`), keeps its names in IndexedDB (`app/src/tree-store.ts`)
+and applies later pages, committing rows and cursor together under the current login. A folder is
+drawn from that copy once the space has answered on this page, and the live answer wins. Signing out,
+a 401 for the session and a refused space clear it, in every tab. No file bytes are kept, and Canopy
+needs a connection.
 
 ## Historical versions
 
@@ -290,7 +257,7 @@ cannot be pushed after a permission is revoked.
 ## Checking a connected folder
 
 Opening a folder in a space connected to a source (a3doc, S3, Qonto) checks it against the
-source without holding up the listing. `POST /api/source/folders/{folderId}/refresh` asks
+source without holding up the listing (`app/src/v2/documents/source-check.tsx`). `POST /api/source/folders/{folderId}/refresh` asks
 `drive/request-folder-refresh`, which needs only read access to the folder and answers `fresh`
 (checked within `SOURCE_FOLDER_REFRESH_MS`, default a minute), `joined` (a check is under way)
 or `start`. Only `start` polls the source, through the platform's `syncConnections`, which
@@ -313,7 +280,7 @@ after a partial failure, retry moves only the remaining items.
 The drive and Move picker follow API continuation links for folders. File and Trash
 listings also load more on demand, preserving rows on a failed page for retry.
 An empty filtered Trash page does not end the walk while a continuation exists.
-Refresh/live invalidation starts a fresh listing; offline browsing uses saved names.
+Live invalidation starts a fresh listing.
 
 ## Shared folders
 
@@ -321,13 +288,11 @@ Shared with me lists folders granted directly to the current principal in the se
 space. The kernel checks visibility; the projection only supplies discovery. Duplicate
 grants produce one row, and renamed folders retain their identity. This view does not
 aggregate other spaces or change the membership model: a member reads the whole space.
-It is unavailable while browsing the offline mirror.
 
 ## WebDAV
 
 `/dav/` serves the drive over WebDAV (RFC 4918, class 1 and 2) for Finder, File Explorer
-and other clients. The account menu's **Connect with WebDAV…** shows the server address
-and manages app passwords.
+and other clients. No page in Canopy makes app passwords at the moment, only the API below.
 
 **Sign-in.** A client sends HTTP Basic with an app password; the user name is ignored.
 A signed-in person creates up to 20 passwords, each named after a device or app, and

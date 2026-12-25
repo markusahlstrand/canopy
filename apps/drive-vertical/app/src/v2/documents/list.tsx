@@ -7,6 +7,7 @@ import type { Page, TableQuery, TableSource } from '@substrat-run/elements/entit
 import { ROOT_FOLDER_ID, versionContentUrl } from '../../api';
 import { FOLDERS_VIEW } from '../../../../src/space-settings';
 import { NameModeContext, shownName } from '../../names';
+import { showNames } from './shown-names';
 import { reads, useActive, type Space } from '../data';
 import { navigate } from '../route';
 import { Loading, ReadError } from '../ui';
@@ -85,6 +86,7 @@ const addedBy = (file: Listed, viewer: string | undefined, from: string | undefi
 
 /** The order of the list, for whoever does not think of pressing a heading, and in words for each direction. */
 function SortMenu({ sort, set }: { sort: Sort; set: (sort: Sort) => void }) {
+  const names = useContext(NameModeContext);
   const words = SORTS[sort.key];
   const Arrow = sort.order === 'asc' ? ArrowUp : ArrowDown;
   return (
@@ -96,11 +98,14 @@ function SortMenu({ sort, set }: { sort: Sort; set: (sort: Sort) => void }) {
       items={[
         ...(Object.keys(SORTS) as SortKey[]).map((key) => ({ value: key, label: SORTS[key].label, checked: key === sort.key })),
         ...(['asc', 'desc'] as const).map((order, i) => ({ value: order, label: words[order], checked: order === sort.order, divided: i === 0 })),
+        { value: 'names', label: 'Original names', checked: names === 'original', divided: true },
       ]}
       onSelect={(value) =>
-        value === 'asc' || value === 'desc'
-          ? set({ ...sort, order: value })
-          : value !== sort.key && set({ key: value as SortKey, order: SORTS[value as SortKey].first })
+        value === 'names'
+          ? showNames(names === 'original' ? 'better' : 'original')
+          : value === 'asc' || value === 'desc'
+            ? set({ ...sort, order: value })
+            : value !== sort.key && set({ key: value as SortKey, order: SORTS[value as SortKey].first })
       }
     >
       <span className="sr-only">Sort by </span>

@@ -251,7 +251,7 @@ function Document({ space, target, source }: { space: Space; target: DocTarget; 
       aria-label="Document"
       style={{ [PREVIEW_WIDTH_VAR]: clampPreviewWidth(width) + 'px' } as CSSProperties}
     >
-      <PreviewResizeHandle plain width={width} onChange={saveWidth} />
+      <PreviewResizeHandle width={width} onChange={saveWidth} />
       <header className="doc-head">
         <div className="doc-top">
           <div className="doc-title">

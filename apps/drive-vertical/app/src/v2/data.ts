@@ -7,7 +7,7 @@ import { cached, isTree } from './tree';
 import { clearTree, followTree, forgetFolder, forgetSpace, onTree, treeCursor } from '../tree-store';
 export { reads };
 
-// `name` is the signed-in person's display name, for greetings only. `current` is the space v1 has open, whatever the sidebar shows.
+// `name` is the signed-in person's display name, for greetings only. `current` is the space the address of Canopy leads to, whatever the sidebar shows.
 // `filter` is that choice (All, Personal or Work), for saying why a list is empty.
 export type SectionProps = { visible: Space[]; filter?: string; day: string; name?: string; email?: string; current?: Space };
 export const Active = createContext(true);
@@ -20,7 +20,7 @@ export const SpaceList = createContext<{
   /** A new name, icon or color, shown everywhere at once. */
   change: (space: Space, patch: Partial<Site>) => void;
   /** The space was deleted: it leaves this page and every other tab. */
-  remove: (slug: string, principal?: string) => Promise<void>;
+  remove: (slug: string) => Promise<void>;
   /** A space that was just made: it joins this page and every other tab, and is not hidden by a filter. */
   add: (site: Site) => void;
 }>({ change: () => {}, remove: async () => {}, add: () => {} });

@@ -41,14 +41,14 @@ it('stops at the minimum and leaves room for the list', () => {
 it('covers iframes during a drag, ignores other buttons, and restores the width on cancel', () => {
   const { handle, pane, onChange, container } = setup();
   pointer(handle, 'pointerdown', 900, 2);
-  expect(container.querySelector('.fixed.inset-0')).toBeNull();
+  expect(container.querySelector('.doc-resize-shield')).toBeNull();
   pointer(handle, 'pointerdown', 900);
-  expect(container.querySelector('.fixed.inset-0')).not.toBeNull();
+  expect(container.querySelector('.doc-resize-shield')).not.toBeNull();
   pointer(window, 'pointermove', 800);
   pointer(window, 'pointercancel', 800);
   expect(applied(pane)).toBe('500px');
   expect(onChange).not.toHaveBeenCalled();
-  expect(container.querySelector('.fixed.inset-0')).toBeNull();
+  expect(container.querySelector('.doc-resize-shield')).toBeNull();
 });
 
 it('resizes from the keyboard and resets on double-click', () => {

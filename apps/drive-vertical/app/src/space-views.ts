@@ -111,11 +111,6 @@ export function filesUnder<T extends ViewFile>(files: readonly T[], groupBy: rea
   return files.filter(file => levels.every((value, depth) => placesOf(file, groupBy[depth]!, names).some(place => place.value === value)));
 }
 
-/** Whether a file sits where it does in this view because Document AI chose its category, unconfirmed. */
-export function suggestedPlacement(file: ViewFile, groupBy: readonly ViewKey[]): boolean {
-  return groupBy.includes('category') && file.category !== null && file.category_source === 'ai';
-}
-
 const byNewest = (key: ViewKey) => key === 'year' || key === 'month';
 
 /** One level of a view: the groups below a path, or the files once every key is used. */
@@ -137,19 +132,6 @@ export function viewLevel(files: readonly ViewFile[], groupBy: readonly ViewKey[
     Number(a.missing) - Number(b.missing)
     || (byNewest(key) ? b.value.localeCompare(a.value) : a.label.localeCompare(b.label)));
   return { kind: 'groups', key, groups: sorted };
-}
-
-/** A path's labels, for breadcrumbs: each value as its group calls it. */
-export function pathLabels(files: readonly ViewFile[], groupBy: readonly ViewKey[], path: readonly string[], names: ReadonlyMap<string, string>): string[] {
-  return path.slice(0, groupBy.length).map((value, depth) => {
-    const key = groupBy[depth]!;
-    if (value === MISSING) return MISSING_LABEL[key];
-    for (const file of files) {
-      const found = valuesOf(file, key, names).find(place => place.value === value);
-      if (found) return found.label;
-    }
-    return value;
-  });
 }
 
 /**

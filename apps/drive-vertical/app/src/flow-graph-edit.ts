@@ -4,7 +4,7 @@
  *
  * The graph is the one source of truth; React Flow's nodes and edges are drawn from it.
  */
-import { graphProblems, isAction, type FlowBranch, type FlowCondition, type FlowEdge, type FlowGraph, type FlowNode, type GraphProblem } from '@canopy/scope-drive/spec/model';
+import { graphProblems, type FlowBranch, type FlowCondition, type FlowEdge, type FlowGraph, type FlowNode, type GraphProblem } from '@canopy/scope-drive/spec/model';
 import type { SpaceCategory } from '../../src/space-settings';
 
 export type StepType = 'check' | 'approval' | 'copy' | 'label';
@@ -49,31 +49,6 @@ export function blankStep(type: StepType, id: string, position: XY): FlowNode {
 }
 
 /**
- * Add a step. With `after`, it is placed to the right of that step and joined to its first free
- * exit (a check's Yes, then No), which is how people mostly build: one step after the other.
- */
-export function addStep(graph: FlowGraph, type: StepType, after?: string): { graph: FlowGraph; id: string } {
-  const id = freshId(graph, type);
-  // Nothing selected: join the newest step that still has a free exit (the trigger, at first),
-  // so building a flow step by step never leaves the new one loose.
-  const free = (n: FlowNode) => exitsOf(n).some((b) => !exitTo(graph, n.id, b));
-  const from = after ? graph.nodes.find((n) => n.id === after) : [...graph.nodes].reverse().find(free);
-  const branch = from ? exitsOf(from).find((b) => !exitTo(graph, from.id, b)) : undefined;
-  const base = from?.position ?? rightmost(graph);
-  // Below whatever already hangs off the same step, so a No branch doesn't land on the Yes one.
-  const siblings = from ? graph.edges.filter((e) => e.from === from.id).length : 0;
-  const position = { x: base.x + 280, y: base.y + siblings * 140 };
-  const next: FlowGraph = { ...graph, nodes: [...graph.nodes, blankStep(type, id, position)] };
-  return { graph: from && branch ? connect(next, from.id, branch, id) : next, id };
-}
-
-function rightmost(graph: FlowGraph): XY {
-  const placed = graph.nodes.map((n) => n.position).filter((p): p is XY => Boolean(p));
-  if (!placed.length) return { x: 0, y: 0 };
-  return placed.reduce((a, b) => (b.x > a.x ? b : a));
-}
-
-/**
  * Join an exit to a step. An exit leads to one step, so this replaces whatever it led to.
  * Refuses what can never be right: into the trigger, onto itself, or an exit the step lacks.
  */
@@ -86,31 +61,6 @@ export function connect(graph: FlowGraph, from: string, branch: FlowBranch, to: 
 
 export const disconnect = (graph: FlowGraph, from: string, branch: FlowBranch): FlowGraph =>
   ({ ...graph, edges: graph.edges.filter((e) => !(e.from === from && e.branch === branch)) });
-
-/** Remove steps and every connection to or from them. The trigger stays: a flow always has one. */
-export function removeSteps(graph: FlowGraph, ids: readonly string[]): FlowGraph {
-  const gone = new Set(ids.filter((id) => graph.nodes.find((n) => n.id === id)?.type !== 'trigger'));
-  if (!gone.size) return graph;
-  return {
-    ...graph,
-    nodes: graph.nodes.filter((n) => !gone.has(n.id)),
-    edges: graph.edges.filter((e) => !gone.has(e.from) && !gone.has(e.to)),
-  };
-}
-
-/** Replace one step, keeping its id and where it sits. */
-export const updateStep = (graph: FlowGraph, node: FlowNode): FlowGraph => ({
-  ...graph,
-  nodes: graph.nodes.map((n) => (n.id === node.id ? { ...node, position: n.position } : n)),
-});
-
-export const placeSteps = (graph: FlowGraph, positions: ReadonlyMap<string, XY>): FlowGraph => ({
-  ...graph,
-  nodes: graph.nodes.map((n) => (positions.has(n.id) ? { ...n, position: positions.get(n.id)! } : n)),
-});
-
-/** Whether the canvas has to lay the graph out first: a flow from before graphs has no positions. */
-export const needsLayout = (graph: FlowGraph) => graph.nodes.some((n) => !n.position);
 
 /** The graph as it acts: where steps sit on the canvas doesn't change what a preview would show. */
 export const behaviourKey = (graph: FlowGraph) =>
@@ -207,17 +157,6 @@ export function describeStep(node: FlowNode, names: Names): string {
     }
     case 'label': return node.value.trim() ? `Add label ${quoted(node.value.trim())}` : 'Add a label…';
   }
-}
-
-/** One line about a flow, for the list: its trigger and what it does. */
-export function describeFlow(graph: FlowGraph, names: Names): string {
-  const trigger = graph.nodes.find((n) => n.type === 'trigger');
-  const actions = graph.nodes.filter(isAction).map((n) => {
-    const text = describeStep(n, names);
-    return text.charAt(0).toLowerCase() + text.slice(1);
-  });
-  const waits = graph.nodes.some((n) => n.type === 'approval');
-  return `${trigger ? describeStep(trigger, names) : 'Not started by anything'}: ${actions.length ? list(actions, ', ') : 'does nothing yet'}${waits ? ', after you approve' : ''}.`;
 }
 
 export type { FlowEdge, FlowGraph, FlowNode };

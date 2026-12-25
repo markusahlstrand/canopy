@@ -1,8 +1,8 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDB } from 'idb';
-import { clearMirror } from './scope-mirror';
-import { clearTree, endOtherTree, followTree, forgetFolder, forgetSpace, FRESH, lapse, onTree, openTree, treeContents, treeCursor, treeFolder, type TreeReads } from './tree-store';
+import { clearForSignOut } from './signed-out';
+import { clearTree, followTree, forgetFolder, forgetSpace, FRESH, lapse, onTree, openTree, treeContents, treeCursor, treeFolder, type TreeReads } from './tree-store';
 import { cached } from './v2/tree';
 import { Space, reads } from './v2/data';
 
@@ -329,9 +329,8 @@ describe('taken away', () => {
   }
 
   for (const [how, end] of [
-    ['signing out', () => clearMirror()],
+    ['signing out', () => clearForSignOut()],
     ['a refused session', (s: ReturnType<typeof server>) => ((s.state.status = 401), followTree('home', s.read))],
-    ['another login in v1', () => endOtherTree('bo')],
     ['a refused space', () => forgetSpace('home')],
   ] as const)
     it(`by ${how}: said at once, nothing kept`, async () => {
@@ -340,13 +339,6 @@ describe('taken away', () => {
       off();
       expect([lost, await names(), await stored()]).toEqual([['home'], null, []]);
     });
-
-  it('not by the same login opening v1', async () => {
-    const { off } = await open();
-    await endOtherTree('ada');
-    off();
-    expect(await names()).toEqual(['Alpha', 'one.txt']);
-  });
 
   for (const [how, end] of [['signed out', (t: typeof import('./tree-store')) => t.clearTree()], ['refused', (t: typeof import('./tree-store')) => t.forgetSpace('home')]] as const)
     it(`in this tab when another is ${how}`, async () => {

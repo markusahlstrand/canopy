@@ -46,6 +46,35 @@ test('a file is renamed on the storage first, and shows its new name once that i
   await expect(link(page, 'Budget 2027.xlsx')).not.toContainText('Renaming');
 });
 
+test('opening a folder asks its source for news, and says so only when that fails', async ({ page }) => {
+  const mock: Mock = { source: storage, files: { docs: [...sampleFiles] } };
+  await mockDrive(page, mock);
+  const asked: string[] = [];
+  const state = (refresh: object) => ({ folderId: 'docs', path: 'docs', checkedAt: null, error: null, changes: 0, ...refresh });
+  let answers: object[] = [{ refresh: state({ state: 'checking' }), retryAfterMs: 300 }];
+  await page.route('**/api/source/folders/*/refresh', (r) => {
+    asked.push(new URL(r.request().url()).pathname + ' ' + r.request().headers()['x-site'] + ' ' + r.request().postData());
+    return r.fulfill({ json: answers.length > 1 ? answers.shift() : answers[0] });
+  });
+  await open(page);
+  await expect(link(page, 'Budget.xlsx')).toBeVisible();
+  await expect.poll(() => asked.length).toBeGreaterThan(1);
+  expect(asked[0]).toBe('/api/source/folders/docs/refresh home {"force":false}');
+  await expect(page.getByText('Could not check')).toHaveCount(0);
+  // What it brought is in the list without a reload.
+  mock.files!.docs = [...sampleFiles, { id: 'f77', name: 'Fresh from the storage.pdf', updated_at: '2026-06-18T12:00:00Z' }];
+  answers = [{ refresh: state({ state: 'checked', checkedAt: new Date().toISOString(), changes: 1 }) }];
+  await expect(link(page, 'Fresh from the storage.pdf')).toBeVisible();
+
+  answers = [{ refresh: state({ state: 'failed', error: 'The storage did not answer.' }) }];
+  await page.reload();
+  await expect(page.getByText('Could not check the source for changes: The storage did not answer. This is what Canopy had already.')).toBeVisible();
+  answers = [{ refresh: state({ state: 'checked', checkedAt: new Date().toISOString() }) }];
+  await page.getByRole('button', { name: 'Check again' }).click();
+  await expect(page.getByText('Could not check')).toHaveCount(0);
+  expect(asked.at(-1)).toContain('{"force":true}');
+});
+
 test('a change stopped elsewhere is not called done', async ({ page }) => {
   const mock: Mock = { source: storage, changes: [change({ op: 'move', name: 'Budget.xlsx', entityId: 'f4', toParentId: 'trips' })] };
   await mockDrive(page, mock);

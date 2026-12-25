@@ -124,12 +124,6 @@ export async function openTree(login: string, slugs: string[]): Promise<void> {
   epoch = at;
 }
 
-/** Another login signed in where this is not used: nothing of the earlier one may be drawn later. */
-export async function endOtherTree(login: string): Promise<void> {
-  const session = await (await db()).get('session', 'session');
-  if (session && !session.revoked && session.login !== login) await clearTree();
-}
-
 /** Sign-out, or a session the server no longer takes. */
 export async function clearTree(): Promise<void> {
   end();

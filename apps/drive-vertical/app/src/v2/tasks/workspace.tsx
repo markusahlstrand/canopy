@@ -1,6 +1,5 @@
 import { Board } from './board';
-import { folderIdLink } from '../../folder-links';
-import { fileLink } from '../../file-links';
+import { fileLink, folderLink } from '../../file-links';
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { storeCovers, itemKey, suggestStoreType, listedOnItsOwn, type StoreType } from '@canopy/scope-drive/spec/model';
 import type { Task, Project, Store, TaskList } from '../../api';
@@ -466,7 +465,7 @@ function Research({ project, s }: { project: Project; s: TaskSpace }) {
       ))}
       {project.folderId && (
         <>
-          <a href={folderIdLink(project.folderId, s.site.slug)} target="_blank" rel="noreferrer">
+          <a href={folderLink(project.folderId, s.site.slug)} target="_blank" rel="noreferrer">
             Open project folder
           </a>
           <ReadError name="Project documents" space={s.space} error={rows?.error} />

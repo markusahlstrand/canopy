@@ -5,7 +5,7 @@
  * as UTC instants (`spec/scheduling.ts`). This is the one place that turns one into the other,
  * so a view never does its own arithmetic on `Date`.
  */
-import type { CalendarEvent, TaskFrequency, TaskRecurrence } from './api';
+import type { CalendarEvent, TaskFrequency } from './api';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -121,9 +121,4 @@ export const REPEATS: Record<TaskFrequency, { name: string; units: string }> = {
   monthly: { name: 'Monthly', units: 'months' },
   yearly: { name: 'Yearly', units: 'years' },
 };
-
-/** How a repeat reads on a list: `Weekly`, `Every 3 months`. */
-export function repeatLabel({ frequency, interval }: TaskRecurrence): string {
-  return interval === 1 ? REPEATS[frequency].name : `Every ${interval} ${REPEATS[frequency].units}`;
-}
 

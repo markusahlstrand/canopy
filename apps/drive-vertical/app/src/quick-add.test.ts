@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { completing, parseQuickAdd, tokenKey, type QuickAddContext } from './quick-add';
+import { parseQuickAdd, tokenKey, type QuickAddContext } from './quick-add';
 
 // A Monday.
 const TODAY = '2026-11-30';
@@ -212,14 +212,6 @@ describe('turning a part back into words', () => {
   });
 });
 
-describe('completing', () => {
-  it('finds the person or list being typed at the caret', () => {
-    expect(completing('call +ed', 8)).toEqual({ kind: 'person', query: 'ed', start: 5 });
-    expect(completing('#', 1)).toEqual({ kind: 'list', query: '', start: 0 });
-    expect(completing('call +ed now', 12)).toBeNull();
-    expect(completing('c++', 3)).toBeNull();
-  });
-});
 
 describe('times', () => {
   it.each([
@@ -386,10 +378,5 @@ describe('projects and where to buy', () => {
     const dated = parse('Lämna bilen imorgon kl 9 varje vecka visa från fre', { kinds: new Set(['date', 'person'] as const) });
     expect(dated).toMatchObject({ title: 'Lämna bilen kl 9 varje vecka visa från fre', due: '2026-12-01' });
     expect(dated.time ?? dated.recurrence ?? dated.showFrom).toBeUndefined();
-  });
-
-  it('offers projects while a slash word is typed', () => {
-    expect(completing('köpa skruv /byg', 15)).toEqual({ kind: 'project', query: 'byg', start: 11 });
-    expect(completing('1/2', 3)).toBeNull();
   });
 });

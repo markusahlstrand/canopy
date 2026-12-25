@@ -12,7 +12,6 @@ test('Canopy is at the root, and signing in leads back to the page that was aske
 
 test('Addresses from before the move still open what they name', async ({ page }) => {
   await signIn(page);
-  await expect(page).toHaveURL(/\/v1/);
   const sites = (await (await page.request.get('/api/sites')).json()) as { slug: string }[];
   const slug = sites[0]!.slug;
   const stored = await page.request.post('/api/folders/root/content?name=address-check.txt', {
@@ -38,10 +37,14 @@ test('Addresses from before the move still open what they name', async ({ page }
   await expect(page.getByRole('heading', { name: 'address-check.txt' })).toBeVisible();
 });
 
-test('Version 1 is a step away, and back', async ({ page }) => {
+test('What pointed into the first version leads to the same place here', async ({ page }) => {
   await signIn(page);
-  await page.goto('/');
-  await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+  const [site] = (await (await page.request.get('/api/sites')).json()) as { slug: string }[];
   await page.goto('/v1');
-  await expect(page.getByRole('button', { name: 'Spaces, current: Acceptance Drive' })).toBeVisible();
+  await expect(page).toHaveURL((url) => url.pathname === '/');
+  await expect(page.getByRole('button', { name: 'New', exact: true })).toBeVisible();
+  await page.goto(`/v1?site=${site!.slug}&path=Papers`);
+  await expect(page).toHaveURL(new RegExp(`/documents\\?space=${site!.slug}&folder=root$`));
+  await page.goto(`/v1?site=${site!.slug}&settings=source`);
+  await expect(page).toHaveURL(new RegExp(`/settings/spaces/${site!.slug}$`));
 });

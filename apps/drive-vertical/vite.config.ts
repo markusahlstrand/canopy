@@ -5,8 +5,7 @@
  * while the package stays ONE npm package. That is deliberate: the substrat demos
  * make `app/` a nested workspace member and build it with
  * `npm --prefix app install`, which in this repo would install a second, detached
- * node_modules and break the `@canopy/ui` workspace link — the components would
- * resolve to nothing. One package, one install, links intact.
+ * node_modules and break the workspace links. One package, one install, links intact.
  *
  * The output lands in `app/dist`, which is what `substrat.runtimeNeeds.assets`
  * points at: `substrat push` runs the build, hashes the output and uploads it to
@@ -17,7 +16,6 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import tailwindcss from '@tailwindcss/vite';
 
 /**
  * What pdf.js fetches by itself while it reads a file: its worker, fonts for a PDF that has none of its own, and the
@@ -50,7 +48,7 @@ function pdfFiles(): Plugin {
 
 export default defineConfig({
   root: 'app',
-  plugins: [react(), tailwindcss(), pdfFiles()],
+  plugins: [react(), pdfFiles()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

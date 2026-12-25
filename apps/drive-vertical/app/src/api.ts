@@ -13,82 +13,11 @@
  * state here too, and this hand-written seam is the shape it would replace.
  */
 
-import { offlineSessionEpoch } from './offline-content';
-import type { AssistantMessage, AssistantReply } from '../../src/assistant-contract';
 import type { GithubAccountStatus } from '../../src/github-accounts';
 import type { FlowPreview } from '../../src/flow-contract';
 
 /** Every derived route sits under `/api` — `mountOperations`' default base path. */
 const API = '/api';
-
-/**
- * Which space this tab is looking at, as a slug the install's own registry knows.
- *
- * It rides as `x-site` on every call rather than living in the URL. The worker takes
- * the TENANT from the router's assertion and never from a header, and re-checks the
- * (tenant, scope) pair, so the worst a tampered value can name is another space of the
- * same tenant — which the checker then refuses unless the caller holds a role there.
- *
- * `null` means "whatever the hostname routed to", which is the right default: a person
- * with one space should never see a switcher decide anything.
- */
-let site: string | null = null;
-const SITE_KEY = 'canopy.site';
-
-/**
- * The URL wins over the stored selection.
- *
- * `?site=` is how a selection survives a reload when storage refused to hold it (see
- * `selectSite`), so it has to outrank the stale value storage may still have. It is also
- * the more explicit of the two: a link someone followed, against a preference from
- * whenever.
- */
-try {
-  site = new URL(window.location.href).searchParams.get('site');
-} catch {
-  // No URL to read: a non-browser runtime loading this module.
-}
-if (!site) {
-  try {
-    site = localStorage.getItem(SITE_KEY);
-  } catch {
-    // Private mode, blocked site data: the hostname's own space is the fallback.
-  }
-}
-
-export const currentSite = (): string | null => site;
-
-/** A space that is gone must not stay selected, in this tab or in what the next one reads. */
-export function unselectSite(slug: string): void {
-  if (site === slug) site = null;
-  try {
-    if (localStorage.getItem(SITE_KEY) === slug) localStorage.removeItem(SITE_KEY);
-  } catch {
-    // Storage that cannot be read holds no selection either.
-  }
-}
-
-/** The last verified principal is an offline hint for this routed site only. */
-export const offlineSiteKey = (slug = currentSite()): string => JSON.stringify([window.location.origin, slug]);
-
-/**
- * Select a space, and say whether the choice will survive a reload.
- *
- * `false` means storage refused us. The caller has to carry the slug some other way,
- * because a selection that only exists in this module's memory is gone the moment the
- * page reloads — and reloading is how a space change takes effect.
- */
-export function selectSite(slug: string | null): boolean {
-  site = slug;
-  try {
-    if (slug) localStorage.setItem(SITE_KEY, slug);
-    else localStorage.removeItem(SITE_KEY);
-    return true;
-  } catch {
-    // Selection still applies to this tab; it just will not survive a reload.
-    return false;
-  }
-}
 
 /**
  * The root folder's id, created with the schema rather than by a first write, so
@@ -182,8 +111,8 @@ export class TextEncodingError extends Error {
   constructor() { super('This version is not UTF-8 text. Download it to view its contents.'); this.name = 'TextEncodingError'; }
 }
 
-export async function fileBodyAsText(fileId: string, versionId?: string, selectedSite = site): Promise<{ text: string; truncated: boolean }> {
-  const res = await checkedApiFetch(versionId ? versionContentUrl(fileId, versionId, selectedSite) : contentUrl(fileId, selectedSite), { credentials: 'same-origin' }, selectedSite);
+export async function fileBodyAsText(fileId: string, versionId?: string, selectedSite?: string | null): Promise<{ text: string; truncated: boolean }> {
+  const res = await fetch(versionId ? versionContentUrl(fileId, versionId, selectedSite) : contentUrl(fileId, selectedSite), { credentials: 'same-origin' });
   // HTTP/2 carries no status text; an empty message would hide the failure from the preview.
   if (!res.ok) throw new ApiError(res.status, res.statusText || `Could not read this file (HTTP ${res.status}).`);
 
@@ -240,26 +169,11 @@ export class ApiError extends Error {
   }
 }
 
-export function siteHeaders(extra?: HeadersInit, selectedSite = site): HeadersInit {
-  return { ...(selectedSite ? { 'x-site': selectedSite } : {}), ...extra };
-}
+/** Which space a call is about, as a slug. Without one it is the space the hostname leads to. */
+const siteHeaders = (extra?: HeadersInit, space?: string | null): HeadersInit => ({ ...(space ? { 'x-site': space } : {}), ...extra });
 
-/** A refusal ends cached access too, but an old scope/login cannot revoke a newer cache. */
-export async function checkedApiFetch(url: string, init?: RequestInit, selectedSite = site, revoke = true): Promise<Response> {
-  // Start the epoch read alongside transport; it must not delay or block network requests.
-  const epoch = revoke ? offlineSessionEpoch().catch(() => null) : null;
-  const response = await fetch(url, init);
-  if (response.status === 401 && epoch && selectedSite === site) {
-    const captured = await epoch;
-    if (captured !== null && captured === await offlineSessionEpoch().catch(() => null)) {
-      await import('./scope-mirror').then(module => module.clearMirror()).catch(() => {});
-    }
-  }
-  return response;
-}
-
-async function request(path: string, init?: RequestInit, selectedSite = site): Promise<Response> {
-  const res = await checkedApiFetch(`${API}${path}`, {
+async function request(path: string, init?: RequestInit, selectedSite?: string | null): Promise<Response> {
+  const res = await fetch(`${API}${path}`, {
     ...init,
     // The session is a cookie the worker set on /api/auth/callback; without this
     // every call is anonymous and the app renders a permanent logged-out state.
@@ -268,7 +182,7 @@ async function request(path: string, init?: RequestInit, selectedSite = site): P
       init?.body ? { 'content-type': 'application/json', ...init?.headers } : init?.headers,
       selectedSite,
     ),
-  }, selectedSite, !['/me', '/claim-owner', '/accept-invite'].includes(path));
+  });
   if (!res.ok) {
     // The platform answers errors as RFC 9457 problem documents; fall back to the
     // status line for anything that is not one (a proxy, a cold start).
@@ -282,7 +196,7 @@ async function request(path: string, init?: RequestInit, selectedSite = site): P
   return res;
 }
 
-async function call<T>(path: string, init?: RequestInit, selectedSite = site): Promise<T> {
+async function call<T>(path: string, init?: RequestInit, selectedSite?: string | null): Promise<T> {
   const res = await request(path, init, selectedSite);
   return res.status === 204 ? (undefined as T) : ((await res.json()) as T);
 }
@@ -308,7 +222,7 @@ export interface Me {
  * `selectedSite` asks about a space before selecting it: a principal is per space, and
  * an in-place switch has to know it before anything on screen reads the new space.
  */
-export const whoami = (selectedSite = site) => call<{ principal: string | null; user?: NonNullable<Me['user']> }>('/me', undefined, selectedSite);
+export const whoami = (selectedSite?: string | null) => call<{ principal: string | null; user?: NonNullable<Me['user']> }>('/me', undefined, selectedSite);
 
 /**
  * Redeem an owner-claim link. The token arrives in the URL as `?claim=` (the platform
@@ -318,7 +232,7 @@ export const whoami = (selectedSite = site) => call<{ principal: string | null; 
  *
  * Requires a session: the claim binds whoever is signed in to the seat it opens.
  */
-export const claimOwner = (token: string, selectedSite = site) =>
+export const claimOwner = (token: string, selectedSite?: string | null) =>
   call<{ principal: string }>('/claim-owner', {
     method: 'POST',
     body: JSON.stringify({ token }),
@@ -359,7 +273,7 @@ export interface Person {
  * has never signed in here is absent while still being a member, so nothing may present
  * this as everyone.
  */
-export const listPeople = (selectedSite = site) => call<{ people: Person[] }>('/people', undefined, selectedSite);
+export const listPeople = (selectedSite?: string | null) => call<{ people: Person[] }>('/people', undefined, selectedSite);
 
 /**
  * A share as the drive recorded it, with the roster's name joined on.
@@ -424,55 +338,6 @@ export const listFolderShares = (folderId: string) =>
   call<{ shares: Share[] }>(`/folders/${encodeURIComponent(folderId)}/shares`);
 
 /**
- * Share a folder with somebody who is not in the space yet: invite, then grant.
- *
- * The portal could share with an address it had never seen — its grants took an `email`
- * subject, resolved server-side later. A grant here names a PRINCIPAL, so the equivalent is
- * two steps: an invitation pre-mints a principal (holding the member role, bindable when they
- * accept), and the share goes to that principal. They get one link; opening it makes them a
- * member, and the folder is already theirs to edit.
- *
- * Returns the accept link, because that link IS the invitation — nothing is emailed.
- *
- * A share that fails after the invitation was made is UNDONE, not left for a retry to pile on.
- * By then the seat holds the member role and maybe the first of the level's two keys; a
- * failure reported over a live invitation would leave both standing, and trying again would
- * mint a second seat beside it. So the invitation is revoked first — that alone makes the seat
- * unreachable, since nobody can bind to a principal whose invitation is gone — and then the
- * seat is removed like any person, which takes the role and whatever grants landed. Both are
- * idempotent. If the undo fails too, the error says what is still open and where to close it.
- */
-export async function shareFolderWithEmail(folderId: string, email: string, level: ShareLevel) {
-  const invited = await createInvite(MEMBER_ROLE_FALLBACK, email);
-  try {
-    await shareFolder(folderId, invited.principal, level);
-  } catch (e) {
-    const reason = e instanceof Error ? e.message : String(e);
-    try {
-      await revokeInvite(invited.principal);
-    } catch {
-      throw new Error(
-        `${reason} — and the invitation for ${email} could not be withdrawn. Revoke it from People.`,
-      );
-    }
-    // Tidying only: with the invitation gone, what is left of the seat is held by nobody.
-    await removePerson(invited.principal).catch(() => undefined);
-    throw new Error(`${reason} — nothing was shared and ${email} was not invited.`);
-  }
-  return { acceptUrl: invited.acceptUrl, principal: invited.principal, email };
-}
-
-/**
- * The role an invitation made from the share dialog carries.
- *
- * The People dialog reads the roles the server allows and uses what comes back; this path has
- * no list in hand and one role is all the worker offers (see `MEMBER_ROLE_KEY` there for why
- * that is a safety property). A wrong key is a 400 from the route rather than a silent
- * mis-grant, which is the right failure for a constant that drifts.
- */
-const MEMBER_ROLE_FALLBACK = 'member';
-
-/**
  * Share a folder at a level, which is one call per key the level carries.
  *
  * Sequential, and not `Promise.all`: two grants on one folder, and a failure halfway leaves
@@ -522,7 +387,7 @@ export async function unshareFolder(
  * who still reads everything. Refuses removing yourself: somebody has to be left who can
  * administer the space.
  */
-export const removePerson = (principal: string, selectedSite = site) =>
+export const removePerson = (principal: string, selectedSite?: string | null) =>
   call<{ principal: string; revoked: number; unbound: number }>(
     `/people/${encodeURIComponent(principal)}`,
     { method: 'DELETE' },
@@ -540,7 +405,7 @@ export const setMemberRole = (principal: string, role: string, selectedSite: str
 export const peopleAccess = () => call<{ canManage: boolean }>('/people/access');
 
 /** The open invitations, and the roles a teammate may be invited at. Owner only. */
-export const listInvites = (selectedSite = site) => call<{ roles: string[]; invites: Invite[] }>('/invites', undefined, selectedSite);
+export const listInvites = (selectedSite?: string | null) => call<{ roles: string[]; invites: Invite[] }>('/invites', undefined, selectedSite);
 
 /**
  * Invite someone, at a role. Owner only.
@@ -549,14 +414,14 @@ export const listInvites = (selectedSite = site) => call<{ roles: string[]; invi
  * IS that link. Nothing is emailed — the platform verifies no address here, so the link
  * is handed to whoever is inviting and they pass it on.
  */
-export const createInvite = (roleKey: string, email?: string, selectedSite = site) =>
+export const createInvite = (roleKey: string, email?: string, selectedSite?: string | null) =>
   call<{ principal: string; roleKey: string; email: string | null; acceptUrl: string }>('/invites', {
     method: 'POST',
     body: JSON.stringify(email ? { roleKey, email } : { roleKey }),
   }, selectedSite);
 
 /** Withdraw an invitation. The pre-minted principal loses its role with the row. */
-export const revokeInvite = (principal: string, selectedSite = site) =>
+export const revokeInvite = (principal: string, selectedSite?: string | null) =>
   call<void>(`/invites/${encodeURIComponent(principal)}/revoke`, { method: 'POST' }, selectedSite);
 
 /**
@@ -566,7 +431,7 @@ export const revokeInvite = (principal: string, selectedSite = site) =>
  * string lands in history, logs and the `Referer` of everything the page loads next.
  * Requires a session, because accepting binds whoever is signed in to the invited seat.
  */
-export const acceptInvite = (token: string, selectedSite = site) =>
+export const acceptInvite = (token: string, selectedSite?: string | null) =>
   call<{ ok: true; principal: string }>('/accept-invite', {
     method: 'POST',
     body: JSON.stringify({ token }),
@@ -582,7 +447,7 @@ export const acceptInvite = (token: string, selectedSite = site) =>
 export const listFolder = (folderId: string) =>
   call<DriveFile[]>(`/folders/${encodeURIComponent(folderId)}/files`);
 
-export const createFolder = (parentId: string, name: string, selectedSite = site) =>
+export const createFolder = (parentId: string, name: string, selectedSite?: string | null) =>
   call<DriveFolder>(`/folders/${encodeURIComponent(parentId)}/folders`, {
     method: 'POST',
     body: JSON.stringify({ name }),
@@ -628,8 +493,6 @@ export interface FileComment {
   id: string; file_id: string; author: string; body: string; created_at: string;
   deleted_at: string | null; authorLabel: string; canDelete: boolean;
 }
-export const commentPage = (fileId: string, next: string | null = null) => readPage<FileComment>(`/files/${encodeURIComponent(fileId)}/comments`, next);
-export const postComment = (fileId: string, body: string) => call<FileComment>(`/files/${encodeURIComponent(fileId)}/comments`, { method: 'POST', body: JSON.stringify({ body }) });
 export const deleteComment = (fileId: string, commentId: string) => call(`/files/${encodeURIComponent(fileId)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' });
 
 export interface FileCategory { id: string | null; confidence: number | null; source: 'ai' | 'person'; versionId: string | null }
@@ -672,8 +535,6 @@ export const flowDeliveries = (query: { flowId?: string; state?: string; limit?:
   const params = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]));
   return call<{ deliveries: import('../../src/flow-contract').DeliveryView[] }>(`/flow-deliveries${params.size ? `?${params}` : ''}`).then((r) => r.deliveries);
 };
-export const decideDelivery = (key: { space: string; flowId: string; fileId: string; versionId: string }, decision: 'approve' | 'dismiss' | 'retry') =>
-  call<import('@canopy/scope-drive/spec/model').FlowDelivery>('/flow-deliveries/decide', { method: 'POST', body: JSON.stringify({ ...key, decision }) });
 /**
  * Several decisions in one request (at most `DECIDE_BATCH_LIMIT`): each answered in order, ok or
  * refused with why. A request that fails as a whole throws, as `call` does.
@@ -684,37 +545,6 @@ export const fileDetails = (fileId: string) => call<FileDetails>(`/files/${encod
 export const updateFileDetails = (fileId: string, description: string, labels: string[], expectedRevision: number) =>
   call<FileDetails>(`/files/${encodeURIComponent(fileId)}/details`, { method: 'PATCH', body: JSON.stringify({ description, labels, expectedRevision }) });
 
-export interface ListingPage<T> { entries: T[]; next: string | null }
-
-/** Follow the server's page link, retaining filters and rejecting another route/origin. */
-async function readPage<T>(route: string, next: string | null, label = 'listing', selectedSite = site): Promise<ListingPage<T>> {
-  const path = `${API}${route}`;
-  const origin = window.location.origin;
-  const continuation = (link: string) => {
-    const url = new URL(link, origin);
-    if (url.origin !== origin || url.pathname !== path) throw new Error(`Invalid ${label} continuation.`);
-    return url;
-  };
-  const url = next ? continuation(next) : new URL(path, origin);
-  const res = await request(`${url.pathname.slice(API.length)}${url.search}`, undefined, selectedSite);
-  const entries = await res.json() as T[];
-  const match = res.headers.get('Link')?.match(/<([^>]+)>;\s*rel="next"/);
-  const following = match ? continuation(match[1]!).toString() : null;
-  if (following && following === next) throw new Error('Listing did not advance. Try refreshing.');
-  return { entries, next: following };
-}
-
-export function appendRows<T extends { id: string }>(rows: T[], incoming: T[]): T[] {
-  const seen = new Set(rows.map(row => row.id));
-  return [...rows, ...incoming.filter(row => { if (seen.has(row.id)) return false; seen.add(row.id); return true; })];
-}
-
-/** History is a bare array with its continuation in Link; never infer the end from row count. */
-export async function fileVersionsPage(fileId: string, next: string | null = null, selectedSite = site): Promise<{ versions: FileVersion[]; next: string | null }> {
-  const page = await readPage<FileVersion>(`/files/${encodeURIComponent(fileId)}/versions`, next, 'version-history', selectedSite);
-  return { versions: page.entries, next: page.next };
-}
-
 export const keepVersion = (fileId: string, versionId: string, keep: boolean) =>
   call<FileVersion>(`/files/${encodeURIComponent(fileId)}/versions/${encodeURIComponent(versionId)}`, { method: 'PATCH', body: JSON.stringify({ keep }) });
 
@@ -723,28 +553,11 @@ export const restoreVersion = (fileId: string, versionId: string) =>
 
 /** The spaces this login is bound in, one of them flagged as the one in view. */
 /** `current` marks the space asked about: with `null`, the install's home space. */
-export const listSites = (selectedSite = site) => call<Site[]>('/sites', undefined, selectedSite);
+export const listSites = (selectedSite?: string | null) => call<Site[]>('/sites', undefined, selectedSite);
 
 /** The folders directly inside a folder. Paged, so a bare array like the file listing. */
 export const listFolders = (folderId: string) =>
   call<DriveFolder[]>(`/folders/${encodeURIComponent(folderId)}/folders`);
-
-export const listFolderPage = (folderId: string, next: string | null = null, selectedSite = site) =>
-  readPage<DriveFile>(`/folders/${encodeURIComponent(folderId)}/files`, next, 'listing', selectedSite);
-
-export const listTrashPage = (next: string | null = null) => readPage<DriveFile>('/trash', next);
-
-export const listFoldersPage = (folderId: string, next: string | null = null, selectedSite = site) =>
-  readPage<DriveFolder>(`/folders/${encodeURIComponent(folderId)}/folders`, next, 'listing', selectedSite);
-
-/** A file in the flat all-files view: where it sits, its labels, its category and its type. */
-export interface SubtreeFile extends DriveFile {
-  folder_path: string; labels: string[];
-  category: string | null; category_source: 'ai' | 'person' | null; mime: string | null;
-}
-/** Every live file at or below a folder; `next` is the last id of the page. */
-export const listSubtreeFilesPage = (folderId: string, next: string | null = null) =>
-  call<ListingPage<SubtreeFile>>(`/folders/${encodeURIComponent(folderId)}/all-files${next ? `?after=${encodeURIComponent(next)}` : ''}`);
 
 export interface SharedFolder extends DriveFolder { siteSlug: string; siteName: string; current: boolean }
 export const listSharedFolders = () => call<{ folders: SharedFolder[] }>('/shared-folders');
@@ -759,13 +572,13 @@ export const getFolder = (folderId: string) => call<DriveFolder & { canManage: b
 export const folderByPath = (path: string) =>
   call<DriveFolder | null>(`/folders/by-path?path=${encodeURIComponent(path)}`);
 
-export const renameFile = (fileId: string, name: string, selectedSite = site) =>
+export const renameFile = (fileId: string, name: string, selectedSite?: string | null) =>
   call<DriveFile>(`/files/${encodeURIComponent(fileId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ name }),
   }, selectedSite);
 
-export const renameFolder = (folderId: string, name: string, selectedSite = site) =>
+export const renameFolder = (folderId: string, name: string, selectedSite?: string | null) =>
   call<DriveFolder>(`/folders/${encodeURIComponent(folderId)}`, {
     method: 'PATCH',
     body: JSON.stringify({ name }),
@@ -775,36 +588,24 @@ export const renameFolder = (folderId: string, name: string, selectedSite = site
  * Move a file or a folder. Access follows: a grant above the destination reaches it
  * afterwards, and one above where it left does not (#75).
  */
-export const moveFile = (fileId: string, folderId: string, selectedSite = site) =>
+export const moveFile = (fileId: string, folderId: string, selectedSite?: string | null) =>
   call<DriveFile>(`/files/${encodeURIComponent(fileId)}/move`, {
     method: 'POST',
     body: JSON.stringify({ folderId }),
   }, selectedSite);
 
-export const moveFolder = (folderId: string, parentId: string, selectedSite = site) =>
+export const moveFolder = (folderId: string, parentId: string, selectedSite?: string | null) =>
   call<DriveFolder>(`/folders/${encodeURIComponent(folderId)}/move`, {
     method: 'POST',
     body: JSON.stringify({ parentId }),
   }, selectedSite);
 
 /** Recoverable: the bytes stay, and `restoreFile` puts it back under the same name. */
-export const trashFile = (fileId: string, selectedSite = site) =>
+export const trashFile = (fileId: string, selectedSite?: string | null) =>
   call<DriveFile>(`/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' }, selectedSite);
 
-export const restoreFile = (fileId: string, selectedSite = site) =>
+export const restoreFile = (fileId: string, selectedSite?: string | null) =>
   call<DriveFile>(`/files/${encodeURIComponent(fileId)}/restore`, { method: 'POST' }, selectedSite);
-
-/**
- * Find files by name or by what is inside them.
- *
- * `via` is the half that content extraction bought: a hit that matched the document's
- * text reads differently to one that matched its name, and a result list that hides the
- * difference is back to being a filename search with extra steps.
- *
- * The term has a two-character floor in the declaration, so a caller below it is a 400
- * rather than a scan of the whole index — the screen holds its request until then.
- */
-export const SEARCH_MIN = 2;
 
 export const search = (term: string, limit?: number, via?: SearchHit['via']) =>
   call<{ hits: SearchHit[] }>(
@@ -813,13 +614,6 @@ export const search = (term: string, limit?: number, via?: SearchHit['via']) =>
 
 export type { AssistantMessage, AssistantReply, AssistantSource } from '../../src/assistant-contract';
 export type { FlowPreview, PreviewMatch } from '../../src/flow-contract';
-
-/**
- * Ask the ⌘K assistant. The whole conversation rides each request — the worker keeps no
- * transcript — and it searches every space this login can enter, not just this one.
- */
-export const askAssistant = (messages: AssistantMessage[]) =>
-  call<AssistantReply>('/assistant', { method: 'POST', body: JSON.stringify({ messages }) });
 
 export interface SearchHit extends DriveFile {
   snippet?: string | null;
@@ -837,10 +631,10 @@ export const listTrash = () => call<DriveFile[]>('/trash');
  * `alsoIn` names more folders to file the document under too; only an a3doc space, whose
  * folders are categories, takes them.
  */
-export async function uploadFile(folderId: string, file: File, selectedSite: string | null = currentSite(), signal?: AbortSignal, createOnly = false,
+export async function uploadFile(folderId: string, file: File, selectedSite?: string | null, signal?: AbortSignal, createOnly = false,
   { alsoIn = [] }: { alsoIn?: string[] } = {}): Promise<DriveFile> {
   const extra = alsoIn.map(id => `&alsoIn=${encodeURIComponent(id)}`).join('');
-  const res = await checkedApiFetch(
+  const res = await fetch(
     `${API}/folders/${encodeURIComponent(folderId)}/content?name=${encodeURIComponent(file.name)}${createOnly ? '&create=only' : ''}${extra}`,
     {
       method: 'POST',
@@ -849,7 +643,6 @@ export async function uploadFile(folderId: string, file: File, selectedSite: str
       body: file,
       signal,
     },
-    selectedSite,
   );
   if (!res.ok) {
     const problem = await res.json().catch(() => null);
@@ -863,10 +656,6 @@ export async function uploadFile(folderId: string, file: File, selectedSite: str
   return (await res.json()) as DriveFile;
 }
 
-/** A new file from a plugin's starter template; refused when the name already has content. */
-export const createFile = (folderId: string, name: string, template: string, mime?: string) =>
-  uploadFile(folderId, new File([template], name, { type: mime ?? '' }), currentSite(), undefined, true);
-
 /**
  * Where a file's bytes are, as a URL the browser can follow directly.
  *
@@ -874,13 +663,13 @@ export const createFile = (folderId: string, name: string, template: string, mim
  * also means the `x-site` header cannot ride along. The query parameter is the same
  * selection said in the one place a link can carry it.
  */
-export function contentUrl(fileId: string, selectedSite = site): string {
+export function contentUrl(fileId: string, selectedSite?: string | null): string {
   const q = selectedSite ? `?site=${encodeURIComponent(selectedSite)}` : '';
   return `${API}/files/${encodeURIComponent(fileId)}/content${q}`;
 }
 
 /** Stream an immutable version through the same selected-space attachment gate. */
-export function versionContentUrl(fileId: string, versionId: string, selectedSite = site): string {
+export function versionContentUrl(fileId: string, versionId: string, selectedSite?: string | null): string {
   const q = selectedSite ? `?site=${encodeURIComponent(selectedSite)}` : '';
   return `${API}/files/${encodeURIComponent(fileId)}/versions/${encodeURIComponent(versionId)}/content${q}`;
 }
@@ -890,7 +679,7 @@ export const LOGIN_URL = `${API}/auth/login`;
 export const LOGOUT_URL = `${API}/auth/logout`;
 
 /** Conditional text save: the server preserves MIME and compares the version atomically. */
-export function saveText(fileId: string, expectedVersion: string, text: string, selectedSite = site): Promise<DriveFile> {
+export function saveText(fileId: string, expectedVersion: string, text: string, selectedSite?: string | null): Promise<DriveFile> {
   return call(`/files/${encodeURIComponent(fileId)}/content?expectedVersion=${encodeURIComponent(expectedVersion)}`, {
     method: 'PUT', headers: { 'content-type': 'text/plain; charset=utf-8' }, body: text,
   }, selectedSite);
@@ -903,12 +692,12 @@ export const spaceRequests = () => call<{ requests: SpaceRequest[] }>('/site-req
 /** What a request to label a file or folder with Document AI queued (`POST /api/label`). */
 export interface LabelResult { queued: number; skipped: number; more: boolean; next?: string }
 /** Label one file now, or the files under a folder — those without labels, or all with `relabel`. */
-export const labelWithAi = (target: { fileId: string } | { folderId: string; relabel?: boolean; after?: string }, selectedSite = site) =>
+export const labelWithAi = (target: { fileId: string } | { folderId: string; relabel?: boolean; after?: string }, selectedSite?: string | null) =>
   call<LabelResult>('/label', { method: 'POST', body: JSON.stringify(target) }, selectedSite);
 /** What a request to read people and companies from a file or folder queued (`POST /api/extract-entities`). */
 export type ExtractResult = LabelResult;
 /** Read one file again now, or the files under a folder that have not been read yet. */
-export const extractEntities = (target: { fileId: string } | { folderId: string; after?: string }, selectedSite = site) =>
+export const extractEntities = (target: { fileId: string } | { folderId: string; after?: string }, selectedSite?: string | null) =>
   call<ExtractResult>('/extract-entities', { method: 'POST', body: JSON.stringify(target) }, selectedSite);
 
 /** One background run in the space — reading text, Document AI, people and companies, a flow (`GET /api/processing`). */
@@ -951,18 +740,14 @@ export type Project = import('@canopy/scope-drive/spec/model').Project;
 export type ProjectStatus = import('@canopy/scope-drive/spec/model').ProjectStatus;
 export type Store = import('@canopy/scope-drive/spec/model').Store;
 export type StoreType = import('@canopy/scope-drive/spec/model').StoreType;
-export type ShoppingRead = import('@canopy/scope-drive/spec/model').ShoppingRead;
 /**
  * The space's tasks: open ones soonest due first; `all` adds the most recently finished. `me` is
  * who the caller is in this space, which is what a task's `assignee` is compared against.
  */
-export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite = site, projectId?: string) =>
+export const listTasks = (show: 'open' | 'all' = 'open', listId?: string, selectedSite?: string | null, projectId?: string) =>
   call<{ tasks: Task[]; steps: Task[]; lists: TaskList[]; settings: TaskSettings; canWrite: boolean; me: string }>(
     `/tasks?show=${show}${listId ? `&listId=${encodeURIComponent(listId)}` : ''}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}`, undefined, selectedSite);
 export type { AllTasks, SpaceTasks, TaskPerson } from '../../src/task-routes';
-/** The tasks of every space this login can enter, each with who the caller is there and who a task can go to. */
-export const listAllTasks = (show: 'open' | 'all' = 'open', selectedSite = site) =>
-  call<import('../../src/task-routes').AllTasks>(`/all-tasks?show=${show}`, undefined, selectedSite);
 /** `assignee` is a principal of the space the task goes to; a principal means nothing in another space. */
 export interface NewTask {
   /** Added as the last step of this task. */
@@ -973,7 +758,7 @@ export interface NewTask {
   /** How long before it is due it shows: `P3D`, `P2W`, `always`; null follows the space. */
   showBefore?: string | null;
 }
-export const createTask = (input: NewTask, selectedSite = site) =>
+export const createTask = (input: NewTask, selectedSite?: string | null) =>
   call<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a task as read: a 409 means someone changed it since, so read it again. */
 export interface TaskChange {
@@ -983,11 +768,11 @@ export interface TaskChange {
   showBefore?: string | null;
 }
 /** How many days before it is due the space shows a task that names no show-from date of its own. */
-export const updateTaskSettings = (settings: TaskSettings, selectedSite = site) =>
+export const updateTaskSettings = (settings: TaskSettings, selectedSite?: string | null) =>
   call<TaskSettings>('/task-settings', { method: 'PUT', body: JSON.stringify(settings) }, selectedSite);
-export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite = site) =>
+export const updateTask = (taskId: string, revision: number, change: TaskChange, selectedSite?: string | null) =>
   call<UpdatedTask>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
-export const deleteTask = (taskId: string, selectedSite = site) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);
+export const deleteTask = (taskId: string, selectedSite?: string | null) => call<{ ok: true }>(`/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' }, selectedSite);
 
 // A task's steps, log and links (`spec/task-work.ts` in `@canopy/scope-drive`).
 export type TaskActivity = import('@canopy/scope-drive/spec/model').TaskActivity;
@@ -995,22 +780,22 @@ export type TaskLink = import('@canopy/scope-drive/spec/model').TaskLink;
 export interface TaskDetail { task: Task; steps: Task[]; links: TaskLink[]; activity: TaskActivity[]; activityCursor: string | null; hasMoreActivity: boolean; canWrite: boolean }
 const taskPath = (taskId: string) => `/tasks/${encodeURIComponent(taskId)}`;
 /** A task with its steps, links and log. */
-export const getTask = (taskId: string, selectedSite = site) => call<TaskDetail>(taskPath(taskId), undefined, selectedSite);
-export const reorderSteps = (taskId: string, order: string[], selectedSite = site) =>
+export const getTask = (taskId: string, selectedSite?: string | null) => call<TaskDetail>(taskPath(taskId), undefined, selectedSite);
+export const reorderSteps = (taskId: string, order: string[], selectedSite?: string | null) =>
   call<{ steps: Task[] }>(`${taskPath(taskId)}/steps`, { method: 'PUT', body: JSON.stringify({ order }) }, selectedSite);
-export const addTaskNote = (taskId: string, body: string, fileId?: string, selectedSite = site) =>
+export const addTaskNote = (taskId: string, body: string, fileId?: string, selectedSite?: string | null) =>
   call<TaskActivity>(`${taskPath(taskId)}/notes`, { method: 'POST', body: JSON.stringify({ body, ...(fileId ? { fileId } : {}) }) }, selectedSite);
-export const deleteTaskNote = (taskId: string, noteId: string, selectedSite = site) =>
+export const deleteTaskNote = (taskId: string, noteId: string, selectedSite?: string | null) =>
   call<{ ok: true }>(`${taskPath(taskId)}/notes/${encodeURIComponent(noteId)}`, { method: 'DELETE' }, selectedSite);
-export const linkTask = (taskId: string, fileId: string, selectedSite = site) =>
+export const linkTask = (taskId: string, fileId: string, selectedSite?: string | null) =>
   call<TaskLink>(`${taskPath(taskId)}/links`, { method: 'POST', body: JSON.stringify({ kind: 'file', ref: fileId }) }, selectedSite);
-export const unlinkTask = (taskId: string, linkId: string, selectedSite = site) =>
+export const unlinkTask = (taskId: string, linkId: string, selectedSite?: string | null) =>
   call<{ ok: true }>(`${taskPath(taskId)}/links/${encodeURIComponent(linkId)}`, { method: 'DELETE' }, selectedSite);
 /** The tasks a document is linked to. */
 export const fileTasks = (fileId: string) =>
   call<{ tasks: (Task & { linkId: string })[]; canWrite: boolean }>(`/files/${encodeURIComponent(fileId)}/tasks`);
 /** Every task's log after `after`, oldest first. */
-export const taskActivity = (after: string | null, selectedSite = site) =>
+export const taskActivity = (after: string | null, selectedSite?: string | null) =>
   call<{ entries: TaskActivity[]; cursor: string | null; hasMore: boolean }>(`/task-activity?limit=500${after ? `&after=${after}` : ''}`, undefined, selectedSite);
 /** A further list for the space: of things to do, or a shopping list. */
 export const createTaskList = (name: string, kind: TaskListKind) =>
@@ -1025,19 +810,16 @@ export const listSuggestions = (listId: string) => call<ListSuggestions>(`/task-
 /** "Not now" for a suggested item: held back for about one of its rhythms, unless bought. */
 export const snoozeSuggestion = (listId: string, key: string) =>
   call<{ until: string }>(`/task-lists/${encodeURIComponent(listId)}/snoozes`, { method: 'POST', body: JSON.stringify({ key }) });
-/** What the calendar shows between two local dates (`to` exclusive): events, and open tasks due then. */
-export const readCalendar = (from: string, to: string, selectedSite = site) =>
-  call<{ events: CalendarEvent[]; tasks: Task[]; canWrite: boolean; me: string }>(`/calendar?from=${from}&to=${to}`, undefined, selectedSite);
 export interface EventInput { title: string; notes?: string; location?: string; allDay: boolean; start: string; end: string; timeZone?: string | null }
-export const createEvent = (input: EventInput, selectedSite = site) => call<CalendarEvent>('/events', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
-export const updateEvent = (eventId: string, revision: number, change: Partial<EventInput>, selectedSite = site) =>
+export const createEvent = (input: EventInput, selectedSite?: string | null) => call<CalendarEvent>('/events', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
+export const updateEvent = (eventId: string, revision: number, change: Partial<EventInput>, selectedSite?: string | null) =>
   call<CalendarEvent>(`/events/${encodeURIComponent(eventId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
-export const deleteEvent = (eventId: string, selectedSite = site) => call<{ ok: true }>(`/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' }, selectedSite);
+export const deleteEvent = (eventId: string, selectedSite?: string | null) => call<{ ok: true }>(`/events/${encodeURIComponent(eventId)}`, { method: 'DELETE' }, selectedSite);
 /** The selected space's settings, or (for a flow's categories) another space's the caller can read. */
-export const getSpaceSettings = (selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', undefined, selectedSite);
+export const getSpaceSettings = (selectedSite?: string | null) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', undefined, selectedSite);
 /** The space's saved metadata views, which any member may read and only an owner edits. */
-export const getSpaceViews = (selectedSite = site) => call<import('./space-views').SpaceViews>('/space-views', undefined, selectedSite);
-export const updateSpaceSettings = (settings: import('../../src/space-settings').SpaceSettings, selectedSite = site) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', {method:'PATCH',body:JSON.stringify(settings)}, selectedSite);
+export const getSpaceViews = (selectedSite?: string | null) => call<import('./space-views').SpaceViews>('/space-views', undefined, selectedSite);
+export const updateSpaceSettings = (settings: import('../../src/space-settings').SpaceSettings, selectedSite?: string | null) => call<import('../../src/space-settings').SpaceSettings>('/space-settings', {method:'PATCH',body:JSON.stringify(settings)}, selectedSite);
 export type DriveSource = import('../../src/source-routes').DriveSource;
 /** The a3doc folder a space mirrors, or null; any member may read it, to know what the space allows. */
 /** Delete a space this login owns. The platform archives it; it leaves the switcher at once. */
@@ -1051,7 +833,7 @@ export const getSource = () => call<{ source: DriveSource | null; signIn?: Sourc
 export interface SourceSyncReport { at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }
 /** `backup`: an S3 space's backup folders (see `SourceBackup`); `null` copies everything, or the source has none. */
 export interface SourceStatus { source: DriveSource | null; binding: { status: string; lastSyncedAt: string | null; lastError: { at: string; message: string } | null } | null; report?: SourceSyncReport | null; signIn?: SourceSignIn | null; waiting?: number; backup?: string[] | null }
-export const getSourceStatus = (selectedSite = currentSite()) => call<SourceStatus>('/source/status', undefined, selectedSite);
+export const getSourceStatus = (selectedSite?: string | null) => call<SourceStatus>('/source/status', undefined, selectedSite);
 /** Where something is connected: a space (`/source`, with its site), or the caller's own inbox (`/messages`). */
 export interface ConnectPlace { prefix: '/source' | '/messages'; site?: string }
 /** A connection under way (`src/connect-routes.ts`). `formUrl` is the platform's form, the only place a credential is typed. */
@@ -1070,9 +852,7 @@ export const listConnects = (at: ConnectPlace) => call<{ connects: Connect[] }>(
 export const answerConnectCode = (at: ConnectPlace, { id, provider }: Pick<Connect, 'id' | 'provider'>, address: string) =>
   call<Connect>(`${at.prefix}/connects/${encodeURIComponent(id)}/code`, { method: 'POST', body: JSON.stringify({ provider, address }) }, at.site);
 export const cancelConnect = (at: ConnectPlace, id: string) => call<void>(`${at.prefix}/connects/${encodeURIComponent(id)}`, { method: 'DELETE' }, at.site);
-/** Sets an S3 space's backup folders: only their files are copied into Canopy's storage. */
-export const setSourceBackup = (backup: string[]) => call<{ backup: string[] | null }>('/source/backup', { method: 'PUT', body: JSON.stringify({ backup }) });
-export const disconnectSource = (selectedSite = currentSite()) => call<void>('/source', { method: 'DELETE' }, selectedSite);
+export const disconnectSource = (selectedSite?: string | null) => call<void>('/source', { method: 'DELETE' }, selectedSite);
 
 /** The space's mail address (#357), as the platform keeps it, beside what this drive has filed. */
 export interface SpaceMail {
@@ -1083,32 +863,29 @@ export interface SpaceMail {
   /** A change is still with the platform. */
   pending?: boolean;
 }
-export const getSpaceMail = (selectedSite = site) => call<SpaceMail>('/mail', undefined, selectedSite);
-export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?: string[] } | { action: 'revoke' }, selectedSite = site) =>
+export const getSpaceMail = (selectedSite?: string | null) => call<SpaceMail>('/mail', undefined, selectedSite);
+export const changeSpaceMail = (body: { action: 'request' | 'rotate'; allowlist?: string[] } | { action: 'revoke' }, selectedSite?: string | null) =>
   call<SpaceMail>('/mail', { method: 'POST', body: JSON.stringify(body) }, selectedSite);
 export type SourceSyncOutcome = import('../../src/source-routes').SourceSyncOutcome;
 /** **Sync now**: poll the space's a3doc binding at once; the platform allows one a minute. */
-export const syncSource = (selectedSite = currentSite()) => call<SourceSyncOutcome>('/source/sync', { method: 'POST' }, selectedSite);
-export type FolderRefresh = import('../../src/source-routes').FolderRefresh;
-export type FolderRefreshAnswer = import('../../src/source-routes').FolderRefreshAnswer;
+export const syncSource = (selectedSite?: string | null) => call<SourceSyncOutcome>('/source/sync', { method: 'POST' }, selectedSite);
 /**
- * Check one folder of a connected space against its source: asked on opening it, and with `force`
- * by its refresh button. Cheap to repeat: the server asks the source only when the folder is not
- * fresh and no check is under way, and answers the folder's state either way.
+ * Check one folder of a connected space against its source. Cheap to repeat: the server asks the source only
+ * when the folder is not fresh and no check is under way, and answers the folder's state either way.
  */
-export const refreshSourceFolder = (folderId: string, force = false) =>
-  call<FolderRefreshAnswer>(`/source/folders/${encodeURIComponent(folderId)}/refresh`, { method: 'POST', body: JSON.stringify({ force }) });
+export const refreshSourceFolder = (folderId: string, space: string, force = false) =>
+  call<import('../../src/source-routes').FolderRefreshAnswer>(`/source/folders/${encodeURIComponent(folderId)}/refresh`, { method: 'POST', body: JSON.stringify({ force }) }, space);
 export interface PluginInstall { id: string; plugin_id: string; principal: string; manifest_json: string; source?: string; source_kind?: string; source_ref?: string; resolved?: string; source_sha256?: string; code_ref?: string | null; used_for_json?: string; granted_capabilities?: string; enabled: number; updated_at: string }
 export const listPlugins = () => call<{ plugins: PluginInstall[] }>('/plugins');
 export type PluginProvenance = { kind: 'inline' | 'github' | 'npm' | 'zip' | 'bundled'; ref: string; resolved: string; token?: string };
-export const importGithubPlugin = (repo: string, ref?: string, path?: string, selectedSite = site) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/github', {method:'POST', body:JSON.stringify({repo,ref:ref || undefined,path:path || undefined})}, selectedSite);
-export const importNpmPlugin = (name: string, version?: string, selectedSite = site) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/npm', {method:'POST', body:JSON.stringify({name,version:version || undefined})}, selectedSite);
+export const importGithubPlugin = (repo: string, ref?: string, path?: string, selectedSite?: string | null) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/github', {method:'POST', body:JSON.stringify({repo,ref:ref || undefined,path:path || undefined})}, selectedSite);
+export const importNpmPlugin = (name: string, version?: string, selectedSite?: string | null) => call<{manifest: unknown; source: string; provenance: PluginProvenance}>('/plugin-import/npm', {method:'POST', body:JSON.stringify({name,version:version || undefined})}, selectedSite);
 export const savePlugin = (manifest: unknown, source: string, expectedRevision: string | null, forSpace = false, acceptCapabilities?: unknown, provenance?: PluginProvenance) => call<PluginInstall>('/plugins', {method: 'PUT', body: JSON.stringify({manifest, source, expectedRevision, forSpace, acceptCapabilities, importToken: provenance?.token})});
 export const togglePlugin = (id: string, enabled: boolean) => call<PluginInstall>(`/plugins/${encodeURIComponent(id)}`, {method: 'PATCH', body: JSON.stringify({enabled})});
-export const removePlugin = (id: string, selectedSite = site) => call<{id: string}>(`/plugins/${encodeURIComponent(id)}`, {method: 'DELETE'}, selectedSite);
+export const removePlugin = (id: string, selectedSite?: string | null) => call<{id: string}>(`/plugins/${encodeURIComponent(id)}`, {method: 'DELETE'}, selectedSite);
 
 /** The code of an install, by its fingerprint: that address never answers anything else. */
-export async function viewerCode(id: string, sha256: string, selectedSite = site): Promise<string> {
+export async function viewerCode(id: string, sha256: string, selectedSite?: string | null): Promise<string> {
   return (await request(`/plugins/${encodeURIComponent(id)}/code/${encodeURIComponent(sha256)}`, undefined, selectedSite)).text();
 }
 export async function pluginSource(id: string, revision: string): Promise<PluginInstall & { source: string }> {
@@ -1123,45 +900,33 @@ export const keepViewer = (viewer: { manifest: unknown; source: string; acceptCa
 export const setViewerKinds = (id: string, kinds: string[], selectedSite: string, maySave?: boolean) =>
   call<{ kinds: string[] }>(`/plugins/${encodeURIComponent(id)}/kinds`, { method: 'PUT', body: JSON.stringify({ kinds, maySave }) }, selectedSite);
 
-/** A WebDAV app password as listed: the secret itself is only returned once, at creation. */
-export interface AppPassword { id: string; name: string; created_at: number; last_used_at: number | null }
-export const listAppPasswords = () => call<{ passwords: AppPassword[] }>('/app-passwords');
-export const createAppPassword = (name: string) =>
-  call<AppPassword & { password: string }>('/app-passwords', { method: 'POST', body: JSON.stringify({ name }) });
-export const revokeAppPassword = (id: string) => call<void>(`/app-passwords/${encodeURIComponent(id)}`, { method: 'DELETE' });
-/** Where a WebDAV client connects. Every space this login can enter is a folder under it. */
-export const webdavUrl = () => `${window.location.origin}/dav/`;
-
 // ---------------------------------------------------------------------------------------------
 // Projects and stores (`spec/projects.ts`)
 
 /** The space's projects, active first, each with what is done and still to buy. */
-export const listProjects = (selectedSite = site) =>
+export const listProjects = (selectedSite?: string | null) =>
   call<{ projects: Project[]; canWrite: boolean; me: string }>('/projects', undefined, selectedSite);
-export const getProject = (projectId: string, selectedSite = site) => call<Project>(`/projects/${encodeURIComponent(projectId)}`, undefined, selectedSite);
+export const getProject = (projectId: string, selectedSite?: string | null) => call<Project>(`/projects/${encodeURIComponent(projectId)}`, undefined, selectedSite);
 export interface NewProject {
   name: string; description?: string; status?: ProjectStatus; startDate?: string | null; targetDate?: string | null; emoji?: string | null; color?: string | null;
 }
 export type ProjectChange = Partial<NewProject> & { notes?: string };
-export const createProject = (input: NewProject, selectedSite = site) => call<Project>('/projects', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
+export const createProject = (input: NewProject, selectedSite?: string | null) => call<Project>('/projects', { method: 'POST', body: JSON.stringify(input) }, selectedSite);
 /** Change a project as read: a 409 means someone changed it since. */
-export const updateProject = (projectId: string, revision: number, change: ProjectChange, selectedSite = site) =>
+export const updateProject = (projectId: string, revision: number, change: ProjectChange, selectedSite?: string | null) =>
   call<Project>(`/projects/${encodeURIComponent(projectId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 /** Removes the project only: its tasks, list and folder stay. */
-export const deleteProject = (projectId: string, selectedSite = site) =>
+export const deleteProject = (projectId: string, selectedSite?: string | null) =>
   call<{ ok: true }>(`/projects/${encodeURIComponent(projectId)}`, { method: 'DELETE' }, selectedSite);
 
 export const listStores = () => call<{ stores: Store[]; canWrite: boolean }>('/stores');
-export const createStore = (name: string, types: StoreType[], selectedSite = site) =>
+export const createStore = (name: string, types: StoreType[], selectedSite?: string | null) =>
   call<Store>('/stores', { method: 'POST', body: JSON.stringify({ name, types }) }, selectedSite);
-export const updateStore = (storeId: string, revision: number, change: { name?: string; types?: StoreType[] }, selectedSite = site) =>
+export const updateStore = (storeId: string, revision: number, change: { name?: string; types?: StoreType[] }, selectedSite?: string | null) =>
   call<Store>(`/stores/${encodeURIComponent(storeId)}`, { method: 'PATCH', body: JSON.stringify({ revision, ...change }) }, selectedSite);
 /** Items pinned to it keep their type. */
-export const deleteStore = (storeId: string, selectedSite = site) =>
+export const deleteStore = (storeId: string, selectedSite?: string | null) =>
   call<{ ok: true }>(`/stores/${encodeURIComponent(storeId)}`, { method: 'DELETE' }, selectedSite);
-/** Every open thing to buy in the space, with the lists, projects and stores to sort it by store. */
-export const readShopping = (selectedSite = site, after: string | null = null) =>
-  call<ShoppingRead>(`/shopping${after ? `?after=${encodeURIComponent(after)}` : ''}`, undefined, selectedSite);
 
 /**
  * A person's inbox for their GitHub (and later Slack) conversations: a space of their own that no
@@ -1171,7 +936,7 @@ export const readShopping = (selectedSite = site, after: string | null = null) =
 export interface MessageInbox { slug: string; ready: boolean }
 export const getMessageInbox = () => call<{ inbox: MessageInbox | null }>('/messages/inbox');
 /** Takes someone who manages a space, any space: `selectedSite` only says which one proves it. */
-export const createMessageInbox = (selectedSite = site) => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' }, selectedSite);
+export const createMessageInbox = (selectedSite?: string | null) => call<{ inbox: MessageInbox }>('/messages/inbox', { method: 'POST' }, selectedSite);
 export type { GithubAccountStatus as GithubAccount } from '../../src/github-accounts';
 /** What each connected GitHub token is for, when it expires, and whether GitHub still takes it. */
 export const getGithubAccounts = () => call<{ accounts: GithubAccountStatus[] }>('/messages/github');

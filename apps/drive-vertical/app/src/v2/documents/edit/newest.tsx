@@ -6,7 +6,7 @@ import { useTextDraft } from '../drafts';
 import { Preview } from '../preview';
 import { Guarded } from '../viewers';
 import type { Saving } from '../viewers/types';
-import { setEditing, useEditing, useMayEdit } from './state';
+import { isText, setEditing, useEditing, useMayEdit } from './state';
 
 const TextEditor = lazy(fetched(() => import('./editor')));
 
@@ -17,7 +17,7 @@ const TextEditor = lazy(fetched(() => import('./editor')));
 export function Newest({ space, file, version, canWrite, mark, onStay }: { space: Space; file: File; version: FileVersion; canWrite: boolean; mark?: string; /** Something is being changed here, or was saved: keep to the newest version. */ onStay?: () => void }) {
   const editing = useEditing(space, file.id);
   const [draft] = useTextDraft(space, file.id);
-  const may = useMayEdit(space, file, version, canWrite);
+  const may = useMayEdit(space, file, version, canWrite, isText);
   const [changing, setChanging] = useState(false);
   const saved = useRef('');
   const kept = useRef({ key: version.id, version });

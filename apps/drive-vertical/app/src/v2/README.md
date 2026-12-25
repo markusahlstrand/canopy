@@ -126,7 +126,7 @@ Cmd+K in an editor of your own: call preventDefault and the palette stays closed
 ## Rules and tests
 
 Use Elements, free Web Awesome and --wa-* tokens. No Tailwind, shadcn or
-@canopy/ui. Leave v1 intact and share its pure logic. Use the generated
+@canopy/ui. Use the generated
 client wherever covered, never duplicate its fetch calls. Shared components
 in ../v2/ui.tsx include Empty, Loading, Pending, ReadError, SpaceLabel, WriteStatus,
 Confirm and SidePanel. Mount dialogs only while open.

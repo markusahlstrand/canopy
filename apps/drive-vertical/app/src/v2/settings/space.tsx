@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { ArrowLeft } from 'lucide-react';
-import { ApiError, deleteSite, getSpaceSettings, listSites, updateSpaceSettings, whoami } from '../../api';
+import { ApiError, deleteSite, getSpaceSettings, listSites, updateSpaceSettings } from '../../api';
 import { holdReload } from '../../updated';
 import { AllSpaces, reads, SpaceList, useActive, useReads, useSources, type Space } from '../data';
 import { SpaceSource } from '../connections/source';
@@ -251,8 +251,6 @@ function Delete({ space, source }: { space: Space; source?: Parameters<typeof de
     // Until the saved copies in this browser are cleared too.
     const letGo = holdReload();
     try {
-      // Who the reader is there, which the browser's saved copy is kept under. Gone once it is deleted.
-      const principal = space.viewer ?? (await whoami(slug).then((me) => me.principal ?? undefined, () => undefined));
       try {
         await deleteSite(slug);
       } catch (e) {
@@ -262,7 +260,7 @@ function Delete({ space, source }: { space: Space; source?: Parameters<typeof de
         throw e;
       }
       toList();
-      await remove(slug, principal);
+      await remove(slug);
     } catch (e) {
       setError(`Not deleted. ${why(e)}`);
       setBusy(false);

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { openAccountMenu, showSpaces, signIn, v2Menu } from './support';
+import { showSpaces, signIn, v2Menu } from './support';
 
 test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) => {
   const sites = [
@@ -364,12 +364,7 @@ test('v2 retries an expired session edit with the same notes and key after reads
 
 test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   await signIn(page);
-  const styles = () => page.evaluate(() => Array.from(document.styleSheets, (s) => s.href).filter(Boolean));
-  expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/main-.*css/));
-  await openAccountMenu(page);
-  await page.getByRole('menuitem', { name: 'Back to the new Canopy' }).click();
   await expect(page.getByRole('heading', { name: 'My Day' })).toBeVisible();
-  expect(await styles()).not.toContainEqual(expect.stringMatching(/assets\/v1-.*css/));
   await v2Menu(page);
   await page.getByRole('link', { name: 'Tasks', exact: true }).click();
   const title = 'Pack suitcase ' + info.project.name;
