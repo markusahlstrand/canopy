@@ -22,3 +22,4 @@ coverage/
 # Browser acceptance artifacts (may contain session cookies in traces)
 /playwright-report/
 /test-results/
+node-compile-cache/
