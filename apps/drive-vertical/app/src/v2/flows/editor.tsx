@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Copy, Filter, Hourglass, Play, Plus, Tag, type LucideIcon } from 'lucide-react';
 import { deleteFlow, listFlows, runFlow, saveFlow, type FlowGraph, type FlowList, type FlowNode, type FlowPreview, type FlowView } from '../../api';
+import { savedWarnings } from '../../../../src/flow-contract';
 import { allProblems, behaviourKey, copiesWithoutApproval, type StepType } from '../../flow-graph-edit';
 import { holdReload } from '../../updated';
 import { Menu } from '../menu';
@@ -259,9 +260,8 @@ export function FlowEditor({ id, start, saved, list, spaceName, onDone }: Props)
       const kept = await saveFlow({ ...draft, name });
       // Should the run not start, saving again changes this flow and does not make another.
       keep((was) => ({ ...was, updatedAt: kept.updatedAt, draft: { ...was.draft, id: kept.id } }));
-      if (!run) return `${name} is saved.`;
-      await runFlow(kept.id);
-      return `${name} is saved, and is looking at the documents already there.`;
+      if (run) await runFlow(kept.id);
+      return [run ? `${name} is saved, and is looking at the documents already there.` : `${name} is saved.`, savedWarnings(kept)].filter(Boolean).join(' ');
     });
 
   return (

@@ -2,10 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { DeliveryView, FlowView } from '../../api';
 
-const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn(), getSpaceViews: vi.fn() }));
+const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn(), previewFlow: vi.fn(), getSpaceViews: vi.fn() }));
 vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), ...api }));
 vi.mock('../ui', async (original) => ({ ...(await original<typeof import('../ui')>()), PageActions: () => null }));
-import { readLocation, RouteContext } from '../route';
+import { readLocation, RouteContext, useLocation } from '../route';
 import Flows from './index';
 
 const graph = (on = 'arrived') => ({
@@ -43,6 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -94,6 +95,22 @@ it('says what a flow switched on can copy to more people', async () => {
   toggle.checked = true;
   fireEvent.change(toggle);
   expect(await screen.findByText(/File invoices is on\. Only owners see “Bank” in Home\./)).toBeTruthy();
+});
+
+it('says it too for one saved in the editor', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  api.previewFlow.mockResolvedValue({ matches: [], matched: 0, uncertain: 0, reach: {}, maybe: {}, scanned: 0, truncated: false });
+  api.saveFlow.mockResolvedValue({ ...flow(), warnings: ['Only owners see “Bank” in Home.'] });
+  history.replaceState(null, '', '/flows/f1');
+  const Routed = () => (
+    <RouteContext.Provider value={useLocation()}>
+      <Flows visible={['home', 'books'].map(space)} filter="All" day="2026-12-21" />
+    </RouteContext.Provider>
+  );
+  render(<Routed />);
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'File bills' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Edit flow' }));
+  expect((await screen.findByText(/^File bills is saved\./)).textContent).toBe('File bills is saved. Only owners see “Bank” in Home.');
 });
 
 it('runs a flow over the documents already there', async () => {
