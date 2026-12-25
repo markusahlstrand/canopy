@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MailSettings, parseAllowlist } from './mail-settings';
+import { parseAllowlist } from './mail-senders';
+import { MailSettings } from './mail-settings';
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 

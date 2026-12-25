@@ -4,7 +4,7 @@ import { CircleCheck, Sunrise, ChevronRight } from 'lucide-react';
 import { addDays, formatLongDay, formatTime, localDateOf, touches } from '../../schedule-dates';
 import { flowDeliveries, type DeliveryView } from '../../api';
 import { useReads, useSources, reads, useActive, type SectionProps, type Space } from '../data';
-import { ReadError, Empty, Pending } from '../ui';
+import { Empty, Pending, ReadError, SectionLink } from '../ui';
 import { accent } from '../space-color';
 import TaskSection from '../tasks';
 import type { TaskSpace } from '../tasks/model';
@@ -200,7 +200,7 @@ function ForYou({ spaces }: { spaces: TaskSpace[] }) {
                   {d.fileName} · {d.flowName}
                 </div>
                 <small>{spaces.find((s) => s.site.slug === d.space)?.site.name}</small>
-                <a href="/v1">Review in v1</a>
+                <SectionLink href={'/inbox?flow=' + encodeURIComponent(d.flowId)}>Review</SectionLink>
               </div>
             ))}
           </div>

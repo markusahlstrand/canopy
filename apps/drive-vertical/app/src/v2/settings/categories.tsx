@@ -6,7 +6,7 @@ import type { Space } from '../data';
 import { Confirm, Loading, Modal } from '../ui';
 import { readDocuments, underWay } from './reading';
 import { addCommon, COMMON, flowsAsking, MOST_CATEGORIES, saveCategory, type CategoryDraft } from './sorting';
-import { useWork, type Settings } from './use-settings';
+import { useArrival, useWork, type Settings } from './use-settings';
 
 /** What the documents of a space are sorted into, by the model that reads them or by hand. */
 export function Categories({ space, settings, unread, change }: { space: Space } & Settings) {
@@ -14,6 +14,7 @@ export function Categories({ space, settings, unread, change }: { space: Space }
   const { busy, error, said, work, clear } = useWork(slug);
   const [open, edit] = useState<{ base?: SpaceCategory }>();
   const [asking, ask] = useState(false);
+  const heading = useArrival<HTMLHeadingElement>('#space-categories', !!settings);
   const list = settings?.categories ?? [];
   const start = (base?: SpaceCategory) => {
     clear();
@@ -29,7 +30,9 @@ export function Categories({ space, settings, unread, change }: { space: Space }
     );
   return (
     <section aria-labelledby="space-categories" className="panel space-sorting">
-      <h3 id="space-categories">Categories</h3>
+      <h3 id="space-categories" ref={heading} tabIndex={-1}>
+        Categories
+      </h3>
       <p className="muted">
         What each document is, one for each. Flows can act on it, and a view can show the space by it.
         {settings && !settings.autoLabel && ' Turn on Summaries above to have documents sorted as they come in.'}
@@ -69,8 +72,9 @@ export function Categories({ space, settings, unread, change }: { space: Space }
               })
             }
           >
-            Start with {COMMON.slice(0, -1).map((c) => c.name).join(', ')} and {COMMON.at(-1)!.name}
+            Start with {COMMON.length} common ones
           </wa-button>
+          <span className="muted">{COMMON.map((c) => c.name).join(', ')}</span>
         </div>
       )}
       {!!list.length && settings?.autoLabel && (

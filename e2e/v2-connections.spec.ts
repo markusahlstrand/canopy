@@ -36,6 +36,7 @@ async function world(page: Page, { sources = {}, inbox = false, accounts = [], m
   await page.route('**/api/flow-deliveries*', (r) => r.fulfill({ json: { deliveries: [] } }));
   await page.route('**/api/flows', (r) => r.fulfill({ json: { flows: [], spaces } }));
   await page.route('**/api/messages/inbox', (r) => r.fulfill({ json: { inbox: inbox ? { slug: 'inbox-ada', ready: true } : null } }));
+  await page.route('**/api/mail', (r) => r.fulfill({ json: { address: null, connected: !!sources[r.request().headers()['x-site'] ?? ''], messages: 0, lastReceivedAt: null, pending: false, error: null } }));
   await page.route('**/api/reads', (r) => {
     const site = r.request().headers()['x-site'] ?? '';
     const reads = r.request().postDataJSON().reads as { id: string; operation: string }[];
@@ -186,8 +187,8 @@ test('what needs a new sign-in stands first, and its row opens the space', async
   await files(page).getByText('Files not updated in 1 folder').click();
   await expect(files(page)).toContainText('taxi-0412.pdf: a person changed this file here.');
   await expect(files(page).getByRole('link', { name: 'Receipts/2026' })).toHaveAttribute('href', '/documents?space=photos&folder=f-receipts');
-  await expect(page.getByRole('link', { name: 'Open Photo archive in v1' })).toHaveAttribute('href', /\/v1\?site=photos$/);
-  await expect(region(page, 'Still only in Canopy v1')).toContainText('Email files into the space');
+  await expect(region(page, 'Email to this space')).toContainText('The files here are kept somewhere else, so mail can’t be filed in this space.');
+  await expect(page.locator('#page').getByRole('link', { name: /v1/ })).toHaveCount(0);
   expect(await fits(page)).toBeTruthy();
   await shot(page, 'space-connected');
   await page.getByRole('link', { name: 'All spaces' }).click();
@@ -220,18 +221,35 @@ test('the sign goes once the sign-in is done, also while My Day still holds the 
   await expect(sign).toHaveCount(0);
 });
 
+test('someone who manages no space is told what connecting takes', async ({ page }) => {
+  await world(page, { manages: () => false });
+  await page.goto('/settings/connections');
+  await expect(page.getByText('It takes someone who manages a space to connect GitHub or Slack')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Set up' })).toHaveCount(0);
+});
+
 test('someone who does not manage a space sees it read-only, and is told why', async ({ page }) => {
   await world(page, { sources: connected, manages: (slug) => slug === 'studio' });
   await page.goto('/settings/connections');
-  await expect(page.getByText('That is Home, which you don’t manage.')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Set up' })).toHaveCount(0);
+  // Home is the one open, and is not theirs: Maple Studio is, and any one will do.
+  const tried: string[] = [];
+  await page.route('**/api/messages/inbox', (r) => {
+    if (r.request().method() !== 'POST') return r.fallback();
+    const site = r.request().headers()['x-site'] ?? '';
+    tried.push(site);
+    return site === 'studio' ? r.fulfill({ status: 202, json: { inbox: { slug: 'inbox-ada', ready: true } } }) : r.fulfill({ status: 403, json: { detail: 'no' } });
+  });
+  await region(page, 'GitHub').getByRole('button', { name: 'Set up' }).click();
+  await expect(region(page, 'GitHub').getByRole('button', { name: 'Connect GitHub' })).toBeVisible();
+  expect(tried[0]).toBe('home');
+  expect(tried.at(-1)).toBe('studio');
   await open(page, 'books');
   await expect(page.getByText('only someone who manages this space can change it')).toBeVisible();
   await expect(files(page)).toContainText('a3doc · birch-books · Invoices');
   await expect(files(page).getByRole('button')).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Name' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Delete space/ })).toHaveCount(0);
-  await expect(region(page, 'Still only in Canopy v1')).toHaveCount(0);
+  await expect(region(page, 'Email to this space')).toHaveCount(0);
   await shot(page, 'space-read-only');
   await open(page, 'studio');
   await expect(button(page, 'Maple Studio', 'Sync now')).toBeVisible();

@@ -106,7 +106,10 @@ test('categories are made, changed and removed in the space’s settings', async
   const slug = await makeSpace(page, 'Sorting', { autoLabel: true });
   await page.goto('/settings/spaces/' + slug);
   const part = page.getByRole('region', { name: 'Categories' });
-  await part.getByRole('button', { name: /^Start with Invoice/ }).click();
+  await expect(part.getByText('Invoice, Receipt')).toBeVisible();
+  // Nothing reaches past the edge, which would widen the whole page on a phone.
+  expect(await page.locator('#page').evaluate((el) => el.scrollWidth <= el.clientWidth && document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await part.getByRole('button', { name: 'Start with 6 common ones' }).click();
   await expect(part.getByRole('button', { name: /^Edit/ })).toHaveCount(6);
   await part.getByRole('button', { name: 'Add a category' }).click();
   const dialog = page.getByRole('dialog');

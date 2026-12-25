@@ -139,7 +139,7 @@
 
   .space-name,
   .space-reading,
-  .space-more,
+  .space-mail,
   .space-delete {
     display: grid;
     gap: var(--wa-space-m);
@@ -193,24 +193,49 @@
     height: 20px;
     border-radius: 50%;
   }
-  .space-more {
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--wa-space-xs);
+  }
+  .space-mail {
+    gap: var(--wa-space-s);
     dl {
       display: grid;
-      gap: 2px;
+      gap: 6px;
       margin: 0;
     }
-    dt {
-      font-weight: 600;
+    dl > div {
+      display: grid;
+      grid-template-columns: 8.5rem minmax(0, 1fr);
+      gap: 12px;
     }
-    dd {
-      margin: 0 0 8px;
+    dt {
       color: var(--wa-color-text-quiet);
     }
-    a {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      min-height: var(--canopy-touch);
+    dd {
+      margin: 0;
+      overflow-wrap: anywhere;
+    }
+    h3:focus-visible {
+      outline: 2px solid var(--wa-color-focus);
+      outline-offset: 2px;
+    }
+  }
+  .mail-address {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    code {
+      overflow-wrap: anywhere;
+      font-size: 0.95rem;
+      user-select: all;
+    }
+    svg {
+      margin-inline-end: 4px;
+      vertical-align: -2px;
     }
   }
   .space-delete {
@@ -1022,6 +1047,13 @@
     align-items: flex-start;
     gap: 10px;
     cursor: pointer;
+  }
+  .mail-who {
+    display: grid;
+    gap: 10px;
+    min-width: 0;
+    padding: 0;
+    border: 0;
   }
   .tick input {
     flex: none;

@@ -3,6 +3,7 @@ import { getSpaceSettings, updateSpaceSettings } from '../../api';
 import type { SpaceSettings } from '../../../../src/space-settings';
 import { holdReload } from '../../updated';
 import { useActive, type Space } from '../data';
+import { useHash } from '../route';
 import { keepSettings } from '../space-views';
 import { stillThere } from './space';
 import { why } from './why';
@@ -83,4 +84,17 @@ export function useWork(slug: string) {
     say('');
   };
   return { busy, error, said, work, clear };
+}
+
+/** For the heading of a part that other pages link to (`#space-mail`): shows it, once it is `there`, and puts the keyboard on it. */
+export function useArrival<T extends HTMLElement>(hash: string, there: boolean) {
+  const heading = useRef<T>(null);
+  const active = useActive();
+  const asked = useHash() === hash;
+  useEffect(() => {
+    if (!active || !asked || !there) return;
+    heading.current?.scrollIntoView({ block: 'center' });
+    heading.current?.focus({ preventScroll: true });
+  }, [active, asked, there]);
+  return heading;
 }

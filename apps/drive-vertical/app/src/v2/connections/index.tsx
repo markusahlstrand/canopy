@@ -1,30 +1,32 @@
-import { useEffect } from 'react';
+import { useContext, useEffect } from 'react';
 import { Lock } from 'lucide-react';
-import { reads, useActive, useReads, type Space } from '../data';
-import { useMessageInbox } from '../inbox/inbox-state';
+import { AllSpaces, reads, useActive, useReads } from '../data';
+import { NO_INBOX, useMessageInbox } from '../inbox/inbox-state';
 import { useHash } from '../route';
 import { Loading } from '../ui';
 import { CONNECTIONS } from './personal';
 import './style.css';
 
 /** The person's own accounts, which only they see. Where a space's files come from is on the space's page. */
-export default function Connections({ current }: { current?: Space }) {
+export default function Connections() {
   useLanding();
   return (
     <div className="connections-page">
-      <Personal current={current} />
+      <Personal />
     </div>
   );
 }
 
-function Personal({ current }: { current?: Space }) {
+function Personal() {
   const active = useActive();
   // The panels below look it up; this only listens, so it is not asked for once more.
   const { inbox } = useMessageInbox(false);
-  // Canopy makes the inbox these land in only for someone who manages the space v1 has open. Once there is one, anyone may connect to their own.
-  const [access] = useReads(current ? [current] : [], reads.peopleAccess());
+  // The inbox these land in is made for someone who manages a space, whichever. Once there is one, anyone may connect to their own.
+  const spaces = useContext(AllSpaces);
   const unmade = inbox === null;
-  const refused = unmade && access?.data?.canManage === false;
+  const access = useReads(unmade ? spaces : [], reads.peopleAccess());
+  const checking = access.some((a) => a.loading) && !access.some((a) => a.data?.canManage);
+  const refused = unmade && !!access.length && access.every((a) => a.data?.canManage === false);
   return (
     <section aria-labelledby="connections-personal">
       <h2 id="connections-personal">
@@ -36,8 +38,7 @@ function Personal({ current }: { current?: Space }) {
       </p>
       {refused && (
         <wa-callout>
-          You can’t connect GitHub or Slack yet. For now, it takes someone who manages the space that is open in Canopy v1. That is{' '}
-          {current?.site.name}, which you don’t manage. Open a space you manage there, or ask to become a manager of {current?.site.name}.
+          {NO_INBOX} Make a space of your own, or ask to manage one you are in.
         </wa-callout>
       )}
       {CONNECTIONS.map(({ id, name, about, Panel }) => (
@@ -48,7 +49,7 @@ function Personal({ current }: { current?: Space }) {
               <small>{about}</small>
             </div>
           </div>
-          {refused ? null : unmade && access?.loading ? <Loading as="rows" rows={1}>Checking your connections…</Loading> : <Panel active={active} />}
+          {refused ? null : unmade && checking ? <Loading as="rows" rows={1}>Checking your connections…</Loading> : <Panel active={active} />}
         </section>
       ))}
     </section>

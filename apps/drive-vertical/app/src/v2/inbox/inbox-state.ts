@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ApiError, checkGithubAccount, createMessageInbox, getGithubAccounts, getMessageInbox, syncMessages, type GithubAccount, type MessageInbox } from '../../api';
+import { ApiError, checkGithubAccount, createMessageInbox, getGithubAccounts, getMessageInbox, listSites, syncMessages, type GithubAccount, type MessageInbox } from '../../api';
 import { Space } from '../data';
 import { reason } from './approvals';
 
@@ -64,6 +64,23 @@ const watch = (notify: () => void) => {
  * platform failed is made again (one still under way is left as it is). Nothing is asked while
  * `active` is false.
  */
+export const NO_INBOX = 'It takes someone who manages a space to connect GitHub or Slack, and you don’t manage any yet.';
+/** It takes someone who manages a space, and does not matter which: the inbox is the person's own. */
+async function makeInbox() {
+  // The space this browser had open last comes first, as it nearly always is one of theirs.
+  const sites = (await listSites(null)).sort((a, b) => Number(!!b.current) - Number(!!a.current));
+  let refused: unknown = new Error(NO_INBOX);
+  for (const { slug } of sites) {
+    try {
+      return await createMessageInbox(slug);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 403)) throw e;
+      refused = e;
+    }
+  }
+  throw refused;
+}
+
 export function useMessageInbox(active: boolean) {
   const { inbox, error: lookError } = useSyncExternalStore(watch, () => known);
   const [error, setError] = useState('');
@@ -78,7 +95,7 @@ export function useMessageInbox(active: boolean) {
           learn({ inbox: r.inbox, error: '' });
           if (r.inbox && !r.inbox.ready && !askedAgain) {
             askedAgain = true;
-            createMessageInbox().catch(() => {});
+            makeInbox().catch(() => {});
           }
         },
         (e) => !stopped && learn({ error: reason(e) }),
@@ -96,11 +113,11 @@ export function useMessageInbox(active: boolean) {
     setMaking(true);
     setError('');
     try {
-      learn({ inbox: (await createMessageInbox()).inbox });
+      learn({ inbox: (await makeInbox()).inbox });
     } catch (e) {
       setError(
         e instanceof ApiError && e.status === 403
-          ? 'For now, only someone who can create spaces can connect GitHub or Slack.'
+          ? NO_INBOX
           : reason(e),
       );
     } finally {

@@ -19,7 +19,7 @@ export function Preview({ file, version, space, mark, saving }: Props) {
   const url = versionContentUrl(file.id, version.id, space.site.slug);
   const { viewers, loading } = useOwnViewers();
   const picked = usePicked(file.id);
-  if (version.source !== 'blob') return <p>External version. Open the source in v1.</p>;
+  if (version.source !== 'blob') return <p>This version is kept where it came from, and can’t be shown here.</p>;
   if (isLockedName(file.name))
     return (
       <div className="panel preview">

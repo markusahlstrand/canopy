@@ -4,7 +4,7 @@ import { nameKey, type GraphEntity } from '@canopy/scope-drive/spec/model';
 import { reads, useReads, type Result, type SectionProps, type Space } from '../data';
 import type { DriveClient } from '../api.generated';
 import { navigate, useRoute } from '../route';
-import { Empty, Loading, Pending, ReadError, SpaceLabel, WriteStatus } from '../ui';
+import { Empty, Loading, Pending, ReadError, SectionLink, SpaceLabel, WriteStatus } from '../ui';
 import { displayName, EntityLink, matches } from './evidence';
 import { Facts, Profile } from './facts';
 import { IdentifierMatches } from './matches';
@@ -283,7 +283,7 @@ export default function Memory({ visible }: SectionProps) {
         </Pending>
       )}
       <p className="muted">
-        For document extraction and backfill, open <a href="/v1">Canopy v1</a>.
+        What is read from documents is chosen for each space in <SectionLink href="/settings/spaces">Settings</SectionLink>.
       </p>
     </>
   );

@@ -83,7 +83,7 @@ export default function Settings({ visible, current, name, email }: SectionProps
         <div hidden={tab !== 'connections'}>
           {/* Behind another tab it is as inactive as behind another section: no dialog stays open over it. */}
           <Active.Provider value={active && tab === 'connections'}>
-            <Connections current={current} />
+            <Connections />
           </Active.Provider>
         </div>
       )}

@@ -198,7 +198,7 @@ test('My Day approves only displayed proposals and retains individual refusals',
   await page.goto('/');
   await showSpaces(page, 'Personal');
   if (!existsSync('apps/drive-vertical/app/src/v2/inbox/decisions.tsx')) {
-    await expect(page.getByRole('link', { name: 'Review in v1' })).toHaveCount(2);
+    await expect(page.getByRole('link', { name: 'Review', exact: true })).toHaveCount(2);
     return;
   }
   await expect(button(page, 'Approve all (2)')).toBeEnabled();

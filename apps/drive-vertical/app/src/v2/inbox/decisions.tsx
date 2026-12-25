@@ -29,7 +29,6 @@ import './style.css';
 
 type Props = { visible: Space[]; limit?: number; addressReview?: boolean; /** Only this flow's proposals. */ flow?: string; /** Told how many there are, once that is known. */ onCount?: (n: number) => void };
 type Claim = Awaited<ReturnType<DriveClient['graphSuggestions']>>['claims'][number];
-const evidence = (site: string, file: string) => '/v1?' + new URLSearchParams({ site, file });
 const label = (n: Claim['subject']) =>
   n.kind === 'entity' ? n.entity.name : n.kind === 'document' ? n.name : n.display;
 
@@ -189,7 +188,7 @@ function Details({ row, space }: { row: Proposal; space: Space }) {
       {row.keptBy && <small>Goes to {row.keptBy}. Can’t be undone there.</small>}
       {row.blocked && (
         <p>
-          {row.blocked} <a href={evidence(d.space, d.fileId)}>Open in v1</a>
+          {row.blocked} <SectionLink href={'/flows/' + encodeURIComponent(d.flowId)}>Open the flow</SectionLink>
         </p>
       )}
     </div>

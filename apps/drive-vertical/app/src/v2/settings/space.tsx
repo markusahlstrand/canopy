@@ -1,8 +1,6 @@
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
-import { ArrowLeft, ExternalLink } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import { ApiError, deleteSite, getSpaceSettings, listSites, updateSpaceSettings, whoami } from '../../api';
-import { inV1 } from '../../address';
-import { spaceLink } from '../../space-navigation';
 import { holdReload } from '../../updated';
 import { AllSpaces, reads, SpaceList, useActive, useReads, useSources, type Space } from '../data';
 import { SpaceSource } from '../connections/source';
@@ -12,6 +10,7 @@ import { changed, deleting, looksOf, mergeLooks, rebase, type Looks } from './sp
 import { LookPicks } from './look-picks';
 import { People } from './people';
 import { Categories } from './categories';
+import { Mail } from './mail';
 import { Reading } from './reading';
 import { useSettings } from './use-settings';
 import { Views } from './views';
@@ -114,7 +113,7 @@ function Page({ space, drafts, setDrafts }: Omit<Props, 'slug'> & { space: Space
         </div>
       </div>
       {canManage && <Contents space={space} />}
-      {canManage && <InV1 space={space} />}
+      {canManage && <Mail space={space} />}
       {canManage && <Delete space={space} source={read?.data} />}
     </div>
   );
@@ -223,24 +222,6 @@ function Contents({ space }: { space: Space }) {
       <Categories space={space} {...settings} />
       <Views space={space} {...settings} />
     </>
-  );
-}
-
-function InV1({ space }: { space: Space }) {
-  return (
-    <section aria-labelledby="space-v1" className="panel space-more">
-      <h3 id="space-v1">Still only in Canopy v1</h3>
-      <dl>
-        <dt>Email files into the space</dt>
-        <dd>The space’s menu, Space settings.</dd>
-      </dl>
-      <p>
-        <a href={inV1(spaceLink(space.site.slug))} target="_blank" rel="noopener">
-          Open {space.site.name} in v1 <ExternalLink size={14} aria-hidden />
-          <span className="wa-visually-hidden"> (opens a new tab)</span>
-        </a>
-      </p>
-    </section>
   );
 }
 
