@@ -840,4 +840,6 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
    */
   { version: '0044', sql: `ALTER TABLE drive_folders ADD COLUMN restricted INTEGER NOT NULL DEFAULT 0 CHECK (restricted IN (0, 1));
   CREATE INDEX drive_folders_restricted ON drive_folders (path) WHERE restricted = 1;` },
+  /** The address of an article's picture, as its feed gives it. The picture is never copied. Additive. */
+  { version: '0045', sql: 'ALTER TABLE drive_message_threads ADD COLUMN image TEXT;' },
 ];

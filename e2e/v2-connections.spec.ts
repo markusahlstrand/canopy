@@ -102,7 +102,7 @@ test('the account menu leads to Settings, with accounts and spaces on tabs of th
   await page.goto('/');
   await v2Menu(page);
   const links = page.locator('canopy-app-shell .links a');
-  await expect(links).toHaveText(['My Day', 'Inbox', 'Calendar', 'Tasks', 'Documents', 'Contacts', 'Memory', 'Flows']);
+  await expect(links).toHaveText(['My Day', 'Inbox', 'Feeds', 'Calendar', 'Tasks', 'Documents', 'Contacts', 'Memory', 'Flows']);
   await page.keyboard.press('Escape');
   await settings(page);
   await expect(page).toHaveURL(/\/settings$/);

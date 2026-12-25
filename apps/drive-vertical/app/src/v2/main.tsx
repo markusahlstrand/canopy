@@ -48,6 +48,7 @@ const modes: [Mode, string][] = [
 const sections = {
   'my-day': () => import('./my-day'),
   inbox: () => import('./inbox'),
+  feeds: () => import('./feeds'),
   calendar: () => import('./calendar'),
   tasks: () => import('./tasks'),
   documents: () => import('./documents'),
@@ -66,7 +67,7 @@ function Loaded({ section, Waiting, ...props }: SectionProps & { section: string
 }
 // The pages search can open, with what people look for when they mean one of them.
 const places = [
-  ...Array.from(titles, ([path, label]) => ({ path, label })),
+  ...Array.from(titles, ([path, label]) => ({ path, label, ...(path === 'feeds' ? { also: ['News', 'Articles', 'RSS', 'Worth knowing'] } : {}) })),
   { path: 'settings/connections', label: 'Connections', also: ['Connect', 'Accounts', 'GitHub', 'Slack', 'Feeds', 'RSS'] },
   { path: 'settings/spaces', label: 'Spaces', also: ['Data sources', 'a3doc', 'Qonto', 'S3', 'Synology', 'NAS', 'Rename space', 'Delete space'] },
 ];

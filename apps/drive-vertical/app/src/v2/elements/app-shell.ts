@@ -2,6 +2,9 @@ import { LitElement, css, html } from 'lit';
 import type { HTMLAttributes } from 'react';
 import { ShellModel } from './shell-model';
 
+/** When a shell last went from the page with its drawer open. */
+let leftOpen = -Infinity;
+
 /**
  * Canopy's frame: a top bar over the page, and the sidebar (brand, New, sections, spaces, footer).
  * From 941px the sidebar is beside both. At 940px and below it is a drawer that the top bar opens,
@@ -255,12 +258,16 @@ class AppShell extends LitElement {
   `;
   override connectedCallback() {
     super.connectedCallback();
+    // The frame shown while Canopy opens gives way to the real one: a drawer opened in it stays open.
+    if (performance.now() - leftOpen < 100) this.model.toggle();
+    leftOpen = -Infinity;
     this.wide.addEventListener('change', this.onWide);
     document.addEventListener('keydown', this.onKey);
     window.addEventListener('canopy-route', this.onRoute);
   }
   override disconnectedCallback() {
     super.disconnectedCallback();
+    if (this.model.expanded) leftOpen = performance.now();
     this.wide.removeEventListener('change', this.onWide);
     document.removeEventListener('keydown', this.onKey);
     window.removeEventListener('canopy-route', this.onRoute);

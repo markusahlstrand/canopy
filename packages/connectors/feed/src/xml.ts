@@ -75,6 +75,8 @@ function tagEnd(source: string, from: number): number {
   }
   return -1;
 }
+/** The attributes of one tag, `<img src=…>`. */
+export const tagAttributes = (tag: string) => attributes(tag.replace(/^<[^\s/>]+/, ''));
 function attributes(rest: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   for (const m of rest.matchAll(/([^\s=/"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) attrs[m[1]!.toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? '');

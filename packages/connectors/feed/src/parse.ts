@@ -1,4 +1,4 @@
-import { decodeEntities, parseXml, type XmlNode } from './xml.js';
+import { decodeEntities, parseXml, tagAttributes, type XmlNode } from './xml.js';
 
 export interface FeedItem {
   /** The feed's own id for it, else its address, else its title. */
@@ -6,6 +6,8 @@ export interface FeedItem {
   /** What the feed says of it, as plain text. */
   text: string;
   publishedAt: string | null; updatedAt: string | null;
+  /** The address of a picture the feed gives with it, over https. */
+  image: string | null;
 }
 export interface Feed { title: string; url: string | null; items: FeedItem[] }
 
@@ -40,6 +42,48 @@ function linkOf(n: XmlNode, base: string): string | null {
   return address(atom?.attrs.href, base) ?? address(links.map((l) => l.text).find((t) => t.trim()), base);
 }
 
+const IMAGE_FILE = /\.(?:jpe?g|png|gif|webp|avif)$/i;
+/** Smaller than this it is a mark, a smiley or a counter, and no picture of the article. */
+const PICTURE_MIN = 100;
+const size = (raw: string | undefined) => { const n = parseInt(raw ?? '', 10); return Number.isNaN(n) ? null : n; };
+const tiny = (width: number | null, height: number | null) => (width !== null && width < PICTURE_MIN) || (height !== null && height < PICTURE_MIN);
+
+/** An address a page over https can show. */
+function picture(raw: string | undefined, base: string): string | null {
+  const url = address(raw, base);
+  return url && url.replace(/^http:/, 'https:');
+}
+const isImage = (n: XmlNode) => {
+  const said = `${n.attrs.medium ?? ''} ${n.attrs.type ?? ''}`.trim();
+  return said ? /(^|\s)image(\/|\s|$)/i.test(said) : IMAGE_FILE.test((n.attrs.url ?? '').replace(/[?#].*$/, ''));
+};
+/** The picture of an article: the largest the feed names for it, else the first in its text. */
+function imageOf(n: XmlNode, base: string): string | null {
+  const groups = [n, ...all(n, 'media:group')], within = [...groups, ...groups.flatMap((g) => all(g, 'media:content'))];
+  const widest = (nodes: XmlNode[]) => nodes
+    .map((m) => ({ url: picture(m.attrs.url ?? m.attrs.href, base), width: size(m.attrs.width), height: size(m.attrs.height) }))
+    .filter((m) => m.url && !tiny(m.width, m.height)).sort((a, b) => (b.width ?? 0) - (a.width ?? 0))[0]?.url;
+  const named = widest(groups.flatMap((g) => all(g, 'media:content')).filter(isImage))
+    ?? widest(all(n, 'enclosure').filter(isImage)) ?? widest(within.flatMap((x) => all(x, 'media:thumbnail'))) ?? widest(all(n, 'itunes:image'));
+  if (named) return named;
+  for (const text of ['content:encoded', 'content', 'description', 'summary']) {
+    const body = child(n, text);
+    if (!body) continue;
+    // Markup is carried escaped, and in Atom sometimes as elements.
+    const tags = [...words(body).slice(0, TEXT_READ).matchAll(/<img\b[^<>]*>/gi)].map(([tag]) => tagAttributes(tag));
+    for (const attrs of [...tags, ...elements(body, 'img').map((e) => e.attrs)]) {
+      const url = picture(attrs.src, base);
+      if (url && !tiny(size(attrs.width), size(attrs.height))) return url;
+    }
+  }
+  return null;
+}
+function elements(n: XmlNode, name: string): XmlNode[] {
+  const found: XmlNode[] = [], left = [n];
+  for (let next = left.shift(); next; next = left.shift()) { if (next.name === name) found.push(next); left.unshift(...next.children); }
+  return found;
+}
+
 /** RSS 2, Atom or RSS 1 as one shape, or null when the text is none of them. */
 export function parseFeed(source: string, base: string): Feed | null {
   const root = parseXml(source);
@@ -59,6 +103,7 @@ export function parseFeed(source: string, base: string): Feed | null {
       author: line(child(author, 'name') ?? author) || null,
       publishedAt: when(child(n, 'pubdate', 'published', 'dc:date', 'issued', 'updated')),
       updatedAt: when(child(n, 'updated', 'modified')),
+      image: imageOf(n, base),
     });
   }
   return { title: line(child(channel, 'title')) || new URL(base).hostname, url: linkOf(channel, base), items };

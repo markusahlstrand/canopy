@@ -24,7 +24,7 @@ const BATCH = 100;
 const REMEMBERED = 1000;
 const PROGRESS_KEY = 'feed:progress';
 
-interface Progress { readAt?: string; etag?: string | null; lastModified?: string | null; title?: string; site?: string | null; /** Article key → the edit time it landed with. */ seen: Record<string, string> }
+interface Progress { readAt?: string; etag?: string | null; lastModified?: string | null; title?: string; site?: string | null; /** Read since Canopy took pictures; before that, articles landed without. */ pictures?: true; /** Article key → the edit time it landed with. */ seen: Record<string, string> }
 export interface FeedSyncResult { landed: number; complete: boolean }
 
 export interface FeedBinding {
@@ -53,7 +53,7 @@ export async function syncFeed(ctx: ScopedConnectionContext, options: { now?: ()
   const held = ((await ctx.state.get(PROGRESS_KEY)) as Progress | undefined) ?? { seen: {} };
   if (held.readAt && now.getTime() - Date.parse(held.readAt) < FRESH_MS) return { landed: 0, complete: true };
 
-  const answer = await readFeed(address, ctx.fetch as FetchLike, held);
+  const answer = await readFeed(address, ctx.fetch as FetchLike, held.pictures ? held : {});
   if (!answer) { await ctx.state.put(PROGRESS_KEY, { ...held, readAt: now.toISOString() }); return { landed: 0, complete: true }; }
   const { feed } = answer;
   const account = await shortId(address), title = feed.title.slice(0, 200);
@@ -66,19 +66,26 @@ export async function syncFeed(ctx: ScopedConnectionContext, options: { now?: ()
     ]);
   }
   const seen = { ...held.seen };
+  const threadOf = (key: string, item: FeedItem): MessageEvent =>
+    ({ change: 'thread', channel: account, externalId: key, kind: 'thread', title: item.title.slice(0, 500), url: item.url, ...(item.image ? { image: item.image } : {}) });
+  const late: MessageEvent[] = [];
   const fresh: { key: string; edited: string; item: FeedItem; sentAt: string }[] = [];
   for (const item of feed.items.slice(0, MAX_ITEMS)) {
     const key = await shortId(item.id), edited = item.updatedAt ?? '';
-    if (seen[key] === edited) continue;
+    if (seen[key] === edited) {
+      if (!held.pictures && item.image) late.push(threadOf(key, item));
+      continue;
+    }
     // One dated in the future is as new as now, or it would stand first until its day came.
     const sentAt = item.publishedAt && item.publishedAt < now.toISOString() ? item.publishedAt : now.toISOString();
     if (sentAt < backfillFrom) continue;
     fresh.push({ key, edited, item, sentAt });
   }
+  for (let i = 0; i < late.length; i += BATCH) await land(late.slice(i, i + BATCH));
   for (let i = 0; i < fresh.length; i += BATCH / 2) {
     const page = fresh.slice(i, i + BATCH / 2);
     await land(page.flatMap(({ key, edited, item, sentAt }): MessageEvent[] => [
-      { change: 'thread', channel: account, externalId: key, kind: 'thread', title: item.title.slice(0, 500), url: item.url },
+      threadOf(key, item),
       {
         change: 'message', channel: account, thread: key, externalId: key, kind: 'message',
         senderRef: item.author ? item.author.slice(0, 190) : null, senderName: item.author ? item.author.slice(0, 200) : null,
@@ -89,7 +96,7 @@ export async function syncFeed(ctx: ScopedConnectionContext, options: { now?: ()
   }
   // Saved last: a landing that fails is read again, and landing twice writes nothing.
   await ctx.state.put(PROGRESS_KEY, {
-    readAt: now.toISOString(), etag: answer.etag, lastModified: answer.lastModified, title, site: feed.url,
+    readAt: now.toISOString(), etag: answer.etag, lastModified: answer.lastModified, title, site: feed.url, pictures: true,
     seen: Object.fromEntries(Object.entries(seen).slice(-REMEMBERED)),
   } satisfies Progress);
   return { landed, complete: true };

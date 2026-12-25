@@ -42,7 +42,7 @@ type Thread = { id: string; channel_id: string; external_id: string; last_messag
 type Message = { id: string; thread_id: string; source_updated_at: string | null; deleted_at: string | null };
 
 /** Where a thread with no message yet sorts: before every real one. */
-const NO_MESSAGE_YET = '1970-01-01T00:00:00.000Z';
+export const NO_MESSAGE_YET = '1970-01-01T00:00:00.000Z';
 const EXCERPT = 200;
 
 const iso = (value: string) => new Date(Date.parse(value)).toISOString();
@@ -114,10 +114,10 @@ function sourceView(ctx: OperationContext, source: Source) {
 }
 
 export type ThreadRow = {
-  id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string;
+  id: string; source_id: string; kind: string; title: string | null; url: string | null; state: string | null; last_message_at: string; image: string | null;
   channel_id: string; channel_name: string | null; channel_kind: string; visibility: string; audience: string; channel_state: string;
 };
-export const THREAD_SELECT = `SELECT t.id, c.source_id, t.kind, t.title, t.url, t.state, t.last_message_at,
+export const THREAD_SELECT = `SELECT t.id, c.source_id, t.kind, t.title, t.url, t.state, t.last_message_at, t.image,
        c.id AS channel_id, c.name AS channel_name, c.kind AS channel_kind, c.visibility, c.audience, c.state AS channel_state
   FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id`;
 
@@ -129,7 +129,7 @@ export function threadSummary(ctx: OperationContext, row: ThreadRow) {
     'SELECT sender_name, body, sent_at FROM drive_messages WHERE thread_id = ? AND deleted_at IS NULL ORDER BY sent_at DESC, id DESC LIMIT 1', [row.id],
   )[0];
   return {
-    id: row.id, source_id: row.source_id, kind: row.kind, title: row.title, url: row.url, state: row.state, last_message_at: row.last_message_at,
+    id: row.id, source_id: row.source_id, kind: row.kind, title: row.title, url: row.url, state: row.state, last_message_at: row.last_message_at, image: row.image,
     channel: { id: row.channel_id, name: row.channel_name, kind: row.channel_kind, visibility: row.visibility, audience: row.audience, state: row.channel_state },
     messages: counts?.n ?? 0,
     from_others: counts?.others ?? 0,
@@ -423,22 +423,22 @@ function applyChange(ctx: OperationContext, source: Source, change: MessageChang
       const channel = channelOf(ctx, source, change.channel);
       if (channel.state === 'revoked') return false;
       const held = threadOf(ctx, channel, change.externalId);
-      const title = change.title ?? null, url = change.url ?? null, state = change.state ?? null;
+      const title = change.title ?? null, url = change.url ?? null, state = change.state ?? null, image = change.image ?? null;
       // Deleted in the source before it landed here: it does not land late.
       if (!held && deletedEarly(ctx, source, 'thread', change.externalId, change.channel)) return false;
       if (!held) {
         const id = ulid();
-        ctx.sql.exec(`INSERT INTO drive_message_threads (id, channel_id, external_id, kind, title, url, state, last_message_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, [id, channel.id, change.externalId, change.kind, title, url, state, NO_MESSAGE_YET]);
+        ctx.sql.exec(`INSERT INTO drive_message_threads (id, channel_id, external_id, kind, title, url, state, image, last_message_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, [id, channel.id, change.externalId, change.kind, title, url, state, image, NO_MESSAGE_YET]);
         ctx.link(ref('message_thread', id), ref('message_channel', channel.id));
         return true;
       }
       // Deleted in the source is final: a late change does not bring the text back.
       if (held.deleted_at) return false;
-      const row = ctx.sql.query<{ kind: string; title: string | null; url: string | null; state: string | null }>('SELECT kind, title, url, state FROM drive_message_threads WHERE id = ?', [held.id])[0]!;
+      const row = ctx.sql.query<{ kind: string; title: string | null; url: string | null; state: string | null; image: string | null }>('SELECT kind, title, url, state, image FROM drive_message_threads WHERE id = ?', [held.id])[0]!;
       if (row.kind !== change.kind) throw substratError('conflict', 'A thread changed kind.');
-      if (row.title === title && row.url === url && row.state === state) return false;
-      ctx.sql.exec('UPDATE drive_message_threads SET title = ?, url = ?, state = ? WHERE id = ?', [title, url, state, held.id]);
+      if (row.title === title && row.url === url && row.state === state && row.image === image) return false;
+      ctx.sql.exec('UPDATE drive_message_threads SET title = ?, url = ?, state = ?, image = ? WHERE id = ?', [title, url, state, image, held.id]);
       return true;
     }
     case 'thread-deleted': {
@@ -609,15 +609,15 @@ export const messageHandlers = {
     const ids = (sourceId ? [await ownSource(ctx, sourceId)] : [...(await ownSources(ctx)).values()]).filter((s) => !provider || s.provider === provider).map((s) => s.id);
     if (!ids.length) return { entries: [], next: null };
     const cursor = boundary(after);
-    const rows = ctx.sql.query<ThreadRow>(
-      `${THREAD_SELECT}
+    const rows = ctx.sql.query<ThreadRow & { vote: 'up' | 'down' | null }>(
+      `${THREAD_SELECT.replace('SELECT ', `SELECT (SELECT k.vote FROM drive_message_marks k WHERE k.owner = ? AND ${MARKED}) AS vote, `)}
         WHERE c.source_id IN (SELECT value FROM json_each(?)) AND t.deleted_at IS NULL AND ${VISIBLE}
           ${away === undefined ? '' : `AND ${away ? '' : 'NOT '}${AWAY}`}
           ${cursor.length ? 'AND (t.last_message_at, t.id) < (?, ?)' : ''}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
-      [JSON.stringify(ids), ...(away === undefined ? [] : [ctx.principal]), ...cursor, limit + 1],
+      [ctx.principal, JSON.stringify(ids), ...(away === undefined ? [] : [ctx.principal]), ...cursor, limit + 1],
     );
-    const entries = rows.slice(0, limit).map((row) => threadSummary(ctx, row));
+    const entries = rows.slice(0, limit).map((row) => ({ ...threadSummary(ctx, row), vote: row.vote }));
     const last = entries.at(-1);
     return { entries, next: last && rows.length > limit ? JSON.stringify([last.last_message_at, last.id]) : null };
   },

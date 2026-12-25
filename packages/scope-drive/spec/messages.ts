@@ -53,6 +53,8 @@ export const messageThreadFields = z.object({
   id: z.string(), channel_id: z.string(), external_id: z.string(), kind: z.string(),
   title: z.string().nullable(), url: z.string().nullable(), state: z.string().nullable(),
   last_message_at: z.string(), deleted_at: z.string().nullable(),
+  /** The address of a picture of it at its source. Never copied. */
+  image: z.string().nullable(),
 });
 export const messageFields = z.object({
   id: z.string(), thread_id: z.string(), source_id: z.string(), external_id: z.string(), kind: z.string(),
@@ -87,6 +89,7 @@ export const messageChange = z.discriminatedUnion('change', [
     change: z.literal('thread'), channel: id, externalId: id, kind: threadKind,
     title: text(500).nullable().optional(), url: z.string().url().max(2000).nullable().optional(),
     state: z.enum(['open', 'closed', 'merged']).nullable().optional(),
+    image: z.string().url().max(2000).startsWith('https://').nullable().optional(),
   }),
   z.object({ change: z.literal('thread-deleted'), channel: id, externalId: id }),
   z.object({
@@ -160,7 +163,7 @@ export const listMessageThreadsInput = z.object({
 });
 export const messageThreadSummary = z.object({
   id: z.string(), source_id: z.string(), kind: z.string(), title: z.string().nullable(),
-  url: z.string().nullable(), state: z.string().nullable(), last_message_at: z.string(),
+  url: z.string().nullable(), state: z.string().nullable(), last_message_at: z.string(), image: z.string().nullable(),
   channel: z.object({
     id: z.string(), name: z.string().nullable(), kind: z.string(),
     visibility: z.string(), audience: z.string(), state: z.string(),
@@ -170,7 +173,7 @@ export const messageThreadSummary = z.object({
   from_others: z.number().int(),
   latest: z.object({ sender_name: z.string().nullable(), excerpt: z.string().nullable(), sent_at: z.string() }).nullable(),
 });
-export const messageThreadPage = z.object({ entries: z.array(messageThreadSummary), next: z.string().nullable() });
+export const messageThreadPage = z.object({ entries: z.array(messageThreadSummary.extend({ vote: z.enum(['up', 'down']).nullable() })), next: z.string().nullable() });
 
 export const getMessageThreadInput = z.object({ threadId: id });
 export const messageView = messageFields.omit({ landed_by: true });

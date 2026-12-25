@@ -22,8 +22,21 @@ describe('reading a feed', () => {
   it('reads RSS, with its markup as words', () => {
     expect(parseFeed(RSS(item(1, '<dc:creator><![CDATA[Sam <Sample>]]></dc:creator>')), URL_)).toEqual({
       title: 'Garden Weekly', url: 'https://garden.example/',
-      items: [{ id: 'g1', title: 'Article 1', url: 'https://garden.example/1', author: 'Sam', text: 'Words & more 1', publishedAt: '2026-12-01T08:00:00.000Z', updatedAt: null }],
+      items: [{ id: 'g1', title: 'Article 1', url: 'https://garden.example/1', author: 'Sam', text: 'Words & more 1', publishedAt: '2026-12-01T08:00:00.000Z', updatedAt: null, image: null }],
     });
+  });
+
+  it('finds the picture of an article wherever the feed gives it', () => {
+    const image = (more: string) => parseFeed(RSS(`<item><title>T</title><link>https://garden.example/1</link>${more}</item>`), URL_)!.items[0]!.image;
+    // The largest that is a picture.
+    expect(image('<media:content url="https://cdn.example/s.jpg" medium="image" width="200"/><media:content url="https://cdn.example/l.jpg" medium="image" width="1200"/><media:content url="https://cdn.example/v.mp4" type="video/mp4" width="1920"/>')).toBe('https://cdn.example/l.jpg');
+    expect(image('<media:group><media:content url="https://cdn.example/v.mp4" type="video/mp4"><media:thumbnail url="https://cdn.example/t.jpg"/></media:content></media:group>')).toBe('https://cdn.example/t.jpg');
+    expect(image('<enclosure url="https://cdn.example/a.mp3" type="audio/mpeg"/><itunes:image href="https://cdn.example/cover.jpg"/>')).toBe('https://cdn.example/cover.jpg');
+    expect(image('<enclosure url="http://cdn.example/e.png?w=1&amp;h=2" type="image/png"/>')).toBe('https://cdn.example/e.png?w=1&h=2');
+    // In its text: past what counts readers, and against the feed's own address.
+    expect(image('<description>&lt;img src="https://count.example/p.gif" width="1" height="1"&gt;&lt;img alt="a" src="/pics/1.jpg"&gt; Words</description>')).toBe('https://garden.example/pics/1.jpg');
+    expect(image('<content:encoded><![CDATA[<figure><img src="https://cdn.example/c.webp"></figure>]]></content:encoded>')).toBe('https://cdn.example/c.webp');
+    expect(image('<description>&lt;img src="data:image/gif;base64,R0"&gt;&lt;img src="javascript:x"&gt;</description>')).toBeNull();
   });
 
   it('reads Atom and RSS 1, with relative addresses against the feed', () => {
@@ -107,7 +120,7 @@ describe('finding and refusing', () => {
   });
 });
 
-type Row = { title: string | null; url: string | null; last_message_at: string; channel: { name: string | null; visibility: string }; latest: { sender_name: string | null; excerpt: string | null } | null };
+type Row = { title: string | null; image: string | null; url: string | null; last_message_at: string; channel: { name: string | null; visibility: string }; latest: { sender_name: string | null; excerpt: string | null } | null };
 async function world(pages: Record<string, Reply>, typed = URL_) {
   const dir = mkdtempSync(join(tmpdir(), 'feed-')); dirs.push(dir);
   const clock = { now: new Date('2026-12-10T12:00:00Z') };
@@ -180,6 +193,24 @@ describe('following a feed', () => {
     await w.sweep();
     expect(w.landed.map((c) => c.change)).toEqual(['thread', 'message']);
     expect((await w.rows()).map((r) => r.title)).toEqual(['Article 3', 'Article 2', 'Article 1']);
+  });
+
+  it('lands the pictures, and once those of articles that came before Canopy took them', async () => {
+    const picture = (n: number) => `<enclosure url="https://cdn.example/${n}.jpg" type="image/jpeg"/>`;
+    const w = await world({ [URL_]: { body: RSS(item(2) + item(1)), headers: { etag: '"1"' } } });
+    await w.sweep();
+    const { pictures: _, ...before } = await w.ctx.state.get('feed:progress') as Record<string, unknown>;
+    await w.ctx.state.put('feed:progress', before);
+    w.later(); w.landed.length = 0; w.asked.length = 0; w.pages[URL_] = { body: RSS(item(3, picture(3)) + item(2, picture(2)) + item(1)), headers: { etag: '"1"' } };
+    await w.sweep();
+    // Read in full, though nothing may be new since; only what has a picture is told again.
+    expect(w.asked[0]!.headers['if-none-match']).toBeUndefined();
+    expect(w.landed.map((c) => c.change)).toEqual(['thread', 'thread', 'message']);
+    expect((await w.rows()).map((r) => r.image)).toEqual(['https://cdn.example/3.jpg', 'https://cdn.example/2.jpg', null]);
+    w.later(); w.landed.length = 0;
+    await w.sweep();
+    expect(w.landed).toEqual([]);
+    expect(w.asked[1]!.headers['if-none-match']).toBe('"1"');
   });
 
   it('takes an edit the feed dates, and leaves out what is older than the window', async () => {

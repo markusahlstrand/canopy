@@ -9,7 +9,7 @@
  * Whatever is in neither is `held`, with the reason, so nothing goes missing unseen.
  */
 import { z } from '@substrat-run/contracts';
-import { messageThreadSummary } from './messages.js';
+import { messageProvider, messageThreadSummary } from './messages.js';
 
 /** What a weight is about: a repo, channel or feed, or a person. Keyed on the source's own ids. */
 export const relevanceTarget = z.enum(['channel', 'sender']);
@@ -34,6 +34,10 @@ export const relevantThread = messageThreadSummary.extend({
 });
 
 export const relevantThreadsInput = z.object({
+  /** Only what came from one kind of source: the articles of feeds. */
+  provider: messageProvider.optional(),
+  /** The `next` of the page before. What needs the person and what was held back are on the first page only. */
+  after: z.string().max(300).optional(),
   /** How many are worth knowing, at most. What needs the person is never cut to fit. */
   limit: z.number().int().min(1).max(20).optional(),
   /** How many of the held-back ones to answer with. They are always counted. */
@@ -45,6 +49,8 @@ export const relevantThreadsOutput = z.object({
   held: z.object({ total: z.number().int(), entries: z.array(relevantThread) }),
   /** The oldest activity looked at. */
   since: z.string(),
+  /** For more that is worth knowing: the rest of this week, then the week before it. A page may be short, or empty, and not the last. */
+  next: z.string().nullable(),
 });
 
 export const voteThreadInput = z.object({
