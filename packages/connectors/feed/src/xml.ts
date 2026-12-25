@@ -75,6 +75,11 @@ function tagEnd(source: string, from: number): number {
   }
   return -1;
 }
+/** The attributes of one tag of HTML, `<img src=…>`, where a value may stand without quotes. */
+export function tagAttributes(tag: string): Record<string, string> {
+  const rest = tag.replace(/^<[^\s/>]+/, '').replace(/>$/, '');
+  return attributes(rest.replace(/([^\s=/"']+)\s*=\s*(?:"[^"]*"|'[^']*'|([^\s"'=<>`]+))/g, (whole, name: string, bare?: string) => (bare === undefined ? whole : `${name}="${bare}"`)));
+}
 function attributes(rest: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   for (const m of rest.matchAll(/([^\s=/"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) attrs[m[1]!.toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? '');

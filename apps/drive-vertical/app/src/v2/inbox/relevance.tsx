@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Lock, Minus, Plus, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { Check, ChevronRight, Lock, Minus, Plus, ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { DriveClient } from '../api.generated';
 import { reads, useActive, useRead, useReads, type Space } from '../data';
-import { Empty, Loading, ReadError, SidePanel } from '../ui';
+import { Empty, Loading, ReadError, SectionLink, SidePanel } from '../ui';
 import { reason } from './approvals';
-import { askForNewSometimes, useInboxSpace, useMessageInbox, when } from './inbox-state';
+import { askForNewSometimes, useInboxSpace, useMessageInbox, when, type Provider } from './inbox-state';
+import { Picture } from './picture';
 import { ThreadPanel } from './thread';
 import './style.css';
 
@@ -189,7 +190,12 @@ function WorthList({ space, data }: { space: Space; data: Relevant }) {
   return (
     <>
       <div className="heading">
-        <h2 id="worth-title">Worth knowing</h2>
+        <h2 id="worth-title">
+          <SectionLink href="/feeds">
+            Worth knowing
+            <ChevronRight size={17} aria-hidden />
+          </SectionLink>
+        </h2>
         {data.held.total > 0 && (
           <button type="button" className="held" onClick={() => setHeldOpen(true)}>
             {data.held.total} held back
@@ -213,6 +219,7 @@ function WorthList({ space, data }: { space: Space; data: Relevant }) {
             ) : (
               <div className="row" key={t.id}>
                 <Title thread={t} onOpen={() => setOpen(t.id)} />
+                <Picture of={t.image} />
                 <span className="thumbs">
                   <button
                     type="button"
@@ -243,43 +250,56 @@ function WorthList({ space, data }: { space: Space; data: Relevant }) {
 
 const WORDS: Record<number, string> = { [-3]: 'Never', [-2]: 'Seldom', [-1]: 'Less', 0: 'As it comes', 1: 'More', 2: 'Often', 3: 'Always first' };
 
+/** How much the person sees of each channel and writer, of one kind of source or of all. */
+export function Weights({ space, provider, onChange }: { space: Space; provider?: Provider; onChange?: () => void }) {
+  const weights = useRead(space, reads.relevanceWeights({}));
+  const { error, save } = useSave(space);
+  const list = (weights.data?.weights ?? []).filter((w) => !provider || w.provider === provider);
+  const set = async (w: Weight, by: number) =>
+    (await save(w.kind + w.key, (api) => api.setRelevanceWeight({ kind: w.kind, key: w.key, weight: w.weight + by }))) && onChange?.();
+  return (
+    <>
+      <ReadError space={space} name="What you see more of" error={weights.error} />
+      {error && <p role="alert">{error}</p>}
+      {weights.loading && !weights.data && <Loading as="rows" rows={3}>Loading what you see more of…</Loading>}
+      <ul className="weights">
+        {list.map((w) => (
+          <li key={w.kind + w.key}>
+            <span className="grow">
+              {w.name ?? '(removed)'}
+              <small>{WORDS[w.weight]}</small>
+            </span>
+            <button type="button" className="icon" aria-label={'Less from ' + w.name} disabled={w.weight <= -3} onClick={() => set(w, -1)}>
+              <Minus size={16} aria-hidden />
+            </button>
+            <span className="scale" aria-hidden="true">
+              {[-2, -1, 0, 1, 2, 3].map((n) => (
+                <i key={n} className={n <= w.weight ? 'on' : undefined} />
+              ))}
+            </span>
+            <button type="button" className="icon" aria-label={'More from ' + w.name} disabled={w.weight >= 3} onClick={() => set(w, 1)}>
+              <Plus size={16} aria-hidden />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 /** What was held back and why, and what the person sees more or less of. */
 function HeldBack({ space, total, onClose }: { space: Space; total: number; onClose: () => void }) {
   const read = useRead(space, reads.relevantThreads({ held: 100 }));
-  const weights = useRead(space, reads.relevanceWeights({}));
   const { error, save } = useSave(space);
   const held = read.data?.held;
-  const set = (w: Weight, by: number) =>
-    save(w.kind + w.key, (api) => api.setRelevanceWeight({ kind: w.kind, key: w.key, weight: w.weight + by }));
   return (
     <SidePanel title={(held?.total ?? total) + ' held back'} onClose={onClose}>
       <div className="relevance">
-        <ReadError space={space} name="Conversations" error={read.error ?? weights.error} />
+        <ReadError space={space} name="Conversations" error={read.error} />
         {error && <p role="alert">{error}</p>}
         <h3>What you see more of</h3>
         <p className="muted">What is waiting for an answer from you is always shown, whatever you choose here.</p>
-        {weights.loading && !weights.data && <Loading as="rows" rows={3}>Loading what you see more of…</Loading>}
-        <ul className="weights">
-          {weights.data?.weights.map((w) => (
-            <li key={w.kind + w.key}>
-              <span className="grow">
-                {w.name ?? '(removed)'}
-                <small>{WORDS[w.weight]}</small>
-              </span>
-              <button type="button" className="icon" aria-label={'Less from ' + w.name} disabled={w.weight <= -3} onClick={() => set(w, -1)}>
-                <Minus size={16} aria-hidden />
-              </button>
-              <span className="scale" aria-hidden="true">
-                {[-2, -1, 0, 1, 2, 3].map((n) => (
-                  <i key={n} className={n <= w.weight ? 'on' : undefined} />
-                ))}
-              </span>
-              <button type="button" className="icon" aria-label={'More from ' + w.name} disabled={w.weight >= 3} onClick={() => set(w, 1)}>
-                <Plus size={16} aria-hidden />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <Weights space={space} />
         <h3>Held back this week</h3>
         {read.loading && !held && <Loading as="rows" rows={4}>Loading what was held back…</Loading>}
         {held?.entries.map((t) => (

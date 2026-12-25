@@ -947,6 +947,16 @@
                 "type": "null"
               }
             ]
+          },
+          "image": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -958,7 +968,8 @@
           "url",
           "state",
           "last_message_at",
-          "deleted_at"
+          "deleted_at",
+          "image"
         ],
         "additionalProperties": false
       },

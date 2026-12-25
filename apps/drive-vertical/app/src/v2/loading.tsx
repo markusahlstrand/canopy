@@ -218,6 +218,7 @@ export function Pending({ of, empty, ...loading }: { of: Waits[]; empty: boolean
 // Each section as it opens: what stands above its content, then the content.
 const OPENING: Record<string, [bars: number, shape: Shape, rows?: number]> = {
   inbox: [0, 'rows', 3],
+  feeds: [1, 'rows', 4],
   calendar: [2, 'calendar'],
   tasks: [2, 'section', 5],
   documents: [0, 'section', 5],
