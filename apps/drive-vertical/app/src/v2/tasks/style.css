@@ -151,6 +151,12 @@
   &.narrow .task-meta {
     display: block;
   }
+  /* The table keeps a cell on one line. A phone has no room for that, and the end of a name would be cut off. */
+  &.narrow .open-task {
+    white-space: normal;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
   [data-sub-detail] {
     padding-block: 4px 12px;
   }

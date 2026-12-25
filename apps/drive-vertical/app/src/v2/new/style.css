@@ -41,7 +41,7 @@
   }
   .new-fab {
     position: fixed;
-    right: 18px;
+    right: calc(18px + var(--canopy-safe-right));
     bottom: calc(var(--canopy-bottom) + 16px);
     z-index: 8;
     display: grid;
@@ -74,7 +74,7 @@ dialog.new-sheet {
   width: 100vw;
   max-width: none;
   margin: auto 0 0;
-  padding: 14px 20px calc(26px + env(safe-area-inset-bottom, 0px));
+  padding: 14px 20px calc(26px + var(--canopy-safe-bottom));
   border: 0;
   border-radius: 22px 22px 0 0;
 }

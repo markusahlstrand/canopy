@@ -2,7 +2,7 @@
 .corner-notes {
   position: fixed;
   right: 0;
-  bottom: max(var(--canopy-corner), env(safe-area-inset-bottom, 0px));
+  bottom: max(var(--canopy-corner), var(--canopy-safe-bottom));
   z-index: 40;
   display: grid;
   gap: var(--wa-space-xs);
@@ -44,7 +44,7 @@
 }
 /* Over a document that covers the screen there is nothing below them. */
 html.doc-cover .corner-notes {
-  bottom: env(safe-area-inset-bottom, 0px);
+  bottom: var(--canopy-safe-bottom);
 }
 /* These are outside the Documents section, whose own rule does not reach them. */
 .corner-notes .sr-only {

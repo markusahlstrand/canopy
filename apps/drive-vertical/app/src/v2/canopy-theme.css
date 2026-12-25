@@ -77,8 +77,16 @@
     --canopy-radius-dialog: 20px;
     --canopy-row-height: 41px;
     --canopy-touch: 2.25rem;
+    /*
+     * What a phone keeps for itself: the clock at the top, the home bar and the round corners at the bottom, the
+     * camera beside a phone on its side. At the bottom what stands there has a little room of its own already.
+     */
+    --canopy-safe-top: env(safe-area-inset-top, 0px);
+    --canopy-safe-bottom: max(env(safe-area-inset-bottom, 0px) - 10px, 0px);
+    --canopy-safe-left: env(safe-area-inset-left, 0px);
+    --canopy-safe-right: env(safe-area-inset-right, 0px);
     /* What the frame keeps at the top and the bottom of the window. */
-    --canopy-top: 4rem;
+    --canopy-top: calc(4rem + var(--canopy-safe-top));
     --canopy-bottom: 0px;
     /* Where what floats in the corner may start: above New on a narrow screen. */
     --canopy-corner: 0px;
@@ -180,8 +188,8 @@
   @media (max-width: 940px) {
     .canopy {
       --canopy-sidebar: 0px;
-      --canopy-top: calc(var(--canopy-touch) + 15px);
-      --canopy-bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+      --canopy-top: calc(var(--canopy-touch) + 15px + var(--canopy-safe-top));
+      --canopy-bottom: calc(4rem + var(--canopy-safe-bottom));
       --canopy-corner: calc(var(--canopy-bottom) + 68px);
     }
   }

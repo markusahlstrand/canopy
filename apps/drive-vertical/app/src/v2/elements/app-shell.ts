@@ -76,7 +76,7 @@ class AppShell extends LitElement {
       min-height: var(--canopy-top, 4rem);
       box-sizing: border-box;
       margin-bottom: 10px;
-      padding: 0 10px;
+      padding: var(--canopy-safe-top, 0px) 10px 0;
     }
     nav {
       display: grid;
@@ -87,7 +87,7 @@ class AppShell extends LitElement {
       min-height: 24px;
     }
     .footer {
-      padding-bottom: 16px;
+      padding-bottom: calc(16px + var(--canopy-safe-bottom, 0px));
     }
     main {
       min-width: 0;
@@ -107,7 +107,7 @@ class AppShell extends LitElement {
       gap: 14px;
       box-sizing: border-box;
       height: var(--canopy-top, 4rem);
-      padding: 0 16px 0 28px;
+      padding: var(--canopy-safe-top, 0px) 16px 0 28px;
       background: var(--wa-color-surface-default);
       border-bottom: 1px solid var(--wa-color-surface-border);
     }
@@ -166,7 +166,7 @@ class AppShell extends LitElement {
       }
       :host([collapsed]) .head {
         justify-content: center;
-        padding: 0;
+        padding: var(--canopy-safe-top, 0px) 0 0;
       }
     }
     @media (min-width: 941px) and (max-width: 1240px) {
@@ -178,11 +178,12 @@ class AppShell extends LitElement {
     @media (max-width: 940px) {
       :host {
         display: block;
+        padding: 0 var(--canopy-safe-right, 0px) 0 var(--canopy-safe-left, 0px);
       }
       .topbar {
         grid-template-columns: var(--canopy-touch, 2.25rem) 1fr auto;
         gap: 8px;
-        padding: 0 4%;
+        padding: var(--canopy-safe-top, 0px) 4% 0;
       }
       .menu {
         display: inline-grid;
@@ -204,7 +205,7 @@ class AppShell extends LitElement {
         z-index: 9;
         box-sizing: border-box;
         height: var(--canopy-bottom, 4rem);
-        padding-bottom: env(safe-area-inset-bottom, 0px);
+        padding: 0 var(--canopy-safe-right, 0px) var(--canopy-safe-bottom, 0px) var(--canopy-safe-left, 0px);
         background: var(--wa-color-surface-default);
         border-top: 1px solid var(--wa-color-surface-border);
       }
@@ -216,7 +217,8 @@ class AppShell extends LitElement {
         position: fixed;
         inset: 0 auto 0 0;
         z-index: 11;
-        width: min(280px, 86vw);
+        width: min(calc(280px + var(--canopy-safe-left, 0px)), 86vw);
+        padding-left: calc(10px + var(--canopy-safe-left, 0px));
         transform: translateX(-101%);
         visibility: hidden;
         transition:
@@ -241,7 +243,7 @@ class AppShell extends LitElement {
       }
       .head {
         margin-bottom: 4px;
-        padding: 0 4px 0 10px;
+        padding: var(--canopy-safe-top, 0px) 4px 0 10px;
       }
     }
     @media (prefers-reduced-motion: reduce) {

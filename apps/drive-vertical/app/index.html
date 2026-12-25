@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <!-- A frame holds somebody's own viewer with one open file. It may not lead itself to another site, taking the file along. -->
     <meta http-equiv="Content-Security-Policy" content="frame-src 'self' blob:" />
     <title>Canopy Drive</title>
@@ -59,7 +59,7 @@
       }
       @media (max-width: 940px) {
         .boot { display: block; }
-        .boot-side { display: grid; place-items: center; width: auto; height: calc(2.25rem + 15px); padding: 0; background: none; border: 0; border-bottom: 1px solid var(--line); }
+        .boot-side { display: grid; place-items: center; width: auto; height: calc(2.25rem + 15px + env(safe-area-inset-top, 0px)); padding: env(safe-area-inset-top, 0px) 0 0; background: none; border: 0; border-bottom: 1px solid var(--line); }
         .boot-side i { display: none; }
         .boot-side .boot-brand { gap: 7px; margin: 0; font-size: 1.35rem; }
         .boot-side img { width: 25px; height: 25px; }
@@ -67,7 +67,7 @@
         .boot-day .boot-head { height: auto; margin-bottom: 34px; padding-block: 58px; background: var(--head); }
       }
       @media (max-width: 690px) {
-        .boot-side { height: calc(2.75rem + 15px); }
+        .boot-side { height: calc(2.75rem + 15px + env(safe-area-inset-top, 0px)); }
         .boot-list .boot-head { margin-bottom: 64px; }
         .boot-list .boot-bones > div + div > div { width: calc(100% - 37px); }
         .boot-list .boot-bones > div > div > i { --at: 4px; --icon: 57.5px; --name: 87.5px; }

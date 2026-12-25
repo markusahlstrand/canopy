@@ -520,6 +520,7 @@ dialog.side-panel {
   }
   dialog.side-panel {
     width: 100%;
+    padding-block: calc(20px + var(--canopy-safe-top)) calc(20px + var(--canopy-safe-bottom));
   }
 }
 
