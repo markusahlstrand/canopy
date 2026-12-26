@@ -4,6 +4,7 @@ import { probeS3Secret } from './connection.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { bindS3Context, checkS3FoldersContext, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck, type S3SyncConfig } from './files.js';
 import { dispatchS3Context } from './items.js';
+import { S3_CONDITIONAL_CREATE, S3_UPLOAD_KEY_FIELDS, S3_UPLOAD_LIMITS, sampleS3Item, signS3ReadLink } from './presign.js';
 
 /** A vertical-owned provider; the platform distinguishes it from first-party connector slugs. */
 export const S3_VERTICAL_PROVIDER = S3_CONNECTOR.provider;
@@ -28,6 +29,10 @@ export function s3ConnectorDefinition(config: S3SyncConfig): ConnectorDefinition
       // D-81: SigV4 signs with this key locally; the key itself is never sent anywhere.
       { key: 'secretAccessKey', label: 'Secret access key', secret: true, sentTo: { hosts: [] } },
       { key: 'region', label: 'Region', secret: false, placeholder: 'us-east-1 (auto for R2)', optional: true },
+      // substrat#4315: the key the platform signs browser uploads with. Never handed to this code, so the
+      // sync and the writes above keep their own key; optional, so a connection made before still works.
+      { key: S3_UPLOAD_KEY_FIELDS.accessKeyId, label: 'Upload access key ID (for uploads from the browser)', secret: true, optional: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' } },
+      { key: S3_UPLOAD_KEY_FIELDS.secretAccessKey, label: 'Upload secret access key', secret: true, optional: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' } },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'],
@@ -41,6 +46,17 @@ export function s3ConnectorDefinition(config: S3SyncConfig): ConnectorDefinition
     },
     // Answers `{ more }` when the request has to be delivered again: the app's wrapper reads it.
     dispatch: (ctx, event) => dispatchS3Context(ctx, event, config) as Promise<unknown> as Promise<void>,
+    // Read links are signed here, with the connection's own key, path-style: the endpoint is always typed.
+    // `signing` names the upload key, which the platform alone signs with (see `presign.ts`).
+    presign: {
+      scheme: 's3-sigv4',
+      urlStyle: 'path',
+      signing: { ...S3_UPLOAD_KEY_FIELDS, region: 'region' },
+      sign: (ctx, request) => signS3ReadLink(ctx.secret, request, config.now),
+      sample: (ctx) => sampleS3Item(ctx.secret, ctx.scope.options, ctx.fetch, config),
+    },
+    // No code: the platform makes every upload call and signs every part link itself.
+    upload: { limits: S3_UPLOAD_LIMITS, conditionalCreate: S3_CONDITIONAL_CREATE },
   };
 }
 

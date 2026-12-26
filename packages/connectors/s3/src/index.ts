@@ -14,3 +14,4 @@ export {
 export { DELETES_PER_CALL, dispatchS3Context, MAX_MOVE_OBJECTS } from './items.js';
 export * from './declaration.js';
 export * from './vertical.js';
+export * from './presign.js';

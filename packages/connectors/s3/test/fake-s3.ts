@@ -11,6 +11,8 @@ interface Obj { body: Uint8Array; etag: string; modified: string; meta: Record<s
 const xml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export class FakeS3 {
+  /** The one bucket this server has. */
+  bucket = BUCKET;
   objects = new Map<string, Obj>();
   calls: { method: string; key: string | null; look?: true }[] = [];
   /** Answer 403 to everything: a wrong key. */
@@ -138,7 +140,7 @@ export class FakeS3 {
     if (!headers.authorization?.includes(`Credential=${ACCESS}/`)) return new Response('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
     if (this.deny) return new Response(method === 'HEAD' ? null : '<Error><Code>InvalidAccessKeyId</Code><Message>no such key</Message></Error>', { status: 403 });
     if (!this.signed(method, input, headers)) return new Response(method === 'HEAD' ? null : '<Error><Code>SignatureDoesNotMatch</Code></Error>', { status: 403 });
-    if (decodeURIComponent(bucket ?? '') !== BUCKET) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });
+    if (decodeURIComponent(bucket ?? '') !== this.bucket) return new Response('<Error><Code>NoSuchBucket</Code></Error>', { status: 404 });
 
     if (!key) return this.list(url.searchParams);
     if (this.failing.includes(method)) return new Response(null, { status: 500 });

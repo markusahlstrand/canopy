@@ -217,19 +217,29 @@ function s3ErrorOf(status: number, body: string): S3Error | null {
   return /^[A-Za-z0-9._-]{1,64}$/.test(code) ? new S3Error(status, code, `${explain(code, status, body)} (${code}).`) : null;
 }
 
-export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?: () => Date }): S3Client {
-  const { config } = opts;
-  const now = () => (opts.now ? opts.now() : new Date());
+/**
+ * Where a bucket is addressed: the scheme, the host as `fetch` sends it, the path the endpoint itself
+ * carries, and whether the bucket goes in the path. `options.pathStyle` forces it there, as a presigned
+ * link declared `urlStyle: 'path'` needs.
+ */
+export function s3Address(config: Pick<S3Config, 'bucket' | 'endpoint' | 'region'>, options: { pathStyle?: boolean } = {}) {
   const custom = config.endpoint?.replace(/\/+$/, '');
-  const pathStyle = !!custom || config.bucket.includes('.');
+  const pathStyle = options.pathStyle || !!custom || config.bucket.includes('.');
   const origin = custom ?? (pathStyle ? `https://s3.${config.region}.amazonaws.com` : `https://${config.bucket}.s3.${config.region}.amazonaws.com`);
   // `scheme://host[:port]` and whatever path the endpoint itself carries (`URL` is not assumed).
   const [, scheme = 'https', authority = '', endpointPath = ''] = /^(https?):\/\/([^/]+)(\/.*)?$/i.exec(origin) ?? [];
   // `fetch` sends the Host in lower case and without a default port, so the signed host must be too.
   const host = authority.toLowerCase().replace(scheme.toLowerCase() === 'https' ? /:443$/ : /:80$/, '');
+  return { scheme: scheme.toLowerCase(), host, endpointPath: endpointPath.replace(/\/+$/, ''), pathStyle };
+}
+
+export function createS3Client(opts: { config: S3Config; fetch: FetchLike; now?: () => Date }): S3Client {
+  const { config } = opts;
+  const now = () => (opts.now ? opts.now() : new Date());
+  const { scheme, host, endpointPath, pathStyle } = s3Address(config);
   const site = `${scheme}://${host}`;
   /** The bucket's own path prefix on this origin. */
-  const base = `${endpointPath.replace(/\/+$/, '')}${pathStyle ? `/${encodeRfc3986(config.bucket)}` : ''}`;
+  const base = `${endpointPath}${pathStyle ? `/${encodeRfc3986(config.bucket)}` : ''}`;
 
   async function send(method: string, key: string | null, init: { query?: Record<string, string>; headers?: Record<string, string>; unsigned?: Record<string, string>; body?: Uint8Array } = {}) {
     const path = key === null ? `${base}/` : `${base}/${encodePath(key)}`;

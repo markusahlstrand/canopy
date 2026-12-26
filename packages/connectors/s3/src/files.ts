@@ -57,6 +57,7 @@ import { connectorUploadBody, ConnectorRefusal, type ScopedConnectionContext } f
 import { NotStorageError, S3Error, type S3Client, type S3Head, type S3Object } from './client.js';
 import { clientFor, s3Account, nowOf, s3Secret, type S3Options } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
+import { s3SourceRoot } from './presign.js';
 import { sha256Hex } from './sigv4.js';
 
 // ── the public contract ──────────────────────────────────────────────────────
@@ -341,7 +342,10 @@ export async function bindS3Context(ctx: ScopedConnectionContext, options: S3Opt
   await clientFor(ctx.fetch, secret, options).list({ prefix, maxKeys: 1 });
   // `canUpload`: the drive gates uploads on it (a3doc's role may forbid them). S3 has no such role
   // to read; a key without write access is refused per write instead.
-  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, account: s3Account(secret), ...(backup ? { backup } : {}) };
+  // `fileSourceRoot`: where the platform fences a browser upload (and a read link). Read only from the
+  // stored binding, so a binding made before it takes no upload until it is bound again.
+  const root = s3SourceRoot(secret.bucket, prefix);
+  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, account: s3Account(secret), ...(backup ? { backup } : {}), ...(root ? { fileSourceRoot: root } : {}) };
 }
 
 export function prefixOf(ctx: ScopedConnectionContext): string {
