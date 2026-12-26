@@ -124,7 +124,7 @@ export interface AutomationDeps {
 /** An error no retry will cure: gone, not allowed, or not acceptable as asked. */
 function terminal(error: unknown): boolean {
   const code = errorCodeOf(error);
-  return code === 'not_found' || code === 'forbidden' || code === 'validation_failed' || code === 'conflict';
+  return code === 'not_found' || code === 'forbidden' || code === 'permission_denied' || code === 'validation_failed' || code === 'conflict';
 }
 
 /** A step that has used its last attempt: the run will fail, so the delivery should say why first. */
@@ -439,6 +439,9 @@ async function copy(
   step: ActionNode & { type: 'copy' }, captures: Readonly<Record<string, string>>,
 ) {
   if (!facts.blobRef || !facts.versionId) throw substratError('conflict', 'this file has no stored bytes to copy');
+  // `facts` were read when the run began, and a retry can come hours later. The bytes are opened by
+  // handle, so whether the author may still see the file, where it is now, is asked again here.
+  await (await deps.scopeAs(node, author)).invoke('drive/file-facts', { fileId: facts.fileId });
   let paths: { subfolder: string; alsoInPaths: string[] };
   try {
     paths = copyPaths(step, captures);

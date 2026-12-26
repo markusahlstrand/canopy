@@ -34,11 +34,12 @@ import { distinctPeople, holdersReadable, humanProof, identifierInfo, ownership,
 import { addressBook } from './address-book.js';
 import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
-import { driveCheck, fileReader } from './access.js';
+import { driveCheck, fileReader, filesOutside, hiddenFolders, reader } from './access.js';
+import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
-  type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphEntity, type GraphNode, type SubjectType, type ValueKind,
+  type driveOperations, type ManualFact, type EntityType, type GraphClaim, type GraphNode, type SubjectType, type ValueKind,
 } from '../spec/model.js';
 
 const fileRef = (id: string) => ({ entityType: 'file', entityId: id }) as const;
@@ -54,8 +55,6 @@ export type ClaimRow = {
 
 /** Whether the caller may read a live file, asked once per file per call: the drive's own check (`access.ts`). */
 export const readability = fileReader;
-
-const entityOf = (row: EntityRow): GraphEntity => ({ id: row.id, type: row.type, name: row.name, status: row.status });
 
 /** The entity an id stands for now: itself, or the one it was merged into. */
 export function canonicalEntity(ctx: OperationContext, id: string): EntityRow | undefined {
@@ -77,6 +76,13 @@ const removed = (ctx: OperationContext, id: string) =>
 const removedClaim = (ctx: OperationContext, row: ClaimRow) =>
   (row.subject_type === 'entity' && removed(ctx, row.subject_id)) || (!!row.object_entity_id && removed(ctx, row.object_entity_id));
 export const visibleClaim = `${retained()} AND (${historyClaim} OR status = 'accepted' OR (status = 'suggested' AND predicate <> 'mentions'))`;
+
+/**
+ * A document that no longer says anything about an entity, kept because the entity was made and
+ * named from it (`entity-names.ts`). It states nothing, so it is in no profile, list or count.
+ */
+const NAMED_HERE = 'read:name';
+const states = `COALESCE(decided_by, '') <> '${NAMED_HERE}'`;
 
 /** Whether anything still said about an entity comes from a live file the caller can read. */
 export async function entityVisible(ctx: OperationContext, readable: (fileId: string) => Promise<boolean>, id: string): Promise<boolean> {
@@ -115,9 +121,11 @@ function factCursor(cursor?: string): [string, string, number] {
 async function factPage(ctx: OperationContext, kind: 'entity' | 'document', cursor: string | undefined, limit: number) {
   const [subject, id, skipped] = factCursor(cursor);
   const budget = 1000;
+  // Before the budget: how much of it a page used, and that it ran out, are told to the caller.
+  const away = filesOutside(await hiddenFolders(ctx), 'file_id');
   const rows = ctx.sql.query<ClaimRow>(
-    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested' AND ${retained()}
-      ORDER BY subject_id, id LIMIT ? OFFSET ?`, [kind, subject, id, budget + 1, skipped * budget],
+    `SELECT * FROM graph_claims WHERE subject_type = ? AND (subject_id, id) > (?, ?) AND status <> 'suggested' AND ${states} AND ${retained()} AND ${away.sql}
+      ORDER BY subject_id, id LIMIT ? OFFSET ?`, [kind, subject, id, ...away.params, budget + 1, skipped * budget],
   );
   const readable = readability(ctx);
   const claims: ClaimRow[] = [];
@@ -339,12 +347,13 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
   };
   const display = (kind: string, value: string) =>
     (kind === 'entity' ? value : normalizeValue(kind as ValueKind, value)?.display ?? value);
-  const node = (kind: 'document' | 'entity', id: string): GraphNode | null => {
+  const node = async (kind: 'document' | 'entity', id: string): Promise<GraphNode | null> => {
     if (kind === 'document') return { kind: 'document', fileId: id, name: fileName(id) ?? 'Deleted file' };
     const row = entity(id);
-    return row ? { kind: 'entity', entity: entityOf(row) } : null;
+    return row ? { kind: 'entity', entity: await names.entityOf(row) } : null;
   };
   const readable = readability(ctx);
+  const names = entityNames(ctx, readable);
   const book = addressBook(ctx, readable);
   const heads = new Map<string, string>();
   const writable = new Map<string, boolean>();
@@ -352,9 +361,9 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
   let changesMemory: boolean | undefined;
   const out: GraphClaim[] = [];
   for (const row of rows) {
-    const subject = node(row.subject_type, row.subject_id);
+    const subject = await node(row.subject_type, row.subject_id);
     const object: GraphNode | null = row.object_entity_id
-      ? node('entity', row.object_entity_id)
+      ? await node('entity', row.object_entity_id)
       : { kind: 'value', valueKind: row.object_kind as ValueKind, value: row.object_value!, display: display(row.object_kind, row.object_value!) };
     if (!subject || !object) continue;
     if (mode && !writable.has(row.file_id))
@@ -364,7 +373,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const head = heads.get(row.file_id);
     const editable = head && (row.status === 'accepted' || (row.version_id === head &&
       (row.status === 'suggested' || row.decided_by === 'earlier:' + ctx.principal || row.decided_by === 'auto:holder')));
-    const identifier = await identifierInfo(ctx,row,readable,!!editable);
+    const identifier = await identifierInfo(ctx,row,readable,!!editable,names);
     const addressGroup = row.predicate === 'address' && row.object_value &&
       (row.status === 'accepted' || row.status === 'suggested' || row.decided_by?.startsWith('earlier:') || row.decided_by === 'auto:earlier')
       && await book.supported(row.object_value) ? await book.group(row.object_value) : undefined;
@@ -385,12 +394,13 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     // One entry per fact the reader can see, by its shown wording among the readable sources.
     const facts = new Map<string, ClaimRow[]>();
     for (const other of visible) facts.set(factKey(ctx, other), [...(facts.get(factKey(ctx, other)) ?? []), other]);
-    const replaces = [...facts.values()].map(group => {
+    const replaces = (await Promise.all([...facts.values()].map(async group => {
       const other = group[0]!;
-      if (other.object_entity_id) return entity(other.object_entity_id)?.name ?? '';
+      const named = other.object_entity_id && entity(other.object_entity_id);
+      if (other.object_entity_id) return named ? names.nameOf(named) : '';
       const direct = group.filter(c => !meaningOf(ctx, c.id));
       return display(other.object_kind, direct.length ? shownValue(ctx, direct) : other.object_value!);
-    }).filter(Boolean);
+    }))).filter(Boolean);
     const meaning = wordable ? meaningOf(ctx, row.id) : null;
     const factValue = meaning ? display(row.object_kind, await factShown(ctx, row, meaning, readable)) : undefined;
     let aliases: GraphClaim['aliases'], aliasRevision: string | undefined;
@@ -413,7 +423,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       id: row.id, subject, predicate: row.predicate, object,
       ...(identifier ? { identifier } : {}),
       ...(addressGroup ? { addressGroup } : {}),
-      ...(employer && entity(employer) ? { employer: entityOf(entity(employer)!) } : {}),
+      ...(employer && entity(employer) ? { employer: await names.entityOf(entity(employer)!) } : {}),
       fileId: row.file_id, fileName: fileName(row.file_id), versionId: row.version_id,
       quote: row.quote, confidence: row.confidence, extractedBy: row.extracted_by,
       validTime: row.valid_time, ingestTime: row.ingest_time,
@@ -507,6 +517,12 @@ async function fileClaims(ctx: OperationContext, fileId: string, currentVersion:
  * A merged one stays: it is where an old link lands, and its name is an alias of the one kept.
  */
 function pruneEntities(ctx: OperationContext): void {
+  // Having named it does not keep an entity nothing else is said of.
+  ctx.sql.exec(`DELETE FROM graph_claims WHERE decided_by = ? AND EXISTS (SELECT 1 FROM graph_entities e WHERE e.id = graph_claims.object_entity_id
+      AND e.status = 'suggested' AND NOT EXISTS (SELECT 1 FROM graph_entities m WHERE m.merged_into = e.id)
+      AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id)
+      AND NOT EXISTS (SELECT 1 FROM graph_claims c WHERE ((c.subject_type = 'entity' AND c.subject_id = e.id) OR c.object_entity_id = e.id) AND COALESCE(c.decided_by, '') <> ?))`,
+  [NAMED_HERE, NAMED_HERE]);
   ctx.sql.exec(`DELETE FROM graph_entities WHERE status = 'suggested'
     AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = graph_entities.id)
     AND NOT EXISTS (SELECT 1 FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = graph_entities.id)
@@ -1092,6 +1108,12 @@ export const graphHandlers = {
     // version replaces its own. Decisions stay either way.
     ctx.sql.exec("UPDATE graph_claims SET status = 'superseded', decided_at = ? WHERE file_id = ? AND status = 'suggested' AND version_id <> ?",
       [now, input.fileId, input.versionId]);
+    // What an entity was named from stays on record, as a mention that states nothing.
+    ctx.sql.exec(`UPDATE graph_claims SET predicate = 'mentions', status = 'superseded', quote = NULL, confidence = NULL, decided_by = ?, decided_at = ?
+      WHERE id IN (SELECT min(c.id) FROM graph_claims c JOIN graph_entities e ON c.object_entity_id IN (e.id, e.merged_into) AND e.created_at = c.ingest_time
+        WHERE c.file_id = ? AND c.version_id = ? AND c.subject_type = 'document' AND c.status = 'suggested'
+          AND COALESCE(c.decided_by, '') NOT LIKE 'reopened:%' AND ${retained('c.')} GROUP BY e.id)`,
+    [NAMED_HERE, now, input.fileId, input.versionId]);
     // Hidden suggestions cannot be rebuilt while their endpoint is removed. Preserve them for undo.
     ctx.sql.exec(`DELETE FROM graph_claims WHERE file_id = ? AND version_id = ? AND status = 'suggested'
       AND COALESCE(decided_by,'') NOT LIKE 'reopened:%' AND ${retained()}`, [input.fileId, input.versionId]);
@@ -1510,7 +1532,7 @@ export const graphHandlers = {
       if (edit.action === 'reopenIdentifier') {
         if (!holderIdentifier(row.predicate) || row.status !== 'superseded' ||
             row.decided_by !== 'auto:holder' || !currentVersion(ctx,row) ||
-            !(await identifierInfo(ctx,row,readable,true))?.canReopen) throw editConflict();
+            !(await identifierInfo(ctx,row,readable,true,entityNames(ctx,readable)))?.canReopen) throw editConflict();
         ctx.sql.exec("UPDATE graph_claims SET status='suggested',decided_by=?,decided_at=? WHERE id=?",
           ['reopened:'+ctx.principal,ctx.now(),row.id]);
         return { undoId: journal(ctx,edit.action,new Map([[row.id,row]])) };
@@ -1795,19 +1817,22 @@ export const graphHandlers = {
     const policy = reviewPolicy(ctx, readable);
     // Bounded, like search: a reader who can see none of it does O(1) work, not a walk of the space.
     const page = 200;
+    // Hidden documents take no place in the window, and a value only they give moves nothing in it.
+    const hidden = await hiddenFolders(ctx);
+    const away = filesOutside(hidden, 'c.file_id'), current = filesOutside(hidden, 'file_id');
     for (let offset = 0; offset < 1000 && out.length < limit; offset += page) {
       const rows = ctx.sql.query<ClaimRow>(
         `WITH current_values AS (
             SELECT subject_type, subject_id, predicate,
               MIN(COALESCE(object_entity_id, fact_value)) AS low,
               MAX(COALESCE(object_entity_id, fact_value)) AS high
-            FROM graph_claim_facts WHERE status = 'accepted' AND ${retained()} AND predicate IN (SELECT value FROM json_each(?))
+            FROM graph_claim_facts WHERE status = 'accepted' AND ${retained()} AND predicate IN (SELECT value FROM json_each(?)) AND ${current.sql}
             GROUP BY subject_type, subject_id, predicate
           )
           SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
           LEFT JOIN current_values p ON p.subject_type = c.subject_type AND p.subject_id = c.subject_id AND p.predicate = c.predicate
           WHERE c.status = 'suggested' AND ${retained('c.')} AND c.predicate NOT IN (SELECT value FROM json_each(?))
-            AND f.state = 'live' AND f.current_version_id = c.version_id
+            AND f.state = 'live' AND f.current_version_id = c.version_id AND ${away.sql}
           ORDER BY CASE
             WHEN p.low <> p.high OR p.low <> COALESCE(c.object_entity_id, c.object_value) THEN -1
             WHEN c.predicate IN ('vatID','iban','es:nif','se:orgnr','se:personnummer') THEN 0
@@ -1815,8 +1840,8 @@ export const graphHandlers = {
             WHEN c.object_entity_id IS NOT NULL THEN 2
             WHEN c.subject_type = 'entity' THEN 3 ELSE 4 END,
             c.ingest_time DESC, c.id LIMIT ? OFFSET ?`,
-        [JSON.stringify(PREDICATES.filter(p => p.cardinality === 'single').map(p => p.id)),
-          JSON.stringify(['mentions', ...Object.keys(documentFields)]), page, offset],
+        [JSON.stringify(PREDICATES.filter(p => p.cardinality === 'single').map(p => p.id)), ...current.params,
+          JSON.stringify(['mentions', ...Object.keys(documentFields)]), ...away.params, page, offset],
       );
       for (const row of rows) {
         if (out.length === limit) break;
@@ -1838,16 +1863,18 @@ export const graphHandlers = {
     const id = row.id;
 
     // What is said about it, or points at it, from documents the caller can read.
+    const away = filesOutside(await hiddenFolders(ctx), 'file_id');
+    const names = entityNames(ctx, readable);
     const touching = (entityId: string, statuses: readonly string[]) => ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND ${retained()} AND predicate <> 'mentions' AND status IN (${statuses.map(() => '?').join(', ')}) ORDER BY predicate, ingest_time DESC, id LIMIT 500`,
-      [entityId, entityId, ...statuses],
+        AND ${retained()} AND predicate <> 'mentions' AND status IN (${statuses.map(() => '?').join(', ')}) AND ${away.sql} ORDER BY predicate, ingest_time DESC, id LIMIT 500`,
+      [entityId, entityId, ...statuses, ...away.params],
     );
     const claims: ClaimRow[] = [];
     // Profile values and their evidence must not be truncated at the connection walk's edge limit.
     const rows = input.profile ? ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND ${retained()} AND NOT (predicate = 'mentions' AND status = 'suggested')
+        AND ${retained()} AND ${states} AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [id, id],
     ) : touching(id, ['suggested', 'accepted']);
     for (const c of rows) if (await readable(c.file_id)) claims.push(c);
@@ -1897,19 +1924,19 @@ export const graphHandlers = {
       }
       frontier = next;
     }
-    const connections = [...seenEntities.entries()]
+    const connections = (await Promise.all([...seenEntities.entries()]
       .filter(([eid]) => eid !== id)
-      .map(([eid, { depth, via }]) => {
+      .map(async ([eid, { depth, via }]) => {
         const other = ctx.sql.query<EntityRow>('SELECT * FROM graph_entities WHERE id = ?', [eid])[0];
-        return other ? { entity: entityOf(other), depth, via } : null;
-      })
+        return other ? { entity: await names.entityOf(other), depth, via } : null;
+      })))
       .filter((c): c is NonNullable<typeof c> => !!c)
       .sort((a, b) => a.depth - b.depth || a.entity.name.localeCompare(b.entity.name));
 
     const policy = reviewPolicy(ctx, readable);
     const shown: ClaimRow[] = [];
     for (const c of claims) if (!await policy.skip(c)) shown.push(c);
-    return { entity: entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, claims) } : {}), claims: await viewClaims(ctx, shown, input.profile ? 'profile' : undefined),
+    return { entity: await names.entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, claims) } : {}), claims: await viewClaims(ctx, shown, input.profile ? 'profile' : undefined),
       appearances: await viewClaims(ctx, appearances, 'profile'), connections };
   },
 
@@ -1922,15 +1949,25 @@ export const graphHandlers = {
       ...await factPage(ctx, input.facts, input.afterFacts, input.limit ?? 20),
     };
     const readable = readability(ctx);
-    const [type, key, after, skipped] = entityCursor(input.cursor);
+    const names = entityNames(ctx, readable);
+    const hidden = await hiddenFolders(ctx);
+    const away = filesOutside(hidden, 'file_id');
+    // Cut by name, a list tells where a name it withholds stands: a cursor may hold any name, so asking
+    // often enough would spell it out. When something is hidden from the caller it is cut by id instead,
+    // which says nothing and never changes, and only each page is in order of the names they may read.
+    const byName = !hidden.length;
+    const order = byName ? 'e.name_key' : "''";
+    const [type, given, at, passed] = entityCursor(input.cursor);
+    // A cursor cut by name has no place in the other order: its type starts over, so nothing is left out.
+    const [key, after, skipped] = byName || !given ? [given, at, passed] : ['', '', 0];
     const scan = 5000;
     const rows = ctx.sql.query<EntityRow & { file_id: string }>(
       `SELECT e.*, x.file_id FROM graph_entities e JOIN (
-          SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND ${visibleClaim}
-          UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND ${visibleClaim}
+          SELECT subject_id AS entity_id, file_id FROM graph_claims WHERE subject_type = 'entity' AND ${visibleClaim} AND ${away.sql}
+          UNION SELECT object_entity_id AS entity_id, file_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND ${visibleClaim} AND ${away.sql}
         ) x ON x.entity_id = e.id
-        WHERE e.merged_into IS NULL AND (e.type, e.name_key, e.id) > (?, ?, ?)
-        ORDER BY e.type, e.name_key, e.id, x.file_id LIMIT ? OFFSET ?`, [type, key, after, scan + 1, skipped * scan],
+        WHERE e.merged_into IS NULL AND (e.type, ${order}, e.id) > (?, ?, ?)
+        ORDER BY e.type, ${order}, e.id, x.file_id LIMIT ? OFFSET ?`, [...away.params, ...away.params, type, key, after, scan + 1, skipped * scan],
     );
     const scanCut = rows.length > scan;
     if (scanCut) {
@@ -1958,7 +1995,7 @@ export const graphHandlers = {
     }
     const last = limited ? selected.at(-1)?.row : [...found.values()].at(-1)?.row;
     const nextCursor = limited || scanCut
-      ? JSON.stringify(last ? [last.type, last.name_key, last.id, 0] : [type, key, after, skipped + 1]) : undefined;
+      ? JSON.stringify(last ? [last.type, byName ? last.name_key : '', last.id, 0] : [type, key, after, skipped + 1]) : undefined;
     // Count automatic appearances only after readable evidence qualifies the entity.
     const mentions = ctx.sql.query<{ entity_id: string; file_id: string }>(
       `SELECT DISTINCT c.object_entity_id AS entity_id, c.file_id FROM graph_claims c JOIN drive_files f ON c.file_id = f.id
@@ -1967,7 +2004,21 @@ export const graphHandlers = {
           AND f.state = 'live'`, [JSON.stringify(selected.map(({ row }) => row.id))],
     );
     for (const m of mentions) if (await readable(m.file_id)) found.get(m.entity_id)!.files.add(m.file_id);
-    const entities = selected.map(({ row, files }) => ({ entity: entityOf(row), documents: files.size }));
+    if (!byName) {
+      // In order of the names shown. Where one without a name stands would hint at it: those go last, by id.
+      const keys = new Map<string, string | null>();
+      for (const { row } of selected) {
+        const name = await names.shownName(row);
+        keys.set(row.id, name === null ? null : nameKey(row.type, name));
+      }
+      const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+      selected.sort(({ row: a }, { row: b }) => {
+        const x = keys.get(a.id) ?? null, y = keys.get(b.id) ?? null;
+        if (x === null || y === null) return Number(x === null) - Number(y === null) || compare(a.id, b.id);
+        return compare(a.type, b.type) || compare(x, y) || compare(a.id, b.id);
+      });
+    }
+    const entities = await Promise.all(selected.map(async ({ row, files }) => ({ entity: await names.entityOf(row), documents: files.size })));
     return { entities, canMerge, truncated: !!nextCursor, ...(nextCursor ? { nextCursor } : {}) };
   },
 
@@ -1996,7 +2047,7 @@ export const graphHandlers = {
     const claims: ClaimRow[] = [];
     for (const c of ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
-        AND ${retained()} AND NOT (predicate = 'mentions' AND status = 'suggested')
+        AND ${retained()} AND ${states} AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [entityId, entityId])) if (await readable(c.file_id)) claims.push(c);
     if (expected !== await removalToken(entity, claims)) throw editConflict();
     const undoId = ulid();
@@ -2010,6 +2061,10 @@ export const graphHandlers = {
     // Space-wide write: a merge moves what every document says about these entities, not one file's claims.
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const readable = readability(ctx);
+    const names = entityNames(ctx, readable);
+    // Kept from this caller, unlike a document in the trash, whose claims are still theirs to know of.
+    const open = reader(ctx);
+    const told = (c: { file_id: string }) => open(fileRef(c.file_id));
     const notFound = (id: string) => substratError('not_found', `entity not found: ${id}`);
     const confirmed = async (id: string) => {
       const row = canonicalEntity(ctx, id);
@@ -2024,7 +2079,7 @@ export const graphHandlers = {
       const row = await confirmed(raw);
       if (row.id === picked.id) continue;
       if (row.type !== picked.type) {
-        throw substratError('validation_failed', `“${row.name}” is a ${row.type.toLowerCase()} and “${picked.name}” a ${picked.type.toLowerCase()}: only the same kind can be merged`);
+        throw substratError('validation_failed', `“${await names.nameOf(row)}” is a ${row.type.toLowerCase()} and “${await names.nameOf(picked)}” a ${picked.type.toLowerCase()}: only the same kind can be merged`);
       }
       merging.set(row.id, row);
     }
@@ -2049,12 +2104,16 @@ export const graphHandlers = {
     for (const p of PREDICATES) {
       if (p.cardinality !== 'single' || p.temporality !== 'immutable' || !('value' in p.range)) continue;
       const kind = p.range.value;
-      const values = [...new Set(ctx.sql.query<{ object_value: string }>(
-        `SELECT object_value FROM graph_claims WHERE subject_type = 'entity' AND subject_id IN (${marks(all)})
+      const held = ctx.sql.query<{ object_value: string; file_id: string }>(
+        `SELECT object_value, file_id FROM graph_claims WHERE subject_type = 'entity' AND subject_id IN (${marks(all)})
           AND predicate = ? AND status = 'accepted' AND object_value IS NOT NULL`, [...all, p.id],
-      ).map((r) => r.object_value))];
-      if (values.length < 2) continue;
-      const shown = p.sensitive ? '' : ` (${values.map((v) => normalizeValue(kind, v)?.display ?? v).join(', ')})`;
+      );
+      if (new Set(held.map((r) => r.object_value)).size < 2) continue;
+      const values = new Set<string>();
+      for (const c of held) if (await told(c)) values.add(c.object_value);
+      // They differ only by what the caller may not read: neither the value nor the kind is said.
+      if (values.size < 2) throw substratError('conflict', 'Only the space\'s owners can merge these.');
+      const shown = p.sensitive ? '' : ` (${[...values].map((v) => normalizeValue(kind, v)?.display ?? v).join(', ')})`;
       throw substratError('conflict', `Not the same: they ${p.label.replace(/^has /, 'have different ')}${shown}, and that never changes. If one was misread, reject it first.`);
     }
 
@@ -2089,12 +2148,12 @@ export const graphHandlers = {
 
     // Settle what the move made odd, by rule rather than by asking: the same statement twice,
     // an entity related to itself, a question already answered elsewhere, two current values.
-    let superseded = 0;
+    const settled = new Set<ClaimRow>();
     const settle = (row: ClaimRow, status: GraphClaim['status'], decidedBy: string) => {
       touch(row);
       ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [status, decidedBy, now, row.id]);
       row.status = status;
-      if (status === 'superseded') superseded++;
+      if (status === 'superseded') settled.add(row);
     };
     const claims = ctx.sql.query<ClaimRow>(
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
@@ -2230,7 +2289,13 @@ export const graphHandlers = {
       [mergeId, keep.id, JSON.stringify(from), JSON.stringify(log), ctx.principal, now, aliases]);
 
     const kept = ctx.sql.query<EntityRow>('SELECT * FROM graph_entities WHERE id = ?', [keep.id])[0]!;
-    return { entity: entityOf(kept), merged: merging.size, moved: moving.length, superseded };
+    // What is hidden moved too, but is not counted for one who may not know of it.
+    const count = async (rows: Iterable<ClaimRow>) => {
+      let n = 0;
+      for (const row of rows) if (row.decided_by !== NAMED_HERE && await told(row)) n++;
+      return n;
+    };
+    return { entity: await names.entityOf(kept), merged: merging.size, moved: await count(moving), superseded: await count(settled) };
   },
 } satisfies {
   [K in GraphOp]: OperationHandler<HandlerInput<Ops[K]>, HandlerOutput<Ops[K]>>;

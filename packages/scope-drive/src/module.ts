@@ -312,6 +312,13 @@ function waitingSend(ctx: OperationContext, fileId: string) {
   return { ...sourceWrite(ctx, file, 'rename', 'a3doc'), folderId: file.folder_id };
 }
 
+/** What a flow copied a file from. Nothing is said of a source in this space the caller may not see. */
+async function originOf(ctx: OperationContext, fileId: string) {
+  const origin = readOrigin(ctx, fileId);
+  if (!origin || !ctx.sql.query('SELECT 1 FROM drive_files WHERE id = ?', [origin.sourceFileId]).length) return origin;
+  return (await driveCheck(ctx, DRIVE_PERM.read, fileRef(origin.sourceFileId))).allowed ? origin : null;
+}
+
 /** A folder a change was asked of: as it was while its source makes it, or as it is now when it was made here. */
 const sentOrMade = (ctx: OperationContext, folder: FolderRow, change: SourceChange | null) =>
   change ? { ...folder, change } : ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [folder.id])[0]!;
@@ -320,13 +327,14 @@ const sentOrMade = (ctx: OperationContext, folder: FolderRow, change: SourceChan
  * A project's folder: `Projects/<name>` in the space's drive, made where missing, under a name no
  * folder there has yet ("Altan", then "Altan (2)"). A name is one path segment, so a slash in a
  * project's name becomes a dash. Null in a space whose drive mirrors a source, which cannot make
- * folders, and the project goes without one.
+ * folders, and for someone who may not write in `Projects/`: the project goes without one.
  */
-function projectFolder(ctx: OperationContext, name: string): string | null {
+async function projectFolder(ctx: OperationContext, name: string): Promise<string | null> {
   if (sourceOf(ctx)) return null;
   const root = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [ROOT_FOLDER_ID])[0];
   if (!root) return null;
   const parent = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE path = ?', [PROJECTS_FOLDER])[0] ?? insertFolder(ctx, root, PROJECTS_FOLDER);
+  if (!(await driveCheck(ctx, DRIVE_PERM.write, folderRef(parent.id))).allowed) return null;
   const base = name.replace(/[\\/]+/g, '-').trim().replace(/^\.{1,2}$/, 'Project') || 'Project';
   for (let n = 1; n < 100; n++) {
     const candidate = n === 1 ? base : `${base} (${n})`;
@@ -1481,7 +1489,7 @@ const operations = {
     return {
       fileId: input.fileId, description: row?.description ?? '', labels: row ? JSON.parse(row.labels_json) as string[] : [],
       revision: row?.revision ?? 0, canWrite: (await driveCheck(ctx, DRIVE_PERM.write, fileRef(input.fileId))).allowed,
-      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: readOrigin(ctx, input.fileId),
+      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: await originOf(ctx, input.fileId),
     };
   },
 
@@ -1509,7 +1517,7 @@ const operations = {
       payload: { fileId: input.fileId, revision } });
     return {
       fileId: input.fileId, description: input.description, labels, revision, canWrite: true,
-      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: readOrigin(ctx, input.fileId),
+      category: readCategory(ctx, input.fileId), send: readSend(ctx, input.fileId), ...(contentAtSource(ctx, liveFile(ctx, input.fileId)) ? { atSource: true } : {}), origin: await originOf(ctx, input.fileId),
     };
   },
 

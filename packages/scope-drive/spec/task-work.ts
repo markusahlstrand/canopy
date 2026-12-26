@@ -46,7 +46,7 @@ export const taskLink = z.object({
   id: z.string(),
   taskId: z.string(),
   kind: z.enum(TASK_LINK_KINDS),
-  /** What is linked, by its id in its own kind: a file id for a document. */
+  /** What is linked, by its id in its own kind: a file id for a document. Empty when not `readable`. */
   ref: z.string(),
   /** What it was called when it was linked, or what it is called now when the reader may see it. */
   title: z.string(),
@@ -91,7 +91,7 @@ export const taskActivity = z.object({
   ref: z.string().nullable(),
   title: z.string().nullable(),
   body: z.string().nullable(),
-  /** False when an attached or linked file is not the reader's to open: `title` is then empty. */
+  /** False when an attached or linked file is not the reader's to open: `ref` and `title` are then empty. */
   readable: z.boolean(),
 });
 export type TaskActivity = z.infer<typeof taskActivity>;
@@ -183,7 +183,7 @@ export function foldActivity(entries: readonly TaskActivity[]): Map<string, Fold
     if (!task) by.set(entry.taskId, task = { log: [], links: new Map() });
     if (entry.kind === 'note' && removedNotes.has(entry.id)) continue;
     task.log.push(entry);
-    if (entry.kind === 'link-added' && entry.refId && entry.linkKind && entry.ref) {
+    if (entry.kind === 'link-added' && entry.refId && entry.linkKind && entry.ref !== null) {
       task.links.set(entry.refId, {
         id: entry.refId, taskId: entry.taskId, kind: entry.linkKind, ref: entry.ref, title: entry.title ?? '',
         readable: entry.readable, linkedBy: entry.actor, linkedAt: entry.at,

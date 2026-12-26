@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { flowDeliveries, listFlows, runFlow, saveFlow, type FlowList, type FlowView } from '../../api';
+import { savedWarnings } from '../../../../src/flow-contract';
 import { newGraph, type Names } from '../../flow-graph-edit';
 import type { SectionProps } from '../data';
 import { useActive } from '../data';
@@ -70,8 +71,8 @@ export default function Flows({ visible, filter = 'All' }: SectionProps) {
     setRefused('');
     setNotice('');
     try {
-      await work();
-      setNotice(done);
+      const said = savedWarnings(await work());
+      setNotice([done, said].filter(Boolean).join(' '));
     } catch (e) {
       setRefused(flow.name + ' · ' + reason(e));
     } finally {

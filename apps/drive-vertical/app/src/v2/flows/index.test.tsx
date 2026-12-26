@@ -2,10 +2,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { DeliveryView, FlowView } from '../../api';
 
-const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn(), getSpaceViews: vi.fn() }));
+const api = vi.hoisted(() => ({ listFlows: vi.fn(), flowDeliveries: vi.fn(), saveFlow: vi.fn(), runFlow: vi.fn(), previewFlow: vi.fn(), getSpaceViews: vi.fn() }));
 vi.mock('../../api', async (original) => ({ ...(await original<typeof import('../../api')>()), ...api }));
 vi.mock('../ui', async (original) => ({ ...(await original<typeof import('../ui')>()), PageActions: () => null }));
-import { readLocation, RouteContext } from '../route';
+import { readLocation, RouteContext, useLocation } from '../route';
 import Flows from './index';
 
 const graph = (on = 'arrived') => ({
@@ -43,6 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
@@ -83,6 +84,48 @@ it('switches a flow off by saving it again, whole, and reads again', async () =>
   await waitFor(() => expect(api.saveFlow).toHaveBeenCalledWith({ id: 'f1', name: 'File invoices', enabled: false, graph: graph() }));
   await waitFor(() => expect(api.listFlows).toHaveBeenCalledTimes(2));
   expect(await screen.findByText('File invoices is off.')).toBeTruthy();
+});
+
+it('says what a flow switched on can copy to more people', async () => {
+  api.listFlows.mockResolvedValue({ flows: [flow({ enabled: false })], spaces: owned });
+  api.saveFlow.mockResolvedValue({ ...flow(), warnings: ['Only owners see “Bank” in Home.'] });
+  mount();
+  await screen.findByRole('heading', { name: 'File invoices' });
+  const toggle = document.querySelector('wa-switch') as unknown as HTMLInputElement;
+  toggle.checked = true;
+  fireEvent.change(toggle);
+  expect(await screen.findByText(/File invoices is on\. Only owners see “Bank” in Home\./)).toBeTruthy();
+});
+
+it('says it too for one saved in the editor', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  api.previewFlow.mockResolvedValue({ matches: [], matched: 0, uncertain: 0, reach: {}, maybe: {}, scanned: 0, truncated: false });
+  api.saveFlow.mockResolvedValue({ ...flow(), warnings: ['Only owners see “Bank” in Home.'] });
+  history.replaceState(null, '', '/flows/f1');
+  const Routed = () => (
+    <RouteContext.Provider value={useLocation()}>
+      <Flows visible={['home', 'books'].map(space)} filter="All" day="2026-12-21" />
+    </RouteContext.Provider>
+  );
+  render(<Routed />);
+  fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'File bills' } });
+  fireEvent.submit(screen.getByRole('form', { name: 'Edit flow' }));
+  expect((await screen.findByText(/^File bills is saved\./)).textContent).toBe('File bills is saved. Only owners see “Bank” in Home.');
+});
+
+it('says it as well when the flow is saved but its run does not start', async () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  api.previewFlow.mockResolvedValue({ matches: [{ space: 'home', fileId: 'a', name: 'S.pdf', folderPath: '', category: null, needsAnswer: false, handled: false }], matched: 1, uncertain: 0, reach: {}, maybe: {}, scanned: 1, truncated: false });
+  api.saveFlow.mockResolvedValue({ ...flow(), warnings: ['Only owners see “Bank” in Home.'] });
+  api.runFlow.mockRejectedValue(new Error('Could not start.'));
+  render(
+    <RouteContext.Provider value={readLocation('/flows/f1')}>
+      <Flows visible={['home', 'books'].map(space)} filter="All" day="2026-12-21" />
+    </RouteContext.Provider>,
+  );
+  fireEvent.click(await screen.findByRole('checkbox', { name: /Act on these too when I save/ }, { timeout: 3000 }));
+  fireEvent.submit(screen.getByRole('form', { name: 'Edit flow' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Could not start. Only owners see “Bank” in Home.');
 });
 
 it('runs a flow over the documents already there', async () => {

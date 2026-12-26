@@ -11,7 +11,8 @@
  *    space's graph, made `accepted` (a person said so). A new contact takes the id of the entity
  *    the documents already know it as — named by `entityId`, else matched by one of its emails,
  *    else by its name, the same order identity resolution trusts — so what was read before the
- *    card existed is already about it. From then on a document naming one of its emails, or its
+ *    card existed is already about it. One known only from documents the caller may not see is
+ *    left alone, and the contact gets an id of its own: joining it would say it exists. From then on a document naming one of its emails, or its
  *    name, lands on it (`src/graph.ts`).
  *  - **Renamed, still found.** A contact renamed leaves its old name behind as an alias of the
  *    entity, the way a merge does, so a document still using the old name finds the contact.
@@ -21,7 +22,8 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { driveCheck } from './access.js';
+import { driveCheck, filesOutside, hiddenFolders } from './access.js';
+import { entityNames, type NamedEntity } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import { canonicalEntity, entityVisible, readability } from './graph.js';
 import {
@@ -118,33 +120,39 @@ async function entityFor(ctx: OperationContext, type: EntityType, key: string, e
   // One Memory hides (`drive/remove-graph-entity`) is not brought back by a card nobody tied to it.
   const removed = (id: string) => ctx.sql.query('SELECT 1 FROM graph_removals WHERE entity_id = ?', [id]).length > 0;
   const free = (id: string | undefined) => (id && !isLiveContact(ctx, id) && !removed(id) ? id : undefined);
+  const readable = readability(ctx);
+  const names = entityNames(ctx, readable);
   if (entityId) {
     const entity = canonicalEntity(ctx, entityId);
     // Named by id, it must be one the caller can see in Memory: an id is not a way to learn one exists.
-    if (!entity || removed(entity.id) || !(isLiveContact(ctx, entity.id) || await entityVisible(ctx, readability(ctx), entity.id))) {
+    if (!entity || removed(entity.id) || !(isLiveContact(ctx, entity.id) || await entityVisible(ctx, readable, entity.id))) {
       throw substratError('not_found', `entity not found: ${entityId}`);
     }
     if (entity.type !== type) {
-      throw substratError('validation_failed', `“${entity.name}” is a ${entity.type === 'Organization' ? 'organisation' : entity.type.toLowerCase()}: make a contact of that kind`);
+      throw substratError('validation_failed', `“${await names.nameOf(entity)}” is a ${entity.type === 'Organization' ? 'organisation' : entity.type.toLowerCase()}: make a contact of that kind`);
     }
-    if (isLiveContact(ctx, entity.id)) throw substratError('conflict', `“${entity.name}” is already a contact`);
+    if (isLiveContact(ctx, entity.id)) throw substratError('conflict', `“${await names.nameOf(entity)}” is already a contact`);
     return entity.id;
   }
+  const away = filesOutside(await hiddenFolders(ctx), 'c.file_id');
   if (emails.length) {
     const byEmail = ctx.sql.query<{ id: string }>(
       `SELECT DISTINCT e.id FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
         WHERE c.subject_type = 'entity' AND c.predicate = 'email' AND c.object_value IN (${emails.map(() => '?').join(', ')})
-          AND c.status IN ('suggested', 'accepted') AND e.type = ? AND e.merged_into IS NULL
+          AND c.status IN ('suggested', 'accepted') AND e.type = ? AND e.merged_into IS NULL AND ${away.sql}
         ORDER BY e.status = 'accepted' DESC, e.created_at, e.id`,
-      [...emails, type],
+      [...emails, type, ...away.params],
     );
     for (const row of byEmail) { const id = free(row.id); if (id) return id; }
   }
-  const named = ctx.sql.query<{ id: string }>(
-    `SELECT id FROM graph_entities WHERE type = ? AND name_key = ? ORDER BY merged_into IS NULL DESC, status = 'accepted' DESC, created_at, id`,
+  const named = ctx.sql.query<NamedEntity>(
+    `SELECT * FROM graph_entities WHERE type = ? AND name_key = ? ORDER BY merged_into IS NULL DESC, status = 'accepted' DESC, created_at, id`,
     [type, key],
   );
-  for (const row of named) { const id = free(canonicalEntity(ctx, row.id)?.id); if (id) return id; }
+  for (const row of named) {
+    const id = free(canonicalEntity(ctx, row.id)?.id);
+    if (id && await names.readableName(row, id) !== null) return id;
+  }
   return ulid();
 }
 

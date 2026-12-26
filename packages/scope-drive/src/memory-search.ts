@@ -16,6 +16,7 @@ import { assertAllowed, type OperationContext, type OperationHandler } from '@su
 import { addressBook } from './address-book.js';
 import { aliasFiles, canonicalEntity, employerId, entityVisible, readability, retained, reviewPolicy, visibleClaim, type ClaimRow, type EntityRow } from './graph.js';
 import { driveCheck } from './access.js';
+import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, FACT_STATUS, foldLetters, meaningKey, LETTERS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
@@ -96,12 +97,16 @@ const newestFirst = (a: Sourced, b: Sourced) =>
 /** What is said about one entity in the documents the caller can read, by how far it can be relied on. */
 async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
   readable: Readable; book: ReturnType<typeof addressBook>; policy: ReturnType<typeof reviewPolicy>;
+  names: ReturnType<typeof entityNames>;
 }) {
   // `direct`: when the shown value came from a reading given directly, not one bound to the fact.
   type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: ClaimRow;
     alsoWrittenAs?: string[]; wordings?: { key: string; employer: string | null } };
   const facts = { accepted: new Map<string, Fact>(), suggested: new Map<string, Fact>(), earlier: new Map<string, Fact>() };
-  const nameOf = (id: string) => ctx.sql.query<{ name: string }>('SELECT name FROM graph_entities WHERE id = ?', [id])[0]?.name;
+  const nameOf = async (id: string) => {
+    const row = ctx.sql.query<EntityRow>('SELECT * FROM graph_entities WHERE id = ?', [id])[0];
+    return row && at.names.nameOf(row);
+  };
   const rows = ctx.sql.query<ClaimRow & { file_name: string; meaning_key: string | null }>(
     `SELECT c.*, f.name AS file_name FROM graph_claim_facts c JOIN drive_files f ON f.id = c.file_id
       WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.status <> 'rejected' AND f.state = 'live' AND ${retained('c.')}`, [entity.id],
@@ -112,7 +117,7 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
     const employer = employerId(ctx, c);
     let key: string, shown: Omit<Fact, 'predicate' | 'sources'>;
     if (c.object_entity_id) {
-      const name = nameOf(c.object_entity_id);
+      const name = await nameOf(c.object_entity_id);
       if (!name) continue;
       key = c.object_entity_id;
       shown = { value: name, entityId: c.object_entity_id };
@@ -139,7 +144,7 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
       fact.sources.push(source);
       if (direct && (!fact.direct || newerReading(direct, fact.direct) < 0)) Object.assign(fact, shown, { direct });
     } else {
-      const company = employer && nameOf(employer);
+      const company = employer && await nameOf(employer);
       facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source], ...(direct ? { direct } : {}),
         ...(allowsAliases(c.predicate) && !c.object_entity_id ? { wordings: { key, employer: employer ?? null } } : {}) });
     }
@@ -202,6 +207,7 @@ export const memorySearchHandlers = {
     const readable = readability(ctx);
     const policy = reviewPolicy(ctx, readable);
     const book = addressBook(ctx, readable);
+    const names = entityNames(ctx, readable);
     const shown = new Map<string, boolean>();
     const visible = async (entity: EntityRow) => {
       let ok = shown.get(entity.id);
@@ -221,6 +227,8 @@ export const memorySearchHandlers = {
       const { row, entity } = hit;
       if (listed.has(entity.id) || !(await visible(entity))) continue;
       if (row.id !== entity.id && !(await aliasReadable(ctx, readable, row, entity.id))) continue;
+      // Nor by a name only a document they cannot open gives it.
+      if (await names.readableName(row, entity.id) === null) continue;
       listed.add(entity.id);
       if (!started) { started = entity.id === input.cursor; continue; }
       if (page.length === limit) { truncated = true; break; }
@@ -230,8 +238,9 @@ export const memorySearchHandlers = {
 
     const matches: (MemoryMatch & { rank: number })[] = [];
     for (const { row, entity, rank } of page) matches.push({
-      id: entity.id, type: entity.type, name: entity.name, ...(row.id === entity.id ? {} : { foundAs: row.name }), rank,
-      ...await factsOf(ctx, entity, { readable, book, policy }),
+      id: entity.id, type: entity.type, name: await names.nameOf(entity),
+      ...(row.id === entity.id ? {} : { foundAs: (await names.readableName(row, entity.id))! }), rank,
+      ...await factsOf(ctx, entity, { readable, book, policy, names }),
     });
     return { matches, truncated, ...(truncated ? { nextCursor: page.at(-1)!.entity.id } : {}) };
   },

@@ -4,7 +4,8 @@ import { substratError } from '@substrat-run/contracts';
 import type { FlowGraph } from '@canopy/scope-drive/spec/model';
 import { mountFlows, type FlowAccess, type FlowScope, type FlowSite, type FlowStore } from './flow-routes';
 import type { DirectoryFlow, FlowScopes } from './flow-directory';
-import { DECIDE_BATCH_LIMIT, type DecisionResults, type DeliveryView, type FlowList, type FlowPreview, type FlowView } from './flow-contract';
+import { DECIDE_BATCH_LIMIT, type DecisionResults, type DeliveryView, type FlowList, type FlowPreview, type FlowSaved, type FlowView } from './flow-contract';
+import { copiesFrom } from './flow-warnings';
 
 const graph = (over: Partial<FlowGraph> = {}): FlowGraph => ({
   versions: 'first',
@@ -28,10 +29,12 @@ function app(opts: { flows?: { flow: DirectoryFlow; scopes: FlowScopes }[]; bank
       const answer = opts.bank[op];
       return typeof answer === 'function' ? (answer as (i?: Record<string, unknown>) => unknown)(input) : answer;
     }
+    if (op === 'drive/restricted-folders') return { folders: [] };
     throw new Error(`unexpected ${op}`);
   });
   const a3docs: FlowScope = { invoke: vi.fn(async (op: string, input?: Record<string, unknown>) => {
     if (op === 'drive/flow-deliveries') return { deliveries: [] };
+    if (op === 'drive/restricted-folders') return { folders: [] };
     if (op === 'drive/get-source') return { source: { provider: 'canopy.a3doc', canUpload: true } };
     if (input?.folderId === 'bancos') return { id: 'bancos', path: 'Bancos', canWrite: true };
     if (input?.folderId === 'read-only') return { id: 'read-only', canWrite: false };
@@ -103,6 +106,74 @@ describe('saving a flow', () => {
     expect((await a.call('PUT', '/api/flows', { id: 'theirs', name: 'x', enabled: true, graph: graph() })).status).toBe(404);
     expect((await a.call('PUT', '/api/flows', { id: 'mine', name: 'x', enabled: true, graph: graph() })).status).toBe(200);
     expect(a.store.save).toHaveBeenCalledWith(expect.objectContaining({ id: 'mine' }), false);
+  });
+});
+
+describe('warning that a copy reaches more people', () => {
+  const payroll = { id: 'payroll', path: 'Payroll', people: ['dana'] };
+  type Restricted = typeof payroll;
+  const FOLDERS: Record<string, string> = { root: '', payroll: 'Payroll', y2026: 'Payroll/2026', open: 'Open', board: 'Board' };
+  const save = async (over: { condition?: unknown; space?: string; folderId?: string; restricted?: Restricted[]; enabled?: boolean } = {}) => {
+    const a = app({ bank: {
+      'drive/restricted-folders': { folders: over.restricted ?? [payroll] },
+      'drive/get-folder': (input?: Record<string, unknown>) => ({ id: input!.folderId, path: FOLDERS[input!.folderId as string], canWrite: true }),
+    } });
+    const copy = { id: 'copy', type: 'copy', space: over.space ?? 'bank', folderId: over.folderId ?? 'open', alsoIn: [] };
+    const trigger = graph().nodes[0]!;
+    const g = over.condition
+      ? { versions: 'first', nodes: [trigger, { id: 'c', type: 'check', condition: over.condition }, copy], edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'yes' }] }
+      : { versions: 'first', nodes: [trigger, copy], edges: [{ from: 't', to: 'copy', branch: 'next' }] };
+    const res = await a.call('PUT', '/api/flows', { name: 'x', enabled: over.enabled ?? true, graph: g });
+    expect(res.status).toBe(200);
+    expect(a.store.save).toHaveBeenCalledTimes(1);
+    return ((await res.json()) as FlowSaved).warnings;
+  };
+
+  it('says which folder, and who could open the copies', async () => {
+    expect(await save()).toEqual(['Only owners see “Payroll” in Bank, but this flow can copy documents from it to “Open” in Bank, where everyone in Bank can open the copies.']);
+    expect(await save({ space: 'a3docs', folderId: 'bancos' })).toEqual([expect.stringContaining('where everyone in Gestoría can open the copies')]);
+    expect(await save({ folderId: 'root' })).toEqual([expect.stringContaining('the top level of Bank')]);
+  });
+
+  it('says nothing when the copies stay with the same people', async () => {
+    expect(await save({ restricted: [] })).toEqual([]);
+    // Nor of a flow that is off: it copies nothing.
+    expect(await save({ enabled: false })).toEqual([]);
+    expect(await save({ folderId: 'payroll' })).toEqual([]);
+    expect(await save({ folderId: 'y2026' })).toEqual([]);
+    const board = (people: string[]) => [payroll, { id: 'board', path: 'Board', people }];
+    // Each folder's documents go to Board: Payroll's readers must include Board's.
+    expect(await save({ folderId: 'board', restricted: board([]) })).toEqual([]);
+    expect(await save({ folderId: 'board', restricted: board(['erik']) })).toEqual([expect.stringContaining('where other people can open the copies')]);
+  });
+
+  it('looks at what the checks on the way let through, and warns when it cannot tell', async () => {
+    const folder = (op: string, path: string) => save({ condition: { field: 'folder', op, path } });
+    for (const [op, path] of [['under', 'Open'], ['is', 'Open'], ['is', 'Payrolls'], ['matches', 'Open/*'], ['matches', '{year}/{month}/x']] as const) {
+      expect(await folder(op, path), `${op} ${path}`).toHaveLength(op === 'matches' && path.startsWith('{') ? 1 : 0);
+    }
+    for (const [op, path] of [['under', ''], ['under', 'Payroll'], ['under', 'Payroll/2026'], ['is', 'Payroll/2026'], ['matches', 'Payroll/{year}']] as const) {
+      expect(await folder(op, path), `${op} ${path}`).toHaveLength(1);
+    }
+    expect(await save({ condition: { field: 'name', op: 'contains', value: 'x' } })).toHaveLength(1);
+    // A condition this does not know, as one matching a folder by its id: maybe, so it warns.
+    const unknown = { ...graph(), nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'folder', op: 'in', folderId: 'f' } }, graph().nodes[1]!],
+      edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'yes' }] } as unknown as FlowGraph;
+    expect(copiesFrom(unknown, 'Payroll').map((n) => n.id)).toEqual(['copy']);
+  });
+
+  it('follows the No exit of a check on the folder', () => {
+    const no = (path: string) => copiesFrom({ ...graph(), nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'folder', op: 'under', path } }, graph().nodes[1]!],
+      edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'no' }] }, 'Payroll').length;
+    expect(no('Payroll')).toBe(0);
+    expect(no('Payroll/2026')).toBe(1);
+    expect(no('Open')).toBe(1);
+  });
+
+  it('saves nothing when it cannot find out', async () => {
+    const a = app({ bank: { 'drive/restricted-folders': () => { throw new Error('down'); } } });
+    expect((await a.call('PUT', '/api/flows', { name: 'x', enabled: true, graph: graph() })).status).toBe(500);
+    expect(a.store.save).not.toHaveBeenCalled();
   });
 });
 

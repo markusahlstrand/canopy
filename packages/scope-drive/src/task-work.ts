@@ -8,12 +8,12 @@
  *  - **Space-wide, like tasks.** Reading the space reads every task's log; writing it writes
  *    notes and links. A note is taken back only by whoever wrote it.
  *  - **A document is the reader's to name.** A task is the space's, a document is its folder's:
- *    a link to a document the reader may not open says that there is one and nothing more, its
- *    name included. Linking a document, or attaching it to a note, needs reading it.
+ *    a link to a document the reader may not open says that there is one and nothing more, not
+ *    its name or which one it is. Linking a document, or attaching it to a note, needs reading it.
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { driveCheck } from './access.js';
+import { driveCheck, reader } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { liveTask, taskOf, type TaskRow } from './scheduling.js';
 import {
@@ -184,14 +184,10 @@ export function stepsOfMany(ctx: OperationContext, parentIds: readonly string[])
 // ---------------------------------------------------------------------------------------------
 // Documents, as the reader may see them
 
-/** Whether the reader may open each file, asked once per file per operation. */
+/** Whether the reader may open each file, a trashed one included: its link still says what it was. */
 function fileReader(ctx: OperationContext) {
-  const known = new Map<string, Promise<boolean>>();
-  return (fileId: string): Promise<boolean> => {
-    let answer = known.get(fileId);
-    if (!answer) known.set(fileId, answer = driveCheck(ctx, DRIVE_PERM.read, fileRef(fileId)).then(r => r.allowed));
-    return answer;
-  };
+  const may = reader(ctx);
+  return (fileId: string): Promise<boolean> => may(fileRef(fileId));
 }
 
 /** A live document the caller may read, to link or attach. */
@@ -206,14 +202,14 @@ async function activityOf(row: ActivityRow, canRead: (fileId: string) => Promise
   const readable = row.link_kind === 'file' && row.ref ? await canRead(row.ref) : true;
   return {
     id: row.id, taskId: row.task_id, kind: row.kind, actor: row.actor, at: row.at,
-    field: row.field, from: row.from_value, to: row.to_value, refId: row.ref_id, linkKind: row.link_kind, ref: row.ref,
+    field: row.field, from: row.from_value, to: row.to_value, refId: row.ref_id, linkKind: row.link_kind, ref: readable ? row.ref : '',
     title: readable ? row.title : '', body: row.body, readable,
   };
 }
 
 async function linkOf(ctx: OperationContext, row: LinkRow, canRead: (fileId: string) => Promise<boolean>): Promise<TaskLink> {
   if (row.kind !== 'file') return { ...linkBase(row), title: row.title, readable: true };
-  if (!(await canRead(row.ref))) return { ...linkBase(row), title: '', readable: false };
+  if (!(await canRead(row.ref))) return { ...linkBase(row), ref: '', title: '', readable: false };
   // What it is called now, while it is there; what it was called, once it is not.
   const file = ctx.sql.query<FileRow>('SELECT id, name, state FROM drive_files WHERE id = ?', [row.ref])[0];
   return { ...linkBase(row), title: file?.state === 'live' ? file.name : row.title, readable: true };

@@ -19,7 +19,7 @@ import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '../src/index.js';
-import { driveOperations } from '../spec/model.js';
+import { driveOperations, type GraphClaim } from '../spec/model.js';
 import { ROLES } from '../src/provision.js';
 
 let dir: string;
@@ -67,6 +67,9 @@ const crowd: string[] = [];
 let crowdVisible: string;
 /** Every id and name below Bank or Vault: none may reach a member. */
 let secrets: string[];
+/** What was read out of the hidden file, or points at it: Memory, tasks, a project, an event, a contact. */
+let derived: { person: string; company: string; task: string; changing: string; leaving: string; step: string; link: string; note: string; project: string; event: string; contact: string;
+  other: string; removed: { id: string; undoId: string }; linked: { changeId: string; revision: string } };
 
 async function write(folderId: string, name: string, text: string): Promise<File> {
   const owner = await as(ada);
@@ -115,6 +118,46 @@ beforeAll(async () => {
   db().prepare('INSERT INTO drive_mail_parts (message_id, part, file_id) VALUES (?, ?, ?)').run('mail-bank', '1', bankFile.id);
   db().prepare('INSERT INTO drive_mail_messages (message_id, connection_id, folder_id, received_at, attachments) VALUES (?, ?, ?, ?, 1)').run('mail-home', 'c', home.id, now);
   db().prepare('INSERT INTO drive_mail_parts (message_id, part, file_id) VALUES (?, ?, ?)').run('mail-home', '1', homeFile.id);
+  // Memory: a person only the hidden file names, and a company both name, whose address only the hidden one gives.
+  const read = async (file: File, entities: object[], claims: object[]) => owner.invoke('drive/record-graph-suggestions', {
+    fileId: file.id, versionId: (await owner.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: file.id })).file.current_version_id,
+    extractedBy: 'test-model', entities, claims,
+  });
+  const company = { ref: 'c', type: 'Organization', name: 'Norrsken AB' };
+  await read(homeFile, [company], [{ subject: 'document', predicate: 'provider', object: { ref: 'c' } }, { subject: 'c', predicate: 'email', object: { value: 'office@norrsken.example' } },
+    { subject: 'c', predicate: 'address', object: { value: 'Storgatan 5, Lund' } }]);
+  await read(bankFile, [company, { ref: 'p', type: 'Person', name: 'Zerafina Quill' }], [
+    { subject: 'document', predicate: 'provider', object: { ref: 'c' } }, { subject: 'c', predicate: 'address', object: { value: 'Hemliga gatan 5, Lund' }, quote: 'Hemliga gatan 5' },
+    { subject: 'p', predicate: 'email', object: { value: 'zera@hidden.example' } }, { subject: 'p', predicate: 'worksFor', object: { ref: 'c' } },
+  ]);
+  // Another pair, for what an owner did and could undo: spellings linked as one, and a person taken out.
+  const homeLease = await write(home.id, 'lease-home.txt', 'a lease'), bankLease = await write(year.id, 'lease-bank.txt', 'a lease');
+  const renter = (value: string) => [[{ ref: 'r', type: 'Organization', name: 'Fjallbo AB' }], [{ subject: 'r', predicate: 'address', object: { value } }]] as const;
+  await read(homeLease, [...renter('Parkgatan 7, Lund')[0], { ref: 't', type: 'Person', name: 'Ture Visible' }],
+    [...renter('Parkgatan 7, Lund')[1], { subject: 't', predicate: 'email', object: { value: 'ture@example.org' } }]);
+  await read(bankLease, [...renter('Hemliga torget 7, Lund')[0], { ref: 'y', type: 'Person', name: 'Yrsa Quill' }],
+    [...renter('Hemliga torget 7, Lund')[1], { subject: 'y', predicate: 'email', object: { value: 'yrsa@hidden.example' } }]);
+  const entity = (name: string) => (db().prepare('SELECT id FROM graph_entities WHERE name = ?').get(name) as { id: string }).id;
+  // Tasks and the rest, made by a person, pointing at the hidden file and the folder.
+  const made = async (op: string, input: object) => (await owner.invoke<{ id: string }>(op as 'drive/create-task', input)).id;
+  const task = await made('drive/create-task', { title: 'Call them back', due: '2026-10-05' });
+  const step = await made('drive/create-task', { title: 'First step', parentId: task });
+  await owner.invoke('drive/link-task', { taskId: task, ref: homeFile.id });
+  await owner.invoke('drive/link-task', { taskId: task, ref: bankFile.id });
+  await owner.invoke('drive/add-task-note', { taskId: task, body: 'See the attached', fileId: bankFile.id });
+  const row = (sql: string) => (db().prepare(sql).get(bankFile.id) as { id: string }).id;
+  const project = await made('drive/create-project', { name: 'Garden' });
+  db().prepare('UPDATE drive_projects SET folder_id = ? WHERE id = ?').run(year.id, project);
+  const yrsa = entity('Yrsa Quill');
+  const { undoId } = await owner.invoke<{ undoId: string }>('drive/remove-graph-entity', { entityId: yrsa, expected: await removalTokenOf(yrsa) });
+  const linked = await owner.invoke<{ changeId: string; revision: string }>('drive/manage-address-aliases', await linkOf(homeLease.id, bankLease.id));
+  derived = { other: entity('Ture Visible'), removed: { id: yrsa, undoId }, linked,
+    person: entity('Zerafina Quill'), company: entity('Norrsken AB'), task, step, project,
+    changing: await made('drive/create-task', { title: 'Changing', projectId: project }), leaving: await made('drive/create-task', { title: 'Leaving' }),
+    link: row('SELECT id FROM drive_task_links WHERE ref = ?'), note: row("SELECT id FROM drive_task_activity WHERE ref = ? AND kind = 'note'"),
+    event: await made('drive/create-event', { title: 'Meeting', allDay: true, start: '2026-10-05', end: '2026-10-06' }),
+    contact: await made('drive/create-contact', { name: 'Typed Person', emails: [{ address: 'typed@example.org' }] }),
+  };
   await host.runDueJobs(tenant, scope);
 
   // What 0044 leaves is every folder ordinary; the owner's act is not available yet.
@@ -123,10 +166,24 @@ beforeAll(async () => {
 
   for (const who of [cleo, dana]) await owner.invoke('drive/share-folder', { folderId: bank.id, principal: who, permission: 'drive:read-restricted' });
 
-  secrets = [bank.id, year.id, vault.id, bankFile.id, vaultFile.id, ...crowd, 'Bank', 'Statements2026', 'Vault', 'ledger-bank', 'deed.txt', 'cobaltsecret', 'crowdword 0', 'mail-bank', 'Checked by the bank'];
+  secrets = [bank.id, year.id, vault.id, bankFile.id, vaultFile.id, ...crowd, 'Bank', 'Statements2026', 'Vault', 'ledger-bank', 'deed.txt', 'cobaltsecret', 'crowdword 0', 'mail-bank', 'Checked by the bank',
+    derived.person, 'Zerafina', 'zera@hidden', 'Hemliga', derived.removed.id, 'Yrsa', bankLease.id, 'lease-bank'];
 });
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+/** What an owner's own screen would send to take an entity out, or to call two spellings of an address one. */
+const removalTokenOf = async (entityId: string) =>
+  (await (await as(ada)).invoke<{ removalToken: string }>('drive/graph-entity', { entityId, profile: true })).removalToken;
+async function linkOf(visible: string, hidden: string) {
+  const address = async (fileId: string) =>
+    (await (await as(ada)).invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims.find((c) => c.predicate === 'address')!;
+  const found = await address(visible);
+  if (found.status !== 'accepted') await (await as(ada)).invoke('drive/decide-graph-claims', { fileId: visible, claimIds: [found.id], expected: [found.reviewToken], decision: 'accept' });
+  const anchor = await address(visible), source = await address(hidden);
+  return { edit: { action: 'link', anchor: anchor.id, revision: anchor.addressGroup!.revision, preferred: anchor.object.kind === 'value' ? anchor.object.value : '',
+    sources: [{ id: source.id, expected: source.reviewToken, revision: source.addressGroup!.revision }] } };
+}
 
 /** Nothing hidden in what a member was handed. */
 const clean = (answer: unknown) => {
@@ -251,7 +308,7 @@ describe('many folders or files', () => {
     const contents = async (who: Who) => (await as(who)).invoke<{ files: number; folders: number; seen: string }>('drive/folder-contents', { folderId: ROOT_FOLDER_ID });
     const owner = await contents(ada), member = await contents(bjorn);
     expect(owner.folders - member.folders).toBe(3);
-    expect(owner.files - member.files).toBe(2 + crowd.length);
+    expect(owner.files - member.files).toBe(3 + crowd.length);
     expect(member.seen).not.toBe(owner.seen);
     await refused((await as(bjorn)).invoke('drive/folder-contents', { folderId: bank.id }));
     // Archive holds only Vault: to a member it is one empty folder, as if Vault were not there.
@@ -382,7 +439,7 @@ describe('what a member was told', () => {
  * and nothing hidden changed in the database.
  */
 type Op = keyof typeof driveOperations;
-interface Targets { bank: string; year: string; file: string; version: string; comment: string; home: string; homeFile: string }
+interface Targets { bank: string; year: string; file: string; version: string; comment: string; home: string; homeFile: string; token: string; link: object; list: string; store: string; d: typeof derived }
 
 /** Everything that can name or return a folder or file, with inputs aimed at Bank. */
 const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
@@ -461,6 +518,47 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/source-folder-requests': () => [{}],
   'drive/source-folder-checked': (t) => [{ folderId: t.year, changes: 0 }],
   'drive/source-write-journal': () => [{ key: 'change:probe' }],
+  // Read out of files: Memory.
+  'drive/graph-suggestions': () => [{ limit: 100 }, { limit: 1 }],
+  'drive/graph-entity': (t) => [{ entityId: t.d.person }, { entityId: t.d.company, profile: true, depth: 4 }],
+  'drive/graph-entities': () => [{ limit: 500 }, { limit: 1 }, { facts: 'entity' }, { facts: 'document' }],
+  'drive/find-in-memory': () => [{ query: 'Zeraf' }, { query: 'zera@' }, { query: 'Norrsken' }, { query: 'Hemlig' }],
+  'drive/merge-graph-entities': (t) => [{ entityId: t.d.other, mergeIds: [t.d.person] }, { entityId: t.d.person, mergeIds: [t.d.other] }],
+  'drive/remove-graph-entity': (t) => [{ entityId: t.d.person, expected: t.token }, { entityId: t.d.removed.id, expected: t.d.removed.undoId, undo: true }],
+  'drive/manage-address-aliases': (t) => [t.link, { edit: { action: 'undo', ...t.d.linked } }],
+  // Tasks, projects, shopping and events are the space's; what they point at is its folder's.
+  'drive/list-tasks': (t) => [{ show: 'all' }, { projectId: t.d.project }],
+  'drive/get-task': (t) => [{ taskId: t.d.task }, { taskId: t.d.changing }],
+  'drive/task-activity': () => [{ limit: 500 }],
+  'drive/create-task': (t) => [{ title: 'Probe', projectId: t.d.project }],
+  'drive/update-task': (t) => [{ taskId: t.d.changing, revision: 1, title: 'Changed' }],
+  'drive/reorder-steps': (t) => [{ taskId: t.d.task, order: [t.d.step] }],
+  'drive/add-task-note': (t) => [{ taskId: t.d.changing, body: 'probe', fileId: t.file }, { taskId: t.d.task, body: 'probe' }],
+  'drive/delete-task-note': (t) => [{ taskId: t.d.task, noteId: t.d.note }],
+  'drive/link-task': (t) => [{ taskId: t.d.changing, ref: t.file }, { taskId: t.d.task, ref: t.file }],
+  'drive/unlink-task': (t) => [{ taskId: t.d.task, linkId: t.d.link }],
+  'drive/delete-task': (t) => [{ taskId: t.d.leaving }, { taskId: t.d.task }],
+  'drive/list-suggestions': (t) => [{ listId: t.list }],
+  'drive/snooze-suggestion': (t) => [{ listId: t.list, key: 'probe' }],
+  'drive/shopping': () => [{}],
+  'drive/store-view': (t) => [{ storeId: t.store }],
+  'drive/list-projects': () => [{}],
+  'drive/get-project': (t) => [{ projectId: t.d.project }],
+  'drive/create-project': () => [{ name: 'Probe' }],
+  'drive/update-project': (t) => [{ projectId: t.d.project, revision: 1, name: 'Garden 2' }],
+  'drive/delete-project': (t) => [{ projectId: t.d.project }],
+  'drive/calendar': () => [{ from: '2026-10-01', to: '2026-11-01' }],
+  'drive/create-event': () => [{ title: 'Probe', allDay: true, start: '2026-10-07', end: '2026-10-08' }],
+  'drive/update-event': (t) => [{ eventId: t.d.event, revision: 1, title: 'Probe' }],
+  'drive/delete-event': (t) => [{ eventId: t.d.event }],
+  // Contacts: a card is what a person typed; the entity it joins may be known from hidden files only.
+  'drive/list-contacts': () => [{}, { query: 'zerafina' }],
+  'drive/get-contact': (t) => [{ contactId: t.d.contact }, { contactId: t.d.person }],
+  'drive/create-contact': (t) => [{ name: 'Probe', entityId: t.d.person }],
+  'drive/update-contact': (t) => [{ contactId: t.d.contact, revision: 1, notes: 'probe' }, { contactId: t.d.person, revision: 1, notes: 'probe' }],
+  'drive/delete-contact': (t) => [{ contactId: t.d.contact }, { contactId: t.d.person }],
+  // Which folders are restricted, for the warning when a flow is saved: owners only.
+  'drive/restricted-folders': () => [{}],
 };
 
 /** Neither names nor returns a folder or file of the drive, and why. */
@@ -482,23 +580,10 @@ const NOT_PROBED: Partial<Record<Op, string>> = Object.fromEntries([
     .map((op) => [op, 'task lists and stores: names a person gave them, no folder or file']),
 ].map(([op, why]) => [`drive/${op}`, why]));
 
-/**
- * Left to PR 3 (#514 row 2): what is read OUT of files — Memory, tasks, projects, calendar,
- * contacts. PR 3 moves each of these to PROBES and empties this list.
- */
-const PR3: Partial<Record<Op, string>> = Object.fromEntries([
-  'graph-suggestions', 'graph-entity', 'graph-entities', 'find-in-memory', 'merge-graph-entities', 'remove-graph-entity', 'manage-address-aliases',
-  'list-tasks', 'get-task', 'reorder-steps', 'add-task-note', 'delete-task-note', 'link-task', 'unlink-task', 'task-activity', 'create-task', 'update-task', 'delete-task',
-  'list-suggestions', 'snooze-suggestion', 'shopping', 'store-view',
-  'list-projects', 'get-project', 'create-project', 'update-project', 'delete-project',
-  'calendar', 'create-event', 'update-event', 'delete-event',
-  'list-contacts', 'get-contact', 'create-contact', 'update-contact', 'delete-contact',
-].map((op) => [`drive/${op}`, 'reads Memory, a task, project, event or contact drawn from files: PR 3']));
-
 describe('every operation, aimed at a restricted folder', () => {
   it('is in exactly one list', () => {
     const all = Object.keys(driveOperations).sort();
-    const listed = [...Object.keys(PROBES), ...Object.keys(NOT_PROBED), ...Object.keys(PR3)];
+    const listed = [...Object.keys(PROBES), ...Object.keys(NOT_PROBED)];
     expect(listed.filter((op, i) => listed.indexOf(op) !== i), 'listed twice').toEqual([]);
     expect([...listed].sort()).toEqual(all);
   });
@@ -507,7 +592,10 @@ describe('every operation, aimed at a restricted folder', () => {
     const owner = await as(ada);
     const file = await owner.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: bankFile.id });
     const comments = await owner.invoke<{ entries: { id: string }[] }>('drive/list-comments', { fileId: bankFile.id });
-    const t: Targets = { bank: bank.id, year: year.id, file: bankFile.id, version: file.file.current_version_id, comment: comments.entries[0]!.id, home: home.id, homeFile: homeFile.id };
+    const t: Targets = { bank: bank.id, year: year.id, file: bankFile.id, version: file.file.current_version_id, comment: comments.entries[0]!.id, home: home.id, homeFile: homeFile.id, d: derived,
+      token: await removalTokenOf(derived.person), link: await linkOf(homeFile.id, bankFile.id),
+      list: (await owner.invoke<{ id: string }>('drive/create-task-list', { name: 'Groceries', kind: 'shopping' })).id,
+      store: (await owner.invoke<{ id: string }>('drive/create-store', { name: 'Corner shop', types: ['groceries'] })).id };
     const hiddenState = () => JSON.stringify([
       db().prepare("SELECT * FROM drive_folders WHERE path = 'Bank' OR path LIKE 'Bank/%' OR path LIKE 'Archive/Vault%' ORDER BY id").all(),
       db().prepare("SELECT f.* FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE d.path = 'Bank' OR d.path LIKE 'Bank/%' OR d.path LIKE 'Archive/Vault%' ORDER BY f.id").all(),
@@ -515,7 +603,17 @@ describe('every operation, aimed at a restricted folder', () => {
       db().prepare('SELECT * FROM drive_file_comments ORDER BY id').all(),
       db().prepare('SELECT * FROM drive_folder_shares ORDER BY folder_id, principal, permission').all(),
       db().prepare('SELECT id, file_id, keep FROM drive_file_versions ORDER BY id').all(),
+      db().prepare("SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id JOIN drive_folders d ON d.id = f.folder_id WHERE d.path LIKE 'Bank/%' ORDER BY c.id").all(),
+      db().prepare('SELECT * FROM graph_address_aliases ORDER BY id').all(), db().prepare('SELECT * FROM graph_address_labels ORDER BY id').all(),
+      db().prepare('SELECT * FROM graph_entities WHERE id = ?').all(derived.person),
+      db().prepare('SELECT * FROM graph_removals').all(), db().prepare('SELECT * FROM drive_contacts WHERE id = ?').all(derived.person),
     ]);
+    // Many restricted folders: a query that binds something for each one is over the 100 parameters a
+    // Durable Object takes, and the adapter here refuses it in the same way.
+    const many = await owner.invoke<Folder>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Many' });
+    for (let i = 0; i < 40; i++) await owner.invoke('drive/create-folder', { parentId: many.id, name: `Kassaskrin ${i}` });
+    db().prepare('UPDATE drive_folders SET restricted = 1 WHERE parent_id = ?').run(many.id);
+    secrets.push('Kassaskrin');
     const before = hiddenState();
     const failures: string[] = [];
     for (const [op, inputs] of Object.entries(PROBES) as [Op, (t: Targets) => object[]][]) {
@@ -529,6 +627,8 @@ describe('every operation, aimed at a restricted folder', () => {
             const e = error as { name?: string; code?: string; message?: string };
             if (e.name === 'ZodError') { failures.push(`${where}: the probe's input is not valid: ${e.message}`); continue; }
             if (e.code === 'not_found') continue;
+            // A refusal has a code. Anything else is a crash, and proves nothing about what is hidden.
+            if (!e.code) { failures.push(`${where}: failed: ${e.message}`); continue; }
             text = JSON.stringify({ message: e.message, ...(error as object) });
           }
           for (const secret of secrets) if (text.includes(secret)) failures.push(`${where}: gave away ${secret}`);
@@ -537,6 +637,14 @@ describe('every operation, aimed at a restricted folder', () => {
       }
     }
     expect(failures).toEqual([]);
+
+    // It was who asked, not what was asked: the same inputs do these for the owner. A merge is last, as
+    // it cannot be undone.
+    const { undoId } = await owner.invoke<{ undoId: string }>('drive/remove-graph-entity', PROBES['drive/remove-graph-entity']!(t)[0]!);
+    await owner.invoke('drive/remove-graph-entity', { entityId: derived.person, expected: undoId, undo: true });
+    await owner.invoke('drive/remove-graph-entity', PROBES['drive/remove-graph-entity']!(t)[1]!);
+    for (const input of PROBES['drive/manage-address-aliases']!(t)) await owner.invoke('drive/manage-address-aliases', input);
+    expect(await owner.invoke('drive/merge-graph-entities', PROBES['drive/merge-graph-entities']!(t)[0]!)).toMatchObject({ merged: 1 });
   });
 
   /**

@@ -49,6 +49,7 @@ function harness(opts: { flows?: ReturnType<typeof stored>[]; log?: boolean } = 
     'drive/get-source': { source: { provider: 'canopy.qonto', canUpload: false } },
     'drive/list-plugins': { plugins: [{ id: 'qonto-view' }] },
     'drive/flow-candidates': { files: [], next: null },
+    'drive/restricted-folders': { folders: [] },
     // Two proposals wait here; a delivery moves only from the state a decision expects, as in the scope.
     'drive/record-flow-delivery': (input: unknown) => {
       const { fileId, state, expect: from } = input as { fileId: string; state: string; expect: string[] };
@@ -75,6 +76,7 @@ function harness(opts: { flows?: ReturnType<typeof stored>[]; log?: boolean } = 
       return { entries: [], nextCursor: null };
     },
     'drive/flow-deliveries': { deliveries: [] },
+    'drive/restricted-folders': { folders: [] },
   });
   const shared = scope({ 'drive/people-access': { canManage: false }, 'drive/get-folder': { id: 'root', canWrite: false }, 'drive/get-source': { source: null } });
   const home = scope({

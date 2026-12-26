@@ -7,7 +7,8 @@ import { DECIDE_BATCH_LIMIT, type DecisionResult, type DecisionResults, type Del
 import { alreadyHandled, FLOW_BACKFILL_JOB, FLOW_RUN_JOB } from './automation.js';
 import { sourceAbilities } from './connector-list.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
-import { flowSaveInput } from './flow-contract.js';
+import { flowSaveInput, type FlowSaved } from './flow-contract.js';
+import { copyWarnings } from './flow-warnings.js';
 
 export interface FlowScope {
   invoke<T>(operation: string, input?: Record<string, unknown>): Promise<T>;
@@ -217,6 +218,9 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
       }
     }
     const scopes: FlowScopes = { watch: watch.map((s) => bySlug.get(s)!.scopeId), write: write.map((s) => bySlug.get(s)!.scopeId) };
+    // Worked out before anything is saved: failing here leaves no flow saved without its warning.
+    // One saved switched off copies nothing; switching it on is a save too, and says it then.
+    const warnings = input.enabled ? await copyWarnings(input.graph, bySlug) : [];
     const saved = await access.store.save({
       id: input.id ?? access.newId(), name: input.name, enabled: input.enabled, graph: input.graph,
       author: access.author, authorSub: access.sub, scopes, now: access.now(),
@@ -224,7 +228,7 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     if ('error' in saved) {
       throw new HTTPException(saved.error === 'limit' ? 409 : 404, { message: saved.error === 'limit' ? 'This install already has as many flows as it can hold.' : 'Flow not found.' });
     }
-    return c.json(view(saved, scopes, managed));
+    return c.json({ ...view(saved, scopes, managed), warnings } satisfies FlowSaved);
   });
 
   app.delete('/api/flows/:id', async (c) => {
