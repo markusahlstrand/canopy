@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { Hono } from 'hono';
 import { SOURCE_UPLOAD_RELAY_PREFIX, scopeId, substratError, tenantId } from '@substrat-run/contracts';
-import { mountSourceUploadRoutes, SOURCE_UPLOAD_OPERATIONS, switchAwareFetch } from './source-upload-routes.js';
+import { mountSourceUploadRoutes, SOURCE_UPLOAD_OPERATIONS, switchAwareFetch } from '../src/source-upload-routes.js';
 
 const T = tenantId.parse('01J00000000000000000000001'), S = scopeId.parse('01J00000000000000000000002');
 const PROOF = { proof: 'sbsu_x', sessionId: 'session-1', step: 'start', provider: 'canopy.s3', connectionId: 'c1', entity: { entityType: 'folder', entityId: 'f1' }, expiresAt: '2026-12-26T10:01:00Z' };

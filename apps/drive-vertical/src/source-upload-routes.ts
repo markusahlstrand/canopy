@@ -22,19 +22,19 @@
  *   file lands once, whichever comes first.
  */
 import type { Context, Env, Hono } from 'hono';
-import { SOURCE_UPLOAD_RELAY_PREFIX, substratError } from '@substrat-run/contracts';
+import { SOURCE_UPLOAD_RELAY_PREFIX, substratError, type SourceUploadStep } from '@substrat-run/contracts';
 import { mountSourceUpload, syncConnections, type ConnectionReadAccess, type SourceOpenPerson } from '@substrat-run/vertical-host';
 
 /** The route the browser's five steps go to. */
 export const SOURCE_UPLOAD_PATH = '/api/files/upload/:step';
 
-export const SOURCE_UPLOAD_OPERATIONS = {
+export const SOURCE_UPLOAD_OPERATIONS: Record<SourceUploadStep, string> = {
   start: 'drive/source-upload-start',
   parts: 'drive/source-upload-parts',
   status: 'drive/source-upload-status',
   complete: 'drive/source-upload-complete',
   abort: 'drive/source-upload-abort',
-} as const;
+};
 
 export interface SourceUploadRouteDeps<E extends Env> {
   /** The signed-in person in the selected space, or null. */

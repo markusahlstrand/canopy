@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { uploadFile } from '../../api';
+import { refreshSourceFolder, uploadFile } from '../../api';
 import { humanSize } from '../../human-size';
 import { MAX_UPLOAD, MAX_UPLOAD_BYTES } from '../../../../src/upload-size';
 import { useLeaveWarning } from '../unsaved';
@@ -26,14 +26,7 @@ type Target = { space: Space; id: string; path: string; connection: Connection }
 /** The browser's own words for a lost connection say little to a person. */
 const whyNot = (e: unknown) => (e instanceof TypeError ? 'The connection was lost. Try again.' : (e instanceof Error && e.message) || 'The upload failed. Try again.');
 const tooLarge = (file: File) => `It is ${humanSize(file.size)}, and a file may be up to ${MAX_UPLOAD}.`;
-/** Ask the space to read the folder from its storage now, so a file sent straight there shows up. */
-const checkFolder = (folderId: string) =>
-  fetch(`/api/source/folders/${encodeURIComponent(folderId)}/refresh`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ force: true }),
-  }).catch(() => undefined);
+
 const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void }>({
   busy: false,
   send: () => {},
@@ -157,7 +150,8 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
               // The file lands from the storage, as any file there does; the list shows it once it has.
               queue.drop(drawn[at]!);
               row.state = 'Uploaded · it appears here once the storage is read';
-              void checkFolder(id).then(() => space.refresh());
+              // Ask the space to read the folder from its storage now, so the file shows up.
+              void refreshSourceFolder(id, space.site.slug, true).catch(() => undefined).then(() => space.refresh());
             } else if (outcome.kind === 'cancelled') {
               queue.drop(drawn[at]!);
               row.state = 'Cancelled';
