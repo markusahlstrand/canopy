@@ -99,6 +99,22 @@ it('refuses a name that is taken, in any way it can be, before anything is sent'
   await expect(w.start({ folderId: odd })).rejects.toThrow('starts or ends with a space');
 });
 
+it('refuses a name the storage holds decomposed, sent composed', async () => {
+  const w = await world(), nfd = 'Résumé.mp4'.normalize('NFD');
+  await w.land(nfd, nfd);
+  await expect(w.start({ name: 'Résumé.mp4'.normalize('NFC') })).rejects.toThrow('already has a file');
+});
+
+it('refuses a name with half of a character or something unseen in it, and keeps emoji whole', async () => {
+  const w = await world();
+  for (const name of ['\ud83dFilm.mp4', 'Film\udc00.mp4', 'Fi\u0000lm.mp4', 'Film\u0007.mp4', 'Film\u202e4pm.exe', 'Fi\u200blm.mp4', 'Film\u2028.mp4', 'Film\u2029.mp4', 'Fi\ufefflm.mp4']) {
+    await expect(w.start({ name }), JSON.stringify(name)).rejects.toThrow('unseen characters');
+  }
+  for (const name of ['👩\u200d💻 Film.mp4', '❤\ufe0f.mp4', '😀.mp4']) {
+    expect((await w.start({ name })).target!.name, JSON.stringify(name)).toBe(name);
+  }
+});
+
 it('keeps a name composed, and stores what a browser could run as plain bytes', async () => {
   const w = await world();
   expect((await w.start({ name: 'café.mp4'.normalize('NFD') })).target!.name).toBe('café.mp4'.normalize('NFC'));

@@ -83,6 +83,16 @@ export const segment = z
   })
   .refine((v) => v !== '.' && v !== '..', { message: 'a name cannot be . or ..' });
 
+/**
+ * The name of a file sent straight to a space's storage, where it becomes part of an object's key that other
+ * programs read: no half of a surrogate pair, and nothing unseen (a control, a format character, a line or
+ * paragraph separator), except the zero-width joiner an emoji is made with. Variation selectors are marks,
+ * not format characters, so they pass.
+ */
+export const directUploadName = segment.refine((v) => !/[\p{Cs}\p{Cc}\p{Zl}\p{Zp}]|(?!\u200d)\p{Cf}/u.test(v), {
+  message: 'a file name cannot hold unseen characters or half of a character',
+});
+
 export const installedPluginManifest = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,48}$/), name: z.string().trim().min(1).max(100), version: z.string().min(1).max(50), description: z.string().max(1000).optional(),
   capabilities: z.array(z.discriminatedUnion('kind', [z.object({kind: z.literal('item:read')}), z.object({kind: z.literal('item:write')}), z.object({kind: z.literal('net:fetch'), hosts: z.array(z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/).refine(host => !/\.(local|internal|localhost|lan|home|arpa)$/.test(host), 'Use a public DNS hostname')).min(1).max(10)})])).max(10),
@@ -1025,7 +1035,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   'drive/start-direct-upload': {
     summary: 'Start sending a large file straight to the space\'s storage', mcp: false,
     permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
-    input: z.object({ folderId: z.string(), name: segment, size: z.number().int().nonnegative().max(SOURCE_UPLOAD_MAX_BYTES), contentType: z.string().max(127) }),
+    input: z.object({ folderId: z.string(), name: directUploadName, size: z.number().int().nonnegative().max(SOURCE_UPLOAD_MAX_BYTES), contentType: z.string().max(127) }),
     output: directUploadProof,
   },
   'drive/direct-upload-parts': { summary: 'Ask for the next part links of a large upload', permission: ofDirectUpload, mcp: false, input: directUploadSession, output: directUploadProof },

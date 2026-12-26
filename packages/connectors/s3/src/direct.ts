@@ -55,11 +55,22 @@ export async function signS3Read(ctx: SourcePresignContext, request: SourcePresi
   return { ok: true, resolved: { itemId: request.itemId, path: key, size: null, contentType: null, etag: null }, url, expiresAt };
 }
 
+/** How many pages of keys are looked through for a file to try, at most: past the folder markers a tree lists first. */
+const SAMPLE_PAGES = 50;
+
 /** Any one file of the binding, for the platform to try a link on. Null when there is none to try. */
 export async function sampleS3Item(ctx: SourcePresignSampleContext, options: S3Options = {}): Promise<string | null> {
   const prefix = prefixOf(ctx);
   if (prefix === null) return null;
-  const { objects } = await clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), options).list({ prefix, maxKeys: 20 });
-  const ids = objects.filter((o) => !o.key.endsWith('/') && o.size > 0).map((o) => o.key.slice(prefix.length));
-  return ids.find((id) => sourceItemIdRefusal(id) === null) ?? null;
+  const client = clientFor(ctx.fetch, s3Secret.parse({ ...ctx.secret }), options);
+  let continuationToken: string | undefined;
+  for (let page = 0; page < SAMPLE_PAGES; page++) {
+    const listed = await client.list({ prefix, maxKeys: 20, ...(continuationToken ? { continuationToken } : {}) });
+    const ids = listed.objects.filter((o) => !o.key.endsWith('/') && o.size > 0).map((o) => o.key.slice(prefix.length));
+    const id = ids.find((one) => sourceItemIdRefusal(one) === null);
+    if (id) return id;
+    if (!listed.truncated || !listed.nextContinuationToken) return null;
+    continuationToken = listed.nextContinuationToken;
+  }
+  return null;
 }
