@@ -9,12 +9,31 @@ import { useActive, type Space } from '../data';
 import { takeAsked } from '../new/target';
 import { useDocPanel } from '../document-panel/context';
 import { docs, uploadTo } from './queue';
-type Transfer = { file: File; state: string; error?: string; /** Sending it again would end the same way. */ final?: boolean };
+import { discard, unfinished, uploadDirect, type Unfinished } from './source-upload';
+type Transfer = {
+  file: File;
+  state: string;
+  error?: string;
+  /** Sending it again would end the same way. */
+  final?: boolean;
+  /** Share of it the storage has, while it goes straight there. */
+  progress?: number;
+  /** Stops this one file, while it goes straight to the storage. */
+  cancel?: () => void;
+};
 export type Connection = Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
 type Target = { space: Space; id: string; path: string; connection: Connection };
 /** The browser's own words for a lost connection say little to a person. */
 const whyNot = (e: unknown) => (e instanceof TypeError ? 'The connection was lost. Try again.' : (e instanceof Error && e.message) || 'The upload failed. Try again.');
 const tooLarge = (file: File) => `It is ${humanSize(file.size)}, and a file may be up to ${MAX_UPLOAD}.`;
+/** Ask the space to read the folder from its storage now, so a file sent straight there shows up. */
+const checkFolder = (folderId: string) =>
+  fetch(`/api/source/folders/${encodeURIComponent(folderId)}/refresh`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ force: true }),
+  }).catch(() => undefined);
 const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void }>({
   busy: false,
   send: () => {},
@@ -91,8 +110,10 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
           queue.drop(drawn[at]!);
           continue;
         }
+        // A file larger than the ordinary upload takes goes straight to a connected storage, where the platform offers it.
+        const direct = connected && row.file.size > MAX_UPLOAD_BYTES;
         // Said before anything is sent: a large file would otherwise go all the way to be refused.
-        if (row.file.size > MAX_UPLOAD_BYTES) {
+        if (row.file.size > MAX_UPLOAD_BYTES && !direct) {
           row.state = 'Too large';
           row.error = tooLarge(row.file);
           row.final = true;
@@ -114,6 +135,46 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
             folder.path !== to.path
           )
             throw Error('Destination changed or access refused. Reopen this folder.');
+          if (direct) {
+            const outcome = await uploadDirect({
+              space: space.site.slug,
+              folderId: id,
+              path: to.path,
+              file: row.file,
+              onQueued: (upload) => {
+                row.cancel = () => upload.cancel();
+                update();
+              },
+              onProgress: (loaded, total) => {
+                row.progress = total ? loaded / total : 0;
+                row.state = `Uploading · ${Math.floor((row.progress ?? 0) * 100)}%`;
+                update();
+              },
+            });
+            row.cancel = undefined;
+            row.progress = undefined;
+            if (outcome.kind === 'done') {
+              // The file lands from the storage, as any file there does; the list shows it once it has.
+              queue.drop(drawn[at]!);
+              row.state = 'Uploaded · it appears here once the storage is read';
+              void checkFolder(id).then(() => space.refresh());
+            } else if (outcome.kind === 'cancelled') {
+              queue.drop(drawn[at]!);
+              row.state = 'Cancelled';
+            } else if (outcome.kind === 'ordinary') {
+              row.state = 'Too large';
+              row.error = tooLarge(row.file);
+              row.final = true;
+              queue.drop(drawn[at]!);
+            } else {
+              row.state = 'Failed';
+              row.error = outcome.message;
+              row.final = outcome.final || outcome.resumable;
+              queue.drop(drawn[at]!, row.error);
+            }
+            update();
+            continue;
+          }
           const made = await uploadFile(id, row.file, space.site.slug, undefined, connected);
           queue.finish(drawn[at]!, made);
           space.saved();
@@ -216,9 +277,17 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
                   <span className="grow">
                     {r.file.name} · {r.state}
                   </span>
+                  {r.progress !== undefined && (
+                    <progress max={1} value={r.progress} aria-label={`${r.file.name} uploaded`} />
+                  )}
+                  {r.cancel && (
+                    <wa-button size="small" appearance="plain" onClick={r.cancel}>
+                      Cancel
+                    </wa-button>
+                  )}
                   {r.error && (
                     <span role="alert">
-                      {r.error} {target.connection && !r.final && 'Check the stored file before trying again.'}
+                      {r.error} {target.connection && !r.final && r.file.size <= MAX_UPLOAD_BYTES && 'Check the stored file before trying again.'}
                     </span>
                   )}
                 </div>
@@ -285,6 +354,10 @@ export function DropZone({
     }
     if (!mayCreate && takeAsked(target.space.site.slug, (what) => ('folder' in what ? true : undefined))) say('Folders cannot be made here.');
   }, [active, settled, busy]);
+  // Uploads into this folder a reload interrupted: picking the same file again carries one on.
+  const [left, setLeft] = useState<Unfinished[]>([]);
+  useEffect(() => setLeft(refusal ? [] : unfinished(target.space.site.slug, target.id)), [target.space.site.slug, target.id, refusal, busy]);
+  const picker = useRef<HTMLInputElement>(null);
   const depth = useRef(0);
   const reset = () => {
     depth.current = 0;
@@ -335,6 +408,40 @@ export function DropZone({
           </>
         )}
       </div>
+      {left.length > 0 && !busy && (
+        <div role="status" className="drop-notice upload-unfinished">
+          <span>
+            {left.length === 1
+              ? `The upload of ${left[0]!.session.file.name} (${humanSize(left[0]!.session.file.size)}) stopped before it finished.`
+              : `${left.length} uploads stopped before they finished: ${left.map((u) => u.session.file.name).join(', ')}.`}{' '}
+            Choose the same file again to carry on where it stopped.
+          </span>
+          <input
+            ref={picker}
+            type="file"
+            hidden
+            multiple={left.length > 1}
+            onChange={(e) => {
+              const files = Array.from(e.currentTarget.files ?? []);
+              e.currentTarget.value = '';
+              if (files.length) send(target, files);
+            }}
+          />
+          <wa-button size="small" onClick={() => picker.current?.click()}>
+            Choose file
+          </wa-button>
+          <wa-button
+            size="small"
+            appearance="plain"
+            onClick={() => {
+              setLeft([]);
+              void Promise.all(left.map((u) => discard(u))).finally(() => setLeft(unfinished(target.space.site.slug, target.id)));
+            }}
+          >
+            Discard
+          </wa-button>
+        </div>
+      )}
       {children}
       {over && (
         <div className="drop-overlay" data-refused={refusal ? '' : undefined} aria-hidden>
