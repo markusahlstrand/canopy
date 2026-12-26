@@ -242,6 +242,12 @@ export const OPERATION_ACCESS = {
   'drive/create-folder': 'entity',
   'drive/ensure-folder-path': 'entity',
   'drive/ensure-file': 'entity',
+  // The platform holds the session to its folder and to the person who started it.
+  'drive/start-direct-upload': 'entity',
+  'drive/direct-upload-parts': 'entity',
+  'drive/direct-upload-status': 'entity',
+  'drive/finish-direct-upload': 'entity',
+  'drive/abort-direct-upload': 'entity',
   'drive/record-version': 'entity',
   'drive/get-file': 'entity',
   'drive/rename-file': 'entity',

@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
 import { useUnder } from './notices';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { uploadFile } from '../../api';
+import { refreshSourceFolder, uploadFile } from '../../api';
+import { sourceAbilities } from '../../source-abilities';
 import { humanSize } from '../../human-size';
 import { MAX_UPLOAD, MAX_UPLOAD_BYTES } from '../../../../src/upload-size';
 import { useLeaveWarning } from '../unsaved';
@@ -9,12 +10,18 @@ import { useActive, type Space } from '../data';
 import { takeAsked } from '../new/target';
 import { useDocPanel } from '../document-panel/context';
 import { docs, uploadTo } from './queue';
-type Transfer = { file: File; state: string; error?: string; /** Sending it again would end the same way. */ final?: boolean };
+import { largeFailure, sendLarge } from './large';
+import { SourceUploadError } from '@substrat-run/app-client/source-upload';
+type Transfer = { file: File; state: string; error?: string; /** Sending it again would end the same way. */ final?: boolean;
+  /** One that goes straight to the storage: how much of it is there, and how to call it off while it is on its way. */
+  sent?: number; cancel?: () => void };
 export type Connection = Awaited<ReturnType<import('../api.generated').DriveClient['getSource']>>['source'];
 type Target = { space: Space; id: string; path: string; connection: Connection };
 /** The browser's own words for a lost connection say little to a person. */
 const whyNot = (e: unknown) => (e instanceof TypeError ? 'The connection was lost. Try again.' : (e instanceof Error && e.message) || 'The upload failed. Try again.');
-const tooLarge = (file: File) => `It is ${humanSize(file.size)}, and a file may be up to ${MAX_UPLOAD}.`;
+/** The largest file that may be put here. What is over Canopy's own limit goes straight to the storage, where that is possible. */
+const largest = (to: Target) => (to.connection && sourceAbilities(to.connection).directBytes) || MAX_UPLOAD_BYTES;
+const tooLarge = (file: File, most: number) => `It is ${humanSize(file.size)}, and a file may be up to ${most === MAX_UPLOAD_BYTES ? MAX_UPLOAD : humanSize(most)}.`;
 const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void }>({
   busy: false,
   send: () => {},
@@ -71,7 +78,10 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     lock.current = true;
     working(true);
     stop.current = false;
+    // The small ones first: none of them waits for a film.
+    files = [...files].sort((a, b) => Number(a.size > MAX_UPLOAD_BYTES) - Number(b.size > MAX_UPLOAD_BYTES));
     const batch = files.map((file): Transfer => ({ file, state: 'Waiting' }));
+    const most = largest(to);
     // Each is on the folder's list at once, and off it again if it does not go.
     const queue = docs(space);
     const drawn = files.map((file) => {
@@ -92,9 +102,9 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
           continue;
         }
         // Said before anything is sent: a large file would otherwise go all the way to be refused.
-        if (row.file.size > MAX_UPLOAD_BYTES) {
+        if (row.file.size > most) {
           row.state = 'Too large';
-          row.error = tooLarge(row.file);
+          row.error = tooLarge(row.file, most);
           row.final = true;
           queue.drop(drawn[at]!);
           update();
@@ -114,14 +124,31 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
             folder.path !== to.path
           )
             throw Error('Destination changed or access refused. Reopen this folder.');
+          if (row.file.size > MAX_UPLOAD_BYTES) {
+            await straight(row, to, update);
+            queue.finish(drawn[at]!);
+            space.saved();
+            // Canopy then reads the folder at the storage, and knows the file for what is there.
+            void refreshSourceFolder(id, space.site.slug, true).catch(() => {});
+            row.state = 'Uploaded';
+            update();
+            continue;
+          }
           const made = await uploadFile(id, row.file, space.site.slug, undefined, connected);
           queue.finish(drawn[at]!, made);
           space.saved();
           row.state = connected ? 'Uploaded · check file for send status' : 'Uploaded';
         } catch (e) {
-          row.error = whyNot(e);
-          queue.drop(drawn[at]!, row.error);
-          row.state = 'Failed';
+          if (e instanceof SourceUploadError && e.kind === 'cancelled') {
+            row.state = 'Cancelled';
+            queue.drop(drawn[at]!);
+          } else {
+            const large = row.sent === undefined ? undefined : largeFailure(e, (e as { said?: string }).said);
+            row.error = large?.why ?? whyNot(e);
+            row.final = large?.final;
+            queue.drop(drawn[at]!, row.error);
+            row.state = 'Failed';
+          }
         }
         update();
       }
@@ -135,11 +162,40 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     }
   }
 
+  /** A file sent from here to the storage itself, saying how far it is a few times a second. */
+  async function straight(row: Transfer, to: Target, update: () => void) {
+    const calls = new AbortController();
+    row.sent = 0;
+    row.cancel = () => {
+      row.cancel = undefined;
+      row.state = 'Cancelling';
+      update();
+      calls.abort();
+    };
+    update();
+    let drawn = 0;
+    try {
+      await sendLarge({ space: to.space.site.slug, folderId: to.id }, row.file, {
+        signal: calls.signal,
+        onProgress: (loaded) => {
+          row.sent = loaded;
+          if (Date.now() - drawn < 250) return;
+          drawn = Date.now();
+          update();
+        },
+      });
+    } finally {
+      row.cancel = undefined;
+    }
+  }
+
   // Notifications stack above it, and above the bar of what is picked.
   const under = useUnder();
   const done = rows.filter((r) => r.state.startsWith('Uploaded')).length;
   const failed = rows.filter((r) => r.error).length;
-  const again = rows.filter((r) => r.error && !r.final).map((r) => r.file);
+  // Through Canopy a file may have reached the storage though the answer was lost, so it is looked for first. One
+  // sent straight there goes on where it was.
+  const again = rows.filter((r) => r.error && !r.final && (!target?.connection || r.sent !== undefined)).map((r) => r.file);
   const summary = busy
     ? `Uploading ${Math.min(done + failed + 1, rows.length)} of ${rows.length}`
     : `${done} of ${rows.length} uploaded${failed ? ` · ${failed} failed` : ''}`;
@@ -187,7 +243,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
               </>
             ) : (
               <>
-                {!target.connection && again.length > 0 && (
+                {again.length > 0 && (
                   <wa-button
                     size="small"
                     onClick={() =>
@@ -215,10 +271,19 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
                 <div className="upload-row" key={i}>
                   <span className="grow">
                     {r.file.name} · {r.state}
+                    {r.sent !== undefined && !r.error && busy && r.state !== 'Uploaded' && r.state !== 'Cancelled' && ` ${humanSize(r.sent)} of ${humanSize(r.file.size)}`}
                   </span>
+                  {r.cancel && (
+                    <wa-button size="small" appearance="plain" onClick={r.cancel}>
+                      Cancel<span className="sr-only"> the upload of {r.file.name}</span>
+                    </wa-button>
+                  )}
+                  {r.sent !== undefined && r.state === 'Uploading' && (
+                    <progress aria-label={`Upload of ${r.file.name}`} max={r.file.size} value={r.sent} />
+                  )}
                   {r.error && (
                     <span role="alert">
-                      {r.error} {target.connection && !r.final && 'Check the stored file before trying again.'}
+                      {r.error} {target.connection && !r.final && r.sent === undefined && 'Check the stored file before trying again.'}
                     </span>
                   )}
                 </div>

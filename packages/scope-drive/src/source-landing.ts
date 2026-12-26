@@ -5,6 +5,7 @@ import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
 import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
 
+type Upsert = Extract<FileSourceChange, { change: 'upsert' }>;
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
 type File = { id: string; folder_id: string; name: string; state: string; current_version_id: string | null };
@@ -13,6 +14,28 @@ const ref = (entityType: string, entityId: string) => ({ entityType, entityId })
 /** The content a file shows now, and whether this connection landed it (or a person, or a send, wrote it). */
 type Current = { attachmentId: string | null; landed: boolean };
 type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean; current?: Current | null };
+
+/**
+ * A file a person's browser sent straight to the storage (`direct-upload.ts`), as the platform lands it
+ * once the upload is finished. Two things differ from what the connector lands, and are put right here:
+ * the platform names an item by its place in the bound folder, the connector by its whole key; and
+ * `at-source` is what the connector says with `null`.
+ *
+ * Null leaves it to the connector's next look at the folder, which lands it with an id of its own: where
+ * the folder was moved or the name taken meanwhile, or where the id still belongs to a file that has moved
+ * (a moved file keeps its id, and landing on it would move that file back).
+ */
+function sentStraight(ctx: OperationContext, change: Upsert): Upsert | null {
+  const folder = ctx.sql.query<{ folder: string }>('SELECT folder FROM drive_source WHERE id = 1 AND connection_id = ?', [change.connectionId])[0]?.folder.replace(/^\/+|\/+$/g, '');
+  const itemId = folder ? `${folder}/${change.itemId}` : change.itemId;
+  const parent = ctx.sql.query<{ id: string }>('SELECT id FROM drive_folders WHERE path = ?', [change.path.split('/').slice(0, -1).join('/')])[0];
+  if (!parent) return null;
+  const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, itemId])[0];
+  const there = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
+  if (there && there.id !== held?.entity_id) return null;
+  if (held && held.status !== 'removed' && held.entity_id !== there?.id) return null;
+  return { ...change, itemId, content: null };
+}
 
 /**
  * Land source identities into ordinary drive rows; repeats preserve ids and version history.
@@ -26,8 +49,10 @@ type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean;
  * landed in the file. Until then the next item of that name takes the file over, and an item that
  * goes by another name, or is deleted, leaves the file where it is.
  */
-export async function landSourceChange(ctx: OperationContext, change: FileSourceChange): Promise<Landed> {
+export async function landSourceChange(ctx: OperationContext, landed: FileSourceChange): Promise<Landed> {
   assertAllowed(await ctx.check(DRIVE_PERM.landSource));
+  const change = landed.change === 'upsert' && landed.content === 'at-source' ? sentStraight(ctx, landed) : landed;
+  if (!change) return { ok: true };
   const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId])[0];
   if (held && held.kind !== change.kind) throw substratError('conflict', 'source item changed kind');
   // Only an upsert says how large the file is there; the rest keep what is known.

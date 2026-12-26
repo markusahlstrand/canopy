@@ -120,8 +120,8 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     this.uploads.set(change.id, { ...change, seq: ++this.count });
     this.space.emit();
   }
-  /** It went. `file` is what the space answered. */
-  finish(id: string, file: { id: string }) {
+  /** It went. `file` is what the space answered; left out where only the storage did, and its id comes with the next read. */
+  finish(id: string, file?: { id: string }) {
     const change = this.uploads.get(id);
     if (!change) return;
     this.uploads.delete(id);
@@ -130,7 +130,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
       change,
       version: this.space.saveVersion + 1,
       at: Date.now(),
-      real: { id: file.id },
+      real: file && { id: file.id },
     });
     this.space.emit();
   }

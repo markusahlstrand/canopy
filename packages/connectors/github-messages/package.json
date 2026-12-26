@@ -19,14 +19,14 @@
     "prepare": "pnpm build"
   },
   "dependencies": {
-    "@substrat-run/contracts": "^0.286.0",
-    "@substrat-run/kernel": "^0.296.0",
-    "@substrat-run/vertical-host": "^0.296.0",
+    "@substrat-run/contracts": "^0.288.1",
+    "@substrat-run/kernel": "^0.299.0",
+    "@substrat-run/vertical-host": "^0.299.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@canopy/scope-drive": "workspace:*",
-    "@substrat-run/adapter-sqlite": "^0.296.0",
+    "@substrat-run/adapter-sqlite": "^0.299.0",
     "@types/node": "^26.6.6",
     "typescript": "~7.0.2",
     "vitest": "^5.0.5"

@@ -152,6 +152,7 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
    * take nothing else, so they have no entry.
    */
   inputs: {
+    'drive/start-direct-upload': { name: 'Film.mp4', size: 1, contentType: 'video/mp4' },
     'drive/add-comment': { body: 'conformance' },
     'drive/delete-comment': { commentId: 'fixture-created-in-invoke' },
     'drive/get-version': { versionId: 'fixture-created-in-invoke' },
@@ -228,6 +229,10 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
    * covers what it leaves out.
    */
   uncovered: {
+    // direct-upload.test.ts drives these: a session is its starter's alone, and the kernel checks the folder again.
+    ...Object.fromEntries(['abort-direct-upload', 'direct-upload-parts', 'direct-upload-status', 'finish-direct-upload'].map((op) => [`drive/${op}`,
+      "declares 'resolved' (the folder the upload was started in, which the platform keeps with it and checks for the person who started it)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity'])),
     // The change names its folder: apps/drive-vertical/test/source-changes.test.ts drives both by hand.
     'drive/answer-source-change':
       "declares 'resolved' (the file or folder the change is about; a retry is checked like the change itself)"
