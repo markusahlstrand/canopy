@@ -10,7 +10,7 @@ The module defines these rows and operations in <code>packages/scope-drive</code
 
 ## Bytes
 
-The vertical writes managed bytes through Substrat's attachment surface into a per-tenant blob store. The file row exists first so the attachment can bind to it. The host hashes and stores the bytes; <code>drive/record-version</code> then verifies the attachment row and records its size and MIME. A read resolves the current version and opens the attachment with the kernel's file permission gate. The upload route currently limits a body to 25 MB.
+The vertical writes managed bytes through Substrat's attachment surface into a per-tenant blob store. The file row exists first so the attachment can bind to it. The host hashes and stores the bytes; <code>drive/record-version</code> then verifies the attachment row and records its size and MIME. A read resolves the current version and opens the attachment with the kernel's file permission gate. The upload route currently limits a body to 25 MB. In a space connected to its own S3-compatible bucket, a larger file goes from the browser straight to the bucket; [Large uploads to your own storage](storage-uploads-from-the-browser.md) is what the bucket's owner sets up for it.
 
 The schema can describe an external version by key and etag, but the vertical has no connected-source byte reader yet. Legacy <code>@canopy/store</code> used content-addressed blobs with deduplication and reference counts. Those are facts about the old store, not guarantees of the current attachment path.
 
