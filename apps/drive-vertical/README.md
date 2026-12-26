@@ -229,6 +229,20 @@ layer are skipped. Links and mail addresses are stripped from what the model wri
 `DOCUMENT_AI_MODEL` overrides the default model. Each run's outcome is in its counters
 and logged as `drive.document-ai.done`; usage lines as `drive.document-ai.usage`.
 
+### Categories
+
+A space's categories are chosen by a decision model, Clef 2, and not by the model that reads
+(`src/sorting.ts`). It is asked one question per document, with the categories, what belongs in
+each, and "none of these" as the options, and answers with a probability for each. A category is
+given at 0.5 or more; below that the document is left without one. It is asked at the end of a
+document's reading, and for a whole space by `POST /api/sort` (an owner), which is what to do after
+the categories change. A person's choice always stands. `SORTING_AI_MODEL` overrides the model.
+
+`POST /api/category-suggestions` finds categories a space could use: documents that were read and
+fit none are put to the reading model by their tags and file names, never their text, and a
+suggestion needs three of them. The answer is kept in the run that found it, so the same question is
+paid for once. What an owner dismisses is in the space's settings (`refusedCategories`).
+
 ## Assistant
 
 ⌘K answers questions as well as finding files: type a question and pick *Ask the

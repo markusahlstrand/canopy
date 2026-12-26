@@ -32,6 +32,8 @@ import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelHost, ModelAttribution } from '@substrat-run/vertical-host/model';
 import { reportUsage } from './model-usage.js';
 import { isLockedName } from './editable-text.js';
+import { fenceSafe, firstObject } from './model-text.js';
+import { fileUnder, plain, SORT_TEXT_CHARS, sortDocument, type SortingModel, type Sorted } from './sorting.js';
 import { fileExtension, type SpaceCategory } from '@canopy/scope-drive/spec/model';
 
 /** The job's name under the drive module; one run per file. */
@@ -78,41 +80,6 @@ const SYSTEM =
   'a name made of a date, a counter or a scanner code (Scan_20261103_142233, IMG_0042, DOC-0001234) does not.\n' +
   'Write all values in English. Return ONLY the JSON object.';
 
-/**
- * The instructions, with the space's categories when it has any: the model then also picks the
- * one category the document belongs to (or none) and says how sure it is. Ids, not names, come
- * back, so a renamed category still matches what flows ask for.
- */
-export function systemFor(categories: readonly SpaceCategory[]): string {
-  if (!categories.length) return SYSTEM;
-  const list = categories.map((c) => `- ${c.id}: ${c.name}${c.hint ? ` (${c.hint})` : ''}`).join('\n');
-  return SYSTEM.replace('Return a JSON object with three fields:', 'Return a JSON object with five fields:')
-    .replace('Write all values in English.',
-      '- "category": the id of the ONE category below the document belongs to, or null when none fits:\n' + list + '\n' +
-      '- "confidence": how sure you are of the category, from 0 to 1.\n' +
-      'Write the label, description and name in English.');
-}
-
-/** The first complete JSON object in `raw`, by brace depth — trailing chatter with braces in it does not break it. */
-export function firstObject(answer: string): string | null {
-  // A model that thinks aloud may write a draft before the answer.
-  const raw = answer.replace(/<think>[\s\S]*?<\/think>/gi, '');
-  const start = raw.indexOf('{');
-  if (start < 0) return null;
-  let depth = 0;
-  let inString = false;
-  for (let i = start; i < raw.length; i++) {
-    const ch = raw[i];
-    if (inString) {
-      if (ch === '\\') i++;
-      else if (ch === '"') inString = false;
-    } else if (ch === '"') inString = true;
-    else if (ch === '{') depth++;
-    else if (ch === '}' && --depth === 0) return raw.slice(start, i + 1);
-  }
-  return null;
-}
-
 /** Links and mail addresses are not a description of a document, and the one thing an injected one is for. */
 const LINKISH = /\b(?:https?:\/\/|www\.)\S+|\b[\w.+-]+@[\w-]+\.[\w.-]+\b/gi;
 
@@ -126,12 +93,10 @@ function clean(text: string, max: number): string {
  * Pull `{ label, description }` out of the model's reply, tolerating fences and chatter
  * around it — or null when it holds neither, which is no answer at all.
  */
-export function parseAnalysis(raw: string): { label: string | null; description: string | null } | null;
-export function parseAnalysis(raw: string, categories: readonly SpaceCategory[]): { label: string | null; description: string | null; category: string | null; confidence: number | null } | null;
-export function parseAnalysis(raw: string, categories?: readonly SpaceCategory[]) {
+export function parseAnalysis(raw: string): { label: string | null; description: string | null } | null {
   const json = firstObject(raw);
   if (!json) return null;
-  let obj: { label?: unknown; description?: unknown; category?: unknown; confidence?: unknown };
+  let obj: { label?: unknown; description?: unknown };
   try {
     obj = JSON.parse(json) as typeof obj;
   } catch {
@@ -139,13 +104,7 @@ export function parseAnalysis(raw: string, categories?: readonly SpaceCategory[]
   }
   const label = typeof obj.label === 'string' ? clean(obj.label, 40).replace(/^["'.\s]+|["'.\s]+$/g, '') : '';
   const description = typeof obj.description === 'string' ? clean(obj.description, 600) : '';
-  if (!label && !description) return null;
-  if (!categories) return { label: label || null, description: description || null };
-  // Only an id from the list counts: anything else (a name, a guess, an injected value) is none.
-  const category = typeof obj.category === 'string' && categories.some((c) => c.id === obj.category) ? obj.category : null;
-  const raw01 = typeof obj.confidence === 'number' ? obj.confidence : typeof obj.confidence === 'string' ? Number(obj.confidence) : NaN;
-  const confidence = category && Number.isFinite(raw01) ? Math.min(1, Math.max(0, raw01)) : null;
-  return { label: label || null, description: description || null, category, confidence };
+  return label || description ? { label: label || null, description: description || null } : null;
 }
 
 /** What a file name cannot hold on the systems a file is downloaded to, beside the path separators. */
@@ -225,8 +184,10 @@ export type AutoLabelOutcome =
 export interface AutoLabelDeps {
   /** The scope as the uploader: the run can write nothing they could not have typed. */
   scopeFor(payload: AutoLabelPayload): Promise<AutoLabelScope>;
-  /** The space's categories for the model to choose from; none means it only labels and describes. */
+  /** The space's categories, to sort the document into; none means it is only labelled and described. */
   categories?(payload: AutoLabelPayload): Promise<readonly SpaceCategory[]>;
+  /** What chooses among them (`sorting.ts`), or null where the runtime has none. */
+  sorter?(payload: AutoLabelPayload): SortingModel | null;
   /** Is it still on in this space? Asked per run, so turning it off stops queued work. */
   enabled(payload: AutoLabelPayload): Promise<boolean>;
   /** The model and its attribution, or null where the runtime has none. */
@@ -336,14 +297,6 @@ function terminal(error: unknown): SkipReason | null {
   return code === 'not_found' ? 'gone' : code === 'forbidden' ? 'read-only' : null;
 }
 
-/** The document fence, in any case or spacing, removed until none is left — text cannot close its own block. */
-export function fenceSafe(text: string): string {
-  const fence = /<\s*\/?\s*document\s*>/gi;
-  let previous: string;
-  do { previous = text; text = text.replace(fence, ''); } while (text !== previous);
-  return text;
-}
-
 /**
  * Where the file is filed, as a hint for the model — or null at the root, or when the folder
  * cannot be read. Cleaned like the name: no control characters, nothing that opens a tag.
@@ -433,8 +386,7 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
     // Read and ask, and keep the answer: a later failure replays this from the memo, so
     // the model is paid for once per round. A reply with no usable JSON throws, and the
     // step's retries ask again; when they run out the run fails, which closes nothing.
-    const categories = deps.categories ? await deps.categories(payload) : [];
-    type Analysis = { skip: SkipReason | 'superseded' } | { skip: 'settled'; versionId: string; wrote?: Wrote } | { versionId: string; label: string | null; description: string | null; category?: string | null; confidence?: number | null; name?: string | null; suggested?: string | null };
+    type Analysis = { skip: SkipReason | 'superseded' } | { skip: 'settled'; versionId: string; wrote?: Wrote } | { versionId: string; label: string | null; description: string | null; name?: string | null; suggested?: string | null };
     const analysis = await pass.step(`analyse:${round}`, async (): Promise<Analysis> => {
       try {
         // The name as it is now, not as it was when the run was queued.
@@ -469,7 +421,7 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
           answered = await model.host.run({
             spec: model.spec,
             attribution: model.attribution,
-            system: systemFor(categories),
+            system: SYSTEM,
             prompt: `${folder ? `Folder: ${folder}\n` : ''}File name: ${name}\n\n<document>\n${fenceSafe(excerpt.text)}\n</document>`,
             temperature: 0,
             maxOutputTokens: ANSWER_TOKENS.label,
@@ -482,7 +434,7 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
         // The call is paid for whatever the answer turns out to be: reported before it is read.
         await reportUsage(scope, answered.line);
         reply = answered.text;
-        const parsed = categories.length ? parseAnalysis(reply, categories) : parseAnalysis(reply);
+        const parsed = parseAnalysis(reply);
         if (!parsed) throw new Error(`${MODEL_FAILURE} the model answered without the JSON object it was asked for`);
         // The suggestion on the file now rides along, so naming can tell a new answer from the same one.
         return { versionId: excerpt.versionId, ...parsed, name: parseName(reply, file.name), suggested: file.suggested_name ?? null };
@@ -543,22 +495,6 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
       }
     }, WORK_RETRY);
     if (outcome.status === 'superseded') return superseded(analysis.versionId);
-    // The category, beside the labels: a stable id flows can match on. A person's choice stands
-    // (the scope refuses to overwrite it), and an answer about a replaced version is dropped.
-    if (categories.length && analysis.category !== undefined) {
-      await pass.step(`categorise:${round}`, async () => {
-        try {
-          await scope.invoke('drive/set-file-category', {
-            fileId: payload.fileId, category: analysis.category ?? null, source: 'ai',
-            ...(analysis.confidence != null ? { confidence: analysis.confidence } : {}), expectedVersionId: analysis.versionId,
-          });
-          return true;
-        } catch (error) {
-          if (terminal(error) || errorCodeOf(error) === 'conflict') return false;
-          throw error;
-        }
-      }, WORK_RETRY);
-    }
     // A better name to show, beside the file's own (`drive/set-file-name`). A person's pin stands
     // (the scope keeps it over any suggestion), and an answer about a replaced version is dropped.
     // An answer of "the name is fine" takes back an earlier suggestion, which described older content.
@@ -576,6 +512,27 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
           throw error;
         }
       }, WORK_RETRY);
+    }
+    // The category, beside the labels: a stable id flows can match on. Asked of its own model, once the
+    // rest is in place, so a model that is away costs the document nothing it has already been given.
+    const categories = deps.categories ? await deps.categories(payload) : [];
+    const sorter = categories.length ? deps.sorter?.(payload) : null;
+    if (sorter) {
+      const sorted = await pass.step(`sort:${round}`, async (): Promise<Sorted | null> => {
+        try {
+          const [excerpt, { file }] = await Promise.all([
+            scope.invoke<{ versionId: string; text: string } | null>('drive/file-text-excerpt', { fileId: payload.fileId, maxChars: SORT_TEXT_CHARS }),
+            scope.invoke<{ file: { name: string; folder_id: string } }>('drive/get-file', { fileId: payload.fileId }),
+          ]);
+          // Another version since: the round that follows it sorts that one.
+          if (excerpt?.versionId !== analysis.versionId) return null;
+          return await sortDocument(scope, sorter, { folder: await folderPathOf(scope, file.folder_id), name: plain(file.name), text: excerpt.text }, categories);
+        } catch (error) {
+          if (terminal(error)) return null;
+          throw new Error(`${MODEL_FAILURE} sorting: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }, WORK_RETRY);
+      if (sorted) await pass.step(`categorise:${round}`, () => fileUnder(scope, payload.fileId, analysis.versionId, sorted), WORK_RETRY);
     }
     const { wrote, ...settled } = outcome;
     // Answered about this version — but a write that joined this run may have made a newer

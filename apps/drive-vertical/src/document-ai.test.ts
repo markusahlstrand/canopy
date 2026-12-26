@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { substratError } from '@substrat-run/contracts';
 import type { JobPassContext } from '@substrat-run/kernel';
 import type { ModelHost } from '@substrat-run/vertical-host/model';
-import { autoLabelJob, extensionOf, fenceSafe, latestWrote, MODEL_FAILURE, planRun, settledBy, mergeDetails, parseAnalysis, parseName, systemFor, type AutoLabelDeps, type AutoLabelPayload } from './document-ai';
+import { autoLabelJob, extensionOf, latestWrote, MODEL_FAILURE, planRun, settledBy, mergeDetails, parseAnalysis, parseName, type AutoLabelDeps, type AutoLabelPayload } from './document-ai';
+import { fenceSafe } from './model-text';
+import { scriptedDecisionBinding } from '@substrat-run/vertical-host/model/testing';
+import { createModelHost, type ModelAttribution } from '@substrat-run/vertical-host/model';
 
 const payload: AutoLabelPayload = { tenantId: 't', scopeId: 's', fileId: 'f1', principal: 'p' };
 const attribution = { tenant: 't', scope: 's', vertical: 'drive', version: '1', operation: 'drive/auto-label' } as never;
@@ -41,6 +44,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
   /** What was reported to the platform, in order. */
   const usage: unknown[] = [];
   const named: Record<string, unknown>[] = [];
+  const filed: Record<string, unknown>[] = [];
   const invoke = async <T,>(op: string, input: Record<string, unknown>): Promise<T> => {
     if (world.gone) throw substratError('not_found', 'file not found');
     if (world.forbidden) throw substratError('forbidden', 'not allowed');
@@ -55,6 +59,10 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
         if (world.reportError) { const e = world.reportError; world.reportError = undefined; throw e; }
         usage.push(input.line);
         return { recorded: true } as T;
+      case 'drive/set-file-category':
+        if (input.expectedVersionId !== world.version) throw substratError('conflict', 'file content changed');
+        filed.push(input);
+        return {} as T;
       case 'drive/set-file-name':
         if (input.expectedVersionId !== world.version) throw substratError('conflict', 'file content changed');
         named.push(input);
@@ -106,7 +114,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
     if (result && 'cursor' in result) cursor = result.cursor;
     return result;
   };
-  return { world, saved, named, usage, run, counters, deps, pass };
+  return { world, saved, named, filed, usage, run, counters, deps, pass };
 }
 
 describe('parseAnalysis', () => {
@@ -481,21 +489,41 @@ describe('the Document AI run', () => {
 });
 
 describe('categories', () => {
+  // The real host checks whom a call is charged to.
+  const whole = { tenant: '01HZZZZZZZZZZZZZZZZZZZZZZA', scope: '01HZZZZZZZZZZZZZZZZZZZZZZB', vertical: 'drive', version: '1.0.0', operation: 'drive/auto-label' } as unknown as ModelAttribution;
   const categories = [{ id: 'bank-statement', name: 'Bank statement', hint: 'A monthly account statement' }, { id: 'invoice', name: 'Invoice' }];
-  it('takes only an id from the list, and clamps how sure it is', () => {
-    expect(parseAnalysis('{"label":"Statement","description":"x","category":"bank-statement","confidence":1.4}', categories))
-      .toEqual({ label: 'Statement', description: 'x', category: 'bank-statement', confidence: 1 });
-    expect(parseAnalysis('{"label":"Statement","description":"x","category":"Bank statement","confidence":0.9}', categories))
-      .toMatchObject({ category: null, confidence: null });
-    expect(parseAnalysis('{"label":"Statement","description":"x","category":"invoice","confidence":"0.8"}', categories))
-      .toMatchObject({ category: 'invoice', confidence: 0.8 });
+  function sorting(script: Parameters<typeof scriptedDecisionBinding>[0] = { category: { option: 'invoice' } }, extra: Partial<AutoLabelPayload> = {}) {
+    const h = harness({}, undefined, extra);
+    const binding = scriptedDecisionBinding(script);
+    h.deps.categories = async () => categories;
+    h.deps.sorter = () => ({ host: createModelHost({ env: {}, aiBinding: binding }), spec: 'cloudflare:@cf/cloudflare/clef-2', attribution: whole });
+    return { ...h, asked: binding.calls };
+  }
+  it('leaves the category out of what the reading model is asked, and asks the sorting model once', async () => {
+    const h = sorting();
+    await h.pass();
+    expect((h.run.mock.calls[0] as unknown as [{ system: string }])[0].system).not.toContain('category');
+    expect(h.asked).toHaveLength(1);
+    expect(h.filed).toEqual([{ fileId: 'f1', category: 'invoice', source: 'ai', confidence: 1, expectedVersionId: 'v1' }]);
+    // Both calls are told to the platform.
+    expect(h.usage).toHaveLength(2);
   });
-  it('lists the categories for the model only when there are some', () => {
-    expect(systemFor([])).not.toContain('"category"');
-    const system = systemFor(categories);
-    expect(system).toContain('- bank-statement: Bank statement (A monthly account statement)');
-    expect(system).toContain('five fields');
-    expect(systemFor([])).toContain('three fields');
+  it('keeps the summary when the sorting model is away, and asks only that one again', async () => {
+    let away = true;
+    const h = sorting(() => { if (away) throw new Error('busy'); return { category: { option: 'bank-statement' } }; });
+    await expect(h.pass()).rejects.toThrow(`${MODEL_FAILURE} sorting: `);
+    expect(h.saved).toHaveLength(1);
+    away = false;
+    expect(await h.pass()).toMatchObject({ done: true, cursor: { outcome: 'labelled' } });
+    expect(h.run).toHaveBeenCalledOnce();
+    expect(h.filed).toMatchObject([{ category: 'bank-statement' }]);
+  });
+  it('asks nothing in a space without categories', async () => {
+    const h = sorting();
+    h.deps.categories = async () => [];
+    await h.pass();
+    expect(h.asked).toEqual([]);
+    expect(h.filed).toEqual([]);
   });
 });
 

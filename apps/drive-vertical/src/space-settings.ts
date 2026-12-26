@@ -53,6 +53,8 @@ export const spaceSettingsSchema = z.object({ name: z.string().trim().min(1).max
  extractEntities: z.boolean().optional(),
  /** What Document AI sorts documents into, and flows match on. Empty: it only labels and describes. */
  categories: spaceCategories.optional(),
+ /** Suggested categories an owner said no to, by name, so they are not suggested again. */
+ refusedCategories: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
  /** Saved metadata views of the space's documents, beside its folders. */
  views: spaceViews.optional(),
  /**
