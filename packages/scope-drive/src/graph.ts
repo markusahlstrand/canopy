@@ -1127,6 +1127,9 @@ export const graphHandlers = {
       } else {
         const object = factObject(subjectType, c.predicate, c.object);
         if (!object || object.kind === 'entity') { dropped++; continue; }
+        // "Calle Mayor 3 is at Calle Mayor 3": a street read as a place, and then as its own address.
+        const said = extracted.get(c.subject);
+        if (said && object.kind === 'text' && nameKey(said.type, object.value) === said.key) { dropped++; continue; }
         valid.push({ subject: c.subject, predicate: c.predicate, object, quote, confidence });
       }
     }
