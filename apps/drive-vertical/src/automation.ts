@@ -48,7 +48,8 @@ import {
   type LegacyFlow,
 } from '@canopy/scope-drive/spec/model';
 import { sendOnward, type Written } from './source-sends.js';
-import { ANSWER_TOKENS, fenceSafe } from './document-ai.js';
+import { ANSWER_TOKENS } from './document-ai.js';
+import { fenceSafe } from './model-text.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
 import type { DeliveryDetail } from './flow-contract.js';
 

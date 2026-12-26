@@ -22,10 +22,7 @@ async function all(ask: (after?: string) => Promise<LabelResult>) {
   } while (after);
   return queued;
 }
-/** Has a model read the space's documents: those it has not read, or all of them `again`. */
-export const readDocuments = (slug: string, again = false) =>
-  all((after) => labelWithAi({ folderId: 'root', ...(again ? { relabel: true } : {}), ...(after ? { after } : {}) }, slug));
-export const underWay = (n: number) => `Reading ${n === 1 ? '1 document' : `${n} documents`}. Follow it in Activity.`;
+const underWay = (n: number) => `Reading ${n === 1 ? '1 document' : `${n} documents`}. Follow it in Activity.`;
 
 /** Whether a model reads what comes into the space, and a way to read what was there before. */
 export function Reading({ space, settings, unread, change }: { space: Space } & Settings) {
@@ -42,7 +39,7 @@ export function Reading({ space, settings, unread, change }: { space: Space } & 
   };
   const readAll = () =>
     work(async () => {
-      const labelled = settings?.autoLabel ? await readDocuments(slug) : 0;
+      const labelled = settings?.autoLabel ? await all((after) => labelWithAi({ folderId: 'root', ...(after ? { after } : {}) }, slug)) : 0;
       const extracted = settings?.extractEntities ? await all((after) => extractEntities({ folderId: 'root', ...(after ? { after } : {}) }, slug)) : 0;
       const most = Math.max(labelled, extracted);
       return most ? underWay(most) : 'Every document here has been read.';

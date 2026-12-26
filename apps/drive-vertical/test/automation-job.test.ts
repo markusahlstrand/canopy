@@ -12,13 +12,15 @@ import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import { MODEL_USAGE_KIND, moduleId, platformActorId, principalId, scopeId, tenantId, type ModelUsageLine, type PrincipalId, type ScopeId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
+import { createModelHost, type ModelAttribution, type ModelHost } from '@substrat-run/vertical-host/model';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { legacyFlowDefinition, legacyToGraph, spacesOf, type FlowDelivery, type FlowGraph } from '@canopy/scope-drive/spec/model';
 import * as directory from '../src/flow-directory';
 import { modelLine } from './model-line';
 import type { DirectorySql } from '../src/space-creation';
+import { scriptedDecisionBinding } from '@substrat-run/vertical-host/model/testing';
+import { NONE } from '../src/sorting';
 import { AUTO_LABEL_JOB, autoLabelJob, type AutoLabelPayload } from '../src/document-ai';
 import {
   AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, parseAnswer,
@@ -35,7 +37,7 @@ const DRIVE = moduleId.parse(driveManifest.id);
 const ada = { [source]: principalId.parse(ulid()), [target]: principalId.parse(ulid()), [elsewhere]: principalId.parse(ulid()) } as Record<string, PrincipalId>;
 const bob = principalId.parse(ulid());
 const SLUGS: Record<string, ScopeId> = { qonto: source, a3docs: target, elsewhere };
-let modelReply = '{"label":"Bank statement","description":"A statement.","category":"bank-statement","confidence":0.92}';
+let modelReply = '{"label":"Bank statement","description":"A statement."}';
 let answer = 'yes';
 /** Every line the fake model made, as the host made it, by the space it was charged to. */
 const lines: ModelUsageLine[] = [];
@@ -44,6 +46,8 @@ const run = vi.fn(async (input: { system: string; attribution: ModelAttribution 
   lines.push(line);
   return { text: input.system.includes('yes/no') ? `{"answer":"${answer}"}` : modelReply, line };
 });
+/** Clef, as the platform's host calls it: every document is a bank statement, by 92 to 8. */
+const sorting = scriptedDecisionBinding({ category: { option: 'bank-statement', probabilities: { 'bank-statement': 0.92, invoice: 0.05, [NONE]: 0.03 } } });
 const attributionIn = (scope: string, operation: string) => ({ tenant, scope: scopeId.parse(scope), vertical: driveManifest.id, version: driveManifest.version, operation });
 /** What the platform's drain would read from a space: its pending `model-usage` intents. */
 const reportedIn = async (s: ScopeId) => (await host.listPlatformRequestHistory(tenant, s, { kind: MODEL_USAGE_KIND, status: 'pending', limit: 100 }))
@@ -151,6 +155,10 @@ beforeAll(async () => {
     categories: async () => [{ id: 'bank-statement', name: 'Bank statement' }, { id: 'invoice', name: 'Invoice' }],
     now: () => Date.now(),
     model: (n) => ({ host: { run, status: vi.fn() } as unknown as ModelHost, spec: 'cloudflare:@cf/test', attribution: attributionIn(n.scopeId, 'drive/flow-question') }),
+    sorter: (n) => ({
+      host: createModelHost({ env: {}, aiBinding: sorting, record: (line) => void lines.push(line) }),
+      spec: 'cloudflare:@cf/cloudflare/clef-2', attribution: attributionIn(n.scopeId, 'drive/auto-label'),
+    }),
   }));
   await host.admin.createTenant(staff, { id: tenant, slug: 'flows', name: 'Flows' });
   await host.admin.grantEntitlement(staff, tenant, driveManifest.entitlementKey as string);
@@ -219,7 +227,7 @@ describe('flows across spaces', () => {
   });
 
   it('fires on the category Document AI chose, and on a yes to its question', async () => {
-    modelReply = '{"label":"Bank statement","description":"A statement.","category":"bank-statement","confidence":0.92}';
+    modelReply = '{"label":"Bank statement","description":"A statement."}';
     const flow = await saveFlow(source, 'By category', {
       trigger: { on: 'classified' }, mode: 'auto',
       conditions: [{ field: 'category', values: ['bank-statement'], minConfidence: 0.8 }, { field: 'ask', question: 'Is this a monthly statement?' }],
