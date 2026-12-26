@@ -119,11 +119,11 @@ export function activityText(entry: Entry, people: readonly TaskPerson[], me: st
     }
     case 'note': return 'wrote';
     case 'note-removed': return 'took back a note';
-    case 'step-added': return `added the step ${quoted(entry.title)}`;
+    case 'step-added': return `added the subtask ${quoted(entry.title)}`;
     case 'step-done': return `ticked off ${quoted(entry.title)}`;
     case 'step-reopened': return `opened ${quoted(entry.title)} again`;
-    case 'step-removed': return `removed the step ${quoted(entry.title)}`;
-    case 'steps-reordered': return 'put the steps in a new order';
+    case 'step-removed': return `removed the subtask ${quoted(entry.title)}`;
+    case 'steps-reordered': return 'put the subtasks in a new order';
     case 'link-added': return entry.readable ? `linked ${quoted(entry.title)}` : 'linked a document';
     case 'link-removed': return entry.readable ? `unlinked ${quoted(entry.title)}` : 'unlinked a document';
   }

@@ -1,17 +1,15 @@
 import { navigate, useRoute } from '../route';
 import { Additions, Workspace, Tabs } from './workspace';
-import { Options, Work } from './work';
 import { ActionStatus, run } from './actions';
+import { openTask } from './open';
 import { TaskTable } from './table';
-import type { Patch } from './model';
 import { listedOnItsOwn, taskSection, TASK_SECTIONS } from '@canopy/scope-drive/spec/model';
 import { SECTION_NAMES } from '../../section-names';
 import { ChevronRight, ChevronDown } from 'lucide-react';
 import { matches, showsFromLabel } from '../../task-labels';
 import { useLeaveWarning } from '../unsaved';
 import { useState, useEffect, useRef } from 'react';
-import { inStepOrder } from '@canopy/scope-drive/spec/model';
-import { quickTaskDates, taskDateError } from '../../task-dates';
+import { quickTaskDates } from '../../task-dates';
 import { hasQuickReference, parseQuickAdd } from '../../quick-add';
 import { formatDay, timedSpan, viewerTimeZone } from '../../schedule-dates';
 import { tasks, type Change, type TaskSpace as Space, type Task } from './model';
@@ -137,110 +135,17 @@ export function Check({ space, task }: { space: Space; task: Task }) {
     </wa-checkbox>
   );
 }
-type Edit = {
-  /** Opened from outside the list, so its row comes into view and takes focus, once. */
-  reveal?: boolean;
-  note?: string;
-  extra?: Patch;
-  refusal?: Change;
-  space: Space;
-  original: Task;
-  title: string;
-  notes: string;
-  due: string;
-  step: string;
-};
-export const editOf = (space: Space, task: Task): Edit => ({
-  space,
-  original: task,
-  title: task.title,
-  notes: task.notes,
-  due: task.due ?? '',
-  step: '',
-});
-function dirty(edit: Edit) {
-  const { original, title, notes, due, step } = edit;
-  return (
-    title !== original.title ||
-    notes !== original.notes ||
-    due !== (original.due ?? '') ||
-    !!step.trim() ||
-    !!edit.note?.trim() ||
-    !!edit.extra
-  );
-}
-
-// Filtering or navigating within v2 can unmount a row. Its draft belongs
-// to the page and retains the revision that was actually opened.
-export function useTaskEditor() {
-  const [edit, setEdit] = useState<Edit>();
-  const active = edit?.space.settings ? edit : undefined;
-  useEffect(() => {
-    if (edit && !active) setEdit(undefined);
-  }, [edit, active]);
-  useLeaveWarning(!!active && dirty(active));
-  const close = () => {
-    if (!active || !dirty(active) || window.confirm('Discard unsaved task changes?')) {
-      setEdit(undefined);
-      return true;
-    }
-    return false;
-  };
-  function recover(space: Space, change: Change) {
-    const { original, update } = change;
-    if (!original || !update || !close()) return;
-    const { taskId, revision, title, notes, due, ...extra } = update;
-    setEdit({
-      space,
-      extra,
-      original,
-      title: update.title ?? original.title,
-      notes: update.notes ?? original.notes,
-      due: (update.due === undefined ? original.due : update.due) ?? '',
-      step: '',
-      refusal: change,
-    });
-    space.discard(change.id);
-  }
-  return { active, setEdit, close, recover };
-}
-export type TaskEditor = ReturnType<typeof useTaskEditor>;
 export function validation(change: Change) {
   return change.refusal === 400 || change.refusal === 422;
-}
-
-// A refused update may no longer be in the current section or search.
-// Keep its editor reachable independently of the visible task rows.
-export function RecoveredEditor({ editor }: { editor: TaskEditor }) {
-  const edit = editor.active;
-  if (!edit?.refusal) return null;
-  return (
-    <section className="panel">
-      <div className="row">
-        <strong className="grow">
-          {edit.space.site.name} · {edit.original.title}
-        </strong>
-        <wa-button size="small" onClick={editor.close}>
-          Close
-        </wa-button>
-      </div>
-      <p className="row" role="alert">
-        {edit.refusal.error}
-      </p>
-      <Editor edit={edit} editor={editor} steps={[]} />
-    </section>
-  );
 }
 
 export function SaveAction({
   space,
   change,
-  editor,
   day,
 }: {
   space: Space;
   change: Change;
-  editor: TaskEditor;
   day: string;
 }) {
   const structured = change.quickInput === undefined;
@@ -248,9 +153,10 @@ export function SaveAction({
   const [text, setText] = useState(initial);
   const quick = useQuickTask(structured ? undefined : space, text, day);
   if (!validation(change)) return null;
-  if (change.update?.title !== undefined)
+  // What was refused stays drawn in the task, where it is put right.
+  if (change.update)
     return (
-      <wa-button size="small" disabled={!space.writable} onClick={() => editor.recover(space, change)}>
+      <wa-button size="small" disabled={!space.writable} onClick={() => openTask(space.site.slug, change.id)}>
         Edit
       </wa-button>
     );
@@ -284,164 +190,11 @@ export function SaveAction({
   );
 }
 
-export function Editor({ edit, steps, editor }: { edit: Edit; steps: Task[]; editor: TaskEditor }) {
-  const { original: task, title, due, notes, step, space } = edit;
-  const { setEdit, close } = editor;
-  const disabled = !space.writable || space.pending.has(task.id);
-  // Reordering submits every step ID, including any optimistic siblings.
-  const addingStep = [...space.pending.values()].some((change) => change.create?.parentId === task.id);
-  const rejected = edit.refusal?.update;
-  const [more, setMore] = useState(false);
-  const [work, setWork] = useState(false);
-  const current = { ...task, ...edit.extra, due: due || null };
-  const unchanged =
-    rejected &&
-    Object.entries(edit.extra ?? {}).every(
-      ([k, v]) => JSON.stringify(rejected[k as keyof Patch]) === JSON.stringify(v),
-    ) &&
-    rejected.title?.trim() === title.trim() &&
-    rejected.notes === notes &&
-    rejected.due === (due || null);
-  const dateError = taskDateError(due, !!current.recurrence, current.showFrom);
-  const add = () => {
-    if (step.trim()) {
-      space.add({ parentId: task.id, title: step.trim() });
-      setEdit({ ...edit, step: '' });
-    }
-  };
-  return (
-    <div
-      className="editor"
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') close();
-      }}
-    >
-      <wa-input
-        label="Title"
-        disabled={disabled}
-        value={title}
-        onInput={(e) => setEdit({ ...edit, title: value(e) })}
-      />
-      <wa-input
-        label="Due"
-        type="date"
-        disabled={disabled}
-        value={due}
-        onInput={(e) => setEdit({ ...edit, due: value(e) })}
-      />
-      <wa-button size="small" appearance="plain" aria-expanded={more ? 'true' : 'false'} onClick={() => setMore(!more)}>
-        Task details
-      </wa-button>
-      {more && (
-        <Options
-          s={space}
-          task={current}
-          disabled={disabled}
-          onChange={(patch) => setEdit({ ...edit, extra: { ...edit.extra, ...patch } })}
-        />
-      )}
-      {dateError && (
-        <p role="alert" className="overdue">
-          {dateError}
-        </p>
-      )}
-      <wa-textarea
-        label="Notes"
-        rows={2}
-        disabled={disabled}
-        value={notes}
-        onInput={(e) => setEdit({ ...edit, notes: value(e) })}
-      />
-      <wa-button
-        variant="brand"
-        disabled={disabled || !!unchanged || !!dateError || !title.trim() || !!step.trim() || !!edit.note?.trim()}
-        onClick={() => {
-          if (dateError || unchanged) return;
-          space.edit(task, { ...edit.extra, title, due: due || null, notes });
-          setEdit(undefined);
-        }}
-      >
-        Save changes
-      </wa-button>
-      {!task.parentId && !space.lists.some((l) => l.id === task.listId && l.kind === 'shopping') && !edit.refusal && (
-        <>
-          <strong>Steps</strong>
-          {steps.map((t, i) => (
-            <div key={t.id} className="tools">
-              <Check space={space} task={t} />
-              <span className="grow">{t.title}</span>
-              {i > 0 && (
-                <wa-button
-                  size="small"
-                  disabled={disabled || addingStep}
-                  onClick={() => {
-                    const order = steps.map((t) => t.id);
-                    order.splice(i, 1);
-                    order.splice(i - 1, 0, t.id);
-                    run(space, task.title, { method: 'reorderSteps', input: { taskId: task.id, order } });
-                  }}
-                >
-                  Move up
-                </wa-button>
-              )}
-              <wa-button
-                size="small"
-                disabled={disabled || space.pending.has(t.id)}
-                appearance="plain"
-                onClick={() => {
-                  if (window.confirm('Remove step ' + t.title + '?'))
-                    run(space, t.title, { method: 'deleteTask', input: { taskId: t.id } });
-                }}
-              >
-                Remove
-              </wa-button>
-            </div>
-          ))}
-          <div className="tools">
-            <wa-input
-              className="grow wa-visually-hidden-label"
-              label="New step"
-              placeholder="New step"
-              value={step}
-              disabled={disabled}
-              onInput={(e) => setEdit({ ...edit, step: value(e) })}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') add();
-              }}
-            />
-            <wa-button disabled={disabled || !step.trim()} onClick={add}>
-              Add step
-            </wa-button>
-          </div>
-        </>
-      )}
-      {!edit.refusal && (
-        <>
-          <wa-button size="small" appearance="plain" onClick={() => setWork(!work)}>
-            Task log and documents{edit.note?.trim() && !work ? ' (draft)' : ''}
-          </wa-button>
-          {work && (
-            <Work
-              body={edit.note ?? ''}
-              setBody={(note) => setEdit({ ...edit, note })}
-              s={space}
-              task={task}
-              close={() => setEdit(undefined)}
-            />
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
 export function Tasks({
-  editor,
   visible,
   day,
   myDay,
 }: {
-  editor: TaskEditor;
   visible: Space[];
   day: string;
   myDay: boolean;
@@ -452,10 +205,6 @@ export function Tasks({
   const [foldedSearch, setFoldedSearch] = useState('');
   const expanded = search ? foldedSearch !== search : later;
   const ready = visible.filter((s) => s.settings);
-  const missing = useLinkedTask(myDay ? [] : visible, editor, () => {
-    setQuery('');
-    setLater(true);
-  });
   const tasks = ready
     .flatMap((s) => {
       const rows = s.rows;
@@ -500,7 +249,6 @@ export function Tasks({
           }}
         />
       )}
-      {missing && <Empty>That task is no longer open.</Empty>}
       {TASK_SECTIONS.map((section) => {
         if (myDay && section !== 'today' && section !== 'overdue') return null;
         const rows = tasks.filter((r) => r.section === section);
@@ -527,7 +275,6 @@ export function Tasks({
             </h2>
             {(section !== 'later' || expanded) && (
               <TaskTable
-                editor={editor}
                 hide={quiet}
                 label={SECTION_NAMES[section]}
                 rows={rows.map(({ s, t, steps }) => ({
@@ -553,27 +300,17 @@ export function Tasks({
   );
 }
 
-/**
- * Opens the task a link names (`?space=…&task=…`) in its row, then takes the link out of the
- * address, so following it again opens it again. True when the task is not in the list any more.
- */
-function useLinkedTask(visible: Space[], editor: TaskEditor, show: () => void) {
+/** A link names a task as `?space=…&task=…`: it is shown beside the page, and the link leaves the address. */
+function useLinkedTask() {
   const { query, href } = useRoute();
-  const id = query.get('task');
-  const space = id ? visible.find((s) => s.site.slug === query.get('space')) : undefined;
-  const task = space?.rows.find((t) => t.id === id);
+  const active = useActive();
+  const id = query.get('task'),
+    space = query.get('space');
   useEffect(() => {
-    if (!space || !task) return;
-    const { active } = editor;
-    // Already open: what is being written there stays.
-    const same = active && !active.refusal && active.space === space && active.original.id === task.id;
-    if (same || editor.close()) {
-      show();
-      editor.setEdit({ ...(same ? active : editOf(space, task)), reveal: true });
-    }
+    if (!active || !id || !space) return;
     navigate('/tasks', true);
-  }, [href, !!task]);
-  return !!space?.settings && !task;
+    openTask(space, id);
+  }, [href, active]);
 }
 
 // Decisions and today's tasks beside the agenda. One column below 690px, decisions first.
@@ -612,7 +349,7 @@ export default function TaskSection({
     const stop = visible.map((s) => s.start());
     return () => stop.forEach((f) => f());
   }, [key, active]);
-  const editor = useTaskEditor();
+  useLinkedTask();
   const writable = visible.filter((s) => s.writable);
   return (
     <div className="task-section">
@@ -624,19 +361,18 @@ export default function TaskSection({
             <WriteStatus
               queue={s}
               disabled={!s.writable}
-              edit={(c) => <SaveAction space={s} change={c} editor={editor} day={day} />}
+              edit={(c) => <SaveAction space={s} change={c} day={day} />}
             />
           )}
         </div>
       ))}
-      {editor.active && visible.includes(editor.active.space) && <RecoveredEditor editor={editor} />}
       {!agenda && <Tabs />}
       <Additions>
-        {subview && <Workspace visible={visible} filter={filter} editor={editor} day={day} />}
+        {subview && <Workspace visible={visible} filter={filter} day={day} />}
       </Additions>
       {agenda ? (
         <MyDayColumns parts={agenda(visible.filter((s) => s.settings || s.loading))}>
-          <Tasks editor={editor} visible={visible} day={day} myDay />
+          <Tasks visible={visible} day={day} myDay />
         </MyDayColumns>
       ) : (
         <div hidden={subview}>
@@ -652,7 +388,7 @@ export default function TaskSection({
           )}
           <QuickAdd spaces={writable} day={day} />
           {!subview && (
-            <Tasks editor={editor} visible={visible} day={day} myDay={false} />
+            <Tasks visible={visible} day={day} myDay={false} />
           )}
         </div>
       )}
