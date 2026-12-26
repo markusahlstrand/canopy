@@ -2,4 +2,4 @@
 '@canopy/drive-vertical': patch
 ---
 
-Substrat 0.301.
+Substrat 0.302.
