@@ -118,6 +118,7 @@ it('takes one only where the space has a storage that can be sent to', async () 
 
 it.each([['', ''], ['media/2026', 'media/2026/']])('lists a finished upload at once, and the sync finds the same file (bound folder: %j)', async (bound, prefix) => {
   const w = await world('canopy.s3', bound), films = await w.folderAt('Films');
+  await w.step('complete', (await w.started({ folderId: films })).sessionId);
   await w.finished('Films/Film.mp4');
   const [file] = await w.files(films);
   expect(file).toMatchObject({ name: 'Film.mp4', current_version_id: null });
@@ -135,6 +136,7 @@ it('never moves another file back: one that was moved away keeps its id, and the
   const w = await world(), films = await w.folderAt('Films');
   const old = (await w.land('Film.mp4', 'Film.mp4')).entity!.entityId;
   await w.land('Film.mp4', 'Films/Film.mp4', { previousPath: 'Film.mp4' });
+  await w.step('complete', (await w.started()).sessionId);
   expect(await w.finished('Film.mp4')).toEqual({ ok: true });
   expect((await w.files(films)).map((f) => f.id)).toEqual([old]);
   expect(await w.files()).toEqual([]);
@@ -143,9 +145,9 @@ it('never moves another file back: one that was moved away keeps its id, and the
   expect((await w.files()).map((f) => f.name)).toEqual(['Film.mp4']);
 });
 
-it('leaves a finished upload to the sync where its folder went or its name was taken meanwhile', async () => {
+it('leaves a finished upload to the sync where its name was taken meanwhile', async () => {
   const w = await world();
-  expect(await w.finished('Gone/Film.mp4')).toEqual({ ok: true });
+  await w.step('complete', (await w.started()).sessionId);
   const { id } = await w.member.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Film.mp4' });
   expect(await w.finished('Film.mp4')).toEqual({ ok: true });
   expect((await w.files()).map((f) => f.id)).toEqual([id]);

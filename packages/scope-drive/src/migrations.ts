@@ -842,4 +842,24 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
   CREATE INDEX drive_folders_restricted ON drive_folders (path) WHERE restricted = 1;` },
   /** The address of an article's picture, as its feed gives it. The picture is never copied. Additive. */
   { version: '0045', sql: 'ALTER TABLE drive_message_threads ADD COLUMN image TEXT;' },
+  /**
+   * A large upload under way (`src/direct-upload.ts`): the folder it was started in, by its id, and where
+   * that folder was then. Every later step finds the folder by its id and goes on only while it is still
+   * there, at the same place, seen by the same people; the finished file lands in it by its id, never by a
+   * path. `restricted_above` is the restricted folder at or above it at the start, or ''. `finishing_at` is
+   * set by the finish step: only a finished upload lands. A row goes when its upload lands or is called off,
+   * or a week after its start, when the platform has ended it. Additive: an older worker never reads it.
+   */
+  { version: '0046', sql: `CREATE TABLE drive_direct_uploads (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    folder_id TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    name TEXT NOT NULL,
+    restricted_above TEXT NOT NULL,
+    minted_by TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finishing_at TEXT
+  );
+  CREATE INDEX drive_direct_uploads_target ON drive_direct_uploads (directory, name);
+  CREATE INDEX drive_direct_uploads_started ON drive_direct_uploads (started_at);` },
 ];

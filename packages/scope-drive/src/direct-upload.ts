@@ -3,12 +3,18 @@
  * through Canopy. The platform signs the links and lands the file (`source-landing.ts`); here is decided
  * who may start one and where it goes.
  *
- * Every step is a proof of its own, minted for the person who asks and good for one call. The drive keeps
- * no row for an upload: until it is finished nothing is at the storage, and nothing is in the folder.
+ * Every step is a proof of its own, minted for the person who asks and good for one call. Until it is
+ * finished nothing is at the storage, and nothing is in the folder.
+ *
+ * The upload completes into the folder as it is at completion. The storage's key is fixed at the start, so
+ * the drive keeps the folder's id and where it was then (`drive_direct_uploads`), and every later step finds
+ * the folder by that id again: it goes on only while the folder is there, at the same place, seen by the same
+ * people, and the person may still add files to it. The finished file lands in that folder by its id
+ * (`source-landing.ts`), never in whatever folder has the old path now.
  */
 import { substratError } from '@substrat-run/contracts';
 import { assertAllowed, sourceWriteTypeAdmitted, type OperationContext } from '@substrat-run/kernel';
-import { driveCheck } from './access.js';
+import { driveCheck, folderRef, restrictedAbove } from './access.js';
 import { connectorOf, sourceAbilities } from './connector-declaration.js';
 import { DRIVE_PERM } from './manifest.js';
 import { readSourceRow } from './source-send.js';
@@ -45,17 +51,75 @@ export async function startDirectUpload(ctx: OperationContext, input: Start) {
   }
   if (ctx.sql.query('SELECT id FROM drive_folders WHERE path = ?', [path]).length) throw substratError('conflict', `This folder already has a folder called '${name}'. Give the file another name.`);
 
-  return ctx.sourceItems.mintUpload({
+  const proof = await ctx.sourceItems.mintUpload({
     provider: source.provider, connectionId: source.connection_id, entity,
     directory: folder.path, name, size: input.size,
     // A page or a script is stored as plain bytes, so that nothing is ever run from the storage's address.
     contentType: sourceWriteTypeAdmitted({ contentTypes: null }, input.contentType) ? input.contentType : 'application/octet-stream',
     conflict: 'fail',
   });
+  const now = ctx.now();
+  // The platform ends every upload a week after its opening at the latest.
+  ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE started_at < ?', [new Date(Date.parse(now) - KEPT_MS).toISOString()]);
+  ctx.sql.exec(
+    'INSERT INTO drive_direct_uploads (session_id, folder_id, directory, name, restricted_above, minted_by, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [proof.sessionId, folder.id, folder.path, name, restrictedAbove(ctx, entity) ?? '', ctx.principal, now],
+  );
+  return proof;
 }
 
-/** The next step of an upload. The platform checks the key on its folder again, and that it is this person's. */
-export const continueDirectUpload = (step: Step) => async (ctx: OperationContext, input: { sessionId: string }) => ctx.sourceItems.continueUpload(input.sessionId, step);
+const KEPT_MS = 8 * 24 * 60 * 60_000;
+
+/** An upload under way, as its start left it. */
+export type DirectUpload = { session_id: string; folder_id: string; directory: string; name: string; restricted_above: string; minted_by: string };
+
+/**
+ * Why the folder an upload was started in is no longer where it was, said for the person, or null.
+ * Found by its id, never by a path.
+ */
+function folderMoved(ctx: OperationContext, upload: DirectUpload): string | null {
+  const folder = ctx.sql.query<{ path: string }>('SELECT path FROM drive_folders WHERE id = ?', [upload.folder_id])[0];
+  if (!folder) return 'The folder this file was going to is gone. Nothing was added: start the upload again in another folder.';
+  if (folder.path !== upload.directory) return 'The folder this file was going to was renamed or moved while the file was being sent. Nothing was added: start the upload again.';
+  return null;
+}
+
+/** Why its folder is seen by other people than at the start: made or no longer one only the owners see. */
+function seenByOthers(ctx: OperationContext, upload: DirectUpload): string | null {
+  return (restrictedAbove(ctx, folderRef(upload.folder_id)) ?? '') === upload.restricted_above ? null
+    : 'Who may see the folder changed while the file was being sent. Nothing was added: start the upload again.';
+}
+
+/** Why the folder an upload was started in no longer takes it, or null while it does. */
+export const folderNoLongerTakes = (ctx: OperationContext, upload: DirectUpload) => folderMoved(ctx, upload) ?? seenByOthers(ctx, upload);
+
+/**
+ * The next step of an upload. The platform checks the key on its folder again, and that it is this person's;
+ * the drive first finds the folder by its id and asks whether it still takes the file. Calling one off is
+ * always allowed.
+ */
+export const continueDirectUpload = (step: Step) => async (ctx: OperationContext, input: { sessionId: string }) => {
+  const upload = ctx.sql.query<DirectUpload>('SELECT * FROM drive_direct_uploads WHERE session_id = ?', [input.sessionId])[0];
+  if (step === 'abort') {
+    const proof = await ctx.sourceItems.continueUpload(input.sessionId, step);
+    ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE session_id = ?', [input.sessionId]);
+    return proof;
+  }
+  // Another person's, or none: the platform refuses it with the one answer it gives every such step.
+  if (upload && upload.minted_by === ctx.principal) {
+    const moved = folderMoved(ctx, upload);
+    if (moved) throw substratError('conflict', moved);
+    // The platform asks the key alone; the drive also asks who may see a restricted folder.
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(upload.folder_id)));
+    const seen = seenByOthers(ctx, upload);
+    if (seen) throw substratError('conflict', seen);
+  } else if (!upload) {
+    throw substratError('conflict', 'This upload can no longer go on. Start it again.');
+  }
+  const proof = await ctx.sourceItems.continueUpload(input.sessionId, step);
+  if (step === 'complete') ctx.sql.exec('UPDATE drive_direct_uploads SET finishing_at = ? WHERE session_id = ?', [ctx.now(), input.sessionId]);
+  return proof;
+};
 
 /** Which operation is asked for each step the upload route takes. */
 export const DIRECT_UPLOAD_STEPS = {
