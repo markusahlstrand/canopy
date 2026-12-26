@@ -24,7 +24,7 @@ type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean;
  *
  * The file lands in the folder the upload was started in, found by its id (`drive_direct_uploads`), and only
  * while that folder is where it was, seen by the same people: the upload completes into the folder as it is
- * at completion, never into whatever folder has the old path now. Only an upload the finish step let through
+ * at completion, found by its id, never by a path. Only an upload the finish step let through
  * lands; it then forgets the upload, so a second landing of it changes nothing.
  *
  * Null leaves it to the connector's next look at the folder, which lands it with an id of its own: where

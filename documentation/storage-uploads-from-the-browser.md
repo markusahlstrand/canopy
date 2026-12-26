@@ -120,8 +120,4 @@ MinIO needs no rule: it clears stale multipart uploads on its own (its `api stal
   or the person may no longer add files to it, the upload is refused at its next step and nothing is added.
   Canopy then tries to call off what arrived; where it can't (the connection drops, say), the lifecycle rule
   in section 3 clears it. Start the upload again where the file should go. Canopy puts a finished file in the
-  folder it was started in, found by that folder's id, never in another folder that has the old name.
-- **One short window stays open.** If the folder is renamed on the storage in the seconds between the
-  finish being let through and the storage completing the upload, the object is written at its old key.
-  Canopy does not put it anywhere then, but its next look at the bucket lists the object where that key now
-  is, as it does any object in the bucket: in a folder that has taken the old name, if there is one.
+  folder it was started in, found by that folder's id.

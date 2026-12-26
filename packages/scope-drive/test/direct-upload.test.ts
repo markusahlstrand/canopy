@@ -238,18 +238,17 @@ describe('the upload completes into the folder as it is at completion', () => {
     expect((await w.files(films)).map((f) => f.name)).toEqual(['Film.mp4']);
   });
 
-  it('leaves one finished before a rename to the sync, and the sync still places it by path: the window left open', async () => {
+  it('lands nothing at completion after the folder was renamed, and the sync then lists the object by its key', async () => {
     const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
     await w.step('complete', sessionId);
-    // Renamed, and a folder only the owners see made at the old place, after the finish was let through.
+    // The folder renamed, and another made at its old path, after the finish.
     await w.land('Films/', 'Movies', { kind: 'folder', size: null, contentType: null, previousPath: 'Films' });
     const vault = (await w.land('Films-again/', 'Films', { kind: 'folder', size: null, contentType: null })).entity!.entityId;
     w.restrict(vault);
-    // The platform's landing puts nothing anywhere.
+    // The platform's landing adds nothing.
     expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
     expect(await w.files(vault)).toEqual([]);
-    // The object is at its key in the bucket, which is now the other folder's: the connector's own pass lists
-    // it there, as any object at that key. The drive does not stop that (said in the PR).
+    // The connector's own pass lists the object by its key, as any object in the bucket.
     await w.land('Films/Film.mp4', 'Films/Film.mp4', { size: GiB, content: 'too-large' });
     expect((await w.files(vault)).map((f) => f.name)).toEqual(['Film.mp4']);
     expect(await w.files(films)).toEqual([]);

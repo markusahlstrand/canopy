@@ -10,7 +10,7 @@
  * the drive keeps the folder's id and where it was then (`drive_direct_uploads`), and every later step finds
  * the folder by that id again: it goes on only while the folder is there, at the same place, seen by the same
  * people, and the person may still add files to it. The finished file lands in that folder by its id
- * (`source-landing.ts`), never in whatever folder has the old path now.
+ * (`source-landing.ts`), never by a path.
  */
 import { substratError } from '@substrat-run/contracts';
 import { assertAllowed, sourceWriteTypeAdmitted, type OperationContext } from '@substrat-run/kernel';
