@@ -7,6 +7,7 @@ import {
   type SourceUploadSession,
   type SourceUploadSteps,
 } from '@substrat-run/app-client/source-upload';
+import { whoami } from '../../api';
 
 /**
  * A file too large to go through Canopy, sent from this browser straight to the space's own storage in
@@ -14,10 +15,11 @@ import {
  *
  * What has arrived stays at the storage for a day, so one that stops (the connection, a closed tab) goes on
  * where it was when the same file is chosen for the same folder again. What that takes is kept in this
- * browser and holds no secret.
+ * browser and holds no secret, under the person who started it: only they can go on with it, and another
+ * person signed in on the same browser never sees it, nor has it called off to make room.
  */
 export type LargeTarget = { space: string; folderId: string };
-type Kept = SourceUploadSession & LargeTarget & { at: number };
+type Kept = SourceUploadSession & LargeTarget & { person: string; at: number };
 
 const KEY = 'canopy:large-uploads';
 /** The platform ends an upload nobody has asked about for a day. */
@@ -40,11 +42,12 @@ function keep(all: Kept[]) {
 }
 const forget = (sessionId: string) => keep(kept().filter((one) => one.sessionId !== sessionId));
 
-/** Is part of this file at the storage already? */
-export function begun(to: LargeTarget, file: File): Kept | undefined {
+/** Is part of this file at the storage already, sent by this person? */
+export function begun(to: LargeTarget, person: string, file: File): Kept | undefined {
   const is = sourceUploadFingerprint(file);
   return kept().find(
-    (one) => one.space === to.space && one.folderId === to.folderId && one.file.name === is.name && one.file.size === is.size && one.file.lastModified === is.lastModified,
+    (one) =>
+      one.person === person && one.space === to.space && one.folderId === to.folderId && one.file.name === is.name && one.file.size === is.size && one.file.lastModified === is.lastModified,
   );
 }
 
@@ -63,8 +66,10 @@ function stepsOf({ space, folderId }: LargeTarget, said: { why?: string }): Sour
     said.why = undefined;
     if (!response.ok) {
       const problem = (await response.clone().json().catch(() => null)) as { detail?: unknown; reason?: unknown } | null;
-      // With a reason it is the platform's, whose detail is not for a person.
-      if (step === 'start' && !problem?.reason && response.status < 500 && ![401, 404, 429].includes(response.status) && typeof problem?.detail === 'string') said.why = problem.detail;
+      // With a reason it is the platform's, whose detail is not for a person. Canopy's own says why: at the start
+      // whatever it refused, later that the folder no longer takes the file (renamed, moved, gone, seen by others).
+      const own = step === 'start' ? response.status < 500 && ![401, 404, 429].includes(response.status) : response.status === 409;
+      if (own && !problem?.reason && typeof problem?.detail === 'string') said.why = problem.detail;
     }
     return readStepAnswer(response);
   };
@@ -121,22 +126,32 @@ export async function sendLarge(to: LargeTarget, file: File, { signal, onProgres
   const said: { why?: string } = {};
   const steps = stepsOf(to, said);
   const print = sourceUploadFingerprint(file);
+  // Who is signed in to this space. Not known: nothing is kept, so nothing can be another person's.
+  const person = (await whoami(to.space).catch(() => null))?.principal ?? null;
   const send = async (resume?: Kept) => {
     try {
       const done = await uploadSourceFile(file, steps, {
         signal,
         onProgress: ({ loaded }) => onProgress(loaded),
-        onSession: (session) => keep([...kept().filter((one) => one.sessionId !== session.sessionId), { ...session, ...to, at: Date.now() }]),
+        onSession: (session) => {
+          if (person) keep([...kept().filter((one) => one.sessionId !== session.sessionId), { ...session, ...to, person, at: Date.now() }]);
+        },
         ...(resume ? { resume } : {}),
       });
       forget(done.sessionId);
     } catch (error) {
-      if (error instanceof SourceUploadError && error.sessionId && !error.resumable) forget(error.sessionId);
+      if (error instanceof SourceUploadError && error.sessionId && (!error.resumable || said.why)) {
+        // Canopy refused to go on: what arrived is called off, so it does not wait at the storage for a week.
+        const why = said.why;
+        if (why) await abortSourceUpload(steps, error.sessionId).catch(() => undefined);
+        said.why = why;
+        forget(error.sessionId);
+      }
       throw error;
     }
   };
   const run = async () => {
-    const before = begun(to, file);
+    const before = person ? begun(to, person, file) : undefined;
     if (before) {
       try {
         return await send(before);
@@ -150,10 +165,10 @@ export async function sendLarge(to: LargeTarget, file: File, { signal, onProgres
     try {
       return await send();
     } catch (error) {
-      // A person has five open at the most, and one that was left counts for a day: the oldest makes room.
-      const oldest = kept().filter((one) => one.space === to.space).sort((a, b) => a.at - b.at)[0];
+      // A person has five open at the most, and one that was left counts for a day: their own oldest makes room.
+      const oldest = kept().filter((one) => one.space === to.space && one.person === person).sort((a, b) => a.at - b.at)[0];
       if (!(error instanceof SourceUploadError) || error.code !== 'rate_limited' || error.sessionId || !oldest) throw error;
-      const freed = await alone(lockOf(oldest, oldest.file), () => abortSourceUpload(steps, oldest.sessionId)).then(
+      const freed = await alone(lockOf(oldest, oldest.person, oldest.file), () => abortSourceUpload(steps, oldest.sessionId)).then(
         () => true,
         // On its way in another tab: it is not one that was left.
         () => false,
@@ -164,10 +179,10 @@ export async function sendLarge(to: LargeTarget, file: File, { signal, onProgres
     }
   };
   try {
-    await alone(lockOf(to, print), run);
+    await alone(lockOf(to, person, print), run);
   } catch (error) {
     if (error instanceof SentElsewhere) throw Object.assign(new Error('This file is already being sent in another tab.'), { said: 'This file is already being sent in another tab.' });
     throw Object.assign(error as Error, { said: said.why });
   }
 }
-const lockOf = (to: LargeTarget, file: { name: string; size: number }) => `canopy-upload:${to.space}:${to.folderId}:${file.size}:${file.name}`;
+const lockOf = (to: LargeTarget, person: string | null, file: { name: string; size: number }) => `canopy-upload:${person ?? ''}:${to.space}:${to.folderId}:${file.size}:${file.name}`;
