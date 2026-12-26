@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
-import { CalendarClock, ChevronDown, ChevronRight, CircleCheck, Pencil, Sunrise, Trash2 } from 'lucide-react';
+import { CalendarClock, ChevronRight, CircleCheck, PanelRight, Sunrise, Trash2 } from 'lucide-react';
 import '@substrat-run/elements/entity-table';
 import type { Column, SubEntityTable } from '@substrat-run/elements/entity-table';
-import { inStepOrder } from '@canopy/scope-drive/spec/model';
 import { addDays, dateAt, formatDay, today } from '../../schedule-dates';
 import { assigneeName } from '../../task-options';
 import { reads, useReads } from '../data';
 import { useMenuAt, type MenuItem } from '../menu';
 import { Confirm } from '../ui';
-import { Check, Editor, editOf, validation, type TaskEditor } from './index';
+import { useLocation } from '../route';
+import { Check } from './index';
+import { openTask, readTask, taskKey } from './open';
 import type { Task, TaskSpace } from './model';
 import { run } from './actions';
 import { sortRows, useCells, useLoadedRows, useNarrow } from './loaded-table';
@@ -28,7 +28,7 @@ function itemsFor({ s, t }: TaskTableRow): MenuItem[] {
   const off = !s.writable || s.pending.has(t.id);
   const done = t.status === 'completed';
   return [
-    { value: 'open', label: 'Open', icon: <Pencil {...icon} />, disabled: s.pending.has(t.id) },
+    { value: 'open', label: 'Open', icon: <PanelRight {...icon} />, disabled: !!s.pending.get(t.id)?.create },
     { value: 'done', label: done ? 'Mark as not done' : 'Mark as done', icon: <CircleCheck {...icon} />, disabled: off },
     ...(done
       ? []
@@ -44,18 +44,15 @@ const keyOf = (r: TaskTableRow) => r.s.site.slug + ':' + r.t.id;
 /**
  * Tasks as a dense `<sub-entity-table>`: done, title, list or project, who, due and space.
  * The rows are already loaded, so the source sorts them in memory. React draws the done box and
- * the title through the table's `mount` cells and the open task's editor through `detail`, so
- * optimistic saves and the inline editor work as they did. Columns a narrow table drops come back
- * as a short line under the title.
+ * the title through the table's `mount` cells, so optimistic saves show at once. A task opens beside
+ * the page (`panel.tsx`). Columns a narrow table drops come back as a short line under the title.
  */
 export function TaskTable({
   rows: given,
-  editor,
   label,
   hide = [],
 }: {
   rows: TaskTableRow[];
-  editor: TaskEditor;
   label: string;
   hide?: Key[];
 }) {
@@ -90,7 +87,6 @@ export function TaskTable({
   };
 
   const { mount, draw } = useCells<Row, Key>();
-  const [detail, setDetail] = useState<{ cell: HTMLElement; key: string } | null>(null);
   const columns = useMemo<Column<Row, Sort>[]>(() => {
     const all: Column<Row, Sort>[] = [
       { key: 'done', label: 'Done', value: (r) => r.t.status, width: '2.75rem', mount: mount('done') },
@@ -111,10 +107,6 @@ export function TaskTable({
     el.pageSize = 1000;
     el.columns = columns;
     el.actions = [];
-    el.detail = (cell, row) => {
-      setDetail({ cell, key: keyOf(row) });
-      return { update: (next) => setDetail({ cell, key: keyOf(next) }), unmount: () => setDetail(null) };
-    };
   }, [columns]);
 
   // A changed set of rows (added, done, moved to another section) or changed text in a plain column.
@@ -142,7 +134,7 @@ export function TaskTable({
     onSelect(value) {
       const { s, t } = row;
       if (value === 'open') {
-        if (editor.close()) editor.setEdit(editOf(s, t));
+        openTask(s.site.slug, t.id);
       } else if (value === 'done') s.edit(t, { status: t.status === 'completed' ? 'needs-action' : 'completed' });
       else if (value === 'delete') remove(row);
       else s.edit(t, { due: value === 'tomorrow' ? addDays(today(), 1) : nextWeek(today()) });
@@ -154,8 +146,6 @@ export function TaskTable({
     const el = table.current!;
     const open = (event: Event) => {
       const { row, originalEvent } = (event as CustomEvent<{ row: Row; originalEvent: MouseEvent }>).detail;
-      // The open task's own fields keep the browser's menu.
-      if (originalEvent.composedPath().some((n) => n instanceof Element && n.matches('input, textarea, .editor'))) return;
       const title = originalEvent.composedPath().find((n) => n instanceof HTMLElement && n.classList.contains('open-task'));
       asked.current.open({ clientX: originalEvent.clientX, clientY: originalEvent.clientY, preventDefault: () => event.preventDefault() }, row, (title as HTMLElement) ?? null);
     };
@@ -163,12 +153,8 @@ export function TaskTable({
     return () => el.removeEventListener('sub-row-contextmenu', open);
   }, []);
 
-  const active = editor.active;
-  const open = rows.find((r) => active && !active.refusal && active.space === r.s && active.original.id === r.t.id);
-  const expanded = open ? keyOf(open) : null;
-  useEffect(() => {
-    if (table.current) table.current.expanded = expanded;
-  }, [expanded]);
+  const shown = readTask(useLocation().query);
+  const open = shown && taskKey(shown);
 
   return (
     <>
@@ -184,7 +170,7 @@ export function TaskTable({
         return column === 'done' ? (
           <Check space={row.s} task={row.t} />
         ) : (
-          <Title row={row} editor={editor} open={key === expanded} where={names.current.where(row)} who={names.current.who(row)} />
+          <Title row={row} open={key === open} where={names.current.where(row)} who={names.current.who(row)} />
         );
       })}
       {menu.drawn}
@@ -201,54 +187,32 @@ export function TaskTable({
           {removing.t.title} · {removing.s.site.name}
         </Confirm>
       )}
-      {detail &&
-        open &&
-        detail.key === expanded &&
-        createPortal(<Editor edit={active!} steps={inStepOrder(open.steps)} editor={editor} />, detail.cell)}
     </>
   );
 }
 
-function Title(props: { row: TaskTableRow; editor: TaskEditor; open: boolean; where: string; who: string }) {
-  const { row, editor, open, where, who } = props;
+function Title({ row, open, where, who }: { row: TaskTableRow; open: boolean; where: string; who: string }) {
   const { s: space, t: task, steps, show } = row;
-  const pending = space.pending.get(task.id);
-  const recoverable = pending && validation(pending) && pending.update?.title !== undefined;
   const done = steps.filter((t) => t.status === 'completed').length;
-  const extra = [show, steps.length ? done + '/' + steps.length + ' steps' : ''].filter(Boolean).join(' · ');
+  const extra = [show, steps.length ? done + '/' + steps.length + (steps.length === 1 ? ' subtask' : ' subtasks') : ''].filter(Boolean).join(' · ');
   // What a phone's table leaves out, said under the title instead.
   const meta = [space.site.name, task.due && formatDay(task.due), where, who].filter(Boolean).join(' · ');
-  const button = useRef<HTMLButtonElement>(null);
-  const reveal = open && !!editor.active?.reveal;
-  useEffect(() => {
-    if (!reveal) return;
-    button.current!.focus({ preventScroll: true });
-    button.current!.scrollIntoView({ block: 'center' });
-    // Done once, so the next link to this task does it again, and a row that is redrawn does not.
-    editor.setEdit((edit) => edit && { ...edit, reveal: false });
-  }, [reveal]);
   return (
     <button
-      ref={button}
       type="button"
       className="open-task"
-      aria-expanded={open}
-      disabled={!!pending && !recoverable}
-      onClick={() => {
-        if (recoverable) {
-          editor.recover(space, pending);
-          return;
-        }
-        if (editor.close() && !open)
-          editor.setEdit(editOf(space, task));
-      }}
+      aria-current={open || undefined}
+      data-task-link={taskKey({ space: space.site.slug, taskId: task.id })}
+      // One that is not made yet has no id to open it by.
+      disabled={!!space.pending.get(task.id)?.create}
+      onClick={() => openTask(space.site.slug, task.id)}
     >
       <span className="title">
         {task.title}
         {extra && <small className="extra"> · {extra}</small>}
         <small className="task-meta">{meta}</small>
       </span>
-      {open ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
+      <ChevronRight size={15} aria-hidden />
     </button>
   );
 }

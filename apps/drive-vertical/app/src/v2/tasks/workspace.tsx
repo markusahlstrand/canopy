@@ -19,7 +19,6 @@ import { useRoute, navigate } from '../route';
 import { useLeaveWarning } from '../unsaved';
 import { ReadError, Loading, Pending, Empty } from '../ui';
 import { Defaults, Manage, Select, typeOptions, run, value } from './actions';
-import { type TaskEditor } from './index';
 import { TaskTable, type TaskColumn } from './table';
 import type { TaskSpace } from './model';
 import { Log } from './work';
@@ -46,19 +45,17 @@ export function Tabs() {
     </nav>
   );
 }
-type Context = { s: TaskSpace; editor: TaskEditor; day: string };
+type Context = { s: TaskSpace; day: string };
 function link(mode: string, s: TaskSpace, id: string) {
   return '/tasks/' + mode + '?' + new URLSearchParams({ space: s.site.slug, id });
 }
 export function Workspace({
   visible,
   filter,
-  editor,
   day,
 }: {
   visible: TaskSpace[];
   filter?: string;
-  editor: TaskEditor;
   day: string;
 }) {
   const { path, query } = useRoute();
@@ -80,7 +77,7 @@ export function Workspace({
       {!all.length && <Empty>No spaces in this view.</Empty>}
       {together && !!all.length && <ProjectList spaces={all} filter={slug ? undefined : filter} one={!!slug} label={label} />}
       {!together && spaces.map((s) => {
-        const context = { s, editor, day };
+        const context = { s, day };
         const list = s.lists.find((l) => l.id === id);
         return (
           <section key={s.site.slug + mode + (id ?? '')}>
@@ -140,7 +137,6 @@ export function Workspace({
 }
 function Rows({
   s,
-  editor,
   rows,
   label,
   steps = [],
@@ -157,7 +153,6 @@ function Rows({
   ];
   return (
     <TaskTable
-      editor={editor}
       label={label}
       hide={hide}
       rows={rows.map((t) => {
@@ -278,7 +273,7 @@ function Collection(props: Context & { list?: TaskList; project?: Project; board
                 )
               )}
               {board ? (
-                <Board {...props} items={items} steps={steps} />
+                <Board {...props} items={items} />
               ) : (
                 <>
                   <Rows {...props} label={list?.name ?? project?.name ?? 'Tasks'} rows={showDone ? filtered : open} steps={steps} />

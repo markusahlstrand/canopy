@@ -2,25 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import { html } from 'lit';
 import '@substrat-run/elements/kanban';
 import type { SubKanban } from '@substrat-run/elements/kanban';
-import { inStepOrder, taskSection } from '@canopy/scope-drive/spec/model';
+import { taskSection } from '@canopy/scope-drive/spec/model';
 import type { Task } from '../../api';
 import { formatDay } from '../../schedule-dates';
 import { BOARD_COLUMNS, boardColumn, recentlyDone } from '../../task-options';
-import { SidePanel } from '../ui';
-import { Editor, type TaskEditor } from './index';
+import { openTask } from './open';
 import type { TaskSpace } from './model';
 
 export function Board({
   s,
   items,
-  steps,
-  editor,
   day,
 }: {
   s: TaskSpace;
   items: Task[];
-  steps: Task[];
-  editor: TaskEditor;
   day: string;
 }) {
   const ref = useRef<SubKanban<Task>>(null);
@@ -45,19 +40,11 @@ export function Board({
     const el = ref.current!;
     const open = (e: Event) => {
       const task = (e as CustomEvent<{ card: Task }>).detail.card;
-      if (!s.pending.has(task.id) && editor.close())
-        editor.setEdit({
-          space: s,
-          original: task,
-          title: task.title,
-          notes: task.notes,
-          due: task.due ?? '',
-          step: '',
-        });
+      if (!s.pending.get(task.id)?.create) openTask(s.site.slug, task.id);
     };
     el.addEventListener('sub-card-open', open);
     return () => el.removeEventListener('sub-card-open', open);
-  }, [editor, s]);
+  }, [s]);
   useEffect(() => {
     ref.current!.cards = items
       .filter((t) => (later || !waiting.includes(t)) && (older || !old.includes(t)))
@@ -66,7 +53,6 @@ export function Board({
         return change?.update && !change.error ? { ...t, ...change.update } : t;
       });
   }, [items, later, older, s]);
-  const edit = editor.active;
   return (
     <>
       <div className="tools">
@@ -82,15 +68,6 @@ export function Board({
         )}
       </div>
       <sub-kanban ref={ref} label={s.site.name + ' tasks'} sortable="false" />
-      {edit?.space === s && !edit.refusal && (
-        <SidePanel title={edit.original.title} onClose={editor.close}>
-          <Editor
-            edit={edit}
-            editor={editor}
-            steps={inStepOrder(steps.filter((t) => t.parentId === edit.original.id))}
-          />
-        </SidePanel>
-      )}
     </>
   );
 }
