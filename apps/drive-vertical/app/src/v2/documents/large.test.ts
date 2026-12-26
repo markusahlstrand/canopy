@@ -3,7 +3,7 @@ import { sourceUploadFingerprint } from '@substrat-run/app-client/source-upload'
 
 const signedIn = vi.hoisted(() => ({ principal: 'person-b' as string | null }));
 vi.mock('../../api', () => ({ whoami: async () => ({ principal: signedIn.principal }) }));
-const { sendLarge } = await import('./large');
+const { largeFailure, sendLarge } = await import('./large');
 
 const KEY = 'canopy:large-uploads';
 const to = { space: 'films', folderId: 'f1' };
@@ -71,4 +71,22 @@ test('keeps nothing where it is not known who is signed in', async () => {
   answers.start = [problem(409, { code: 'conflict', detail: 'Stop here.' })];
   await send();
   expect(asked.map((a) => a.step)).toEqual(['start']);
+});
+
+test('calls off and forgets an upload the person may no longer add to the folder of, and says so', async () => {
+  store.set(KEY, JSON.stringify([keptOne('person-b', 'mine', Date.now())]));
+  answers.status = [problem(403, { code: 'forbidden', detail: 'denied: drive:write' })];
+  answers.abort = [new Response(JSON.stringify({ ok: true }), { status: 200 })];
+  const failed = await sendLarge(to, file, { signal: new AbortController().signal, onProgress: () => {} }).then(() => null, (error: unknown) => error);
+  expect(largeFailure(failed, (failed as { said?: string }).said)).toEqual({ why: 'You may not add files here.', final: true });
+  expect(asked.map((a) => a.step)).toEqual(['status', 'abort']);
+  expect(JSON.parse(store.get(KEY)!)).toEqual([]);
+});
+
+test('a cancel while it is asked who is signed in ends the upload as cancelled, and asks nothing more', async () => {
+  const calls = new AbortController();
+  calls.abort();
+  const failed = await sendLarge(to, file, { signal: calls.signal, onProgress: () => {} }).then(() => null, (error: unknown) => error);
+  expect(failed).toMatchObject({ kind: 'cancelled' });
+  expect(asked).toEqual([]);
 });

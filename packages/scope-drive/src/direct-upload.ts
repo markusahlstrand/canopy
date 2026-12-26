@@ -108,8 +108,8 @@ export const continueDirectUpload = (step: Step) => async (ctx: OperationContext
     ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE session_id = ?', [input.sessionId]);
     return proof;
   }
-  // One started before the drive kept uploads, or ended and forgotten: it starts again.
-  if (!upload) throw substratError('conflict', 'This upload can no longer go on. Start it again.');
+  // Landed already (an answer lost on the way back), called off, ended, or begun before the drive kept uploads.
+  if (!upload) throw substratError('conflict', 'This upload can no longer go on: it was finished, called off or ended. If the file is not in the folder, start it again.');
   const moved = folderMoved(ctx, upload);
   if (moved) throw substratError('conflict', moved);
   // The platform asks the key alone; the drive also asks who may see a restricted folder.

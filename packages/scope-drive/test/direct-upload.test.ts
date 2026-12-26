@@ -258,7 +258,7 @@ describe('the upload completes into the folder as it is at completion', () => {
   it('starts again one begun before the drive kept uploads, and lands nothing for it but what the sync finds', async () => {
     const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
     w.db().prepare('DELETE FROM drive_direct_uploads WHERE session_id = ?').run(sessionId);
-    await expect(w.step('parts', sessionId)).rejects.toThrow('can no longer go on. Start it again');
+    await expect(w.step('parts', sessionId)).rejects.toThrow('If the file is not in the folder, start it again');
     await expect(w.step('complete', sessionId)).rejects.toThrow('can no longer go on');
     expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
     expect(await w.files(films)).toEqual([]);

@@ -56,7 +56,11 @@ that address. The browser only sends `PUT` requests there, and reads each part's
 ]
 ```
 
-With AWS: `aws s3api put-bucket-cors --bucket BUCKET --cors-configuration '{"CORSRules": [ …the rule above… ]}'`.
+Setting CORS replaces the bucket's whole CORS configuration. If the bucket already has rules (another
+application may use them), read them first (`aws s3api get-bucket-cors --bucket BUCKET`) and add this rule
+to them, then set them all together.
+
+With AWS: `aws s3api put-bucket-cors --bucket BUCKET --cors-configuration '{"CORSRules": [ …the existing rules, and the rule above… ]}'`.
 With MinIO: `mc cors set ALIAS/BUCKET cors.xml` (the same rule as XML).
 
 Without this rule every part is refused by the browser, and Canopy says the connection to the storage
@@ -81,6 +85,10 @@ with for a day; after 7 days, let the bucket clear it, uploads that were called 
   ]
 }
 ```
+
+Setting the lifecycle configuration replaces all of it. If the bucket already has rules (expiry or
+transitions), read them first (`aws s3api get-bucket-lifecycle-configuration --bucket BUCKET`) and add this
+rule to their `Rules`, then set them all together.
 
 With AWS: `aws s3api put-bucket-lifecycle-configuration --bucket BUCKET --lifecycle-configuration file://lifecycle.json`.
 MinIO needs no rule: it clears stale multipart uploads on its own (its `api stale_uploads_expiry`,
@@ -109,6 +117,11 @@ MinIO needs no rule: it clears stale multipart uploads on its own (its `api stal
   asked again just before the upload is finished.
 - **Into the folder as it is at completion.** If the folder is renamed, moved or deleted while the file is
   being sent, or who may see it changes (it becomes, or stops being, a folder only the space's owners see),
-  or the person may no longer add files to it, the upload is refused at its next step, nothing is added, and
-  what arrived is called off. Start the upload again where the file should go. A finished file is put in
-  the folder it was started in, found by that folder's id, never in another folder that has the old name.
+  or the person may no longer add files to it, the upload is refused at its next step and nothing is added.
+  Canopy then tries to call off what arrived; where it can't (the connection drops, say), the lifecycle rule
+  in section 3 clears it. Start the upload again where the file should go. Canopy puts a finished file in the
+  folder it was started in, found by that folder's id, never in another folder that has the old name.
+- **One short window stays open.** If the folder is renamed on the storage in the seconds between the
+  finish being let through and the storage completing the upload, the object is written at its old key.
+  Canopy does not put it anywhere then, but its next look at the bucket lists the object where that key now
+  is, as it does any object in the bucket: in a folder that has taken the old name, if there is one.
