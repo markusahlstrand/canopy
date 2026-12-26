@@ -28,8 +28,8 @@
   },
   "dependencies": {
     "@substrat-run/contracts": "^0.291.0",
-    "@substrat-run/kernel": "^0.302.0",
-    "@substrat-run/vertical-host": "^0.302.0",
+    "@substrat-run/kernel": "^0.303.0",
+    "@substrat-run/vertical-host": "^0.303.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
