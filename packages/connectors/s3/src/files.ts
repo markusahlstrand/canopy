@@ -46,7 +46,7 @@ import { z } from 'zod';
 import {
   errorCodeOf,
   FILE_SOURCE_MAX_FILE_BYTES,
-  fileSourceChange,
+  fileSourceChange, fileSourceRoot,
   fileSourceUpsertAnswer,
   fileSourceWriteRequest,
   isScopeGateRefusal,
@@ -341,7 +341,13 @@ export async function bindS3Context(ctx: ScopedConnectionContext, options: S3Opt
   await clientFor(ctx.fetch, secret, options).list({ prefix, maxKeys: 1 });
   // `canUpload`: the drive gates uploads on it (a3doc's role may forbid them). S3 has no such role
   // to read; a key without write access is refused per write instead.
-  return { folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, account: s3Account(secret), ...(backup ? { backup } : {}) };
+  // `fileSourceRoot`: what the platform holds every link it signs to. A folder name it does not take in a
+  // link leaves the root out, and then only what goes past Canopy is refused.
+  const root = fileSourceRoot.safeParse({ bucket: secret.bucket, prefix: prefix.replace(/\/$/, '') });
+  return {
+    folder: prefix.replace(/\/$/, ''), prefix, canUpload: true, account: s3Account(secret), ...(backup ? { backup } : {}),
+    ...(root.success ? { fileSourceRoot: root.data } : {}),
+  };
 }
 
 export function prefixOf(ctx: ScopedConnectionContext): string {

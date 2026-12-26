@@ -81,7 +81,7 @@ import {
 } from '@substrat-run/adapter-cloudflare';
 import type { DurableObjectNamespace, DurableObjectStub } from '@cloudflare/workers-types';
 import { ulid, type FetchLike, type ScopeStub } from '@substrat-run/kernel';
-import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
+import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, mountSourceUpload, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
 import {
   AuthConfigError,
   IdentityDO as PlatformIdentityDO,
@@ -113,7 +113,7 @@ import { mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } 
 import { mountFileContent, type FileContentRecord } from './file-content.js';
 import { mountTextContent, type TextContentRecord } from './text-content.js';
 import { INVITABLE_ROLE_KEYS, MODULES, OWNER_ROLE_KEY, ROLES } from './provision.js';
-import { driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
+import { DIRECT_UPLOAD_STEPS, driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
 
 
 /**
@@ -1085,6 +1085,25 @@ mountSource(app, async (c) => {
 }, {
   folderRefreshMs: (c) => Number(c.env.SOURCE_FOLDER_REFRESH_MS) || undefined,
   checksFolders: (provider) => hasFolderChecks(connectors.definition(provider)),
+});
+/**
+ * A large file goes from the browser straight to the space's own storage: these five steps are
+ * the platform's, asked for here as the person who is signed in, and no byte of the file comes this way.
+ */
+mountSourceUpload(app, {
+  path: '/api/source/upload/:step',
+  person: async (c) => {
+    const principal = await principalFor(c.env, c.req.raw);
+    if (!principal) return null;
+    const node = await nodeFor(c.req.raw, c.env);
+    const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
+    return { tenantId: node.tenantId, scopeId: node.scopeId, sessionId: principal, invoke: (operation, input) => scope.invoke(operation, input) };
+  },
+  access: (c) => {
+    if (!c.env.CONTROL_PLANE_URL) throw new HTTPException(503, { message: 'Sending a file straight to your storage needs the hosted platform.' });
+    return { controlPlaneUrl: c.env.CONTROL_PLANE_URL };
+  },
+  operations: DIRECT_UPLOAD_STEPS,
 });
 /**
  * A person's inbox for their GitHub and Slack conversations (`message-routes.ts`). Reads go to it

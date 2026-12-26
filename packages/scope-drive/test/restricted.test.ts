@@ -399,6 +399,7 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/create-folder': (t) => [{ parentId: t.year, name: 'probe' }],
   'drive/ensure-folder-path': (t) => [{ parentId: t.bank, path: 'probe' }, { parentId: ROOT_FOLDER_ID, path: 'Bank/Statements2026/probe' }],
   'drive/ensure-file': (t) => [{ folderId: t.year, name: 'probe.txt' }],
+  'drive/start-direct-upload': (t) => [{ folderId: t.year, name: 'probe.mp4', size: 1, contentType: 'video/mp4' }],
   'drive/rename-folder': (t) => [{ folderId: t.bank, name: 'probe' }, { folderId: t.year, name: 'probe' }],
   'drive/move-folder': (t) => [{ folderId: t.bank, parentId: t.home }, { folderId: t.bank, parentId: ROOT_FOLDER_ID }, { folderId: t.year, parentId: t.home }, { folderId: t.home, parentId: t.year }],
   'drive/delete-folder': (t) => [{ folderId: t.bank, confirm: 'delete-for-good' }, { folderId: t.year, confirm: 'delete-for-good' }],
@@ -472,6 +473,8 @@ const NOT_PROBED: Partial<Record<Op, string>> = Object.fromEntries([
     .map((op) => [op, 'a connector\'s or the mail route\'s own key (drive:land-source, drive:land-messages, drive:receive-mail), never held by a person']),
   ...['get-source', 'source-access', 'record-source', 'clear-source', 'disconnect-source', 'start-connect', 'advance-connects', 'answer-connect-code', 'cancel-connect']
     .map((op) => [op, 'the storage connection: account and settings, no drive folder or file']),
+  ...['direct-upload-parts', 'direct-upload-status', 'finish-direct-upload', 'abort-direct-upload']
+    .map((op) => [op, 'the later steps of an upload the caller started: named by its session, and answering a proof that names no file']),
   ...['mail-access', 'change-mail-address'].map((op) => [op, 'the space\'s mail address, owners only']),
   ...['delete-flow', 'legacy-flows', 'record-model-usage', 'release-model-usage']
     .map((op) => [op, 'flows and model usage: owners only (drive:manage), and every owner sees every restricted folder']),
@@ -565,6 +568,7 @@ describe('every operation, aimed at a restricted folder', () => {
       await denied(who, 'drive/send-s3-file', { fileId: bankFile.id });
       await denied(who, 'drive/retry-source-send', { fileId: bankFile.id });
       await denied(who, 'drive/request-s3-change', { folderId: year.id, request: { op: 'mkdir', path: 'Bank/Statements2026/Other' } });
+      await denied(who, 'drive/start-direct-upload', { folderId: year.id, name: 'Probe.mp4', size: 1, contentType: 'video/mp4' });
       await denied(who, 'drive/answer-source-change', { changeId: change!.id, answer: 'dismiss' });
     }
 

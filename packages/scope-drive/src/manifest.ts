@@ -10,6 +10,7 @@ import {
   manifestOperations,
   moduleManifest,
   permissionKey,
+  SOURCE_UPLOAD_MAX_BYTES,
 } from '@substrat-run/contracts';
 import { driveEntities, driveOperations } from '../spec/model.js';
 
@@ -113,6 +114,9 @@ export const driveManifest = moduleManifest.parse({
     // The platform's inbound mail (substrat#2611): an address per space, asked for from settings.
     { provider: 'mail-in', operation: 'drive/receive-mail', permission: 'drive:receive-mail' },
   ],
+  // A large file goes from a person's browser to the space's own storage (`direct-upload.ts`), for whoever
+  // may add files to the folder it is put in. Each space's binding must allow it as well, in the platform.
+  sourceWrites: [{ provider: 'canopy.s3', permission: 'drive:write', entityType: 'folder', maxBytes: SOURCE_UPLOAD_MAX_BYTES }],
   // A vertical may declare only its bare slug (substrat#2388); the key matches `substrat.slug`.
   entitlementKey: 'drive-vertical',
 });

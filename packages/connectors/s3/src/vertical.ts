@@ -2,6 +2,7 @@ import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors
 import { S3_CONNECTOR } from './declaration.js';
 import { probeS3Secret } from './connection.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
+import { S3_DIRECT_UPLOAD, sampleS3Item, signS3Read } from './direct.js';
 import { bindS3Context, checkS3FoldersContext, syncS3Context, S3_FILES_EVENT, S3_ITEMS_EVENT, type S3FolderCheck, type S3SyncConfig } from './files.js';
 import { dispatchS3Context } from './items.js';
 
@@ -28,6 +29,10 @@ export function s3ConnectorDefinition(config: S3SyncConfig): ConnectorDefinition
       // D-81: SigV4 signs with this key locally; the key itself is never sent anywhere.
       { key: 'secretAccessKey', label: 'Secret access key', secret: true, sentTo: { hosts: [] } },
       { key: 'region', label: 'Region', secret: false, placeholder: 'us-east-1 (auto for R2)', optional: true },
+      // A key pair of its own, which the platform alone signs with: Canopy's code is never handed it. Without
+      // one, files over Canopy's own limit can't be uploaded and all else works.
+      { key: 'uploadAccessKeyId', label: 'Access key ID for large uploads', secret: true, optional: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' }, placeholder: 'Only for files over 25 MB' },
+      { key: 'uploadSecretAccessKey', label: 'Secret access key for large uploads', secret: true, optional: true, sentTo: { hosts: [] }, injectAs: { as: 'sigv4' }, placeholder: 'Only for files over 25 MB' },
     ],
     // Attachments use the drive's ordinary write permission; landing itself is granted by the binding.
     grants: ['drive:write'],
@@ -41,6 +46,15 @@ export function s3ConnectorDefinition(config: S3SyncConfig): ConnectorDefinition
     },
     // Answers `{ more }` when the request has to be delivered again: the app's wrapper reads it.
     dispatch: (ctx, event) => dispatchS3Context(ctx, event, config) as Promise<unknown> as Promise<void>,
+    // A browser sends a large file to the storage itself, over links the platform signs (`direct.ts`).
+    presign: {
+      scheme: 's3-sigv4',
+      urlStyle: 'path',
+      signing: { accessKeyId: 'uploadAccessKeyId', secretAccessKey: 'uploadSecretAccessKey', region: 'region' },
+      sign: (ctx, request) => signS3Read(ctx, request, config),
+      sample: (ctx) => sampleS3Item(ctx, config),
+    },
+    upload: S3_DIRECT_UPLOAD,
   };
 }
 
