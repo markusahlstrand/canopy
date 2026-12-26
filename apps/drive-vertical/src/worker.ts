@@ -1,4 +1,4 @@
-import { errorCodeOf } from '@substrat-run/contracts';
+import { errorCodeOf, substratError } from '@substrat-run/contracts';
 import { connectors } from './connectors.js';
 import { hasFolderChecks } from './folder-checks.js';
 import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';
@@ -8,6 +8,7 @@ import { claimSafeInvite, claimSafeInviteByCapability, unbindProtectedPrincipal,
 import { mountInviteSite } from './invite-site-route.js';
 import { mountSpaceSettings, mountSpaceViews } from './space-settings-routes.js';
 import { mountSource, type DriveSource } from './source-routes.js';
+import { switchAwareFetch } from './source-upload-switch.js';
 import { mountMessages } from './message-routes.js';
 import { mountMail } from './mail-routes.js';
 import { spaceSettingsSchema, parseSpaceSettings, provisionSpaceSettings, type SpaceSettings } from './space-settings.js';
@@ -1138,9 +1139,11 @@ mountSourceUpload(app, {
     const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
     return { tenantId: node.tenantId, scopeId: node.scopeId, sessionId: principal, invoke: (operation, input) => scope.invoke(operation, input) };
   },
+  // Not offered without the platform, nor while its switch is off: both read as `not_found`, which the browser
+  // says is not switched on yet (`source-upload-switch.ts`).
   access: (c) => {
-    if (!c.env.CONTROL_PLANE_URL) throw new HTTPException(503, { message: 'Sending a file straight to your storage needs the hosted platform.' });
-    return { controlPlaneUrl: c.env.CONTROL_PLANE_URL };
+    if (!c.env.CONTROL_PLANE_URL) throw substratError('not_found', 'Sending a file straight to your storage needs the hosted platform.');
+    return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, fetchImpl: switchAwareFetch() };
   },
   operations: DIRECT_UPLOAD_STEPS,
 });

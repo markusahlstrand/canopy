@@ -68,3 +68,12 @@ it('offers one file of the bound folder to try a link on, never a folder or anot
   w.s3.put('media/Films/b.mp4', 'bytes');
   expect(await w.def.presign!.sample(w.ctx)).toBe('Films/b.mp4');
 });
+
+it('looks past a first page of folder markers and empty files for one to try', async () => {
+  const w = world();
+  await w.bind('media');
+  for (let i = 0; i < 45; i++) w.s3.put(`media/A${String(i).padStart(2, '0')}/`, '');
+  w.s3.put('media/B/empty.txt', '');
+  w.s3.put('media/Z/c.mp4', 'bytes');
+  expect(await w.def.presign!.sample(w.ctx)).toBe('Z/c.mp4');
+});

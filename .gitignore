@@ -23,3 +23,6 @@ coverage/
 /playwright-report/
 /test-results/
 node-compile-cache/
+
+# Orchestrator session files (local only, never committed)
+.ao/

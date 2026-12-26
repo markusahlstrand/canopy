@@ -842,4 +842,32 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
   CREATE INDEX drive_folders_restricted ON drive_folders (path) WHERE restricted = 1;` },
   /** The address of an article's picture, as its feed gives it. The picture is never copied. Additive. */
   { version: '0045', sql: 'ALTER TABLE drive_message_threads ADD COLUMN image TEXT;' },
+  /**
+   * A large upload under way (`src/direct-upload.ts`). Every later step finds its folder by id and goes on
+   * only while it is still there, at the same place, seen by the same people; the finished file lands in it
+   * by its id, never by a path.
+   *
+   * - `session_id`: the platform's session, which each later step names.
+   * - `folder_id`: the folder it was started in, found again by every step and by the landing.
+   * - `directory`, `name`: where the storage key was fixed at the start. The folder must still be at
+   *   `directory`; the landing, which carries no session, is matched by the two.
+   * - `restricted_above`: the restricted folder at or above it at the start, or ''. Restricted folders do
+   *   not nest, so a change of this id is a change of who may see the folder.
+   * - `started_at`: for clearing; `finishing_at`: set by the finish step, as only a finished upload lands.
+   *
+   * No person: the platform lets only the one who started an upload go on with it. A row goes when its
+   * upload lands or is called off, and 8 days after its start at the next start or landing in the space
+   * (the platform ends every upload within 7). Additive: an older worker never reads it.
+   */
+  { version: '0046', sql: `CREATE TABLE drive_direct_uploads (
+    session_id TEXT PRIMARY KEY NOT NULL,
+    folder_id TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    name TEXT NOT NULL,
+    restricted_above TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    finishing_at TEXT
+  );
+  CREATE INDEX drive_direct_uploads_target ON drive_direct_uploads (directory, name);
+  CREATE INDEX drive_direct_uploads_started ON drive_direct_uploads (started_at);` },
 ];
