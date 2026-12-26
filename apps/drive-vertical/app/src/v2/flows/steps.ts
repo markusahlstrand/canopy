@@ -84,7 +84,7 @@ export function starter(graph: FlowGraph): FlowGraph {
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 /** A check as its question. What v1 calls a label is a tag here. */
-export const asks = (condition: FlowCondition, names: Pick<Names, 'category'>) =>
+export const asks = (condition: FlowCondition, names: Pick<Names, 'category' | 'folder' | 'missing'>) =>
   condition.field === 'label' ? (condition.value.trim() ? `Is it tagged ‘${condition.value.trim()}’?` : 'Is it tagged…?') : describeCondition(condition, names);
 export function says(node: FlowNode, names: Names): string {
   if (node.type === 'label') return node.value.trim() ? `Add the tag ‘${node.value.trim()}’` : 'Add a tag…';

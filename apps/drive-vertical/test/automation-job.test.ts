@@ -467,6 +467,68 @@ describe('filing by the folders a document came from', () => {
   });
 });
 
+describe('a folder chosen by id', () => {
+  const inFolder = (folderId: string, on: 'yes' | 'no' = 'yes'): FlowGraph => ({
+    versions: 'first',
+    nodes: [
+      { id: 't', type: 'trigger', on: 'arrived', spaces: ['qonto', 'elsewhere'] },
+      { id: 'in', type: 'check', condition: { field: 'in-folder', space: 'qonto', folderId, below: true } },
+      { id: 'mark', type: 'label', value: 'seen' },
+    ],
+    edges: [{ from: 't', to: 'in', branch: 'next' }, { from: 'in', to: 'mark', branch: on }],
+  });
+  const labelled = async (flowId: string, s = source) => (await deliveries(s, flowId)).filter((d) => d.state === 'done').map((d) => d.fileName).sort();
+
+  it('keeps acting when the folder is renamed, moved, or below one that is renamed, where a path stops', async () => {
+    const stub = await scopeOf(source);
+    const top = await folder(source, 'Papers'), papers = await folder(source, 'Bank papers', top), year = await folder(source, '2027', papers), away = await folder(source, 'Away');
+    const byId = saveGraph('By id', inFolder(papers));
+    const byPath = saveFlow(source, 'By path', { trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'folder', op: 'under', path: 'Papers/Bank papers' }], actions: [{ type: 'label', value: 'path' }] });
+
+    await upload(source, year, 'one.txt', '1');
+    await settle(source);
+    expect([await labelled(byId.id), await labelled(byPath.id)]).toEqual([['one.txt'], ['one.txt']]);
+
+    await stub.invoke('drive/rename-folder', { folderId: papers, name: 'Statements from the bank' });
+    await upload(source, papers, 'two.txt', '2');
+    await settle(source);
+    await stub.invoke('drive/move-folder', { folderId: papers, parentId: away });
+    await upload(source, year, 'three.txt', '3');
+    await settle(source);
+    await stub.invoke('drive/rename-folder', { folderId: away, name: 'Far away' });
+    await upload(source, year, 'four.txt', '4');
+    // Beside it, and in another space the flow watches too: neither is in it.
+    await upload(source, top, 'beside.txt', '5');
+    await upload(elsewhere, await folder(elsewhere, 'Bank papers'), 'elsewhere.txt', '6');
+    await settle(source, elsewhere);
+    expect(await labelled(byId.id)).toEqual(['four.txt', 'one.txt', 'three.txt', 'two.txt']);
+    expect(await deliveries(elsewhere, byId.id)).toEqual([]);
+    // The path is text, as it always was: it stopped at the first rename.
+    expect(await labelled(byPath.id)).toEqual(['one.txt']);
+    directory.deleteFlow(sql, byId.id); directory.deleteFlow(sql, byPath.id);
+  });
+
+  it('checks where the document is when the flow runs, not when it arrived', async () => {
+    const chosen = await folder(source, 'Chosen'), before = await folder(source, 'Before');
+    const flow = saveGraph('Where it is', inFolder(chosen));
+    const file = await upload(source, before, 'moved in.txt', '1'), out = await upload(source, chosen, 'moved out.txt', '2');
+    const stub = await scopeOf(source);
+    await stub.invoke('drive/move-file', { fileId: file.id, folderId: chosen });
+    await stub.invoke('drive/move-file', { fileId: out.id, folderId: before });
+    await settle(source);
+    expect(await labelled(flow.id)).toEqual(['moved in.txt']);
+    directory.deleteFlow(sql, flow.id);
+  });
+
+  it('matches nothing when no such folder is there', async () => {
+    const flow = saveGraph('Gone', inFolder(ulid()));
+    await upload(source, inbox, 'anything.txt', '1');
+    await settle(source);
+    expect(await deliveries(source, flow.id)).toEqual([]);
+    directory.deleteFlow(sql, flow.id);
+  });
+});
+
 describe('parseAnswer', () => {
   it('reads yes or no, and nothing else', () => {
     expect(parseAnswer('{"answer": "YES"}')).toBe(true);

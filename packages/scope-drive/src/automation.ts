@@ -13,8 +13,9 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { driveCheck } from './access.js';
+import { driveCheck, folderRef, reader } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
+import { ROOT_FOLDER_ID } from './migrations.js';
 import {
   type driveOperations,
   type DeliveryState,
@@ -78,19 +79,48 @@ const FACTS_SQL = `
     LEFT JOIN drive_file_details d ON d.file_id = f.id
     LEFT JOIN drive_file_origins o ON o.file_id = f.id`;
 
-function factsFrom(ctx: OperationContext, row: FactsRow): FileFactsRow {
+/**
+ * The folders at and above a folder, by id, as they are now: what a flow's "in this folder" is
+ * checked against. Only those the caller may see, so a flow never acts on a folder its author can't,
+ * and never the top folder, which every file is in. Asked once per folder per call.
+ */
+function foldersAbove(ctx: OperationContext): (folderId: string) => Promise<string[]> {
+  const known = new Map<string, Promise<string[]>>();
+  const visible = reader(ctx);
+  const read = async (folderId: string) => {
+    // UNION, not UNION ALL: the top folder is its own parent.
+    const rows = ctx.sql.query<{ id: string }>(
+      `WITH RECURSIVE up(id, parent_id) AS (
+         SELECT id, parent_id FROM drive_folders WHERE id = ?
+         UNION SELECT p.id, p.parent_id FROM drive_folders p JOIN up ON p.id = up.parent_id)
+       SELECT id FROM up WHERE id != ?`, [folderId, ROOT_FOLDER_ID]);
+    const ids: string[] = [];
+    for (const { id } of rows) if (await visible(folderRef(id))) ids.push(id);
+    return ids;
+  };
+  return (folderId) => {
+    let ids = known.get(folderId);
+    if (!ids) known.set(folderId, ids = read(folderId));
+    return ids;
+  };
+}
+
+type Above = ReturnType<typeof foldersAbove>;
+
+async function factsFrom(ctx: OperationContext, row: FactsRow, above: Above): Promise<FileFactsRow> {
   let labels: string[] = [];
   try { labels = row.labels_json ? (JSON.parse(row.labels_json) as string[]) : []; } catch { labels = []; }
   return {
     fileId: row.id, name: row.name, folderId: row.folder_id, folderPath: row.path, state: row.state,
+    folderIds: await above(row.folder_id),
     versionId: row.current_version_id, blobRef: row.blob_ref, mime: row.mime, size: row.size, versionCreatedAt: row.version_created_at,
     labels, category: currentCategory(readCategory(ctx, row.id), row.current_version_id), copiedByFlow: row.origin !== null,
   };
 }
 
-function factsOf(ctx: OperationContext, fileId: string): FileFactsRow | null {
+async function factsOf(ctx: OperationContext, fileId: string, above: Above = foldersAbove(ctx)): Promise<FileFactsRow | null> {
   const row = ctx.sql.query<FactsRow>(`${FACTS_SQL} WHERE f.id = ?`, [fileId])[0];
-  return row ? factsFrom(ctx, row) : null;
+  return row ? factsFrom(ctx, row, above) : null;
 }
 
 type FlowRow = {
@@ -199,7 +229,10 @@ export const automationHandlers = {
     const rows = ctx.sql.query<{ seq: number; file_id: string; version_id: string | null; trigger: 'arrived' | 'classified'; actor: string | null }>(
       'SELECT seq, file_id, version_id, trigger, actor FROM drive_automation_queue ORDER BY seq LIMIT ?', [input.limit ?? 25],
     );
-    return { items: rows.map((r) => ({ seq: r.seq, fileId: r.file_id, versionId: r.version_id, trigger: r.trigger, actor: r.actor, file: factsOf(ctx, r.file_id) })) };
+    const above = foldersAbove(ctx);
+    const items = [];
+    for (const r of rows) items.push({ seq: r.seq, fileId: r.file_id, versionId: r.version_id, trigger: r.trigger, actor: r.actor, file: await factsOf(ctx, r.file_id, above) });
+    return { items };
   },
 
   'drive/automation-ack': async (ctx, input) => {
@@ -211,7 +244,7 @@ export const automationHandlers = {
 
   'drive/file-facts': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, fileRef(input.fileId)));
-    const facts = factsOf(ctx, input.fileId);
+    const facts = await factsOf(ctx, input.fileId);
     if (!facts) throw substratError('not_found', `file not found: ${input.fileId}`);
     return facts;
   },
@@ -225,7 +258,10 @@ export const automationHandlers = {
       [input.since, input.since, input.after ?? '', limit + 1],
     );
     const page = rows.slice(0, limit);
-    return { files: page.map((r) => factsFrom(ctx, r)), next: rows.length > limit ? page[page.length - 1]!.id : null };
+    const above = foldersAbove(ctx);
+    const files = [];
+    for (const r of page) files.push(await factsFrom(ctx, r, above));
+    return { files, next: rows.length > limit ? page[page.length - 1]!.id : null };
   },
 
   'drive/record-flow-delivery': async (ctx, input) => {
