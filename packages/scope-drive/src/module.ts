@@ -21,6 +21,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
+import { sourceUploadHandlers } from './source-uploads.js';
 import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN, type HiddenFolder } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
@@ -2097,6 +2098,7 @@ const operations = {
   ...contactHandlers,
   ...projectHandlers(projectFolder),
   ...folderRefreshHandlers,
+  ...sourceUploadHandlers,
   ...messageHandlers,
   ...relevanceHandlers,
   ...connects,

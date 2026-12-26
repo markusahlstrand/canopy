@@ -75,7 +75,20 @@ A key and binding an earlier version granted every instance stay until they are 
 | `canopy.slack` *(on request)* | `@canopy/scope-drive` | `drive/land-message-changes` | `drive:land-messages` | — |
 | `mail-in` | `@canopy/scope-drive` | `drive/receive-mail` | `drive:receive-mail` | — |
 
-## 6. Operations — which key each checks
+## 6. Source uploads — who may upload a file straight to its source
+
+An operation may start an upload of one file into the connected folder, and each later step of it
+(part links, resuming, completing) is a fresh single-use proof. The minter must hold the key shown on
+the app's entity of the type shown at every step, and again when the platform redeems each proof;
+only the minter continues an upload, and any holder of the key may abort it. The folder's own setting
+must allow writing, which it does not by default. An agent, a connection or a background job cannot
+start one. A type family never admits an active type; only an exact entry does.
+
+| Provider | Minter must hold | On entity type | Largest file | Types | Declared by |
+| --- | --- | --- | --- | --- | --- |
+| `canopy.s3` | `drive:write` | `folder` | 53687091200 bytes | any type that is not active | `@canopy/scope-drive` |
+
+## 7. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -222,6 +235,11 @@ shapes.
 | `drive/source-changes` | `drive:read` | one `folder`, resolved in the handler: each change by the file or folder it is about; a reason naming a folder the caller cannot read is left out | `@canopy/scope-drive` |
 | `drive/source-folder-checked` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/source-folder-requests` | `drive:land-source` | the scope | `@canopy/scope-drive` |
+| `drive/source-upload-abort` | `drive:write` | one `folder`, resolved in the handler: the folder the upload session goes into, checked again at every step | `@canopy/scope-drive` |
+| `drive/source-upload-complete` | `drive:write` | one `folder`, resolved in the handler: the folder the upload session goes into, checked again at every step | `@canopy/scope-drive` |
+| `drive/source-upload-parts` | `drive:write` | one `folder`, resolved in the handler: the folder the upload session goes into, checked again at every step | `@canopy/scope-drive` |
+| `drive/source-upload-start` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
+| `drive/source-upload-status` | `drive:write` | one `folder`, resolved in the handler: the folder the upload session goes into, checked again at every step | `@canopy/scope-drive` |
 | `drive/source-write-journal` | `drive:land-source` | the scope | `@canopy/scope-drive` |
 | `drive/space-requests` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/start-connect` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -242,7 +260,7 @@ shapes.
 | `drive/use-viewer` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/vote-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 
-## 7. Not covered by this artifact
+## 8. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.

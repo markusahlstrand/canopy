@@ -106,6 +106,20 @@ function finish(ctx: OperationContext, folderId: string, error: string | null, c
   publish(ctx, folderId, error ? undefined : notice ?? null);
 }
 
+/**
+ * Ask for a check of one folder from inside another operation, as a forced `drive/request-folder-refresh`
+ * would: the next sweep that asks for folders takes it, whoever polls. The caller has already checked
+ * that the folder may be written to, which covers reading it.
+ */
+export function askFolderCheck(ctx: OperationContext, folderId: string): void {
+  if (!hasSource(ctx)) return;
+  ctx.sql.exec(
+    `INSERT INTO drive_source_refresh (folder_id, pending, requested_at) VALUES (?, 1, ?)
+     ON CONFLICT(folder_id) DO UPDATE SET pending = 1, requested_at = excluded.requested_at, taken_at = NULL`,
+    [folderId, ctx.now()],
+  );
+}
+
 export const folderRefreshHandlers = {
   'drive/request-folder-refresh': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read, folderRef(input.folderId)));

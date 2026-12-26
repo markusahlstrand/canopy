@@ -10,6 +10,7 @@ import {
   manifestOperations,
   moduleManifest,
   permissionKey,
+  SOURCE_UPLOAD_MAX_BYTES,
 } from '@substrat-run/contracts';
 import { driveEntities, driveOperations } from '../spec/model.js';
 
@@ -112,6 +113,17 @@ export const driveManifest = moduleManifest.parse({
     { provider: 'canopy.feed', operation: 'drive/land-message-changes', permission: 'drive:land-messages', bind: 'on-request' },
     // The platform's inbound mail (substrat#2611): an address per space, asked for from settings.
     { provider: 'mail-in', operation: 'drive/receive-mail', permission: 'drive:receive-mail' },
+  ],
+  /**
+   * Uploads from the browser straight into a space's own bucket (substrat#4315 §5.3): who may start one
+   * is who may add files to the folder, the same `drive:write` an ordinary upload asks. The platform
+   * checks it on the folder again as the person whenever it redeems a step; the drive's own operations
+   * add a folder only the space's owners see (`source-uploads.ts`). The platform's 50 GiB is the cap:
+   * the bytes go to the customer's storage, not Canopy's. Any type that is not active content (K-54),
+   * since the type is the storage's to keep and Canopy never serves these bytes itself.
+   */
+  sourceWrites: [
+    { provider: 'canopy.s3', permission: DRIVE_PERM.write, entityType: 'folder', maxBytes: SOURCE_UPLOAD_MAX_BYTES },
   ],
   // A vertical may declare only its bare slug (substrat#2388); the key matches `substrat.slug`.
   entitlementKey: 'drive-vertical',

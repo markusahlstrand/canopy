@@ -52,7 +52,7 @@ describe('bind', () => {
 
   it('a bucket outside the platform\'s grammar still binds and syncs, and takes no upload', async () => {
     const w = world();
-    w.ctx.secret = { ...w.ctx.secret, bucket: 'Legacy_Bucket' };
+    (w.ctx as { secret: Record<string, unknown> }).secret = { ...w.ctx.secret, bucket: 'Legacy_Bucket' };
     w.s3.bucket = 'Legacy_Bucket';
     w.s3.put('a.txt', 'one');
     await w.bind('');

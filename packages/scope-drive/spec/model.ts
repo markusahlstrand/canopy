@@ -470,6 +470,25 @@ export const DRIVE_PERMISSIONS = [
 const drivePerson = driveEntities.person.fields;
 
 /**
+ * What a browser-upload step answers the worker: the proof `ctx.sourceItems` minted, which the worker
+ * hands the platform and never the browser. The session id is no secret; the proof is.
+ */
+const sourceUploadProofOut = z.object({
+  proof: z.string(),
+  sessionId: z.string(),
+  step: z.enum(['start', 'parts', 'status', 'complete', 'abort']),
+  provider: z.string(),
+  connectionId: z.string(),
+  entity: z.object({ entityType: z.string(), entityId: z.string() }),
+  target: z.object({
+    directory: z.string(), name: z.string(), size: z.number().int().nonnegative(), contentType: z.string(), conflict: z.enum(['fail', 'rename']),
+  }).optional(),
+  expiresAt: z.string(),
+});
+/** Every step after the start names its session, and nothing else. */
+const sourceUploadContinue = z.object({ sessionId: z.string().min(1).max(64) });
+
+/**
  * A share as the drive recorded it: which folder, who, and what they were given.
  *
  * `granted_by` is kept because "who let them in" is the first question asked when somebody
@@ -769,6 +788,58 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     input: z.object({ folderId: z.string(), outcome: z.enum(['checked', 'failed']), error: z.string().max(500).optional(), changes: z.number().int().min(0).optional() }),
     output: z.object({ folderId: z.string(), refresh: folderRefresh }),
     emits: { entity: 'folder', entityIdFrom: 'folderId', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['folderId'] },
+  },
+  /**
+   * Uploads from the browser straight into the space's own bucket (substrat#4315 §5): the five steps the
+   * worker's `mountSourceUpload` runs as the signed-in person, each minting the one proof the platform
+   * redeems for that step. Each checks `drive:write` on the folder the file goes into, through the
+   * drive's own check, so a folder only the space's owners see refuses the same as one the person may not
+   * write. NO `http` and `mcp: false`: a proof is for that browser session alone, never an agent's or a
+   * script's, and the platform refuses one minted through another door anyway.
+   *
+   * Nothing lands here. The file is the bucket's, and the sync lands it like any other object there, by
+   * its key: the worker asks for a check of the folder once the upload completes, and the sync's own
+   * pass is there if that never comes (`source-uploads.ts`).
+   */
+  'drive/source-upload-start': {
+    summary: 'Start an upload from the browser into the space\'s own storage',
+    permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
+    input: z.object({
+      folderId: z.string().min(1).max(64),
+      name: segment,
+      size: z.number().int().nonnegative(),
+      contentType: z.string().max(255).optional(),
+    }),
+    output: sourceUploadProofOut,
+    mcp: false,
+  },
+  'drive/source-upload-parts': {
+    summary: 'Ask for links to send parts of an upload to',
+    permission: { key: 'drive:write', entity: 'folder', resolved: 'the folder the upload session goes into, checked again at every step' },
+    input: sourceUploadContinue,
+    output: sourceUploadProofOut,
+    mcp: false,
+  },
+  'drive/source-upload-status': {
+    summary: 'Ask what an upload\'s storage has received, to resume it',
+    permission: { key: 'drive:write', entity: 'folder', resolved: 'the folder the upload session goes into, checked again at every step' },
+    input: sourceUploadContinue,
+    output: sourceUploadProofOut,
+    mcp: false,
+  },
+  'drive/source-upload-complete': {
+    summary: 'Finish an upload, and have the folder checked for the file',
+    permission: { key: 'drive:write', entity: 'folder', resolved: 'the folder the upload session goes into, checked again at every step' },
+    input: sourceUploadContinue,
+    output: sourceUploadProofOut,
+    mcp: false,
+  },
+  'drive/source-upload-abort': {
+    summary: 'Cancel an upload and drop what its storage received',
+    permission: { key: 'drive:write', entity: 'folder', resolved: 'the folder the upload session goes into, checked again at every step' },
+    input: sourceUploadContinue,
+    output: sourceUploadProofOut,
+    mcp: false,
   },
   /** The connector's side: folders people asked about, by the path the source knows them by. */
   'drive/source-folder-requests': {

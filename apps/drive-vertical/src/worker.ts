@@ -110,6 +110,7 @@ import { appPasswordName, createAppPassword, listAppPasswords, mintAppPassword, 
 import { mountWebdav } from './webdav';
 import { claimUploadLink, createUploadLink, peekUploadLink } from './upload-links.js';
 import { mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } from './upload.js';
+import { mountSourceUploadRoutes } from './source-upload-routes.js';
 import { mountFileContent, type FileContentRecord } from './file-content.js';
 import { mountTextContent, type TextContentRecord } from './text-content.js';
 import { INVITABLE_ROLE_KEYS, MODULES, OWNER_ROLE_KEY, ROLES } from './provision.js';
@@ -1775,6 +1776,25 @@ async function uploadTargetFor(c: Pick<Context, 'executionCtx'>, host: Cloudflar
     afterWrite: () => indexSoon(c, host, node, () => kickAutomation(host, node)),
   };
 }
+
+/**
+ * Uploads from the browser straight into the space's own bucket (`source-upload-routes.ts`): the five
+ * steps, each the drive's own operation run as the person signed in to this browser.
+ */
+mountSourceUploadRoutes(app, {
+  person: async (c) => {
+    const principal = await principalFor(c.env, c.req.raw);
+    if (!principal) return null;
+    const node = await nodeFor(c.req.raw, c.env);
+    const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
+    // Names the browser session without being it: a digest of its cookies.
+    const cookies = new TextEncoder().encode(c.req.header('cookie') ?? principal);
+    const sessionId = [...new Uint8Array(await crypto.subtle.digest('SHA-256', cookies))].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
+    return { tenantId: node.tenantId, scopeId: node.scopeId, sessionId, invoke: (operation, input) => scope.invoke(operation, input) };
+  },
+  controlPlaneUrl: (c) => c.env.CONTROL_PLANE_URL || undefined,
+  defer,
+});
 
 /**
  * Upload links (`drive_create-upload-link`): the token is the credential, and it is redeemed as

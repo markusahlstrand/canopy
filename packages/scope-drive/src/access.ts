@@ -219,6 +219,12 @@ export const OPERATION_ACCESS = {
   'drive/disconnect-source': 'space',
   'drive/request-folder-refresh': 'entity',
   'drive/settle-folder-refresh': 'entity',
+  // Uploads from the browser into the space's bucket: each step asks about the upload's folder.
+  'drive/source-upload-start': 'entity',
+  'drive/source-upload-parts': 'entity',
+  'drive/source-upload-status': 'entity',
+  'drive/source-upload-complete': 'entity',
+  'drive/source-upload-abort': 'entity',
   'drive/source-folder-requests': 'platform',
   'drive/source-folder-checked': 'platform',
   'drive/receive-mail': 'platform',

@@ -43,6 +43,12 @@ export interface ConnectorDeclaration {
      * characters, and a bucket would hold both as two files that look the same.
      */
     readonly composeNames: boolean;
+    /**
+     * Whether a person's browser may send a file straight to the source, in parts, through the
+     * platform (substrat#4315 §5): the drive's `sourceWrites` names the source, and the file lands
+     * here when the source's sync reads it. Left out: every upload goes through Canopy.
+     */
+    readonly fromBrowser?: boolean;
   };
   /** What the connector carries out at the source when asked. A person is offered what is also in {@link ROUTED_CHANGES}. */
   readonly can: Readonly<Record<SourceChange, boolean>>;

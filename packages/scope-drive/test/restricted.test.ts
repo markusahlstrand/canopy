@@ -457,6 +457,12 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/automation-pending': () => [{}],
   'drive/automation-claim': () => [{}],
   'drive/automation-ack': () => [{ upTo: 1000000 }],
+  // Uploads from the browser into the space's bucket. The start names the folder; the rest name a session.
+  'drive/source-upload-start': (t) => [{ folderId: t.year, name: 'probe.bin', size: 10 }, { folderId: t.bank, name: 'ledger-bank.txt', size: 10 }],
+  'drive/source-upload-parts': () => [{ sessionId: 'probe' }],
+  'drive/source-upload-status': () => [{ sessionId: 'probe' }],
+  'drive/source-upload-complete': () => [{ sessionId: 'probe' }],
+  'drive/source-upload-abort': () => [{ sessionId: 'probe' }],
   // A connector's own reads: refused to people, probed to show it.
   'drive/source-folder-requests': () => [{}],
   'drive/source-folder-checked': (t) => [{ folderId: t.year, changes: 0 }],

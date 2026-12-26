@@ -5,7 +5,7 @@ export const S3_CONNECTOR = {
   label: 'S3',
   kind: 'storage',
   restricted: false,
-  uploads: { when: 'with-version', newVersions: true, alsoIn: false, adoptsFolders: false, composeNames: true },
+  uploads: { when: 'with-version', newVersions: true, alsoIn: false, adoptsFolders: false, composeNames: true, fromBrowser: true },
   // Carried out by `s3ItemsRequest`; a rename is a move.
   can: { createFolder: true, rename: true, move: true, delete: true },
   // A folder in a bucket is a prefix its objects share, so one can exist here before there is anything there.

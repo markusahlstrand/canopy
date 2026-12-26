@@ -166,6 +166,8 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
     'drive/request-s3-change': { request: { op: 'mkdir', path: 'conformance' } },
     'drive/settle-folder-refresh': { outcome: 'checked' },
     'drive/ensure-file': { name: 'conformance' },
+    // An ordinary space has no bucket: the allowed half is refused as a conflict, after the check.
+    'drive/source-upload-start': { name: 'conformance.bin', size: 1 },
     'drive/set-file-category': { category: 'conformance', source: 'person' },
     'drive/set-file-name': { name: 'Conformance name.pdf', source: 'person' },
     // A version id that is not the file's: the allowed half is then refused as a conflict, after
@@ -228,6 +230,11 @@ entityCheckConformanceSuite('@canopy/scope-drive', driveOperations, makeFixture,
    * covers what it leaves out.
    */
   uncovered: {
+    // An upload's later steps name its session, whose folder the kernel holds: source-uploads.test.ts
+    // drives each by hand, for a person who may write the folder and for one who may not see it.
+    ...Object.fromEntries(['parts', 'status', 'complete', 'abort'].map((step) => [`drive/source-upload-${step}`,
+      "declares 'resolved' (the folder the upload session goes into, checked again at every step)"
+      + ' — the entity id is not in the input, so the harness cannot reach the entity'])),
     // The change names its folder: apps/drive-vertical/test/source-changes.test.ts drives both by hand.
     'drive/answer-source-change':
       "declares 'resolved' (the file or folder the change is about; a retry is checked like the change itself)"
