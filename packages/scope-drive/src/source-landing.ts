@@ -3,6 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
+import { folderNoLongerTakes, forgetEndedUploads, type DirectUpload } from './direct-upload.js';
 import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
 
 type Upsert = Extract<FileSourceChange, { change: 'upsert' }>;
@@ -21,15 +22,27 @@ type Landed = { entity?: { entityType: string; entityId: string }; ok?: boolean;
  * the platform names an item by its place in the bound folder, the connector by its whole key; and
  * `at-source` is what the connector says with `null`.
  *
+ * The file lands in the folder the upload was started in, found by its id (`drive_direct_uploads`), and only
+ * while that folder is where it was, seen by the same people: the upload completes into the folder as it is
+ * at completion, found by its id, never by a path. Only an upload the finish step let through
+ * lands; it then forgets the upload, so a second landing of it changes nothing.
+ *
  * Null leaves it to the connector's next look at the folder, which lands it with an id of its own: where
- * the folder was moved or the name taken meanwhile, or where the id still belongs to a file that has moved
- * (a moved file keeps its id, and landing on it would move that file back).
+ * nothing here finished it, where the folder is gone, moved or seen by others now, where the name was taken
+ * meanwhile, or where the id still belongs to a file that has moved (a moved file keeps its id, and landing
+ * on it would move that file back).
  */
 function sentStraight(ctx: OperationContext, change: Upsert): Upsert | null {
   const folder = ctx.sql.query<{ folder: string }>('SELECT folder FROM drive_source WHERE id = 1 AND connection_id = ?', [change.connectionId])[0]?.folder.replace(/^\/+|\/+$/g, '');
   const itemId = folder ? `${folder}/${change.itemId}` : change.itemId;
-  const parent = ctx.sql.query<{ id: string }>('SELECT id FROM drive_folders WHERE path = ?', [change.path.split('/').slice(0, -1).join('/')])[0];
-  if (!parent) return null;
+  const upload = ctx.sql.query<DirectUpload>(
+    'SELECT * FROM drive_direct_uploads WHERE directory = ? AND name = ? AND finishing_at IS NOT NULL ORDER BY finishing_at DESC LIMIT 1',
+    [change.path.split('/').slice(0, -1).join('/'), change.name],
+  )[0];
+  if (!upload) return null;
+  ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE session_id = ?', [upload.session_id]);
+  if (folderNoLongerTakes(ctx, upload)) return null;
+  const parent = { id: upload.folder_id };
   const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, itemId])[0];
   const there = ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ? AND name = ?', [parent.id, change.name])[0];
   if (there && there.id !== held?.entity_id) return null;
@@ -51,6 +64,7 @@ function sentStraight(ctx: OperationContext, change: Upsert): Upsert | null {
  */
 export async function landSourceChange(ctx: OperationContext, landed: FileSourceChange): Promise<Landed> {
   assertAllowed(await ctx.check(DRIVE_PERM.landSource));
+  forgetEndedUploads(ctx);
   const change = landed.change === 'upsert' && landed.content === 'at-source' ? sentStraight(ctx, landed) : landed;
   if (!change) return { ok: true };
   const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId])[0];
