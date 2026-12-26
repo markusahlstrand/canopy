@@ -53,10 +53,17 @@ describe('what the person is told', () => {
     ['a file over the storage\'s cap', refused('validation_failed', 'source_upload_too_large'), 'more than this storage takes'],
     ['a file over the platform\'s ceiling', new SourceUploadError('too-large', 'too large'), 'more than a file may be'],
     ['too many open at once', refused('rate_limited'), 'Too many uploads are open at once'],
+    ['a session that ended, the file perhaps landed after all', refused('conflict', 'source_upload_expired'), 'If the file is not in the folder, upload it again.'],
   ])('%s', (_, error, words) => {
     const told = explain(error, size);
     expect(told.kind).toBe('failed');
     expect(told.kind === 'failed' && told.message).toContain(words);
+  });
+
+  it('a taken name in the drive\'s own words, which travel as the step\'s error', () => {
+    const step = new Error("This folder already has a file named 'film.mp4', and it is in the trash.");
+    const told = explain(new SourceUploadError('refused', 'source_item_exists', { code: 'conflict', reason: 'source_item_exists', cause: step }), size);
+    expect(told.kind === 'failed' && told.message).toBe(step.message);
   });
 
   it('the platform\'s switch off, no platform, or a space whose storage is no bucket: the ordinary upload', () => {
@@ -103,7 +110,8 @@ describe('one file', () => {
   it('a name taken in the folder ends it before a byte is sent, with nothing to resume', async () => {
     const r = routes(() => problem(409, 'conflict', 'source_item_exists', "This folder already has a file named 'film.mp4'."));
     const outcome = await uploadDirect({ ...where, file: film(), fetchImpl: r.fetchImpl, put: async () => ({ status: 200, etag: null }), queue: fast() });
-    expect(outcome).toMatchObject({ kind: 'failed', final: true });
+    // In the drive's own words, which the route carries as the problem's detail.
+    expect(outcome).toEqual({ kind: 'failed', final: true, resumable: false, message: "This folder already has a file named 'film.mp4'." });
     expect(unfinished('family')).toEqual([]);
   });
 

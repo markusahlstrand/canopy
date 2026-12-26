@@ -15,6 +15,7 @@ import {
   readStepAnswer,
   sourceUploadFingerprint,
   SourceUploadError,
+  SourceUploadStepError,
   type QueuedUpload,
   type SourcePut,
   type SourceUploadQueue,
@@ -25,10 +26,34 @@ import { humanSize } from '../../human-size';
 
 export const SOURCE_UPLOAD_ROUTE = '/api/files/upload';
 
+/**
+ * A step's answer, as `readStepAnswer` reads it, keeping the problem's `detail` as the error's message:
+ * the drive's own words for a refusal of its own (a taken name, one held by a file in the trash).
+ */
+async function readAnswer(response: Response): Promise<unknown> {
+  if (response.ok) return readStepAnswer(response);
+  const detail = await response
+    .clone()
+    .json()
+    .then((p: { detail?: unknown }) => (typeof p?.detail === 'string' ? p.detail : undefined), () => undefined);
+  try {
+    return await readStepAnswer(response);
+  } catch (error) {
+    if (!(error instanceof SourceUploadStepError) || !detail) throw error;
+    const { reason, code, status, retryAfterSeconds } = error;
+    throw new SourceUploadStepError(detail, {
+      ...(reason ? { reason } : {}),
+      ...(code ? { code } : {}),
+      ...(status ? { status } : {}),
+      ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+    });
+  }
+}
+
 /** The five steps for one folder, each a same-origin JSON POST with the person's own cookie. */
 export function sourceSteps(folderId: string, fetchImpl: typeof fetch = (...args) => fetch(...args)): SourceUploadSteps {
   const call = async (step: string, body: unknown, signal: AbortSignal) =>
-    readStepAnswer(
+    readAnswer(
       await fetchImpl(`${SOURCE_UPLOAD_ROUTE}/${step}`, {
         method: 'POST',
         credentials: 'same-origin',
@@ -124,8 +149,11 @@ export function explain(error: unknown, file: { size: number }, storageRefused =
   if (reason === 'not_a_bucket_space') return { kind: 'ordinary' };
   const final = (message: string) => ({ kind: 'failed' as const, message, final: true, resumable: false });
   switch (reason) {
-    case 'source_item_exists':
-      return final(error.message.startsWith('This folder') ? error.message : 'A file with this name is already in this folder. Rename the file and upload it again.');
+    case 'source_item_exists': {
+      // The drive's own words (which also tell a name held by a file in the trash) travel as the step's error.
+      const said = [error.message, error.cause instanceof Error ? error.cause.message : ''].find((m) => m.startsWith('This folder'));
+      return final(said ?? 'A file with this name is already in this folder. Rename the file and upload it again.');
+    }
     case 'source_write_refused':
       return final("This folder's storage is connected to read only. The space's owner can allow uploads to it.");
     case 'source_upload_too_large':
@@ -140,7 +168,8 @@ export function explain(error: unknown, file: { size: number }, storageRefused =
       return final("The space's storage could not be reached with its saved settings. The space's owner can check the connection.");
     case 'source_upload_expired':
     case 'source_upload_refused':
-      return { kind: 'failed', message: 'The upload ran out of time. Start it again.', final: false, resumable: false };
+      // Also what a resume is told when the upload was finished after all, its answer lost on the way.
+      return { kind: 'failed', message: 'This upload has ended and cannot be carried on. If the file is not in the folder, upload it again.', final: false, resumable: false };
     case 'folder_gone':
       return final('The folder is gone.');
   }
