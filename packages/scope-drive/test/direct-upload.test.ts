@@ -47,7 +47,7 @@ async function world(provider = 'canopy.s3', folder = '') {
     return { proof, sessionId };
   };
   /** The scope's own database, for what nobody can do through the drive yet (a restricted folder) or does only by a rebind (a folder gone). */
-  const db = () => (host as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...a: string[]): unknown } } }).scopeDbFor(t, s);
+  const db = () => (host as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...a: string[]): unknown; all(...a: string[]): unknown[] } } }).scopeDbFor(t, s);
   const restrict = (folderId: string, on = 1) => db().prepare('UPDATE drive_folders SET restricted = ? WHERE id = ?').run(String(on), folderId);
   /** The step the browser asks for, as the person it asks for. */
   const step = (name: 'parts' | 'status' | 'complete' | 'abort', sessionId: string, who = member) => who.invoke<SourceUploadProof>(DIRECT_UPLOAD_STEPS[name], { sessionId });
@@ -236,5 +236,41 @@ describe('the upload completes into the folder as it is at completion', () => {
     await w.step('complete', sessionId);
     await w.finished('Films/Film.mp4');
     expect((await w.files(films)).map((f) => f.name)).toEqual(['Film.mp4']);
+  });
+
+  it('leaves one finished before a rename to the sync, and the sync still places it by path: the window left open', async () => {
+    const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
+    await w.step('complete', sessionId);
+    // Renamed, and a folder only the owners see made at the old place, after the finish was let through.
+    await w.land('Films/', 'Movies', { kind: 'folder', size: null, contentType: null, previousPath: 'Films' });
+    const vault = (await w.land('Films-again/', 'Films', { kind: 'folder', size: null, contentType: null })).entity!.entityId;
+    w.restrict(vault);
+    // The platform's landing puts nothing anywhere.
+    expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
+    expect(await w.files(vault)).toEqual([]);
+    // The object is at its key in the bucket, which is now the other folder's: the connector's own pass lists
+    // it there, as any object at that key. The drive does not stop that (said in the PR).
+    await w.land('Films/Film.mp4', 'Films/Film.mp4', { size: GiB, content: 'too-large' });
+    expect((await w.files(vault)).map((f) => f.name)).toEqual(['Film.mp4']);
+    expect(await w.files(films)).toEqual([]);
+  });
+
+  it('starts again one begun before the drive kept uploads, and lands nothing for it but what the sync finds', async () => {
+    const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
+    w.db().prepare('DELETE FROM drive_direct_uploads WHERE session_id = ?').run(sessionId);
+    await expect(w.step('parts', sessionId)).rejects.toThrow('can no longer go on. Start it again');
+    await expect(w.step('complete', sessionId)).rejects.toThrow('can no longer go on');
+    expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
+    expect(await w.files(films)).toEqual([]);
+    expect(await w.step('abort', sessionId)).toMatchObject({ step: 'abort' });
+  });
+
+  it('forgets an upload 8 days after its start at the next landing, and keeps no person', async () => {
+    const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
+    const rows = () => w.db().prepare('SELECT * FROM drive_direct_uploads').all() as Record<string, unknown>[];
+    expect(Object.keys(rows()[0]!).sort()).toEqual(['directory', 'finishing_at', 'folder_id', 'name', 'restricted_above', 'session_id', 'started_at']);
+    w.db().prepare('UPDATE drive_direct_uploads SET started_at = ? WHERE session_id = ?').run(new Date(Date.now() - 9 * 24 * 3600_000).toISOString(), sessionId);
+    await w.land('Other.txt', 'Other.txt');
+    expect(rows()).toEqual([]);
   });
 });

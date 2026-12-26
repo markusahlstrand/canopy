@@ -3,7 +3,7 @@ import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
 import { queueArrival } from './automation.js';
-import { folderNoLongerTakes, type DirectUpload } from './direct-upload.js';
+import { folderNoLongerTakes, forgetEndedUploads, type DirectUpload } from './direct-upload.js';
 import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
 
 type Upsert = Extract<FileSourceChange, { change: 'upsert' }>;
@@ -64,6 +64,7 @@ function sentStraight(ctx: OperationContext, change: Upsert): Upsert | null {
  */
 export async function landSourceChange(ctx: OperationContext, landed: FileSourceChange): Promise<Landed> {
   assertAllowed(await ctx.check(DRIVE_PERM.landSource));
+  forgetEndedUploads(ctx);
   const change = landed.change === 'upsert' && landed.content === 'at-source' ? sentStraight(ctx, landed) : landed;
   if (!change) return { ok: true };
   const held = ctx.sql.query<Item>('SELECT * FROM drive_source_items WHERE connection_id = ? AND item_id = ?', [change.connectionId, change.itemId])[0];

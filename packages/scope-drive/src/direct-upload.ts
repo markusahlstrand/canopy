@@ -58,20 +58,23 @@ export async function startDirectUpload(ctx: OperationContext, input: Start) {
     contentType: sourceWriteTypeAdmitted({ contentTypes: null }, input.contentType) ? input.contentType : 'application/octet-stream',
     conflict: 'fail',
   });
-  const now = ctx.now();
-  // The platform ends every upload a week after its opening at the latest.
-  ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE started_at < ?', [new Date(Date.parse(now) - KEPT_MS).toISOString()]);
+  forgetEndedUploads(ctx);
   ctx.sql.exec(
-    'INSERT INTO drive_direct_uploads (session_id, folder_id, directory, name, restricted_above, minted_by, started_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-    [proof.sessionId, folder.id, folder.path, name, restrictedAbove(ctx, entity) ?? '', ctx.principal, now],
+    'INSERT INTO drive_direct_uploads (session_id, folder_id, directory, name, restricted_above, started_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [proof.sessionId, folder.id, folder.path, name, restrictedAbove(ctx, entity) ?? '', ctx.now()],
   );
   return proof;
 }
 
 const KEPT_MS = 8 * 24 * 60 * 60_000;
 
+/** Forget uploads the platform has ended: every one is, within 7 days of its start. Asked at every start and every landing. */
+export function forgetEndedUploads(ctx: OperationContext) {
+  ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE started_at < ?', [new Date(Date.parse(ctx.now()) - KEPT_MS).toISOString()]);
+}
+
 /** An upload under way, as its start left it. */
-export type DirectUpload = { session_id: string; folder_id: string; directory: string; name: string; restricted_above: string; minted_by: string };
+export type DirectUpload = { session_id: string; folder_id: string; directory: string; name: string; restricted_above: string };
 
 /**
  * Why the folder an upload was started in is no longer where it was, said for the person, or null.
@@ -105,17 +108,15 @@ export const continueDirectUpload = (step: Step) => async (ctx: OperationContext
     ctx.sql.exec('DELETE FROM drive_direct_uploads WHERE session_id = ?', [input.sessionId]);
     return proof;
   }
-  // Another person's, or none: the platform refuses it with the one answer it gives every such step.
-  if (upload && upload.minted_by === ctx.principal) {
-    const moved = folderMoved(ctx, upload);
-    if (moved) throw substratError('conflict', moved);
-    // The platform asks the key alone; the drive also asks who may see a restricted folder.
-    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(upload.folder_id)));
-    const seen = seenByOthers(ctx, upload);
-    if (seen) throw substratError('conflict', seen);
-  } else if (!upload) {
-    throw substratError('conflict', 'This upload can no longer go on. Start it again.');
-  }
+  // One started before the drive kept uploads, or ended and forgotten: it starts again.
+  if (!upload) throw substratError('conflict', 'This upload can no longer go on. Start it again.');
+  const moved = folderMoved(ctx, upload);
+  if (moved) throw substratError('conflict', moved);
+  // The platform asks the key alone; the drive also asks who may see a restricted folder.
+  assertAllowed(await driveCheck(ctx, DRIVE_PERM.write, folderRef(upload.folder_id)));
+  const seen = seenByOthers(ctx, upload);
+  if (seen) throw substratError('conflict', seen);
+  // Only the person who started it gets a proof: the platform refuses everyone else.
   const proof = await ctx.sourceItems.continueUpload(input.sessionId, step);
   if (step === 'complete') ctx.sql.exec('UPDATE drive_direct_uploads SET finishing_at = ? WHERE session_id = ?', [ctx.now(), input.sessionId]);
   return proof;
