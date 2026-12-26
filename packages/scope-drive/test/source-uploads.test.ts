@@ -171,6 +171,24 @@ it('keeps the completion\'s ask when a check taken before it answers after it', 
   expect(await w.connector.invoke('drive/source-folder-requests', { limit: 3 })).toEqual({ folders: [] });
 });
 
+it('keeps the error of a check no connector took, which a poll settling the folder after does not clear', async () => {
+  for (const provider of ['canopy.qonto', 'canopy.s3']) {
+    const w = await world({ provider });
+    await w.ada.invoke('drive/request-folder-refresh', { folderId: w.films.id, force: true });
+    // A connector that never takes requests (Qonto) reports a refused item for the folder.
+    await w.connector.invoke('drive/source-folder-checked', { folderId: w.films.id, changes: 0, error: '1 item was not updated. a.pdf: refused' });
+    const { refresh } = await w.ada.invoke<{ refresh: { state: string; error: string | null } }>('drive/settle-folder-refresh', { folderId: w.films.id, outcome: 'checked' });
+    expect(refresh, provider).toMatchObject({ state: 'failed', error: '1 item was not updated. a.pdf: refused' });
+  }
+});
+
+it('closes a check a connector that takes no requests answered, as before uploads from the browser', async () => {
+  const w = await world({ provider: 'canopy.qonto' });
+  await w.ada.invoke('drive/request-folder-refresh', { folderId: w.films.id, force: true });
+  await w.connector.invoke('drive/source-folder-checked', { folderId: w.films.id, changes: 2 });
+  expect(w.db().prepare('SELECT pending, changes FROM drive_source_refresh WHERE folder_id = ?').get(w.films.id)).toEqual({ pending: 0, changes: 2 });
+});
+
 it('lands what was uploaded exactly once, however many times the folder check and the sync report it', async () => {
   const w = await world();
   const start = await w.start(w.erik, { folderId: w.films.id, name: 'film.mp4', size: GiB });

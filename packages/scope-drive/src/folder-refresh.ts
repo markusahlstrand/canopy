@@ -26,6 +26,7 @@ import { putWrite, readWrite } from './source-send.js';
 import { sendUnsent } from './source-writes.js';
 import type { driveOperations, FolderRefresh } from '../spec/model.js';
 import { driveCheck } from './access.js';
+import { connectorOf } from './connector-declaration.js';
 
 /** How long a check stays fresh when the worker names no throttle of its own. */
 export const DEFAULT_REFRESH_THROTTLE_MS = 60_000;
@@ -93,6 +94,23 @@ function publish(ctx: OperationContext, folderId: string, notice?: string | null
   if (notice) putWrite(ctx, key, notice);
   else if (notice === null) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [key]);
   ctx.emit({ type: 'drive.folder-checked', schemaVersion: 1, entity: folderRef(folderId), piiClass: 'none', payload: { folderId } });
+}
+
+/**
+ * Whether a check that answers leaves a newer ask open: an upload that completed while it ran asked for
+ * the folder again (`askFolderCheck` clears `taken_at`), and this check may have listed the folder before
+ * the file was there. Only in a space whose source takes uploads from the browser, whose connector takes
+ * each request before it answers: a connector that never takes requests (Qonto) leaves every request
+ * untaken, and its answer closes it as before. Never for a failed check: its error is what the folder
+ * shows, and a poll settling the folder after must not clear it. The file then lands through the
+ * source's ordinary pass, and the folder's next open asks again.
+ */
+function askedAgain(ctx: OperationContext, folderId: string, error: string | null | undefined): boolean {
+  if (error) return false;
+  const provider = hasSource(ctx);
+  if (!provider || !connectorOf(provider).uploads?.fromBrowser) return false;
+  const row = rowOf(ctx, folderId);
+  return asked(row) && !row.taken_at;
 }
 
 /** Record a check's end on the folder. */
@@ -182,10 +200,7 @@ export const folderRefreshHandlers = {
       // Stopped by a budget with more to read: back in the queue for the next call to take.
       if (asked(rowOf(ctx, input.folderId))) ctx.sql.exec('UPDATE drive_source_refresh SET taken_at = NULL WHERE folder_id = ?', [input.folderId]);
     } else {
-      // Asked again after this check was taken (an upload completed meanwhile, say): this answer is recorded,
-      // and the newer ask stays for the next sweep, which may see what this check could not.
-      const row = rowOf(ctx, input.folderId);
-      finish(ctx, input.folderId, input.error ?? null, input.changes, input.notice, asked(row) && !row.taken_at);
+      finish(ctx, input.folderId, input.error ?? null, input.changes, input.notice, askedAgain(ctx, input.folderId, input.error));
     }
     return { folderId: input.folderId, refresh: refreshOf(ctx, input.folderId, folder.path) };
   },
