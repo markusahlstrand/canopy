@@ -97,4 +97,12 @@ describe('read links (the presign role the upload rides on)', () => {
     await w.bind('empty');
     expect(await w.def.presign!.sample(w.ctx)).toBeNull();
   });
+
+  it('reads past a page of folder markers to the first file', async () => {
+    const w = world();
+    for (let i = 0; i < 45; i++) w.s3.put(`docs/${String(i).padStart(2, '0')}/`, '');
+    w.s3.put('docs/z.pdf', 'z');
+    await w.bind('docs');
+    expect(await w.def.presign!.sample(w.ctx)).toBe('docs/z.pdf');
+  });
 });

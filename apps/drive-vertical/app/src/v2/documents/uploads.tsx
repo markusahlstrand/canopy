@@ -429,7 +429,10 @@ export function DropZone({
             appearance="plain"
             onClick={() => {
               setLeft([]);
-              void Promise.all(left.map((u) => discard(u))).finally(() => setLeft(unfinished(target.space.site.slug, target.id)));
+              void Promise.allSettled(left.map((u) => discard(u))).then((ends) => {
+                setLeft(unfinished(target.space.site.slug, target.id));
+                if (ends.some((end) => end.status === 'rejected')) say('The storage could not be reached to discard it. Try again later.');
+              });
             }}
           >
             Discard

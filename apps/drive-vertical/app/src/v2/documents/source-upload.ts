@@ -50,14 +50,17 @@ async function readAnswer(response: Response): Promise<unknown> {
   }
 }
 
-/** The five steps for one folder, each a same-origin JSON POST with the person's own cookie. */
-export function sourceSteps(folderId: string, fetchImpl: typeof fetch = (...args) => fetch(...args)): SourceUploadSteps {
+/**
+ * The five steps for one folder, each a same-origin JSON POST with the person's own cookie, naming the
+ * space it is for (`x-site`) as the ordinary upload does: the worker picks the space from it.
+ */
+export function sourceSteps(folderId: string, site?: string, fetchImpl: typeof fetch = (...args) => fetch(...args)): SourceUploadSteps {
   const call = async (step: string, body: unknown, signal: AbortSignal) =>
     readAnswer(
       await fetchImpl(`${SOURCE_UPLOAD_ROUTE}/${step}`, {
         method: 'POST',
         credentials: 'same-origin',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(site ? { 'x-site': site } : {}) },
         body: JSON.stringify(body),
         signal,
       }),
@@ -122,10 +125,14 @@ export function resumeFor(space: string, folderId: string, file: File): SourceUp
     (u) => u.session.file.name === mark.name && u.session.file.size === mark.size && u.session.file.lastModified === mark.lastModified,
   )?.session;
 }
-/** The person will not carry it on: end it at the storage too, and forget it. */
-export async function discard(entry: Unfinished, fetchImpl?: typeof fetch) {
+/**
+ * The person will not carry it on: end it at the storage too, and then forget it. Forgotten only once the
+ * abort is confirmed (or the session is known to be gone): one that fails or runs out of time throws, and
+ * the record stays to be discarded again.
+ */
+export async function discard(entry: Unfinished, fetchImpl?: typeof fetch, timeoutMs = 10_000) {
+  await abortSourceUpload(sourceSteps(entry.folderId, entry.space, fetchImpl), entry.session.sessionId, { signal: AbortSignal.timeout(timeoutMs) });
   forget(entry.session.sessionId);
-  await abortSourceUpload(sourceSteps(entry.folderId, fetchImpl), entry.session.sessionId, { timeoutMs: 10_000 });
 }
 
 // ── One file ───────────────────────────────────────────────────────────────────────────────────────
@@ -237,7 +244,8 @@ export async function uploadDirect(options: DirectUpload): Promise<DirectOutcome
   const { space, folderId, path, file } = options;
   const storage = watchStorage(options.put);
   const resume = resumeFor(space, folderId, file);
-  const queued = (options.queue ?? directQueue()).add(file, sourceSteps(folderId, options.fetchImpl), {
+  const queue = options.queue ?? directQueue();
+  const queued = queue.add(file, sourceSteps(folderId, space, options.fetchImpl), {
     put: storage.put,
     ...(resume ? { resume } : {}),
     onProgress: ({ loaded, total }) => options.onProgress?.(loaded, total),
@@ -259,5 +267,8 @@ export async function uploadDirect(options: DirectUpload): Promise<DirectOutcome
     if (sessionId && !(error instanceof SourceUploadError && error.resumable)) forget(sessionId);
     if (resume && error instanceof SourceUploadError && error.kind === 'different-file') forget(resume.sessionId);
     return outcome;
+  } finally {
+    // The queue keeps ended files (and the File each holds) until told; what a resume needs is kept above.
+    queue.clearEnded();
   }
 }

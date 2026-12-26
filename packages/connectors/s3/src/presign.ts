@@ -106,6 +106,8 @@ export async function signS3ReadLink(
 
 /** Keys one sample lists: enough to step over a few folder markers. */
 const SAMPLE_KEYS = 20;
+/** Pages read before giving up on a sample: 20 keys a page, so a prefix of 1000 folder markers and no file. */
+const SAMPLE_PAGES = 50;
 
 /**
  * One file under the binding's prefix for the platform's header check, or `null` when there is none
@@ -119,6 +121,15 @@ export async function sampleS3Item(
 ): Promise<string | null> {
   const prefix = typeof options.prefix === 'string' ? options.prefix : '';
   // A refusal of the key is thrown as the sync throws it: "no sample" would read as "nothing here yet".
-  const { objects } = await clientFor(fetch, s3Secret.parse({ ...secret }), config).list({ prefix, maxKeys: SAMPLE_KEYS });
-  return objects.find((o) => !o.key.endsWith('/'))?.key ?? null;
+  const client = clientFor(fetch, s3Secret.parse({ ...secret }), config);
+  // Folder markers can fill a page (`docs/00/` … `docs/19/` before `docs/z.pdf`): read on until a file, or the end.
+  let continuationToken: string | undefined;
+  for (let page = 0; page < SAMPLE_PAGES; page++) {
+    const listed = await client.list({ prefix, maxKeys: SAMPLE_KEYS, ...(continuationToken ? { continuationToken } : {}) });
+    const file = listed.objects.find((o) => !o.key.endsWith('/'));
+    if (file) return file.key;
+    if (!listed.truncated || !listed.nextContinuationToken) return null;
+    continuationToken = listed.nextContinuationToken;
+  }
+  return null;
 }

@@ -154,6 +154,23 @@ it('carries a session through its steps for the person who started it, and asks 
   expect(await w.connector.invoke('drive/source-folder-requests', { limit: 3 })).toEqual({ folders: [{ folderId: w.films.id, path: 'Films' }] });
 });
 
+it('keeps the completion\'s ask when a check taken before it answers after it', async () => {
+  const w = await world();
+  const start = await w.start(w.erik, { folderId: w.films.id, name: 'film.mp4', size: GiB });
+  await w.redeem(start);
+  await w.opened(start.sessionId);
+  // A check of the folder is under way when the upload completes.
+  await w.ada.invoke('drive/request-folder-refresh', { folderId: w.films.id, force: true });
+  expect((await w.connector.invoke<{ folders: unknown[] }>('drive/source-folder-requests', { limit: 3 })).folders).toHaveLength(1);
+  await w.redeem(await w.step(w.erik, 'complete', start.sessionId));
+  // The earlier check answers: it may have listed the folder before the object was there.
+  await w.connector.invoke('drive/source-folder-checked', { folderId: w.films.id, changes: 0 });
+  expect(await w.connector.invoke('drive/source-folder-requests', { limit: 3 })).toEqual({ folders: [{ folderId: w.films.id, path: 'Films' }] });
+  // That second check answers, and nothing more is asked.
+  await w.connector.invoke('drive/source-folder-checked', { folderId: w.films.id, changes: 1 });
+  expect(await w.connector.invoke('drive/source-folder-requests', { limit: 3 })).toEqual({ folders: [] });
+});
+
 it('lands what was uploaded exactly once, however many times the folder check and the sync report it', async () => {
   const w = await world();
   const start = await w.start(w.erik, { folderId: w.films.id, name: 'film.mp4', size: GiB });

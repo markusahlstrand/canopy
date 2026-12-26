@@ -33,12 +33,13 @@ afterEach(() => localStorage.clear());
 describe('the five steps', () => {
   it('post JSON to the drive\'s own routes with the cookie, and only the folder and the file\'s facts', async () => {
     const r = routes((step) => (step === 'start' ? ok({ sessionId: 's1', plan: { kind: 'single' } }) : ok({})));
-    const steps = sourceSteps('f1', r.fetchImpl);
+    const steps = sourceSteps('f1', 'family', r.fetchImpl);
     const signal = new AbortController().signal;
     await steps.start({ name: 'film.mp4', size: 4, type: 'video/mp4', lastModified: 1 }, { signal });
     await steps.abort('s1', { signal });
     expect(r.calls[0]).toMatchObject({ step: 'start', body: { folderId: 'f1', name: 'film.mp4', size: 4, contentType: 'video/mp4' } });
-    expect(r.calls[0]!.init).toMatchObject({ method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' } });
+    // Every step names the space, as the ordinary upload does: the worker picks the space from it.
+    for (const call of r.calls) expect(call.init).toMatchObject({ method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json', 'x-site': 'family' } });
     expect(r.calls[1]!.body).toEqual({ sessionId: 's1' });
   });
 });
@@ -93,8 +94,11 @@ describe('one file', () => {
       return { status: 200, etag: '"e1"' };
     };
     const progress: number[] = [];
-    const outcome = await uploadDirect({ ...where, file: film(), fetchImpl: r.fetchImpl, put, queue: fast(), onProgress: (loaded) => progress.push(loaded) });
+    const queue = fast();
+    const outcome = await uploadDirect({ ...where, file: film(), fetchImpl: r.fetchImpl, put, queue, onProgress: (loaded) => progress.push(loaded) });
     expect(outcome).toEqual({ kind: 'done', itemId: 'Films/film.mp4', resumed: false });
+    // The page's queue lets go of the file once it has ended.
+    expect(queue.uploads).toEqual([]);
     expect(sent).toHaveLength(1);
     expect(progress.at(-1)).toBe(4);
     expect(unfinished('family')).toEqual([]);
@@ -183,8 +187,21 @@ describe('after a reload', () => {
     expect(unfinished('other')).toEqual([]);
     const r = routes(() => ok({}));
     await discard(unfinished('family', 'f1')[0]!, r.fetchImpl);
-    expect(r.calls).toMatchObject([{ step: 'abort', body: { sessionId: 's9' } }]);
+    expect(r.calls).toMatchObject([{ step: 'abort', body: { sessionId: 's9' }, init: { headers: { 'x-site': 'family' } } }]);
     expect(unfinished('family').map((u) => u.session.sessionId)).toEqual(['s10']);
+  });
+
+  it('keeps what it could not discard, to be discarded again', async () => {
+    const session = { sessionId: 's9', plan: { kind: 'single' as const }, file: { name: 'a.mov', size: 9, lastModified: 1 } };
+    remember({ ...where, session });
+    // The storage cannot be reached, and the abort is not confirmed within the time given.
+    const down = routes(() => problem(503, 'unavailable', 'source_unreachable'));
+    await expect(discard(unfinished('family', 'f1')[0]!, down.fetchImpl, 200)).rejects.toThrow();
+    expect(unfinished('family', 'f1').map((u) => u.session.sessionId)).toEqual(['s9']);
+    // A session the platform no longer knows has ended all the same.
+    const gone = routes(() => problem(409, 'conflict', 'source_upload_expired'));
+    await discard(unfinished('family', 'f1')[0]!, gone.fetchImpl);
+    expect(unfinished('family')).toEqual([]);
   });
 
   it('a session past its expiry is not offered', () => {

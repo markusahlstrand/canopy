@@ -96,11 +96,11 @@ function publish(ctx: OperationContext, folderId: string, notice?: string | null
 }
 
 /** Record a check's end on the folder. */
-function finish(ctx: OperationContext, folderId: string, error: string | null, changes: number, notice?: string | null) {
+function finish(ctx: OperationContext, folderId: string, error: string | null, changes: number, notice?: string | null, stillAsked = false) {
   ctx.sql.exec(
-    `INSERT INTO drive_source_refresh (folder_id, pending, checked_at, error, changes) VALUES (?, 0, ?, ?, ?)
-     ON CONFLICT(folder_id) DO UPDATE SET pending = 0, checked_at = excluded.checked_at, error = excluded.error, changes = excluded.changes`,
-    [folderId, ctx.now(), error, changes],
+    `INSERT INTO drive_source_refresh (folder_id, pending, checked_at, error, changes) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(folder_id) DO UPDATE SET pending = excluded.pending, checked_at = excluded.checked_at, error = excluded.error, changes = excluded.changes`,
+    [folderId, stillAsked ? 1 : 0, ctx.now(), error, changes],
   );
   // A failed check gives no new information about refused files. Preserve the last warning.
   publish(ctx, folderId, error ? undefined : notice ?? null);
@@ -182,7 +182,10 @@ export const folderRefreshHandlers = {
       // Stopped by a budget with more to read: back in the queue for the next call to take.
       if (asked(rowOf(ctx, input.folderId))) ctx.sql.exec('UPDATE drive_source_refresh SET taken_at = NULL WHERE folder_id = ?', [input.folderId]);
     } else {
-      finish(ctx, input.folderId, input.error ?? null, input.changes, input.notice);
+      // Asked again after this check was taken (an upload completed meanwhile, say): this answer is recorded,
+      // and the newer ask stays for the next sweep, which may see what this check could not.
+      const row = rowOf(ctx, input.folderId);
+      finish(ctx, input.folderId, input.error ?? null, input.changes, input.notice, asked(row) && !row.taken_at);
     }
     return { folderId: input.folderId, refresh: refreshOf(ctx, input.folderId, folder.path) };
   },

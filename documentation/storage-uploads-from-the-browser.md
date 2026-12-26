@@ -64,9 +64,10 @@ and nothing is written.
 
 ## 3. A lifecycle rule for unfinished uploads
 
-An upload that is cancelled is aborted at once. One that is simply left (a closed laptop, say) keeps
-its parts in the bucket, invisible but billed, until it is aborted. You can resume an upload for a day.
-After 7 days, let the bucket clear it:
+Cancelling an upload asks the storage to abort it, but that is not guaranteed to happen at once: if the
+connection drops while it cancels, the parts stay. An upload that is simply left (a closed laptop, say)
+keeps its parts too. Either way they are invisible but billed until the upload is aborted. You can resume
+an upload for a day. After 7 days, let the bucket clear it, cancelled uploads included:
 
 ```json
 {
@@ -100,7 +101,13 @@ the connection keeps syncing as before, but it takes no uploads from the browser
 
 ## What lands
 
-Once the last part has arrived, the platform finishes the upload, and the space reads the folder from
-the bucket at once. The file appears in its folder exactly once, as any file in the bucket does, even
-if the browser was closed right after the last part. A file larger than the space copies in (50 MB),
+After the last part, the browser asks the platform to finish the upload; until that has gone through,
+nothing is in the folder. Keep the page open until the upload says it is done. If it was closed before
+that, choose the same file again in the same folder: the parts already sent are kept, and only the
+finish (and any missing part) is sent. Left unfinished, the parts stay billed until the lifecycle rule
+above removes them.
+
+Once finished, the space reads the folder from the bucket at once. The file appears in its folder
+exactly once, as any file in the bucket does, also when the page was closed while the finish was on its
+way: the space's ordinary reading of the bucket lands it then. A file larger than the space copies in (50 MB),
 or one outside the backup folders, is listed and opened from the bucket, as any such file is.
