@@ -79,13 +79,13 @@ export async function sortDocument(scope: SortScope, model: SortingModel, doc: S
   return option === NONE || probability < SURE ? { category: null, confidence: null } : { category: option, confidence: probability };
 }
 
-/** Stores the choice. False when it no longer applies: the file is gone, or has another version, or may not be written. */
+/** Stores the choice. False when it does not apply: the file is gone, has another version or may not be written, or a person has chosen. */
 export async function fileUnder(scope: SortScope, fileId: string, versionId: string, { category, confidence }: Sorted): Promise<boolean> {
   try {
-    await scope.invoke('drive/set-file-category', {
+    const { category: now } = await scope.invoke<{ category: { source: 'ai' | 'person' } | null }>('drive/set-file-category', {
       fileId, category, source: 'ai', ...(confidence != null ? { confidence } : {}), expectedVersionId: versionId,
     });
-    return true;
+    return now?.source !== 'person';
   } catch (error) {
     if (['not_found', 'forbidden', 'conflict'].includes(errorCodeOf(error) ?? '')) return false;
     throw error;
@@ -223,7 +223,7 @@ export function readSuggestions(reply: string, files: readonly ListedFile[], tak
 
 /** What the suggestions depend on, as the name of the run that finds them: the same question is asked, and paid for, once. */
 export async function suggestionKey(files: readonly ListedFile[], categories: readonly SpaceCategory[]): Promise<string> {
-  const asked = JSON.stringify([files.map((f) => [f.id, f.labels]), categories.map((c) => c.name)]);
+  const asked = JSON.stringify([files.map((f) => [f.id, f.name, f.labels]), categories.map((c) => [c.name, c.hint])]);
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(asked));
   return [...new Uint8Array(hash)].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
@@ -255,6 +255,8 @@ export function suggestJob(deps: SuggestDeps): JobHandler {
       const files = unfitted(await everyFile(scope));
       if (files.length < ALIKE) return [];
       const [categories, refused] = await Promise.all([deps.categories(payload), deps.refused(payload)]);
+      // Something changed since it was asked for: the next to look asks about what is there then.
+      if ((await suggestionKey(files, categories)) !== pass.run.instance) return [];
       const answered = await model.host.run({
         spec: model.spec, attribution: model.attribution, system: SUGGEST_SYSTEM,
         prompt: suggestionPrompt(files, categories, refused), temperature: 0, maxOutputTokens: 8_000, stream: true,

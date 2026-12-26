@@ -10,9 +10,8 @@ import { useArrival, useWork, type Settings } from './use-settings';
 const SORTING = 'Sorting the documents here. Follow it in Activity.';
 type Suggestion = CategorySuggestions['suggestions'][number];
 
-/** Asked again for this long while they are worked out: a model reads a list, which takes seconds. */
-const ASK_EVERY = 4_000;
-const ASK_TIMES = 20;
+/** How soon to ask again while they are worked out: a model reads a list in seconds, and sorting a large space takes minutes. */
+const wait = (asked: number) => (asked < 15 ? 4_000 : 30_000);
 /** Categories the space could use. Nothing is said when there are none, or when it can not be found out. */
 function useSuggestions(slug: string, on: boolean) {
   const active = useActive();
@@ -21,17 +20,16 @@ function useSuggestions(slug: string, on: boolean) {
     if (!on || !active) return;
     let left = false;
     let timer: ReturnType<typeof setTimeout>;
-    const ask = (times: number) =>
+    const ask = (asked: number) =>
       suggestCategories(slug).then(
         (now) => {
           if (left) return;
-          const looking = now.looking && times > 1;
-          set({ ...now, looking });
-          if (looking) timer = setTimeout(() => void ask(times - 1), ASK_EVERY);
+          set(now);
+          if (now.looking) timer = setTimeout(() => void ask(asked + 1), wait(asked));
         },
         () => left || set(undefined),
       );
-    void ask(ASK_TIMES);
+    void ask(0);
     return () => {
       left = true;
       clearTimeout(timer);
@@ -49,7 +47,9 @@ export function Categories({ space, settings, unread, change }: { space: Space }
   const heading = useArrival<HTMLHeadingElement>('#space-categories', !!settings);
   const list = settings?.categories ?? [];
   const reads = !!settings?.autoLabel;
-  const { suggestions, looking, drop } = useSuggestions(slug, reads);
+  const { suggestions: found, looking, drop } = useSuggestions(slug, reads);
+  // One that was added by its name in another way is not suggested any more.
+  const suggestions = found.filter((one) => !list.some((c) => c.name.toLowerCase() === one.name.toLowerCase()));
   const start = (base?: SpaceCategory, suggested?: Suggestion) => {
     clear();
     edit({ base, suggested });

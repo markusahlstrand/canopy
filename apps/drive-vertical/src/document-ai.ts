@@ -217,8 +217,13 @@ export const COOLDOWN_MS = 24 * 60 * 60_000;
  * A run's cursor. Between rounds: the round, when it may start, and what the run has
  * written so far. At the end: the outcome, the version it is about, and what it wrote —
  * the final round's, which is what `planRun` reads (counters add up across rounds).
+ * With `read`, the document has been read and what is left is to sort it: a pass of its own, so what was
+ * written is on the run's record also when the sorting never succeeds.
  */
-interface Closing { round?: number; notBefore?: string; versionId?: string; outcome?: string; wrote?: Wrote }
+interface Closing { read?: { versionId: string; outcome: Answer }; round?: number; notBefore?: string; versionId?: string; outcome?: string; wrote?: Wrote }
+
+/** The two ways a reading answers about a version. */
+type Answer = Extract<AutoLabelOutcome, { status: 'labelled' }> | { status: 'skipped'; reason: 'nothing-new' };
 
 /** Marks a failure at or after the model call — one that was paid for — so those, and only those, start a cooldown (`planRun`). */
 export const MODEL_FAILURE = 'document-ai/model:';
@@ -360,6 +365,46 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
       const reason = terminal(error);
       if (reason) return finish({ status: 'skipped', reason });
       throw error;
+    }
+
+    const sorterOf = async () => {
+      const categories = deps.categories ? await deps.categories(payload) : [];
+      const sorter = categories.length ? deps.sorter?.(payload) : null;
+      return sorter ? { sorter, categories } : null;
+    };
+    /** The end of a round that read a version: done, unless a newer one came meanwhile. */
+    const close = async ({ versionId, outcome }: NonNullable<Closing['read']>, wrote?: Wrote) => {
+      // A write that joined this run may have made a newer version since, and this run is the
+      // only one that will describe it.
+      const latest = await pass.step(`moved:${round}`, async () =>
+        (await scope.invoke<TextState | null>('drive/file-text', { fileId: payload.fileId }))?.version_id ?? null);
+      const next = latest && latest !== versionId ? again(wrote) : null;
+      if (!next) return finish(outcome, versionId, wrote);
+      pass.count(outcome.status === 'labelled' ? 'labelled' : 'skipped:nothing-new');
+      return next;
+    };
+
+    // Read already: the category is left, beside the labels, a stable id flows can match on. It is
+    // asked of its own model, so one that is away costs the document nothing it has been given.
+    if (cursor.read) {
+      const { versionId } = cursor.read;
+      const chosen = await sorterOf();
+      const sorted = chosen && await pass.step(`sort:${round}`, async (): Promise<Sorted | null> => {
+        try {
+          const [excerpt, { file }] = await Promise.all([
+            scope.invoke<{ versionId: string; text: string } | null>('drive/file-text-excerpt', { fileId: payload.fileId, maxChars: SORT_TEXT_CHARS }),
+            scope.invoke<{ file: { name: string; folder_id: string } }>('drive/get-file', { fileId: payload.fileId }),
+          ]);
+          // Another version since: the round that follows it sorts that one.
+          if (excerpt?.versionId !== versionId) return null;
+          return await sortDocument(scope, chosen.sorter, { folder: await folderPathOf(scope, file.folder_id), name: plain(file.name), text: excerpt.text }, chosen.categories);
+        } catch (error) {
+          if (terminal(error)) return null;
+          throw new Error(`${MODEL_FAILURE} sorting: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }, WORK_RETRY);
+      if (sorted) await pass.step(`categorise:${round}`, () => fileUnder(scope, payload.fileId, versionId, sorted), WORK_RETRY);
+      return close(cursor.read, cursor.wrote);
     }
 
     // Wait for extraction of the current version. Throwing while it is pending is the
@@ -513,42 +558,11 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
         }
       }, WORK_RETRY);
     }
-    // The category, beside the labels: a stable id flows can match on. Asked of its own model, once the
-    // rest is in place, so a model that is away costs the document nothing it has already been given.
-    const categories = deps.categories ? await deps.categories(payload) : [];
-    const sorter = categories.length ? deps.sorter?.(payload) : null;
-    if (sorter) {
-      const sorted = await pass.step(`sort:${round}`, async (): Promise<Sorted | null> => {
-        try {
-          const [excerpt, { file }] = await Promise.all([
-            scope.invoke<{ versionId: string; text: string } | null>('drive/file-text-excerpt', { fileId: payload.fileId, maxChars: SORT_TEXT_CHARS }),
-            scope.invoke<{ file: { name: string; folder_id: string } }>('drive/get-file', { fileId: payload.fileId }),
-          ]);
-          // Another version since: the round that follows it sorts that one.
-          if (excerpt?.versionId !== analysis.versionId) return null;
-          return await sortDocument(scope, sorter, { folder: await folderPathOf(scope, file.folder_id), name: plain(file.name), text: excerpt.text }, categories);
-        } catch (error) {
-          if (terminal(error)) return null;
-          throw new Error(`${MODEL_FAILURE} sorting: ${error instanceof Error ? error.message : String(error)}`);
-        }
-      }, WORK_RETRY);
-      if (sorted) await pass.step(`categorise:${round}`, () => fileUnder(scope, payload.fileId, analysis.versionId, sorted), WORK_RETRY);
-    }
     const { wrote, ...settled } = outcome;
-    // Answered about this version — but a write that joined this run may have made a newer
-    // one since, and this run is the only one that will describe it.
-    if (settled.status === 'labelled' || (settled.status === 'skipped' && settled.reason === 'nothing-new')) {
-      const latest = await pass.step(`moved:${round}`, async () =>
-        (await scope.invoke<TextState | null>('drive/file-text', { fileId: payload.fileId }))?.version_id ?? null);
-      if (latest && latest !== analysis.versionId) {
-        const next = again(wrote);
-        if (next) {
-          pass.count(settled.status === 'labelled' ? 'labelled' : 'skipped:nothing-new');
-          return next;
-        }
-      }
-    }
-    return finish(settled, analysis.versionId, wrote);
+    if (settled.status === 'skipped' && settled.reason !== 'nothing-new') return finish(settled, analysis.versionId, wrote);
+    const read = { versionId: analysis.versionId, outcome: settled as Answer };
+    if (await sorterOf()) return { cursor: { round, read, ...(wrote ? { wrote } : {}) } satisfies Closing };
+    return close(read, wrote);
   };
 }
 

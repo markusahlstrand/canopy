@@ -62,7 +62,7 @@ function harness(over: Partial<World> = {}, reply = '{"label":"Invoice","descrip
       case 'drive/set-file-category':
         if (input.expectedVersionId !== world.version) throw substratError('conflict', 'file content changed');
         filed.push(input);
-        return {} as T;
+        return { category: { source: 'ai' } } as T;
       case 'drive/set-file-name':
         if (input.expectedVersionId !== world.version) throw substratError('conflict', 'file content changed');
         named.push(input);
@@ -501,7 +501,9 @@ describe('categories', () => {
   }
   it('leaves the category out of what the reading model is asked, and asks the sorting model once', async () => {
     const h = sorting();
-    await h.pass();
+    // Read in one pass, sorted in the next.
+    expect(await h.pass()).toMatchObject({ cursor: { round: 0, wrote: { label: 'Invoice' }, read: { versionId: 'v1' } } });
+    expect(await h.pass()).toMatchObject({ done: true, cursor: { versionId: 'v1', outcome: 'labelled', wrote: { label: 'Invoice' } } });
     expect((h.run.mock.calls[0] as unknown as [{ system: string }])[0].system).not.toContain('category');
     expect(h.asked).toHaveLength(1);
     expect(h.filed).toEqual([{ fileId: 'f1', category: 'invoice', source: 'ai', confidence: 1, expectedVersionId: 'v1' }]);
@@ -511,8 +513,12 @@ describe('categories', () => {
   it('keeps the summary when the sorting model is away, and asks only that one again', async () => {
     let away = true;
     const h = sorting(() => { if (away) throw new Error('busy'); return { category: { option: 'bank-statement' } }; });
+    const { cursor } = await h.pass() as { cursor: unknown };
     await expect(h.pass()).rejects.toThrow(`${MODEL_FAILURE} sorting: `);
     expect(h.saved).toHaveLength(1);
+    // Should it never come back, the next run still knows what this one wrote.
+    const failed = { status: 'failed', counters: {}, cursor, endedAt: null, updatedAt: new Date(NOW).toISOString(), lastError: MODEL_FAILURE };
+    expect(planRun([failed], 'v2', NOW)).toMatchObject({ previous: { label: 'Invoice' }, notBefore: expect.any(String) });
     away = false;
     expect(await h.pass()).toMatchObject({ done: true, cursor: { outcome: 'labelled' } });
     expect(h.run).toHaveBeenCalledOnce();

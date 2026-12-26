@@ -56,6 +56,9 @@ export interface ProcessingAccess {
 /** What a run does, in the words the list uses for it. */
 export type ProcessingKind = 'text' | 'label' | 'entities' | 'sort' | 'flow' | 'flow-backfill';
 
+/** Works on the whole space, so its run names no file. */
+const overSpace = (kind: ProcessingKind) => kind === 'flow-backfill' || kind === 'sort';
+
 /**
  * Where a run is. The kernel has three states, and `running` covers everything not yet
  * settled; this splits it the way a person waiting on it would:
@@ -169,7 +172,7 @@ export async function processingList(access: ProcessingAccess): Promise<Processi
   const attachmentIds = new Set<string>();
   for (const { run, kind } of picked) {
     if (kind === 'text') attachmentIds.add(run.instance);
-    else if (kind !== 'flow-backfill') {
+    else if (!overSpace(kind)) {
       const fileId = stringField(run.payload, 'fileId');
       if (fileId) fileIds.add(fileId);
     }
@@ -188,7 +191,7 @@ export async function processingList(access: ProcessingAccess): Promise<Processi
   const files = new Map(resolved.flatMap((r) => r.files).map((f) => [f.id, { id: f.id, name: f.name, folderId: f.folder_id }]));
   const byAttachment = new Map(resolved.flatMap((r) => r.attachments).map((a) => [a.attachmentId, a.fileId]));
   // A run over the whole space names no file, so it is shown to those who read the space's root.
-  const readsSpace = picked.some((p) => p.kind === 'flow-backfill')
+  const readsSpace = picked.some((p) => overSpace(p.kind))
     ? await access.scope.invoke('drive/get-folder', { folderId: ROOT_FOLDER_ID }).then(() => true, () => false)
     : false;
 
@@ -197,7 +200,7 @@ export async function processingList(access: ProcessingAccess): Promise<Processi
   for (const { run, kind } of picked) {
     if (run.status !== 'running' && finished >= PROCESSING_RECENT_MAX) continue;
     let file: ProcessingRun['file'] = null;
-    if (kind === 'flow-backfill') {
+    if (overSpace(kind)) {
       if (!readsSpace) continue;
     } else {
       const fileId = kind === 'text' ? byAttachment.get(run.instance) : stringField(run.payload, 'fileId');
