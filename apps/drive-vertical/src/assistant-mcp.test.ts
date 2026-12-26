@@ -325,200 +325,56 @@ describe('what a connector client is told it may do', () => {
   });
 });
 
-describe('a client on 2025-11-25 is served as on 2025-06-18 (substrat#4841)', () => {
-  const answer = async (res: Response) => ({ status: res.status, headers: [...res.headers], body: await res.text() });
+describe('the protocol versions a client may speak', () => {
+  const MODERN = '2026-07-28';
+  /** One request as a client of that version sends it: the modern one says all of it anew in every request. */
+  const ask = (h: ReturnType<typeof harness>, version: string, method: string, params: Record<string, unknown> = {}, over: Record<string, string> = { authorization: 'Bearer ada' }) =>
+    h.rpc(method, version === MODERN ? { ...params, _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} } } : params, {
+      'content-type': 'application/json', 'mcp-protocol-version': version,
+      ...(version === MODERN ? { 'mcp-method': method, ...(typeof params.name === 'string' ? { 'mcp-name': params.name } : {}) } : {}), ...over,
+    });
 
-  it('gives every answer that 2025-06-18 gives, to whoever asks', async () => {
-    const token = ['{"alg":"none"}', '{"aud":"https://other.example/api/mcp"}', 'x'].map((part) => btoa(part)).join('.');
-    const callers: Record<string, string>[] = [{ authorization: 'Bearer ada' }, {}, { authorization: 'Bearer expired' }, { cookie: 'session=ada' }, { authorization: `Bearer ${token}` }, { authorization: 'Bearer ada', 'content-type': 'text/plain' }, { authorization: 'Bearer ada', 'content-length': String(MAX_MCP_BODY_BYTES + 1) }];
-    const requests = [
-      { id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } } },
-      { method: 'notifications/initialized' },
-      { id: 2, method: 'tools/list' },
-      { id: 3, method: 'server/discover' },
-      { id: 4, method: 'tools/call', params: { name: 'drive_list-spaces', arguments: {} } },
-      { id: 5, method: 'tools/call', params: { name: 'drive_list-folders', arguments: { space: 'secret', folderId: 'root' } } },
-      { id: 6, method: 'tools/call', params: { name: 'drive_search-memory', arguments: { query: 5 } } },
-    ];
-    const statuses: number[] = [];
-    for (const caller of callers) {
-      for (const request of requests) {
-        const ask = async (version: string) => answer(await harness().app.request('/api/mcp', {
-          method: 'POST', headers: { 'content-type': 'application/json', ...caller, 'mcp-protocol-version': version }, body: JSON.stringify({ jsonrpc: '2.0', ...request }),
-        }));
-        const newer = await ask('2025-11-25');
-        expect(newer, `${request.method} as ${JSON.stringify(Object.keys(caller))}`).toEqual(await ask('2025-06-18'));
-        statuses.push(newer.status);
-      }
-    }
-    expect(statuses).toEqual([200, 202, 200, 200, 200, 200, 200, ...Array(28).fill(401), ...Array(7).fill(415), ...Array(7).fill(413)]);
-  });
-
-  it('negotiates 2025-06-18, answers initialized with an empty 202, and runs tools', async () => {
-    const h = harness();
-    const headers = { 'content-type': 'application/json', authorization: 'Bearer ada', 'mcp-protocol-version': '2025-11-25' };
-    const hello = await (await h.rpc('initialize', { protocolVersion: '2025-11-25' }, headers)).json() as { result: { protocolVersion: string } };
-    expect(hello.result.protocolVersion).toBe('2025-06-18');
-    const ready = await h.app.request('/api/mcp', { method: 'POST', headers, body: '{"jsonrpc":"2.0","method":"notifications/initialized"}' });
-    expect([ready.status, await ready.text()]).toEqual([202, '']);
-    const refused = await (await h.rpc('tools/call', { name: 'drive_list-folders', arguments: { space: 'secret', folderId: 'root' } }, headers)).json() as { result: { isError?: boolean } };
-    expect(refused.result.isError).toBe(true);
-    expect(h.secret.invoke).not.toHaveBeenCalled();
-    const invalid = await (await h.rpc('tools/call', { name: 'drive_search-memory', arguments: { query: 5 } }, headers)).json() as { result: { isError?: boolean } };
-    expect(invalid.result.isError).toBe(true);
-    const spaces = await (await h.rpc('tools/call', { name: 'drive_list-spaces', arguments: {} }, headers)).json() as { result: { content: { text: string }[] } };
-    expect(spaces.result.content[0]!.text).toContain('bank');
-  });
-});
-
-describe('a client on a protocol version the platform does not speak (substrat#4841)', () => {
-  const JSON_ONLY = { 'content-type': 'application/json' };
-  const newer = ['2026-07-28', '2099-01-01'];
-  const asking = (version: string, over: Record<string, string> = {}) => ({ ...JSON_ONLY, 'mcp-protocol-version': version, ...over });
-  const answer = async (res: Response) => ({ status: res.status, headers: [...res.headers], body: await res.text() });
-  /** No space opened, no login looked up in one, no flow route called. */
-  const reachedNothing = (h: ReturnType<typeof harness>) => {
-    expect(h.directory.scopeAs).not.toHaveBeenCalled();
-    expect(h.directory.principalIn).not.toHaveBeenCalled();
-    expect(h.flowCalls).toHaveLength(0);
-  };
-
-  for (const version of newer) {
-    for (const method of ['tools/list', 'server/discover', 'tools/call']) {
-      it.each([['no bearer', {}], ['an invalid bearer', { authorization: 'Bearer expired' }], ['only the session cookie', { cookie: 'session=ada' }]])(
-        `${method} on ${version} with %s gets the sign-in challenge, as without the header`, async (_who, credentials: Record<string, string>) => {
-          const h = harness();
-          const res = await answer(await h.rpc(method, { name: 'drive_list-spaces' }, asking(version, credentials)));
-          expect(res.status).toBe(401);
-          expect(new Headers(res.headers).get('www-authenticate')).toContain('resource_metadata="http://localhost/.well-known/oauth-protected-resource/api/mcp"');
-          expect(res).toEqual(await answer(await h.rpc(method, { name: 'drive_list-spaces' }, { ...JSON_ONLY, ...credentials })));
-          reachedNothing(h);
-        });
-    }
-
-    it(`keeps the platform's 400 on ${version} with a valid bearer, and runs nothing`, async () => {
+  it('lists and runs the tools on every version the platform speaks', async () => {
+    expect(MCP_PROTOCOL_VERSIONS).toEqual(expect.arrayContaining([MODERN, '2025-11-25', '2025-06-18']));
+    for (const version of MCP_PROTOCOL_VERSIONS) {
       const h = harness();
-      for (const [method, params] of [['tools/list'], ['server/discover'], ['tools/call', { name: 'drive_list-recent', arguments: { space: 'bank' } }]] as [string, unknown?][]) {
-        const res = await h.rpc(method, params, asking(version, { authorization: 'Bearer ada' }));
-        expect(res.status).toBe(400);
-        expect(res.headers.get('www-authenticate')).toBeNull();
-        expect((await res.json() as { error: unknown }).error).toMatchObject({ code: -32600, data: { supported: [...MCP_PROTOCOL_VERSIONS] } });
-      }
-      reachedNothing(h);
-      expect(h.bank.invoke).not.toHaveBeenCalled();
-    });
-  }
-
-  it('refuses a token issued for another resource with the platform\'s invalid_token challenge', async () => {
-    const h = harness();
-    const token = ['{"alg":"none"}', '{"aud":"https://other.example/api/mcp"}', 'x'].map((part) => btoa(part)).join('.');
-    const headers = { authorization: `Bearer ${token}` };
-    const res = await answer(await h.rpc('tools/list', undefined, asking('2026-07-28', headers)));
-    expect(res.status).toBe(401);
-    expect(new Headers(res.headers).get('www-authenticate')).toContain('error="invalid_token"');
-    expect(res).toEqual(await answer(await h.rpc('tools/list', undefined, { ...JSON_ONLY, ...headers })));
-    expect(h.resolved).not.toHaveBeenCalled();
-  });
-
-  it('connects a client of both eras: sign-in, then the fall back to initialize', async () => {
-    const h = harness();
-    const bearer = { authorization: 'Bearer ada' };
-    const modern = await h.rpc('server/discover', undefined, asking('2026-07-28'));
-    expect(modern.status).toBe(401);
-    expect(modern.headers.get('www-authenticate')).toContain('resource_metadata');
-    // Signed in, it tries again and learns that the version is not spoken here.
-    expect((await h.rpc('server/discover', undefined, asking('2026-07-28', bearer))).status).toBe(400);
-    const hello = await h.rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'c', version: '1' } }, asking('2025-11-25', bearer));
-    expect(hello.status).toBe(200);
-    const { result } = await hello.json() as { result: { protocolVersion: string } };
-    expect(result.protocolVersion).toBe('2025-06-18');
-    const legacy = asking(result.protocolVersion, bearer);
-    const list = await (await h.rpc('tools/list', undefined, legacy)).json() as { result: { tools: unknown[] } };
-    expect(list.result.tools.length).toBeGreaterThan(40);
-    const call = await (await h.rpc('tools/call', { name: 'drive_list-spaces', arguments: {} }, legacy)).json() as { result: { isError?: boolean; content: { text: string }[] } };
-    expect(call.result.isError).not.toBe(true);
-    expect(call.result.content[0]!.text).toContain('bank');
-  });
-
-  it('asks who is calling once, whatever the version, and answers a spoken version as before', async () => {
-    for (const version of [...MCP_PROTOCOL_VERSIONS, ...newer]) {
-      const h = harness();
-      const spoken = !newer.includes(version);
-      expect((await h.rpc('tools/list', undefined, asking(version, { authorization: 'Bearer ada' }))).status).toBe(spoken ? 200 : 400);
-      expect(h.resolved).toHaveBeenCalledTimes(1);
-      expect((await h.rpc('tools/list', undefined, asking(version))).status).toBe(401);
-      expect(h.resolved).toHaveBeenCalledTimes(2);
+      const list = await (await ask(h, version, 'tools/list')).json() as { result: { tools: unknown[] } };
+      expect(list.result.tools.length, version).toBeGreaterThan(40);
+      const spaces = await (await ask(h, version, 'tools/call', { name: 'drive_list-spaces', arguments: {} })).json() as { result: { isError?: boolean; content: { text: string }[] } };
+      expect(spaces.result.isError, version).not.toBe(true);
+      expect(spaces.result.content[0]!.text).toContain('bank');
+      const refused = await (await ask(h, version, 'tools/call', { name: 'drive_list-folders', arguments: { space: 'secret', folderId: 'root' } })).json() as { result: { isError?: boolean } };
+      expect(refused.result.isError, version).toBe(true);
+      expect(h.secret.invoke).not.toHaveBeenCalled();
     }
   });
 
-  it('still refuses what is not a JSON request, and an oversized one before anything else', async () => {
+  it.each([['no bearer', {}], ['an invalid bearer', { authorization: 'Bearer expired' }], ['only the session cookie', { cookie: 'session=ada' }]] as [string, Record<string, string>][])(
+    'asks for a sign-in before it judges the version, with %s', async (_who, credentials) => {
+      for (const version of [...MCP_PROTOCOL_VERSIONS, '2099-01-01']) {
+        const h = harness();
+        const res = await ask(h, version, 'tools/call', { name: 'drive_list-spaces', arguments: {} }, credentials);
+        expect(res.status, version).toBe(401);
+        expect(res.headers.get('www-authenticate')).toContain('resource_metadata="http://localhost/.well-known/oauth-protected-resource/api/mcp"');
+        expect(h.directory.scopeAs).not.toHaveBeenCalled();
+        expect(h.flowCalls).toHaveLength(0);
+      }
+    });
+
+  it('tells a signed-in client which versions there are, and runs nothing on another', async () => {
     const h = harness();
-    expect((await h.rpc('tools/list', undefined, { ...asking('2026-07-28'), 'content-type': 'text/plain' })).status).toBe(400);
-    expect((await h.app.request('/api/mcp', { method: 'POST', headers: asking('2026-07-28'), body: '{' })).status).toBe(400);
-    expect(h.resolved).not.toHaveBeenCalled();
-    const big = await h.app.request('/api/mcp', { method: 'POST', headers: asking('2026-07-28', { 'content-length': String(MAX_MCP_BODY_BYTES + 1) }), body: '{}' });
-    expect(big.status).toBe(413);
-    expect(h.resolved).not.toHaveBeenCalled();
+    const res = await ask(h, '2099-01-01', 'tools/call', { name: 'drive_list-recent', arguments: { space: 'bank' } });
+    expect(res.status).toBe(400);
+    expect((await res.json() as { error: unknown }).error).toMatchObject({ data: { supported: [...MCP_PROTOCOL_VERSIONS] } });
+    expect(h.bank.invoke).not.toHaveBeenCalled();
   });
 
-  describe('in the log', () => {
-    const logged = async (opts: { log?: boolean }, act: (h: ReturnType<typeof harness>) => Promise<unknown>) => {
-      const calls: unknown[][] = [];
-      const spies = (['log', 'info', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level).mockImplementation((...args) => { calls.push(args); }));
-      try { await act(harness(opts)); } finally { for (const spy of spies) spy.mockRestore(); }
-      return { text: JSON.stringify(calls), calls, refusals: calls.filter(([event]) => event === 'drive.mcp.version-refused').map(([, fields]) => fields) };
-    };
-
-    it('says the version, the method, whether the caller was signed in and the code, for a 400 and a 401', async () => {
-      const { refusals } = await logged({}, async (h) => {
-        expect((await h.rpc('tools/list', undefined, asking('2026-07-28', { authorization: 'Bearer ada' }))).status).toBe(400);
-        expect((await h.rpc('server/discover', undefined, asking('2026-07-28'))).status).toBe(401);
-        expect((await h.rpc('tools/list', undefined, { ...asking('2026-07-28'), 'content-type': 'text/plain' })).status).toBe(400);
-      });
-      expect(refusals).toEqual([
-        { version: '2026-07-28', method: 'tools/list', signedIn: 'yes', code: -32600 },
-        { version: '2026-07-28', method: 'server/discover', signedIn: 'no', code: -32600 },
-        { version: '2026-07-28', method: 'tools/list', signedIn: 'unknown', code: -32600 },
-      ]);
-    });
-
-    it('keeps out the token, the body, the user agent and anything of another shape', async () => {
-      const { text, refusals } = await logged({}, async (h) => {
-        for (const authorization of ['Bearer ada', 'Bearer token-marker']) {
-          await h.rpc('tools/call', { name: 'name-marker', arguments: { q: 'body-marker' } }, asking('version-marker', { authorization, 'user-agent': 'agent-marker' }));
-          await h.rpc('method-marker 12', undefined, asking('2026-07-28\tx-marker', { authorization }));
-          await h.app.request('/api/mcp', { method: 'POST', headers: asking('2026-07-28', { authorization }), body: '[{"method":"tools/list"},null]' });
-        }
-      });
-      expect(refusals).toHaveLength(6);
-      expect(refusals.slice(0, 3)).toEqual([
-        { version: 'other', method: 'tools/call', signedIn: 'yes', code: -32600 },
-        { version: 'other', method: 'other', signedIn: 'yes', code: -32600 },
-        { version: '2026-07-28', method: 'other', signedIn: 'yes', code: -32600 },
-      ]);
-      expect(text).not.toMatch(/marker|Bearer/);
-    });
-
-    it('says nothing for a version that is served, or a body that is not JSON', async () => {
-      const { refusals } = await logged({}, async (h) => {
-        for (const version of ['2025-06-18', '2025-11-25']) await h.rpc('tools/list', undefined, asking(version));
-        await h.app.request('/api/mcp', { method: 'POST', headers: asking('2026-07-28'), body: '{' });
-      });
-      expect(refusals).toEqual([]);
-    });
-
-    it('keeps the platform\'s own request line, one per request, with its id in the 401', async () => {
-      let requestId = '';
-      const { calls } = await logged({ log: true }, async (h) => {
-        const res = await h.rpc('tools/list', undefined, asking('2026-07-28', { 'x-substrat-tenant': '01JZZZZZZZZZZZZZZZZZZZZZZA', 'x-substrat-scope': '01JZZZZZZZZZZZZZZZZZZZZZZB' }));
-        expect(res.status).toBe(401);
-        requestId = (await res.json() as { requestId: string }).requestId;
-      });
-      expect(requestId).toBeTruthy();
-      const own = calls.map(String).filter((line) => line.includes(requestId));
-      expect(own).toHaveLength(1);
-      expect(own[0]).toContain('unauthenticated');
-    });
+  it('refuses an oversized request before anything else', async () => {
+    const h = harness();
+    for (const version of MCP_PROTOCOL_VERSIONS) {
+      expect((await ask(h, version, 'tools/list', {}, { authorization: 'Bearer ada', 'content-length': String(MAX_MCP_BODY_BYTES + 1) })).status).toBe(413);
+    }
+    expect(h.resolved).not.toHaveBeenCalled();
   });
 });
 

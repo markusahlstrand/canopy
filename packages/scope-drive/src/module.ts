@@ -21,7 +21,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
-import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN } from './access.js';
+import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN, type HiddenFolder } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -68,10 +68,7 @@ import {
   operationsFor,
   readAttachmentText,
   requestMailInAddressChange,
-  searchIndexPlans,
-  searchLimit,
   searchMatchExpression,
-  searchQuery,
   ulid,
   type ModuleRegistration,
   type OperationContext,
@@ -158,22 +155,21 @@ const contentSearchSql = (away: string) => `
    ORDER BY rank
    LIMIT ?`;
 
-/** The drive's own search indexes, as the kernel plans them: what `ctx.search` would query. */
-const searchPlans = new Map(searchIndexPlans(driveManifest.id, driveManifest.searchables ?? []).map((plan) => [plan.entityType, plan]));
-
 /**
  * `ctx.search` over a file's names or its details, kept outside the folders the caller may
- * not see BEFORE the limit. `ctx.search` takes no condition, so hits from a hidden folder
- * would fill its capped page and leave a member fewer hits than there are. The kernel's own
- * query, with one condition added (the ask for it in the kernel: substrat#4982).
+ * not see BEFORE the limit: hits from a hidden folder would otherwise fill the capped page
+ * and leave a member fewer hits than there are. The folders go in as one list, since the
+ * kernel takes a condition of a bounded length and there may be many.
  */
-function searchNames(ctx: OperationContext, entityType: 'file' | 'file_details', term: string, limit: number, away: { sql: string; params: string[] }) {
-  const plan = searchPlans.get(entityType)!;
+function searchNames(ctx: OperationContext, entityType: 'file' | 'file_details', term: string, limit: number, hidden: readonly HiddenFolder[]) {
   const folder = entityType === 'file' ? 'src.folder_id' : '(SELECT f.folder_id FROM drive_files f WHERE f.id = src.file_id)';
-  const where = away.params.length ? `${folder} IN (SELECT d.id FROM drive_folders d WHERE ${away.sql})` : undefined;
-  const q = searchQuery(plan, searchMatchExpression(term, plan.tokenizer), searchLimit(limit), where);
-  const [match, cap] = q.params;
-  return ctx.sql.query<{ id: string; rank: number }>(q.sql, [match, ...away.params, cap]);
+  // The slash is a parameter, as the kernel takes no quotes. `pathAtOrBelow` says why it compares bytes.
+  const where = hidden.length ? {
+    sql: `${folder} IN (SELECT d.id FROM drive_folders d WHERE NOT EXISTS (SELECT 1 FROM json_each(?) h WHERE d.path = h.value
+      OR substr(CAST(d.path AS BLOB), 1, length(CAST(h.value AS BLOB)) + 1) = CAST(h.value || ? AS BLOB)))`,
+    params: [JSON.stringify(hidden.map((h) => h.path)), '/'],
+  } : undefined;
+  return ctx.search(entityType, term, { limit, where });
 }
 
 /**
@@ -2019,14 +2015,14 @@ const operations = {
     // The metadata index matches inside words, and refuses a term with no word of three characters.
     // Searching everything, that must not take the name and content matches for `TV` down with it.
     const metadata = input.via ? input.via === 'metadata' : /[\p{L}\p{N}_]{3}/u.test(input.term);
-    const away = outside(await hiddenFolders(ctx), 'd.path');
+    const hidden = await hiddenFolders(ctx), away = outside(hidden, 'd.path');
 
     const [byName, byText, byDetails] = await Promise.all([
-      !input.via || input.via === 'name' ? searchNames(ctx, 'file', input.term, reach, away) : [],
+      !input.via || input.via === 'name' ? searchNames(ctx, 'file', input.term, reach, hidden) : [],
       !input.via || input.via === 'content'
         ? ctx.sql.query<{ file_id: string; rank: number }>(contentSearchSql(away.sql), [searchMatchExpression(input.term, 'prefix'), ...away.params, reach])
         : [],
-      metadata ? searchNames(ctx, 'file_details', input.term, reach, away) : [],
+      metadata ? searchNames(ctx, 'file_details', input.term, reach, hidden) : [],
     ]);
 
     // One row per matching file: a file whose current text matched.
