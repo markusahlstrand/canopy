@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import './connectors.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,14 +40,19 @@ async function world(provider = 'canopy.s3', folder = '') {
   const finished = (path: string, size = GiB) => land(path, path, { size, contentType: 'video/mp4', content: 'at-source' });
   const start = (over: object = {}, who = member) => who.invoke<SourceUploadProof>('drive/start-direct-upload', { folderId: ROOT_FOLDER_ID, name: 'Film.mp4', size: GiB, contentType: 'video/mp4', ...over });
   /** One the platform has taken up: its start redeemed and its parts planned, as it does before it answers the browser. */
-  const started = async () => {
-    const { proof, provider, connectionId, sessionId, step, target } = await start();
+  const started = async (over: object = {}, who = member) => {
+    const { proof, provider, connectionId, sessionId, step, target } = await start(over, who);
     await host.sourceUploadRedeemLocal(s, { tenantId: t, scopeId: s, proof, provider, connectionId, sessionId, step, target });
     await host.sourceUploadSettleLocal(s, { sessionId, event: { kind: 'started', plan: { kind: 'multipart', partSize: 16 * 1024 ** 2, partCount: 64 } } });
     return { proof, sessionId };
   };
+  /** The scope's own database, for what nobody can do through the drive yet (a restricted folder) or does only by a rebind (a folder gone). */
+  const db = () => (host as unknown as { scopeDbFor(t: string, s: string): { prepare(sql: string): { run(...a: string[]): unknown } } }).scopeDbFor(t, s);
+  const restrict = (folderId: string, on = 1) => db().prepare('UPDATE drive_folders SET restricted = ? WHERE id = ?').run(String(on), folderId);
+  /** The step the browser asks for, as the person it asks for. */
+  const step = (name: 'parts' | 'status' | 'complete' | 'abort', sessionId: string, who = member) => who.invoke<SourceUploadProof>(DIRECT_UPLOAD_STEPS[name], { sessionId });
   const files = async (folderId: string = ROOT_FOLDER_ID) => (await human.invoke<{ entries: { id: string; name: string; current_version_id: string | null }[] }>('drive/list-file-entries', { folderId })).entries;
-  return { human, member, reader, connector, land, folderAt, finished, start, started, files };
+  return { human, member, reader, connector, land, folderAt, finished, start, started, files, db, restrict, step };
 }
 
 it('proves a start for whoever may add files there, naming the folder and the storage, and nothing for others', async () => {
@@ -144,4 +149,74 @@ it('leaves a finished upload to the sync where its folder went or its name was t
   const { id } = await w.member.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Film.mp4' });
   expect(await w.finished('Film.mp4')).toEqual({ ok: true });
   expect((await w.files()).map((f) => f.id)).toEqual([id]);
+});
+
+describe('the upload completes into the folder as it is at completion', () => {
+  /** A folder renamed meanwhile, as the sync lands it, and another one made where it was, only the owners see. */
+  const renamedAndReplaced = async (w: Awaited<ReturnType<typeof world>>) => {
+    const films = await w.folderAt('Films');
+    const upload = await w.started({ folderId: films });
+    await w.land('Films/', 'Movies', { kind: 'folder', size: null, contentType: null, previousPath: 'Films' });
+    const vault = (await w.land('Films-again/', 'Films', { kind: 'folder', size: null, contentType: null })).entity!.entityId;
+    w.restrict(vault);
+    return { films, vault, ...upload };
+  };
+
+  it('refuses to go on, or finish, once the folder was renamed or moved, and nothing lands in the folder now at its old place', async () => {
+    const w = await world(), { films, vault, sessionId } = await renamedAndReplaced(w);
+    for (const name of ['parts', 'status', 'complete'] as const) {
+      await expect(w.step(name, sessionId)).rejects.toThrow('renamed or moved while the file was being sent');
+    }
+    // Were the storage to finish it anyway, the drive does not put it in either folder.
+    expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
+    expect(await w.files(vault)).toEqual([]);
+    expect(await w.files(films)).toEqual([]);
+    // Calling it off is always allowed.
+    expect(await w.step('abort', sessionId)).toMatchObject({ step: 'abort' });
+  });
+
+  it('refuses to finish once the folder is gone', async () => {
+    const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
+    w.db().prepare('DELETE FROM drive_folders WHERE id = ?').run(films);
+    await expect(w.step('complete', sessionId)).rejects.toThrow('folder this file was going to is gone');
+    expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
+    expect(await w.files()).toEqual([]);
+  });
+
+  it('refuses to finish once the person may no longer add files there', async () => {
+    const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films });
+    // Only the space's owners see it now, and the one sending it is an editor.
+    w.restrict(films);
+    await expect(w.step('complete', sessionId)).rejects.toThrow(/denied|drive:write/i);
+  });
+
+  it.each([[0, 1], [1, 0]])('refuses to finish once who may see the folder changed (restricted %i → %i), even for an owner', async (before, after) => {
+    const w = await world(), films = await w.folderAt('Films');
+    w.restrict(films, before);
+    const { sessionId } = await w.started({ folderId: films }, w.human);
+    w.restrict(films, after);
+    await expect(w.step('complete', sessionId, w.human)).rejects.toThrow('Who may see the folder changed');
+  });
+
+  it('lands nothing once who may see the folder changed between the finish and the landing', async () => {
+    const w = await world(), films = await w.folderAt('Films'), { sessionId } = await w.started({ folderId: films }, w.human);
+    await w.step('complete', sessionId, w.human);
+    w.restrict(films);
+    expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
+    expect(await w.files(films)).toEqual([]);
+  });
+
+  it('lands a finished upload in the folder it was started in, found by its id, and only one that was finished here', async () => {
+    const w = await world(), films = await w.folderAt('Films');
+    // Nothing was started for it: the drive leaves it to the sync.
+    expect(await w.finished('Films/Other.mp4')).toEqual({ ok: true });
+    expect(await w.files(films)).toEqual([]);
+    const { sessionId } = await w.started({ folderId: films });
+    // Started but not finished: not yet.
+    expect(await w.finished('Films/Film.mp4')).toEqual({ ok: true });
+    expect(await w.files(films)).toEqual([]);
+    await w.step('complete', sessionId);
+    await w.finished('Films/Film.mp4');
+    expect((await w.files(films)).map((f) => f.name)).toEqual(['Film.mp4']);
+  });
 });
