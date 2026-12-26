@@ -4,6 +4,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@substrat-run/vertical-auth@^0.56.0': 0.56.0
+
 importers:
 
   .:
@@ -99,29 +102,29 @@ importers:
         specifier: ^1.2.5
         version: 1.2.5
       '@substrat-run/adapter-cloudflare':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/app-client':
-        specifier: 0.2.1
-        version: 0.2.1(lit@3.3.3)(react@19.3.1)
+        specifier: 0.3.0
+        version: 0.3.0(lit@3.3.3)(react@19.3.1)
       '@substrat-run/attachment-extractors':
         specifier: 0.2.157
         version: 0.2.157(zod@4.6.7)
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/elements':
         specifier: ^0.14.6
         version: 0.14.6(@floating-ui/utils@0.2.12)(@types/node@26.6.6)(@types/react@19.3.0)(sharp@0.35.5(@types/node@26.6.6))(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-auth':
-        specifier: ^0.55.7
-        version: 0.55.7(hono@4.13.14)(zod@4.6.7)
+        specifier: 0.56.0
+        version: 0.56.0(hono@4.13.14)(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       dompurify:
         specifier: 3.5.2
         version: 3.5.2
@@ -157,8 +160,8 @@ importers:
         specifier: ^5.20261030.1
         version: 5.20261030.1
       '@substrat-run/adapter-sqlite':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/model-emit':
         specifier: ^0.39.4
         version: 0.39.4(zod@4.6.7)
@@ -295,24 +298,24 @@ importers:
   packages/connectors/a3docs:
     dependencies:
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
       '@substrat-run/adapter-sqlite':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/contract-tests':
-        specifier: ^0.296.0
-        version: 0.296.0(vitest@5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(vitest@5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(zod@4.6.7)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -326,14 +329,14 @@ importers:
   packages/connectors/feed:
     dependencies:
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -342,8 +345,8 @@ importers:
         specifier: workspace:*
         version: link:../../scope-drive
       '@substrat-run/adapter-sqlite':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -357,14 +360,14 @@ importers:
   packages/connectors/github-messages:
     dependencies:
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -373,8 +376,8 @@ importers:
         specifier: workspace:*
         version: link:../../scope-drive
       '@substrat-run/adapter-sqlite':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -388,14 +391,14 @@ importers:
   packages/connectors/qonto:
     dependencies:
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -413,14 +416,14 @@ importers:
   packages/connectors/s3:
     dependencies:
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -438,14 +441,14 @@ importers:
   packages/connectors/slack-messages:
     dependencies:
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -454,8 +457,8 @@ importers:
         specifier: workspace:*
         version: link:../../scope-drive
       '@substrat-run/adapter-sqlite':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -562,14 +565,14 @@ importers:
         specifier: workspace:*
         version: link:../connectors/s3
       '@substrat-run/contracts':
-        specifier: ^0.286.0
-        version: 0.286.0(zod@4.6.7)
+        specifier: ^0.287.0
+        version: 0.287.0(zod@4.6.7)
       '@substrat-run/kernel':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/vertical-host':
-        specifier: ^0.296.0
-        version: 0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)
       hono:
         specifier: ^4.13.14
         version: 4.13.14
@@ -578,14 +581,14 @@ importers:
         version: 4.6.7
     devDependencies:
       '@substrat-run/adapter-sqlite':
-        specifier: ^0.296.0
-        version: 0.296.0(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(zod@4.6.7)
       '@substrat-run/attachment-extractors':
         specifier: ^0.2.157
         version: 0.2.157(zod@4.6.7)
       '@substrat-run/contract-tests':
-        specifier: ^0.296.0
-        version: 0.296.0(vitest@5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(zod@4.6.7)
+        specifier: ^0.297.0
+        version: 0.297.0(vitest@5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(zod@4.6.7)
       '@types/node':
         specifier: ^26.6.6
         version: 26.6.6
@@ -2393,14 +2396,14 @@ packages:
   '@standard-schema/spec@1.1.0':
     resolution: {integrity: sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w==}
 
-  '@substrat-run/adapter-cloudflare@0.296.0':
-    resolution: {integrity: sha512-0jcac+tiVu/F+B8xgOtXH1ctW7WpTgNxul0I/25fuRdr8dzm8v8A06MVU0TE4r2JMBB9Y3Jj7PFxna2UDvFGxw==}
+  '@substrat-run/adapter-cloudflare@0.297.0':
+    resolution: {integrity: sha512-5cjvWZ7qzdrMybfrkt/lDdtuRFu7Wvc/U3ied71HWc572d91IBla/iSuglq2wboUZXPEtENgrcIb5qJtK45eoQ==}
 
-  '@substrat-run/adapter-sqlite@0.296.0':
-    resolution: {integrity: sha512-qt0fN4844N7Fnr+zGK/4EOxF8wdM0dkAqxVGKjPD7fRiALOOjR2Jdvgv9Gi7zI0WdYmzXp/4NZgGqxpxQ/nJog==}
+  '@substrat-run/adapter-sqlite@0.297.0':
+    resolution: {integrity: sha512-2hvRBjJHFGoN0oeOP7evxWSMnpBw+XkT+zIa+6bg6tNpjHiZKdWuACg3h9I7QLXll4gFv+t0/jkTPJoMI4m0jw==}
 
-  '@substrat-run/app-client@0.2.1':
-    resolution: {integrity: sha512-DcdxsORDaWMrw/TvEZlQ3oXOrdOKhUxAKS8wdb2sg4lblN1PtuqeJESRQnMV+GaROX3JBIY5+1JkeH35PPcjWg==}
+  '@substrat-run/app-client@0.3.0':
+    resolution: {integrity: sha512-d2QjNoqZXOx221qeprNqUtmCSQ17WQWKZRRnc2YAB9rNMLTlOmJIxny7EyrMkHpUVXeKoadnN801XQa/zIWVEA==}
     peerDependencies:
       '@tanstack/query-core': ^5.90.0
       lit: ^3.3.0
@@ -2425,14 +2428,24 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  '@substrat-run/contract-tests@0.296.0':
-    resolution: {integrity: sha512-EI7bwLMO9m624s644znweodt6n8H6L7I2bFmhtrsJ9ryOWO0PN8Y91ZqHlQS7Ascomzplt2Uoln4FBh8/eaHoQ==}
+  '@substrat-run/contract-tests@0.297.0':
+    resolution: {integrity: sha512-XDX4iboKkqDIT7WsfTY66/f40Jv9OJuIiArPdF3CW4dko9afeScp0ECJ3XPVVVcpokFguvdjGvtyw24rtix0xA==}
     peerDependencies:
       vitest: ^3.2.7 || ^4.0.0 || ^5.0.0
       zod: ^4.4.0
 
   '@substrat-run/contracts@0.286.0':
     resolution: {integrity: sha512-g25ML4Iv5ld19SmVPV7pjdLo/K6n6Hrp5R5s3d5fnFdTz+wFYSwycA68LaXCl1Hs75g5dCQ643SZTzPzDJGPYQ==}
+    peerDependencies:
+      zod: ^4.4.0
+
+  '@substrat-run/contracts@0.287.0':
+    resolution: {integrity: sha512-7WRjovUVhc2Hy/HTvKQfAHbknHhHgDz6lFMygiZDF6NHNmkJ1rsElydYUi0XRBph2d4sCA0zRcktlCIRa9h29w==}
+    peerDependencies:
+      zod: ^4.4.0
+
+  '@substrat-run/contracts@0.288.1':
+    resolution: {integrity: sha512-t5vk8Yx+ujbPqCqnwicjHpDMkEcXxPFzdH41Ofo+tuztY78g2n5RUspPH2C2NakyaM1sZaTuPGCZ985QNDwmOA==}
     peerDependencies:
       zod: ^4.4.0
 
@@ -2452,17 +2465,24 @@ packages:
   '@substrat-run/kernel@0.296.0':
     resolution: {integrity: sha512-5AQ8yrem0qFrzChkWyFO4MwiePYvsDfcp4IgEK+i7OYjeRz1b3BUH8Etu3KvjP/vbuKXXZieRXDgRvtO5kZNtQ==}
 
+  '@substrat-run/kernel@0.297.0':
+    resolution: {integrity: sha512-6vHDCqwxtfkj5eqDjlp+h3OoI98dyw6xzdgn6XIhBeFhvE2k9CEk+GuIhz2ThPxJ/MXtHqmXBC4VpVJGN/IFTg==}
+
   '@substrat-run/model-emit@0.39.4':
     resolution: {integrity: sha512-hj4yJ/0KJOy31ku/QxQySf/y4kq0JnQy5YoJQZzZiS/X8ifOmPTI0NMoDB+8ewBaUFNwBdekd65qRTMKR2GlcA==}
     engines: {node: '>=22.5'}
     peerDependencies:
       zod: ^4.4.0
 
-  '@substrat-run/model-providers@0.9.6':
-    resolution: {integrity: sha512-skRdewTApO/B0Vp3lkPl6ayVKqUmqU/25Br39V/SO4RMsVIrYD3i4uoR/pp0aHnrbOiAjkuxb4lDW+6IqTtGdw==}
+  '@substrat-run/model-providers@0.9.8':
+    resolution: {integrity: sha512-oLWEo/32GQEYuFxCtSMrRB7LUlSSiAyRmizXj2Y/m9lygb8WGp9xV+kE9s8m9+n87+xPWa+jl+ybjJOxvXPd6w==}
 
   '@substrat-run/model-view@0.18.4':
     resolution: {integrity: sha512-eqrJqkSUhQH4HOF8dsJxIGbw+fnT+iGtbC+xL48HcJWP1N27OslKbjLaktXZt4jWh5NDobE2z8lX03NVzLjp7w==}
+    engines: {node: '>=22.5'}
+
+  '@substrat-run/model-view@0.18.7':
+    resolution: {integrity: sha512-TqHTZw84pG0BMYpdV1GsKPyXxOxGH30yenfIr2mdAS/uM2mDId0Fa4ObuaZz9jittrCJLNd2Pt9WMYLFCOBT/A==}
     engines: {node: '>=22.5'}
 
   '@substrat-run/oidc-rp@0.20.0':
@@ -2478,8 +2498,13 @@ packages:
     peerDependencies:
       hono: ^4.13.13
 
-  '@substrat-run/vertical-host@0.296.0':
-    resolution: {integrity: sha512-mdwtDwc1+f3RUGIuLgiPyVUvugLk7pUR28JxxddGNx4gmjN8ThCPulIzsHJsCUPjDADnwS77WzeCGT4AQMEbzw==}
+  '@substrat-run/vertical-auth@0.56.0':
+    resolution: {integrity: sha512-6wpnzxXMobj9MptI1yIc+f6J8Ud5Hnecpx+igafSBbxXMrKoNADuCNxegdBgIT21wnjCj5HvSiq6/TOs10S9GA==}
+    peerDependencies:
+      hono: ^4.13.13
+
+  '@substrat-run/vertical-host@0.297.0':
+    resolution: {integrity: sha512-nrxy+l/j3s6cUXAlgb1ZyVRiuMfRVmbzuAr4h5oVXL/0ASXrY1RlBAfLpwXhEimcJR8C7Dq7JLLKpYbqxAOrzg==}
 
   '@tailwindcss/node@4.3.3':
     resolution: {integrity: sha512-/T8IKEsf9VTU6tLjgC7+sv2mOPtQxzE2jMw7u4Tt40Tx+QSZxpzh95/H6cMKoja9XuW7iMdLJYBB0o9G1CaAgg==}
@@ -6262,24 +6287,24 @@ snapshots:
 
   '@standard-schema/spec@1.1.0': {}
 
-  '@substrat-run/adapter-cloudflare@0.296.0(zod@4.6.7)':
+  '@substrat-run/adapter-cloudflare@0.297.0(zod@4.6.7)':
     dependencies:
-      '@substrat-run/contracts': 0.286.0(zod@4.6.7)
-      '@substrat-run/kernel': 0.296.0(zod@4.6.7)
-      '@substrat-run/model-view': 0.18.4(zod@4.6.7)
+      '@substrat-run/contracts': 0.287.0(zod@4.6.7)
+      '@substrat-run/kernel': 0.297.0(zod@4.6.7)
+      '@substrat-run/model-view': 0.18.7(zod@4.6.7)
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/adapter-sqlite@0.296.0(zod@4.6.7)':
+  '@substrat-run/adapter-sqlite@0.297.0(zod@4.6.7)':
     dependencies:
-      '@substrat-run/contracts': 0.286.0(zod@4.6.7)
-      '@substrat-run/kernel': 0.296.0(zod@4.6.7)
-      '@substrat-run/model-view': 0.18.4(zod@4.6.7)
+      '@substrat-run/contracts': 0.287.0(zod@4.6.7)
+      '@substrat-run/kernel': 0.297.0(zod@4.6.7)
+      '@substrat-run/model-view': 0.18.7(zod@4.6.7)
       better-sqlite3: 13.2.0
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/app-client@0.2.1(lit@3.3.3)(react@19.3.1)':
+  '@substrat-run/app-client@0.3.0(lit@3.3.3)(react@19.3.1)':
     optionalDependencies:
       lit: 3.3.3
       react: 19.3.1
@@ -6303,14 +6328,22 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/contract-tests@0.296.0(vitest@5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(zod@4.6.7)':
+  '@substrat-run/contract-tests@0.297.0(vitest@5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1)))(zod@4.6.7)':
     dependencies:
-      '@substrat-run/contracts': 0.286.0(zod@4.6.7)
-      '@substrat-run/kernel': 0.296.0(zod@4.6.7)
+      '@substrat-run/contracts': 0.287.0(zod@4.6.7)
+      '@substrat-run/kernel': 0.297.0(zod@4.6.7)
       vitest: 5.0.5(@types/node@26.6.6)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.5(@types/node@26.6.6)(esbuild@0.28.2)(jiti@2.7.0)(terser@5.51.2)(tsx@4.23.15)(yaml@2.9.1))
       zod: 4.6.7
 
   '@substrat-run/contracts@0.286.0(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
+
+  '@substrat-run/contracts@0.287.0(zod@4.6.7)':
+    dependencies:
+      zod: 4.6.7
+
+  '@substrat-run/contracts@0.288.1(zod@4.6.7)':
     dependencies:
       zod: 4.6.7
 
@@ -6348,15 +6381,21 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
+  '@substrat-run/kernel@0.297.0(zod@4.6.7)':
+    dependencies:
+      '@substrat-run/contracts': 0.287.0(zod@4.6.7)
+    transitivePeerDependencies:
+      - zod
+
   '@substrat-run/model-emit@0.39.4(zod@4.6.7)':
     dependencies:
       '@substrat-run/contracts': 0.286.0(zod@4.6.7)
       zod: 4.6.7
 
-  '@substrat-run/model-providers@0.9.6(zod@4.6.7)':
+  '@substrat-run/model-providers@0.9.8(zod@4.6.7)':
     dependencies:
       '@ai-sdk/openai-compatible': 3.0.109(zod@4.6.7)
-      '@substrat-run/contracts': 0.286.0(zod@4.6.7)
+      '@substrat-run/contracts': 0.288.1(zod@4.6.7)
       ai: 7.1.15(zod@4.6.7)
     transitivePeerDependencies:
       - zod
@@ -6364,6 +6403,12 @@ snapshots:
   '@substrat-run/model-view@0.18.4(zod@4.6.7)':
     dependencies:
       '@substrat-run/contracts': 0.286.0(zod@4.6.7)
+    transitivePeerDependencies:
+      - zod
+
+  '@substrat-run/model-view@0.18.7(zod@4.6.7)':
+    dependencies:
+      '@substrat-run/contracts': 0.288.1(zod@4.6.7)
     transitivePeerDependencies:
       - zod
 
@@ -6385,13 +6430,24 @@ snapshots:
     transitivePeerDependencies:
       - zod
 
-  '@substrat-run/vertical-host@0.296.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)':
+  '@substrat-run/vertical-auth@0.56.0(hono@4.13.14)(zod@4.6.7)':
+    dependencies:
+      '@substrat-run/contracts': 0.287.0(zod@4.6.7)
+      '@substrat-run/kernel': 0.297.0(zod@4.6.7)
+      '@substrat-run/oidc-rp': 0.20.0(hono@4.13.14)
+      '@substrat-run/psl': 0.2.5
+      hono: 4.13.14
+      jose: 6.2.14
+    transitivePeerDependencies:
+      - zod
+
+  '@substrat-run/vertical-host@0.297.0(@ai-sdk/provider@4.0.43)(zod@4.6.7)':
     dependencies:
       '@hono/node-server': 1.19.17(hono@4.13.14)
-      '@substrat-run/contracts': 0.286.0(zod@4.6.7)
-      '@substrat-run/kernel': 0.296.0(zod@4.6.7)
-      '@substrat-run/model-providers': 0.9.6(zod@4.6.7)
-      '@substrat-run/vertical-auth': 0.55.7(hono@4.13.14)(zod@4.6.7)
+      '@substrat-run/contracts': 0.287.0(zod@4.6.7)
+      '@substrat-run/kernel': 0.297.0(zod@4.6.7)
+      '@substrat-run/model-providers': 0.9.8(zod@4.6.7)
+      '@substrat-run/vertical-auth': 0.56.0(hono@4.13.14)(zod@4.6.7)
       ai: 7.1.15(zod@4.6.7)
       hono: 4.13.14
       workers-ai-provider: 4.0.1(@ai-sdk/provider@4.0.43)(ai@7.1.15(zod@4.6.7))
