@@ -2,7 +2,7 @@ import { useContext, useEffect, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import { capturedBefore, MAX_ALSO_IN, type FlowCondition } from '@canopy/scope-drive/spec/model';
 import type { FlowGraph, FlowList, FlowNode } from '../../api';
-import { blankCondition } from '../../flow-graph-edit';
+import { blankCondition, FOLDER_MISSING } from '../../flow-graph-edit';
 import { AllSpaces, type Space } from '../data';
 import { spaceHref } from '../settings/spaces';
 import { SectionLink } from '../ui';
@@ -111,7 +111,8 @@ function Trigger({ node, owned, names, disabled, onChange }: Omit<Props, 'node'>
 }
 
 const LOOKS: Record<FlowCondition['field'], string> = {
-  folder: 'The folder it is in',
+  'in-folder': 'The folder it is in',
+  folder: 'The path of its folder',
   category: 'Its category',
   extension: 'Its file type',
   name: 'Its name',
@@ -125,7 +126,7 @@ function Check({ node, graph, names, disabled, onChange }: Omit<Props, 'node'> &
   return (
     <>
       <Field label="Look at">
-        <select value={c.field} disabled={disabled} onChange={(e) => set(blankCondition(e.target.value as FlowCondition['field']))}>
+        <select value={c.field} disabled={disabled} onChange={(e) => set(blankCondition(e.target.value as FlowCondition['field'], [], spaces))}>
           {Object.entries(LOOKS).map(([field, text]) => (
             <option key={field} value={field}>
               {text}
@@ -133,6 +134,7 @@ function Check({ node, graph, names, disabled, onChange }: Omit<Props, 'node'> &
           ))}
         </select>
       </Field>
+      {c.field === 'in-folder' && <ChosenFolder condition={c} spaces={spaces} names={names} disabled={disabled} set={set} />}
       {c.field === 'folder' && <InFolder condition={c} spaces={spaces} disabled={disabled} set={set} />}
       {c.field === 'name' && (
         <>
@@ -169,6 +171,61 @@ function Check({ node, graph, names, disabled, onChange }: Omit<Props, 'node'> &
 
 type Condition<F extends FlowCondition['field']> = Extract<FlowCondition, { field: F }>;
 type Set = (condition: FlowCondition) => void;
+/** A folder kept by its id, so the check goes on when it is renamed or moved. */
+function ChosenFolder({ condition: c, spaces, names, disabled, set }: { condition: Condition<'in-folder'>; spaces: string[]; names: Known; disabled: boolean; set: Set }) {
+  const space = useSpace(c.space);
+  const [picking, pick] = useState(false);
+  const missing = !!c.folderId && !!names.missing?.(c.space, c.folderId);
+  // A space it stopped watching stays, so it is clear where the check looks.
+  const shown = c.space && !spaces.includes(c.space) ? [...spaces, c.space] : spaces;
+  return (
+    <>
+      <Field label="It is">
+        <select value={c.below ? 'under' : 'is'} disabled={disabled} onChange={(e) => set({ ...c, below: e.target.value === 'under' })}>
+          <option value="under">in this folder, or one inside it</option>
+          <option value="is">in exactly this folder</option>
+        </select>
+      </Field>
+      {(shown.length > 1 || !c.space) && (
+        <Field label="Space" hint={!shown.length && 'Choose what it watches first.'}>
+          <select value={c.space} disabled={disabled} onChange={(e) => set({ ...c, space: e.target.value, folderId: '' })}>
+            <option value="">Choose a space…</option>
+            {shown.map((slug) => (
+              <option key={slug} value={slug}>
+                {names.space(slug)}
+              </option>
+            ))}
+          </select>
+        </Field>
+      )}
+      {c.space && (
+        <div className="step-field">
+          Folder
+          <div className="step-folder">
+            <span>{!c.folderId ? 'None chosen' : missing ? 'Gone, or you can’t see it' : (names.folder(c.space, c.folderId) ?? '…')}</span>
+            <wa-button size="small" appearance="outlined" disabled={disabled || !space} onClick={() => pick(true)}>
+              {c.folderId ? 'Change' : 'Choose…'}
+            </wa-button>
+          </div>
+          <small>The check goes on when this folder, or one above it, is renamed or moved.</small>
+        </div>
+      )}
+      {missing && <p role="alert" className="problem">{FOLDER_MISSING}</p>}
+      {picking && space && (
+        <FolderPick
+          space={space}
+          below
+          start={missing ? undefined : c.folderId}
+          onClose={() => pick(false)}
+          onPick={(folderId) => {
+            set({ ...c, folderId });
+            pick(false);
+          }}
+        />
+      )}
+    </>
+  );
+}
 function InFolder({ condition: c, spaces, disabled, set }: { condition: Condition<'folder'>; spaces: string[]; disabled: boolean; set: Set }) {
   // A path is looked for in every space it watches. With one of them its folders can be shown.
   const space = useSpace(spaces.length === 1 ? spaces[0] : undefined);
@@ -188,7 +245,7 @@ function InFolder({ condition: c, spaces, disabled, set }: { condition: Conditio
           hint={
             c.op === 'matches'
               ? 'A level at a time. * is any folder. {year} is any folder too, and a later step can use its name: Invoices/{year}/{month}'
-              : 'Empty is the top level'
+              : 'Empty is the top level. A path stops matching when a folder in it is renamed or moved.'
           }
         >
           <input type="text" value={c.path} maxLength={1000} disabled={disabled} placeholder={c.op === 'matches' ? 'Invoices/{year}/{month}' : 'Invoices'} onChange={(e) => set({ ...c, path: e.target.value })} />

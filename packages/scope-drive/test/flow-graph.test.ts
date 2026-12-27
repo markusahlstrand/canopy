@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
-  capturesOn, copyPaths, fillTemplate, folderCaptures, patternProblem, templateProblem,
+  capturesOn, checkedFolders, conditionHolds, copyPaths, fillTemplate, folderCaptures, patternProblem, templateProblem,
   flowGraph, graphMatches, graphProblems, legacyToGraph, legacyFlowDefinition, reach, reactsTo, scheduleDue, spacesOf, walk,
   type FileFacts, type FlowGraph,
 } from '../spec/model.js';
 
-const facts = (over: Partial<FileFacts> = {}): FileFacts => ({ name: 'Statement.pdf', folderPath: 'Bank', labels: [], category: null, ...over });
+const facts = (over: Partial<FileFacts> = {}): FileFacts => ({ name: 'Statement.pdf', folderId: 'bank', folderPath: 'Bank', folderIds: ['bank'], labels: [], category: null, ...over });
 
 /** Statements to the accountant at once; anything else in Bank waits for approval, then gets a label. */
 const branching: FlowGraph = {
@@ -28,6 +28,40 @@ const branching: FlowGraph = {
 };
 
 const messages = (graph: Pick<FlowGraph, 'nodes' | 'edges'>) => graphProblems(graph).map((p) => p.message);
+
+describe('a folder chosen by id', () => {
+  const inFolder = (folderId: string, below = true, space = 'bank') => ({ field: 'in-folder' as const, space, folderId, below });
+  const deep = facts({ folderId: 'y2026', folderPath: 'Finance/Qonto/2026', folderIds: ['y2026', 'qonto', 'finance'] });
+
+  it('holds for the folder itself and, with below, for anything beneath it, whatever they are called', () => {
+    expect(conditionHolds(inFolder('y2026', false), deep)).toBe(true);
+    expect(conditionHolds(inFolder('qonto'), deep)).toBe(true);
+    expect(conditionHolds(inFolder('finance'), { ...deep, folderPath: 'Money/Bank/2026' })).toBe(true);
+    expect(conditionHolds(inFolder('qonto', false), deep)).toBe(false);
+  });
+
+  it('never holds for a folder no document is in, nor for the top folder', () => {
+    expect(conditionHolds(inFolder('gone'), deep)).toBe(false);
+    expect(conditionHolds(inFolder('root'), facts({ folderId: 'root', folderPath: '', folderIds: [] }))).toBe(false);
+    expect(conditionHolds(inFolder('root'), facts({ folderIds: ['bank', 'root'] }))).toBe(false);
+  });
+
+  it('can only look in a space the flow watches, below its top level', () => {
+    const looking = (condition: ReturnType<typeof inFolder>): FlowGraph => ({
+      ...branching, nodes: branching.nodes.map((n) => (n.id === 'pdf' ? { id: 'pdf', type: 'check' as const, condition } : n)),
+    });
+    expect(graphProblems(looking(inFolder('f')))).toEqual([]);
+    expect(graphProblems(looking(inFolder('f', true, 'gestoria')))).toEqual([{ node: 'pdf', message: expect.stringContaining('a space the flow doesn’t watch') as string }]);
+    expect(graphProblems(looking(inFolder('root')))).toEqual([{ node: 'pdf', message: expect.stringContaining('below the top level') as string }]);
+    expect(checkedFolders(looking(inFolder('f')))).toEqual([{ space: 'bank', folderId: 'f' }]);
+    expect(checkedFolders(branching)).toEqual([]);
+  });
+
+  it('looks beneath it unless told otherwise', () => {
+    const parsed = flowGraph.parse({ ...branching, nodes: branching.nodes.map((n) => (n.id === 'pdf' ? { id: 'pdf', type: 'check', condition: { field: 'in-folder', space: 'bank', folderId: 'f' } } : n)) });
+    expect(parsed.nodes.find((n) => n.id === 'pdf')).toMatchObject({ condition: { below: true } });
+  });
+});
 
 describe('the rules a graph must keep', () => {
   it('accepts a branching flow', () => {

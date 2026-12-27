@@ -48,7 +48,13 @@ async function world() {
       VALUES (?, 'Statements', 1, ?, ?, 'sub-1', '2026-11-14T00:00:00Z', '2026-11-14T00:00:00Z', NULL, 0, NULL)`).run(id, JSON.stringify(definition), owner);
     db.close();
   };
-  return { host, human, member, connector, bytes, connectorBytes, upload, claim, emitted, lastPayload, legacyRow, owner, t, s };
+  /** An empty folder deleted, as `removeFolders` leaves it once the storage it is on has confirmed. */
+  const dropFolder = (id: string) => {
+    const db = new DatabaseSync(join(dir, `${t}__${s}.sqlite`));
+    db.prepare('DELETE FROM drive_folders WHERE id = ?').run(id);
+    db.close();
+  };
+  return { dropFolder, host, human, member, connector, bytes, connectorBytes, upload, claim, emitted, lastPayload, legacyRow, owner, t, s };
 }
 
 const definition = {
@@ -183,6 +189,62 @@ describe('flows', () => {
     expect(later.files).toEqual([]);
   });
 
+  it('says which folders a file is in by id, as they are now, and never the top one', async () => {
+    const w = await world();
+    const folder = async (name: string, parentId = ROOT_FOLDER_ID) => (await w.human.invoke<{ id: string }>('drive/create-folder', { parentId, name })).id;
+    const finance = await folder('Finance'), qonto = await folder('Qonto', finance), year = await folder('2026', qonto), other = await folder('Other');
+    const top = await w.upload('top.txt', 'a'), a = await w.upload('a.txt', 'b', year);
+    const facts = (fileId: string) => w.human.invoke<FileFactsRow>('drive/file-facts', { fileId });
+    const holds = async (folderId: string, below = true) => conditionHolds({ field: 'in-folder', space: 'auto', folderId, below }, await facts(a.id));
+
+    expect((await facts(top.id)).folderIds).toEqual([]);
+    expect((await facts(a.id)).folderIds.toSorted()).toEqual([finance, qonto, year].toSorted());
+    // The queue and the candidates answer the same as one file does.
+    const queued = (await w.claim()).map((i) => i.file!), { files } = await w.human.invoke<{ files: FileFactsRow[] }>('drive/flow-candidates', { since: null });
+    for (const list of [queued, files]) expect(list.find((f) => f.fileId === a.id)!.folderIds).toEqual((await facts(a.id)).folderIds);
+
+    // Renamed, moved, and a folder above it renamed.
+    await w.human.invoke('drive/rename-folder', { folderId: qonto, name: 'Bank papers' });
+    expect(await holds(qonto)).toBe(true);
+    await w.human.invoke('drive/move-folder', { folderId: qonto, parentId: other });
+    expect([await holds(qonto), await holds(other), await holds(finance)]).toEqual([true, true, false]);
+    await w.human.invoke('drive/rename-folder', { folderId: other, name: 'Archive' });
+    expect(await facts(a.id)).toMatchObject({ folderPath: 'Archive/Bank papers/2026' });
+    expect([await holds(qonto), await holds(qonto, false), await holds(year, false)]).toEqual([true, false, true]);
+
+    // Moved out, the file is in it no more.
+    await w.human.invoke('drive/move-file', { fileId: a.id, folderId: finance });
+    expect(await holds(qonto)).toBe(false);
+  });
+
+  it('is in no folder that was deleted, wherever its files went', async () => {
+    const w = await world();
+    const { id: folderId } = await w.human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Invoices' });
+    const a = await w.upload('a.txt', 'x', folderId), b = await w.upload('b.txt', 'y');
+    const inIt = async (fileId: string) => conditionHolds({ field: 'in-folder', space: 'auto', folderId, below: true }, await w.human.invoke<FileFactsRow>('drive/file-facts', { fileId }));
+    expect([await inIt(a.id), await inIt(b.id)]).toEqual([true, false]);
+
+    await w.human.invoke('drive/move-file', { fileId: a.id, folderId: ROOT_FOLDER_ID });
+    w.dropFolder(folderId);
+    await expect(w.human.invoke('drive/get-folder', { folderId })).rejects.toMatchObject({ code: 'not_found' });
+    expect([await inIt(a.id), await inIt(b.id)]).toEqual([false, false]);
+  });
+
+  it('leaves out a folder above that whoever asks may not see', async () => {
+    const w = await world();
+    const folder = async (name: string, parentId = ROOT_FOLDER_ID) => (await w.human.invoke<{ id: string }>('drive/create-folder', { parentId, name })).id;
+    const hidden = await folder('Private'), shared = await folder('Shared', hidden);
+    const a = await w.upload('a.txt', 'x', shared);
+    // This one reads the inner folder only, and has no role in the space.
+    const guest = principalId.parse(ulid());
+    await w.host.admin.grant(platformActorId.parse(ulid()), {
+      principalId: guest, permission: DRIVE_PERM.read, node: { tenantId: w.t, scopeId: w.s }, entity: { entityType: 'folder', entityId: shared }, grantedBy: w.owner,
+    });
+    const facts = await (await w.host.getScope(guest, w.t, w.s)).invoke<FileFactsRow>('drive/file-facts', { fileId: a.id });
+    expect(facts.folderIds).toEqual([shared]);
+    expect(conditionHolds({ field: 'in-folder', space: 'auto', folderId: hidden, below: true }, facts)).toBe(false);
+  });
+
   it('marks a file a flow copied in, so it is known as a copy', async () => {
     const w = await world();
     const file = await w.human.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'copy.txt' });
@@ -250,7 +312,7 @@ describe('a3doc send failures', () => {
 });
 
 describe('matching', () => {
-  const facts = { name: 'Statement 2026-10.PDF', folderPath: 'Statements/2026', labels: ['Bank'], category: { id: 'bank-statement', confidence: 0.8, source: 'ai' as const } };
+  const facts = { name: 'Statement 2026-10.PDF', folderId: 'y', folderIds: ['y', 's'], folderPath: 'Statements/2026', labels: ['Bank'], category: { id: 'bank-statement', confidence: 0.8, source: 'ai' as const } };
   it('checks each kind of condition', () => {
     expect(conditionHolds({ field: 'folder', op: 'under', path: 'Statements' }, facts)).toBe(true);
     expect(conditionHolds({ field: 'folder', op: 'is', path: 'Statements' }, facts)).toBe(false);

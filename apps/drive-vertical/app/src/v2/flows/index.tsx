@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { flowDeliveries, listFlows, runFlow, saveFlow, type FlowList, type FlowView } from '../../api';
-import { newGraph, type Names } from '../../flow-graph-edit';
+import { missingFolders, newGraph, type Names } from '../../flow-graph-edit';
 import type { SectionProps } from '../data';
 import { useActive } from '../data';
 import { navigate, useRoute } from '../route';
@@ -243,6 +243,7 @@ function FlowCard({
           </p>
         )
       )}
+      {missingFolders(flow) && <p className="problem">{missingFolders(flow)}</p>}
       {!editable && <p className="muted">Only someone who owns every space this flow touches can change it.</p>}
       <div className="tools flow-tools">
         <wa-button size="small" variant="brand" disabled={!editable || busy || !canRunNow(flow)} onClick={onRun}>

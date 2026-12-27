@@ -5,8 +5,8 @@ import { reads, useRead, type Space } from '../data';
 import { Pages } from '../documents/pages';
 import { Loading, Modal, ReadError } from '../ui';
 
-/** Goes through a space's folders to choose one. `write`: only one that takes new files. */
-export function FolderPick({ space, start = root, write, onPick, onClose }: { space: Space; start?: string; write?: boolean; onPick: (id: string, path: string) => void; onClose: () => void }) {
+/** Goes through a space's folders to choose one. `write`: only one that takes new files. `below`: not the top level itself. */
+export function FolderPick({ space, start = root, write, below, onPick, onClose }: { space: Space; start?: string; write?: boolean; below?: boolean; onPick: (id: string, path: string) => void; onClose: () => void }) {
   const [id, open] = useState(start || root);
   const { data, error, denied } = useRead(space, reads.getFolder({ folderId: id }));
   return (
@@ -38,7 +38,7 @@ export function FolderPick({ space, start = root, write, onPick, onClose }: { sp
       </div>
       <div className="dialog-actions">
         <wa-button onClick={onClose}>Cancel</wa-button>
-        <wa-button variant="brand" disabled={denied || !data || (write && !data.canWrite)} onClick={() => data && onPick(id, id === root ? '' : data.path)}>
+        <wa-button variant="brand" disabled={denied || !data || (below && id === root) || (write && !data.canWrite)} onClick={() => data && onPick(id, id === root ? '' : data.path)}>
           Choose this folder
         </wa-button>
       </div>

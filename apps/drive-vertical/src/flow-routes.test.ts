@@ -106,6 +106,84 @@ describe('saving a flow', () => {
   });
 });
 
+describe('a check that looks for a folder by id', () => {
+  const looking = (folderId: string, space = 'bank', over: Partial<FlowGraph> = {}): FlowGraph => graph({
+    nodes: [
+      graph().nodes[0]!, { id: 'in', type: 'check', condition: { field: 'in-folder', space, folderId, below: true } }, graph().nodes[1]!,
+    ],
+    edges: [{ from: 't', to: 'in', branch: 'next' }, { from: 'in', to: 'copy', branch: 'yes' }],
+    ...over,
+  });
+  /** `qonto` is at Finance/Qonto; `private` is there but refused; `slow` can't be read just now. */
+  const bank = {
+    'drive/get-source': { source: null },
+    'drive/get-folder': (input?: Record<string, unknown>) => {
+      if (input?.folderId === 'qonto') return { id: 'qonto', path: 'Finance/Qonto', canWrite: true };
+      if (input?.folderId === 'private') throw substratError('forbidden', 'not allowed: drive:read on Secret plans');
+      if (input?.folderId === 'slow') throw new Error('the space did not answer');
+      throw substratError('not_found', 'folder not found');
+    },
+  };
+  const put = (a: ReturnType<typeof app>, g: FlowGraph, over: object = {}) => a.call('PUT', '/api/flows', { name: 'x', enabled: true, graph: g, ...over });
+  const mine = (folderId: string) => stored('mine', { watch: ['s-bank'], write: ['s-a3'] }, { graph: looking(folderId) });
+
+  it('is saved with the id, and answered with where the folder is now', async () => {
+    const a = app({ bank });
+    const saved = await (await put(a, looking('qonto'))).json() as FlowView;
+    expect(saved.folders).toEqual([{ space: 'bank', folderId: 'qonto', state: 'found', path: 'Finance/Qonto' }]);
+    expect(saved.graph.nodes[1]).toMatchObject({ condition: { field: 'in-folder', space: 'bank', folderId: 'qonto', below: true } });
+  });
+
+  it('refuses a folder that is gone and one the caller can’t see in the same words, naming neither', async () => {
+    const a = app({ bank });
+    const said = async (id: string) => { const res = await put(a, looking(id)); return [res.status, await res.text()]; };
+    const gone = await said('gone');
+    expect(gone).toEqual([400, 'A check looks for a folder that isn’t in \'bank\', or that you can’t see. Choose another folder.']);
+    expect(await said('private')).toEqual(gone);
+    expect((await put(a, looking('slow'))).status).toBe(503);
+    expect(a.store.save).not.toHaveBeenCalled();
+  });
+
+  it('refuses a folder of a space the flow doesn’t watch, and the top folder', async () => {
+    const a = app({ bank });
+    const other = await put(a, looking('bancos', 'a3docs'));
+    expect([other.status, await other.text()]).toEqual([400, expect.stringContaining('a space the flow doesn’t watch')]);
+    const top = await put(a, looking('root'));
+    expect([top.status, await top.text()]).toEqual([400, expect.stringContaining('below the top level')]);
+  });
+
+  it('can still be switched off once its folder is gone, but not pointed at another that is', async () => {
+    const a = app({ bank, flows: [mine('gone')] });
+    const off = await put(a, looking('gone'), { id: 'mine', enabled: false });
+    expect(off.status).toBe(200);
+    expect(((await off.json()) as FlowView).folders).toEqual([{ space: 'bank', folderId: 'gone', state: 'missing' }]);
+    expect((await put(a, looking('gone-too'), { id: 'mine' })).status).toBe(400);
+  });
+
+  it('says in the list which folders are gone, without saying more of one that can’t be seen', async () => {
+    const a = app({ bank, flows: [
+      mine('qonto'), { ...mine('gone'), flow: { ...mine('gone').flow, id: 'b' } }, { ...mine('private'), flow: { ...mine('private').flow, id: 'c' } },
+      { ...mine('slow'), flow: { ...mine('slow').flow, id: 'd' } }, stored('old', { watch: ['s-bank'], write: [] }),
+    ] });
+    const res = await a.call('GET', '/api/flows');
+    const text = await res.text();
+    expect((JSON.parse(text) as FlowList).flows.map((f) => f.folders.map((x) => x.state))).toEqual([['found'], ['missing'], ['missing'], ['unknown'], []]);
+    expect(text).not.toContain('Secret plans');
+  });
+
+  it('previews against the folders a document is in now, and matches none when the folder is gone', async () => {
+    const file = (fileId: string, folderIds: string[]) => ({
+      fileId, name: `${fileId}.pdf`, folderId: folderIds[0] ?? 'root', folderPath: 'Anywhere', folderIds, state: 'live', versionId: 'v', labels: [], category: null, copiedByFlow: false,
+    });
+    const a = app({ bank: { ...bank, 'drive/flow-candidates': { files: [file('in', ['y2026', 'qonto', 'finance']), file('out', ['other']), file('top', [])], next: null } } });
+    const preview = async (id: string) => await (await a.call('POST', '/api/flows/preview', { graph: looking(id) })).json() as FlowPreview;
+    const here = await preview('qonto');
+    expect(here.matches.map((m) => m.fileId)).toEqual(['in']);
+    expect(here.folders).toEqual([{ space: 'bank', folderId: 'qonto', state: 'found', path: 'Finance/Qonto' }]);
+    expect(await preview('gone')).toMatchObject({ matched: 0, reach: { t: 3, in: 3 }, folders: [{ state: 'missing' }] });
+  });
+});
+
 describe('deleting and running', () => {
   it('deletes a visible flow and its history in the spaces it watched', async () => {
     const a = app({ flows: [stored('mine', { watch: ['s-bank'], write: ['s-a3'] })], bank: { 'drive/delete-flow': { ok: true } } });

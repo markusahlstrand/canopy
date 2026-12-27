@@ -1,11 +1,12 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { capturesOn, copyPaths, flowGraph, isAction, reach, spacesOf, walk, type FileFactsRow, type FlowDelivery, type FlowGraph } from '@canopy/scope-drive/spec/model';
+import { capturesOn, checkedFolders, copyPaths, flowGraph, isAction, reach, spacesOf, walk, type FileFactsRow, type FlowDelivery, type FlowGraph } from '@canopy/scope-drive/spec/model';
 import { problemFor } from '@substrat-run/vertical-host';
-import { DECIDE_BATCH_LIMIT, type DecisionResult, type DecisionResults, type DeliveryDetail, type DeliveryView, type FlowList, type FlowPreview, type FlowSpace, type FlowView, type PreviewMatch } from './flow-contract.js';
+import { DECIDE_BATCH_LIMIT, type DecisionResult, type DecisionResults, type DeliveryDetail, type DeliveryView, type FlowFolder, type FlowList, type FlowPreview, type FlowSpace, type FlowView, type PreviewMatch } from './flow-contract.js';
 import { alreadyHandled, FLOW_BACKFILL_JOB, FLOW_RUN_JOB } from './automation.js';
 import { sourceAbilities } from './connector-list.js';
+import { refused } from './task-routes.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
 import { flowSaveInput } from './flow-contract.js';
 
@@ -78,6 +79,27 @@ async function pool<T, R>(items: readonly T[], width: number, work: (item: T) =>
   return out;
 }
 
+/**
+ * The folders a flow's checks look for by id, as the caller sees them in the spaces they own.
+ * `known` keeps the answers, for several flows that look for the same one.
+ */
+async function foldersIn(graph: Pick<FlowGraph, 'nodes'>, bySlug: ReadonlyMap<string, FlowSite>, known = new Map<string, Promise<FlowFolder>>()): Promise<FlowFolder[]> {
+  return Promise.all(checkedFolders(graph).map((wanted) => {
+    const key = `${wanted.space}\n${wanted.folderId}`;
+    let pending = known.get(key);
+    if (!pending) {
+      const site = bySlug.get(wanted.space);
+      pending = !site ? Promise.resolve({ ...wanted, state: 'missing' }) : site.scope.invoke<{ path: string }>('drive/get-folder', { folderId: wanted.folderId }).then(
+        ({ path }): FlowFolder => ({ ...wanted, state: 'found', path }),
+        // Gone and not theirs to see read the same. A space that did not answer says neither.
+        (error: unknown): FlowFolder => ({ ...wanted, state: refused(error) ? 'missing' : 'unknown' }),
+      );
+      known.set(key, pending);
+    }
+    return pending;
+  }));
+}
+
 /** What a refusal answers as one item of a batch: the status and words a single decide would have. */
 function refusalOf(error: unknown): { status: number; error: string } {
   if (error instanceof HTTPException) return { status: error.status, error: error.message || 'That did not work.' };
@@ -116,13 +138,15 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     return { sites, managed, visible };
   }
 
-  const view = (flow: DirectoryFlow, scopes: FlowScopes, managed: Map<string, FlowSite>): FlowView => {
+  const slugsOf = (managed: ReadonlyMap<string, FlowSite>) => new Map([...managed.values()].map((s) => [s.slug, s]));
+
+  const view = (flow: DirectoryFlow, scopes: FlowScopes, managed: Map<string, FlowSite>, folders: FlowFolder[]): FlowView => {
     const { authorSub: _sub, ...rest } = flow;
     const spaces: FlowSpace[] = [...new Set([...scopes.watch, ...scopes.write])].flatMap((scope) => {
       const site = managed.get(scope);
       return site ? [{ slug: site.slug, name: site.name, watch: scopes.watch.includes(scope), write: scopes.write.includes(scope) }] : [];
     });
-    return { ...rest, spaces };
+    return { ...rest, spaces, folders };
   };
 
   type Seen = Awaited<ReturnType<typeof seen>>;
@@ -184,8 +208,10 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
   app.get('/api/flows', async (c) => {
     const access = await resolve(c);
     const { managed, visible } = await seen(access);
+    const bySlug = slugsOf(managed);
+    const known = new Map<string, Promise<FlowFolder>>();
     const list: FlowList = {
-      flows: visible.map(({ flow, scopes }) => view(flow, scopes, managed)),
+      flows: await Promise.all(visible.map(async ({ flow, scopes }) => view(flow, scopes, managed, await foldersIn(flow.graph, bySlug, known)))),
       spaces: await Promise.all([...managed.values()].map(async (s) => {
         const { source } = await s.scope.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source').catch(() => ({ source: null }));
         return { slug: s.slug, name: s.name, a3doc: sourceAbilities(source).permanent };
@@ -200,8 +226,9 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     if (!parsed.success) throw new HTTPException(400, { message: incomplete(parsed.error) });
     const input = parsed.data;
     const { managed, visible } = await seen(access);
-    if (input.id && !visible.some((v) => v.flow.id === input.id)) throw new HTTPException(404, { message: 'Flow not found.' });
-    const bySlug = new Map([...managed.values()].map((s) => [s.slug, s]));
+    const before = input.id ? visible.find((v) => v.flow.id === input.id) : undefined;
+    if (input.id && !before) throw new HTTPException(404, { message: 'Flow not found.' });
+    const bySlug = slugsOf(managed);
     const { watch, write } = spacesOf(input.graph);
     for (const slug of new Set([...watch, ...write])) {
       if (!bySlug.has(slug)) throw new HTTPException(403, { message: `Only someone who owns the space '${slug}' can use it in a flow.` });
@@ -216,6 +243,15 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
         if (!folder?.canWrite) throw new HTTPException(400, { message: `A folder this flow copies to is not one you can add files to in '${node.space}'.` });
       }
     }
+    const folders = await foldersIn(input.graph, bySlug);
+    // A folder the flow looked for already may have gone since: that must not keep it from being
+    // switched off or changed. One newly named has to be there.
+    const had = new Set((before ? checkedFolders(before.flow.graph) : []).map((f) => `${f.space}\n${f.folderId}`));
+    for (const f of folders) {
+      if (f.state === 'found' || had.has(`${f.space}\n${f.folderId}`)) continue;
+      if (f.state === 'unknown') throw new HTTPException(503, { message: `Couldn’t look up a folder in '${f.space}' just now. Try again.` });
+      throw new HTTPException(400, { message: `A check looks for a folder that isn’t in '${f.space}', or that you can’t see. Choose another folder.` });
+    }
     const scopes: FlowScopes = { watch: watch.map((s) => bySlug.get(s)!.scopeId), write: write.map((s) => bySlug.get(s)!.scopeId) };
     const saved = await access.store.save({
       id: input.id ?? access.newId(), name: input.name, enabled: input.enabled, graph: input.graph,
@@ -224,7 +260,7 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     if ('error' in saved) {
       throw new HTTPException(saved.error === 'limit' ? 409 : 404, { message: saved.error === 'limit' ? 'This install already has as many flows as it can hold.' : 'Flow not found.' });
     }
-    return c.json(view(saved, scopes, managed));
+    return c.json(view(saved, scopes, managed, folders));
   });
 
   app.delete('/api/flows/:id', async (c) => {
@@ -248,7 +284,7 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     if (!parsed.success) throw new HTTPException(400, { message: incomplete(parsed.error) });
     const { id, graph } = parsed.data;
     const { managed } = await seen(access);
-    const bySlug = new Map([...managed.values()].map((s) => [s.slug, s]));
+    const bySlug = slugsOf(managed);
     const watched = spacesOf(graph).watch.map((slug) => {
       const site = bySlug.get(slug);
       if (!site) throw new HTTPException(403, { message: `Only someone who owns the space '${slug}' can use it in a flow.` });
@@ -289,7 +325,7 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
         ...(where.length ? { filedIn: where } : {}),
       };
     }));
-    return c.json({ matches, matched, uncertain, reach: counts, maybe: maybes, scanned, truncated } satisfies FlowPreview);
+    return c.json({ matches, matched, uncertain, reach: counts, maybe: maybes, scanned, truncated, folders: await foldersIn(graph, bySlug) } satisfies FlowPreview);
   });
 
   /** Run a flow over the documents already in each space it watches: each one it reaches an action in is proposed or acted on, once. */
@@ -324,18 +360,18 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     const deliveries = lists.flat().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, limit);
     if (state !== 'proposed') return c.json({ deliveries });
     // Proposals wait for a person, who decides better seeing where the document is and where it would go.
-    const bySlug = new Map([...managed.values()].map((s) => [s.slug, s]));
+    const bySlug = slugsOf(managed);
     const filing = new Map(flows.map((v) => [v.flow.id, filedIn(v.flow.graph, bySlug)]));
     // A document that can't be read, or a destination that can't be worked out, is listed without them.
     const placed = await pool(deliveries, FILING_CONCURRENCY, async (d): Promise<DeliveryView> => {
       try {
         const facts = await bySlug.get(d.space)!.scope.invoke<FileFactsRow>('drive/file-facts', { fileId: d.fileId });
         // A newer version arrived meanwhile: where that one would go says nothing of this one.
-        if (facts.versionId !== d.versionId) return { ...d, folderPath: facts.folderPath };
+        if (facts.versionId !== d.versionId) return { ...d, folderPath: facts.folderPath, folderIds: facts.folderIds };
         // As the run will go on after approval: with the model's answers so far, and past the copies it already made.
         const { answers, done } = d.detail as DeliveryDetail;
         const where = await filing.get(d.flowId)!(facts, { answers, done }).catch(() => []);
-        return { ...d, folderPath: facts.folderPath, ...(where.length ? { filedIn: where } : {}) };
+        return { ...d, folderPath: facts.folderPath, folderIds: facts.folderIds, ...(where.length ? { filedIn: where } : {}) };
       } catch {
         return d;
       }
