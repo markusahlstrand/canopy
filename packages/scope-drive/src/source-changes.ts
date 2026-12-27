@@ -24,7 +24,7 @@
 import { substratError } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
-import { outside, type HiddenFolder } from './access.js';
+import { outside, restrictedAbove, type HiddenFolder } from './access.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow as Folder } from './folders.js';
 import { sendToBucket } from './source-writes.js';
 import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite, sendBegan, sendStands } from './source-send.js';
@@ -431,7 +431,11 @@ function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, 
   for (const id of ids) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND status = 'removed' AND entity_id = ?", [id]);
   if (!to) {
     removeFolders(ctx, folder.id);
-    if (folderById(ctx, folder.id)) throw substratError('conflict', `'${folder.name}' still holds something, so it was not deleted.`);
+    if (folderById(ctx, folder.id)) {
+      throw substratError('conflict', holdsTrash(ctx, folder.id)
+        ? `'${folder.name}' holds files in the trash that only those who see this folder may see, so it was not deleted.`
+        : `'${folder.name}' still holds something, so it was not deleted.`);
+    }
     tell(ctx, folder.parent_id);
     return;
   }
@@ -518,7 +522,7 @@ export function recordChange(ctx: OperationContext, id: string, value: unknown) 
     } else if (isMarker(change) || isShown(ctx, change)) forget(ctx, id);
     else {
       keep(ctx, { ...change, state: 'failed', final: true, heard, error: change.op === 'delete'
-        ? `Deleted on the storage. '${change.name}' stays here because it still holds files.`
+        ? `Deleted on the storage. '${change.name}' stays here because it still holds files${change.kind === 'folder' && holdsTrash(ctx, change.entityId!) ? ' in the trash that only those who see this folder may see' : ''}.`
         : 'Done on the storage, but not shown here yet. The next sync tries again.' });
     }
   } else return;
@@ -543,21 +547,30 @@ function finish(ctx: OperationContext, change: Asked) {
   ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [change.entityId]);
 }
 
+/** Whether a folder only the space's owners see is kept for what the trash holds from it (`removeFolders`). */
+const holdsTrash = (ctx: OperationContext, folderId: string) => restrictedAbove(ctx, folderRef(folderId)) === folderId
+  && ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state = 'trashed' LIMIT 1", [folderId]).length > 0;
+
 /**
  * Take a folder deleted at its source off the space, with the folders in it. What the trash keeps
  * from them goes to the folder above, under which it stays readable to whoever could read it there.
+ * More people may read that folder than one only the space's owners see (#514): what the trash keeps
+ * from in there goes no further up than that folder.
  * A folder that still holds something stays, and so do the ones above it.
  */
 function removeFolders(ctx: OperationContext, folderId: string) {
   const root = folderById(ctx, folderId);
   if (!root) return;
   const folders = ctx.sql.query<Folder>(`SELECT * FROM drive_folders d WHERE ${WITHIN} ORDER BY length(d.path) DESC`, within(root.path));
+  const above = restrictedAbove(ctx, folderRef(root.parent_id));
   for (const folder of folders) {
+    const restricted = restrictedAbove(ctx, folderRef(folder.id));
+    const to = restricted && restricted !== above ? restricted : root.parent_id;
     for (const file of ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ?', [folder.id])) {
       if (file.state === 'live' && !ctx.sql.query("SELECT item_id FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND status != 'removed'", [file.id]).length) trashHere(ctx, file.id);
       if (fileById(ctx, file.id)!.state !== 'live') {
-        ctx.relink(fileRef(file.id), folderRef(folder.id), folderRef(root.parent_id));
-        ctx.sql.exec('UPDATE drive_files SET folder_id = ?, name = ? WHERE id = ?', [root.parent_id, released(ctx, fileById(ctx, file.id)!, root.parent_id), file.id]);
+        if (to !== folder.id) ctx.relink(fileRef(file.id), folderRef(folder.id), folderRef(to));
+        ctx.sql.exec('UPDATE drive_files SET folder_id = ?, name = ? WHERE id = ?', [to, released(ctx, fileById(ctx, file.id)!, to), file.id]);
         ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [file.id]);
       }
     }
