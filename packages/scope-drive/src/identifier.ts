@@ -1,7 +1,7 @@
 import type { OperationContext } from '@substrat-run/kernel';
 import { holderIdentifier, type GraphClaim, type GraphEntity } from '../spec/model.js';
 import { DRIVE_PERM } from './manifest.js';
-import { driveCheck } from './access.js';
+import { awayFrom, driveCheck, filesOutside, type HiddenFolder } from './access.js';
 import type { entityNames, NamedEntity } from './entity-names.js';
 
 type Evidence = { subject_id: string; predicate: string; object_value: string | null };
@@ -26,11 +26,13 @@ const active = `FROM graph_claims c JOIN drive_files f ON c.file_id=f.id
   AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id=c.subject_id)`;
 
 // Keep the authority decision separate from the caller's right to see its source.
-export function ownership(ctx: OperationContext, row: Evidence) {
+// `away`: restricted folders whose proofs don't count, as if they were not there (`awayFrom`).
+export function ownership(ctx: OperationContext, row: Evidence, away: readonly HiddenFolder[] = []) {
+  const zone = filesOutside(away, 'c.file_id');
   const accepted = ctx.sql.query<Proof>(
     `SELECT c.id,c.subject_id,c.file_id,c.decided_by ${active}
-    AND c.status='accepted'`,
-    [row.predicate, row.object_value],
+    AND c.status='accepted' AND ${zone.sql}`,
+    [row.predicate, row.object_value, ...zone.params],
   );
   const proof = accepted.filter(humanProof);
   const ids = new Set(proof.map((c) => c.subject_id));
@@ -56,11 +58,13 @@ export async function identifierInfo(
   readable: Readable,
   editable: boolean,
   names: ReturnType<typeof entityNames>,
+  away: readonly HiddenFolder[] = [],
 ): Promise<GraphClaim['identifier']> {
   if (!holderIdentifier(row.predicate)) return;
   const auto = row.decided_by === 'auto:holder';
   if (!auto && row.status !== 'suggested' && row.status !== 'accepted') return;
-  const { ids, proof, holder } = ownership(ctx, row);
+  // A proof in a folder hidden from the reader is not there for them (#514): not even as one to check.
+  const { ids, proof, holder } = ownership(ctx, row, away);
   const conflict = ids.size > 1;
   const other = holder && holder !== row.subject_id;
   if (!(await holdersReadable(proof, readable))) return { state: 'check', holders: [], canReopen: false };
@@ -100,7 +104,10 @@ export async function settleIdentifiers(
       [row.predicate, row.object_value, holder],
     );
     for (const c of waiting) {
+      // Settled for a document only by what its own place sees: a confirmation in a restricted
+      // folder changes nothing for an open document, nor for one in another restricted folder.
       if (
+        ownership(ctx, row, awayFrom(ctx, c.file_id)).holder !== holder ||
         !(await readable(c.file_id)) ||
         !(await driveCheck(ctx, DRIVE_PERM.write, { entityType: 'file', entityId: c.file_id })).allowed
       )

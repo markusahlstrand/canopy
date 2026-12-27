@@ -180,6 +180,32 @@ export function filesOutside(hidden: readonly HiddenFolder[], fileColumn: string
   };
 }
 
+/**
+ * The restricted folders a file's own place does not see into: every one but the folder it is in,
+ * if it is in one (#514). Restricted folders do not nest, so that is all of them for an open file.
+ *
+ * What is worked out for a file without a person deciding it (which entity a name or an email in it
+ * is, whether a fact it gives was confirmed before) is drawn only from files outside these. So an open
+ * file is never joined to what only hidden files say, two restricted folders never meet, and a hidden
+ * file changes nothing that is worked out for an open one.
+ */
+export function awayFrom(ctx: OperationContext, fileId: string): HiddenFolder[] {
+  const own = restrictedAbove(ctx, fileRef(fileId));
+  return ctx.sql.query<HiddenFolder>('SELECT id, path FROM drive_folders WHERE restricted = 1 AND id IS NOT ? ORDER BY path', [own]);
+}
+
+/** Whether a file is outside `away`, asked of one file at a time and remembered. */
+export function seenFrom(ctx: OperationContext, away: readonly HiddenFolder[]): (fileId: string) => boolean {
+  if (!away.length) return () => true;
+  const known = new Map<string, boolean>();
+  const outsideAway = filesOutside(away, '?');
+  return (fileId) => {
+    let seen = known.get(fileId);
+    if (seen === undefined) known.set(fileId, seen = ctx.sql.query(`SELECT 1 WHERE ${outsideAway.sql}`, [fileId, ...outsideAway.params]).length > 0);
+    return seen;
+  };
+}
+
 /** Whether a folder at `path` holds a hidden folder, at or below it. */
 export const hiddenWithin = (hidden: readonly HiddenFolder[], path: string) =>
   hidden.some((h) => !path || h.path === path || h.path.startsWith(`${path}/`));

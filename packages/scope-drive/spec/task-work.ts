@@ -29,6 +29,13 @@
  * **Links.** A task can be linked to what it is about (`taskLink`): a document of the space now,
  * and an email, a chat message, a calendar event or a contact later. The shape is the same for
  * every kind; `LINKABLE_KINDS` says which a caller may link today.
+ *
+ * **A document in a folder only the space's owners see** (#514) is not there for one who may not
+ * see into it: no link, no `link-added` or `link-removed` in the log or the feed, no place in a
+ * count, a page or `MAX_LINKS`, and `drive/unlink-task` does not find it. A note attached to one
+ * is a note without a file. Their edits to the task leave the link as it is, and it shows as
+ * before to whoever may see the folder. A link to a document the reader may not open for any
+ * other reason is still there, as one they can't open (`readable: false`).
  */
 import { z } from '@substrat-run/contracts';
 
@@ -50,7 +57,10 @@ export const taskLink = z.object({
   ref: z.string(),
   /** What it was called when it was linked, or what it is called now when the reader may see it. */
   title: z.string(),
-  /** False when the reader may not open what is linked: its title is not theirs to read either. */
+  /**
+   * False when the reader may not open what is linked: its title is not theirs to read either. A
+   * document in a folder only the space's owners see is not linked at all for one who may not see it.
+   */
   readable: z.boolean(),
   linkedBy: z.string(),
   linkedAt: z.string(),
@@ -91,7 +101,11 @@ export const taskActivity = z.object({
   ref: z.string().nullable(),
   title: z.string().nullable(),
   body: z.string().nullable(),
-  /** False when an attached or linked file is not the reader's to open: `ref` and `title` are then empty. */
+  /**
+   * False when an attached or linked file is not the reader's to open: `ref` and `title` are then
+   * empty. One in a folder only the space's owners see is not told of at all: its link has no
+   * entries, and a note attached to it comes without the file.
+   */
   readable: z.boolean(),
 });
 export type TaskActivity = z.infer<typeof taskActivity>;

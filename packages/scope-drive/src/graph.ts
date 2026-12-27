@@ -34,7 +34,7 @@ import { distinctPeople, holdersReadable, humanProof, identifierInfo, ownership,
 import { addressBook } from './address-book.js';
 import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
-import { driveCheck, fileReader, filesOutside, hiddenFolders, reader } from './access.js';
+import { awayFrom, driveCheck, fileReader, filesOutside, hiddenFolders, reader, seenFrom, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
@@ -332,6 +332,7 @@ function reviewToken(ctx: OperationContext, row: ClaimRow, prior: ClaimRow[], he
 
 /** Claim rows as the UI reads them: names resolved, values displayed, what accepting would replace. */
 async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode?: 'review' | 'profile' | 'queue'): Promise<GraphClaim[]> {
+  let hiddenForIdentifiers: Promise<HiddenFolder[]> | undefined;
   const entities = new Map<string, EntityRow>();
   const files = new Map<string, string | null>();
   const entity = (id: string) => {
@@ -373,7 +374,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     const head = heads.get(row.file_id);
     const editable = head && (row.status === 'accepted' || (row.version_id === head &&
       (row.status === 'suggested' || row.decided_by === 'earlier:' + ctx.principal || row.decided_by === 'auto:holder')));
-    const identifier = await identifierInfo(ctx,row,readable,!!editable,names);
+    const identifier = await identifierInfo(ctx,row,readable,!!editable,names,await (hiddenForIdentifiers ??= hiddenFolders(ctx)));
     const addressGroup = row.predicate === 'address' && row.object_value &&
       (row.status === 'accepted' || row.status === 'suggested' || row.decided_by?.startsWith('earlier:') || row.decided_by === 'auto:earlier')
       && await book.supported(row.object_value) ? await book.group(row.object_value) : undefined;
@@ -407,13 +408,15 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
     if (wordable && (row.status === 'accepted' || formerValue(row))) {
       changesMemory ??= (await driveCheck(ctx, DRIVE_PERM.write)).allowed;
       const fact = factAliases(ctx, row);
-      aliasRevision = await sha256(JSON.stringify([row.subject_id, row.predicate, employer ?? null, factKey(ctx, row), fact.map(a => a.id)]));
       aliases = [];
       for (const a of fact) {
         if (hidden.has(a.id)) continue;
         const files = await aliasFiles(ctx, readable, a);
         if (files.size) aliases.push({ id: a.id, text: a.alias_text, documents: files.size, removable: changesMemory });
       }
+      // Of what this reader is shown (#514): the fact's key may be a wording only a hidden file gives,
+      // and a hash of it with nothing they can't know beside it would let them test guesses at it.
+      aliasRevision = await sha256(JSON.stringify([row.id, row.subject_id, row.predicate, employer ?? null, factValue ?? row.object_value, aliases.map(a => [a.id, a.text, a.documents])]));
     }
     // Offered only against one readable current value that this wording is not already the same as.
     const sameMeaning = wordable && row.status === 'suggested' && replaces.length && !matching.length
@@ -608,8 +611,12 @@ async function addFact(ctx: OperationContext, fileId: string, versionId: string,
   return claimId;
 }
 
-const removalToken = (entity: EntityRow, claims: ClaimRow[]) =>
-  sha256(JSON.stringify([entity.id, entity.name, claims.map(c => [c.id, c.subject_id, c.object_entity_id, c.status, c.decided_at])]));
+/**
+ * What a remover saw, to tell that it changed since: of what they were shown only, the name as they
+ * are told it (#514). A token over the stored name would let them test guesses at one withheld.
+ */
+const removalToken = (entity: EntityRow, shownName: string, claims: ClaimRow[]) =>
+  sha256(JSON.stringify([entity.id, shownName, claims.map(c => [c.id, c.subject_id, c.object_entity_id, c.status, c.decided_at])]));
 
 const editConflict = () => substratError('conflict', 'The source or facts changed. Refresh and review the evidence again.');
 const claimById = (ctx: OperationContext, id: string) =>
@@ -833,11 +840,12 @@ function currentVersion(ctx: OperationContext, row: ClaimRow) {
  * the current value, or an earlier one by the same date rules as an exact earlier value.
  */
 async function sameMeaning(ctx: OperationContext, subjectId: string, predicate: string, value: string,
-  validTime: string | null, readable: (id: string) => Promise<boolean>) {
+  validTime: string | null, readable: (id: string) => Promise<boolean>, seenHere: (fileId: string) => boolean = () => true) {
   const key = meaningKey(value);
+  // `seenHere`: what the reading document's place sees (`awayFrom`); the rest was never decided for it.
   const rows = ctx.sql.query<ClaimRow>(`SELECT * FROM graph_claims WHERE subject_type='entity' AND subject_id=? AND predicate=?
     AND (status='accepted' OR (status='superseded' AND decided_by LIKE 'earlier:%')) AND ${retained()}`, [subjectId, predicate])
-    .filter(c => !employerId(ctx, c));
+    .filter(c => !employerId(ctx, c) && seenHere(c.file_id));
   const current = rows.filter(c => c.status === 'accepted');
   // The fact among `list` the wording counts as: its own key, or one of its aliases.
   const fact = (list: ClaimRow[]) => {
@@ -1158,15 +1166,35 @@ export const graphHandlers = {
 
     // Identity: an extracted entity is an existing one when a match key agrees, else when its
     // normalised name does; otherwise it is new, and suggested until a statement about it is accepted.
-    const canRead = readability(ctx);
+    // All of it is worked out where this document is (#514): from open files and those in its own
+    // restricted folder, never from one it is not in (`awayFrom`). What only those say does not
+    // exist for it, so two entities may result, and an owner can merge them.
+    const away = awayFrom(ctx, input.fileId), seenHere = seenFrom(ctx, away), callerReads = readability(ctx);
+    const canRead = async (id: string) => seenHere(id) && await callerReads(id);
+    const zone = filesOutside(away, 'c.file_id');
+    const placeNames = entityNames(ctx, canRead, { away });
+    /** A contact card, or something a file this document's place sees says of it, or of one merged into it. */
+    const knownHere = (id: string) => !away.length || ctx.sql.query(
+      `SELECT 1 FROM drive_contacts WHERE id = ? UNION ALL SELECT 1 FROM graph_claims c
+        WHERE ((c.subject_type = 'entity' AND c.subject_id IN (SELECT ? UNION SELECT id FROM graph_entities WHERE merged_into = ?))
+          OR c.object_entity_id IN (SELECT ? UNION SELECT id FROM graph_entities WHERE merged_into = ?)) AND ${zone.sql} LIMIT 1`,
+      [id, id, id, id, id, ...zone.params]).length > 0;
+    /** The entities a name is, in order, where this document's place knows them by that name. */
+    const namedHere = async (type: EntityType, key: string, order: string) => {
+      const ids: string[] = [];
+      for (const row of ctx.sql.query<EntityRow>(`SELECT * FROM graph_entities WHERE type = ? AND name_key = ? ORDER BY ${order}`, [type, key])) {
+        const id = row.merged_into ?? row.id;
+        if (ids.includes(id) || (away.length && (!knownHere(id) || await placeNames.readableName(row, id) === null))) continue;
+        ids.push(id);
+      }
+      return ids;
+    };
     const resolved = new Map<string, string>();
     const disagreements = new Set<typeof valid[number]>();
     let created = 0;
     for (const [ref, e] of extracted) {
       let id: string | undefined;
-      const names = ctx.sql.query<{ id: string }>(
-        'SELECT DISTINCT COALESCE(merged_into,id) AS id FROM graph_entities WHERE type=? AND name_key=?',
-        [e.type,e.key]).filter(n => !removed(ctx,n.id));
+      const names = (await namedHere(e.type, e.key, 'created_at, id')).filter(n => !removed(ctx,n)).map(n => ({ id: n }));
       const exact = names.length === 1 ? names[0]!.id : undefined;
       // Do not let an earlier email in the extraction bypass an identifier/name disagreement.
       const keys = valid.filter(c => c.subject === ref && predicateById(c.predicate)?.matchKey)
@@ -1180,7 +1208,7 @@ export const graphHandlers = {
       let decided = false;
       for (const c of keys) {
         if ('ref' in c.object || !holderIdentifier(c.predicate)) continue;
-        const { ids, holder, proof } = ownership(ctx,{subject_id:'',predicate:c.predicate,object_value:c.object.value});
+        const { ids, holder, proof } = ownership(ctx,{subject_id:'',predicate:c.predicate,object_value:c.object.value},away);
         for (const subject of ids) confirmed.add(subject);
         if (ids.size > 1 || holder) decided = true;
         if (ids.size > 1) {
@@ -1218,9 +1246,9 @@ export const graphHandlers = {
         const candidate = ctx.sql.query<{ id: string }>(
           `SELECT e.id FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
             WHERE c.subject_type = 'entity' AND c.predicate = ? AND c.object_value = ? AND c.status IN ('suggested', 'accepted')
-              AND e.type = ? AND e.merged_into IS NULL
+              AND e.type = ? AND e.merged_into IS NULL AND ${zone.sql}
             ORDER BY EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id), e.status = 'accepted' DESC, e.created_at LIMIT 1`,
-          [c.predicate, c.object.value, e.type],
+          [c.predicate, c.object.value, e.type, ...zone.params],
         )[0]?.id;
         if (candidate && holderIdentifier(c.predicate) && !removed(ctx,candidate)) {
           const matched = canonicalEntity(ctx,candidate);
@@ -1232,10 +1260,8 @@ export const graphHandlers = {
       }
       // A merged entity's name is an alias of the one it went into: the next document naming it
       // must not bring the duplicate back.
-      const named = ctx.sql.query<{ id: string }>(
-        `SELECT id FROM graph_entities WHERE type = ? AND name_key = ?
-          ORDER BY EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = COALESCE(graph_entities.merged_into, graph_entities.id)), merged_into IS NULL DESC, status = 'accepted' DESC, created_at LIMIT 1`, [e.type, e.key],
-      )[0]?.id;
+      const named = (await namedHere(e.type, e.key,
+        `EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = COALESCE(graph_entities.merged_into, graph_entities.id)), merged_into IS NULL DESC, status = 'accepted' DESC, created_at`))[0];
       if (named && (!id || removed(ctx, id))) id = canonicalEntity(ctx, named)?.id ?? id;
       if (!id) {
         id = ulid();
@@ -1281,7 +1307,8 @@ export const graphHandlers = {
     let suggested = 0, corroborated = 0;
     const locations: string[] = [];
     const seen = new Set<string>();
-    const readable = readability(ctx);
+    // What was decided before counts as this document's place sees it, as for identity above.
+    const readable = canRead, here = filesOutside(away, 'file_id');
     const book = addressBook(ctx,readable);
     for (const c of valid) {
       if ((c.subject !== DOCUMENT && !resolved.has(c.subject)) || ('ref' in c.object && !resolved.has(c.object.ref))) continue;
@@ -1297,8 +1324,8 @@ export const graphHandlers = {
       const same = ctx.sql.query<ClaimRow>(
         `SELECT * FROM graph_claims
           WHERE subject_type = ? AND subject_id = ? AND predicate = ? AND COALESCE(object_entity_id, '') = ? AND COALESCE(object_value, '') = ?
-            AND (status IN ('accepted', 'rejected') OR ${historyClaim} OR decided_by LIKE 'source:%')`,
-        [subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? ''],
+            AND (status IN ('accepted', 'rejected') OR ${historyClaim} OR decided_by LIKE 'source:%') AND ${here.sql}`,
+        [subjectType, subjectId, c.predicate, objectEntity ?? '', objectValue ?? '', ...here.params],
       );
       // This version, already decided: a re-run asks nothing new.
       if (same.some((s) => s.file_id === input.fileId && (s.version_id === input.versionId || s.decided_by?.startsWith('source:')))) continue;
@@ -1309,7 +1336,7 @@ export const graphHandlers = {
       }
       const current = history.length ? ctx.sql.query<ClaimRow>(
         `SELECT * FROM graph_claims WHERE subject_type = ? AND subject_id = ? AND predicate = ?
-          AND status = 'accepted' AND ${retained()}`, [subjectType, subjectId, c.predicate],
+          AND status = 'accepted' AND ${retained()} AND ${here.sql}`, [subjectType, subjectId, c.predicate, ...here.params],
       ).filter(s => !employerId(ctx,s)) : [];
       const earlier = await inheritsHistory(validTime, history, current, readable);
       let status = peers.some(s => s.status === 'accepted') ? 'accepted' : earlier ? 'superseded'
@@ -1324,7 +1351,7 @@ export const graphHandlers = {
         [input.fileId,c.predicate,objectValue])[0] : undefined;
       const reopened = last?.decided_by.startsWith('reopened:') ? last : undefined;
       if (reopened && reopened.version_id === input.versionId) continue;
-      const held = identifier ? ownership(ctx,{subject_id:subjectId,predicate:c.predicate,object_value:objectValue}) : undefined;
+      const held = identifier ? ownership(ctx,{subject_id:subjectId,predicate:c.predicate,object_value:objectValue},away) : undefined;
       const rejectedHere = status === 'rejected' && peers.some(s => s.file_id === input.fileId &&
         s.status === 'rejected' && s.decided_by !== 'auto:rejected-before');
       const check = !rejectedHere && (disagreements.has(c) || (held && held.ids.size > 1));
@@ -1343,7 +1370,7 @@ export const graphHandlers = {
         const bound = exact.map(s => meaningOf(ctx, s.id));
         // The current fact's alias wins over an exact earlier value; that history is not changed.
         const found = status === 'suggested' || (status === 'superseded' && !elsewhere)
-          ? await sameMeaning(ctx, subjectId, c.predicate, objectValue, validTime, readable) : undefined;
+          ? await sameMeaning(ctx, subjectId, c.predicate, objectValue, validTime, readable, seenHere) : undefined;
         if (found && (status === 'suggested' || found.status === 'accepted')) {
           status = found.status;
           decidedBy = found.status === 'accepted' ? 'auto:same' : 'auto:earlier';
@@ -1535,7 +1562,7 @@ export const graphHandlers = {
       if (edit.action === 'reopenIdentifier') {
         if (!holderIdentifier(row.predicate) || row.status !== 'superseded' ||
             row.decided_by !== 'auto:holder' || !currentVersion(ctx,row) ||
-            !(await identifierInfo(ctx,row,readable,true,entityNames(ctx,readable)))?.canReopen) throw editConflict();
+            !(await identifierInfo(ctx,row,readable,true,entityNames(ctx,readable),await hiddenFolders(ctx)))?.canReopen) throw editConflict();
         ctx.sql.exec("UPDATE graph_claims SET status='suggested',decided_by=?,decided_at=? WHERE id=?",
           ['reopened:'+ctx.principal,ctx.now(),row.id]);
         return { undoId: journal(ctx,edit.action,new Map([[row.id,row]])) };
@@ -1939,7 +1966,7 @@ export const graphHandlers = {
     const policy = reviewPolicy(ctx, readable);
     const shown: ClaimRow[] = [];
     for (const c of claims) if (!await policy.skip(c)) shown.push(c);
-    return { entity: await names.entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, claims) } : {}), claims: await viewClaims(ctx, shown, input.profile ? 'profile' : undefined),
+    return { entity: await names.entityOf(row), ...(input.profile ? { removalToken: await removalToken(row, await names.nameOf(row), claims) } : {}), claims: await viewClaims(ctx, shown, input.profile ? 'profile' : undefined),
       appearances: await viewClaims(ctx, appearances, 'profile'), connections };
   },
 
@@ -2052,7 +2079,7 @@ export const graphHandlers = {
       `SELECT * FROM graph_claims WHERE ((subject_type = 'entity' AND subject_id = ?) OR object_entity_id = ?)
         AND ${retained()} AND ${states} AND NOT (predicate = 'mentions' AND status = 'suggested')
         ORDER BY predicate, ingest_time DESC, id`, [entityId, entityId])) if (await readable(c.file_id)) claims.push(c);
-    if (expected !== await removalToken(entity, claims)) throw editConflict();
+    if (expected !== await removalToken(entity, await entityNames(ctx, readable).nameOf(entity), claims)) throw editConflict();
     const undoId = ulid();
     const checkTitles = titleGuard(ctx,[],[entityId]);
     ctx.sql.exec('INSERT INTO graph_removals (entity_id,removal_id,actor_id) VALUES (?,?,?)', [entityId, undoId, ctx.principal]);
@@ -2114,8 +2141,9 @@ export const graphHandlers = {
       if (new Set(held.map((r) => r.object_value)).size < 2) continue;
       const values = new Set<string>();
       for (const c of held) if (await told(c)) values.add(c.object_value);
-      // They differ only by what the caller may not read: neither the value nor the kind is said.
-      if (values.size < 2) throw substratError('conflict', 'Only the space\'s owners can merge these.');
+      // They differ only by what the caller may not read: neither the value nor the kind is said, nor
+      // who could merge them, since an owner is refused too (below, with the values).
+      if (values.size < 2) throw substratError('conflict', 'These can\'t be merged into one.');
       const shown = p.sensitive ? '' : ` (${[...values].map((v) => normalizeValue(kind, v)?.display ?? v).join(', ')})`;
       throw substratError('conflict', `Not the same: they ${p.label.replace(/^has /, 'have different ')}${shown}, and that never changes. If one was misread, reject it first.`);
     }

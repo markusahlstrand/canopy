@@ -7,6 +7,7 @@
  * shows, not by a count, a gap in a page, a name or a refusal.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -64,6 +65,12 @@ const accept = async (file: File, predicate?: string) => {
   const chosen = claims.filter((c) => c.status === 'suggested' && (!predicate || c.predicate === predicate));
   await call('owner', 'drive/decide-graph-claims', { fileId: file.id, claimIds: chosen.map((c) => c.id), expected: chosen.map((c) => c.reviewToken), decision: 'accept' });
 };
+/**
+ * Moved into the restricted folder after it was read. A file read there is never joined to what only
+ * open files say, nor they to it (`awayFrom`): a person or company both name is shared like this, or
+ * by an owner's merge, or because it was read before this was so.
+ */
+const hide = async (...files: File[]) => { for (const file of files) await call('owner', 'drive/move-file', { fileId: file.id, folderId: bank }); };
 const entityId = (name: string) => (db().prepare('SELECT id FROM graph_entities WHERE name = ? ORDER BY created_at').get(name) as { id: string }).id;
 const profile = (reader: Reader, id: string) => call<{ entity: GraphEntity; claims: GraphClaim[]; connections: { entity: GraphEntity }[] }>(reader, 'drive/graph-entity', { entityId: id, profile: true });
 const find = async (reader: Reader, query: string) => (await call<{ matches: MemoryMatch[] }>(reader, 'drive/find-in-memory', { query })).matches;
@@ -213,21 +220,23 @@ describe('what an entity is called', () => {
   let hiddenFirst: string, visibleFirst: string, spelled: string;
   beforeAll(async () => {
     const same = 'office@treasury.example';
-    // The hidden file names it first, and the visible one calls it something else.
-    const secret = await write(bank, 'treasury.txt', 'Zephyr Treasury Holdings'), bill = await write(open, 'bill.txt', 'An invoice from Zephyr');
+    // The hidden file names it first, and the visible one calls it something else. Both were open
+    // when they were read: the hidden ones go into Bank afterwards.
+    const secret = await write(open, 'treasury.txt', 'Zephyr Treasury Holdings'), bill = await write(open, 'bill.txt', 'An invoice from Zephyr');
     await read(secret, [['a', 'Organization', 'Zephyr Treasury Holdings']], [['document', 'provider', { ref: 'a' }], ['a', 'email', same]]);
     await read(bill, [['a', 'Organization', 'Zephyr']], [['document', 'provider', { ref: 'a' }], ['a', 'email', same]]);
     hiddenFirst = entityId('Zephyr Treasury Holdings');
     // The visible file names it first, in words that are not its text as extracted.
-    const scan = await write(open, 'scan.txt', 'unreadable scan'), copy = await write(bank, 'copy.txt', 'Birch');
+    const scan = await write(open, 'scan.txt', 'unreadable scan'), copy = await write(open, 'copy.txt', 'Birch');
     await read(scan, [['a', 'Organization', 'Birch and Sons']], [['document', 'provider', { ref: 'a' }]]);
     await read(copy, [['a', 'Organization', 'Birch and Sons']], [['document', 'provider', { ref: 'a' }]]);
     visibleFirst = entityId('Birch and Sons');
     // The hidden file names it first, and the visible one has the name in its text.
-    const deed = await write(bank, 'deed.txt', 'ALDER WORKS'), offer = await write(open, 'offer.txt', 'An offer from Alder Works of Lund');
+    const deed = await write(open, 'deed.txt', 'ALDER WORKS'), offer = await write(open, 'offer.txt', 'An offer from Alder Works of Lund');
     await read(deed, [['a', 'Organization', 'ALDER WORKS']], [['document', 'provider', { ref: 'a' }]]);
     await read(offer, [['a', 'Organization', 'Alder Works']], [['document', 'provider', { ref: 'a' }]]);
     spelled = entityId('ALDER WORKS');
+    await hide(secret, copy, deed);
   });
 
   it('is what a readable document calls it, else nothing: never the hidden one\'s words', async () => {
@@ -344,7 +353,8 @@ describe('what an entity is called', () => {
     await read(hidden, [['c', 'Organization', 'Rowan Lund']], [['c', 'se:orgnr', '556036-0793']]);
     for (const file of [a, b, hidden]) await accept(file);
     const input = { entityId: entityId('Rowan Group'), mergeIds: [entityId('Rowan Lund')] };
-    expect(await said(call('editor', 'drive/merge-graph-entities', input))).toBe('Only the space\'s owners can merge these.');
+    // Not sent to the owners: they are refused too.
+    expect(await said(call('editor', 'drive/merge-graph-entities', input))).toBe('These can\'t be merged into one.');
     expect(await said(call('owner', 'drive/merge-graph-entities', input))).toMatch(/556036-?0793/);
 
     // Of different kinds: the refusal names what the editor may read.
@@ -387,12 +397,13 @@ describe('a name whose source is gone', () => {
   const provider = (ref: string): [string, string, { ref: string }] => ['document', 'provider', { ref }];
   const seenAs = async (id: string) => Promise.all(without.map(async (reader) => (await profile(reader, id)).entity.name));
 
-  /** A hidden file names a company, and a visible one, calling it something else, joins it by email. */
+  /** A file names a company, and another, calling it something else, joins it by email; the first then goes into Bank. */
   async function joined(n: number) {
     const email = `join${n}@open.example`, name = `Tresor${n} Holdings`;
-    const secret = await write(bank, `join-hidden-${n}.txt`, name), bill = await write(open, `join-open-${n}.txt`, `Bill ${n}`);
+    const secret = await write(open, `join-hidden-${n}.txt`, name), bill = await write(open, `join-open-${n}.txt`, `Bill ${n}`);
     await read(secret, [['a', 'Organization', name]], [['a', 'email', email]]);
     await read(bill, [['a', 'Organization', `Bill ${n} Ltd`]], [provider('a'), ['a', 'email', email]]);
+    await hide(secret);
     const id = entityId(name);
     expect(await seenAs(id)).toEqual(['Unnamed organization', 'Unnamed organization']);
     return { id, secret, name };
@@ -510,6 +521,193 @@ describe('a name whose source is gone', () => {
   });
 });
 
+/** Who a document is about is worked out where it is: from open files and its own folder only (#571's review). */
+describe('who a document is about', () => {
+  const graphOf = async (reader: Reader, file: File) => (await call<{ claims: GraphClaim[] }>(reader, 'drive/file-graph', { fileId: file.id })).claims;
+  const subjectOf = (c: GraphClaim | undefined) => (c?.subject as { entity?: { id: string } } | undefined)?.entity?.id;
+  const named = (name: string) => (db().prepare('SELECT id FROM graph_entities WHERE name = ? ORDER BY created_at, id').all(name) as { id: string }[]).map((e) => e.id);
+
+  it('is never someone only hidden files know: not by email, a number or a name', async () => {
+    const zera = entityId('Zerafina Quill');
+    // The review's case: an open letter with the email only the hidden statement gave.
+    const letter2 = await write(open, 'letter2.txt', 'From Z. Quill, zera@hidden.example');
+    await read(letter2, [['z', 'Person', 'Z. Quill']], [['z', 'email', 'zera@hidden.example']]);
+    const byName = await write(open, 'zerafina.txt', 'Zerafina Quill wrote');
+    await read(byName, [['z', 'Person', 'Zerafina Quill']], [['z', 'telephone', '+46 8 555 000 99']]);
+    // A number an owner confirmed in a hidden file belongs to nobody for an open one, not even as one to check.
+    const holding = await write(bank, 'holding.txt', 'Cedar Holding');
+    await read(holding, [['h', 'Organization', 'Cedar Holding']], [['h', 'se:orgnr', '556703-7485']]);
+    await accept(holding);
+    const cedar = await write(open, 'cedar.txt', 'Cedar AB');
+    await read(cedar, [['c', 'Organization', 'Cedar AB']], [['c', 'se:orgnr', '556703-7485']]);
+    const cedarHolding = entityId('Cedar Holding');
+
+    for (const reader of ['member', 'editor', 'sees', 'owner'] as const) {
+      const email = (await graphOf(reader, letter2)).find((c) => c.predicate === 'email');
+      expect(subjectOf(email), reader).not.toBe(zera);
+      expect(email).toMatchObject({ status: 'suggested', decidedBy: null, subject: { entity: { name: 'Z. Quill', status: 'suggested' } } });
+      expect(subjectOf((await graphOf(reader, byName)).find((c) => c.predicate === 'telephone'))).not.toBe(zera);
+      const number = (await graphOf(reader, cedar)).find((c) => c.predicate === 'se:orgnr');
+      expect(subjectOf(number)).not.toBe(cedarHolding);
+      expect(number).toMatchObject({ status: 'suggested', decidedBy: null });
+    }
+    for (const reader of without) {
+      expect((await graphOf(reader, cedar)).find((c) => c.predicate === 'se:orgnr')?.identifier, reader).toBeUndefined();
+      for (const file of [letter2, byName, cedar]) expect(JSON.stringify(await graphOf(reader, file))).not.toMatch(new RegExp(`${zera}|${cedarHolding}`));
+    }
+    // Two entries, for an owner to merge if they are one.
+    expect(named('Zerafina Quill')).toHaveLength(2);
+    expect(named('Zerafina Quill')[0]).toBe(zera);
+  });
+
+  it('may be someone others see from a hidden one, and changes nothing they see', async () => {
+    const phone = '+46 8 777 000 11';
+    const oak = await write(open, 'oak.txt', 'Oak Partners');
+    await read(oak, [['o', 'Organization', 'Oak Partners']], [['document', 'provider', { ref: 'o' }]]);
+    const secret = await write(bank, 'oak-secret.txt', 'Oak Partners');
+    await read(secret, [['o', 'Organization', 'Oak Partners']], [['o', 'telephone', phone]]);
+    expect(named('Oak Partners')).toHaveLength(1);
+    const id = entityId('Oak Partners');
+    // An owner accepts what the hidden file says: the entity is real for those who see it, not for the rest.
+    await accept(secret);
+    for (const reader of without) {
+      expect((await profile(reader, id)).entity.status, reader).toBe('suggested');
+      expect((await listed(reader)).entities.find((e) => e.entity.id === id)?.entity.status).toBe('suggested');
+    }
+    for (const reader of withSight) expect((await profile(reader, id)).entity.status).toBe('accepted');
+    // An open document with the same number is not taken as confirmed by the hidden one.
+    const again = await write(open, 'oak-again.txt', 'Oak Partners');
+    await read(again, [['o', 'Organization', 'Oak Partners']], [['o', 'telephone', phone]]);
+    for (const reader of ['member', 'owner'] as const) {
+      expect((await graphOf(reader, again)).find((c) => c.predicate === 'telephone')).toMatchObject({ status: 'suggested', decidedBy: null, subject: { entity: { id } } });
+    }
+  });
+
+  it('is never someone only another restricted folder knows', async () => {
+    const vault = (await call<{ id: string }>('owner', 'drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Vault' })).id;
+    db().prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(vault);
+    try {
+      const a = await write(bank, 'pine-a.txt', 'Pine Co'), b = await write(vault, 'pine-b.txt', 'Pine Co');
+      await read(a, [['p', 'Organization', 'Pine Co']], [['p', 'email', 'pine@pine.example']]);
+      await read(b, [['p', 'Organization', 'Pine Co']], [['p', 'email', 'pine@pine.example']]);
+      const [first, second] = named('Pine Co');
+      expect(second).toBeDefined();
+      expect(subjectOf((await graphOf('owner', b))[0])).toBe(second);
+      // Someone who sees into Bank only learns nothing of Vault through it.
+      expect(JSON.stringify(await profile('sees', first!))).not.toContain(b.id);
+    } finally { db().prepare('UPDATE drive_folders SET restricted = 0 WHERE id = ?').run(vault); }
+  });
+
+  it('is worked out from where the documents are now, also after a move', async () => {
+    // Moved in: what it said is hidden now, and a new open document is someone else.
+    const ash = await write(open, 'ash.txt', 'Ash Ltd');
+    await read(ash, [['a', 'Organization', 'Ash Ltd']], [['a', 'email', 'ash@ash.example']]);
+    await hide(ash);
+    const ash2 = await write(open, 'ash2.txt', 'Ash Ltd');
+    await read(ash2, [['a', 'Organization', 'Ash Ltd']], [['a', 'email', 'ash@ash.example']]);
+    expect(named('Ash Ltd')).toHaveLength(2);
+    // Moved out: what it said is open now, and so is who it was about.
+    const fir = await write(bank, 'fir.txt', 'Fir AB');
+    await read(fir, [['f', 'Organization', 'Fir AB']], [['f', 'email', 'fir@fir.example']]);
+    await call('owner', 'drive/move-file', { fileId: fir.id, folderId: open });
+    const fir2 = await write(open, 'fir2.txt', 'Fir AB');
+    await read(fir2, [['f', 'Organization', 'Fir AB']], [['f', 'email', 'fir@fir.example']]);
+    expect(named('Fir AB')).toHaveLength(1);
+  });
+
+  it('a wording filed as the same as a hidden fact is not the same for an open document', async () => {
+    const card = await write(open, 'nora.txt', 'Nora Field');
+    await read(card, [['p', 'Person', 'Nora Field']], [['p', 'email', 'nora@field.example']]);
+    // In Bank: the title, and a second wording an owner filed as the same.
+    const deed = await write(bank, 'nora-deed.txt', 'Administradora Unica'), note = await write(bank, 'nora-note.txt', 'Administradora');
+    await read(deed, [['p', 'Person', 'Nora Field']], [['p', 'jobTitle', 'Administradora Unica']]);
+    await accept(deed, 'jobTitle');
+    await read(note, [['p', 'Person', 'Nora Field']], [['p', 'jobTitle', 'Administradora']]);
+    const wording = (await graphOf('owner', note)).find((c) => c.predicate === 'jobTitle')!;
+    await call('owner', 'drive/decide-graph-claims', { fileId: note.id, claimIds: [wording.id], expected: [wording.reviewToken], decision: 'same' });
+    // An open document with that wording: nothing open says so, so it waits for a person.
+    const minutes = await write(open, 'nora-minutes.txt', 'Administradora');
+    await read(minutes, [['p', 'Person', 'Nora Field']], [['p', 'jobTitle', 'Administradora']]);
+    for (const reader of ['member', 'owner'] as const) {
+      expect((await graphOf(reader, minutes)).find((c) => c.predicate === 'jobTitle'), reader).toMatchObject({ status: 'suggested', decidedBy: null });
+    }
+  });
+
+  it('a number confirmed in a hidden file settles nothing in an open one', async () => {
+    const anna = await write(open, 'anna.txt', 'Anna Berg');
+    await read(anna, [['p', 'Person', 'Anna Berg']], [['p', 'se:personnummer', '19121212-1212']]);
+    const erik = await write(bank, 'erik.txt', 'Erik Lind');
+    await read(erik, [['p', 'Person', 'Erik Lind']], [['p', 'se:personnummer', '19121212-1212']]);
+    await accept(erik);
+    for (const reader of ['member', 'owner'] as const) {
+      expect((await graphOf(reader, anna)).find((c) => c.predicate === 'se:personnummer'), reader).toMatchObject({ status: 'suggested', decidedBy: null });
+    }
+  });
+});
+
+describe('what a token is made of', () => {
+  it('a removal token tells nothing of a withheld name, and still changes with what the reader sees', async () => {
+    const secret = await write(open, 'quince.txt', 'Quince Holdings'), bill = await write(open, 'quince-bill.txt', 'A bill');
+    await read(secret, [['a', 'Organization', 'Quince Holdings']], [['a', 'email', 'q@quince.example']]);
+    await read(bill, [['a', 'Organization', 'Q Ltd']], [['document', 'provider', { ref: 'a' }], ['a', 'email', 'q@quince.example']]);
+    await hide(secret);
+    const id = entityId('Quince Holdings');
+    const token = async (reader: Reader) => (await call<{ entity: GraphEntity; removalToken: string }>(reader, 'drive/graph-entity', { entityId: id, profile: true })).removalToken;
+    const before = { editor: await token('editor'), owner: await token('owner') };
+    expect((await profile('editor', id)).entity.name).toBe('Unnamed organization');
+    // Another withheld name: nothing the editor sees changed, so neither does their token.
+    db().prepare("UPDATE graph_entities SET name = 'Quince Treasury' WHERE id = ?").run(id);
+    try {
+      expect(await token('editor')).toBe(before.editor);
+      expect(await token('owner')).not.toBe(before.owner);
+    } finally { db().prepare("UPDATE graph_entities SET name = 'Quince Holdings' WHERE id = ?").run(id); }
+    // What they see changing does change it, and the token they were given still removes it.
+    await accept(bill);
+    const now = await token('editor');
+    expect(now).not.toBe(before.editor);
+    expect(await said(call('editor', 'drive/remove-graph-entity', { entityId: id, expected: before.editor }))).toMatch(/changed/);
+    expect(await call('editor', 'drive/remove-graph-entity', { entityId: id, expected: now })).toMatchObject({ undoId: expect.any(String) });
+  });
+
+  it('an alias revision is of what the reader is shown, not a wording only a hidden file gives', async () => {
+    const card = await write(open, 'lars.txt', 'Lars Field');
+    await read(card, [['p', 'Person', 'Lars Field']], [['p', 'email', 'lars@field.example']]);
+    const deed = await write(bank, 'lars-deed.txt', 'Administrador Unico');
+    await read(deed, [['p', 'Person', 'Lars Field']], [['p', 'jobTitle', 'Administrador Unico']]);
+    await accept(deed, 'jobTitle');
+    const minutes = await write(open, 'lars-minutes.txt', 'Administrador');
+    await read(minutes, [['p', 'Person', 'Lars Field']], [['p', 'jobTitle', 'Administrador']]);
+    const wording = (await call<{ claims: GraphClaim[] }>('owner', 'drive/file-graph', { fileId: minutes.id })).claims.find((c) => c.predicate === 'jobTitle')!;
+    await call('owner', 'drive/decide-graph-claims', { fileId: minutes.id, claimIds: [wording.id], expected: [wording.reviewToken], decision: 'same' });
+    const id = entityId('Lars Field');
+    const seen = (await profile('member', id)).claims.find((c) => c.id === wording.id)!;
+    expect(seen).toMatchObject({ status: 'accepted', aliasRevision: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(JSON.stringify(seen)).not.toMatch(/Unico/i);
+    // Everything else in the old hash is theirs: with the hidden wording's key, a guess could be tested.
+    const guess = createHash('sha256').update(JSON.stringify([id, 'jobTitle', null, 'administrador unico', (seen.aliases ?? []).map((a) => a.id)])).digest('hex');
+    expect(seen.aliasRevision).not.toBe(guess);
+  });
+
+  it('the order of Memory search says nothing of names it withholds', async () => {
+    // Two companies each known to the editor by a name merged into one whose own name is hidden.
+    const make = async (hidden: string, shown: string) => {
+      const first = await write(open, `${hidden}.txt`, hidden), second = await write(open, `${shown}.txt`, 'a scan');
+      await read(first, [['a', 'Organization', hidden]], [['document', 'provider', { ref: 'a' }]]);
+      await read(second, [['a', 'Organization', shown]], [['document', 'provider', { ref: 'a' }]]);
+      await hide(first);
+      await call('owner', 'drive/merge-graph-entities', { entityId: entityId(hidden), mergeIds: [entityId(shown)] });
+      return entityId(hidden);
+    };
+    // Made in this order, their hidden names sort the other way.
+    const older = await make('Zulu Hidden Works', 'Wicker One'), newer = await make('Alpha Hidden Works', 'Wicker Two');
+    for (const reader of without) {
+      const ids = (await find(reader, 'Wicker')).map((m) => m.id);
+      expect(ids, reader).toEqual([older, newer].sort());
+    }
+    expect((await find('owner', 'Wicker')).map((m) => m.id)).toEqual([newer, older]);
+  });
+});
+
 describe('contacts', () => {
   it('a card for someone only hidden files know is made as for a stranger', async () => {
     const zera = entityId('Zerafina Quill');
@@ -528,27 +726,52 @@ describe('contacts', () => {
 });
 
 describe('tasks and projects', () => {
-  it('a linked hidden document is one they cannot open: no name, no id, but the task and its title stay', async () => {
+  it('a linked hidden document is not there at all for them, and stays through their edits', async () => {
     const task = await call<{ id: string }>('owner', 'drive/create-task', { title: 'Call the bank' });
     for (const file of [letter, statement]) await call('owner', 'drive/link-task', { taskId: task.id, ref: file.id });
     await call('owner', 'drive/add-task-note', { taskId: task.id, body: 'See this', fileId: statement.id });
-    type Work = { task: { title: string }; links: TaskLink[]; activity: TaskActivity[] };
-    for (const reader of without) {
-      const seen = await call<Work>(reader, 'drive/get-task', { taskId: task.id });
-      expect(seen.task.title).toBe('Call the bank');
-      expect(seen.links.map((l) => [l.readable, l.ref, l.title])).toEqual([[true, letter.id, 'letter.txt'], [false, '', '']]);
-      expect(seen.activity.find((a) => a.kind === 'note')).toMatchObject({ body: 'See this', readable: false, title: '', ref: '' });
-      for (const answer of [seen, await call(reader, 'drive/task-activity', {})]) {
-        expect(JSON.stringify(answer)).not.toContain('statement');
-        expect(JSON.stringify(answer)).not.toContain(statement.id);
+    type Work = { task: { title: string; revision: number }; links: TaskLink[]; activity: TaskActivity[] };
+    const work = (reader: Reader) => call<Work>(reader, 'drive/get-task', { taskId: task.id });
+    const hiddenLink = (await work('owner')).links.find((l) => l.ref === statement.id)!.id;
+    const nothingOf = (answer: unknown) => {
+      for (const secret of ['statement', statement.id, hiddenLink]) expect(JSON.stringify(answer)).not.toContain(secret);
+    };
+    const unseen = async () => {
+      for (const reader of without) {
+        const seen = await work(reader);
+        expect(seen.task.title).toMatch(/^Call the bank/);
+        // No row they can't open, and nothing in the log: only the link they may see.
+        expect(seen.links.map((l) => [l.readable, l.ref, l.title])).toEqual([[true, letter.id, 'letter.txt']]);
+        expect(seen.activity.filter((a) => a.kind === 'link-added').map((a) => a.ref)).toEqual([letter.id]);
+        // The note a person wrote stays, as a note without a file.
+        expect(seen.activity.find((a) => a.kind === 'note')).toMatchObject({ body: 'See this', readable: true, linkKind: null, title: null, ref: null });
+        const feed = await call<{ entries: TaskActivity[] }>(reader, 'drive/task-activity', {});
+        expect(feed.entries.filter((a) => a.taskId === task.id && a.kind === 'link-added').map((a) => a.ref)).toEqual([letter.id]);
+        for (const answer of [seen, feed]) nothingOf(answer);
       }
-    }
-    for (const reader of withSight) {
-      const seen = await call<Work>(reader, 'drive/get-task', { taskId: task.id });
-      expect(seen.links.map((l) => l.title)).toEqual(['letter.txt', 'statement.txt']);
-    }
+      for (const reader of withSight) {
+        const seen = await work(reader);
+        expect(seen.links.map((l) => l.title)).toEqual(['letter.txt', 'statement.txt']);
+        expect(seen.activity.find((a) => a.kind === 'note')).toMatchObject({ body: 'See this', readable: true, ref: statement.id, title: 'statement.txt' });
+      }
+    };
+    await unseen();
+
+    // Their edits leave it as it is.
+    await call('editor', 'drive/update-task', { taskId: task.id, revision: (await work('editor')).task.revision, title: 'Call the bank today' });
+    await unseen();
+    // Not there to take off, said as for any link that is not.
+    expect(await said(call('editor', 'drive/unlink-task', { taskId: task.id, linkId: hiddenLink }))).toBe(`link not found: ${hiddenLink}`);
+    await unseen();
     // Someone who cannot link it learns nothing by trying.
     expect(await said(call('editor', 'drive/link-task', { taskId: task.id, ref: statement.id }))).toBe('permission denied: drive:read');
+
+    // Nor does the limit count it: one short of it by what they see, they may link one more.
+    const fill = db().prepare("INSERT INTO drive_task_links (id, task_id, kind, ref, title, linked_by, linked_at) VALUES (?, ?, 'file', ?, 'x', 'someone', '2026-01-01T00:00:00.000Z')");
+    for (let i = 0; i < 98; i++) fill.run(ulid(), task.id, ulid());
+    const more = await write(open, 'one more.txt', 'more');
+    expect(await call<TaskLink>('editor', 'drive/link-task', { taskId: task.id, ref: more.id })).toMatchObject({ ref: more.id, readable: true });
+    expect(await said(call('editor', 'drive/link-task', { taskId: task.id, ref: (await write(open, 'too many.txt', 'x')).id }))).toBe('a task keeps at most 100 links');
   });
 
   it('a project says where its folder is to those who may open it', async () => {

@@ -10,10 +10,13 @@
  *  - **A document is the reader's to name.** A task is the space's, a document is its folder's:
  *    a link to a document the reader may not open says that there is one and nothing more, not
  *    its name or which one it is. Linking a document, or attaching it to a note, needs reading it.
+ *  - **A document in a folder only the space's owners see is not there at all** for one who may
+ *    not see into it (#514): no link, no entry in the log or the feed, no place in a count or a
+ *    page. A note attached to one is a note without a file. Their edits leave such a link as it is.
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { driveCheck, reader } from './access.js';
+import { driveCheck, filesOutside, hiddenFolders, reader, type HiddenFolder } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { liveTask, taskOf, type TaskRow } from './scheduling.js';
 import {
@@ -198,7 +201,28 @@ async function readableFile(ctx: OperationContext, fileId: string): Promise<File
   return file;
 }
 
-async function activityOf(row: ActivityRow, canRead: (fileId: string) => Promise<boolean>): Promise<TaskActivity> {
+/**
+ * Links and log entries about a document in a folder hidden from the caller, as a SQL condition that
+ * leaves them out: before a limit or a cursor, so neither a page nor where it ends tells of them. A
+ * note stays, without its file (`activityOf`). `prefix`: the table's alias, with its dot.
+ */
+function aboutVisible(hidden: readonly HiddenFolder[], kind: 'link' | 'entry', prefix = ''): { sql: string; params: string[] } {
+  if (!hidden.length) return { sql: '1', params: [] };
+  const seen = filesOutside(hidden, `${prefix}ref`);
+  return kind === 'link'
+    ? { sql: `(${prefix}kind <> 'file' OR ${seen.sql})`, params: seen.params }
+    : { sql: `(${prefix}link_kind IS NOT 'file' OR ${prefix}kind = 'note' OR ${prefix}ref IS NULL OR ${seen.sql})`, params: seen.params };
+}
+
+/** Whether a file is in a folder hidden from the caller: then nothing about it is said, not even that it is there. */
+function hiddenFile(ctx: OperationContext, hidden: readonly HiddenFolder[]) {
+  const seen = filesOutside(hidden, '?');
+  return (fileId: string) => hidden.length > 0 && !ctx.sql.query(`SELECT 1 WHERE ${seen.sql}`, [fileId, ...seen.params]).length;
+}
+
+async function activityOf(row: ActivityRow, canRead: (fileId: string) => Promise<boolean>, hidden: (fileId: string) => boolean = () => false): Promise<TaskActivity> {
+  // A note attached to a document they may not know of is a note, and only that.
+  if (row.kind === 'note' && row.link_kind === 'file' && row.ref && hidden(row.ref)) row = { ...row, link_kind: null, ref: null, title: null };
   const readable = row.link_kind === 'file' && row.ref ? await canRead(row.ref) : true;
   return {
     id: row.id, taskId: row.task_id, kind: row.kind, actor: row.actor, at: row.at,
@@ -230,19 +254,20 @@ export const taskWorkHandlers = {
   'drive/get-task': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const row = liveTask(ctx, input.taskId);
-    const canRead = fileReader(ctx);
-    const links = ctx.sql.query<LinkRow>('SELECT * FROM drive_task_links WHERE task_id = ? AND unlinked_at IS NULL ORDER BY linked_at, id', [row.id]);
+    const canRead = fileReader(ctx), hidden = await hiddenFolders(ctx), isHidden = hiddenFile(ctx, hidden);
+    const linked = aboutVisible(hidden, 'link'), logged = aboutVisible(hidden, 'entry');
+    const links = ctx.sql.query<LinkRow>(`SELECT * FROM drive_task_links WHERE task_id = ? AND unlinked_at IS NULL AND ${linked.sql} ORDER BY linked_at, id`, [row.id, ...linked.params]);
     // A note taken back is not read; that one was, is. One more than a page says whether there is more.
     const rows = ctx.sql.query<ActivityRow>(
-      `SELECT * FROM drive_task_activity WHERE task_id = ? AND deleted_at IS NULL${input.activityAfter ? ' AND id > ?' : ''} ORDER BY id LIMIT ?`,
-      [row.id, ...(input.activityAfter ? [input.activityAfter] : []), ACTIVITY_LIMIT + 1],
+      `SELECT * FROM drive_task_activity WHERE task_id = ? AND deleted_at IS NULL AND ${logged.sql}${input.activityAfter ? ' AND id > ?' : ''} ORDER BY id LIMIT ?`,
+      [row.id, ...logged.params, ...(input.activityAfter ? [input.activityAfter] : []), ACTIVITY_LIMIT + 1],
     );
     const activity = rows.slice(0, ACTIVITY_LIMIT);
     return {
       task: taskOf(row),
       steps: row.parent_id ? [] : stepsOf(ctx, row.id).map(taskOf),
       links: await Promise.all(links.map(link => linkOf(ctx, link, canRead))),
-      activity: await Promise.all(activity.map(entry => activityOf(entry, canRead))),
+      activity: await Promise.all(activity.map(entry => activityOf(entry, canRead, isHidden))),
       activityCursor: activity.at(-1)?.id ?? input.activityAfter ?? null,
       hasMoreActivity: rows.length > ACTIVITY_LIMIT,
       canWrite: await canWrite(ctx),
@@ -297,7 +322,9 @@ export const taskWorkHandlers = {
       'SELECT * FROM drive_task_links WHERE task_id = ? AND kind = ? AND ref = ? AND unlinked_at IS NULL', [task.id, input.kind, file.id],
     )[0];
     if (existing) return linkOf(ctx, existing, canRead);
-    const count = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_task_links WHERE task_id = ? AND unlinked_at IS NULL', [task.id])[0]?.n ?? 0;
+    // Of the links the caller knows of: a refusal short of the limit would tell them of others.
+    const linked = aboutVisible(await hiddenFolders(ctx), 'link');
+    const count = ctx.sql.query<{ n: number }>(`SELECT COUNT(*) AS n FROM drive_task_links WHERE task_id = ? AND unlinked_at IS NULL AND ${linked.sql}`, [task.id, ...linked.params])[0]?.n ?? 0;
     if (count >= MAX_LINKS) throw substratError('validation_failed', `a task keeps at most ${MAX_LINKS} links`);
     const row: LinkRow = {
       id: ulid(), task_id: task.id, kind: input.kind, ref: file.id, title: file.name,
@@ -312,7 +339,9 @@ export const taskWorkHandlers = {
   'drive/unlink-task': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const task = liveTask(ctx, input.taskId);
-    const link = ctx.sql.query<LinkRow>('SELECT * FROM drive_task_links WHERE id = ? AND task_id = ? AND unlinked_at IS NULL', [input.linkId, task.id])[0];
+    // One they may not know of is not there for them, as for any link that is not.
+    const linked = aboutVisible(await hiddenFolders(ctx), 'link');
+    const link = ctx.sql.query<LinkRow>(`SELECT * FROM drive_task_links WHERE id = ? AND task_id = ? AND unlinked_at IS NULL AND ${linked.sql}`, [input.linkId, task.id, ...linked.params])[0];
     if (!link) throw substratError('not_found', `link not found: ${input.linkId}`);
     ctx.sql.exec('UPDATE drive_task_links SET unlinked_at = ? WHERE id = ?', [ctx.now(), link.id]);
     logActivity(ctx, task.id, 'link-removed', { ref_id: link.id, link_kind: link.kind, ref: link.ref, title: link.title });
@@ -336,14 +365,15 @@ export const taskWorkHandlers = {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     const limit = input.limit ?? FEED_LIMIT;
     // One more than asked answers hasMore without handing out an entry nobody scanned.
+    const hidden = await hiddenFolders(ctx), logged = aboutVisible(hidden, 'entry');
     const rows = ctx.sql.query<ActivityRow>(
-      `SELECT * FROM drive_task_activity${input.after ? ' WHERE id > ?' : ''} ORDER BY id LIMIT ?`,
-      [...(input.after ? [input.after] : []), limit + 1],
+      `SELECT * FROM drive_task_activity WHERE ${logged.sql}${input.after ? ' AND id > ?' : ''} ORDER BY id LIMIT ?`,
+      [...logged.params, ...(input.after ? [input.after] : []), limit + 1],
     );
     const page = rows.slice(0, limit);
-    const canRead = fileReader(ctx);
+    const canRead = fileReader(ctx), isHidden = hiddenFile(ctx, hidden);
     return {
-      entries: await Promise.all(page.map(row => activityOf(row, canRead))),
+      entries: await Promise.all(page.map(row => activityOf(row, canRead, isHidden))),
       cursor: page.at(-1)?.id ?? input.after ?? null,
       hasMore: rows.length > limit,
     };

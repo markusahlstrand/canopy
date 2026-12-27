@@ -15,7 +15,7 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { addressBook } from './address-book.js';
 import { aliasFiles, canonicalEntity, employerId, entityVisible, readability, retained, reviewPolicy, visibleClaim, type ClaimRow, type EntityRow } from './graph.js';
-import { driveCheck } from './access.js';
+import { driveCheck, hiddenFolders } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
@@ -191,6 +191,7 @@ export const memorySearchHandlers = {
     const asked = words('Person'), company = words('Organization');
     if (!asked.length) throw substratError('validation_failed', 'Give a name, or part of one.');
 
+    const hidden = (await hiddenFolders(ctx)).length > 0;
     // Every name with all the words in it, merged ones included. An organisation's legal form is
     // not part of its stored name, so it is taken off the question too.
     const hits = ctx.sql.query<EntityRow & { folded: string }>(
@@ -201,8 +202,10 @@ export const memorySearchHandlers = {
       const entity = row.merged_into ? canonicalEntity(ctx, row.id) : row;
       return entity ? [{ row, entity, rank: rankOf(row.folded, row.type === 'Organization' ? company : asked) }] : [];
     }).sort((a, b) => a.rank - b.rank || Number(a.row.id !== a.entity.id) - Number(b.row.id !== b.entity.id)
-      || Number(a.entity.status !== 'accepted') - Number(b.entity.status !== 'accepted')
-      || a.entity.name.localeCompare(b.entity.name) || a.entity.id.localeCompare(b.entity.id) || a.row.id.localeCompare(b.row.id));
+      // The stored name and status may be what a hidden file gave (#514): where they could be, the
+      // order says nothing of them, so a hit with a chosen name tells nothing about where another stands.
+      || (hidden ? 0 : Number(a.entity.status !== 'accepted') - Number(b.entity.status !== 'accepted')
+        || a.entity.name.localeCompare(b.entity.name)) || a.entity.id.localeCompare(b.entity.id) || a.row.id.localeCompare(b.row.id));
 
     const readable = readability(ctx);
     const policy = reviewPolicy(ctx, readable);
