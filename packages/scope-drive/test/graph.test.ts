@@ -1307,6 +1307,16 @@ describe('graph suggestions', () => {
     expect(list.find((c) => c.predicate === 'provider')).toMatchObject({ quote: 'Acme, S.L. — Factura', confidence: 0.95, extractedBy: 'test-model' });
   });
 
+  it('drops a fact that only says the name again, and keeps an address that says more', async () => {
+    const w = await world();
+    const place = (address: string) => ({ entities: [{ ref: 'p', type: 'Place', name: 'Calle Mayor 3' }], claims: [{ subject: 'p', predicate: 'address', object: { value: address } }] });
+    const echo = await w.upload('fuses.md');
+    expect(await w.record(echo, place('CALLE MAYOR, 3.'))).toMatchObject({ suggested: 0, dropped: 1 });
+    expect(await w.claims(echo.id)).toEqual([]);
+    const fuller = await w.upload('deed.pdf');
+    expect(await w.record(fuller, place('Calle Mayor 3, 29650 Mijas'))).toMatchObject({ suggested: 1, dropped: 0 });
+  });
+
   it('refuses a reading of a version that is no longer current', async () => {
     const w = await world();
     const file = await w.upload('a.pdf');

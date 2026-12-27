@@ -203,6 +203,42 @@
   display: block;
   color: var(--wa-color-text-quiet);
 }
+.relevance h2 a {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-height: var(--canopy-touch);
+  color: inherit;
+  text-decoration: none;
+}
+.relevance h2 a svg {
+  color: var(--wa-color-text-quiet);
+}
+.relevance h2 a:hover {
+  color: var(--wa-color-text-link);
+}
+/* An article's picture: its room is kept while it comes, so nothing moves. */
+.picture {
+  display: block;
+  flex: none;
+  overflow: hidden;
+  border-radius: var(--wa-border-radius-m);
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.relevance .row > .picture {
+  width: 72px;
+  height: 52px;
+}
+.inbox-thread .picture {
+  aspect-ratio: 16 / 9;
+  margin-block: var(--wa-space-s);
+}
 .relevance .thumbs {
   display: flex;
   flex: none;

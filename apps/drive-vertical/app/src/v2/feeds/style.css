@@ -1,0 +1,178 @@
+/* The articles, and beside them what the person sees more of. On less room that is a panel behind a button. */
+.feeds.wrap {
+  container: feeds / inline-size;
+}
+.feeds-two {
+  max-width: 780px;
+}
+.feeds-two > aside {
+  display: none;
+}
+.feeds-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wa-space-s);
+  margin-bottom: var(--wa-space-xs);
+}
+.feeds-bar .segments {
+  min-width: min(260px, 70%);
+}
+.feed-article {
+  position: relative;
+  display: grid;
+  grid-template: 'words picture' auto 'thumbs picture' 1fr / minmax(0, 1fr) auto;
+  column-gap: clamp(14px, 3cqi, 28px);
+  padding: 20px 0 12px;
+  border-bottom: 1px solid var(--wa-color-surface-border);
+}
+.feed-article .words {
+  grid-area: words;
+}
+.feed-article .source {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.84rem;
+}
+.feed-article .source b {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--wa-color-text-normal);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feed-article .source time {
+  flex: none;
+}
+.feed-article h2 {
+  display: block;
+  margin: 4px 0 0;
+  font-size: 1.14rem;
+  line-height: 1.35;
+  text-wrap: pretty;
+}
+.feed-article h2 button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+/* The whole article opens it; what is pressed on its own lies above. */
+.feed-article h2 button::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.feed-article h2 button:focus-visible {
+  outline: 0;
+}
+.feed-article h2 button:focus-visible::after {
+  outline: 2px solid var(--wa-color-focus);
+  outline-offset: 2px;
+  border-radius: var(--wa-border-radius-m);
+}
+.feed-article:hover h2 {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.feed-article .excerpt {
+  display: -webkit-box;
+  max-width: 70ch;
+  margin-top: 6px;
+  overflow: hidden;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.94rem;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.feed-article .why {
+  margin-top: 6px;
+  color: var(--wa-color-brand-on-quiet);
+  font-size: 0.84rem;
+}
+.feed-article .picture {
+  grid-area: picture;
+  width: clamp(104px, 27cqi, 216px);
+  aspect-ratio: 3 / 2;
+  margin-bottom: 8px;
+}
+.feed-article .thumbs {
+  position: relative;
+  z-index: 1;
+  grid-area: thumbs;
+  justify-self: start;
+  align-self: end;
+  margin: 4px 0 0 -12px;
+}
+.feed-article a.icon {
+  text-decoration: none;
+}
+.feeds-page .less {
+  padding-inline: 12px;
+  border-radius: var(--wa-border-radius-m);
+}
+/* Over the list wherever the person is in it, since the list does not move by itself. */
+.feeds-fresh {
+  position: sticky;
+  top: calc(var(--canopy-top) + 10px);
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  height: 0;
+}
+.feeds-fresh button {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: var(--canopy-touch);
+  padding: 0 18px;
+  border: 0;
+  border-radius: 99px;
+  background: var(--wa-color-brand-fill-loud);
+  color: var(--wa-color-brand-on-loud);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  box-shadow: 0 3px 14px #18312838;
+  cursor: pointer;
+}
+.feeds-end {
+  padding: 28px 0;
+  color: var(--wa-color-text-quiet);
+  font-size: 0.9rem;
+  text-align: center;
+}
+.feeds-on {
+  height: 1px;
+}
+@container feeds (min-width: 900px) {
+  .feeds-two {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: 56px;
+    max-width: none;
+  }
+  .feeds-two > aside {
+    position: sticky;
+    top: calc(var(--canopy-top) + 24px);
+    display: block;
+    align-self: start;
+    max-height: calc(100dvh - var(--canopy-top) - 48px);
+    overflow: auto;
+  }
+  .feeds-two > aside h2 {
+    margin-top: 6px;
+  }
+  .feeds-bar .tune {
+    display: none;
+  }
+}

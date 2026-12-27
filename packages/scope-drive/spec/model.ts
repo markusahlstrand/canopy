@@ -26,7 +26,7 @@
  *   module-owned permission table would be the second enforcement system D-17
  *   exists to prevent.
  */
-import { defineEntities, defineOperations, emitModel, fileSourceChange, fileSourceConflict, fileSourceWriteRequest, mailInAddressIntent, modelUsageLine, z } from '@substrat-run/contracts';
+import { defineEntities, defineOperations, emitModel, fileSourceChange, fileSourceConflict, fileSourceWriteRequest, mailInAddressIntent, modelUsageLine, SOURCE_UPLOAD_MAX_BYTES, sourceUploadTarget, z } from '@substrat-run/contracts';
 import { s3ItemsRequest } from '@canopy/connector-s3';
 import { categoryId, deliveryState, flowDelivery, legacyFlow } from './flows.js';
 export * from './flows.js';
@@ -82,6 +82,16 @@ export const segment = z
     message: 'a name is one path segment: no / or \\',
   })
   .refine((v) => v !== '.' && v !== '..', { message: 'a name cannot be . or ..' });
+
+/**
+ * The name of a file sent straight to a space's storage, where it becomes part of an object's key that other
+ * programs read: no half of a surrogate pair, and nothing unseen (a control, a format character, a line or
+ * paragraph separator), except the zero-width joiner an emoji is made with. Variation selectors are marks,
+ * not format characters, so they pass.
+ */
+export const directUploadName = segment.refine((v) => !/[\p{Cs}\p{Cc}\p{Zl}\p{Zp}]|(?!\u200d)\p{Cf}/u.test(v), {
+  message: 'a file name cannot hold unseen characters or half of a character',
+});
 
 export const installedPluginManifest = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,48}$/), name: z.string().trim().min(1).max(100), version: z.string().min(1).max(50), description: z.string().max(1000).optional(),
@@ -516,6 +526,8 @@ export const fileDetails = z.object({
 /** What the automation runner needs of one file: where it is, what it is, and its bytes' handle. */
 export const fileFacts = z.object({
   fileId: z.string(), name: z.string(), folderId: z.string(), folderPath: z.string(), state: z.string(),
+  /** Its folder and every one above it that the caller may see, by id; never the top folder. */
+  folderIds: z.array(z.string()),
   versionId: z.string().nullable(), blobRef: z.string().nullable(), mime: z.string().nullable(), size: z.number().nullable(),
   versionCreatedAt: z.string().nullable(),
   labels: z.array(z.string()), category: fileCategory.nullable(), copiedByFlow: z.boolean(),
@@ -660,6 +672,14 @@ const newestPage = z.object({
  * shared code need not spell a connector's name.
  */
 export const CONNECTOR_SEND_OPERATIONS = ['drive/send-s3-file', 'drive/request-s3-change'] as const;
+
+const ofDirectUpload = { key: 'drive:write', entity: 'folder', resolved: 'the folder the upload was started in, which the platform keeps with it and checks for the person who started it' } as const;
+const directUploadSession = z.object({ sessionId: z.string().min(1).max(64) });
+/** The platform's proof of one step of a large upload, as `ctx.sourceItems` mints it. */
+const directUploadProof = z.object({
+  proof: z.string(), sessionId: z.string(), step: z.enum(['start', 'parts', 'status', 'complete', 'abort']), provider: z.string(), connectionId: z.string(),
+  entity: z.object({ entityType: z.string(), entityId: z.string() }), target: sourceUploadTarget.optional(), expiresAt: z.string(),
+});
 
 export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS)({
   /** Stage one ordinary uploaded file for a3doc; its echo adopts this row. */
@@ -1006,6 +1026,24 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       payload: ['id', 'folder_id'],
     },
   },
+
+  /**
+   * A large file, sent by a person's browser straight to the space's own storage: start one, ask for the
+   * next parts, ask what arrived, finish, and call off (`src/direct-upload.ts`). Each answers a proof for
+   * that one call, which the worker trades with the platform and never shows.
+   * No `http` and `mcp: false`: only the upload route calls them, for a person signed in on this page.
+   * After the start the folder is not named again: the platform keeps it and checks `drive:write` on it.
+   */
+  'drive/start-direct-upload': {
+    summary: 'Start sending a large file straight to the space\'s storage', mcp: false,
+    permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
+    input: z.object({ folderId: z.string(), name: directUploadName, size: z.number().int().nonnegative().max(SOURCE_UPLOAD_MAX_BYTES), contentType: z.string().max(127) }),
+    output: directUploadProof,
+  },
+  'drive/direct-upload-parts': { summary: 'Ask for the next part links of a large upload', permission: ofDirectUpload, mcp: false, input: directUploadSession, output: directUploadProof },
+  'drive/direct-upload-status': { summary: 'Ask what the storage has received of a large upload', permission: ofDirectUpload, mcp: false, input: directUploadSession, output: directUploadProof },
+  'drive/finish-direct-upload': { summary: 'Finish a large upload', permission: ofDirectUpload, mcp: false, input: directUploadSession, output: directUploadProof },
+  'drive/abort-direct-upload': { summary: 'Call off a large upload', permission: ofDirectUpload, mcp: false, input: directUploadSession, output: directUploadProof },
 
   /**
    * Point a file at a new version. For a `blob` version the caller has already put

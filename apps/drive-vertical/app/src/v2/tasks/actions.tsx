@@ -55,6 +55,7 @@ export function run(s: TaskSpace, title: string, action: Action, form?: Form) {
   if (!s.writable) return;
   const key = crypto.randomUUID();
   void actions(s.space).send({ ...action, key, id: key, title, form });
+  return key;
 }
 export const value = (e: Event) => (e.currentTarget as HTMLInputElement).value;
 export function Select({
@@ -64,8 +65,10 @@ export function Select({
   children,
   none = 'None',
   disabled,
+  size,
 }: {
   label: string;
+  size?: 'small';
   selected?: string | null;
   onPick: (v: string) => void;
   children: ReactNode;
@@ -74,6 +77,7 @@ export function Select({
 }) {
   return (
     <wa-select
+      size={size}
       label={label}
       disabled={disabled}
       value={selected || '__none'}

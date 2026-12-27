@@ -927,6 +927,42 @@
     background: none;
     color: var(--wa-color-text-quiet);
   }
+  .category-suggestions {
+    display: grid;
+    gap: 4px;
+    h4,
+    p {
+      margin: 0;
+    }
+    h4 {
+      color: var(--wa-color-text-quiet);
+      font-size: 0.86rem;
+      font-weight: 500;
+    }
+    li {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px 16px;
+      padding-block: 10px;
+    }
+    li + li {
+      border-top: 1px solid var(--wa-color-surface-border);
+    }
+    li > div {
+      flex: 1 1 16rem;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    li p {
+      font-size: 0.93rem;
+    }
+    .suggestion-actions {
+      display: flex;
+      gap: 6px;
+      margin-inline-start: auto;
+    }
+  }
   .view-list li {
     display: flex;
     align-items: center;

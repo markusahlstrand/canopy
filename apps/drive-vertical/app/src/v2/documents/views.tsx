@@ -184,6 +184,11 @@ export function InView({ space, view, views, at, ...rest }: Props) {
       ) : (
         <Empty>No documents here yet.</Empty>
       )}
+      {views?.canManage && view?.groupBy[at.length] === 'category' && groups?.some((g) => g.missing) && (
+        <p className="muted">
+          Some documents have no category. <Link href={spaceHref(space.site.slug) + '#space-categories'}>Sort them or add categories</Link>
+        </p>
+      )}
       {limit}
     </>
   );

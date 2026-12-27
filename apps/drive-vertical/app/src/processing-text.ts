@@ -5,6 +5,7 @@ export const RUN_TITLE: Record<ProcessingRun['kind'], string> = {
   text: 'Reading the text',
   label: 'Document AI',
   entities: 'People and companies',
+  sort: 'Sorting documents',
   flow: 'Flow',
   'flow-backfill': 'Flow over existing files',
 };
@@ -13,6 +14,7 @@ export const RUN_TITLE: Record<ProcessingRun['kind'], string> = {
 const OUTCOME: Record<string, string> = {
   labelled: 'Labelled and described',
   extracted: 'Read',
+  sorted: 'Sorted',
   proposed: 'Waiting for approval',
   'not-matching': 'Did not match the flow',
   'skipped:no-text': 'Skipped: there is no text to read',

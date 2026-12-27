@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { Sun, Inbox, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
+import { Sun, Inbox, Newspaper, CalendarDays, ListChecks, Files, Brain, BookUser, Workflow, PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
 import './elements/app-shell';
 import { Loading, SectionLoading } from './loading';
 import { apple, SearchButton } from './palette/search-button';
@@ -14,6 +14,7 @@ import { navigate, useLocation } from './route';
 const links = [
   ['my-day', 'My Day', Sun],
   ['inbox', 'Inbox', Inbox],
+  ['feeds', 'Feeds', Newspaper],
   ['calendar', 'Calendar', CalendarDays],
   ['tasks', 'Tasks', ListChecks],
   ['documents', 'Documents', Files],

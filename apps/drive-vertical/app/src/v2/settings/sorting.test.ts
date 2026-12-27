@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 import type { SpaceSettings } from '../../../../src/space-settings';
 import { spaceSettingsSchema } from '../../../../src/space-settings';
-import { addCommon, COMMON, flowsAsking, ready, saveCategory, saveView } from './sorting';
+import { addCommon, COMMON, flowsAsking, ready, refuseCategory, saveCategory, saveView } from './sorting';
 
 const invoice = { id: 'invoice', name: 'Invoice', hint: 'Asks for payment' };
 const year = { id: 'by-year', name: 'By year', groupBy: ['year' as const] };
@@ -31,6 +31,15 @@ test('the common ones join what is there, once', () => {
   expect(all.categories![0]).toEqual(invoice);
   expect(addCommon(all)).toEqual(all);
   expect(spaceSettingsSchema.safeParse(all).success).toBe(true);
+});
+test('a suggestion said no to is kept once, and the list has an end', () => {
+  const once = refuseCategory(refuseCategory(now, 'Manual'), ' manual ');
+  expect(once).toEqual({ ...now, refusedCategories: ['manual'] });
+  let many: SpaceSettings = now;
+  for (let i = 0; i < 70; i++) many = refuseCategory(many, 'No ' + i);
+  expect(many.refusedCategories).toHaveLength(60);
+  expect(many.refusedCategories!.at(-1)).toBe('No 69');
+  expect(spaceSettingsSchema.safeParse(many).success).toBe(true);
 });
 test('the space opens as a view for as long as it is there', () => {
   const byType = saveView(now, undefined, { name: 'By type', groupBy: ['type'], first: true });

@@ -37,6 +37,13 @@ export function saveCategory(now: SpaceSettings, base: SpaceCategory | undefined
   return withCategories(now, replaced(list, 'category', base, mine));
 }
 
+const MOST_REFUSED = 60;
+/** Says no to a suggested category, so it is not suggested again. The oldest no gives way when there are many. */
+export const refuseCategory = (now: SpaceSettings, name: string): SpaceSettings => ({
+  ...now,
+  refusedCategories: [...(now.refusedCategories ?? []).filter((one) => called(one) !== called(name)), name.trim()].slice(-MOST_REFUSED),
+});
+
 /** Where most start. What each holds is told to the model, so two of them are not mixed up. */
 export const COMMON: readonly CategoryDraft[] = [
   { name: 'Invoice', hint: 'A bill that asks for payment, sent or received.' },

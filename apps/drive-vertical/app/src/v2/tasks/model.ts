@@ -38,6 +38,8 @@ export class TaskSpace extends Queue<Change> {
   private snapshot?: List;
   private saved = new Map<string, { version: number; task: List['tasks'][number] }>();
   readonly bought = new Map<string, Task>();
+  /** What was changed in a task while an earlier change of it was on its way. Sent once that one has answered. */
+  private readonly later = new Map<string, Patch>();
   error?: string;
   start() {
     return this.space.watch(reads.listTasks({}), (result) => {
@@ -112,7 +114,7 @@ export class TaskSpace extends Queue<Change> {
         });
       }
       const row = rows.get(id);
-      if (row) rows.set(id, { ...row, ...change.update });
+      if (row) rows.set(id, { ...row, ...change.update, ...this.later.get(id) });
     }
     return [...rows.values()].filter((t) => !this.lists.some((l) => l.kind === 'shopping' && l.id === t.listId));
   }
@@ -145,12 +147,45 @@ export class TaskSpace extends Queue<Change> {
   }
   edit(task: Task, patch: Patch) {
     if (this.pending.has(task.id)) return;
-    void this.send({
+    void this.put(task, patch);
+  }
+  private async put(task: Task, patch: Patch) {
+    const { id } = task;
+    await this.send({
       key: crypto.randomUUID(),
-      id: task.id,
+      id,
       title: patch.title ?? task.title,
       original: task,
-      update: { taskId: task.id, revision: task.revision, ...patch },
+      update: { taskId: id, revision: task.revision, ...patch },
     });
+    const next = this.later.get(id);
+    if (!next) return;
+    this.later.delete(id);
+    const failed = this.pending.get(id);
+    // Not saved: what came after it is kept with it, for the person to put right or try again.
+    if (failed?.update) {
+      this.pending.set(id, { ...failed, title: next.title ?? failed.title, update: { ...failed.update, ...next } });
+      this.space.emit();
+    } else await this.put(this.saved.get(id)?.task ?? task, next);
+  }
+  /**
+   * Change a task as it is written: at once, or, while a change of it is on its way, right after that one and
+   * with the revision it came back with. After a refusal the change is sent anew with this one in it.
+   */
+  amend(task: Task, patch: Patch) {
+    const now = this.pending.get(task.id);
+    if (now?.create) return;
+    if (now && !now.error) {
+      this.later.set(task.id, { ...this.later.get(task.id), ...patch });
+      return this.space.emit();
+    }
+    const { taskId: _task, revision: _revision, ...refused } = now?.update ?? {};
+    if (now) this.pending.delete(task.id);
+    void this.put(task, { ...refused, ...patch });
+  }
+  /** What a person has asked of a task and Canopy has not answered yet, or refused. */
+  asked(id: string): Patch {
+    const { taskId: _task, revision: _revision, ...patch } = this.pending.get(id)?.update ?? {};
+    return { ...patch, ...this.later.get(id) };
   }
 }

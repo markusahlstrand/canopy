@@ -24,7 +24,8 @@ import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelAttribution, ModelHost } from '@substrat-run/vertical-host/model';
 import { reportUsage } from './model-usage.js';
 import { ENTITY_TYPES, predicateById, PREDICATES, type GraphExtraction } from '@canopy/scope-drive/spec/model';
-import { ANSWER_TOKENS, fenceSafe, firstObject, MAX_TEXT_CHARS, TEXT_WAIT_RETRY } from './document-ai.js';
+import { ANSWER_TOKENS, MAX_TEXT_CHARS, TEXT_WAIT_RETRY } from './document-ai.js';
+import { fenceSafe, firstObject } from './model-text.js';
 import { isLockedName } from './editable-text.js';
 
 export const EXTRACT_ENTITIES_JOB = 'extract-entities';

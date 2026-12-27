@@ -70,7 +70,7 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
     const answers = r
       .request()
       .postDataJSON()
-      .reads.map(({ operation, id }: { operation: string; id: string }) =>
+      .reads.map(({ operation, id, input }: { operation: string; id: string; input?: { taskId?: string } }) =>
         home && refused
           ? { id, problem: { status: 403 } }
           : {
@@ -78,6 +78,8 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
               result:
                 operation === 'drive/calendar'
                   ? { events }
+                  : operation === 'drive/get-task'
+                  ? { task: { ...tasks.find((t) => t.id === input?.taskId), createdAt: '2026-06-01T08:00:00Z', createdBy: 'ada' }, steps: [], links: [], activity: [], hasMoreActivity: false, activityCursor: null }
                   : {
                       tasks,
                       me: home ? 'p1' : viewer,
@@ -93,6 +95,10 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
                           }))
                         : [],
                       settings: { showDaysBefore: 7 },
+                      people: [],
+                      projects: [],
+                      stores: [],
+                      lists: [],
                       canWrite: true,
                     },
             },
@@ -163,16 +169,10 @@ test('v2 shell, filters, keyboard, refusal and retry', async ({ page }, info) =>
         const train = page.getByRole('button', { name: /Book train tickets/ });
         await train.press('Enter');
         await expect(page.getByText('Reserve two seats', { exact: true })).toBeVisible();
-        if (info.project.name === 'mobile') await train.evaluate((el) => el.scrollIntoView({ block: 'start' }));
+        await expect(page.getByRole('textbox', { name: 'Title' })).toHaveValue('Book train tickets');
         await shot(mode + '-steps');
-        const title = page.getByRole('textbox', { name: 'Title' });
-        await title.fill('Unsent title');
-        await search.fill('portfolio');
-        await expect(title).toHaveCount(0);
-        await search.fill('');
-        await expect(title).toHaveValue('Unsent title');
-        await title.fill('Book train tickets');
-        await train.click();
+        await page.getByRole('complementary', { name: 'Task' }).getByRole('button', { name: 'Close' }).click();
+        await expect(page.getByRole('textbox', { name: 'Title' })).toHaveCount(0);
       }
     }
   }
@@ -292,7 +292,7 @@ test('v2 keeps edits through invalid dates and a refused save', async ({ page },
   const title = page.getByRole('textbox', { name: 'Title', exact: true });
   const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
   const due = page.getByRole('textbox', { name: 'Due', exact: true });
-  const save = page.getByRole('button', { name: 'Save changes', exact: true });
+  const alert = page.getByRole('complementary', { name: 'Task' }).getByRole('alert');
   const newTitle = name + ' outside';
   const newNotes = 'Bring the watering can.\nRemember the balcony.';
   const requests: string[] = [];
@@ -302,28 +302,28 @@ test('v2 keeps edits through invalid dates and a refused save', async ({ page },
       return r.fulfill({ status: 400, json: { title: 'Validation failed', detail: 'Choose another title.' } });
     return r.continue();
   });
-  await title.fill(newTitle);
-  await notes.fill(newNotes);
   await due.fill('');
-  await expect(page.getByRole('alert')).toHaveText('A repeating task needs a due date.');
-  await expect(save).toBeDisabled();
+  await expect(alert).toHaveText('A repeating task needs a due date.');
   await due.fill('2026-06-15');
-  await expect(page.getByRole('alert')).toHaveText('Show it from a day on or before it’s due.');
-  await expect(save).toBeDisabled();
+  await expect(alert).toHaveText('Show it from a day on or before it’s due.');
   expect(requests).toHaveLength(0);
-  await due.fill('2026-06-23');
-  await save.click();
-  await expect(page.getByRole('alert')).toContainText('Choose another title.');
-  await expect(page.getByText('Retry', { exact: true })).toHaveCount(0);
-  await page.getByText('Edit', { exact: true }).click();
+  await title.fill(newTitle);
+  await title.press('Enter');
+  await expect(alert.filter({ hasText: 'Not saved' })).toContainText('Choose another title.');
+  await expect(page.getByText('Try again', { exact: true })).toHaveCount(0);
   await expect(title).toHaveValue(newTitle);
-  await expect(notes).toHaveValue(newNotes);
-  await expect(due).toHaveValue('2026-06-23');
-  await expect(save).toBeDisabled();
-  await title.fill(newTitle + ' again');
+  // What comes after it is kept with it, and goes with the correction.
   const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/api/tasks/'));
-  await save.click();
-  expect(await (await saved).json()).toMatchObject({ title: newTitle + ' again', notes: newNotes, due: '2026-06-23' });
+  await title.fill(newTitle + ' again');
+  await title.press('Enter');
+  expect(await (await saved).json()).toMatchObject({ title: newTitle + ' again' });
+  await due.fill('2026-06-23');
+  await notes.fill(newNotes);
+  await notes.blur();
+  await expect(alert).toHaveCount(0);
+  await expect
+    .poll(async () => (await (await page.request.get('/api/tasks?show=all')).json()).tasks.find((t: { title: string }) => t.title === newTitle + ' again'))
+    .toMatchObject({ notes: newNotes, due: '2026-06-23' });
   expect(requests[1]).not.toBe(requests[0]);
 });
 
@@ -337,7 +337,7 @@ test('v2 retries an expired session edit with the same notes and key after reads
   const row = page.getByRole('button', { name: new RegExp(name) });
   await row.click();
   const notes = 'Use the blue pot.\nKeep indoors.';
-  await page.getByRole('textbox', { name: 'Notes', exact: true }).fill(notes);
+  const field = page.getByRole('textbox', { name: 'Notes', exact: true });
 
   let expired = false;
   const keys: string[] = [];
@@ -347,15 +347,21 @@ test('v2 retries an expired session edit with the same notes and key after reads
     expired = keys.length === 1;
     return expired ? r.fulfill({ status: 401, json: {} }) : r.continue();
   });
-  await page.getByRole('button', { name: 'Save changes', exact: true }).click();
-  await expect(page.getByText(/Tasks · Sign in again in another tab/)).toBeVisible();
+  await field.fill(notes);
+  await field.blur();
+  await expect(page.getByText(/Tasks · Sign in again in another tab/).first()).toBeVisible();
   await expect(row).toHaveCount(0);
 
   expired = false;
+  // A phone has the panel over the page: closed to reach what is behind it, and opened again.
+  if (page.viewportSize()!.width < 1100) await page.getByRole('complementary', { name: 'Task' }).getByRole('button', { name: 'Close' }).click();
   await page.getByText('Refresh', { exact: true }).first().click();
-  await expect(page.getByRole('alert')).toContainText('Sign in again, then retry.');
+  if (page.viewportSize()!.width < 1100) await row.click();
+  const panel = page.getByRole('complementary', { name: 'Task' });
+  await expect(panel.getByRole('alert')).toContainText('Sign in again, then retry.');
+  await expect(field).toHaveValue(notes);
   const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/api/tasks/'));
-  await page.getByText('Retry', { exact: true }).click();
+  await panel.getByText('Try again', { exact: true }).click();
   expect(await (await saved).json()).toMatchObject({ notes });
   expect(keys[0]).toBeTruthy();
   expect(keys).toEqual([keys[0], keys[0]]);
@@ -371,26 +377,25 @@ test('v2 saves tasks and steps on the worker', async ({ page }, info) => {
   const input = page.getByRole('textbox', { name: 'New task' });
   await input.fill(title + ' tomorrow');
   await input.press('Enter');
-  // The task's table: its cells and, once open, its editor.
-  const row = page.locator('sub-entity-table').filter({ hasText: title });
-  await row.getByRole('button', { name: new RegExp(title) }).click();
-  const step = row.getByRole('textbox', { name: 'New step' });
+  const row = page.getByRole('button', { name: new RegExp(title) });
+  const panel = page.getByRole('complementary', { name: 'Task' });
+  await row.click();
+  const step = panel.getByRole('textbox', { name: 'New subtask' });
   await step.fill('Find passport');
   await step.press('Enter');
-  await expect(row.getByText('Find passport', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Find passport', { exact: true })).toBeVisible();
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
-  await row.getByRole('textbox', { name: 'Title' }).fill(title + ' again');
-  await row.getByText('Save changes').click();
-  await expect(row).toContainText(title + ' again');
+  await panel.getByRole('textbox', { name: 'Title' }).fill(title + ' again');
+  await panel.getByRole('textbox', { name: 'Title' }).press('Enter');
+  await expect(page.locator('.open-task', { hasText: title + ' again' })).toHaveCount(1);
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await page.reload();
-  await expect(row).toContainText(title + ' again');
-  await row.getByRole('button', { name: new RegExp(title) }).click();
-  await row.getByRole('checkbox', { name: 'Complete Find passport' }).press('Space');
-  await expect(row.getByRole('checkbox', { name: 'Complete Find passport' })).toBeChecked();
+  await expect(panel.getByRole('textbox', { name: 'Title' })).toHaveValue(title + ' again');
+  await panel.getByRole('checkbox', { name: 'Complete Find passport' }).press('Space');
+  await expect(panel.getByRole('checkbox', { name: 'Complete Find passport' })).toBeChecked();
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
-  await row.getByRole('checkbox', { name: 'Complete ' + title + ' again' }).press('Space');
-  await expect(page.getByRole('button', { name: new RegExp(title) })).toHaveCount(0);
+  await panel.getByRole('checkbox', { name: 'Complete ' + title + ' again' }).press('Space');
+  await expect(page.locator('.open-task', { hasText: title })).toHaveCount(0);
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
@@ -427,7 +432,7 @@ test('v2 nested history restores the route, filter and draft without background 
   await expect(input).toHaveValue('Remember this draft');
 });
 
-test('task draft survives navigation and a transient first read', async ({ page }, info) => {
+test('a note survives navigation and a transient first read', async ({ page }, info) => {
   await signIn(page);
   await page.goto('/tasks');
   const input = page.getByRole('textbox', { name: 'New task' });
@@ -437,14 +442,22 @@ test('task draft survives navigation and a transient first read', async ({ page 
   await page.getByRole('button', { name: new RegExp(name) }).click();
   const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
   await notes.fill('Keep this draft');
-  await v2Menu(page);
-  await page.getByRole('link', { name: 'Inbox' }).click();
+  // Left for another page before the field was: it is saved on the way out.
+  const saved = page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().includes('/api/tasks/'));
+  await page.evaluate(() => {
+    history.pushState(null, '', '/inbox');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await expect(page.getByRole('heading', { name: 'Inbox' })).toBeVisible();
+  expect(await (await saved).json()).toMatchObject({ notes: 'Keep this draft' });
   await page.route('**/api/reads', (r) => r.fulfill({ status: 503, json: {} }));
   await page.goBack();
   await expect(page.getByText(/Tasks · Could not refresh/)).toBeVisible();
-  await expect(notes).toHaveValue('Keep this draft');
   await page.unroute('**/api/reads');
+  const covered = page.viewportSize()!.width < 1100;
+  if (covered) await page.getByRole('complementary', { name: 'Task' }).getByRole('button', { name: 'Close' }).click();
   await page.getByText('Refresh', { exact: true }).first().click();
   await expect(page.getByText(/Tasks · Could not refresh/)).toHaveCount(0);
+  if (covered) await page.getByRole('button', { name: new RegExp(name) }).click();
   await expect(notes).toHaveValue('Keep this draft');
 });

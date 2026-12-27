@@ -615,6 +615,27 @@ section.documents {
   flex-wrap: wrap;
   gap: 0 var(--wa-space-xs);
 }
+.documents .upload-row progress {
+  flex: 1 0 100%;
+  height: 4px;
+  margin-block: 2px 6px;
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: 2px;
+  background: var(--wa-color-neutral-fill-quiet);
+}
+.documents .upload-row progress::-webkit-progress-bar {
+  background: transparent;
+}
+.documents .upload-row progress::-webkit-progress-value {
+  border-radius: 2px;
+  background: var(--wa-color-brand-fill-loud);
+  transition: inline-size 250ms linear;
+}
+.documents .upload-row progress::-moz-progress-bar {
+  background: var(--wa-color-brand-fill-loud);
+}
 /* The reason has a line of its own, so that it never squeezes the name. */
 .documents .upload-row [role='alert'] {
   flex: 1 0 100%;

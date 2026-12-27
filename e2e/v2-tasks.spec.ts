@@ -3,6 +3,12 @@ import { test, expect, type Page } from '@playwright/test';
 import { showSpaces, signIn, v2Menu } from './support';
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
+/** The open task, beside the page or, on a phone, over it. */
+const panel = (page: Page) => page.getByRole('complementary', { name: 'Task' });
+async function closePanel(page: Page) {
+  await panel(page).getByRole('button', { name: 'Close' }).click();
+  await expect(panel(page)).toHaveCount(0);
+}
 async function shot(page: Page, project: string, name: string) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy();
   if (process.env.V2_SHOTS)
@@ -46,7 +52,10 @@ test('shopping list and store share real items', async ({ page }, info) => {
   await expect(page.getByRole('button', { name: new RegExp(item) })).toBeVisible();
   await page.getByRole('button', { name: new RegExp(item) }).click();
   await expect(field(page, 'Title')).toHaveValue(item);
-  await expect(button(page, 'Add step')).toHaveCount(0);
+  await expect(field(page, 'Comment')).toBeVisible();
+  // Something to buy has no subtasks.
+  await expect(field(page, 'New subtask')).toHaveCount(0);
+  await closePanel(page);
   await button(page, 'Stores').click();
   await page.getByRole('button', { name: new RegExp(name) }).click();
   const check = page.getByRole('checkbox', { name: 'Complete ' + item });
@@ -98,13 +107,11 @@ test('a project milestone and its note survive reload', async ({ page }, info) =
   await button(page, 'Add task').click();
   const row = page.getByRole('button', { name: new RegExp(task) });
   await row.press('Enter');
-  await button(page, 'Task log and documents').click();
-  await field(page, 'New note').fill(info.project.name + ' Check the planting depth');
-  await button(page, 'Task log and documents').click();
-  await button(page, 'Task log and documents (draft)').click();
-  await expect(field(page, 'New note')).toHaveValue(info.project.name + ' Check the planting depth');
-  await button(page, 'Post note').click();
-  await expect(page.getByText(info.project.name + ' Check the planting depth', { exact: true })).toBeVisible();
+  await field(page, 'Comment').fill(info.project.name + ' Check the planting depth');
+  await button(page, 'Post comment').click();
+  await expect(panel(page).getByText(info.project.name + ' Check the planting depth', { exact: true })).toBeVisible();
+  await expect(panel(page).getByText('Saving…')).toHaveCount(0);
+  await closePanel(page);
   await page.reload();
   await button(page, 'Timeline').click();
   await expect(page.getByText('◆ ' + task, { exact: true })).toBeVisible();
@@ -288,7 +295,13 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
         answers: r
           .request()
           .postDataJSON()
-          .reads.map(({ id }: { id: string }) => ({ id, result })),
+          .reads.map(({ id, operation, input }: { id: string; operation: string; input?: { taskId?: string } }) => ({
+            id,
+            result:
+              operation === 'drive/get-task'
+                ? { task: { ...tasks.find((t) => t.id === input?.taskId), createdAt: '2026-06-01T08:00:00Z', createdBy: 'ada' }, steps: [], links: [], activity: [], hasMoreActivity: false, activityCursor: null }
+                : result,
+          })),
       },
     });
   });
@@ -317,9 +330,9 @@ test('two spaces, refused list correction, timeline, board and shopping', async 
   await shot(page, info.project.name, 'board');
   const card = page.locator('sub-kanban li').filter({ hasText: 'Review prints' });
   await card.press('Enter');
-  await expect(page.getByRole('dialog')).toHaveAccessibleName('Review prints');
+  await expect(field(page, 'Title')).toHaveValue('Review prints');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(panel(page)).toHaveCount(0);
 
   await button(page, 'Shopping').click();
   await expect(page.getByRole('button', { name: /Watercolour paper/ })).toBeVisible();
@@ -364,12 +377,8 @@ test('keyboard board moves persist and a timed quick add goes to Calendar', asyn
   expect(await (await saved).json()).toMatchObject({ status: 'in-process' });
   await page.reload();
   await card.press('Enter');
-  await button(page, 'Task details').click();
-  await expect(page.getByRole('dialog').locator('wa-option[value=in-process]')).toHaveAttribute(
-    'aria-selected',
-    'true',
-  );
-  await button(page, 'Close').click();
+  await expect(panel(page).locator('wa-option[value=in-process]')).toHaveAttribute('aria-selected', 'true');
+  await closePanel(page);
   await button(page, 'Overview').click();
   const title = info.project.name + ' Morning class';
   await input.fill(title + ' tomorrow at 09:00');
@@ -412,7 +421,7 @@ test('corrections preserve Board dates and parse quick-add tokens again', async 
   expect(writes[3]).toMatchObject({ title: 'Return parcel', due: '2026-06-16', listId: writes[2]?.listId });
 });
 
-test('step removal and reordering wait for the real step ID', async ({ page }, info) => {
+test('removing and ordering subtasks wait for the real id', async ({ page }, info) => {
   await signIn(page);
   await page.goto('/tasks');
   const name = info.project.name + ' Pack for the hike';
@@ -420,7 +429,7 @@ test('step removal and reordering wait for the real step ID', async ({ page }, i
   await input.fill(name);
   await input.press('Enter');
   await page.getByRole('button', { name: new RegExp(name) }).click();
-  const step = field(page, 'New step');
+  const step = field(page, 'New subtask');
   const ids: string[] = [];
   async function add(title: string) {
     const response = page.waitForResponse((r) => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
@@ -440,24 +449,25 @@ test('step removal and reordering wait for the real step ID', async ({ page }, i
     await route.continue();
   });
   const third = add('Torch');
-  const remove = page
-    .locator('.tools')
-    .filter({ has: page.getByText('Torch', { exact: true }) })
-    .getByRole('button', { name: 'Remove', exact: true });
-  const move = button(page, 'Move up');
+  const move = (title: string) => button(page, 'Move ' + title);
+  const actions = async (title: string) => button(page, 'Actions for ' + title).click();
+  const item = (name: string) => page.getByRole('menuitem', { name, exact: true });
   try {
-    await expect(remove).toBeDisabled();
-    await expect(move).toHaveCount(2);
-    await expect(move.first()).toBeDisabled();
-    await expect(move.last()).toBeDisabled();
+    await expect(move('Torch')).toBeDisabled();
+    await expect(move('Map')).toBeDisabled();
+    await actions('Torch');
+    await expect(item('Remove')).toHaveAttribute('aria-disabled', 'true');
+    await expect(item('Move up')).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Escape');
+    await expect(item('Remove')).toHaveCount(0);
   } finally {
     release();
     await third;
   }
-  await expect(remove).toBeEnabled();
-  await expect(move.last()).toBeEnabled();
+  await expect(move('Torch')).toBeEnabled();
   const reordered = page.waitForRequest((r) => r.method() === 'PUT' && r.url().endsWith('/steps'));
-  await move.last().click();
+  await actions('Torch');
+  await item('Move up').click();
   expect((await reordered).postDataJSON().order).toEqual([ids[0], ids[2], ids[1]]);
   await expect(page.getByText(/Saving to/)).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveCount(0);

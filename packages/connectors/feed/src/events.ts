@@ -26,7 +26,7 @@ export type MessageEvent =
   | { change: 'channel'; externalId: string; kind: ChannelKind; name: string; url?: string | null; visibility: ChannelVisibility; audience: ChannelAudience }
   /** The connection can no longer read the channel in the source: what came from it goes too. */
   | { change: 'channel-revoked'; externalId: string }
-  | { change: 'thread'; channel: string; externalId: string; kind: ThreadKind; title?: string | null; url?: string | null; state?: 'open' | 'closed' | 'merged' | null }
+  | { change: 'thread'; channel: string; externalId: string; kind: ThreadKind; title?: string | null; url?: string | null; state?: 'open' | 'closed' | 'merged' | null; /** A picture of it, where the source has one. */ image?: string | null }
   | { change: 'thread-deleted'; channel: string; externalId: string }
   | {
     change: 'message'; channel: string; thread: string; externalId: string; kind: MessageKind;

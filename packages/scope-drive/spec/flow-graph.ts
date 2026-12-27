@@ -14,8 +14,8 @@
  */
 import { z } from '@substrat-run/contracts';
 import {
-  conditionHolds, copyFields, fillTemplate, flowCondition, folderCaptures, MAX_ALSO_IN, patternProblem, templateProblem, tokensOf,
-  type FileFacts, type FlowCondition, type LegacyFlowDefinition,
+  conditionHolds, copyFields, fillTemplate, flowCondition, folderCaptures, MAX_ALSO_IN, patternProblem, templateProblem, tokensOf, TOP_FOLDER,
+  type FileFacts, type FlowCondition, type InFolderCondition, type LegacyFlowDefinition,
 } from './flows.js';
 
 export const flowNodeId = z.string().regex(/^[A-Za-z0-9_-]{1,40}$/, 'Use letters, digits, - and _');
@@ -97,6 +97,14 @@ export function graphProblems(graph: Pick<FlowGraph, 'nodes' | 'edges'>): GraphP
     if (node.type === 'check' && node.condition.field === 'folder' && node.condition.op === 'matches') {
       const problem = patternProblem(node.condition.path);
       if (problem) problems.push({ message: problem, node: node.id });
+    }
+    if (node.type === 'check' && node.condition.field === 'in-folder') {
+      const { space, folderId } = node.condition;
+      if (folderId === TOP_FOLDER) problems.push({ message: 'Choose a folder below the top level: every document in the space is in the top one.', node: node.id });
+      // While it is drawn, `space` may still be blank; the editor asks for the folder then.
+      if (space && triggers[0] && !triggers[0].spaces.includes(space)) {
+        problems.push({ message: 'This check looks for a folder in a space the flow doesn’t watch, so no document would be in it.', node: node.id });
+      }
     }
     if (node.type === 'copy') {
       for (const template of [node.subfolder ?? '', ...(node.alsoInPaths ?? [])]) {
@@ -240,6 +248,17 @@ export function spacesOf(graph: Pick<FlowGraph, 'nodes'>): { watch: string[]; wr
     if (node.type === 'copy') write.add(node.space);
   }
   return { watch: [...watch], write: [...write] };
+}
+
+/** The folders a flow's checks look for by id, each once. */
+export function checkedFolders(graph: Pick<FlowGraph, 'nodes'>): Pick<InFolderCondition, 'space' | 'folderId'>[] {
+  const found = new Map<string, Pick<InFolderCondition, 'space' | 'folderId'>>();
+  for (const node of graph.nodes) {
+    if (node.type !== 'check' || node.condition.field !== 'in-folder') continue;
+    const { space, folderId } = node.condition;
+    found.set(`${space}\n${folderId}`, { space, folderId });
+  }
+  return [...found.values()];
 }
 
 /** Model answers by check node id. */

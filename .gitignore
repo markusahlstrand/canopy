@@ -22,3 +22,7 @@ coverage/
 # Browser acceptance artifacts (may contain session cookies in traces)
 /playwright-report/
 /test-results/
+node-compile-cache/
+
+# Orchestrator session files (local only, never committed)
+.ao/

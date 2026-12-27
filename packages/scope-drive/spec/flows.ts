@@ -47,6 +47,12 @@ export const flowCondition = z.discriminatedUnion('field', [
    * `{name}` that takes the folder's name for later steps to use (`Client invoices/{year}/{month}`).
    */
   z.object({ field: z.literal('folder'), op: z.enum(['is', 'under', 'matches']), path: folderPath }),
+  /**
+   * In this folder, chosen by its id, or (`below`) anywhere beneath it: it holds however the folder,
+   * or one above it, is renamed or moved. `space` is where the folder is, one the flow watches; it
+   * is what the id is looked up in. Never the top folder, which would be every document there.
+   */
+  z.object({ field: z.literal('in-folder'), space: z.string().min(1).max(64), folderId: z.string().min(1).max(64), below: z.boolean().default(true) }),
   /** The file name contains this text (any case), or matches a `*`/`?` pattern. */
   z.object({ field: z.literal('name'), op: z.enum(['contains', 'matches']), value: z.string().trim().min(1).max(200) }),
   /** The extension, without the dot, is one of these (any case). */
@@ -59,6 +65,10 @@ export const flowCondition = z.discriminatedUnion('field', [
   z.object({ field: z.literal('ask'), question: z.string().trim().min(3).max(300) }),
 ]);
 export type FlowCondition = z.infer<typeof flowCondition>;
+export type InFolderCondition = Extract<FlowCondition, { field: 'in-folder' }>;
+
+/** The top folder of every space, under the same id in each: no folder a condition can name. */
+export const TOP_FOLDER = 'root';
 
 /**
  * Copy the file into a folder of a space. In a space connected to a source that takes uploads
@@ -196,7 +206,11 @@ export type FlowDelivery = z.infer<typeof flowDelivery>;
 /** What a condition is checked against: the file as the source space sees it now. */
 export interface FileFacts {
   name: string;
+  /** The folder it is directly in. */
+  folderId: string;
   folderPath: string;
+  /** That folder and every one above it, by id: only those whoever asked may see, never the top folder. */
+  folderIds: readonly string[];
   labels: readonly string[];
   category: { id: string | null; confidence: number | null; source: 'ai' | 'person' } | null;
 }
@@ -234,6 +248,11 @@ export function conditionHolds(condition: FlowCondition, facts: FileFacts): bool
       return condition.op === 'is'
         ? facts.folderPath === condition.path
         : condition.path === '' || facts.folderPath === condition.path || facts.folderPath.startsWith(`${condition.path}/`);
+    case 'in-folder':
+      // Folder ids are unique across spaces, all but the top folder's. A folder that is gone, or that
+      // whoever the flow acts as can't see, is in no document's `folderIds`: the condition is not met.
+      if (condition.folderId === TOP_FOLDER || !facts.folderIds.includes(condition.folderId)) return false;
+      return condition.below || facts.folderId === condition.folderId;
     case 'name':
       return condition.op === 'contains'
         ? facts.name.toLowerCase().includes(condition.value.toLowerCase())

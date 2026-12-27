@@ -1,4 +1,4 @@
-import { errorCodeOf } from '@substrat-run/contracts';
+import { errorCodeOf, substratError } from '@substrat-run/contracts';
 import { connectors } from './connectors.js';
 import { hasFolderChecks } from './folder-checks.js';
 import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';
@@ -8,6 +8,7 @@ import { claimSafeInvite, claimSafeInviteByCapability, unbindProtectedPrincipal,
 import { mountInviteSite } from './invite-site-route.js';
 import { mountSpaceSettings, mountSpaceViews } from './space-settings-routes.js';
 import { mountSource, type DriveSource } from './source-routes.js';
+import { switchAwareFetch } from './source-upload-switch.js';
 import { mountMessages } from './message-routes.js';
 import { mountMail } from './mail-routes.js';
 import { spaceSettingsSchema, parseSpaceSettings, provisionSpaceSettings, type SpaceSettings } from './space-settings.js';
@@ -26,6 +27,8 @@ import { mountProcessing, type RunRecord } from './processing-routes.js';
 import { alreadyReadBy, EXTRACT_ENTITIES_JOB, extractEntitiesJob, manualExtractInstance, type ExtractPayload } from './entity-extraction.js';
 import { mountExtract } from './extract-routes.js';
 import { isLockedName } from './editable-text.js';
+import { DEFAULT_SORTING_MODEL, SORT_INSTANCE, SORT_JOB, SORT_TEXT_CHARS, sortJob, SUGGEST_JOB, suggestJob, type SortingModel, type SpacePayload } from './sorting.js';
+import { mountSorting } from './sorting-routes.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
 import { mountFlows, type FlowAccess } from './flow-routes.js';
 import { mountTasks, refused } from './task-routes.js';
@@ -81,7 +84,7 @@ import {
 } from '@substrat-run/adapter-cloudflare';
 import type { DurableObjectNamespace, DurableObjectStub } from '@cloudflare/workers-types';
 import { ulid, type FetchLike, type ScopeStub } from '@substrat-run/kernel';
-import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
+import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, mountSourceUpload, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
 import {
   AuthConfigError,
   IdentityDO as PlatformIdentityDO,
@@ -113,7 +116,7 @@ import { mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } 
 import { mountFileContent, type FileContentRecord } from './file-content.js';
 import { mountTextContent, type TextContentRecord } from './text-content.js';
 import { INVITABLE_ROLE_KEYS, MODULES, OWNER_ROLE_KEY, ROLES } from './provision.js';
-import { driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
+import { DIRECT_UPLOAD_STEPS, driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
 
 
 /**
@@ -328,6 +331,8 @@ export interface Env {
   AI?: unknown;
   /** Document AI's model as `provider:model`. Default: {@link DEFAULT_DOCUMENT_AI_MODEL}. */
   DOCUMENT_AI_MODEL?: string;
+  /** What sorts documents into categories, a decision model. Default: {@link DEFAULT_SORTING_MODEL}. */
+  SORTING_AI_MODEL?: string;
   /** Entity extraction's model as `provider:model`. Default: Document AI's. */
   ENTITY_AI_MODEL?: string;
   /** The ⌘K assistant's model as `provider:model`. Default: {@link DEFAULT_ASSISTANT_MODEL}. */
@@ -446,6 +451,8 @@ function hostFor(env: Env): CloudflareScopeHost {
   // `runDueJobs` or the sweeper's pass — can run a queued Document AI run.
   host.registerJob(DRIVE_MODULE_ID, AUTO_LABEL_JOB, documentAiFor(env, host));
   host.registerJob(DRIVE_MODULE_ID, EXTRACT_ENTITIES_JOB, entityExtractionFor(env, host));
+  host.registerJob(DRIVE_MODULE_ID, SORT_JOB, sortJob({ ...sortingDeps(env, host), model: (p) => sorterFor(env, p, 'drive/sort-documents') }));
+  host.registerJob(DRIVE_MODULE_ID, SUGGEST_JOB, suggestJob({ ...sortingDeps(env, host), model: (p) => suggesterFor(env, p) }));
   const automation = automationDeps(env, host);
   host.registerJob(DRIVE_MODULE_ID, AUTOMATION_JOB, automationJob(automation));
   host.registerJob(DRIVE_MODULE_ID, FLOW_RUN_JOB, flowRunJob(automation));
@@ -555,6 +562,7 @@ function documentAiFor(env: Env, host: CloudflareScopeHost) {
     scopeFor: (p) => host.getScope(principalId.parse(p.principal), tenantId.parse(p.tenantId), scopeId.parse(p.scopeId)),
     enabled: async (p) => (await identityDo(env, nodeOf(p)).readSpaceSettings(p.scopeId))?.autoLabel === true,
     categories: async (p) => (await identityDo(env, nodeOf(p)).readSpaceSettings(p.scopeId))?.categories ?? [],
+    sorter: (p) => sorterFor(env, p, 'drive/auto-label'),
     settled: async (p, versionId) => settledBy(await labelRuns(host, nodeOf(p), p.fileId), versionId),
     model: (p) => env.AI ? modelFor(env, env.AI, {
       spec: env.DOCUMENT_AI_MODEL || DEFAULT_DOCUMENT_AI_MODEL,
@@ -567,6 +575,38 @@ function documentAiFor(env: Env, host: CloudflareScopeHost) {
     now: () => Date.now(),
     log: (event, fields) => console.log(event, fields),
   });
+}
+
+type InSpace = Pick<SpacePayload, 'tenantId' | 'scopeId'>;
+/** What sorts documents, charged to the space they are in. */
+const sorterFor = (env: Env, p: InSpace, operation: string): SortingModel | null => env.AI ? modelFor(env, env.AI, {
+  spec: env.SORTING_AI_MODEL || DEFAULT_SORTING_MODEL,
+  sent: `The first ${SORT_TEXT_CHARS.toLocaleString('en')} characters of each document’s text, its file name and folder, and the space’s categories`,
+  usageEvent: 'drive.sorting.usage',
+  operation,
+  tenant: tenantId.parse(p.tenantId),
+  scope: scopeId.parse(p.scopeId),
+}) : null;
+/** What finds the categories a space could use. It writes, so it is the model that reads documents. */
+const suggesterFor = (env: Env, p: InSpace): SortingModel | null => env.AI ? modelFor(env, env.AI, {
+  spec: env.DOCUMENT_AI_MODEL || DEFAULT_DOCUMENT_AI_MODEL,
+  sent: 'The tags and file names of documents that fit no category, and the space’s categories',
+  usageEvent: 'drive.category-suggestions.usage',
+  operation: 'drive/suggest-categories',
+  tenant: tenantId.parse(p.tenantId),
+  scope: scopeId.parse(p.scopeId),
+}) : null;
+
+/** What the two jobs over a whole space need, over this worker's bindings. */
+function sortingDeps(env: Env, host: CloudflareScopeHost) {
+  const settings = (p: SpacePayload) => identityDo(env, { tenantId: tenantId.parse(p.tenantId), scopeId: scopeId.parse(p.scopeId) }).readSpaceSettings(p.scopeId);
+  return {
+    scopeFor: (p: SpacePayload) => host.getScope(principalId.parse(p.principal), tenantId.parse(p.tenantId), scopeId.parse(p.scopeId)),
+    enabled: async (p: SpacePayload) => (await settings(p))?.autoLabel === true,
+    categories: async (p: SpacePayload) => (await settings(p))?.categories ?? [],
+    refused: async (p: SpacePayload) => (await settings(p))?.refusedCategories ?? [],
+    log: (event: string, fields: Record<string, unknown>) => console.log(event, fields),
+  };
 }
 
 /** The model entity extraction reads with. */
@@ -1087,6 +1127,27 @@ mountSource(app, async (c) => {
   checksFolders: (provider) => hasFolderChecks(connectors.definition(provider)),
 });
 /**
+ * A large file goes from the browser straight to the space's own storage: these five steps are
+ * the platform's, asked for here as the person who is signed in, and no byte of the file comes this way.
+ */
+mountSourceUpload(app, {
+  path: '/api/source/upload/:step',
+  person: async (c) => {
+    const principal = await principalFor(c.env, c.req.raw);
+    if (!principal) return null;
+    const node = await nodeFor(c.req.raw, c.env);
+    const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
+    return { tenantId: node.tenantId, scopeId: node.scopeId, sessionId: principal, invoke: (operation, input) => scope.invoke(operation, input) };
+  },
+  // Not offered without the platform, nor while its switch is off: both read as `not_found`, which the browser
+  // says is not switched on yet (`source-upload-switch.ts`).
+  access: (c) => {
+    if (!c.env.CONTROL_PLANE_URL) throw substratError('not_found', 'Sending a file straight to your storage needs the hosted platform.');
+    return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, fetchImpl: switchAwareFetch() };
+  },
+  operations: DIRECT_UPLOAD_STEPS,
+});
+/**
  * A person's inbox for their GitHub and Slack conversations (`message-routes.ts`). Reads go to it
  * with the generated client; these routes find it, make it, and connect accounts to it.
  */
@@ -1253,6 +1314,34 @@ mountLabel(app, async (c) => {
         console.error('drive.document-ai.run-failed', { error: error instanceof Error ? error.message : String(error) });
       }));
     },
+  };
+});
+mountSorting(app, async (c) => {
+  const env = c.env;
+  const principal = await requirePeopleAdmin(c);
+  const node = await nodeFor(c.req.raw, env);
+  const host = hostFor(env);
+  const settings = await identityDo(env, node).readSpaceSettings(node.scopeId);
+  const start = async (job: string, instance: string) => {
+    const payload: SpacePayload = { tenantId: node.tenantId, scopeId: node.scopeId, principal };
+    await host.startJobRun(node.tenantId, node.scopeId, { moduleId: DRIVE_MODULE_ID, job, instance, payload });
+    await defer(c, host.runDueJobs(node.tenantId, node.scopeId).catch((error: unknown) => {
+      console.error('drive.sorting.run-failed', { job, error: error instanceof Error ? error.message : String(error) });
+    }));
+  };
+  return {
+    scope: await host.getScope(principal, node.tenantId, node.scopeId),
+    unavailable: async () => {
+      if (!env.AI) return 'Sorting documents isn’t available here.';
+      return settings?.autoLabel ? null : 'Turn on Summaries first: documents are sorted by the text that is read then.';
+    },
+    categories: async () => settings?.categories ?? [],
+    refused: async () => settings?.refusedCategories ?? [],
+    sort: () => start(SORT_JOB, SORT_INSTANCE),
+    sorting: async () => (await host.jobRuns(node.tenantId, node.scopeId, { moduleId: DRIVE_MODULE_ID, job: SORT_JOB, status: 'running', limit: 1 })).length > 0,
+    suggested: async (key) => (await host.jobRuns(node.tenantId, node.scopeId, { moduleId: DRIVE_MODULE_ID, job: SUGGEST_JOB, instance: key, limit: 1 }))[0],
+    suggest: (key) => start(SUGGEST_JOB, key),
+    now: () => Date.now(),
   };
 });
 mountProcessing(app, async (c) => {
@@ -1763,6 +1852,15 @@ async function uploadTargetFor(c: Pick<Context, 'executionCtx'>, host: Cloudflar
     store: async (fileId, name, mime, body) => (await (await host.attachments(principal, node.tenantId, node.scopeId)).upload({
       entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body,
     })).id,
+    read: async (attachment, max) => {
+      const opened = await (await host.attachments(principal, node.tenantId, node.scopeId)).openStream(attachment);
+      if (!opened) return null;
+      if (opened.record.size > max) {
+        await opened.body.stream.getReader().cancel().catch(() => {});
+        return null;
+      }
+      return new Uint8Array(await new Response(opened.body.stream as unknown as ReadableStream<Uint8Array>).arrayBuffer());
+    },
     afterWrite: () => indexSoon(c, host, node, () => kickAutomation(host, node)),
   };
 }
@@ -1953,8 +2051,8 @@ mountAssistantMcp<{ Bindings: Env }>(app, driveOperations, async (c, headers) =>
     settings: (scope) => directory.readSpaceSettings(scope),
     scopeAs: (principal, scope) => host.getScope(principalId.parse(principal), base.tenantId, scopeId.parse(scope)),
     uploadsAs: async (principal, scope) => {
-      const { store, afterWrite } = await uploadTargetFor(c, host, { tenantId: base.tenantId, scopeId: scopeId.parse(scope) }, principalId.parse(principal));
-      return { store, afterWrite };
+      const { store, read, afterWrite } = await uploadTargetFor(c, host, { tenantId: base.tenantId, scopeId: scopeId.parse(scope) }, principalId.parse(principal));
+      return { store, read, afterWrite };
     },
     saveUploadLink: (link) => directory.createUploadLink(link),
   }, sub, (method, path, body) => {

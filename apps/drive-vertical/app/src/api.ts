@@ -694,6 +694,11 @@ export interface LabelResult { queued: number; skipped: number; more: boolean; n
 /** Label one file now, or the files under a folder — those without labels, or all with `relabel`. */
 export const labelWithAi = (target: { fileId: string } | { folderId: string; relabel?: boolean; after?: string }, selectedSite?: string | null) =>
   call<LabelResult>('/label', { method: 'POST', body: JSON.stringify(target) }, selectedSite);
+/** Put every document in the space in the category that fits it now (`POST /api/sort`). It goes on in the background. */
+export const sortDocuments = (selectedSite?: string | null) => call<{ ok: true }>('/sort', { method: 'POST' }, selectedSite);
+export type CategorySuggestions = import('../../src/sorting-routes').CategorySuggestions;
+/** Categories the space could use, from the documents that fit none. The first to ask sets a model to work. */
+export const suggestCategories = (selectedSite?: string | null) => call<CategorySuggestions>('/category-suggestions', { method: 'POST' }, selectedSite);
 /** What a request to read people and companies from a file or folder queued (`POST /api/extract-entities`). */
 export type ExtractResult = LabelResult;
 /** Read one file again now, or the files under a folder that have not been read yet. */

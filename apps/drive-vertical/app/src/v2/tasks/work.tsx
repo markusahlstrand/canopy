@@ -1,5 +1,3 @@
-import { fileLink } from '../../file-links';
-import { useState } from 'react';
 import {
   foldActivity,
   leadDays,
@@ -12,8 +10,8 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import { activityText, whoOf, assignable, assigneeName, BOARD_COLUMNS } from '../../task-options';
 import { REPEATS } from '../../schedule-dates';
-import { useRead, useReads, reads } from '../data';
-import { Confirm, ReadError, Loading, Empty } from '../ui';
+import { useRead, reads } from '../data';
+import { ReadError, Loading, Empty } from '../ui';
 
 import { run, Select, value, typeOptions } from './actions';
 import type { TaskSpace, Task, Patch } from './model';
@@ -23,11 +21,14 @@ export function Options({
   task,
   onChange,
   disabled,
+  more,
 }: {
   s: TaskSpace;
   task: Task;
   onChange: (patch: Patch) => void;
   disabled: boolean;
+  /** Also what few tasks use. What this task does use is shown either way. */
+  more: boolean;
 }) {
   const people = useRead(s.space, reads.listPeople({ limit: 200 }));
   const projects = useRead(s.space, reads.listProjects({}));
@@ -36,11 +37,12 @@ export function Options({
   const repeat = task.recurrence;
   const show = task.showFrom ? 'from' : task.showBefore === SHOW_ALWAYS ? 'always' : task.showBefore ? 'lead' : '';
   return (
-    <div className="editor">
+    <>
       {[people, projects, stores].map((r, i) => (
         <ReadError key={i} name={['People', 'Projects', 'Stores'][i]!} space={s.space} error={r.error} />
       ))}
       <Select
+        size="small"
         disabled={disabled}
         label="Status"
         selected={task.status}
@@ -54,6 +56,7 @@ export function Options({
         ))}
       </Select>
       <Select
+        size="small"
         disabled={disabled}
         label="Assigned to"
         selected={task.assignee}
@@ -68,6 +71,7 @@ export function Options({
       {!task.parentId && (
         <>
           <Select
+        size="small"
             disabled={disabled}
             label="List"
             selected={task.listId}
@@ -80,6 +84,7 @@ export function Options({
             ))}
           </Select>
           <Select
+        size="small"
             disabled={disabled}
             label="Project"
             selected={task.projectId}
@@ -91,7 +96,7 @@ export function Options({
               </wa-option>
             ))}
           </Select>
-          {task.projectId && (
+          {task.projectId && (more || task.milestone) && (
             <wa-checkbox
               disabled={disabled}
               checked={task.milestone}
@@ -100,7 +105,8 @@ export function Options({
               Milestone
             </wa-checkbox>
           )}
-          <Select
+          {(more || repeat) && <Select
+        size="small"
             disabled={disabled}
             label="Repeat"
             selected={repeat?.frequency}
@@ -116,22 +122,24 @@ export function Options({
                 {REPEATS[f].name}
               </wa-option>
             ))}
-          </Select>
+          </Select>}
           {repeat && (
             <wa-input
+          size="small"
               disabled={disabled}
               type="number"
               min="1"
               label={'Every (' + REPEATS[repeat.frequency].units + ')'}
               value={String(repeat.interval)}
-              onInput={(e) =>
+              onChange={(e) =>
                 onChange({ recurrence: { ...repeat, interval: Math.max(1, Math.floor(Number(value(e)))) } })
               }
             />
           )}
         </>
       )}
-      <Select
+      {(more || show) && <Select
+        size="small"
         disabled={disabled}
         label="Show before"
         none="Space default"
@@ -146,37 +154,41 @@ export function Options({
         <wa-option value="always">Always</wa-option>
         <wa-option value="lead">Days before</wa-option>
         {!repeat && task.due && <wa-option value="from">From a date</wa-option>}
-      </Select>
+      </Select>}
       {show === 'from' && (
         <wa-input
+          size="small"
           disabled={disabled}
           type="date"
           label="Show from"
           value={task.showFrom ?? ''}
-          onInput={(e) => onChange({ showFrom: value(e) || null })}
+          onChange={(e) => onChange({ showFrom: value(e) || task.due })}
         />
       )}
       {show === 'lead' && (
         <wa-input
+          size="small"
           disabled={disabled}
           type="number"
           min="0"
           label="Days before"
           value={String(leadDays(task.showBefore!) ?? 0)}
-          onInput={(e) =>
+          onChange={(e) =>
             onChange({ showBefore: leadOf(Math.min(MAX_SHOW_DAYS_BEFORE, Math.max(0, Math.floor(Number(value(e)))))) })
           }
         />
       )}
-      <Select
+      {(more || task.storeType) && <Select
+        size="small"
         disabled={disabled}
         label="Store type"
         selected={task.storeType}
         onPick={(v) => onChange({ storeType: (v || null) as StoreType | null })}
       >
         {typeOptions()}
-      </Select>
-      <Select
+      </Select>}
+      {(more || task.storeId) && <Select
+        size="small"
         disabled={disabled}
         label="Only at"
         selected={task.storeId}
@@ -187,11 +199,11 @@ export function Options({
             {store.name}
           </wa-option>
         ))}
-      </Select>
-    </div>
+      </Select>}
+    </>
   );
 }
-function Entries({ entries, s, task }: { entries: TaskActivity[]; s: TaskSpace; task?: Task }) {
+function Entries({ entries, s }: { entries: TaskActivity[]; s: TaskSpace }) {
   const people = useRead(s.space, reads.listPeople({ limit: 200 }));
   const names = people.data?.people ?? [];
   const folded = foldActivity(entries);
@@ -205,7 +217,7 @@ function Entries({ entries, s, task }: { entries: TaskActivity[]; s: TaskSpace; 
               {new Date(e.at).toLocaleString()} · {whoOf(e.actor, names, s.me)}
             </small>
             <p>
-              {!task && (s.rows.find((t) => t.id === e.taskId)?.title ?? 'Task') + ' · '}
+              {(s.rows.find((t) => t.id === e.taskId)?.title ?? 'Task') + ' · '}
               {activityText(e, names, s.me, s.lists)}
             </p>
             {e.kind === 'note' && e.body && <p className="research">{e.body}</p>}
@@ -242,130 +254,6 @@ export function Log({ s, after, previous = [] }: { s: TaskSpace; after?: string;
             <Entries s={s} entries={entries} />
           </div>
         )
-      )}
-    </>
-  );
-}
-function TaskLog({
-  s,
-  task,
-  after,
-  previous = [],
-}: {
-  s: TaskSpace;
-  task: Task;
-  after?: string;
-  previous?: TaskActivity[];
-}) {
-  const { data, error, loading } = useRead(s.space, reads.getTask({ taskId: task.id, activityAfter: after }));
-  const entries = [...previous, ...(data?.activity ?? [])];
-  return (
-    <>
-      <ReadError space={s.space} name="Task log" error={error} />
-      {loading && <Loading as="rows" rows={2}>Loading activity…</Loading>}
-      {data?.hasMoreActivity && data.activityCursor ? (
-        <TaskLog s={s} task={task} after={data.activityCursor} previous={entries} />
-      ) : (
-        data && (
-          <>
-            {data.links.map((link) => (
-              <div key={link.id} className="tools">
-                {link.readable ? (
-                  link.kind === 'file' ? (
-                    <a href={fileLink(link.ref, s.site.slug)} target="_blank" rel="noreferrer">
-                      {link.title}
-                    </a>
-                  ) : (
-                    link.title
-                  )
-                ) : (
-                  'Document unavailable'
-                )}
-                {s.writable && (
-                  <wa-button
-                    size="small"
-                    onClick={() =>
-                      run(s, 'Unlink document', { method: 'unlinkTask', input: { taskId: task.id, linkId: link.id } })
-                    }
-                  >
-                    Unlink
-                  </wa-button>
-                )}
-              </div>
-            ))}
-            <Entries s={s} task={task} entries={entries} />
-            <small>Created {new Date(data.task.createdAt).toLocaleString()}</small>
-          </>
-        )
-      )}
-    </>
-  );
-}
-export function Work({
-  s,
-  task,
-  close,
-  body,
-  setBody,
-}: {
-  s: TaskSpace;
-  task: Task;
-  close: () => void;
-  body: string;
-  setBody: (body: string) => void;
-}) {
-  const [term, set] = useState('');
-  const [confirm, ask] = useState(false);
-  const [search] = useReads(term.trim().length >= 2 ? [s.space] : [], reads.search({ term: term.trim(), limit: 10 }));
-
-  return (
-    <>
-      {s.writable && (
-        <>
-          <wa-input label="Link a document" value={term} onInput={(e) => set(value(e))} />
-          {search && <ReadError name="Documents" space={s.space} error={search.error} />}
-          {search?.data?.hits.map((hit) => (
-            <wa-button
-              size="small"
-              key={hit.id}
-              onClick={() => {
-                run(s, hit.name, { method: 'linkTask', input: { taskId: task.id, ref: hit.id } });
-                set('');
-              }}
-            >
-              Link {hit.name}
-            </wa-button>
-          ))}
-          <wa-textarea label="New note" value={body} onInput={(e) => setBody(value(e))} />
-          <wa-button
-            disabled={!body.trim()}
-            onClick={() => {
-              run(s, task.title, { method: 'addTaskNote', input: { taskId: task.id, body } });
-              setBody('');
-            }}
-          >
-            Post note
-          </wa-button>
-        </>
-      )}
-      <TaskLog s={s} task={task} />
-      {s.writable && (
-        <wa-button variant="danger" appearance="plain" onClick={() => ask(true)}>
-          Delete task
-        </wa-button>
-      )}
-      {confirm && (
-        <Confirm
-          title="Delete task?"
-          confirm="Delete"
-          onClose={() => ask(false)}
-          onConfirm={() => {
-            run(s, task.title, { method: 'deleteTask', input: { taskId: task.id } });
-            close();
-          }}
-        >
-          {task.title} · {s.site.name}
-        </Confirm>
       )}
     </>
   );

@@ -69,7 +69,7 @@ export const normalFolder = (path: string) => path.split('/').map(s => s.trim())
 
 /** The bound source's row, or undefined for an ordinary space. */
 export const readSourceRow = (ctx: OperationContext) =>
-  ctx.sql.query<{ provider: string; connection_id: string; folder: string; bound_at: string }>('SELECT provider, connection_id, folder, bound_at FROM drive_source WHERE id = 1')[0];
+  ctx.sql.query<{ provider: string; connection_id: string; folder: string; can_upload: number; bound_at: string }>('SELECT provider, connection_id, folder, can_upload, bound_at FROM drive_source WHERE id = 1')[0];
 
 type SourceRow = NonNullable<ReturnType<typeof readSourceRow>>;
 /** Whether the space's source (on this connection, when one is given) is sent each version as it is recorded. */

@@ -43,6 +43,11 @@ export interface ConnectorDeclaration {
      * characters, and a bucket would hold both as two files that look the same.
      */
     readonly composeNames: boolean;
+    /**
+     * Whether a browser may send a file to the source itself, past Canopy, and how large it may be: for
+     * what is over Canopy's own limit. Such a file has no copy here. Left out, nothing larger is taken.
+     */
+    readonly direct?: { readonly maxBytes: number };
   };
   /** What the connector carries out at the source when asked. A person is offered what is also in {@link ROUTED_CHANGES}. */
   readonly can: Readonly<Record<SourceChange, boolean>>;
@@ -125,6 +130,8 @@ export interface SourceAbilities extends Readonly<Record<SourceChange, boolean>>
   readonly newVersions: boolean;
   /** File one upload in several folders. */
   readonly alsoIn: boolean;
+  /** The largest file a person can send straight to the source, or null where none can. */
+  readonly directBytes: number | null;
   /** Whether what is added goes on to a source that can't delete it again. */
   readonly permanent: boolean;
   /** How much one change may take, or null for no limit. */
@@ -137,7 +144,7 @@ export interface SourceAbilities extends Readonly<Record<SourceChange, boolean>>
  * it: `canUpload` is false where this login may only read, so it changes nothing there either.
  */
 export function sourceAbilities(source: { provider: string; canUpload?: boolean } | null): SourceAbilities {
-  if (!source) return { upload: true, newVersions: true, alsoIn: false, permanent: false, createFolder: true, rename: true, move: true, delete: true, limits: null };
+  if (!source) return { upload: true, newVersions: true, alsoIn: false, directBytes: null, permanent: false, createFolder: true, rename: true, move: true, delete: true, limits: null };
   const { uploads, can, changes, limits } = connectorOf(source.provider);
   const upload = !!uploads && source.canUpload === true;
   const offered = (change: SourceChange) => ROUTED_CHANGES[change] && can[change] && !!changes && source.canUpload === true;
@@ -145,6 +152,7 @@ export function sourceAbilities(source: { provider: string; canUpload?: boolean 
     upload,
     newVersions: upload && uploads.newVersions,
     alsoIn: upload && uploads.alsoIn,
+    directBytes: (upload && uploads.direct?.maxBytes) || null,
     permanent: upload && !can.delete,
     createFolder: offered('createFolder'), rename: offered('rename'), move: offered('move'), delete: offered('delete'),
     limits: limits ?? null,

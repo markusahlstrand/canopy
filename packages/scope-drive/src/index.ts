@@ -7,3 +7,4 @@ export { messageChange, type MessageChange } from '../spec/messages.js';
 export { connectorOf, sourceAbilities } from './connector-declaration.js';
 export { BUCKET_SEND_PREFIX, normalFolder } from './source-send.js';
 export { CHANGE_GIVEN_UP_MS, SOURCE_CHANGE_PREFIX } from './source-changes.js';
+export { DIRECT_UPLOAD_STEPS } from './direct-upload.js';

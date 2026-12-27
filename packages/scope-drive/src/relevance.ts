@@ -3,7 +3,7 @@ import { assertAllowed, type OperationContext, type OperationHandler } from '@su
 import type { driveOperations } from '../spec/model.js';
 import { RELEVANCE_WEIGHT_MAX } from '../spec/relevance.js';
 import { DRIVE_PERM } from './manifest.js';
-import { ownSources, ownThread, threadSummary, THREAD_SELECT, VISIBLE, type Source, type ThreadRow } from './messages.js';
+import { NO_MESSAGE_YET, ownSources, ownThread, threadSummary, THREAD_SELECT, VISIBLE, type Source, type ThreadRow } from './messages.js';
 
 /**
  * Which of a person's conversations need them, and which of the rest are worth knowing
@@ -114,23 +114,66 @@ function needOf(row: Candidate, source: Source, said: Said[]): { why: 'direct' |
   return mine >= 0 ? { why: 'answered', about: first.sender_name } : null;
 }
 
+/** After every id there is. */
+const LAST_ID = '~';
+/**
+ * Where a page goes on. The whole walk is ranked as it was when it began: by the weights of then, and
+ * by age from the end of its week. A thumb pressed on the way would otherwise lift what is still to
+ * come above where the person already is, and it would never be shown.
+ */
+type Page = {
+  /** The end of the week looked at. */
+  now: string;
+  /** Only what is older: past the threads an earlier page of the same week took up. */
+  upto: [at: string, id: string];
+  /** The last one shown of those, when there are more. */
+  from?: [score: number, id: string];
+  weights: Weighed;
+};
+/** Weights by a digest of their key, so a cursor stays short. None is 0. */
+type Weighed = Record<string, number>;
+const digest = (key: string) => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(36);
+};
+/** More than anyone weighs by hand; a cursor has to fit in an address. */
+const WEIGHTS_CARRIED = 300;
+const cursorOf = ({ now, upto, from, weights }: Page) => JSON.stringify([now, ...upto, from ?? null, weights]);
+function pageOf(after: string | undefined): Page | null {
+  if (after === undefined) return null;
+  try {
+    const [now, at, id, from, weights] = JSON.parse(after) as unknown[];
+    const dated = [now, at].every((d) => typeof d === 'string' && !Number.isNaN(Date.parse(d)));
+    const ranked = from === null || (Array.isArray(from) && typeof from[0] === 'number' && typeof from[1] === 'string');
+    const weighed = !!weights && typeof weights === 'object' && Object.values(weights).every((w) => typeof w === 'number');
+    if (dated && typeof id === 'string' && ranked && weighed) {
+      return { now: now as string, upto: [at as string, id], ...(from ? { from: from as [number, string] } : {}), weights: weights as Weighed };
+    }
+  } catch { /* malformed cursor */ }
+  throw substratError('validation_failed', 'Invalid page cursor');
+}
+
 export const relevanceHandlers = {
-  'drive/relevant-threads': async (ctx, { limit = WORTH, held: heldLimit = 20 }) => {
+  'drive/relevant-threads': async (ctx, { limit = WORTH, held: heldLimit = 20, provider, after }) => {
     assertAllowed(await ctx.check(DRIVE_PERM.readMessages));
-    const now = Date.parse(ctx.now());
+    const page = pageOf(after);
+    const end = page?.now ?? ctx.now(), upto = page?.upto ?? [end, LAST_ID] satisfies Page['upto'];
+    const now = Date.parse(end);
     const span = WINDOW_DAYS * 86_400_000;
     const since = new Date(now - span).toISOString();
-    const sources = new Map([...(await ownSources(ctx))].filter(([, s]) => s.state === 'active'));
-    const empty: Out = { needs: [], worth: [], held: { total: 0, entries: [] }, since };
+    const sources = new Map([...(await ownSources(ctx))].filter(([, s]) => s.state === 'active' && (!provider || s.provider === provider)));
+    const empty: Out = { needs: [], worth: [], held: { total: 0, entries: [] }, since, next: null };
     if (!sources.size) return empty;
     const rows = ctx.sql.query<Candidate>(
       `${THREAD_SELECT.replace('SELECT ', 'SELECT t.external_id, c.external_id AS channel_external_id, ')}
         WHERE c.source_id IN (SELECT value FROM json_each(?)) AND c.state = 'active' AND t.deleted_at IS NULL
-          AND t.last_message_at >= ? AND ${VISIBLE}
+          AND t.last_message_at >= ? ${page ? 'AND (t.last_message_at, t.id) < (?, ?)' : ''} AND ${VISIBLE}
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`,
-      [JSON.stringify([...sources.keys()]), since, CANDIDATES],
+      [JSON.stringify([...sources.keys()]), since, ...(page ? upto : []), CANDIDATES],
     );
-    const weights = weightsOf(ctx);
+    const weights: Weighed = page?.weights
+      ?? Object.fromEntries([...weightsOf(ctx)].filter(([key]) => !provider || key.includes(` ${provider}|`)).slice(0, WEIGHTS_CARRIED).map(([key, w]) => [digest(key), w]));
     const marks = new Map(ctx.sql.query<Mark & { thread_key: string }>(
       'SELECT thread_key, vote, kind, key, delta, voted_on, away_at FROM drive_message_marks WHERE owner = ?', [ctx.principal]).map((m) => [m.thread_key, m]));
 
@@ -150,14 +193,14 @@ export const relevanceHandlers = {
       if (!said[0] || said[0].from_receiver) continue;
       const vote = mark?.vote ?? null;
       const need = needOf(row, source, said);
-      if (need) { needs.push({ ...threadSummary(ctx, row), ...need, vote }); continue; }
+      if (need) { if (!page) needs.push({ ...threadSummary(ctx, row), ...need, vote }); continue; }
       // A thumbs down also puts this one away, until something new is written in it. Only here, past
       // the needs: it never hides that somebody waits.
       if (vote === 'down' && mark!.voted_on! >= row.last_message_at) continue;
 
       const writer = said[0];
-      const byChannel = weights.get('channel ' + channelKey(source.provider, row.channel_external_id)) ?? 0;
-      const bySender = writer.sender_ref ? weights.get('sender ' + senderKey(source.provider, writer.sender_ref)) ?? 0 : 0;
+      const byChannel = weights[digest('channel ' + channelKey(source.provider, row.channel_external_id))] ?? 0;
+      const bySender = writer.sender_ref ? weights[digest('sender ' + senderKey(source.provider, writer.sender_ref))] ?? 0 : 0;
       const automatic = isAutomatic(writer.sender_name);
       const never = byChannel === -RELEVANCE_WEIGHT_MAX || bySender === -RELEVANCE_WEIGHT_MAX;
       const wanted = byChannel + bySender - (automatic ? 1 : 0);
@@ -170,12 +213,28 @@ export const relevanceHandlers = {
         heldBack.push({ row, score, why, about: why === 'automatic' ? writer.sender_name : about, vote });
       } else ranked.push({ row, score, why: wanted > 0 ? `more-${side}` : 'recent', about, vote });
     }
-    ranked.sort((a, b) => b.score - a.score);
+    const before = (a: { score: number; id: string }, b: { score: number; id: string }) => b.score - a.score || (a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
+    const keyOf = (r: (typeof ranked)[number]) => ({ score: r.score, id: r.row.id });
+    ranked.sort((a, b) => before(keyOf(a), keyOf(b)));
+    const from = page?.from ? { score: page.from[0], id: page.from[1] } : null;
+    const rest = from ? ranked.filter((r) => before(from, keyOf(r)) < 0) : ranked;
+    const last = rest.length > limit ? rest[limit - 1] : undefined;
+    const oldest = rows.at(-1);
+    // The newest from before this week, so a stretch with nothing in it is stepped over at once.
+    const newestBefore = () => ctx.sql.query<{ at: string | null }>(
+      `SELECT MAX(t.last_message_at) AS at FROM drive_message_threads t JOIN drive_message_channels c ON c.id = t.channel_id
+        WHERE c.source_id IN (SELECT value FROM json_each(?)) AND c.state = 'active' AND t.deleted_at IS NULL AND t.last_message_at < ? AND t.last_message_at > ?`,
+      [JSON.stringify([...sources.keys()]), since, NO_MESSAGE_YET])[0]!.at;
+    const earlier = last || rows.length === CANDIDATES ? null : newestBefore();
+    const next = last ? cursorOf({ now: end, upto, from: [last.score, last.row.id], weights })
+      : rows.length === CANDIDATES && oldest ? cursorOf({ now: end, upto: [oldest.last_message_at, oldest.id], weights })
+        : earlier ? cursorOf({ now: earlier, upto: [earlier, LAST_ID], weights }) : null;
+    if (page) return { ...empty, worth: rest.slice(0, limit).map(item), next };
     const held = [...ranked.slice(limit).map((r) => ({ ...r, why: 'outranked' as const })), ...heldBack]
       .sort((a, b) => (a.row.last_message_at < b.row.last_message_at ? 1 : -1));
     return {
       needs, worth: ranked.slice(0, limit).map(item),
-      held: { total: held.length, entries: held.slice(0, heldLimit).map(item) }, since,
+      held: { total: held.length, entries: held.slice(0, heldLimit).map(item) }, since, next,
     };
   },
 

@@ -76,10 +76,10 @@ describe('the processing list', () => {
     expect(list.runs).toEqual([]);
   });
 
-  it('shows a flow backfill only to someone who reads the whole space', async () => {
-    const backfill = run({ job: 'flow-backfill', payload: { flowId: 'f' } });
+  it.each([['flow-backfill', 'flow-backfill'], ['sort-documents', 'sort']])('shows %s only to someone who reads the whole space', async (job, kind) => {
+    const backfill = run({ job, payload: { flowId: 'f' } });
     expect((await app({ runs: [backfill], readsSpace: false }).get()).runs).toEqual([]);
-    expect((await app({ runs: [backfill], readsSpace: true }).get()).runs).toMatchObject([{ kind: 'flow-backfill', file: null }]);
+    expect((await app({ runs: [backfill], readsSpace: true }).get()).runs).toMatchObject([{ kind, file: null }]);
   });
 
   it('keeps every unsettled run, however many finished after it, and caps the finished ones', async () => {

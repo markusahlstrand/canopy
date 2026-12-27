@@ -53,6 +53,7 @@ test('a space is gone through by category, and back to its folders', async ({ pa
   await expect(page.getByText('House', { exact: true })).toBeVisible();
   await pick(page, 'By category');
   await expect(groups(page, 'Category')).toHaveText(['Contract1 document', 'Invoice2 documents', 'No category1 document']);
+  await expect(page.getByRole('link', { name: 'Sort them or add categories' })).toHaveAttribute('href', new RegExp(`${slug}#space-categories$`));
   await shot(page, 'view-groups');
 
   await page.getByRole('link', { name: /^Invoice/ }).click();
@@ -120,6 +121,8 @@ test('categories are made, changed and removed in the space’s settings', async
   await dialog.getByRole('textbox', { name: /What belongs here/ }).fill('Allows something to be built');
   await shot(page, 'category-dialog');
   await dialog.getByRole('button', { name: 'Save' }).click();
+  // No model here: the category is kept all the same.
+  await expect(part.getByRole('status')).toHaveText(/^Saved, but/);
   await expect(dialog).toHaveCount(0);
   await expect(part.getByRole('button', { name: 'Edit Permit' })).toBeVisible();
   await part.scrollIntoViewIfNeeded();
@@ -134,15 +137,62 @@ test('categories are made, changed and removed in the space’s settings', async
   expect(saved.categories.map((c) => c.id)).toEqual(['invoice', 'receipt', 'contract', 'statement', 'certificate', 'permit']);
   expect(saved.categories.at(-1)!.hint).toBe('Allows something to be built');
 
-  const asked: unknown[] = [];
-  await page.route('**/api/label', (route) => {
-    asked.push(route.request().postDataJSON());
-    return route.fulfill({ status: 202, json: { queued: 3, skipped: 0, more: false } });
-  });
+  await page.route('**/api/sort', (route) => route.fulfill({ status: 202, json: { ok: true } }));
   await part.getByRole('button', { name: 'Sort documents already here' }).click();
-  await dialog.getByRole('button', { name: 'Sort them' }).click();
-  await expect(part.getByRole('status')).toHaveText('Reading 3 documents. Follow it in Activity.');
-  expect(asked).toEqual([{ folderId: 'root', relabel: true }]);
+  await expect(part.getByRole('status')).toHaveText('Sorting the documents here. Follow it in Activity.');
+});
+
+test('a category the documents ask for is suggested, and added or said no to', async ({ page }) => {
+  const slug = await makeSpace(page, 'Asking', { autoLabel: true, categories });
+  let sorts = 0;
+  let asked = 0;
+  await page.route('**/api/sort', (route) => (sorts++, route.fulfill({ status: 202, json: { ok: true } })));
+  await page.route('**/api/category-suggestions', (route) =>
+    route.fulfill({
+      json: asked++
+        ? {
+            looking: false,
+            suggestions: [
+              { name: 'Drawing', hint: 'Shows how something is built or laid out.', count: 7, examples: ['Ground floor plan 2026-03.pdf', 'Site plan.pdf', 'Section A.pdf'] },
+              { name: 'Medical record', hint: 'What a doctor or a hospital wrote about someone.', count: 3, examples: ['Emergency room report 2026-05-02.pdf', 'X-ray.pdf', 'Blood test.pdf'] },
+            ],
+          }
+        : { looking: true, suggestions: [] },
+    }),
+  );
+  await page.goto('/settings/spaces/' + slug);
+  const part = page.getByRole('region', { name: 'Categories' });
+  await expect(part.getByText('Looking at the documents that fit none…')).toBeVisible();
+  await expect(part.getByText('7 documents, such as Ground floor plan 2026-03.pdf and Site plan.pdf')).toBeVisible({ timeout: 10_000 });
+  await part.scrollIntoViewIfNeeded();
+  expect(await page.locator('#page').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shot(page, 'category-suggestions');
+
+  await part.getByRole('button', { name: 'Dismiss Medical record' }).click();
+  await expect(part.getByRole('status')).toHaveText('Medical record will not be suggested again.');
+  await expect(part.getByText('Medical record', { exact: true })).toHaveCount(0);
+
+  await part.getByRole('button', { name: 'Add Drawing' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Add a category' });
+  await expect(dialog.getByRole('textbox', { name: 'Name' })).toHaveValue('Drawing');
+  await expect(dialog.getByRole('textbox', { name: /What belongs here/ })).toHaveValue('Shows how something is built or laid out.');
+  await expect(dialog.getByRole('checkbox', { name: /Sort the documents already here/ })).toBeChecked();
+  await shot(page, 'category-suggested-dialog');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(part.getByRole('status')).toHaveText('Saved. Sorting the documents here. Follow it in Activity.');
+  await expect(part.getByRole('button', { name: 'Edit Drawing' })).toBeVisible();
+  await expect(part.getByRole('heading', { name: 'Suggested' })).toHaveCount(0);
+  expect(sorts).toBe(1);
+  expect(await settingsOf(page, slug)).toMatchObject({ refusedCategories: ['Medical record'], categories: [...categories, { id: 'drawing', name: 'Drawing', hint: 'Shows how something is built or laid out.' }] });
+
+  // Saved also when the sorting is not to be had.
+  await page.route('**/api/sort', (route) => route.fulfill({ status: 503, json: { error: 'unavailable' } }));
+  const dialogs = page.getByRole('dialog', { name: 'Edit category' });
+  await part.getByRole('button', { name: 'Edit Drawing' }).click();
+  await dialogs.getByRole('textbox', { name: 'Name' }).fill('Plan');
+  await dialogs.getByRole('button', { name: 'Save' }).click();
+  await expect(part.getByRole('status')).toHaveText('Saved, but the documents here could not be sorted now. Try again below.');
+  await expect(part.getByRole('button', { name: 'Edit Plan' })).toBeVisible();
 });
 
 test('views are made and changed, and the space can open as one', async ({ page }) => {

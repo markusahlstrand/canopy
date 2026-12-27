@@ -115,6 +115,10 @@ async function world() {
       const bytes = await host.attachments(principalId.parse(principal), t, scopeId.parse(scope));
       return (await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
     },
+    read: async (attachment, max) => {
+      const opened = await (await host.attachments(principalId.parse(principal), t, scopeId.parse(scope))).open(attachment);
+      return opened && opened.body.byteLength <= max ? opened.body : null;
+    },
     afterWrite,
   });
   const links = linkDb();
@@ -450,5 +454,123 @@ describe('the upload-link store', () => {
     // Once they have all expired, they are pruned on the next mint.
     expect(createUploadLink(sql, link({ tokenHash: 'later', now: TTL + 2 }))).toMatchObject({ ok: true });
     expect([...sql.exec('SELECT token_hash FROM canopy_upload_links ORDER BY token_hash')]).toEqual([{ token_hash: 'later' }]);
+  });
+});
+
+describe('drive_read-text and drive_save-text', () => {
+  const NOTE = '# House\r\n\r\n- Office Left Blind\r\n- Kitchen Lamp\r\n\r\nSist ändrat i går. 🏠\r\n';
+  async function note(slug = 'files', name = 'House.md') {
+    const w = await world();
+    const { value } = await w.tool('ada', 'drive_upload-file', { space: slug, folderId: ROOT_FOLDER_ID, name, contentBase64: b64(new TextEncoder().encode(NOTE)) });
+    const fileId = value.file.id as string;
+    w.afterWrite.mockClear();
+    const read = async (sub = 'ada', more: object = {}) => w.tool(sub, 'drive_read-text', { space: slug, fileId, ...more });
+    const save = async (change: object, sub = 'ada') => w.tool(sub, 'drive_save-text', { space: slug, fileId, ...change });
+    return { ...w, fileId, read, save };
+  }
+
+  it('gives a text file as it is, and saves a change to a part of it as a new version', async () => {
+    const w = await note();
+    const before = await w.read();
+    expect(before.value).toMatchObject({ name: 'House.md', text: NOTE, exact: true, canSave: true, next: null, chars: NOTE.length });
+    const saved = await w.save({ expectedVersion: before.value.versionId, edits: [
+      { find: '- Kitchen Lamp', replace: '- Kitchen Lamp\r\n- Pool Pump ($&)' },
+      { find: 'i går', replace: 'i dag' },
+    ] });
+    expect(saved.value).toMatchObject({ saved: true, versionId: expect.any(String) });
+    expect(saved.value.versionId).not.toBe(before.value.versionId);
+    const after = await w.read();
+    expect(after.value).toMatchObject({ versionId: saved.value.versionId, text: NOTE.replace('- Kitchen Lamp', () => '- Kitchen Lamp\r\n- Pool Pump ($&)').replace('i går', 'i dag') });
+    // The same document, its earlier version kept, and read for search and flows like any save.
+    expect(await w.versions('files', w.fileId)).toBe(2);
+    expect(w.afterWrite).toHaveBeenCalledTimes(1);
+    // On top of the version it answered, without reading again.
+    expect((await w.save({ expectedVersion: saved.value.versionId, text: 'All new\n' })).value.saved).toBe(true);
+    expect((await w.read()).value.text).toBe('All new\n');
+  });
+
+  it('saves nothing over what somebody else has written since', async () => {
+    const w = await note();
+    const { versionId } = (await w.read()).value;
+    await w.save({ expectedVersion: versionId, text: 'Theirs' }, 'eve');
+    const late = await w.save({ expectedVersion: versionId, text: 'Mine' });
+    expect(late.isError).toBe(true);
+    expect(late.text).toContain('has changed since');
+    expect((await w.read()).value.text).toBe('Theirs');
+  });
+
+  it('refuses a change that does not say exactly where, and writes nothing', async () => {
+    const w = await note();
+    const expectedVersion = (await w.read()).value.versionId;
+    for (const [change, says] of [
+      [{ edits: [{ find: 'Garage', replace: 'x' }] }, 'not in the document'],
+      [{ edits: [{ find: 'House', replace: 'Home' }, { find: '- ', replace: '* ' }] }, 'Edit 2: the text to find is in the document more than once'],
+      [{}, 'either `edits` or the whole `text`'],
+      [{ text: 'a', edits: [{ find: 'House', replace: 'Home' }] }, 'either `edits` or the whole `text`'],
+    ] as const) {
+      const refused = await w.save({ expectedVersion, ...change });
+      expect(refused.isError, says).toBe(true);
+      expect(refused.text).toContain(says);
+    }
+    expect((await w.save({ expectedVersion, edits: [{ find: 'House', replace: 'House' }] })).value).toMatchObject({ saved: false, versionId: expectedVersion });
+    expect(await w.versions('files', w.fileId)).toBe(1);
+  });
+
+  it('lets a viewer read and not save, and a stranger neither', async () => {
+    const w = await note();
+    const seen = await w.read('vic');
+    expect(seen.value).toMatchObject({ text: NOTE, canSave: false });
+    expect((await w.save({ expectedVersion: seen.value.versionId, text: 'x' }, 'vic')).isError).toBe(true);
+    expect((await w.read('mallory')).isError).toBe(true);
+    expect((await w.save({ expectedVersion: seen.value.versionId, text: 'x' }, 'mallory')).isError).toBe(true);
+    expect(await w.versions('files', w.fileId)).toBe(1);
+  });
+
+  it('sends a change on to a connected bucket, and changes nothing where the source takes no new versions', async () => {
+    const w = await note();
+    const ada = await w.as('files');
+    await ada.invoke('drive/record-source', { provider: 'canopy.s3', connectionId: 's', account: 'bucket', folder: '', canUpload: true });
+    const saved = await w.save({ expectedVersion: (await w.read()).value.versionId, edits: [{ find: 'House', replace: 'Home' }] });
+    expect(saved.value).toMatchObject({ saved: true });
+    expect((await ada.invoke<{ send: { state: string } | null }>('drive/file-details', { fileId: w.fileId })).send).toMatchObject({ state: 'sending' });
+
+    const a3 = await note('gestoria', 'Nota.txt');
+    const refused = await a3.save({ expectedVersion: (await a3.read()).value.versionId, text: 'x' });
+    expect(refused.isError).toBe(true);
+    expect(await a3.versions('gestoria', a3.fileId)).toBe(1);
+  });
+
+  it('gives a long text in parts, and never half a character', async () => {
+    const w = await note();
+    const whole: string[] = [];
+    let offset: number | null = 0;
+    while (offset !== null) {
+      const part: { value: { text: string; next: number | null } } = await w.read('ada', { offset, maxChars: 7 });
+      expect(part.value.text.length).toBeGreaterThan(0);
+      expect(encodeURIComponent(part.value.text)).toBeTruthy();
+      whole.push(part.value.text);
+      offset = part.value.next;
+    }
+    expect(whole.join('')).toBe(NOTE);
+    expect((await w.read('ada', { offset: 5, maxChars: 1 })).value.text).toHaveLength(1);
+  });
+
+  it('neither reads nor writes a file locked with a password', async () => {
+    const w = await world();
+    const ada = await w.as('files');
+    const file = await ada.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Diary.locked' });
+    const target = await w.targetAs(w.bound.get(`${w.spaces.files}|ada`)!, w.spaces.files!);
+    const blobRef = await target.store(file.id, 'Diary.locked', 'text/plain', new TextEncoder().encode('{"format":"canopy-locked"}'));
+    const { current_version_id } = await ada.invoke<{ current_version_id: string }>('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef } });
+    expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: file.id })).text).toContain('locked with a password');
+    expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: file.id, expectedVersion: current_version_id, text: 'open' })).text).toContain('locked with a password');
+  });
+
+  it('says so where a file has no text to read or change', async () => {
+    const w = await world();
+    const { value } = await w.tool('ada', 'drive_upload-file', { space: 'files', folderId: ROOT_FOLDER_ID, name: 'Scan.pdf', contentBase64: b64(PDF) });
+    expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: value.file.id })).text).toContain('No text has been read');
+    expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: value.file.id, expectedVersion: value.file.currentVersionId, text: 'x' })).isError).toBe(true);
+    expect(await w.versions('files', value.file.id)).toBe(1);
   });
 });

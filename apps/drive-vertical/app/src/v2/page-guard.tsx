@@ -5,7 +5,7 @@ import { isMissing, recover, reload, type Found } from '../updated';
 type Props = {
   children: ReactNode;
   /** What failed, in the words shown. */
-  what?: 'page' | 'document' | 'assistant';
+  what?: 'page' | 'document' | 'task' | 'assistant';
   /** May reload by itself for a new version. Off where a reload would lose the person's place. */
   auto?: boolean;
   /** False while kept out of sight: a hidden page reloads nothing. */

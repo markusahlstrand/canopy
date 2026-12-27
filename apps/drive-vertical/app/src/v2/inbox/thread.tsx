@@ -3,6 +3,7 @@ import type { DriveClient } from '../api.generated';
 import { reads, type Space, useRead } from '../data';
 import { Loading, ReadError, SidePanel } from '../ui';
 import { when } from './inbox-state';
+import { Picture } from './picture';
 import './style.css';
 
 export type Thread = Awaited<ReturnType<DriveClient['getMessageThread']>>;
@@ -14,7 +15,9 @@ export function Whereabouts({ thread: t }: { thread: Thread }) {
     <p>
       <small>
         {t.channel.visibility !== 'public' && <Lock size={12} aria-label="Private" />}
-        {t.channel.name ?? '(removed)'} · {KIND[t.kind] ?? t.kind}
+        {t.channel.name ?? '(removed)'}
+        {/* An article is no conversation. */}
+        {!(t.kind === 'thread' && t.title) && ' · ' + (KIND[t.kind] ?? t.kind)}
         {t.state && ' · ' + t.state}
         {t.url && (
           <>
@@ -31,6 +34,7 @@ export function Whereabouts({ thread: t }: { thread: Thread }) {
 export function Messages({ thread: t }: { thread: Thread }) {
   return (
     <>
+      <Picture of={t.image} />
       {t.messages_in_order.map((m) => (
         <article key={m.id} className={m.from_receiver ? 'mine' : undefined}>
           <header>
