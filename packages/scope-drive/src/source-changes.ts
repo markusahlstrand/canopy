@@ -413,20 +413,29 @@ export function makeAtSource(ctx: OperationContext, source: DriveSource, folderI
 }
 
 /**
- * Rename, move or delete (`to: null`) a folder the source has never had, with the folders in it.
- *
- * The source may be about to have it: it was asked for it. A request that still waits is withdrawn,
- * and a late delivery finds that and makes nothing. One that is at it right now can't be called back,
- * so the person is asked to wait the moment it takes. The same goes for a file on its way into it
- * (`askForChange`); one that failed to get there is asked for again, at the new place.
+ * Take back what asks the source to have these folders, before something else is done with `folder`.
+ * A request that still waits is withdrawn, and a late delivery finds that and makes nothing. One that
+ * is at it right now can't be called back, so the person is asked to wait the moment it takes.
  */
-function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, to: { parent: Folder; name: string } | null) {
-  const ids = ctx.sql.query<{ id: string }>(`SELECT d.id FROM drive_folders d WHERE ${WITHIN}`, within(folder.path)).map((row) => row.id);
+function withdrawMaking(ctx: OperationContext, folder: Folder, ids: string[]): Asked[] {
   const asked = changes(ctx).filter((change) => isMarker(change) && ids.includes(change.entityId!));
   if (asked.some((change) => isSending(ctx, change) && isTrying(ctx, change))) {
     throw substratError('conflict', `'${folder.name}' is being made on the storage right now. Try again in a moment.`);
   }
   for (const change of asked) forget(ctx, change.id);
+  return asked;
+}
+
+/**
+ * Rename, move or delete (`to: null`) a folder the source has never had, with the folders in it.
+ *
+ * The source may be about to have it: it was asked for it, which is taken back (`withdrawMaking`).
+ * The same goes for a file on its way into it (`askForChange`); one that failed to get there is asked
+ * for again, at the new place.
+ */
+function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, to: { parent: Folder; name: string } | null) {
+  const ids = ctx.sql.query<{ id: string }>(`SELECT d.id FROM drive_folders d WHERE ${WITHIN}`, within(folder.path)).map((row) => row.id);
+  const asked = withdrawMaking(ctx, folder, ids);
   // A folder the source once had, by the old name: were it to come back there, it is not this one.
   for (const id of ids) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND status = 'removed' AND entity_id = ?", [id]);
   if (!to) {
@@ -573,6 +582,8 @@ export function keptHere(ctx: OperationContext, folderId: string): string | null
   // One the storage still has is deleted there first, as any other.
   if (!kept || !folder || !isOnlyHere(ctx, folder.path)) return null;
   const parent = folder.parent_id;
+  // It holds no folders (`keptFor`), so only it can be on its way there, as after a rename.
+  withdrawMaking(ctx, folder, [folderId]);
   for (const change of changes(ctx)) if (change.kind === 'folder' && change.entityId === folderId && !isSending(ctx, change)) forget(ctx, change.id);
   tell(ctx, parent);
   return kept;

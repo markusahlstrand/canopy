@@ -447,6 +447,44 @@ describe('deleting a folder only the space’s owners see', () => {
     await w.unseen();
   });
 
+  /** `Bank`, kept for a deleted file, and renamed: the storage is asked to have it by its new name. */
+  const renamed = async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'c.txt': 'c' }, 'Bank');
+    w.s3.objects.delete('Bank/a.txt');
+    await w.settle();
+    await w.invoke('rename-folder', { folderId: w.id, name: 'Vault' });
+    expect(await w.changes()).toMatchObject([{ op: 'create-folder', state: 'sending', entityId: w.id }]);
+    return { ...w, again: () => w.invoke('delete-folder', { folderId: w.id }) };
+  };
+  const stays = expect.stringContaining('the trash still holds files from it');
+
+  it('withdraws what still asks the storage to have it, so that a late delivery makes nothing', async () => {
+    const w = await renamed();
+    expect(await w.again()).toEqual({ id: w.id, kept: stays });
+    expect(await w.changes()).toEqual([]);
+    await w.settle();
+    // Still only here: the answer is the same, and not a delete to send.
+    expect(await w.again()).toEqual({ id: w.id, kept: stays });
+    expect(await w.paths()).toEqual(['Vault/', 'c.txt']);
+    await w.unseen();
+  });
+
+  it('waits while the storage is making it right then, and goes through after', async () => {
+    const w = await renamed(), real = w.s3.fetch;
+    let refused: unknown;
+    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => {
+      if (init?.method === 'HEAD') { Object.assign(w.ctx, { fetch: real }); refused = await w.again().catch((e: Error) => e.message); }
+      return real(url, init);
+    } });
+    await w.deliver();
+    expect(refused).toBe("'Vault' is being made on the storage right now. Try again in a moment.");
+    // The storage has it now, so it is deleted there first.
+    expect((await w.again()).change).toMatchObject({ op: 'delete', state: 'sending' });
+    await w.deliver();
+    expect(await w.again()).toEqual({ id: w.id, kept: stays });
+    expect(await w.changes()).toEqual([]);
+  });
+
   it('with copies of some only, says the trash holds those', async () => {
     const w = await bank({ 'Bank/a.txt': 'a', 'Bank/Deep/b.txt': 'b', 'c.txt': 'c' }, 'Bank', ['Bank/Deep']);
     const b = (await w.file('b.txt', 'Bank/Deep')).id;
