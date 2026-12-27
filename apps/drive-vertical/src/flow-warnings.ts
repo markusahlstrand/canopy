@@ -63,8 +63,11 @@ export function copiesFrom(graph: FlowGraph, from: Place, folders: readonly Flow
   return graph.nodes.filter((n): n is Extract<FlowNode, { type: 'copy' }> => n.type === 'copy' && reached.has(n.id));
 }
 
-/** One warning for each folder only owners see and each place its documents' copies more people could open. */
-export async function copyWarnings(graph: FlowGraph, bySlug: ReadonlyMap<string, FlowSite>, folders: readonly FlowFolder[]): Promise<string[]> {
+/**
+ * One warning for each folder only owners see and each place its documents' copies more people could open.
+ * `folders`: where those checked by id are, and `lookAgain` asks that anew.
+ */
+export async function copyWarnings(graph: FlowGraph, bySlug: ReadonlyMap<string, FlowSite>, folders: readonly FlowFolder[], lookAgain: () => Promise<FlowFolder[]>): Promise<string[]> {
   const asked = new Map<string, Promise<Restricted[]>>();
   const restrictedIn = (slug: string) => {
     let folders = asked.get(slug);
@@ -75,9 +78,15 @@ export async function copyWarnings(graph: FlowGraph, bySlug: ReadonlyMap<string,
     return folders;
   };
   const warnings = new Set<string>();
-  for (const slug of new Set(triggerOf(graph).spaces)) {
+  const watched = [...new Set(triggerOf(graph).spaces)];
+  const found = await Promise.all(watched.map(restrictedIn));
+  // Paths read at two moments can't be compared if a folder was renamed or moved in between. One
+  // still where it was after the restricted ones were read was there then; any other could be anywhere.
+  const now = folders.length && found.some((f) => f.length) ? await lookAgain() : [];
+  const settled = folders.filter((f) => f.state === 'found' && now.some((n) => n.space === f.space && n.folderId === f.folderId && n.state === 'found' && n.path === f.path));
+  for (const slug of watched) {
     for (const from of await restrictedIn(slug)) {
-      for (const step of copiesFrom(graph, { space: slug, path: from.path }, folders)) {
+      for (const step of copiesFrom(graph, { space: slug, path: from.path }, settled)) {
         const target = bySlug.get(step.space)!;
         // Categories named by path are made from the top of the space.
         const targets = [step.folderId, ...step.alsoIn, ...(step.alsoInPaths?.some((t) => t.trim()) ? ['root'] : [])];

@@ -202,6 +202,20 @@ describe('warning that a copy reaches more people', () => {
     expect([reaches('yes', 'Finance/Payroll', { space: 'a3docs' }), reaches('no', 'Finance/Payroll', { space: 'a3docs' })]).toEqual([false, true]);
   });
 
+  it('warns when a folder is renamed while it looks', async () => {
+    const g = graph({ nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'in-folder', space: 'bank', folderId: 'y2026', below: true } }, graph().nodes[1]!],
+      edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'yes' }] });
+    // Payroll is called Wages by the time the restricted folders are read, after its subfolder was looked up.
+    let top = 'Payroll';
+    const a = app({ bank: {
+      'drive/restricted-folders': () => { top = 'Wages'; return { folders: [{ ...payroll, path: top }] }; },
+      'drive/get-folder': () => ({ id: 'y2026', path: `${top}/2026`, canWrite: true }),
+    } });
+    const res = await a.call('PUT', '/api/flows', { name: 'x', enabled: true, graph: g });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as FlowSaved).warnings).toHaveLength(1);
+  });
+
   it('warns of a flow kept with a check whose folder is gone', async () => {
     const g = graph({ nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'in-folder', space: 'bank', folderId: 'gone', below: true } }, graph().nodes[1]!],
       edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'yes' }] });
