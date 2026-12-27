@@ -1253,8 +1253,12 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     mcp: { description: 'Delete a folder with all in it. ' + PERSON_DELETES },
     permission: { key: 'drive:write', entity: 'folder', idFrom: 'folderId' },
     input: z.object({ folderId: z.string(), ...confirmed, ...seen }),
-    /** No `change`: the storage never had it, so it is gone already. */
-    output: z.object({ id: z.string(), change: sourceChange.optional() }),
+    /**
+     * No `change`: the storage never had it, so it is gone already. `kept`: the storage has not got it
+     * either, but it stays for files deleted from it, and this says why. Only for a folder just the
+     * space's owners see, so only to those who may see it.
+     */
+    output: z.object({ id: z.string(), change: sourceChange.optional(), kept: z.string().optional() }),
     http: { method: 'DELETE', path: '/folders/{folderId}' },
     emits: { entity: 'folder', entityIdFrom: 'id', type: 'drive.folder-checked', schemaVersion: 1, piiClass: 'none', payload: ['id'] },
   },

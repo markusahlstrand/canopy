@@ -223,6 +223,9 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
   /** Make a folder one only the space's owners see: nobody can through the drive yet. */
   const restrict = (folderId: string) => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s)
     .prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(folderId);
-  return { raw, restrict, forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, asks, count, person, dispatch, target, store, between };
+  /** Read the space's own database, for what no operation shows. */
+  const rows = <T>(sql: string, values: string[] = []) => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s)
+    .prepare(sql).all(...values) as T[];
+  return { raw, rows, restrict, forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, asks, count, person, dispatch, target, store, between };
 }
 

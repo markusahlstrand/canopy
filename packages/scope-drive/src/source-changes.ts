@@ -431,11 +431,8 @@ function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, 
   for (const id of ids) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND status = 'removed' AND entity_id = ?", [id]);
   if (!to) {
     removeFolders(ctx, folder.id);
-    if (folderById(ctx, folder.id)) {
-      throw substratError('conflict', holdsTrash(ctx, folder.id)
-        ? `'${folder.name}' holds files in the trash that only those who see this folder may see, so it was not deleted.`
-        : `'${folder.name}' still holds something, so it was not deleted.`);
-    }
+    // One kept for its deleted files is answered by `keptHere` before this; one that holds more is not deleted.
+    if (folderById(ctx, folder.id)) throw substratError('conflict', `'${folder.name}' still holds something, so it was not deleted.`);
     tell(ctx, folder.parent_id);
     return;
   }
@@ -522,7 +519,7 @@ export function recordChange(ctx: OperationContext, id: string, value: unknown) 
     } else if (isMarker(change) || isShown(ctx, change)) forget(ctx, id);
     else {
       keep(ctx, { ...change, state: 'failed', final: true, heard, error: change.op === 'delete'
-        ? `Deleted on the storage. '${change.name}' stays here because it still holds files${change.kind === 'folder' && holdsTrash(ctx, change.entityId!) ? ' in the trash that only those who see this folder may see' : ''}.`
+        ? `Deleted on the storage. ${(change.kind === 'folder' && keptFor(ctx, change.entityId!)) || `'${change.name}' stays here because it still holds files.`}`
         : 'Done on the storage, but not shown here yet. The next sync tries again.' });
     }
   } else return;
@@ -547,9 +544,39 @@ function finish(ctx: OperationContext, change: Asked) {
   ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [change.entityId]);
 }
 
-/** Whether a folder only the space's owners see is kept for what the trash holds from it (`removeFolders`). */
-const holdsTrash = (ctx: OperationContext, folderId: string) => restrictedAbove(ctx, folderRef(folderId)) === folderId
-  && ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state = 'trashed' LIMIT 1", [folderId]).length > 0;
+/**
+ * Why a folder only the space's owners see stays when it holds nothing but deleted files: `removeFolders`
+ * keeps it for them, since anywhere else more people would read them and what is known about them (#514).
+ * Their own copies are in the trash; one with none can't come back, but what Memory, comments and tasks
+ * know of it is kept. Said only to those who see the folder: whoever reads the change, or may delete it.
+ * `null` for any other folder, and for one that holds more than that.
+ */
+export function keptFor(ctx: OperationContext, folderId: string): string | null {
+  const folder = folderById(ctx, folderId);
+  if (!folder || restrictedAbove(ctx, folderRef(folderId)) !== folderId) return null;
+  const more = ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state != 'trashed' UNION ALL SELECT id FROM drive_folders WHERE parent_id = ? UNION ALL SELECT message_id FROM drive_mail_messages WHERE folder_id = ? UNION ALL SELECT folder_id FROM drive_mail_root WHERE folder_id = ? LIMIT 1",
+    [folderId, folderId, folderId, folderId]).length;
+  if (more) return null;
+  // As the trash shows them: in a connected space, only the files Canopy holds a copy of.
+  const copies = ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state = 'trashed' AND current_version_id IS NOT NULL LIMIT 1", [folderId]).length;
+  if (copies) return `'${folder.name}' stays here because the trash still holds files from it, which only those who see this folder may see.`;
+  const known = ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state = 'trashed' LIMIT 1", [folderId]).length;
+  return known ? `'${folder.name}' stays here for files deleted from it: they can't come back, but what Memory, comments and tasks know about them is kept, for those who see this folder only.` : null;
+}
+
+/**
+ * A delete asked again of a folder kept for its deleted files (`keptFor`): nothing to send, and nothing
+ * went wrong. It is answered with the reason, and what an earlier delete left to say about it is over.
+ */
+export function keptHere(ctx: OperationContext, folderId: string): string | null {
+  const kept = keptFor(ctx, folderId), folder = folderById(ctx, folderId);
+  // One the storage still has is deleted there first, as any other.
+  if (!kept || !folder || !isOnlyHere(ctx, folder.path)) return null;
+  const parent = folder.parent_id;
+  for (const change of changes(ctx)) if (change.kind === 'folder' && change.entityId === folderId && !isSending(ctx, change)) forget(ctx, change.id);
+  tell(ctx, parent);
+  return kept;
+}
 
 /**
  * Take a folder deleted at its source off the space, with the folders in it. What the trash keeps
@@ -576,6 +603,8 @@ function removeFolders(ctx: OperationContext, folderId: string) {
     }
     const held = ctx.sql.query('SELECT id FROM drive_files WHERE folder_id = ? UNION ALL SELECT id FROM drive_folders WHERE parent_id = ? UNION ALL SELECT message_id FROM drive_mail_messages WHERE folder_id = ? UNION ALL SELECT folder_id FROM drive_mail_root WHERE folder_id = ? LIMIT 1',
       [folder.id, folder.id, folder.id, folder.id]).length;
+    // Kept for deleted files alone (`keptFor`), it is no longer the one the storage had, which is gone.
+    if (held && keptFor(ctx, folder.id)) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND entity_id = ?", [folder.id]);
     if (held) continue;
     ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND entity_id = ?", [folder.id]);
     ctx.sql.exec('DELETE FROM drive_folder_shares WHERE folder_id = ?', [folder.id]);

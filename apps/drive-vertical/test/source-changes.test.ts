@@ -10,7 +10,7 @@ import { world } from './source-world';
 vi.setConfig({ testTimeout: 30_000 });
 
 type World = Awaited<ReturnType<typeof world>>;
-type Answer = { id: string; name: string; change?: SourceChange };
+type Answer = { id: string; name: string; change?: SourceChange; kept?: string };
 
 /** A connected space that has read what is in its bucket. `backup: []` keeps no copies; the default keeps them all. */
 async function space(files: Record<string, string>, backup?: string[]) {
@@ -315,12 +315,12 @@ describe('delete', () => {
 });
 
 describe('deleting a folder only the space’s owners see', () => {
-  /** `Bank` is one; the editor has no "Can see" there, the friend has. */
-  async function bank(files: Record<string, string>, restricted: string) {
-    const w = await space(files);
+  /** `Bank` is one; the editor and the member have no "Can see" there, the friend has. `backup: []` keeps no copies. */
+  async function bank(files: Record<string, string>, restricted: string, backup?: string[]) {
+    const w = await space(files, backup);
     const id = await w.folderAt(restricted);
     w.restrict(id);
-    const editor = await w.person('editor'), friend = await w.person('member');
+    const editor = await w.person('editor'), friend = await w.person('member'), member = await w.person('member');
     await w.invoke('share-folder', { folderId: id, principal: friend.id, permission: DRIVE_PERM.readRestricted });
     const entries = async (who: { scope: typeof w.scope }) => (await who.scope.invoke<{ entries: { id: string; folder_id: string; current_version_id: string }[] }>('drive/list-trash', {})).entries;
     const trashOf = async (who: { scope: typeof w.scope }) => (await entries(who)).map((f) => f.id).sort();
@@ -329,6 +329,7 @@ describe('deleting a folder only the space’s owners see', () => {
       expect(await trashOf(w)).toEqual([...ids].sort());
       expect(await trashOf(friend)).toEqual([...ids].sort());
       expect(await trashOf(editor)).toEqual([]);
+      expect(await trashOf(member)).toEqual([]);
       // The copy itself, which whoever sees a file in the trash can take out.
       for (const file of await entries(w)) {
         const copy = { fileId: file.id, versionId: file.current_version_id };
@@ -336,7 +337,16 @@ describe('deleting a folder only the space’s owners see', () => {
         await expect(editor.scope.invoke('drive/get-version', copy)).rejects.toThrow('drive:read');
       }
     };
-    return { ...w, id, editor, friend, entries, trashOf, kept };
+    /** Nothing of `Bank` reaches those without "Can see": not the folder, its changes, its trash or why it stays. */
+    const unseen = async () => {
+      for (const who of [editor, member]) {
+        expect(await trashOf(who)).toEqual([]);
+        expect((await who.scope.invoke<{ changes: unknown[] }>('drive/source-changes', {})).changes).toEqual([]);
+        expect((await who.scope.invoke<{ entries: { id: string }[] }>('drive/list-folders', { folderId: ROOT_FOLDER_ID })).entries.map((f) => f.id)).not.toContain(id);
+        await expect(who.scope.invoke('drive/delete-folder', { folderId: id, confirm: DELETE_CONFIRMED })).rejects.toThrow(/drive:write|folder not found/);
+      }
+    };
+    return { ...w, id, editor, friend, member, entries, trashOf, kept, unseen };
   }
 
   it('keeps its files in the trash for those who saw them only, and so does putting one back', async () => {
@@ -352,7 +362,7 @@ describe('deleting a folder only the space’s owners see', () => {
     await w.kept([a, b, old]);
     // The folder stays to hold them, and says why.
     expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
-    expect(await w.changes()).toMatchObject([{ op: 'delete', state: 'failed', error: expect.stringContaining('files in the trash') }]);
+    expect(await w.changes()).toMatchObject([{ op: 'delete', state: 'failed', error: expect.stringContaining('the trash still holds files from it') }]);
     await w.settle();
     await w.kept([a, b, old]);
 
@@ -397,17 +407,67 @@ describe('deleting a folder only the space’s owners see', () => {
     w.s3.objects.delete('Bank/a.txt');
     await w.settle();
     await w.kept([a]);
-    await expect(w.invoke('delete-folder', { folderId: w.id })).rejects.toThrow('files in the trash');
+    // Not a fault: done, with why it stays, and nothing left on its way or failed.
+    expect(await w.invoke('delete-folder', { folderId: w.id })).toEqual({ id: w.id, kept: expect.stringContaining('the trash still holds files from it') });
+    expect(await w.changes()).toEqual([]);
     await w.kept([a]);
     expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    await w.unseen();
   });
 
-  it('takes it off when nothing is left in it', async () => {
-    const w = await bank({ 'Bank/': '', 'c.txt': 'c' }, 'Bank');
+  it('stays in a space that keeps no copies, for what is known about its files, and says so without the trash', async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'Bank/Deep/b.txt': 'b', 'c.txt': 'c' }, 'Bank', []);
+    const [a, b] = [(await w.file('a.txt', 'Bank')).id, (await w.file('b.txt', 'Bank/Deep')).id] as const;
+    await w.invoke('add-comment', { fileId: a, body: 'paid' });
+    await w.invoke('delete-folder', { folderId: w.id });
+    await w.deliver();
+    expect(w.keys()).toEqual(['c.txt']);
+    // Nothing is in the trash: Canopy held no copy. The files stay in the folder, so nothing of them goes up.
+    for (const who of [w, w.friend, w.editor, w.member]) expect(await w.trashOf(who)).toEqual([]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    const rows = (folder: string) => w.rows<{ id: string }>('SELECT id FROM drive_files WHERE folder_id = ? ORDER BY id', [folder]).map((r) => r.id);
+    expect(rows(w.id)).toEqual([a, b].sort());
+    const [change] = await w.changes();
+    expect(change).toMatchObject({ op: 'delete', state: 'failed', error: expect.stringContaining('what Memory, comments and tasks know about them is kept') });
+    expect(change!.error).not.toContain('trash');
+    expect(await w.friend.scope.invoke('drive/source-changes', {})).toEqual({ changes: [change] });
+    await w.unseen();
+
+    // Asked again: the same reason, as an answer, and what the first delete left to say is over.
+    const again = await w.invoke('delete-folder', { folderId: w.id });
+    expect(again).toEqual({ id: w.id, kept: expect.stringContaining('what Memory, comments and tasks know about them is kept') });
+    expect(again.kept).not.toContain('trash');
+    expect(await w.changes()).toEqual([]);
+    await w.settle();
+    expect(await w.changes()).toEqual([]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    expect(rows(w.id)).toEqual([a, b].sort());
+    // What is known about them is kept, with them, in the folder.
+    expect(w.rows<{ body: string }>('SELECT body FROM drive_file_comments WHERE file_id = ?', [a]).map((c) => c.body)).toEqual(['paid']);
+    await w.unseen();
+  });
+
+  it('with copies of some only, says the trash holds those', async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'Bank/Deep/b.txt': 'b', 'c.txt': 'c' }, 'Bank', ['Bank/Deep']);
+    const b = (await w.file('b.txt', 'Bank/Deep')).id;
+    await w.invoke('delete-folder', { folderId: w.id });
+    await w.deliver();
+    await w.kept([b]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    expect(await w.changes()).toMatchObject([{ error: expect.stringContaining('the trash still holds files from it') }]);
+    expect(await w.invoke('delete-folder', { folderId: w.id })).toEqual({ id: w.id, kept: expect.stringContaining('the trash still holds files from it') });
+    expect(await w.changes()).toEqual([]);
+    await w.unseen();
+  });
+
+  it.each([['keeps copies', undefined], ['keeps none', []]] as const)('takes it off when nothing is left in it, in a space that %s', async (_, backup) => {
+    const w = await bank({ 'Bank/': '', 'c.txt': 'c' }, 'Bank', backup ? [...backup] : undefined);
     await w.invoke('delete-folder', { folderId: w.id });
     await w.deliver();
     expect(await w.changes()).toEqual([]);
     expect(await w.paths()).toEqual(['c.txt']);
+    expect(await w.friend.scope.invoke('drive/source-changes', {})).toEqual({ changes: [] });
+    await w.unseen();
   });
 });
 

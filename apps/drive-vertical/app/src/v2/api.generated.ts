@@ -537,7 +537,7 @@ export interface DriveClient {
    *
    * `DELETE /folders/{folderId}` — `drive/delete-folder`
    */
-  deleteFolder(input: { folderId: string; confirm?: "delete-for-good"; seen?: string }): Promise<{ id: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean; made: boolean; undo: boolean | null } }>;
+  deleteFolder(input: { folderId: string; confirm?: "delete-for-good"; seen?: string }): Promise<{ id: string; change?: { id: string; op: "create-folder" | "rename" | "move" | "delete"; kind: "file" | "folder"; entityId: string | null; parentId: string; toParentId: string | null; name: string; newName: string | null; at: string; state: "sending" | "failed"; error: string | null; taken: boolean; canRetry: boolean; waiting: boolean; made: boolean; undo: boolean | null }; kept?: string }>;
 
   /**
    * Remove a project, keeping its tasks, list and folder

@@ -9,7 +9,7 @@ import { modelUsageHandlers } from './model-usage.js';
 import { automationHandlers, queueArrival, readCategory, readOrigin } from './automation.js';
 import { cannot, connectorOf, sourceAbilities } from './connector-declaration.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow } from './folders.js';
-import { askForArrived, askForChange, changeById, folderContents, listChanges, readChange, makeAtSource, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, startChange, takeChange, trashHere, uploadFailed } from './source-changes.js';
+import { askForArrived, askForChange, changeById, folderContents, keptHere, listChanges, readChange, makeAtSource, recordChange, refuseUnconfirmed, refuseWhileChanging, SOURCE_CHANGE_PREFIX, startChange, takeChange, trashHere, uploadFailed } from './source-changes.js';
 import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
@@ -76,7 +76,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { driveOperations, installedPluginManifest, MAX_VIEWER_BYTES, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
+import { DELETE_CONFIRMED, driveOperations, installedPluginManifest, MAX_VIEWER_BYTES, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
 
@@ -1296,6 +1296,9 @@ const operations = {
     if (hiddenWithin(await hiddenFolders(ctx), folder.path)) throw substratError('forbidden', 'Only the space\'s owners can delete this folder.');
     const source = sourceOf(ctx);
     if (!source) throw substratError('conflict', 'this space is not connected to a source: move the files in the folder to the trash instead');
+    // Gone from the storage already, and kept here for its deleted files only: said as it is, not as a fault.
+    const kept = input.confirm === DELETE_CONFIRMED ? keptHere(ctx, folder.id) : null;
+    if (kept) return { id: folder.id, kept };
     const change = askForChange(ctx, source, { op: 'delete', kind: 'folder', id: folder.id, confirm: input.confirm, seen: input.seen });
     return { id: folder.id, ...(change ? { change } : {}) };
   },
