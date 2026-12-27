@@ -256,7 +256,7 @@ export function mountFlows<E extends Env>(app: Hono<E>, resolve: (c: Context<E>)
     const scopes: FlowScopes = { watch: watch.map((s) => bySlug.get(s)!.scopeId), write: write.map((s) => bySlug.get(s)!.scopeId) };
     // Worked out before anything is saved: failing here leaves no flow saved without its warning.
     // One saved switched off copies nothing; switching it on is a save too, and says it then.
-    const warnings = input.enabled ? await copyWarnings(input.graph, bySlug) : [];
+    const warnings = input.enabled ? await copyWarnings(input.graph, bySlug, folders) : [];
     const saved = await access.store.save({
       id: input.id ?? access.newId(), name: input.name, enabled: input.enabled, graph: input.graph,
       author: access.author, authorSub: access.sub, scopes, now: access.now(),

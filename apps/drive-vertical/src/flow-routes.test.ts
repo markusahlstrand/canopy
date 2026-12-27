@@ -112,7 +112,7 @@ describe('saving a flow', () => {
 describe('warning that a copy reaches more people', () => {
   const payroll = { id: 'payroll', path: 'Payroll', people: ['dana'] };
   type Restricted = typeof payroll;
-  const FOLDERS: Record<string, string> = { root: '', payroll: 'Payroll', y2026: 'Payroll/2026', open: 'Open', board: 'Board' };
+  const FOLDERS: Record<string, string> = { root: '', payroll: 'Payroll', y2026: 'Payroll/2026', open: 'Open', board: 'Board', finance: 'Finance' };
   const save = async (over: { condition?: unknown; space?: string; folderId?: string; restricted?: Restricted[]; enabled?: boolean } = {}) => {
     const a = app({ bank: {
       'drive/restricted-folders': { folders: over.restricted ?? [payroll] },
@@ -156,24 +156,69 @@ describe('warning that a copy reaches more people', () => {
       expect(await folder(op, path), `${op} ${path}`).toHaveLength(1);
     }
     expect(await save({ condition: { field: 'name', op: 'contains', value: 'x' } })).toHaveLength(1);
-    // A condition this does not know, as one matching a folder by its id: maybe, so it warns.
-    const unknown = { ...graph(), nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'folder', op: 'in', folderId: 'f' } }, graph().nodes[1]!],
+    // A condition this does not know: maybe, so it warns.
+    const unknown = { ...graph(), nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'later', folderId: 'f' } }, graph().nodes[1]!],
       edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'yes' }] } as unknown as FlowGraph;
-    expect(copiesFrom(unknown, 'Payroll').map((n) => n.id)).toEqual(['copy']);
+    expect(copiesFrom(unknown, { space: 'bank', path: 'Payroll' }, []).map((n) => n.id)).toEqual(['copy']);
   });
 
   it('follows the No exit of a check on the folder', () => {
     const no = (path: string) => copiesFrom({ ...graph(), nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'folder', op: 'under', path } }, graph().nodes[1]!],
-      edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'no' }] }, 'Payroll').length;
+      edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'no' }] }, { space: 'bank', path: 'Payroll' }, []).length;
     expect(no('Payroll')).toBe(0);
     expect(no('Payroll/2026')).toBe(1);
     expect(no('Open')).toBe(1);
+  });
+
+  it('looks at a folder checked by id as at one checked by path', async () => {
+    const byId = (folderId: string, below = true) => save({ condition: { field: 'in-folder', space: 'bank', folderId, below } });
+    for (const [id, below, warned] of [
+      ['payroll', true, 1], ['payroll', false, 1], ['y2026', true, 1], ['y2026', false, 1],
+      // `finance` holds Payroll here: only a check on everything below it lets those documents through.
+      ['finance', true, 1], ['finance', false, 0], ['open', true, 0], ['open', false, 0],
+    ] as const) {
+      const restricted = id === 'finance' ? [{ ...payroll, path: 'Finance/Payroll' }] : undefined;
+      const got = restricted ? await save({ restricted, condition: { field: 'in-folder', space: 'bank', folderId: id, below } }) : await byId(id, below);
+      expect(got, `${id} ${below}`).toHaveLength(warned);
+    }
+  });
+
+  it('follows both exits of a check by id, and warns when its folder cannot be found', () => {
+    const from = { space: 'bank', path: 'Finance/Payroll' };
+    const reaches = (branch: 'yes' | 'no', found: string | null, over: { below?: boolean; space?: string } = {}) => {
+      const space = over.space ?? 'bank';
+      const g: FlowGraph = { ...graph(), nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'in-folder', space, folderId: 'f', below: over.below ?? true } }, graph().nodes[1]!],
+        edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch }] };
+      return copiesFrom(g, from, [found === null ? { space, folderId: 'f', state: 'missing' } : { space, folderId: 'f', state: 'found', path: found }]).length === 1;
+    };
+    // [where the folder is, only directly in it, Yes, No]
+    for (const [path, below, yes, no] of [
+      ['Finance/Payroll', true, true, false], ['Finance', true, true, false], ['Finance/Payroll/2026', true, true, true], ['Open', true, false, true],
+      ['Finance/Payroll', false, true, true], ['Finance', false, false, true], [null, true, true, true],
+    ] as const) {
+      expect([reaches('yes', path, { below }), reaches('no', path, { below })], `${path} ${below}`).toEqual([yes, no]);
+    }
+    // A folder of another space holds none of this one's documents, whatever its path.
+    expect([reaches('yes', 'Finance/Payroll', { space: 'a3docs' }), reaches('no', 'Finance/Payroll', { space: 'a3docs' })]).toEqual([false, true]);
+  });
+
+  it('warns of a flow kept with a check whose folder is gone', async () => {
+    const g = graph({ nodes: [graph().nodes[0]!, { id: 'c', type: 'check', condition: { field: 'in-folder', space: 'bank', folderId: 'gone', below: true } }, graph().nodes[1]!],
+      edges: [{ from: 't', to: 'c', branch: 'next' }, { from: 'c', to: 'copy', branch: 'yes' }] });
+    const a = app({ flows: [stored('mine', { watch: ['s-bank'], write: ['s-a3'] }, { graph: g })], bank: {
+      'drive/restricted-folders': { folders: [payroll] },
+      'drive/get-folder': () => { throw substratError('not_found', 'folder not found'); },
+    } });
+    const res = await a.call('PUT', '/api/flows', { id: 'mine', name: 'x', enabled: true, graph: g });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as FlowSaved).warnings).toHaveLength(1);
   });
 
   it('saves nothing when it cannot find out', async () => {
     const a = app({ bank: { 'drive/restricted-folders': () => { throw new Error('down'); } } });
     expect((await a.call('PUT', '/api/flows', { name: 'x', enabled: true, graph: graph() })).status).toBe(500);
     expect(a.store.save).not.toHaveBeenCalled();
+  });
 });
 
 describe('a check that looks for a folder by id', () => {

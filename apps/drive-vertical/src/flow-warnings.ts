@@ -4,28 +4,40 @@
  * refusal. The flow acts as its author, who may see those documents and may copy them by hand.
  *
  * Which documents a copy step gets is decided per document when the flow runs, so this asks
- * whether one from such a folder COULD reach it. Only a check on the folder's path can rule that
- * out. Every other check counts as going either way, one this file does not know included, so a
+ * whether one from such a folder COULD reach it. Only a check on the folder, by path or by id, can
+ * rule that out. Every other check counts as going either way, one this file does not know included, so a
  * new kind of condition gives a warning too many rather than one too few.
  */
-import { triggerOf, type FlowGraph, type FlowNode } from '@canopy/scope-drive/spec/model';
+import { triggerOf, type FlowCondition, type FlowGraph, type FlowNode } from '@canopy/scope-drive/spec/model';
+import type { FlowFolder } from './flow-contract.js';
 import type { FlowSite } from './flow-routes.js';
 
 interface Restricted { id: string; path: string; people: string[] }
+/** A folder, in the space with this slug. */
+interface Place { space: string; path: string }
 type Exits = { yes: boolean; no: boolean };
 const EITHER: Exits = { yes: true, no: true };
 
 const within = (path: string, folder: string) => path === folder || path.startsWith(`${folder}/`);
 
-/** How a check can answer for a document somewhere at or below `folder`. */
-function exitsFor(condition: { field: string; op?: string; path?: string }, folder: string): Exits {
-  const { field, op, path } = condition;
-  if (field !== 'folder' || path === undefined) return EITHER;
-  if (op === 'is') return { yes: within(path, folder), no: true };
-  if (op === 'under') {
-    if (path === '' || within(folder, path)) return { yes: true, no: false };
-    return { yes: within(path, folder), no: true };
+/** How "in `path`, or directly in it only" can answer for a document somewhere at or below `folder`. */
+function exitsIn(path: string, below: boolean, folder: string): Exits {
+  if (below && (path === '' || within(folder, path))) return { yes: true, no: false };
+  return { yes: within(path, folder), no: true };
+}
+
+/** How a check can answer for a document somewhere at or below `from`. `folders`: where those checked by id are. */
+function exitsFor(condition: FlowCondition, from: Place, folders: readonly FlowFolder[]): Exits {
+  if (condition.field === 'in-folder') {
+    // A folder's id is in one space only: no document of another is in it.
+    if (condition.space !== from.space) return { yes: false, no: true };
+    const at = folders.find((f) => f.space === condition.space && f.folderId === condition.folderId);
+    // Not found: it matches nothing now, but may only be out of reach just now.
+    return at?.state === 'found' ? exitsIn(at.path, condition.below, from.path) : EITHER;
   }
+  if (condition.field !== 'folder') return EITHER;
+  const { op, path } = condition, folder = from.path;
+  if (op === 'is' || op === 'under') return exitsIn(path, op === 'under', folder);
   if (op === 'matches') {
     const want = path.split('/').filter(Boolean), have = folder.split('/');
     return { yes: want.length >= have.length && have.every((level, i) => want[i] === level || want[i] === '*' || want[i]!.startsWith('{')), no: true };
@@ -33,8 +45,8 @@ function exitsFor(condition: { field: string; op?: string; path?: string }, fold
   return EITHER;
 }
 
-/** The copy steps a document from somewhere at or below `folder` could reach. */
-export function copiesFrom(graph: FlowGraph, folder: string): Extract<FlowNode, { type: 'copy' }>[] {
+/** The copy steps a document from somewhere at or below `from` could reach. */
+export function copiesFrom(graph: FlowGraph, from: Place, folders: readonly FlowFolder[]): Extract<FlowNode, { type: 'copy' }>[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const reached = new Set<string>();
   const next = [triggerOf(graph).id];
@@ -43,7 +55,7 @@ export function copiesFrom(graph: FlowGraph, folder: string): Extract<FlowNode, 
     if (reached.has(id)) continue;
     reached.add(id);
     const node = byId.get(id);
-    const exits = node?.type === 'check' ? exitsFor(node.condition, folder) : EITHER;
+    const exits = node?.type === 'check' ? exitsFor(node.condition, from, folders) : EITHER;
     for (const edge of graph.edges) {
       if (edge.from === id && (edge.branch === 'next' || exits[edge.branch])) next.push(edge.to);
     }
@@ -52,7 +64,7 @@ export function copiesFrom(graph: FlowGraph, folder: string): Extract<FlowNode, 
 }
 
 /** One warning for each folder only owners see and each place its documents' copies more people could open. */
-export async function copyWarnings(graph: FlowGraph, bySlug: ReadonlyMap<string, FlowSite>): Promise<string[]> {
+export async function copyWarnings(graph: FlowGraph, bySlug: ReadonlyMap<string, FlowSite>, folders: readonly FlowFolder[]): Promise<string[]> {
   const asked = new Map<string, Promise<Restricted[]>>();
   const restrictedIn = (slug: string) => {
     let folders = asked.get(slug);
@@ -65,11 +77,11 @@ export async function copyWarnings(graph: FlowGraph, bySlug: ReadonlyMap<string,
   const warnings = new Set<string>();
   for (const slug of new Set(triggerOf(graph).spaces)) {
     for (const from of await restrictedIn(slug)) {
-      for (const step of copiesFrom(graph, from.path)) {
+      for (const step of copiesFrom(graph, { space: slug, path: from.path }, folders)) {
         const target = bySlug.get(step.space)!;
         // Categories named by path are made from the top of the space.
-        const folders = [step.folderId, ...step.alsoIn, ...(step.alsoInPaths?.some((t) => t.trim()) ? ['root'] : [])];
-        for (const folderId of new Set(folders)) {
+        const targets = [step.folderId, ...step.alsoIn, ...(step.alsoInPaths?.some((t) => t.trim()) ? ['root'] : [])];
+        for (const folderId of new Set(targets)) {
           const { path } = await target.scope.invoke<{ path: string }>('drive/get-folder', { folderId });
           const into = (await restrictedIn(step.space)).find((r) => within(path, r.path));
           if (into && step.space === slug && into.people.every((p) => from.people.includes(p))) continue;
