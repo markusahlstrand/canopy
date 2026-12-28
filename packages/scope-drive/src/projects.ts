@@ -10,14 +10,14 @@
  *    ordinary shopping list under its name (or goes, when nothing was ever put on it), and its
  *    folder stays in the drive with whatever is in it.
  *  - **Space-wide, like tasks.** Reading the space reads its projects and stores; writing it writes
- *    them. A folder share reaches neither.
+ *    them. A folder share reaches neither. Its folder is told only to those who may open it.
  *  - **No silent crossing.** A change names the `revision` it read, as a task's does.
  *  - **A store covers by type, or by pin.** An item pinned to one store is shown in that store
  *    only; removing the store unpins it and leaves its type, so it is not lost from every shop.
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { driveCheck } from './access.js';
+import { driveCheck, folderRef, reader } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { ALL_LISTS_LIMIT, canWrite, listCount, listsOf, OPEN_IN, PROJECT_LIMIT, sameRevision, taskOf, type TaskRow } from './scheduling.js';
 import {
@@ -86,15 +86,20 @@ function liveProject(ctx: OperationContext, id: string): ProjectRow {
   if (!row) throw substratError('not_found', `project not found: ${id}`);
   return row;
 }
-const withCounts = (ctx: OperationContext, row: ProjectRow): Project => projectOf(row, countsOf(ctx, [row.id]).get(row.id)!);
+/** Projects as the caller may see them: a folder they cannot open is left out, as if there were none. */
+async function shownProjects(ctx: OperationContext, rows: readonly ProjectRow[]): Promise<Project[]> {
+  const may = reader(ctx);
+  const counts = countsOf(ctx, rows.map(r => r.id));
+  return Promise.all(rows.map(async row => projectOf(
+    { ...row, folder_id: row.folder_id && await may(folderRef(row.folder_id)) ? row.folder_id : null }, counts.get(row.id)!)));
+}
+const withCounts = async (ctx: OperationContext, row: ProjectRow): Promise<Project> => (await shownProjects(ctx, [row]))[0]!;
 
-function projectsOf(ctx: OperationContext): Project[] {
-  const rows = ctx.sql.query<ProjectRow>(
+function projectsOf(ctx: OperationContext): Promise<Project[]> {
+  return shownProjects(ctx, ctx.sql.query<ProjectRow>(
     `SELECT * FROM drive_projects WHERE deleted_at IS NULL ORDER BY ${STATUS_ORDER}, target_date IS NULL, target_date, name COLLATE NOCASE, id LIMIT ?`,
     [PROJECT_LIMIT],
-  );
-  const counts = countsOf(ctx, rows.map(r => r.id));
-  return rows.map(row => projectOf(row, counts.get(row.id)!));
+  ));
 }
 
 function liveStore(ctx: OperationContext, id: string): StoreRow {
@@ -136,10 +141,10 @@ function datesFit(start: string | null, target: string | null): void {
 
 /**
  * How a project's folder is made: in `Projects/` of the space's drive, under a name no other
- * folder there has yet. Null where the drive cannot make folders (it mirrors a source). Given by
- * the module, which owns folders.
+ * folder there has yet. Null where the drive cannot make folders (it mirrors a source), or where
+ * the caller may not write in `Projects/`. Given by the module, which owns folders.
  */
-export type ProjectFolderMaker = (ctx: OperationContext, name: string) => string | null;
+export type ProjectFolderMaker = (ctx: OperationContext, name: string) => Promise<string | null>;
 
 type Ops = typeof driveOperations;
 type ProjectOp = 'drive/list-projects' | 'drive/get-project' | 'drive/create-project' | 'drive/update-project' | 'drive/delete-project'
@@ -149,7 +154,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
   return {
     'drive/list-projects': async (ctx) => {
       assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
-      return { projects: projectsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
+      return { projects: await projectsOf(ctx), canWrite: await canWrite(ctx), me: ctx.principal };
     },
 
     'drive/get-project': async (ctx, input) => {
@@ -171,7 +176,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
       const row: ProjectRow = {
         id: ulid(), name: input.name, description: input.description ?? '', notes: '', status: input.status ?? 'planned',
         start_date: start, target_date: target, emoji: input.emoji ?? null, color: input.color ?? null, labels_json: JSON.stringify(distinctLabels(input.labels ?? [])),
-        folder_id: makeFolder(ctx, input.name), list_id: listId,
+        folder_id: await makeFolder(ctx, input.name), list_id: listId,
         created_at: now, created_by: ctx.principal, updated_at: now, updated_by: ctx.principal, revision: 1, deleted_at: null,
       };
       ctx.sql.exec(
@@ -295,7 +300,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
       const rows = openItems(ctx, page.where, page.params, SHOPPING_LIMIT + 1);
       const items = rows.slice(0, SHOPPING_LIMIT);
       return {
-        items: items.map(taskOf), lists: listsOf(ctx), projects: projectsOf(ctx), stores: storesOf(ctx),
+        items: items.map(taskOf), lists: listsOf(ctx), projects: await projectsOf(ctx), stores: storesOf(ctx),
         canWrite: await canWrite(ctx), me: ctx.principal,
         next: rows.length > SHOPPING_LIMIT ? cursorOf(items.at(-1)!) : null,
       };
@@ -305,7 +310,7 @@ export function projectHandlers(makeFolder: ProjectFolderMaker) {
       assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
       const found = storeOf(liveStore(ctx, input.storeId));
       const covered = coveredBy(found);
-      const gathered = gatherStore(found, openItems(ctx, covered.where, covered.params).map(taskOf), listsOf(ctx), projectsOf(ctx));
+      const gathered = gatherStore(found, openItems(ctx, covered.where, covered.params).map(taskOf), listsOf(ctx), await projectsOf(ctx));
       return { store: found, ...gathered, canWrite: await canWrite(ctx) };
     },
   } satisfies {

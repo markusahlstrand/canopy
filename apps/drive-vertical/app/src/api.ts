@@ -523,7 +523,7 @@ export type { DecisionResult, DeliveryDecision, DeliveryDetail, DeliveryView, Fl
 /** The flows the caller sees (they own every space each touches), and the spaces they may use in one. */
 export const listFlows = () => call<import('../../src/flow-contract').FlowList>('/flows');
 export const saveFlow = (flow: import('../../src/flow-contract').FlowSave) =>
-  call<import('../../src/flow-contract').FlowView>('/flows', { method: 'PUT', body: JSON.stringify(flow) });
+  call<import('../../src/flow-contract').FlowSaved>('/flows', { method: 'PUT', body: JSON.stringify(flow) });
 export const deleteFlow = (id: string) => call(`/flows/${encodeURIComponent(id)}`, { method: 'DELETE' });
 /** Run a flow over the documents already in the spaces it watches. */
 export const runFlow = (id: string) => call<{ started: boolean }>(`/flows/${encodeURIComponent(id)}/run`, { method: 'POST', body: '{}' });

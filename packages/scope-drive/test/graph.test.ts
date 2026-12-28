@@ -996,7 +996,7 @@ describe('grouped facts', () => {
         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1000)
         INSERT INTO drive_files SELECT 'hidden-' || i, 'Private', 'live' FROM n;
         INSERT INTO drive_files VALUES ('visible', 'Public', 'live');
-        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files; ALTER TABLE graph_claims ADD COLUMN object_entity_id; ALTER TABLE drive_files ADD COLUMN current_version_id;`);
+        INSERT INTO graph_claims SELECT 'document', id, 'claim-' || id, 'accepted', id, 'dateIssued', 'date', '2026-03-01' FROM drive_files; ALTER TABLE graph_claims ADD COLUMN object_entity_id; ALTER TABLE graph_claims ADD COLUMN decided_by; ALTER TABLE drive_files ADD COLUMN current_version_id;`);
       let checks = 0;
       const list = graphHandlers['drive/graph-entities'];
       const ctx = {

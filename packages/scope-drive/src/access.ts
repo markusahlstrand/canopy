@@ -93,14 +93,12 @@ export function fileReader(ctx: OperationContext): (fileId: string) => Promise<b
 
 /** Whether the caller may read an entity, asked once per entity per call. Unlike `fileReader`, a trashed file still counts. */
 export function reader(ctx: OperationContext): (entity: EntityRef) => Promise<boolean> {
-  const known = new Map<string, boolean>();
-  return async (entity) => {
+  // The answer being waited for, so asking about one file many times at once is one check.
+  const known = new Map<string, Promise<boolean>>();
+  return (entity) => {
     const key = `${entity.entityType}:${entity.entityId}`;
     let ok = known.get(key);
-    if (ok === undefined) {
-      ok = (await driveCheck(ctx, DRIVE_PERM.read, entity)).allowed;
-      known.set(key, ok);
-    }
+    if (!ok) known.set(key, ok = driveCheck(ctx, DRIVE_PERM.read, entity).then((r) => r.allowed));
     return ok;
   };
 }
@@ -155,13 +153,56 @@ export async function hiddenFolders(ctx: OperationContext): Promise<HiddenFolder
 /**
  * A condition on a folder path column, true for a row neither at nor below any hidden
  * folder, compared as `pathAtOrBelow` does. With nothing hidden it is `1`, so a query asks
- * nothing more than before.
+ * nothing more than before. The folders go in as one JSON array of ids, however many there are:
+ * a Durable Object takes 100 bound parameters in a query. Their paths are read from the table.
  */
 export function outside(hidden: readonly HiddenFolder[], pathColumn: string): { sql: string; params: string[] } {
   if (!hidden.length) return { sql: '1', params: [] };
   return {
-    sql: hidden.map(() => `NOT ${pathAtOrBelow(pathColumn, '?')}`).join(' AND '),
-    params: hidden.flatMap(({ path }) => [path, path, path]),
+    // The inner select gives out one name only, so `pathColumn` is the caller's even when it is a bare `path`.
+    sql: `NOT EXISTS (SELECT 1 FROM (SELECT path AS hidden_path FROM drive_folders WHERE id IN (SELECT value FROM json_each(?)))
+      WHERE ${pathAtOrBelow(pathColumn, 'hidden_path')})`,
+    params: [JSON.stringify(hidden.map(({ id }) => id))],
+  };
+}
+
+/**
+ * The same for a column holding a file's id: true for a file in none of the hidden folders.
+ * What is read out of files is drawn through this, so a limit or a count is of rows the
+ * caller may be told about, and a hidden one never takes a place in a page.
+ */
+export function filesOutside(hidden: readonly HiddenFolder[], fileColumn: string): { sql: string; params: string[] } {
+  if (!hidden.length) return { sql: '1', params: [] };
+  const away = outside(hidden, 'hd.path');
+  return {
+    sql: `${fileColumn} NOT IN (SELECT hf.id FROM drive_files hf JOIN drive_folders hd ON hd.id = hf.folder_id WHERE NOT (${away.sql}))`,
+    params: away.params,
+  };
+}
+
+/**
+ * The restricted folders a file's own place does not see into: every one but the folder it is in,
+ * if it is in one (#514). Restricted folders do not nest, so that is all of them for an open file.
+ *
+ * What is worked out for a file without a person deciding it (which entity a name or an email in it
+ * is, whether a fact it gives was confirmed before) is drawn only from files outside these. So an open
+ * file is never joined to what only hidden files say, two restricted folders never meet, and a hidden
+ * file changes nothing that is worked out for an open one.
+ */
+export function awayFrom(ctx: OperationContext, fileId: string): HiddenFolder[] {
+  const own = restrictedAbove(ctx, fileRef(fileId));
+  return ctx.sql.query<HiddenFolder>('SELECT id, path FROM drive_folders WHERE restricted = 1 AND id IS NOT ? ORDER BY path', [own]);
+}
+
+/** Whether a file is outside `away`, asked of one file at a time and remembered. */
+export function seenFrom(ctx: OperationContext, away: readonly HiddenFolder[]): (fileId: string) => boolean {
+  if (!away.length) return () => true;
+  const known = new Map<string, boolean>();
+  const outsideAway = filesOutside(away, '?');
+  return (fileId) => {
+    let seen = known.get(fileId);
+    if (seen === undefined) known.set(fileId, seen = ctx.sql.query(`SELECT 1 WHERE ${outsideAway.sql}`, [fileId, ...outsideAway.params]).length > 0);
+    return seen;
   };
 }
 
@@ -354,6 +395,7 @@ export const OPERATION_ACCESS = {
   'drive/share-folder': 'entity',
   'drive/unshare-folder': 'entity',
   'drive/restrict-folder': 'entity',
+  'drive/restricted-folders': 'listing',
   'drive/list-folder-shares': 'entity',
   'drive/list-shared-folders': 'listing',
   'drive/record-person': 'space',

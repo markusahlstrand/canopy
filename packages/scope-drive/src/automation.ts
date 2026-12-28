@@ -13,7 +13,7 @@
  */
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { driveCheck, folderRef, reader } from './access.js';
+import { driveCheck, folderRef, hiddenFolders, reader } from './access.js';
 import { DRIVE_PERM } from './manifest.js';
 import { ROOT_FOLDER_ID } from './migrations.js';
 import {
@@ -157,7 +157,7 @@ type Ops = typeof driveOperations;
 type AutomationOp =
   | 'drive/set-file-category' | 'drive/delete-flow' | 'drive/flow-deliveries'
   | 'drive/legacy-flows' | 'drive/automation-pending' | 'drive/automation-claim' | 'drive/automation-ack'
-  | 'drive/file-facts' | 'drive/flow-candidates' | 'drive/record-flow-delivery' | 'drive/record-file-origin';
+  | 'drive/restricted-folders' | 'drive/file-facts' | 'drive/flow-candidates' | 'drive/record-flow-delivery' | 'drive/record-file-origin';
 
 export const automationHandlers = {
   'drive/set-file-category': async (ctx, input) => {
@@ -210,6 +210,19 @@ export const automationHandlers = {
       [...args, input.limit ?? 50],
     );
     return { deliveries: rows.map(deliveryFrom) };
+  },
+
+  'drive/restricted-folders': async (ctx) => {
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
+    const hidden = new Set((await hiddenFolders(ctx)).map((f) => f.id));
+    const folders = ctx.sql.query<{ id: string; path: string }>('SELECT id, path FROM drive_folders WHERE restricted = 1 ORDER BY path', [])
+      .filter((f) => !hidden.has(f.id));
+    return { folders: folders.map((f) => ({
+      ...f,
+      people: ctx.sql.query<{ principal: string }>(
+        'SELECT principal FROM drive_folder_shares WHERE folder_id = ? AND permission = ? ORDER BY principal', [f.id, DRIVE_PERM.readRestricted],
+      ).map((s) => s.principal),
+    })) };
   },
 
   'drive/legacy-flows': async (ctx) => {

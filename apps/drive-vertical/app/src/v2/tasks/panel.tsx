@@ -330,6 +330,7 @@ function Documents({ s, task, links, disabled }: { s: TaskSpace; task: Task; lin
             <li key={link.id}>
               <FileText size={16} aria-hidden />
               <span className="grow">
+                {/* Unreadable for a reason other than a folder only the space's owners see: such a link is never sent. */}
                 {!link.readable ? (
                   <span className="muted">Document unavailable</span>
                 ) : link.kind === 'file' ? (

@@ -79,7 +79,7 @@ export const project = z.object({
   color: z.string().nullable(),
   /** Free words it is found by, each once whatever its case. */
   labels: z.array(z.string()),
-  /** Its folder in the space's drive, or null where the space cannot make one (a connected space). */
+  /** Its folder in the space's drive, or null where there is none (a connected space makes none) or the reader may not open it. */
   folderId: z.string().nullable(),
   /** Its own shopping list: what it needs bought. */
   listId: z.string().nullable(),
