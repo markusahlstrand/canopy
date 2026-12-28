@@ -69,6 +69,11 @@ export interface ConnectorDeclaration {
    * dropped only where this is true (#512).
    */
   readonly servesAgain: boolean;
+  /**
+   * Whether a person's browser can be sent to a file at the source, for one Canopy holds no copy of. It
+   * says nothing about whether the source can be relied on for a copy that is dropped: that is `servesAgain`.
+   */
+  readonly opens?: true;
   readonly says: {
     /** Why something can't be done here; `{what}` is a verb phrase. */
     readonly cannot: string;

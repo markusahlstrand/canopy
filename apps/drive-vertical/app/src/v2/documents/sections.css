@@ -499,3 +499,33 @@
   margin-inline-end: auto;
   align-self: center;
 }
+/* A document shown from the space's own storage (at-source.tsx). */
+.documents .at-source {
+  display: grid;
+  gap: var(--wa-space-s);
+  p {
+    margin: 0;
+  }
+  :is(video, audio) {
+    display: block;
+    width: 100%;
+  }
+  video {
+    max-height: 70vh;
+    background: #000;
+    border-radius: var(--wa-border-radius-m);
+  }
+  .at-source-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+  }
+  .at-source-links a {
+    padding-block: 6px;
+  }
+}
+/* In the panel it stands on the panel itself: there is no page of paper behind a film. */
+.documents .doc-body .preview.at-source {
+  align-content: start;
+  background: none;
+}

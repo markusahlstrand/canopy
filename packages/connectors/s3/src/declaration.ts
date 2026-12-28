@@ -14,6 +14,8 @@ export const S3_CONNECTOR = {
   limits: { moveObjects: 40, deleteItems: 20 },
   // Opening a file straight from the bucket needs substrat-run/substrat#4315; canopy#512 turns this on after it.
   servesAgain: false,
+  // Where the platform's switch for it is on, and the storage answers as its links ask (`direct.ts`).
+  opens: true,
   says: {
     cannot: "This space mirrors an S3 bucket folder, so you can't {what} here.",
     noUploads: 'This space mirrors an S3 bucket folder that takes no uploads.',

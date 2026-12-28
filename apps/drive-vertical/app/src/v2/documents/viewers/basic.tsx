@@ -40,7 +40,8 @@ export function AudioViewer({ url }: ViewerProps) {
   return <audio controls preload="metadata" src={url} />;
 }
 export function VideoViewer({ url }: ViewerProps) {
-  return <video controls preload="metadata" src={url} />;
+  // A phone plays it in its place, and shows no picture of it before that unless it is asked for a moment in it.
+  return <video controls playsInline preload="metadata" src={url + '#t=0.001'} />;
 }
 export function ImageViewer({ file, url }: ViewerProps) {
   const host = useRef<HTMLDivElement>(null);

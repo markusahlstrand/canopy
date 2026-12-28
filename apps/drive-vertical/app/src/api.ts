@@ -674,6 +674,15 @@ export function versionContentUrl(fileId: string, versionId: string, selectedSit
   return `${API}/files/${encodeURIComponent(fileId)}/versions/${encodeURIComponent(versionId)}/content${q}`;
 }
 
+/**
+ * A file kept only at the space's own storage: the worker answers a redirect to a link good for a minute. `inline`
+ * asks for it to be shown rather than downloaded. `round` makes it another address, for a link that is asked for again.
+ */
+export function openAtSourceUrl(fileId: string, { site, inline, round }: { site: string; inline?: boolean; round?: number }): string {
+  const q = new URLSearchParams({ site, ...(inline ? { disposition: 'inline' } : {}), ...(round ? { round: String(round) } : {}) });
+  return `${API}/files/${encodeURIComponent(fileId)}/open?${q}`;
+}
+
 /** The relying-party routes the worker mounts. Full page loads: the issuer owns the redirect. */
 export const LOGIN_URL = `${API}/auth/login`;
 export const LOGOUT_URL = `${API}/auth/logout`;

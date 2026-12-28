@@ -14,7 +14,7 @@ export type Mock = {
   /** Writes wait for this before they answer. */
   hold?: Promise<void>;
   /** Per folder id. */
-  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string; size?: number; added_by?: string; added_by_label?: string }[]>;
+  files?: Record<string, { id: string; name: string; updated_at: string; pinned_name?: string; suggested_name?: string; original_name?: string; current_version_id?: string; size?: number; added_by?: string; added_by_label?: string; /** Canopy holds no copy of it: it is only at the space's storage. */ noCopy?: boolean }[]>;
   folders?: Record<string, { id: string; name: string }[]>;
   /** Per folder id, the folder it is in. The top one unless said. */
   parents?: Record<string, string>;
@@ -253,7 +253,7 @@ function about(mock: Mock, operation: string, fileId: string, writable: boolean)
   const folder = Object.entries(mock.files ?? {}).find(([, files]) => files.some((f) => f.id === fileId))?.[0] ?? 'root';
   const version = { id: 'v-' + fileId, mime: 'text/plain', size: 2600, source: 'blob', blob_ref: 'b', created_at: '2026-06-16T10:00:00Z' };
   return {
-    'drive/get-file': file && { file: { folder_id: folder, ...file }, version, canWrite: writable },
+    'drive/get-file': file && { file: { folder_id: folder, ...file }, version: 'noCopy' in file && file.noCopy ? null : version, canWrite: writable },
     'drive/file-details': {
       labels: ['House', 'Roof'],
       description: 'Quote for the kitchen roof, spring.',

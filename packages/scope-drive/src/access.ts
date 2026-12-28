@@ -291,6 +291,7 @@ export const OPERATION_ACCESS = {
   'drive/abort-direct-upload': 'entity',
   'drive/record-version': 'entity',
   'drive/get-file': 'entity',
+  'drive/open-from-source': 'entity',
   'drive/rename-file': 'entity',
   'drive/rename-folder': 'entity',
   'drive/move-file': 'entity',

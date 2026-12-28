@@ -11,6 +11,7 @@ import { EditButton } from '../documents/edit/button';
 import { Newest } from '../documents/edit/newest';
 import { useEditing } from '../documents/edit/state';
 import { Preview } from '../documents/preview';
+import { AtSource } from '../documents/at-source';
 import { UnsavedText, useUnsavedText } from '../documents/drafts';
 import { DownloadLink, FileMenu, Segments, SIDES, type Props as FileProps, type Side } from '../documents/file';
 import { About, SourceStatus } from '../documents/about';
@@ -83,7 +84,7 @@ function Versions({
 }) {
   const current = loaded.version;
   const editing = useEditing(space, loaded.file.id);
-  if (!current) return <p className="doc-message">No stored content available.</p>;
+  if (!current) return <AtSource space={space} file={loaded.file} />;
   // A newer version may arrive, or be made, while this one is being written.
   if (!wanted || wanted === current.id || newest || editing)
     return (
