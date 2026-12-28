@@ -57,7 +57,7 @@ export function entryOf(space: Space, change: Change, state: Entry['state'], at 
     spaceName: space.site.name,
     kind: kindOf(change),
     title: describe(change),
-    detail: state === 'failed' ? change.error : undefined,
+    detail: state === 'failed' ? change.error : (change as Change & { note?: string }).note,
     state,
   };
 }

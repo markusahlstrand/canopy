@@ -24,7 +24,7 @@
 import { substratError } from '@substrat-run/contracts';
 import { ulid, type OperationContext } from '@substrat-run/kernel';
 import { cannot, connectorOf, sourceAbilities, type SourceChange as Ability } from './connector-declaration.js';
-import { outside, type HiddenFolder } from './access.js';
+import { outside, restrictedAbove, type HiddenFolder } from './access.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow as Folder } from './folders.js';
 import { sendToBucket } from './source-writes.js';
 import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite, sendBegan, sendStands } from './source-send.js';
@@ -413,24 +413,34 @@ export function makeAtSource(ctx: OperationContext, source: DriveSource, folderI
 }
 
 /**
- * Rename, move or delete (`to: null`) a folder the source has never had, with the folders in it.
- *
- * The source may be about to have it: it was asked for it. A request that still waits is withdrawn,
- * and a late delivery finds that and makes nothing. One that is at it right now can't be called back,
- * so the person is asked to wait the moment it takes. The same goes for a file on its way into it
- * (`askForChange`); one that failed to get there is asked for again, at the new place.
+ * Take back what asks the source to have these folders, before something else is done with `folder`.
+ * A request that still waits is withdrawn, and a late delivery finds that and makes nothing. One that
+ * is at it right now can't be called back, so the person is asked to wait the moment it takes.
  */
-function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, to: { parent: Folder; name: string } | null) {
-  const ids = ctx.sql.query<{ id: string }>(`SELECT d.id FROM drive_folders d WHERE ${WITHIN}`, within(folder.path)).map((row) => row.id);
+function withdrawMaking(ctx: OperationContext, folder: Folder, ids: string[]): Asked[] {
   const asked = changes(ctx).filter((change) => isMarker(change) && ids.includes(change.entityId!));
   if (asked.some((change) => isSending(ctx, change) && isTrying(ctx, change))) {
     throw substratError('conflict', `'${folder.name}' is being made on the storage right now. Try again in a moment.`);
   }
   for (const change of asked) forget(ctx, change.id);
+  return asked;
+}
+
+/**
+ * Rename, move or delete (`to: null`) a folder the source has never had, with the folders in it.
+ *
+ * The source may be about to have it: it was asked for it, which is taken back (`withdrawMaking`).
+ * The same goes for a file on its way into it (`askForChange`); one that failed to get there is asked
+ * for again, at the new place.
+ */
+function changeHere(ctx: OperationContext, source: DriveSource, folder: Folder, to: { parent: Folder; name: string } | null) {
+  const ids = ctx.sql.query<{ id: string }>(`SELECT d.id FROM drive_folders d WHERE ${WITHIN}`, within(folder.path)).map((row) => row.id);
+  const asked = withdrawMaking(ctx, folder, ids);
   // A folder the source once had, by the old name: were it to come back there, it is not this one.
   for (const id of ids) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND status = 'removed' AND entity_id = ?", [id]);
   if (!to) {
     removeFolders(ctx, folder.id);
+    // One kept for its deleted files is answered by `keptHere` before this; one that holds more is not deleted.
     if (folderById(ctx, folder.id)) throw substratError('conflict', `'${folder.name}' still holds something, so it was not deleted.`);
     tell(ctx, folder.parent_id);
     return;
@@ -518,7 +528,7 @@ export function recordChange(ctx: OperationContext, id: string, value: unknown) 
     } else if (isMarker(change) || isShown(ctx, change)) forget(ctx, id);
     else {
       keep(ctx, { ...change, state: 'failed', final: true, heard, error: change.op === 'delete'
-        ? `Deleted on the storage. '${change.name}' stays here because it still holds files.`
+        ? `Deleted on the storage. ${(change.kind === 'folder' && keptFor(ctx, change.entityId!)) || `'${change.name}' stays here because it still holds files.`}`
         : 'Done on the storage, but not shown here yet. The next sync tries again.' });
     }
   } else return;
@@ -544,25 +554,68 @@ function finish(ctx: OperationContext, change: Asked) {
 }
 
 /**
+ * Why a folder only the space's owners see stays when it holds nothing but deleted files: `removeFolders`
+ * keeps it for them, since anywhere else more people would read them and what is known about them (#514).
+ * Their own copies are in the trash; one with none can't come back, but what Memory, comments and tasks
+ * know of it is kept. Said only to those who see the folder: whoever reads the change, or may delete it.
+ * `null` for any other folder, and for one that holds more than that.
+ */
+export function keptFor(ctx: OperationContext, folderId: string): string | null {
+  const folder = folderById(ctx, folderId);
+  if (!folder || restrictedAbove(ctx, folderRef(folderId)) !== folderId) return null;
+  const more = ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state != 'trashed' UNION ALL SELECT id FROM drive_folders WHERE parent_id = ? UNION ALL SELECT message_id FROM drive_mail_messages WHERE folder_id = ? UNION ALL SELECT folder_id FROM drive_mail_root WHERE folder_id = ? LIMIT 1",
+    [folderId, folderId, folderId, folderId]).length;
+  if (more) return null;
+  // As the trash shows them: in a connected space, only the files Canopy holds a copy of.
+  const copies = ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state = 'trashed' AND current_version_id IS NOT NULL LIMIT 1", [folderId]).length;
+  if (copies) return `'${folder.name}' stays here because the trash still holds files from it, which only those who see this folder may see.`;
+  const known = ctx.sql.query("SELECT id FROM drive_files WHERE folder_id = ? AND state = 'trashed' LIMIT 1", [folderId]).length;
+  return known ? `'${folder.name}' stays here for files deleted from it: they can't come back, but what Memory, comments and tasks know about them is kept, for those who see this folder only.` : null;
+}
+
+/**
+ * A delete asked again of a folder kept for its deleted files (`keptFor`): nothing to send, and nothing
+ * went wrong. It is answered with the reason, and what an earlier delete left to say about it is over.
+ */
+export function keptHere(ctx: OperationContext, folderId: string): string | null {
+  const kept = keptFor(ctx, folderId), folder = folderById(ctx, folderId);
+  // One the storage still has is deleted there first, as any other.
+  if (!kept || !folder || !isOnlyHere(ctx, folder.path)) return null;
+  const parent = folder.parent_id;
+  // It holds no folders (`keptFor`), so only it can be on its way there, as after a rename.
+  withdrawMaking(ctx, folder, [folderId]);
+  for (const change of changes(ctx)) if (change.kind === 'folder' && change.entityId === folderId && !isSending(ctx, change)) forget(ctx, change.id);
+  tell(ctx, parent);
+  return kept;
+}
+
+/**
  * Take a folder deleted at its source off the space, with the folders in it. What the trash keeps
  * from them goes to the folder above, under which it stays readable to whoever could read it there.
+ * More people may read that folder than one only the space's owners see (#514): what the trash keeps
+ * from in there goes no further up than that folder.
  * A folder that still holds something stays, and so do the ones above it.
  */
 function removeFolders(ctx: OperationContext, folderId: string) {
   const root = folderById(ctx, folderId);
   if (!root) return;
   const folders = ctx.sql.query<Folder>(`SELECT * FROM drive_folders d WHERE ${WITHIN} ORDER BY length(d.path) DESC`, within(root.path));
+  const above = restrictedAbove(ctx, folderRef(root.parent_id));
   for (const folder of folders) {
+    const restricted = restrictedAbove(ctx, folderRef(folder.id));
+    const to = restricted && restricted !== above ? restricted : root.parent_id;
     for (const file of ctx.sql.query<File>('SELECT * FROM drive_files WHERE folder_id = ?', [folder.id])) {
       if (file.state === 'live' && !ctx.sql.query("SELECT item_id FROM drive_source_items WHERE kind = 'file' AND entity_id = ? AND status != 'removed'", [file.id]).length) trashHere(ctx, file.id);
       if (fileById(ctx, file.id)!.state !== 'live') {
-        ctx.relink(fileRef(file.id), folderRef(folder.id), folderRef(root.parent_id));
-        ctx.sql.exec('UPDATE drive_files SET folder_id = ?, name = ? WHERE id = ?', [root.parent_id, released(ctx, fileById(ctx, file.id)!, root.parent_id), file.id]);
+        if (to !== folder.id) ctx.relink(fileRef(file.id), folderRef(folder.id), folderRef(to));
+        ctx.sql.exec('UPDATE drive_files SET folder_id = ?, name = ? WHERE id = ?', [to, released(ctx, fileById(ctx, file.id)!, to), file.id]);
         ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'file' AND entity_id = ?", [file.id]);
       }
     }
     const held = ctx.sql.query('SELECT id FROM drive_files WHERE folder_id = ? UNION ALL SELECT id FROM drive_folders WHERE parent_id = ? UNION ALL SELECT message_id FROM drive_mail_messages WHERE folder_id = ? UNION ALL SELECT folder_id FROM drive_mail_root WHERE folder_id = ? LIMIT 1',
       [folder.id, folder.id, folder.id, folder.id]).length;
+    // Kept for deleted files alone (`keptFor`), it is no longer the one the storage had, which is gone.
+    if (held && keptFor(ctx, folder.id)) ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND entity_id = ?", [folder.id]);
     if (held) continue;
     ctx.sql.exec("DELETE FROM drive_source_items WHERE kind = 'folder' AND entity_id = ?", [folder.id]);
     ctx.sql.exec('DELETE FROM drive_folder_shares WHERE folder_id = ?', [folder.id]);

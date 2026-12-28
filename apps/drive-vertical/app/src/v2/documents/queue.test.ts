@@ -3,6 +3,7 @@ import { docs, isPending, makeFolder, moveTo, renameTo, takeAway, uploadTo } fro
 import { Space } from '../data';
 import { reads } from '../data';
 import { folderOrder, type Listed } from './sort';
+import { entries } from '../activity/log';
 
 const space = () => {
   const s = new Space({ slug: 'home', name: 'Home' } as never);
@@ -27,6 +28,17 @@ describe('what was asked is drawn over the lists', () => {
     const failing = [...q.pending.values()][0]!;
     q.pending.set(failing.id, { ...failing, error: 'No' });
     expect(s.drawn(list(), rows).map((f) => f.name)).toEqual(['b.txt']);
+  });
+
+  it('a folder that stays after its delete is drawn where it is, and why is told on its line', async () => {
+    const s = space();
+    const q = docs(s);
+    const bank = { id: 'f', name: 'Bank', parent_id: 'a', path: 'A/Bank' } as never;
+    const why = "'Bank' stays here because the trash still holds files from it, which only those who see this folder may see.";
+    await q.ask(takeAway(bank, async () => ({ id: 'f', kept: why }), true));
+    const folders = reads.listFolders({ folderId: 'a', sort: 'name', order: 'asc' });
+    expect(s.drawn(folders, [bank], s.saveVersion - 1).map((f: { name: string }) => f.name)).toEqual(['Bank']);
+    expect(entries()[0]).toMatchObject({ title: 'Delete “Bank”', state: 'done', detail: why });
   });
 
   it('draws a new folder with an id of its own, in order', () => {

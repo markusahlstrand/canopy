@@ -41,11 +41,13 @@ export type DocChange = Change & {
   not: string;
   /** A delete that was refused because the folder holds something else by now: what to ask about again. */
   review?: Item;
+  /** Why it was done and the folder stays all the same, as Canopy answered (a delete's `kept`). */
+  note?: string;
 };
 /** Done and answered, and still drawn until a read that came after it has landed. */
 type Settled = { change: DocChange; version: number; at: number; real?: { id: string; path?: string }; via?: string; gone?: number };
 type View = { kind: 'file' | 'folder'; row?: Row; name?: string; parent?: string; path?: string; gone?: boolean };
-type Answer = { id?: string; path?: string; change?: { id: string } | null } | undefined;
+type Answer = { id?: string; path?: string; change?: { id: string } | null; kept?: string } | undefined;
 
 const KEEP_MS = 5 * 60_000;
 const lastSegment = (path: string, name: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '') + name;
@@ -90,6 +92,11 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     return run;
   }
   private record(change: DocChange, answer: Answer) {
+    // A folder that stays for the files deleted from it: nothing to draw, only why, on its line in the activity list.
+    if (answer?.kept) {
+      change.note = answer.kept;
+      return;
+    }
     // Where the space has its own storage the answer can be the request, not a folder: its id is the
     // request's and no folder has it (the storage makes the folder later, under an id of its own).
     // That is not a place anything can be moved into, so it is never taken for the folder.

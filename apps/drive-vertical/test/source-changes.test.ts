@@ -10,7 +10,7 @@ import { world } from './source-world';
 vi.setConfig({ testTimeout: 30_000 });
 
 type World = Awaited<ReturnType<typeof world>>;
-type Answer = { id: string; name: string; change?: SourceChange };
+type Answer = { id: string; name: string; change?: SourceChange; kept?: string };
 
 /** A connected space that has read what is in its bucket. `backup: []` keeps no copies; the default keeps them all. */
 async function space(files: Record<string, string>, backup?: string[]) {
@@ -311,6 +311,201 @@ describe('delete', () => {
     expect((await w.trash()).map((f) => f.id)).toEqual([file.id]);
     await w.settle();
     expect(w.keys()).toEqual(['a.txt']);
+  });
+});
+
+describe('deleting a folder only the space’s owners see', () => {
+  /** `Bank` is one; the editor and the member have no "Can see" there, the friend has. `backup: []` keeps no copies. */
+  async function bank(files: Record<string, string>, restricted: string, backup?: string[]) {
+    const w = await space(files, backup);
+    const id = await w.folderAt(restricted);
+    w.restrict(id);
+    const editor = await w.person('editor'), friend = await w.person('member'), member = await w.person('member');
+    await w.invoke('share-folder', { folderId: id, principal: friend.id, permission: DRIVE_PERM.readRestricted });
+    const entries = async (who: { scope: typeof w.scope }) => (await who.scope.invoke<{ entries: { id: string; folder_id: string; current_version_id: string }[] }>('drive/list-trash', {})).entries;
+    const trashOf = async (who: { scope: typeof w.scope }) => (await entries(who)).map((f) => f.id).sort();
+    /** These files are in the trash for those who saw them, and nowhere for the editor. */
+    const kept = async (ids: string[]) => {
+      expect(await trashOf(w)).toEqual([...ids].sort());
+      expect(await trashOf(friend)).toEqual([...ids].sort());
+      expect(await trashOf(editor)).toEqual([]);
+      expect(await trashOf(member)).toEqual([]);
+      // The copy itself, which whoever sees a file in the trash can take out.
+      for (const file of await entries(w)) {
+        const copy = { fileId: file.id, versionId: file.current_version_id };
+        await friend.scope.invoke('drive/get-version', copy);
+        await expect(editor.scope.invoke('drive/get-version', copy)).rejects.toThrow('drive:read');
+      }
+    };
+    /** Nothing of `Bank` reaches those without "Can see": not the folder, its changes, its trash or why it stays. */
+    const unseen = async () => {
+      for (const who of [editor, member]) {
+        expect(await trashOf(who)).toEqual([]);
+        expect((await who.scope.invoke<{ changes: unknown[] }>('drive/source-changes', {})).changes).toEqual([]);
+        expect((await who.scope.invoke<{ entries: { id: string }[] }>('drive/list-folders', { folderId: ROOT_FOLDER_ID })).entries.map((f) => f.id)).not.toContain(id);
+        await expect(who.scope.invoke('drive/delete-folder', { folderId: id, confirm: DELETE_CONFIRMED })).rejects.toThrow(/drive:write|folder not found/);
+      }
+    };
+    return { ...w, id, editor, friend, member, entries, trashOf, kept, unseen };
+  }
+
+  it('keeps its files in the trash for those who saw them only, and so does putting one back', async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'Bank/Deep/b.txt': 'b', 'Bank/old.txt': 'o', 'c.txt': 'c' }, 'Bank');
+    const [a, b, old] = [(await w.file('a.txt', 'Bank')).id, (await w.file('b.txt', 'Bank/Deep')).id, (await w.file('old.txt', 'Bank')).id] as const;
+    // One was in the trash before the folder went.
+    await w.invoke('trash-file', { fileId: old });
+    await w.deliver();
+    await w.kept([old]);
+    await w.invoke('delete-folder', { folderId: w.id });
+    await w.deliver();
+    expect(w.keys()).toEqual(['c.txt']);
+    await w.kept([a, b, old]);
+    // The folder stays to hold them, and says why.
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    expect(await w.changes()).toMatchObject([{ op: 'delete', state: 'failed', error: expect.stringContaining('the trash still holds files from it') }]);
+    await w.settle();
+    await w.kept([a, b, old]);
+
+    // A folder by that name that comes back on the storage is the same one, seen by the same people.
+    w.s3.realDates = true; w.s3.ahead = 60_000;
+    w.s3.put('Bank/new.txt', 'n');
+    await w.settle();
+    expect(await w.folderAt('Bank')).toBe(w.id);
+    await expect(w.editor.scope.invoke('drive/get-file', { fileId: (await w.file('new.txt', 'Bank')).id })).rejects.toThrow('drive:read');
+
+    // Put back, once the space has no storage to follow any more.
+    await w.scope.invoke('drive/clear-source', {});
+    await w.invoke('restore-file', { fileId: b });
+    await expect(w.editor.scope.invoke('drive/get-file', { fileId: b })).rejects.toThrow('drive:read');
+    expect(await w.friend.scope.invoke('drive/get-file', { fileId: b })).toMatchObject({ file: { id: b, state: 'live' } });
+  });
+
+  it('and so when a folder above it is deleted, or one in it', async () => {
+    const above = await bank({ 'Archive/open.txt': 'o', 'Archive/Vault/Deep/v.txt': 'v', 'c.txt': 'c' }, 'Archive/Vault');
+    const v = (await above.file('v.txt', 'Archive/Vault/Deep')).id, open = (await above.file('open.txt', 'Archive')).id;
+    await above.invoke('delete-folder', { folderId: await above.folderAt('Archive') });
+    await above.deliver();
+    expect(await above.trashOf(above)).toEqual([v, open].sort());
+    // What the editor could read stays readable, and the folder on the way to the hidden one says nothing of it.
+    expect(await above.trashOf(above.editor)).toEqual([open]);
+    expect(JSON.stringify(await above.editor.scope.invoke('drive/source-changes', {}))).not.toContain('Vault');
+
+    const inside = await bank({ 'Bank/Year/Deep/b.txt': 'b', 'Bank/Year/a.txt': 'a' }, 'Bank');
+    const b = (await inside.file('b.txt', 'Bank/Year/Deep')).id, year = await inside.folderAt('Bank/Year');
+    await inside.invoke('delete-folder', { folderId: await inside.folderAt('Bank/Year/Deep') });
+    await inside.deliver();
+    expect(await inside.changes()).toEqual([]);
+    expect(await inside.paths()).toEqual(['Bank/', 'Bank/Year/', 'Bank/Year/a.txt']);
+    await inside.kept([b]);
+    // To the folder above as anywhere else: the same people see that one.
+    expect(await inside.entries(inside)).toMatchObject([{ id: b, folder_id: year }]);
+  });
+
+  it('and so for one the storage never had', async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'c.txt': 'c' }, 'Bank');
+    const a = (await w.file('a.txt', 'Bank')).id;
+    w.s3.objects.delete('Bank/a.txt');
+    await w.settle();
+    await w.kept([a]);
+    // Not a fault: done, with why it stays, and nothing left on its way or failed.
+    expect(await w.invoke('delete-folder', { folderId: w.id })).toEqual({ id: w.id, kept: expect.stringContaining('the trash still holds files from it') });
+    expect(await w.changes()).toEqual([]);
+    await w.kept([a]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    await w.unseen();
+  });
+
+  it('stays in a space that keeps no copies, for what is known about its files, and says so without the trash', async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'Bank/Deep/b.txt': 'b', 'c.txt': 'c' }, 'Bank', []);
+    const [a, b] = [(await w.file('a.txt', 'Bank')).id, (await w.file('b.txt', 'Bank/Deep')).id] as const;
+    await w.invoke('add-comment', { fileId: a, body: 'paid' });
+    await w.invoke('delete-folder', { folderId: w.id });
+    await w.deliver();
+    expect(w.keys()).toEqual(['c.txt']);
+    // Nothing is in the trash: Canopy held no copy. The files stay in the folder, so nothing of them goes up.
+    for (const who of [w, w.friend, w.editor, w.member]) expect(await w.trashOf(who)).toEqual([]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    const rows = (folder: string) => w.rows<{ id: string }>('SELECT id FROM drive_files WHERE folder_id = ? ORDER BY id', [folder]).map((r) => r.id);
+    expect(rows(w.id)).toEqual([a, b].sort());
+    const [change] = await w.changes();
+    expect(change).toMatchObject({ op: 'delete', state: 'failed', error: expect.stringContaining('what Memory, comments and tasks know about them is kept') });
+    expect(change!.error).not.toContain('trash');
+    expect(await w.friend.scope.invoke('drive/source-changes', {})).toEqual({ changes: [change] });
+    await w.unseen();
+
+    // Asked again: the same reason, as an answer, and what the first delete left to say is over.
+    const again = await w.invoke('delete-folder', { folderId: w.id });
+    expect(again).toEqual({ id: w.id, kept: expect.stringContaining('what Memory, comments and tasks know about them is kept') });
+    expect(again.kept).not.toContain('trash');
+    expect(await w.changes()).toEqual([]);
+    await w.settle();
+    expect(await w.changes()).toEqual([]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    expect(rows(w.id)).toEqual([a, b].sort());
+    // What is known about them is kept, with them, in the folder.
+    expect(w.rows<{ body: string }>('SELECT body FROM drive_file_comments WHERE file_id = ?', [a]).map((c) => c.body)).toEqual(['paid']);
+    await w.unseen();
+  });
+
+  /** `Bank`, kept for a deleted file, and renamed: the storage is asked to have it by its new name. */
+  const renamed = async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'c.txt': 'c' }, 'Bank');
+    w.s3.objects.delete('Bank/a.txt');
+    await w.settle();
+    await w.invoke('rename-folder', { folderId: w.id, name: 'Vault' });
+    expect(await w.changes()).toMatchObject([{ op: 'create-folder', state: 'sending', entityId: w.id }]);
+    return { ...w, again: () => w.invoke('delete-folder', { folderId: w.id }) };
+  };
+  const stays = expect.stringContaining('the trash still holds files from it');
+
+  it('withdraws what still asks the storage to have it, so that a late delivery makes nothing', async () => {
+    const w = await renamed();
+    expect(await w.again()).toEqual({ id: w.id, kept: stays });
+    expect(await w.changes()).toEqual([]);
+    await w.settle();
+    // Still only here: the answer is the same, and not a delete to send.
+    expect(await w.again()).toEqual({ id: w.id, kept: stays });
+    expect(await w.paths()).toEqual(['Vault/', 'c.txt']);
+    await w.unseen();
+  });
+
+  it('waits while the storage is making it right then, and goes through after', async () => {
+    const w = await renamed(), real = w.s3.fetch;
+    let refused: unknown;
+    Object.assign(w.ctx, { fetch: async (url: string, init?: { method?: string }) => {
+      if (init?.method === 'HEAD') { Object.assign(w.ctx, { fetch: real }); refused = await w.again().catch((e: Error) => e.message); }
+      return real(url, init);
+    } });
+    await w.deliver();
+    expect(refused).toBe("'Vault' is being made on the storage right now. Try again in a moment.");
+    // The storage has it now, so it is deleted there first.
+    expect((await w.again()).change).toMatchObject({ op: 'delete', state: 'sending' });
+    await w.deliver();
+    expect(await w.again()).toEqual({ id: w.id, kept: stays });
+    expect(await w.changes()).toEqual([]);
+  });
+
+  it('with copies of some only, says the trash holds those', async () => {
+    const w = await bank({ 'Bank/a.txt': 'a', 'Bank/Deep/b.txt': 'b', 'c.txt': 'c' }, 'Bank', ['Bank/Deep']);
+    const b = (await w.file('b.txt', 'Bank/Deep')).id;
+    await w.invoke('delete-folder', { folderId: w.id });
+    await w.deliver();
+    await w.kept([b]);
+    expect(await w.paths()).toEqual(['Bank/', 'c.txt']);
+    expect(await w.changes()).toMatchObject([{ error: expect.stringContaining('the trash still holds files from it') }]);
+    expect(await w.invoke('delete-folder', { folderId: w.id })).toEqual({ id: w.id, kept: expect.stringContaining('the trash still holds files from it') });
+    expect(await w.changes()).toEqual([]);
+    await w.unseen();
+  });
+
+  it.each([['keeps copies', undefined], ['keeps none', []]] as const)('takes it off when nothing is left in it, in a space that %s', async (_, backup) => {
+    const w = await bank({ 'Bank/': '', 'c.txt': 'c' }, 'Bank', backup ? [...backup] : undefined);
+    await w.invoke('delete-folder', { folderId: w.id });
+    await w.deliver();
+    expect(await w.changes()).toEqual([]);
+    expect(await w.paths()).toEqual(['c.txt']);
+    expect(await w.friend.scope.invoke('drive/source-changes', {})).toEqual({ changes: [] });
+    await w.unseen();
   });
 });
 
