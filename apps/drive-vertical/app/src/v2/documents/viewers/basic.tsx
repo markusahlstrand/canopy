@@ -39,9 +39,6 @@ export function CsvViewer(props: ViewerProps) {
 export function AudioViewer({ url }: ViewerProps) {
   return <audio controls preload="metadata" src={url} />;
 }
-export function VideoViewer({ url }: ViewerProps) {
-  return <video controls preload="metadata" src={url} />;
-}
 export function ImageViewer({ file, url }: ViewerProps) {
   const host = useRef<HTMLDivElement>(null);
   const [broken, setBroken] = useState(false);
