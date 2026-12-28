@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page, type Route } from '@playwright/test';
@@ -109,4 +111,92 @@ test('a source that opens nothing says there is nothing to show', async ({ page 
   await page.goto('/documents?space=home&file=film');
   await expect(page.getByText('No stored content available.')).toBeVisible();
   await expect(page.locator('video')).toHaveCount(0);
+});
+
+// A minute of a test picture, stored in a piece for every two seconds and no index, as a camera does.
+const MINUTE = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures/pieces.mp4'));
+/** Twenty times over, each a minute later than the last, so that it is not all fetched at once. */
+const PIECES = (() => {
+  const start = MINUTE.indexOf('moof') - 4;
+  const ticks = MINUTE.readBigUInt64BE(MINUTE.indexOf('tfdt', MINUTE.indexOf('tfdt') + 4) + 8);
+  return Buffer.concat([MINUTE.subarray(0, start), ...Array.from({ length: 20 }, (_, minute) => {
+    const pieces = Buffer.from(MINUTE.subarray(start));
+    for (let at = 0; (at = pieces.indexOf('tfdt', at) + 4) > 3; ) pieces.writeBigUInt64BE(pieces.readBigUInt64BE(at + 4) + (BigInt(minute) * 30n * ticks), at + 4);
+    return pieces;
+  })]);
+})();
+/** A storage of its own, on another address, that keeps to its links: each is good for `good` milliseconds. */
+async function realStorage(page: Page, good: number) {
+  const seen = { links: 0, refused: 0, ranges: [] as [number, number][], down: false };
+  const until = new Map<string, number>();
+  const server = createServer((req, res) => {
+    const link = new URL(req.url!, 'http://x').searchParams.get('link')!;
+    res.setHeader('access-control-allow-origin', '*');
+    if (seen.down || Date.now() > (until.get(link) ?? 0)) return ((seen.refused += 1), void res.writeHead(403).end());
+    const range = /bytes=(\d+)-(\d+)?/.exec(req.headers.range ?? '');
+    const from = Number(range?.[1] ?? 0);
+    const to = Math.min(PIECES.length, Number(range?.[2] ?? PIECES.length) + 1);
+    if (range) seen.ranges.push([from, to]);
+    res.writeHead(range ? 206 : 200, {
+      'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from,
+      ...(range && { 'content-range': `bytes ${from}-${to - 1}/${PIECES.length}` }),
+    });
+    res.end(PIECES.subarray(from, to));
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  const { port } = server.address() as AddressInfo;
+  await storage(page, (r) => {
+    const link = String(++seen.links);
+    until.set(link, Date.now() + good);
+    return r.fulfill({ status: 302, headers: { location: `http://127.0.0.1:${port}/film?link=${link}` } });
+  });
+  return { ...seen, get links() { return seen.links; }, get refused() { return seen.refused; }, ranges: seen.ranges, fail: () => (seen.down = true), close: () => server.close() };
+}
+
+test('a film stored in pieces starts at once, goes to any moment, and plays on past its links', async ({ page }) => {
+  const from = await realStorage(page, 2500);
+  await openFile(page, 'G 2026-03-25.mp4');
+  const video = page.locator('video');
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(1);
+  expect(await video.evaluate((el: HTMLVideoElement) => Math.round(el.duration))).toBe(1200);
+  await shot(page, 'pieces');
+  await video.evaluate((el: HTMLVideoElement) => ((el.muted = true), el.play()));
+  await expect.poll(() => seconds(page), { timeout: 15_000 }).toBeGreaterThan(3.5);
+  // Far ahead, once the first link is of no more use.
+  await video.evaluate((el: HTMLVideoElement) => (el.currentTime = 841));
+  await expect.poll(() => seconds(page), { timeout: 15_000 }).toBeGreaterThan(842);
+  await shot(page, 'pieces-far');
+  // Two at once, the second to what is still held when the first is asked for.
+  await video.evaluate(async (el: HTMLVideoElement) => {
+    const held = el.currentTime;
+    el.currentTime = 300;
+    await new Promise((r) => setTimeout(r, 40));
+    el.currentTime = held;
+  });
+  await expect.poll(() => seconds(page), { timeout: 15_000 }).toBeGreaterThan(845);
+  // And back to what was let go of.
+  await video.evaluate((el: HTMLVideoElement) => (el.currentTime = 12));
+  await expect.poll(() => seconds(page), { timeout: 15_000 }).toBeGreaterThan(13);
+  expect(await seconds(page)).toBeLessThan(40);
+  expect(from.links).toBeGreaterThan(1);
+  expect(from.refused).toBeGreaterThan(0);
+  // Not by way of every piece, of which there are six hundred.
+  expect(from.ranges.length).toBeLessThan(60);
+  // To its very end, and from the start again.
+  await video.evaluate((el: HTMLVideoElement) => (el.currentTime = 1198.5));
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.ended), { timeout: 15_000 }).toBe(true);
+  await video.evaluate((el: HTMLVideoElement) => ((el.currentTime = 0), el.play()));
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => !el.ended && el.currentTime > 0.5 && el.currentTime < 20), { timeout: 15_000 }).toBe(true);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  from.close();
+});
+
+test('a film in pieces says so when the storage is gone', async ({ page }) => {
+  const from = await realStorage(page, 60_000);
+  await openFile(page, 'G 2026-03-25.mp4');
+  await expect.poll(() => page.locator('video').evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(1);
+  from.fail();
+  await page.locator('video').evaluate((el: HTMLVideoElement) => (el.currentTime = 645));
+  await expect(page.locator('.at-source').getByRole('alert')).toContainText('Your storage could not be reached', { timeout: 20_000 });
+  from.close();
 });

@@ -17,6 +17,9 @@ export function sourceKind(name: string): SourceKind {
   return (Object.keys(KINDS) as (keyof typeof KINDS)[]).find((kind) => KINDS[kind].includes(ext)) ?? 'other';
 }
 
+/** A name a film stored in pieces may have (`pieces.ts`). */
+export const mayBeInPieces = (name: string) => ['mp4', 'm4v', 'mov', 'm4a'].includes(extensionOf(name));
+
 export interface Place { time: number; playing: boolean; rate: number }
 /**
  * Where a player that stopped goes on with a new link, or null when a new link is no help: it never got as far
