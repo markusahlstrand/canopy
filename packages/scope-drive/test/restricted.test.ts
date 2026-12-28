@@ -468,6 +468,7 @@ const PROBES: Partial<Record<Op, (t: Targets) => object[]>> = {
   'drive/request-s3-change': (t) => [{ folderId: t.year, request: { op: 'mkdir', path: 'Bank/Statements2026/probe' } }, { folderId: ROOT_FOLDER_ID, request: { op: 'mkdir', path: 'Bank/probe' } }],
   // One file.
   'drive/get-file': (t) => [{ fileId: t.file }],
+  'drive/open-from-source': (t) => [{ entityId: t.file }],
   'drive/file-details': (t) => [{ fileId: t.file }],
   'drive/file-text': (t) => [{ fileId: t.file }],
   'drive/file-text-excerpt': (t) => [{ fileId: t.file }],
@@ -660,7 +661,7 @@ describe('every operation, aimed at a restricted folder', () => {
     const owner = await as(ada);
     const denied = async (who: Who, op: Op, input: object) => {
       const text = await refused((await as(who)).invoke(op, input));
-      expect(text, `${op} ${JSON.stringify(input)}`).toMatch(/permission denied: drive:write/);
+      expect(text, `${op} ${JSON.stringify(input)}`).toMatch(/permission denied: drive:(write|read)/);
     };
     const shown = db().prepare('SELECT v.blob_ref FROM drive_files f JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ?').get(bankFile.id) as { blob_ref: string };
     db().prepare('INSERT INTO drive_source_pending (file_id, attachment_id) VALUES (?, ?)').run(bankFile.id, shown.blob_ref);
@@ -676,6 +677,7 @@ describe('every operation, aimed at a restricted folder', () => {
       await denied(who, 'drive/send-s3-file', { fileId: bankFile.id });
       await denied(who, 'drive/retry-source-send', { fileId: bankFile.id });
       await denied(who, 'drive/request-s3-change', { folderId: year.id, request: { op: 'mkdir', path: 'Bank/Statements2026/Other' } });
+      await denied(who, 'drive/open-from-source', { entityId: bankFile.id });
       await denied(who, 'drive/start-direct-upload', { folderId: year.id, name: 'Probe.mp4', size: 1, contentType: 'video/mp4' });
       await denied(who, 'drive/answer-source-change', { changeId: change!.id, answer: 'dismiss' });
     }

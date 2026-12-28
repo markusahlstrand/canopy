@@ -4,6 +4,7 @@ import { versionContentUrl } from '../../api';
 import { reads, useRead } from '../data';
 import { About, SourceStatus, type Props } from './about';
 import { Actions } from './actions';
+import { AtSource } from './at-source';
 import { abilities } from './abilities';
 import { useChanges } from './changes';
 import { History } from './history';
@@ -49,7 +50,7 @@ export function FileView(props: Props) {
     <>
     <SourceStatus {...props} />
     <div className="file-view">
-      {version ? <Newest key={props.file.id} {...props} version={version} /> : <p>No stored content available</p>}
+      {version ? <Newest key={props.file.id} {...props} version={version} /> : <AtSource space={props.space} file={props.file} />}
       <div className="file-side">
         <Segments of={SIDES} on={side} onPick={show} label="Document sections" />
         <div hidden={side !== 'About'}>

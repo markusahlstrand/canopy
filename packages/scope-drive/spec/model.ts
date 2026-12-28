@@ -1028,6 +1028,20 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
 
   /**
+   * A file Canopy holds no copy of, opened from the space's own storage (`src/source-open.ts`). It answers a
+   * proof good for one link, which the worker trades with the platform and never shows.
+   * No `http` and `mcp: false`: only the open route calls it, for a person signed in on this page.
+   */
+  'drive/open-from-source': {
+    summary: 'Open a file from the space\'s own storage', mcp: false,
+    permission: { key: 'drive:read', entity: 'file', idFrom: 'entityId' },
+    input: z.object({ entityId: z.string(), inline: z.boolean().default(false) }),
+    output: z.object({
+      proof: z.string(), provider: z.string(), connectionId: z.string(), itemId: z.string(),
+      entity: z.object({ entityType: z.string(), entityId: z.string() }), audience: z.enum(['browser', 'process']), expiresAt: z.string(),
+    }),
+  },
+  /**
    * A large file, sent by a person's browser straight to the space's own storage: start one, ask for the
    * next parts, ask what arrived, finish, and call off (`src/direct-upload.ts`). Each answers a proof for
    * that one call, which the worker trades with the platform and never shows.

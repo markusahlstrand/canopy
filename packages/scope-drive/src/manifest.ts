@@ -114,6 +114,9 @@ export const driveManifest = moduleManifest.parse({
     // The platform's inbound mail (substrat#2611): an address per space, asked for from settings.
     { provider: 'mail-in', operation: 'drive/receive-mail', permission: 'drive:receive-mail' },
   ],
+  // A file Canopy holds no copy of is opened from the space's own storage (`source-open.ts`), by whoever may
+  // read it here.
+  sourceReads: [{ provider: 'canopy.s3', permission: DRIVE_PERM.read, entityType: 'file' }],
   // A large file goes from a person's browser to the space's own storage (`direct-upload.ts`), for whoever
   // may add files to the folder it is put in. Each space's binding must allow it as well, in the platform.
   sourceWrites: [{ provider: 'canopy.s3', permission: 'drive:write', entityType: 'folder', maxBytes: SOURCE_UPLOAD_MAX_BYTES }],

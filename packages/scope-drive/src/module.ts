@@ -3,6 +3,7 @@ import { newestHandlers } from './newest.js';
 import { cursorLost, treeHandlers } from './tree.js';
 import { landSourceChange } from './source-landing.js';
 import { continueDirectUpload, startDirectUpload } from './direct-upload.js';
+import { openFromSource } from './source-open.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
@@ -970,6 +971,7 @@ const operations = {
     return row;
   },
 
+  'drive/open-from-source': openFromSource,
   'drive/start-direct-upload': startDirectUpload,
   'drive/direct-upload-parts': continueDirectUpload('parts'),
   'drive/direct-upload-status': continueDirectUpload('status'),
