@@ -26,7 +26,7 @@ export function DocumentChanges({ spaces }: { spaces: Space[] }) {
     const prefix = spaces.length > 1 ? space.site.name + ' · ' : '';
     const actions = (change: DocChange) => (
       <>
-        {change.refusal === 412 && change.review ? (
+        {change.unnamed ? null : change.refusal === 412 && change.review ? (
           <wa-button size="small" variant="brand" onClick={() => again({ space, change })}>
             Count again
           </wa-button>
@@ -50,7 +50,7 @@ export function DocumentChanges({ spaces }: { spaces: Space[] }) {
     if (failed.length > MOST_SEPARATE)
       return [
         <Notice key={space.site.slug + ' many'} id={space.site.slug + ' many'} error holds text={`${prefix}${failed.length} changes were not made.`}>
-          <wa-button size="small" onClick={() => failed.forEach((change) => void queue.again(change))}>
+          <wa-button size="small" onClick={() => failed.forEach((change) => void queue.again(change))} disabled={failed.every((change) => change.unnamed)}>
             Try them again
           </wa-button>
           <wa-button size="small" appearance="plain" onClick={() => showAll(all === space.site.slug ? undefined : space.site.slug)}>

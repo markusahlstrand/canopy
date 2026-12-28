@@ -187,9 +187,45 @@ describe('a change to something the person may no longer see (#514)', () => {
       expect(entries()[0]).toMatchObject({ title: UNNAMED.title, state: 'failed', detail: UNNAMED.why });
       // Not drawn: the list shows what the space says.
       expect(s.drawn(list('f9'), [file('1', 'Statement 2026.pdf', 'f9')]).map((f) => f.name)).toEqual(['Statement 2026.pdf']);
+      // Nothing it named is kept to ask again with: it can only be dismissed.
       await q.again(failed);
-      expect([asked, q.failed.length, JSON.stringify(q.failed[0]).includes('Statement')]).toEqual([2, 1, false]);
+      expect([asked, q.failed.length, failed.unnamed]).toEqual([1, 1, true]);
+      q.discard(failed.id);
+      expect(q.failed).toEqual([]);
     });
+
+  it('is said without its name at once, while the space is asked, and with it once the space says it can be read', async () => {
+    const s = space();
+    const q = docs(s);
+    const { ApiError } = await import('../api.generated');
+    let answer!: (seen: boolean) => void;
+    q.stillSeen = () => new Promise<boolean>((done) => (answer = done));
+    const asked = q.ask({ ...renameTo(file('1', 'b.txt'), 'c.txt'), act: async () => { throw new ApiError(403, 'You may not change this', null); } });
+    await vi.waitFor(() => expect(q.failed).toHaveLength(1));
+    expect(q.failed[0]).toMatchObject({ name: '', not: UNNAMED.not, unnamed: true });
+    expect(entries()[0]).toMatchObject({ title: UNNAMED.title, state: 'failed' });
+    answer(true);
+    await asked;
+    expect(q.failed[0]).toMatchObject({ name: 'b.txt', error: 'You may not change this' });
+    expect(q.failed[0]!.unnamed).toBeUndefined();
+    expect(entries()[0]).toMatchObject({ title: 'Rename “b.txt”', state: 'failed' });
+  });
+
+  it('a space that does not answer whether it can be read leaves it without its name', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const s = space();
+      const q = docs(s);
+      const { ApiError } = await import('../api.generated');
+      q.stillSeen = () => new Promise<boolean>(() => {});
+      const asked = q.ask({ ...renameTo(file('1', 'b.txt'), 'c.txt'), act: async () => { throw new ApiError(404, 'gone', null); } });
+      await vi.advanceTimersByTimeAsync(5_000);
+      await asked;
+      expect(q.failed[0]).toMatchObject({ name: '', unnamed: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('another refusal still says what it was about, and so does one about what can still be read', async () => {
     const s = space();

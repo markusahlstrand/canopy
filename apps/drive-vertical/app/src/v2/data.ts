@@ -361,6 +361,9 @@ export function useSources(spaces: Space[]) {
   return rows;
 }
 
+/** How long a refused change waits to learn whether it may be said with its name; after that it is said without. */
+const SEEN_WITHIN_MS = 5_000;
+
 export class Queue<C extends Change> {
   readonly pending = new Map<string, C>();
   constructor(
@@ -377,9 +380,16 @@ export class Queue<C extends Change> {
     this.pending.delete(id);
     this.space.emit();
   }
-  /** How a change that was not made is kept and said, for a queue that has to say it otherwise. */
-  protected async failedAs(failed: C, _status: number): Promise<C> {
-    return failed;
+  /**
+   * A change that was not made, said without what it names, for a queue that has to until it knows the
+   * person may still read what it was about (`stillSeen`). Undefined: it is said as it is.
+   */
+  protected unnamed(_failed: C, _status: number): C | undefined {
+    return undefined;
+  }
+  /** Whether what a change was about can still be read, so it may be said with its name. */
+  async stillSeen(_failed: C): Promise<boolean> {
+    return true;
   }
   send = async (change: C) => {
     const { id } = change;
@@ -409,9 +419,20 @@ export class Queue<C extends Change> {
               : 'Changed elsewhere. Discard and reopen to edit.'
             : (error instanceof Error && error.message) || 'The server refused this change.',
       };
-      const kept = await this.failedAs(failed, status);
-      this.pending.set(id, kept);
-      record(this.space, kept, 'failed');
+      // Said at once, without names when it may be about what the person no longer sees; with them once
+      // that is ruled out. Asked once, bounded, and only while this is still the change's state.
+      const unnamed = this.unnamed(failed, status);
+      this.pending.set(id, unnamed ?? failed);
+      record(this.space, unnamed ?? failed, 'failed');
+      if (unnamed) {
+        this.space.emit();
+        this.space.refresh();
+        const seen = await Promise.race([this.stillSeen(failed).catch(() => false), new Promise<false>((done) => setTimeout(() => done(false), SEEN_WITHIN_MS))]);
+        if (seen && this.pending.get(id) === unnamed) {
+          this.pending.set(id, failed);
+          record(this.space, failed, 'failed');
+        }
+      }
     } finally {
       this.space.emit();
       this.space.refresh();

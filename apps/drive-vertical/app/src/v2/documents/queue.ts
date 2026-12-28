@@ -43,6 +43,8 @@ export type DocChange = Change & {
   review?: Item;
   /** Why it was done and the folder stays all the same, as Canopy answered (a delete's `kept`). */
   note?: string;
+  /** Refused, and said without what it named (`unnamed`): it can only be dismissed. */
+  unnamed?: boolean;
 };
 /** Done and answered, and still drawn until a read that came after it has landed. */
 type Settled = { change: DocChange; version: number; at: number; real?: { id: string; path?: string }; via?: string; gone?: number };
@@ -81,15 +83,17 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
   }
 
   /**
-   * Refused as not there (404) or not allowed (403), and what it was about can no longer be read: it is
-   * gone, or in a folder the person no longer sees (#514). It is then said without its name, or where it
-   * was going, the same way for both, so one that is hidden can't be told from one that is gone. A change
-   * refused for another reason, on something still there to read, is said as before.
+   * Refused as not there (404) or not allowed (403): what it was about may be gone, or in a folder the
+   * person no longer sees (#514). It is said without its name, or where it was going, until the space
+   * has said the person may still read it (`stillSeen`); a hidden one and a gone one stay said the same
+   * way. Such a change is not asked again: it can only be dismissed, and nothing it named is kept to
+   * draw. A change refused for another reason, or about what can still be read, is said as before.
    */
-  protected override async failedAs(failed: DocChange, status: number): Promise<DocChange> {
-    if ((status !== 403 && status !== 404) || (await this.stillSeen(failed))) return failed;
+  protected override unnamed(failed: DocChange, status: number): DocChange | undefined {
+    if (status !== 403 && status !== 404) return undefined;
     return {
       ...failed,
+      unnamed: true,
       name: '', newName: undefined, toPath: undefined, row: undefined, review: undefined, missing: undefined,
       title: UNNAMED.title,
       not: UNNAMED.not,
@@ -97,7 +101,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     };
   }
   /** Whether the person may still read what a change is about: for one not made yet, the folder it was for. Not when that can't be told. */
-  stillSeen = async (change: DocChange): Promise<boolean> => {
+  override async stillSeen(change: DocChange): Promise<boolean> {
     const made = !isPending(change.entityId) && change.op !== 'create-folder' && change.op !== 'upload';
     const api = this.space.client();
     try {
@@ -107,7 +111,7 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     } catch {
       return false;
     }
-  };
+  }
 
   /** Ask for a change. It is drawn at once; what it is told is on its way after what was asked before. */
   ask(change: Omit<DocChange, 'seq'>) {
@@ -116,6 +120,8 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
   }
   /** Ask again for one that was not done: as before for one that was never answered, anew for one that was refused. */
   again(change: DocChange) {
+    // Said without what it named: nothing is kept to ask again with, or to draw while it is asked.
+    if (change.unnamed) return Promise.resolve();
     return this.send({ ...change, refusal: undefined, error: undefined, key: change.refusal ? crypto.randomUUID() : change.key });
   }
   private async perform(api: DriveClient, change: DocChange) {

@@ -515,6 +515,30 @@ describe('what the person may no longer see, which the feed does not say (#514)'
     expect(await names('home', 'a')).toEqual([]);
   });
 
+  it('put away while the copy is being compared: not shown, even when it is the same', async () => {
+    const { space, off } = await open();
+    let go!: () => void;
+    const gate = new Promise<void>((done) => (go = done));
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    let comparing!: () => void;
+    const there = new Promise<void>((done) => (comparing = done));
+    let first = true;
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...args: Parameters<typeof digest>) => {
+      // The fake server works it out first; the second is the browser's own.
+      if (!first) (comparing(), await gate);
+      first = false;
+      return digest(...args);
+    });
+    const run = followTree('home', space.read);
+    await there;
+    lapse();
+    go();
+    expect(await run).toBe(false);
+    vi.restoreAllMocks();
+    off();
+    expect(await names()).toBeNull();
+  });
+
   it('still not the same when read again: nothing is shown, and nothing kept', async () => {
     const { space, off } = await open();
     space.state.lies = true;

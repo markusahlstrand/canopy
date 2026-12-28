@@ -309,6 +309,8 @@ async function walk(slug: string, read: TreeReads): Promise<boolean> {
         restarted = true;
         continue;
       }
+      // Ended, refused or put away while it was being compared: as above, not to be shown.
+      if (!at.mark.startsWith(`${epoch},`) || at.refusals !== (refusals.get(slug) ?? 0)) return false;
       const known = confirmed.get(slug);
       if (known) known.at = Date.now();
       else {
