@@ -5,13 +5,20 @@ import { clearForSignOut } from './signed-out';
 import { clearTree, followTree, forgetFolder, forgetSpace, FRESH, lapse, onTree, openTree, treeContents, treeCursor, treeFolder, type TreeReads } from './tree-store';
 import { cached } from './v2/tree';
 import { Space, reads } from './v2/data';
+import { treeHolds } from '@canopy/scope-drive/spec/tree-holds';
 
 type Row = { id: string; name: string; in: string; kind: 'file' | 'folder' };
 /** A space as the server has it: rows by id, a log of what changed, and who may read. */
 function server(viewer: string, perPage = 2) {
   const rows = new Map<string, Row>();
   const log: string[] = [];
-  const state = { viewer, status: 0, floor: 0, asked: [] as string[], before: async (_: string) => {} };
+  /**
+   * `hidden`: rows this person may no longer see. They leave the pages, and the feed skips what happens
+   * to them without a word, as the space does. `says`: the last page of the feed says what a copy holds
+   * (a server from before #514 PR 4 does not). `lies`: it says something no copy can hold.
+   */
+  const state = { viewer, status: 0, floor: 0, asked: [] as string[], before: async (_: string) => {}, hidden: new Set<string>(), says: true, lies: false };
+  const seen = () => [...rows.values()].filter((row) => !state.hidden.has(row.id));
   const shaped = (row: Row) =>
     row.kind === 'file'
       ? { id: row.id, name: row.name, folder_id: row.in, updated_at: '2026-01-01' }
@@ -27,7 +34,7 @@ function server(viewer: string, perPage = 2) {
   const read: TreeReads = {
     async tree(after) {
       const who = await ask('tree ' + (after ?? ''));
-      const all = [...rows.values()].sort((a, b) => (a.kind + a.id < b.kind + b.id ? 1 : -1)).filter((r) => !after || r.kind + r.id < after);
+      const all = seen().sort((a, b) => (a.kind + a.id < b.kind + b.id ? 1 : -1)).filter((r) => !after || r.kind + r.id < after);
       const page = all.slice(0, perPage);
       const answer = {
         viewer: who, cursor: String(log.length),
@@ -40,9 +47,13 @@ function server(viewer: string, perPage = 2) {
     async changes(after) {
       const who = await ask('changes ' + after);
       const ids = log.slice(Number(after), Number(after) + perPage);
+      const hasMore = Number(after) + perPage < log.length;
+      const now = seen();
+      const holds = state.lies ? 'none' : await treeHolds(now.filter((r) => r.kind === 'folder').map((r) => r.id), now.filter((r) => r.kind === 'file').map((r) => r.id));
       const answer = {
-        viewer: who, reset: Number(after) < state.floor, hasMore: Number(after) + perPage < log.length, cursor: String(Number(after) + ids.length),
-        changes: ids.map((id) => {
+        viewer: who, reset: Number(after) < state.floor, hasMore, cursor: String(Number(after) + ids.length),
+        ...(state.says && !hasMore ? { holds } : {}),
+        changes: ids.filter((id) => !state.hidden.has(id)).map((id) => {
           const row = rows.get(id), kind = row?.kind ?? (id.startsWith('f') ? 'file' : 'folder');
           return { id: 'e', type: 'x', entityType: kind, entityId: id, [kind]: row ? shaped(row) : null };
         }),
@@ -56,6 +67,9 @@ function server(viewer: string, perPage = 2) {
     folder: (id: string, name: string, at?: string) => set('folder', id, name, at),
     file: (id: string, name: string, at?: string) => set('file', id, name, at),
     remove: (id: string) => (rows.delete(id), log.push(id), undefined),
+    /** No longer to be seen by this person, and the feed says nothing of it. */
+    hide: (...ids: string[]) => ids.forEach((id) => state.hidden.add(id)),
+    show: (...ids: string[]) => ids.forEach((id) => state.hidden.delete(id)),
   };
 }
 const names = async (slug = 'home', id = 'root') => {
@@ -410,6 +424,112 @@ describe('taken away', () => {
     await followTree('home', space.read);
     off();
     expect([lost, await stored()]).toEqual([['home'], []]);
+  });
+});
+
+describe('what the person may no longer see, which the feed does not say (#514)', () => {
+  async function open() {
+    await openTree('ada', ['home']);
+    const space = home();
+    expect(await followTree('home', space.read)).toBe(true);
+    const lost: string[] = [];
+    const off = onTree((slug, gone) => gone && lost.push(slug));
+    space.state.asked = [];
+    return { space, lost, off };
+  }
+  const read = (space: ReturnType<typeof home>) => space.state.asked.filter((asked) => asked.startsWith('tree')).length;
+
+  it('a folder hidden with what is in it: it goes from the copy and the screen, here and in every tab, and the rest stays', async () => {
+    const { space, lost, off } = await open();
+    const tab = await otherTab();
+    await tab.openTree('ada', ['home']);
+    // Showing it too: only what a tab shows is taken off its screen.
+    expect(await tab.followTree('home', space.read)).toBe(true);
+    space.state.asked = [];
+    const there: string[] = [];
+    const offThere = tab.onTree((slug, gone) => gone && there.push(slug));
+    space.hide('b', 'f2');
+    expect(await followTree('home', space.read)).toBe(true);
+    await expect.poll(() => there).toEqual(['home']);
+    off(), offThere();
+    expect(lost).toEqual(['home']);
+    expect(read(space)).toBeGreaterThan(0);
+    expect([await names(), await names('home', 'a'), await names('home', 'b')]).toEqual([['Alpha', 'one.txt'], [], null]);
+    expect(await stored()).toEqual(['ada@home Alpha', 'ada@home one.txt']);
+  });
+
+  it('a file moved out of sight goes too, and so do the bytes the browser kept', async () => {
+    const { space, off } = await open();
+    const asked = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', asked);
+    space.hide('f1');
+    expect(await followTree('home', space.read)).toBe(true);
+    expect(asked).toHaveBeenCalledWith('/api/forget-cached', expect.objectContaining({ method: 'POST' }));
+    off();
+    expect(await names()).toEqual(['Alpha']);
+    expect(await stored()).not.toContain('ada@home one.txt');
+  });
+
+  it('seen again: it comes back without anything done by hand', async () => {
+    const { space, off } = await open();
+    space.hide('b', 'f2');
+    await followTree('home', space.read);
+    space.show('b', 'f2');
+    expect(await followTree('home', space.read)).toBe(true);
+    off();
+    expect([await names('home', 'a'), await names('home', 'b')]).toEqual([['Beta'], ['two.txt']]);
+  });
+
+  it('what was never seen changes nothing: not told, not read again', async () => {
+    const { space, lost, off } = await open();
+    const asked = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', asked);
+    space.state.hidden.add('s').add('f8');
+    space.folder('s', 'Secret');
+    space.file('f8', 'plans.txt', 's');
+    expect(await followTree('home', space.read)).toBe(true);
+    off();
+    expect([lost, read(space), asked.mock.calls.length]).toEqual([[], 0, 0]);
+    expect(JSON.stringify(await stored())).not.toMatch(/Secret|plans/);
+  });
+
+  it('an answer another tab asked for before it was found out does not bring it back', async () => {
+    const { space, off } = await open();
+    const tab = await otherTab();
+    await tab.openTree('ada', ['home']);
+    expect(await tab.followTree('home', space.read)).toBe(true);
+    const there: string[] = [];
+    const offThere = tab.onTree((slug, gone) => gone && there.push(slug));
+    space.file('f7', 'late.txt', 'b');
+    const late = held(space, 'changes');
+    const run = tab.followTree('home', space.read);
+    await late.there;
+    space.state.before = async () => {};
+    space.hide('b', 'f2', 'f7');
+    expect(await followTree('home', space.read)).toBe(true);
+    await expect.poll(() => there).toEqual(['home']);
+    late.go();
+    await run;
+    off(), offThere();
+    expect(JSON.stringify(await stored())).not.toMatch(/Beta|two|late/);
+    expect(await names('home', 'a')).toEqual([]);
+  });
+
+  it('still not the same when read again: nothing is shown, and nothing kept', async () => {
+    const { space, off } = await open();
+    space.state.lies = true;
+    expect(await followTree('home', space.read)).toBe(false);
+    off();
+    expect([await names(), await stored()]).toEqual([null, []]);
+  });
+
+  it('a server that does not say leaves the copy as it was', async () => {
+    const { space, lost, off } = await open();
+    space.state.says = false;
+    space.file('f3', 'three.txt');
+    expect(await followTree('home', space.read)).toBe(true);
+    off();
+    expect([lost, read(space), await names()]).toEqual([[], 0, ['Alpha', 'one.txt', 'three.txt']]);
   });
 });
 

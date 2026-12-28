@@ -32,7 +32,7 @@ export function DocumentChanges({ spaces }: { spaces: Space[] }) {
           </wa-button>
         ) : (
           <>
-            {named(change) && change.refusal && (
+            {named(change) && change.refusal && change.name && (
               <wa-button size="small" variant="brand" onClick={() => another({ space, change })}>
                 Pick another name
               </wa-button>

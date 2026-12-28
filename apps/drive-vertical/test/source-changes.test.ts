@@ -346,7 +346,19 @@ describe('deleting a folder only the space’s owners see', () => {
         await expect(who.scope.invoke('drive/delete-folder', { folderId: id, confirm: DELETE_CONFIRMED })).rejects.toThrow(/drive:write|folder not found/);
       }
     };
-    return { ...w, id, editor, friend, member, entries, trashOf, kept, unseen };
+    /** Every change the feed gives someone, from the start. */
+    const feedOf = async (who: { scope: typeof w.scope }) => {
+      const all: unknown[] = [];
+      let after: string | undefined;
+      for (let more = true; more; ) {
+        const page = await who.scope.invoke<{ changes: unknown[]; cursor: string | null; hasMore: boolean }>('drive/changes', { limit: 100, ...(after ? { after } : {}) });
+        all.push(...page.changes);
+        after = page.cursor ?? after;
+        more = page.hasMore;
+      }
+      return JSON.stringify(all);
+    };
+    return { ...w, id, editor, friend, member, entries, trashOf, kept, unseen, feedOf };
   }
 
   it('keeps its files in the trash for those who saw them only, and so does putting one back', async () => {
@@ -392,8 +404,12 @@ describe('deleting a folder only the space’s owners see', () => {
 
     const inside = await bank({ 'Bank/Year/Deep/b.txt': 'b', 'Bank/Year/a.txt': 'a' }, 'Bank');
     const b = (await inside.file('b.txt', 'Bank/Year/Deep')).id, year = await inside.folderAt('Bank/Year');
-    await inside.invoke('delete-folder', { folderId: await inside.folderAt('Bank/Year/Deep') });
+    const deep = await inside.folderAt('Bank/Year/Deep');
+    await inside.invoke('delete-folder', { folderId: deep });
     await inside.deliver();
+    // That it went is told to who saw it, and to nobody else: the feed gives no hidden id, nor how many went.
+    expect(await inside.feedOf(inside.friend)).toContain(deep);
+    for (const who of [inside.editor, inside.member]) expect(await inside.feedOf(who)).not.toContain(deep);
     expect(await inside.changes()).toEqual([]);
     expect(await inside.paths()).toEqual(['Bank/', 'Bank/Year/', 'Bank/Year/a.txt']);
     await inside.kept([b]);

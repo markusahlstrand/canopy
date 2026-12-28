@@ -50,6 +50,12 @@ type View = { kind: 'file' | 'folder'; row?: Row; name?: string; parent?: string
 type Answer = { id?: string; path?: string; change?: { id: string } | null; kept?: string } | undefined;
 
 const KEEP_MS = 5 * 60_000;
+/** What is said of a change refused as not there or not allowed, which names nothing. */
+export const UNNAMED = {
+  title: 'A change to the documents',
+  not: 'A change to the documents was not made',
+  why: 'What it was for is no longer there, or no longer yours to change.',
+};
 const lastSegment = (path: string, name: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '') + name;
 
 export const docs = (space: Space) => space.queue('documents', () => new DocsQueue(space));
@@ -73,6 +79,35 @@ export class DocsQueue extends Queue<DocChange> implements Layer {
     super(space, (api, change) => this.perform(api, change));
     space.draw(this);
   }
+
+  /**
+   * Refused as not there (404) or not allowed (403), and what it was about can no longer be read: it is
+   * gone, or in a folder the person no longer sees (#514). It is then said without its name, or where it
+   * was going, the same way for both, so one that is hidden can't be told from one that is gone. A change
+   * refused for another reason, on something still there to read, is said as before.
+   */
+  protected override async failedAs(failed: DocChange, status: number): Promise<DocChange> {
+    if ((status !== 403 && status !== 404) || (await this.stillSeen(failed))) return failed;
+    return {
+      ...failed,
+      name: '', newName: undefined, toPath: undefined, row: undefined, review: undefined, missing: undefined,
+      title: UNNAMED.title,
+      not: UNNAMED.not,
+      error: UNNAMED.why,
+    };
+  }
+  /** Whether the person may still read what a change is about: for one not made yet, the folder it was for. Not when that can't be told. */
+  stillSeen = async (change: DocChange): Promise<boolean> => {
+    const made = !isPending(change.entityId) && change.op !== 'create-folder' && change.op !== 'upload';
+    const api = this.space.client();
+    try {
+      if (made && change.kind === 'file') await api.getFile({ fileId: change.entityId });
+      else await api.getFolder({ folderId: made ? change.entityId : change.parentId });
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   /** Ask for a change. It is drawn at once; what it is told is on its way after what was asked before. */
   ask(change: Omit<DocChange, 'seq'>) {

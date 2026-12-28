@@ -5,6 +5,7 @@ import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';
 import { mountMemberRemoval } from './member-removal-route.js';
 import { mountMembers } from './members-route.js';
 import { claimSafeInvite, claimSafeInviteByCapability, unbindProtectedPrincipal, mountInviteGuards, projectedInviteRoles } from './invite-safety.js';
+import { mountForgetCached } from './forget-cached-route';
 import { mountInviteSite } from './invite-site-route.js';
 import { mountSpaceSettings, mountSpaceViews } from './space-settings-routes.js';
 import { mountSource, type DriveSource } from './source-routes.js';
@@ -1621,6 +1622,8 @@ app.delete('/api/sites/:slug', async (c) => {
   await directory.forgetFlowScope(site.scopeId);
   return c.body(null, 204);
 });
+
+mountForgetCached(app);
 
 /** Who am I — the first call every client makes. */
 app.get('/api/me', async (c) => {

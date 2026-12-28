@@ -446,7 +446,7 @@ export interface DriveClient {
    *
    * `GET /changes` — `drive/changes`
    */
-  changes(input: { after?: string; limit?: number }): Promise<{ changes: ({ id: string; type: string; entityType: "file"; entityId: string; file: File | null } | { id: string; type: string; entityType: "folder"; entityId: string; folder: Folder | null })[]; cursor: string | null; hasMore: boolean; viewer: string; reset: boolean }>;
+  changes(input: { after?: string; limit?: number }): Promise<{ changes: ({ id: string; type: string; entityType: "file"; entityId: string; file: File | null } | { id: string; type: string; entityType: "folder"; entityId: string; folder: Folder | null })[]; cursor: string | null; hasMore: boolean; viewer: string; reset: boolean; holds?: string }>;
 
   /**
    * Correct a fact from a document or undo a correction

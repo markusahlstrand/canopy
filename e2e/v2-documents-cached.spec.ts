@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { mockDrive, sampleFiles, type Mock, openFolder } from './documents-mock';
 import { newItem, openNew } from './support';
@@ -32,6 +33,8 @@ async function setup(page: Page, more: Partial<Mock> = {}) {
     reset: false,
     pages: 0,
     asked: 0,
+    /** The feed says what a copy holds, as a space since #514 PR 4 does; off, it answers as one from before. */
+    says: false,
   };
   const refuse = (r: Route, status: number) => r.fulfill({ status, json: { detail: 'no' } }).catch(() => {});
   const folders = () => Object.entries(mock.folders!).flatMap(([parent_id, list]) => list.map((f) => ({ parent_id, path: f.name, created_at: '', created_by: '', ...f })));
@@ -47,7 +50,9 @@ async function setup(page: Page, more: Partial<Mock> = {}) {
   await page.route('**/api/changes*', async (r) => {
     state.asked++;
     const status = state.sessionStatus || state.spaceStatus;
-    const json = { viewer: state.me, changes: [], cursor: ULID + '1', hasMore: false, reset: state.reset };
+    // As `treeHolds` works it out: the ids of every folder and file the person may see now.
+    const holds = () => createHash('sha256').update(JSON.stringify([folders().map((f) => f.id).sort(), files().map((f) => f.id).sort()])).digest('hex');
+    const json = { viewer: state.me, changes: [], cursor: ULID + '1', hasMore: false, reset: state.reset, ...(state.says ? { holds: holds() } : {}) };
     await state.changes;
     return status ? refuse(r, status) : r.fulfill({ json }).catch(() => {});
   });
@@ -502,4 +507,56 @@ test('on the worker: the space is read whole once, followed after a change, and 
   expect(asked.filter((a) => a === '200 /api/tree')).toHaveLength(1);
   answer();
   await mayAdd(page);
+});
+
+test.describe('a folder the person may no longer see (#514)', () => {
+  /** Takes `Invoices`, and all that is in it, out of what the person sees. The feed says nothing of it. */
+  const hide = (mock: Mock) => {
+    mock.folders!.root = mock.folders!.root!.filter((f) => f.id !== 'docs');
+    delete mock.folders!.docs;
+    delete mock.files!.y26;
+  };
+
+  test('goes from the copy and from every open tab, and is not read again while nothing changes', async ({ page }) => {
+    const { state } = await setup(page);
+    state.says = true;
+    const other = await page.context().newPage();
+    // The same space, as the other tab is told it.
+    const there = await setup(other, { folders: state.mock.folders, files: state.mock.files, parents: state.mock.parents });
+    there.state.says = true;
+    await open(page);
+    await ready(page, state);
+    await open(other);
+    await expect(link(other, 'Invoices')).toBeVisible();
+    // A copy that holds what the space says is not read again.
+    const pages = state.pages + there.state.pages;
+    await page.reload();
+    await expect(link(page, 'Invoices')).toBeVisible();
+    await expect.poll(() => state.asked).toBeGreaterThan(1);
+    expect(state.pages + there.state.pages).toBe(pages);
+
+    hide(state.mock);
+    await page.reload();
+    await expect(link(page, 'Welcome')).toBeVisible();
+    await expect(link(page, 'Invoices')).toHaveCount(0);
+    await expect.poll(() => kept(page)).toBe(1);
+    // Not reloaded: it is told by the one that found out.
+    await expect(link(other, 'Invoices')).toHaveCount(0);
+    await expect(link(other, 'Welcome')).toBeVisible();
+  });
+
+  test('a device that was away shows nothing of it, even while what is on screen is still being asked', async ({ page }) => {
+    const { state } = await setup(page);
+    state.says = true;
+    await open(page);
+    await ready(page, state);
+    await page.goto('about:blank');
+    hide(state.mock);
+    // What a folder lists is held back: anything drawn now could only come from the copy.
+    state.lists = never;
+    await open(page, 'docs');
+    await expect.poll(() => kept(page)).toBe(1);
+    await expect(roof(page)).toHaveCount(0);
+    await expect(page.getByText('2026')).toHaveCount(0);
+  });
 });

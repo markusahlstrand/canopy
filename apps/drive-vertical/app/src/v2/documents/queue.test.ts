@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { docs, isPending, makeFolder, moveTo, renameTo, takeAway, uploadTo } from './queue';
+import { docs, isPending, makeFolder, moveTo, renameTo, takeAway, UNNAMED, uploadTo } from './queue';
 import { Space } from '../data';
 import { reads } from '../data';
 import { folderOrder, type Listed } from './sort';
@@ -158,11 +158,63 @@ describe('a move to a folder that is gone', () => {
   it('says so in plain words, not as the server worded it', async () => {
     const s = space();
     const q = docs(s);
+    // The file itself can still be read.
+    q.stillSeen = async () => true;
     const { ApiError } = await import('../api.generated');
     const move = moveTo(file('1', 'b.txt'), { id: 'gone', path: 'Gone' });
     await q.ask({ ...move, act: async () => { throw new ApiError(404, 'folder not found: gone', null); } });
     const failed = q.failed[0]!;
     expect(failed.error).toBe('“b.txt” or the folder you chose is no longer there. Reload the page and try again.');
     expect(failed.error).not.toMatch(/not found|01M/);
+  });
+});
+
+describe('a change to something the person may no longer see (#514)', () => {
+  for (const [status, said] of [[403, 'drive:write'], [404, 'file not found: 1']] as const)
+    it(`refused (${status}): neither the notice nor the activity list names it, and asking again is the same request`, async () => {
+      const s = space();
+      const q = docs(s);
+      const { ApiError } = await import('../api.generated');
+      let asked = 0;
+      // As the space answers once the file is in a folder the person no longer sees, or gone: not found.
+      const looked: string[] = [];
+      q.stillSeen = async (change) => (looked.push(change.entityId), false);
+      await q.ask({ ...renameTo(file('1', 'Statement 2026.pdf', 'f9'), 'Kontoutdrag.pdf'), act: async () => { asked++; throw new ApiError(status, said, null); } });
+      expect(looked).toEqual(['1']);
+      const failed = q.failed[0]!;
+      expect([failed.not, failed.error, failed.title]).toEqual([UNNAMED.not, UNNAMED.why, UNNAMED.title]);
+      expect(JSON.stringify(failed)).not.toMatch(/Statement|Kontoutdrag|bank|drive:write|not found/);
+      expect(entries()[0]).toMatchObject({ title: UNNAMED.title, state: 'failed', detail: UNNAMED.why });
+      // Not drawn: the list shows what the space says.
+      expect(s.drawn(list('f9'), [file('1', 'Statement 2026.pdf', 'f9')]).map((f) => f.name)).toEqual(['Statement 2026.pdf']);
+      await q.again(failed);
+      expect([asked, q.failed.length, JSON.stringify(q.failed[0]).includes('Statement')]).toEqual([2, 1, false]);
+    });
+
+  it('another refusal still says what it was about, and so does one about what can still be read', async () => {
+    const s = space();
+    const q = docs(s);
+    const { ApiError } = await import('../api.generated');
+    let looked = 0;
+    q.stillSeen = async () => (looked++, true);
+    await q.ask({ ...renameTo(file('1', 'b.txt'), 'c.txt'), act: async () => { throw new ApiError(409, 'That name is taken', null); } });
+    expect([q.failed[0]!.name, looked]).toEqual(['b.txt', 0]);
+    await q.ask({ ...renameTo(file('2', 'd.txt'), 'e.txt'), act: async () => { throw new ApiError(403, 'You may not change this', null); } });
+    expect(q.failed.find((c) => c.entityId === '2')).toMatchObject({ name: 'd.txt', error: 'You may not change this' });
+    expect(looked).toBe(1);
+  });
+
+  it('asks about the folder a change was for when the thing itself is not made yet', async () => {
+    const s = space();
+    const q = docs(s);
+    const { ApiError } = await import('../api.generated');
+    const asked: string[] = [];
+    vi.spyOn(s, 'client').mockReturnValue({
+      getFolder: async ({ folderId }: { folderId: string }) => { asked.push(folderId); throw new ApiError(404, 'folder not found', null); },
+      getFile: async () => { throw new Error('not this'); },
+    } as never);
+    await q.ask({ ...makeFolder({ id: 'f9', path: 'Bank' }, 'Kvitton'), act: async () => { throw new ApiError(403, 'drive:write', null); } });
+    expect(asked).toEqual(['f9']);
+    expect(JSON.stringify(q.failed[0])).not.toMatch(/Kvitton|Bank/);
   });
 });

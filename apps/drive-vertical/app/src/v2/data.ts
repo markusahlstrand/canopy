@@ -377,6 +377,10 @@ export class Queue<C extends Change> {
     this.pending.delete(id);
     this.space.emit();
   }
+  /** How a change that was not made is kept and said, for a queue that has to say it otherwise. */
+  protected async failedAs(failed: C, _status: number): Promise<C> {
+    return failed;
+  }
   send = async (change: C) => {
     const { id } = change;
     if (change.refusal || (this.pending.has(id) && !this.pending.get(id)?.error)) return;
@@ -405,8 +409,9 @@ export class Queue<C extends Change> {
               : 'Changed elsewhere. Discard and reopen to edit.'
             : (error instanceof Error && error.message) || 'The server refused this change.',
       };
-      this.pending.set(id, failed);
-      record(this.space, failed, 'failed');
+      const kept = await this.failedAs(failed, status);
+      this.pending.set(id, kept);
+      record(this.space, kept, 'failed');
     } finally {
       this.space.emit();
       this.space.refresh();
