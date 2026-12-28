@@ -40,6 +40,9 @@ export function takes(match: readonly string[], { name, mime }: Named): boolean 
   return match.some((m) => (m.startsWith('.') ? name.toLowerCase().endsWith(m.toLowerCase()) : viewerMatches([m], { mime: type, ext: kindOf({ name, mime }) })));
 }
 
+/** Whether it plays this file from an address instead of being handed its bytes. */
+export const streams = ({ manifest }: OwnViewer, file: Named) => !!manifest.contributes.viewers?.find((v) => takes(v.match, file))?.stream;
+
 const granted = (row: PluginInstall) => (JSON.parse(row.granted_capabilities || '[]') as { kind: string }[]).map((c) => c.kind);
 
 export function ownViewers(answers: { space: Space; plugins: PluginInstall[] }[]): OwnViewer[] {

@@ -72,8 +72,8 @@ export interface FileCreatorContribution {
 /**
  * A sandboxed viewer the plugin renders for matching file types. The host loads
  * the plugin's viewer code into an isolated, opaque-origin iframe and hands it
- * only the previewed file's bytes — never host DOM, cookies, or storage. See
- * the runtime-agnostic protocol in the host's plugin-viewer surface.
+ * only the previewed file (its bytes, or an address to play it from) — never host
+ * DOM, cookies, or storage. See the runtime-agnostic protocol in the host's plugin-viewer surface.
  */
 export interface ViewerContribution {
   id: string;
@@ -92,6 +92,13 @@ export interface ViewerContribution {
    * occupy a real box the host sizes, rather than a document that flows.
    */
   fill?: boolean;
+  /**
+   * Give the viewer an address to play the file from (`file.url`) instead of its
+   * bytes, so that the file may be of any size. For a media element: the address
+   * can be played and not fetched, and `await file.renew()` answers a new one
+   * when it stops working.
+   */
+  stream?: boolean;
   /**
    * When expanded full screen, take over the whole surface: the host hides the
    * metadata sidebar, the prev/next nav arrows and the centred max-width cap, and

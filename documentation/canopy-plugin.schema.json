@@ -262,6 +262,7 @@
                 "description": "MIME types and/or extensions handled. Each entry is an exact MIME (\"application/pdf\"), a MIME wildcard (\"image/*\"), a dot-extension (\".heic\"), or a bare extension (\"pdf\")."
               },
               "fill": { "type": "boolean", "description": "Fill the preview box instead of auto-growing to content (media/canvas viewers)." },
+              "stream": { "type": "boolean", "description": "Give the viewer an address to play the file from (file.url) instead of its bytes, for a file of any size. The address works in a <video> or <audio> element and nowhere else; await file.renew() answers a new one when it stops working." },
               "immersive": { "type": "boolean", "description": "When expanded full screen, take over the surface: the host hides the metadata sidebar, the prev/next nav arrows and the max-width cap, and yields the arrow keys to the viewer." }
             }
           }

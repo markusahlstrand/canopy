@@ -4,7 +4,27 @@ The current drive vertical installs sandboxed file viewers and standalone app pl
 
 The old portal's build-time registration files are retired. Runtime source runs in an opaque-origin iframe and must export a default `render(ctx)` function. Declare `item:read` for a viewer, `item:write` only for save-back, and public `net:fetch` hosts for CDN imports. Studio asks for capability approval before saving a personal or space install. See [Build a plugin with AI](09-build-a-plugin-with-ai.md) for a prompt handoff.
 
-In the new Canopy a viewer is added under **Settings → Viewers**: one that comes ready, a ZIP or a `.js` file, or one from GitHub or npm. Its code may be up to 5 MB and is kept in the space's file storage. `render(ctx)` gets `container`, `file` (`name`, `mime`, `bytes`, `writable`), `mark` (a quote to show, if the file was opened from a fact) and `dark` (whether Canopy is dark). Saving back is not there yet, so `file.writable` is `false`.
+In the new Canopy a viewer is added under **Settings → Viewers**: one that comes ready, a ZIP or a `.js` file, or one from GitHub or npm. Its code may be up to 5 MB and is kept in the space's file storage. `render(ctx)` gets `container`, `file` (`name`, `mime`, `bytes`, `writable`; a [player](#playing-large-files) gets an address instead of `bytes`), `mark` (a quote to show, if the file was opened from a fact) and `dark` (whether Canopy is dark). Saving back is not there yet, so `file.writable` is `false`.
+
+### Playing large files
+
+A viewer is normally handed the whole file as `file.bytes`, up to 20 MB. A player of video or sound says
+`"stream": true` on its entry in `contributes.viewers`, and is given an address instead, for a file of any size:
+
+- `file.url`: put it in the `src` of a `<video>` or `<audio>`. There is no `file.bytes`.
+- `await file.renew()`: a new address for the same file. The one before may run out within minutes, also in the
+  middle of a film: on the element's `error`, set the new address and go back to where the person was. It is
+  refused when the file cannot be reached.
+
+```js
+video.src = file.url;
+video.addEventListener('error', async () => { video.src = await file.renew(); });
+```
+
+The frame may play from that one address and nowhere else, and cannot `fetch` it. Everything else about the frame
+stays as it is: no cookies, no storage, and no network but the hosts named in `net:fetch`. The person sees that a
+viewer plays from an address before adding it. Viewers that do not say `stream` still get `file.bytes`.
+A whole example is in [`examples/plugins/video-player`](../examples/plugins/video-player).
 
 ### Validate a plugin before importing it
 

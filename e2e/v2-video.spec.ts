@@ -4,6 +4,7 @@ import { signIn } from './support';
 
 // Against the real server. The clip was drawn for this test: twelve seconds, a bar that grows.
 const clip = readFileSync(new URL('fixtures/clip.webm', import.meta.url));
+const example = (name: string) => readFileSync(new URL('../examples/plugins/video-player/' + name, import.meta.url), 'utf8');
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
@@ -44,4 +45,33 @@ test('one the browser cannot read says so and can be downloaded', async ({ page 
   await expect(preview(page).getByRole('alert')).toContainText('This browser could not play the video.');
   await expect(preview(page).getByRole('link', { name: 'Download it' })).toHaveAttribute('download', `Odd ${info.project.name}.mp4`);
   await expect(preview(page).locator('video')).toHaveCount(0);
+});
+
+test('a player of one’s own takes the place of Canopy’s', async ({ page }, info) => {
+  const manifest = JSON.parse(example('canopy.json')) as { capabilities: unknown[] };
+  const kept = await page.request.put('/api/viewers', { data: { manifest, source: example('index.js'), acceptCapabilities: manifest.capabilities } });
+  expect(kept.ok(), await kept.text()).toBe(true);
+  await page.goto('/settings/viewers');
+  const used = page.getByRole('region', { name: 'Used for' }).getByRole('combobox', { name: '.m4v, .mov, .mp4, .webm' });
+  await expect(used.locator('option:checked')).toHaveText('Video (comes with Canopy)');
+  await used.selectOption({ label: 'Video Player' });
+  await expect(used.locator('option:checked')).toHaveText('Video Player');
+
+  const id = await store(page, `Bar ${info.project.name}.webm`, clip, 'video/webm');
+  await show(page, id);
+  const inside = preview(page).frameLocator('iframe');
+  await plays(inside.locator('video'), 8);
+  await inside.getByRole('button', { name: '−10 s' }).click();
+  await expect.poll(() => inside.locator('video').evaluate((v: HTMLVideoElement) => v.currentTime)).toBeLessThan(5);
+  // From its one address, and from nowhere else.
+  const other = await inside.locator('video').evaluate(
+    (_, url) => new Promise((done) => {
+      const film = document.createElement('video');
+      film.onerror = () => done('refused');
+      film.onloadedmetadata = () => done('played');
+      film.src = url;
+    }),
+    new URL(`/api/files/${id}/content?site=local-drive`, page.url()).href,
+  );
+  expect(other).toBe('refused');
 });

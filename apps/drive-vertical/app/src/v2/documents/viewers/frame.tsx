@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { viewerCode } from '../../../api';
-import { pluginDocument } from '../../../sandbox-document';
+import { mediaSource, pluginDocument } from '../../../sandbox-document';
 import { Loading } from '../../ui';
 import { useActive } from '../../data';
 import { useLeaveWarning } from '../../unsaved';
 import { ConflictNotice } from '../edit/conflict';
 import { useSaveText } from '../edit/save';
 import '../edit/edit.css';
-import type { OwnViewer } from './own';
+import { streams, type OwnViewer } from './own';
 import type { ViewerProps } from './types';
 import './frame.css';
 
@@ -23,7 +23,8 @@ export default function OwnFrame(props: Props) {
   const active = useActive();
   const [opened, open] = useState(active);
   if (active && !opened) open(true);
-  const [error, fail] = useState(size !== null && size > LARGEST ? 'files over 20 MB are more than a viewer of your own is given' : '');
+  const tooLarge = size !== null && size > LARGEST && !streams(viewer, props.file);
+  const [error, fail] = useState(tooLarge ? 'files over 20 MB are more than a viewer of your own is given' : '');
   const [turn, again] = useState(0);
   if (!opened) return null;
   if (!error) return <Frame key={turn} {...props} fail={fail} />;
@@ -33,7 +34,7 @@ export default function OwnFrame(props: Props) {
         <span>
           {viewer.title} could not show this file: {error}.
         </span>{' '}
-        {(size === null || size <= LARGEST) && (
+        {!tooLarge && (
           <wa-button
             size="small"
             appearance="outlined"
@@ -53,12 +54,16 @@ export default function OwnFrame(props: Props) {
 
 /**
  * The frame has an origin of its own that nothing shares: no cookies, no storage, no way to Canopy's page. It is
- * handed the bytes of this one file and the quote to mark. It may fetch from the addresses it asked for and was
- * given, and nowhere else; that it leads itself away is stopped by the page's own policy (index.html) and ends it.
+ * handed the bytes of this one file, or an address to play it from, and the quote to mark. It may fetch from the
+ * addresses it asked for and was given, and nowhere else; that it leads itself away is stopped by the page's own policy (index.html) and ends it.
  */
-function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail: (why: string) => void }) {
+function Frame({ viewer, file, space, url, renew, mark, saving, fail }: Props & { fail: (why: string) => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const loads = useRef(0);
+  const plays = streams(viewer, file);
+  /** The link the storage answers to. What Canopy itself holds is handed over as a file, since the frame cannot sign in. */
+  const link = plays && renew ? url : undefined;
+  const [page] = useState(() => pluginDocument(viewer.hosts, plays ? mediaSource(link) : undefined));
   const [drawn, setDrawn] = useState(false);
   const ended = useRef(false);
   const [changed, setChanged] = useState(false);
@@ -91,6 +96,16 @@ function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail:
     ended.current = true;
     fail(why.replace(/[.\s]+$/, '').slice(0, 300));
   };
+  const renewing = useRef(false);
+  const another = async () => {
+    if (!link || !renew || renewing.current) return;
+    renewing.current = true;
+    const next = await renew().catch(() => undefined);
+    renewing.current = false;
+    // The frame may play from one place. A file that has moved since is opened anew.
+    if (next && mediaSource(next) !== mediaSource(link)) return end('the file has moved');
+    frame.current?.contentWindow?.postMessage({ type: 'canopy:address', url: next }, '*');
+  };
   useEffect(() => {
     ended.current = false;
     const gone = new AbortController();
@@ -104,6 +119,7 @@ function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail:
         return setDrawn(true);
       }
       if (event.data.type === 'dirty' && latest.current.saving) return changing(true);
+      if (event.data.type === 'renew') return void another();
       if (event.data.type === 'action') {
         const { action, data } = event.data.data ?? {};
         if (action === 'clean') return changing(false);
@@ -117,20 +133,23 @@ function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail:
       ready = true;
       clearTimeout(timer);
       try {
-        const [source, bytes] = await Promise.all([
+        const [source, given] = await Promise.all([
           viewerCode(viewer.id, viewer.row.source_sha256!, viewer.space.site.slug),
-          fetch(url, { signal: gone.signal }).then((r) => {
-            if (!r.ok) throw Error('the file could not be read');
-            return r.arrayBuffer();
-          }),
+          link
+            ? { url: link }
+            : fetch(url, { signal: gone.signal }).then(async (r) => {
+                if (!r.ok) throw Error('the file could not be read');
+                return plays ? { blob: await r.blob() } : { bytes: await r.arrayBuffer() };
+              }),
         ]);
         if (gone.signal.aborted || ended.current) return;
-        if (bytes.byteLength > LARGEST) return end('files over 20 MB are more than a viewer of your own is given');
+        const bytes = 'bytes' in given ? given.bytes : undefined;
+        if (bytes && bytes.byteLength > LARGEST) return end('files over 20 MB are more than a viewer of your own is given');
         timer = setTimeout(() => end('it did not finish'), SLOW);
         frame.current?.contentWindow?.postMessage(
-          { type: 'render', source, mark, dark: document.documentElement.classList.contains('wa-dark'), file: { name: file.name, mime: file.mime, bytes, writable: !!latest.current.saving } },
+          { type: 'render', source, mark, dark: document.documentElement.classList.contains('wa-dark'), file: { name: file.name, mime: file.mime, ...given, writable: !!latest.current.saving } },
           '*',
-          [bytes],
+          bytes ? [bytes] : [],
         );
       } catch (e) {
         if (!gone.signal.aborted) end(e instanceof Error ? e.message : String(e));
@@ -169,7 +188,7 @@ function Frame({ viewer, file, space, url, mark, saving, fail }: Props & { fail:
         title={`${file.name} in ${viewer.title}`}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        srcDoc={pluginDocument(viewer.hosts)}
+        srcDoc={page}
         onLoad={() => {
           // Once for its own page. A second time it went somewhere else.
           if (++loads.current > 1) end('it tried to open another page and was stopped');

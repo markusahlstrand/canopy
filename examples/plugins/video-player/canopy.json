@@ -1,0 +1,26 @@
+{
+  "$schema": "../../../documentation/canopy-plugin.schema.json",
+  "id": "video-player",
+  "name": "Video Player",
+  "version": "0.1.0",
+  "description": "Plays videos of any size, with buttons for the speed and for ten seconds back or on. An example of a viewer that plays from an address.",
+  "icon": "clapperboard",
+  "color": "262 83% 58%",
+  "entry": "index.js",
+  "capabilities": [{ "kind": "item:read" }],
+  "contributes": {
+    "viewers": [
+      {
+        "id": "video",
+        "title": "Video",
+        "match": ["video/mp4", ".mp4", ".m4v", ".webm", ".mov"],
+        "fill": true,
+        "stream": true
+      }
+    ],
+    "store": {
+      "category": "Media",
+      "tagline": "Watch at your own speed."
+    }
+  }
+}
