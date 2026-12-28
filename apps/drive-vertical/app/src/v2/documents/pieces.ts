@@ -16,6 +16,8 @@ type Opened = { url: string; size: number };
 
 /** A link is good for a minute. */
 const LINK = 45_000;
+/** How long one answer may take, all of it. A link takes longest the first time: the storage is then checked. */
+const PATIENCE = 45_000;
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** The file at the storage, read by its bytes with links that are renewed as they run out. */
@@ -31,6 +33,7 @@ export class AtStorage {
     const stop = new AbortController();
     const end = () => stop.abort();
     this.ended.addEventListener('abort', end);
+    const late = setTimeout(end, PATIENCE);
     try {
       const until = Date.now() + LINK;
       // boundary-lint-allow R14 the open route is the platform's own mount (`mountSourceItemOpen`), not an operation the generated client has: it answers a redirect to the storage
@@ -50,6 +53,7 @@ export class AtStorage {
       }
       return { ...this.link, head: got };
     } finally {
+      clearTimeout(late);
       this.ended.removeEventListener('abort', end);
       // The answer is the whole file: only its address, and its start, were wanted.
       stop.abort();
@@ -61,13 +65,25 @@ export class AtStorage {
     return (this.asking ??= this.open().finally(() => (this.asking = undefined)));
   }
 
+  /** Whether a page may read a part of the file here: a storage may give it whole only, or not to a page at all. */
+  async givesParts(): Promise<boolean> {
+    try {
+      const { url } = await this.current();
+      const response = await fetch(url, { headers: { range: 'bytes=0-15' }, cache: 'no-store', signal: AbortSignal.any([this.ended, AbortSignal.timeout(PATIENCE)]) });
+      void response.body?.cancel();
+      return response.status === 206;
+    } catch {
+      return false;
+    }
+  }
+
   /** The bytes `from` up to `to`. Tried again a few times: a phone changes network, a tunnel starts over. */
   async read(from: number, to: number, signal: AbortSignal): Promise<Uint8Array> {
     for (let tries = 0; ; tries++) {
       try {
         const { url } = await this.current();
         signal.throwIfAborted();
-        const response = await fetch(url, { headers: { range: `bytes=${from}-${to - 1}` }, cache: 'no-store', signal });
+        const response = await fetch(url, { headers: { range: `bytes=${from}-${to - 1}` }, cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(PATIENCE)]) });
         if (response.status !== 206) {
           void response.body?.cancel();
           this.link &&= { ...this.link, until: 0 };
@@ -103,7 +119,8 @@ export async function lookAt(storage: AtStorage, kind: 'video' | 'audio'): Promi
   const { size, url } = await storage.open((sofar) => (said = describe(sofar)) !== 'more' || sofar.length >= HEAD);
   const film = typeof said === 'object' ? (said as Film) : null;
   const type = film ? `${kind}/mp4; codecs="${film.codecs}"` : '';
-  return { film: film && size > film.start && maker()?.isTypeSupported(type) ? film : null, type, size, url };
+  const plays = film && size > film.start && maker()?.isTypeSupported(type) && (await storage.givesParts());
+  return { film: plays ? film : null, type, size, url };
 }
 
 const CHUNK = 1024 * 1024;
@@ -166,8 +183,10 @@ export async function playPieces(el: HTMLMediaElement, storage: AtStorage, { fil
           return await idle();
         } catch (e) {
           if (!(e instanceof DOMException && e.name === 'QuotaExceededError')) throw e;
-          // Full: go on once some of it has been watched.
-          await pause(500);
+          // Full: all that was watched goes, and the rest waits for more to be.
+          const seen = el.currentTime - 1;
+          if (buffer.buffered.length && buffer.buffered.start(0) < seen) buffer.remove(0, seen);
+          else await pause(500);
         }
       }
     };

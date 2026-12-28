@@ -126,16 +126,16 @@ const PIECES = (() => {
   })]);
 })();
 /** A storage of its own, on another address, that keeps to its links: each is good for `good` milliseconds. */
-async function realStorage(page: Page, good: number) {
+async function realStorage(page: Page, good: number, parts = true) {
   const seen = { links: 0, refused: 0, ranges: [] as [number, number][], down: false };
   const until = new Map<string, number>();
   const server = createServer((req, res) => {
     const link = new URL(req.url!, 'http://x').searchParams.get('link')!;
     res.setHeader('access-control-allow-origin', '*');
     if (seen.down || Date.now() > (until.get(link) ?? 0)) return ((seen.refused += 1), void res.writeHead(403).end());
-    const range = /bytes=(\d+)-(\d+)?/.exec(req.headers.range ?? '');
-    const from = Number(range?.[1] ?? 0);
-    const to = Math.min(PIECES.length, Number(range?.[2] ?? PIECES.length) + 1);
+    const range = parts && /bytes=(\d+)-(\d+)?/.exec(req.headers.range ?? '');
+    const from = Number((range && range[1]) || 0);
+    const to = Math.min(PIECES.length, Number((range && range[2]) || PIECES.length) + 1);
     if (range) seen.ranges.push([from, to]);
     res.writeHead(range ? 206 : 200, {
       'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from,
@@ -198,5 +198,14 @@ test('a film in pieces says so when the storage is gone', async ({ page }) => {
   from.fail();
   await page.locator('video').evaluate((el: HTMLVideoElement) => (el.currentTime = 645));
   await expect(page.locator('.at-source').getByRole('alert')).toContainText('Your storage could not be reached', { timeout: 20_000 });
+  from.close();
+});
+
+test('a film in pieces is left to the browser where the storage gives no parts of a file', async ({ page }) => {
+  const from = await realStorage(page, 60_000, false);
+  await openFile(page, 'G 2026-03-25.mp4');
+  const video = page.locator('video');
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState), { timeout: 15_000 }).toBeGreaterThan(1);
+  expect(await video.evaluate((el: HTMLVideoElement) => el.currentSrc)).toContain('/film?link=');
   from.close();
 });
