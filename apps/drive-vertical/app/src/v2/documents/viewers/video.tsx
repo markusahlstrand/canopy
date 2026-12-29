@@ -1,178 +1,225 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import { Loading } from '../../ui';
+import { AtStorage, lookAt, playPieces, Refused } from '../pieces';
+import { failureOf, mayBeInPieces, whereToResume, type Failure, type Place } from '../source-media';
 import type { ViewerProps } from './types';
 import './video.css';
 
 /** Nothing more of the film by then is said, though it may still come. A browser itself tries on without a word. */
 const SLOW = 15_000;
-/** `MediaError.code`: the film came and could not be read; or it was refused at once, or never came. */
-const [DECODE, NOT_SUPPORTED] = [3, 4];
-type Trouble = 'format' | 'away';
 
-/** Whether anything answers at `url`. Another site's answer cannot be read, only that there was one. */
-async function answers(url: string): Promise<boolean> {
-  const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(), SLOW);
-  try {
-    const response = await fetch(url, { mode: 'no-cors', cache: 'no-store', referrerPolicy: 'no-referrer', signal: stop.signal });
-    return response.type === 'opaque' || response.ok;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-    stop.abort();
-  }
-}
-
+type PlayerProps = {
+  as: 'video' | 'audio';
+  name: string;
+  url: string;
+  /** `url` leads to the space's storage by a link good for a minute. Without it `url` stays good. */
+  linked?: boolean;
+  /** Where to begin, and where it stood when it failed. Kept outside, so that a new try goes on from there. */
+  place: RefObject<Place | undefined>;
+  failed: () => void;
+  /** Canopy, or the storage, would not give the file. */
+  refused?: (e: unknown) => void;
+  /** Where the whole file is to be had. */
+  download: string;
+};
 /**
- * The browser's own player. It asks for the parts it needs (`Range`), so a long film starts at once and a jump costs
- * only what is there. An address that runs out, or a line that drops, is taken up again at the same place.
+ * The browser's own player, for a film or a sound. It asks for the parts it needs, so a long film starts at once and
+ * a jump costs only what is there. One that breaks off goes on from where it was, in full screen too: the line
+ * dropped, or a link to the storage was spent, as a player asks for more of a long film the whole time it runs. A
+ * film stored in pieces is played by `pieces.ts` instead: the browser would go through all of it before it starts,
+ * and again for every link.
  */
-export default function VideoViewer({ file, url, renew }: ViewerProps) {
-  const video = useRef<HTMLVideoElement>(null);
-  const [source, setSource] = useState({ url, turn: 0 });
-  /** `waiting`: it was playing, and has nothing to go on with. */
-  const [state, setState] = useState<'loading' | 'waiting' | 'slow' | 'ready' | Trouble>('loading');
+export function Player({ as, name, url, linked, place, failed, refused, download }: PlayerProps) {
+  const [link, renew] = useState(0);
+  const last = useRef<number | undefined>(undefined);
+  const loaded = useRef(false);
+  const element = useRef<HTMLMediaElement | null>(null);
+  const inPieces = useRef(false);
+  // Given once the element is in the page: a film at hand would otherwise have said all it says before that, to
+  // nobody. How one from the storage is stored is looked at first, where it matters.
+  const [src, plays] = useState<string>();
+  /** What is waited for: the film, or more of it. */
+  const [wait, waitFor] = useState<'film' | 'more' | undefined>('film');
+  const [slow, setSlow] = useState(false);
   const [silent, noPicture] = useState(false);
-  /** Where the person is in the film, whatever becomes of the element's own clock. */
-  const place = useRef({ at: 0, playing: false, speed: 1 });
-  /** Where it was taken up again by itself. Not twice at one place. */
-  const resumed = useRef(-1);
-  const gone = useRef(false);
-  const renewing = useRef(false);
-  /**
-   * The address is set here and not in the markup: React makes the element some time before the page has it, and a
-   * film already in the browser's cache would have said all it says by then, to nobody.
-   */
-  const attach = useCallback(
-    (film: HTMLVideoElement) => {
-      video.current = film;
-      // A phone shows no picture of it before it plays unless it is asked for a moment in it.
-      if (!renewing.current) film.src = source.url + '#t=0.001';
-      return () => {
-        video.current = null;
-        // Or it goes on fetching after it is gone from the page.
-        film.removeAttribute('src');
-        film.load();
-      };
-    },
-    [source],
-  );
-  useEffect(() => {
-    gone.current = false;
-    return () => {
-      gone.current = true;
-    };
-  }, []);
-  useEffect(() => {
-    if (state !== 'loading' && state !== 'waiting') return;
-    const timer = setTimeout(() => setState('slow'), SLOW);
-    return () => clearTimeout(timer);
-  }, [state, source]);
-
-  const again = async () => {
-    setState('loading');
-    renewing.current = true;
-    const next = renew ? await renew().catch(() => undefined) : url;
-    renewing.current = false;
-    if (gone.current) return;
-    if (next) setSource((was) => ({ url: next, turn: was.turn + 1 }));
-    else setState('away');
+  const stands = (el: HTMLMediaElement): Place => ({ time: el.currentTime, playing: !el.paused && !el.ended, rate: el.playbackRate });
+  const keep = () => {
+    if (element.current && loaded.current) place.current = stands(element.current);
   };
-  const broke = async () => {
-    const code = video.current?.error?.code;
-    if (code === DECODE) return setState('format');
-    const { at } = place.current;
-    if (resumed.current < 0 || Math.abs(at - resumed.current) > 1) {
-      resumed.current = at;
-      return again();
+
+  useEffect(() => {
+    const el = element.current;
+    const closed = new AbortController();
+    if (!linked || !mayBeInPieces(name)) plays(url);
+    else if (el) {
+      const storage = new AtStorage((round) => `${url}${round ? `&link=p${round}` : ''}`, closed.signal);
+      void (async () => {
+        try {
+          const found = await lookAt(storage, as);
+          closed.signal.throwIfAborted();
+          if (!found.film) return plays(found.url);
+          inPieces.current = true;
+          await playPieces(el, storage, { ...found, film: found.film }, closed.signal);
+        } catch (e) {
+          if (closed.signal.aborted) return;
+          keep();
+          // A storage that lets no page read it may still show the browser a film.
+          if (e instanceof Refused || inPieces.current) (refused ?? failed)(e);
+          else plays(url);
+        }
+      })();
     }
-    // Refused twice: a film no browser part can read looks the same as one that never came.
-    const there = await answers(source.url);
-    if (!gone.current) setState(there && code === NOT_SUPPORTED ? 'format' : 'away');
-  };
+    // A document that is closed leaves no film running on, and none being fetched.
+    return () => {
+      closed.abort();
+      el?.pause();
+      el?.removeAttribute('src');
+      el?.load();
+    };
+    // Once for each player: it is another one when any of this changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The same address again is no change to the element.
+  useEffect(() => {
+    if (link && !linked) element.current?.load();
+  }, [link, linked]);
+  useEffect(() => {
+    setSlow(false);
+    if (!wait) return;
+    const timer = setTimeout(() => setSlow(true), SLOW);
+    return () => clearTimeout(timer);
+  }, [wait, link]);
 
-  const trouble = state === 'format' || state === 'away';
-  const wants = () => setState((was) => (was === 'ready' ? 'waiting' : was));
-  /** Only what `wants` began: a film being fetched is ready when it says how long it is. */
-  const fed = () => setState((was) => (was === 'waiting' || (was === 'slow' && !!video.current?.readyState) ? 'ready' : was));
-  const tryAgain = (
-    <wa-button
-      size="small"
-      appearance="outlined"
-      onClick={() => {
-        resumed.current = -1;
-        void again();
-      }}
-    >
-      Try again
-    </wa-button>
-  );
+  const goOn = () => {
+    loaded.current = false;
+    waitFor('film');
+    renew((n) => n + 1);
+  };
+  const onError = (e: SyntheticEvent<HTMLMediaElement>) => {
+    const now = stands(e.currentTarget);
+    const next = inPieces.current ? null : whereToResume({ loaded: loaded.current, ...now }, last.current);
+    keep();
+    if (!next) return failed();
+    last.current = next.time;
+    goOn();
+  };
+  const begin = (e: SyntheticEvent<HTMLMediaElement>) => {
+    const el = e.currentTarget;
+    if (loaded.current) return;
+    loaded.current = true;
+    waitFor(undefined);
+    noPicture(as === 'video' && !(el as HTMLVideoElement).videoWidth);
+    const from = place.current;
+    place.current = undefined;
+    if (!from) return;
+    el.currentTime = from.time;
+    el.playbackRate = from.rate;
+    // Refused where the browser wants a press first: the film then stands where it was.
+    if (from.playing) void el.play().catch(() => {});
+  };
+  const more = () => loaded.current && waitFor('more');
+  const fed = () => loaded.current && waitFor(undefined);
+  const props = {
+    controls: true,
+    preload: 'metadata',
+    'aria-label': name,
+    // The number makes it another address, so that a new link is asked for. A phone shows no picture of a film
+    // before it plays unless it is asked for a moment in it.
+    ...(src && { src: `${link && linked ? `${url}&link=${link}` : src}${as === 'video' ? '#t=0.001' : ''}` }),
+    onError,
+    onLoadedMetadata: (e: SyntheticEvent<HTMLMediaElement>) => !inPieces.current && begin(e),
+    // One in pieces can go to a moment from its first piece on.
+    onLoadedData: begin,
+    onWaiting: more,
+    onSeeking: more,
+    onSeeked: fed,
+    onPlaying: fed,
+    onCanPlay: fed,
+    // The browser fetches no more until it is played.
+    onSuspend: () => waitFor((was) => (was === 'film' ? undefined : was)),
+  } as const;
   return (
-    <div className="video-viewer" aria-busy={!trouble && state !== 'ready'}>
-      {state === 'format' && (
-        <p role="alert">
-          This browser could not play the video. It may be of a kind it does not know, such as HEVC.{' '}
-          <a href={source.url} download={file.name} rel="noreferrer">
-            Download it
-          </a>{' '}
-          to play it in another app.
-        </p>
+    <div className="player" aria-busy={!!wait}>
+      {as === 'video' ? (
+        <video ref={(el) => void (element.current = el)} playsInline {...props} />
+      ) : (
+        <audio ref={(el) => void (element.current = el)} {...props} />
       )}
-      {state === 'away' && (
-        <p role="alert">
-          The video could not be fetched: where it is kept did not answer. {tryAgain}
-        </p>
-      )}
-      {!trouble && (
-        <video
-          key={source.turn}
-          ref={attach}
-          aria-label={file.name}
-          controls
-          playsInline
-          preload="metadata"
-          onLoadedMetadata={(e) => {
-            const film = e.currentTarget;
-            const { at, playing, speed } = place.current;
-            noPicture(!film.videoWidth);
-            film.playbackRate = speed;
-            if (at) film.currentTime = at;
-            // Refused where the browser wants a press first: the film then stands still at its place.
-            if (playing) void film.play().catch(() => {});
-            setState('ready');
-          }}
-          onPlay={() => (place.current.playing = true)}
-          // A film that breaks off is paused by the browser too, and is not one the person paused.
-          onPause={(e) => !e.currentTarget.error && (place.current.playing = false)}
-          onRateChange={(e) => (place.current.speed = e.currentTarget.playbackRate)}
-          onSeeking={(e) => {
-            place.current.at = e.currentTarget.currentTime;
-            wants();
-          }}
-          onWaiting={wants}
-          onSeeked={fed}
-          onPlaying={fed}
-          onCanPlay={fed}
-          onTimeUpdate={(e) => e.currentTarget.readyState > 0 && (place.current.at = e.currentTarget.currentTime)}
-          onError={() => void broke()}
-        />
-      )}
-      {state === 'loading' && (
-        <div className="video-wait">
+      {wait === 'film' && !slow && as === 'video' && (
+        <div className="player-wait">
           <Loading>Loading video…</Loading>
         </div>
       )}
-      {state === 'slow' && <p role="status">Where the video is kept is slow to answer. Still waiting. {tryAgain}</p>}
-      {silent && state === 'ready' && (
+      {wait && slow && (
         <p role="status">
-          This browser finds no picture in the video, only its sound. The picture may be of a kind it does not know, such as HEVC.{' '}
-          <a href={source.url} download={file.name} rel="noreferrer">
+          Where this is kept is slow to answer. Still waiting.{' '}
+          {src && (
+            <wa-button
+              size="small"
+              appearance="outlined"
+              onClick={() => {
+                keep();
+                last.current = undefined;
+                goOn();
+              }}
+            >
+              Try again
+            </wa-button>
+          )}
+        </p>
+      )}
+      {silent && !wait && (
+        <p role="status">
+          Your browser finds no picture in this film, only its sound. The picture may be of a kind it does not play.{' '}
+          <a href={download} download={name}>
             Download it
           </a>{' '}
-          to see it in another app.
+          to open it in another program.
         </p>
       )}
     </div>
+  );
+}
+
+/** Why a document is not shown, with a new try where that can help. */
+export function Failed({ failure, again, children }: { failure: Failure; again: () => void; children?: ReactNode }) {
+  return (
+    <p role="alert">
+      {failure.why}{' '}
+      {failure.again && (
+        <wa-button size="small" appearance="outlined" onClick={again}>
+          Try again
+        </wa-button>
+      )}
+      {children}
+    </p>
+  );
+}
+
+const AWAY: Failure = { why: 'The film could not be fetched. Check your connection and try again.', again: true, at: 'storage' };
+
+/** A film Canopy holds. One that is only in the space's own storage is played by `at-source.tsx`. */
+export function VideoViewer({ file, url }: ViewerProps) {
+  const [failure, fail] = useState<Failure>();
+  const place = useRef<Place | undefined>(undefined);
+  // An element that fails to load says nothing of why: whether the file is to be had is asked once more.
+  const failed = async () => {
+    const stop = new AbortController();
+    const response = await fetch(url, { signal: stop.signal }).catch(() => undefined);
+    stop.abort();
+    fail(response?.ok ? failureOf(null) : AWAY);
+  };
+  if (!failure) return <Player as="video" name={file.name} url={url} place={place} failed={() => void failed()} download={url} />;
+  return (
+    <Failed failure={failure} again={() => fail(undefined)}>
+      {failure.at === 'browser' && (
+        <>
+          {' '}
+          <a href={url} download={file.name}>
+            Download
+          </a>
+        </>
+      )}
+    </Failed>
   );
 }

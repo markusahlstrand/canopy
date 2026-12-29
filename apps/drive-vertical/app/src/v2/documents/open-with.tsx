@@ -1,17 +1,17 @@
 import { useState } from 'react';
-import type { FileVersion, File } from '../api.generated';
+import type { File } from '../api.generated';
 import type { Space } from '../data';
 import { Modal, SectionLink } from '../ui';
 import { why } from '../settings/why';
 import { viewerFor } from './viewers';
-import { always, fitting, kindName, kindOf, pick, useOwnViewers } from './viewers/own';
+import { always, fitting, kindName, kindOf, pick, streams, useOwnViewers } from './viewers/own';
 
 /** Which viewer shows a file, this time or for every file of its kind. */
-export function OpenWith({ space, file, version, onClose }: { space: Space; file: File; version: FileVersion; onClose: () => void }) {
+export function OpenWith({ space, file, mime, atSource, onClose }: { space: Space; file: File; mime: string; /** Canopy holds no copy of it: only a player that takes an address can show it. */ atSource: boolean; onClose: () => void }) {
   const { viewers } = useOwnViewers();
-  const named = { name: file.name, mime: version.mime };
+  const named = { name: file.name, mime };
   const kind = kindOf(named);
-  const own = fitting(viewers, named, space);
+  const own = fitting(viewers, named, space).filter((v) => !atSource || streams(v, named));
   const builtIn = viewerFor(named);
   const used = own.find((v) => v.kinds.includes(kind));
   const [choice, choose] = useState<string>();

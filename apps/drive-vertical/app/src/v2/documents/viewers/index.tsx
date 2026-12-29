@@ -6,6 +6,7 @@ import { PageGuard } from '../../page-guard';
 import { Loading } from '../../ui';
 import { AudioViewer, CsvViewer, ImageViewer, TextViewer } from './basic';
 import type { ViewerProps } from './types';
+import { VideoViewer } from './video';
 
 export type { ViewerProps };
 
@@ -33,7 +34,7 @@ export const BUILT_IN: readonly Viewer[] = [
   { id: 'audio', title: 'Sound', match: ['audio/*'], view: AudioViewer },
   // TypeScript's `.ts` is labelled as a video by many systems.
   { id: 'text', title: 'Text', match: [], accepts: (file) => editableTextMime(file.mime, file.name), view: TextViewer },
-  { id: 'video', title: 'Video', match: ['video/*', '.mp4', '.m4v', '.webm', '.mov'], view: lazy(fetched(() => import('./video'))) },
+  { id: 'video', title: 'Video', match: ['video/*', '.mp4', '.m4v', '.webm', '.mov'], view: VideoViewer },
 ];
 
 export function viewerFor(file: { name: string; mime: string }): Viewer | undefined {

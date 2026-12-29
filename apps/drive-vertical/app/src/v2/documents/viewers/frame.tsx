@@ -15,7 +15,14 @@ import './frame.css';
 const LARGEST = 20_000_000;
 const SLOW = 15_000;
 
-type Props = ViewerProps & { viewer: OwnViewer; size: number | null; /** Shown under the reason when it does not work. */ instead: ReactNode };
+type Props = ViewerProps & {
+  viewer: OwnViewer;
+  /** A new address for the same file, where `url` is a link that runs out. Without it `url` stays good. */
+  renew?: () => Promise<string>;
+  size: number | null;
+  /** Shown under the reason when it does not work. */
+  instead: ReactNode;
+};
 
 /** A viewer someone added, with the way out when it fails: the built-in one, or a new try. */
 export default function OwnFrame(props: Props) {
@@ -26,8 +33,9 @@ export default function OwnFrame(props: Props) {
   const tooLarge = size !== null && size > LARGEST && !streams(viewer, props.file);
   const [error, fail] = useState(tooLarge ? 'files over 20 MB are more than a viewer of your own is given' : '');
   const [turn, again] = useState(0);
+  const [url, setUrl] = useState(props.url);
   if (!opened) return null;
-  if (!error) return <Frame key={turn} {...props} fail={fail} />;
+  if (!error) return <Frame key={turn} {...props} url={url} fail={fail} />;
   return (
     <>
       <p className="viewer-failed" role="alert">
@@ -38,7 +46,10 @@ export default function OwnFrame(props: Props) {
           <wa-button
             size="small"
             appearance="outlined"
-            onClick={() => {
+            onClick={async () => {
+              // The link it was given may be spent by now, or lead to where the file was.
+              const next = await props.renew?.().catch(() => undefined);
+              if (next) setUrl(next);
               fail('');
               again(turn + 1);
             }}

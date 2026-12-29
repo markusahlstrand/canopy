@@ -1,15 +1,17 @@
-.video-viewer {
+.documents .player {
   position: relative;
-}
-.documents .video-viewer video {
-  display: block;
-  width: 100%;
-  min-height: 9rem;
-  background: #000;
-  border-radius: var(--wa-border-radius-m);
+  :is(video, audio) {
+    display: block;
+    width: 100%;
+  }
+  video {
+    min-height: 9rem;
+    background: #000;
+    border-radius: var(--wa-border-radius-m);
+  }
 }
 /* Over the film's box, and never in the way of its controls. */
-.video-wait {
+.player-wait {
   position: absolute;
   inset: 0;
   display: grid;
@@ -17,6 +19,6 @@
   padding-top: 1.5rem;
   pointer-events: none;
 }
-.documents .video-wait * {
+.documents .player-wait * {
   color: #fff;
 }

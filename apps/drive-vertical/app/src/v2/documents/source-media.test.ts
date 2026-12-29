@@ -1,8 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { failureOf, sourceKind, whereToResume } from './source-media';
+import { failureOf, playedAs, sourceKind, whereToResume } from './source-media';
 
 test('what a file is goes by its name', () => {
   expect(['G 2026-03-25.mp4', 'a.MOV', 'song.mp3', 'x.y.jpeg', 'Deed.PDF', 'a.mkv', 'notes', '.mp4'].map(sourceKind)).toEqual(['video', 'video', 'audio', 'image', 'pdf', 'other', 'other', 'other']);
+});
+test('a player is chosen by the type a name stands for', () => {
+  expect(['a.MOV', 'a.webm', 'a.m4v', 'a.mp3', 'Deed.pdf', 'page.html', 'drawing.svg'].map(playedAs)).toEqual(['video/quicktime', 'video/webm', 'video/mp4', 'audio/mpeg', undefined, undefined, undefined]);
 });
 describe('a player that stops', () => {
   const now = { loaded: true, time: 125.4, playing: true, rate: 1.5 };

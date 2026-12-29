@@ -9,6 +9,8 @@ import { abilities } from './abilities';
 import { useChanges } from './changes';
 import { History } from './history';
 import { OpenWith } from './open-with';
+import { playedAs } from './source-media';
+import { connectorOf } from '../../source-abilities';
 import { Newest } from './edit/newest';
 import { Segments } from './segments';
 import './sections.css';
@@ -26,10 +28,12 @@ export function FileMenu({ space, file, version, canWrite }: Props) {
   const connection = source.data?.source ?? null;
   const can = abilities({ known: !source.error && !!source.data, canWrite, connection });
   const changes = useChanges(space, !!connection, details.data?.send?.state === 'sending');
+  // What a viewer can be chosen for: what Canopy holds, or can play from the storage.
+  const mime = version ? (version.source === 'blob' ? version.mime : undefined) : connection && connectorOf(connection.provider).opens ? playedAs(file.name) : undefined;
   return (
     <>
-      <Actions item={file} space={space} can={can} busy={changes.busy(file.id)} openWith={version?.source === 'blob' ? () => ask(true) : undefined} />
-      {asking && version && <OpenWith space={space} file={file} version={version} onClose={() => ask(false)} />}
+      <Actions item={file} space={space} can={can} busy={changes.busy(file.id)} openWith={mime !== undefined ? () => ask(true) : undefined} />
+      {asking && mime !== undefined && <OpenWith space={space} file={file} mime={mime} atSource={!version} onClose={() => ask(false)} />}
     </>
   );
 }
