@@ -8,10 +8,11 @@
 //   ctx.container  HTMLElement to render into
 //   ctx.file       { name, mime, url, renew(): Promise<string>, writable }
 //   ctx.dark       whether Canopy is dark
+//   ctx.emit       emit(action, data) tells the host something
 
 const SPEEDS = [1, 1.25, 1.5, 2];
 
-export default function render({ container, file, dark }) {
+export default function render({ container, file, dark, emit }) {
   document.body.style.cssText = `margin:0;height:100vh;background:${dark ? "#131b18" : "#fff"};color:${dark ? "#fff" : "#111"};font:14px system-ui`;
   container.style.cssText = "height:100%;display:flex;flex-direction:column";
 
@@ -48,6 +49,7 @@ export default function render({ container, file, dark }) {
   let at = 0;
   let playing = false;
   let renewedAt = -1;
+  let loaded = false;
   const place = () => {
     if (video.readyState > 0) at = video.currentTime;
   };
@@ -62,6 +64,8 @@ export default function render({ container, file, dark }) {
     video.playbackRate = speed;
     if (at) video.currentTime = at;
     if (playing) video.play().catch(() => {});
+    if (!loaded) emit("loaded", { name: file.name, duration: video.duration });
+    loaded = true;
   });
   video.addEventListener("error", async () => {
     // Refused twice at one place, or read and not understood: a new address will not help.

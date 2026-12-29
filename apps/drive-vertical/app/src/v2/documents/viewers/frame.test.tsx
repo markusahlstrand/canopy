@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Space } from '../../data';
 import OwnFrame from './frame';
@@ -64,4 +64,19 @@ it('ends where the file has moved', async () => {
   const { says } = await open(true, async () => 'https://files.example/elsewhere.mp4?signature=two');
   await says('renew');
   expect(screen.getByRole('alert').textContent).toContain('the file has moved');
+});
+it('is opened again at the version there is now, and not at the one it began with', async () => {
+  const shown = (version: string) => <OwnFrame viewer={viewer()} file={{ id: 'f', versionId: version, name: 'Film.mp4', mime: 'video/mp4' }} space={{} as Space} url={'/content/' + version} size={5} instead={null} />;
+  const { rerender } = render(shown('one'));
+  const says = (type: string) =>
+    act(async () => {
+      dispatchEvent(new MessageEvent('message', { source: document.querySelector('iframe')!.contentWindow, origin: 'null', data: { canopyPlugin: true, type, data: 'broke' } }));
+      await new Promise((r) => setTimeout(r, 10));
+    });
+  await says('ready');
+  rerender(shown('two'));
+  await says('error');
+  await act(async () => void fireEvent.click(screen.getByText('Try again')));
+  await says('ready');
+  expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(['/content/one', '/content/two']);
 });

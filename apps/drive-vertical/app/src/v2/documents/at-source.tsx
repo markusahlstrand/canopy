@@ -114,7 +114,7 @@ function ByOwn({ viewer, as, space, file, url, refused, instead }: ByOwnProps) {
 async function whyNot(url: string): Promise<Failure> {
   try {
     // boundary-lint-allow R14 the open route is the platform's own mount (`mountSourceItemOpen`), not an operation the generated client has: it answers a redirect to the storage
-    const response = await fetch(url, { credentials: 'same-origin', redirect: 'manual' });
+    const response = await fetch(url, { credentials: 'same-origin', redirect: 'manual', signal: AbortSignal.timeout(45_000) });
     // boundary-lint-end R14
     if (response.type === 'opaqueredirect' || response.ok) return failureOf(null);
     return failureOf({ status: response.status, ...((await response.json().catch(() => ({}))) as object) });

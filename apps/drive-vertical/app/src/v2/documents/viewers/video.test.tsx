@@ -79,6 +79,16 @@ it('says that a film could not be fetched, and goes on from its place when tried
   reaches(0);
   expect(film().currentTime).toBe(60);
 });
+it('does not wait long to hear why a film failed', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', vi.fn((_: string, { signal }: RequestInit) => new Promise((_, refuse) => signal!.addEventListener('abort', () => refuse(signal!.reason)))));
+  open();
+  await breaks();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(async () => void (await vi.advanceTimersByTimeAsync(5_000)));
+  expect(screen.getByText('Try again')).toBeTruthy();
+  vi.useRealTimers();
+});
 it('is no empty box where only the sound can be read', () => {
   open();
   set({ videoWidth: 0 });

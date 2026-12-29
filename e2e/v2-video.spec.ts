@@ -66,12 +66,12 @@ test('a player of one’s own takes the place of Canopy’s', async ({ page }, i
   // From its one address, and from nowhere else.
   const other = await inside.locator('video').evaluate(
     (_, url) => new Promise((done) => {
-      const film = document.createElement('video');
-      film.onerror = () => done('refused');
-      film.onloadedmetadata = () => done('played');
-      film.src = url;
+      // By the frame's own rules, and not for some other reason.
+      document.addEventListener('securitypolicyviolation', (e) => done(e.effectiveDirective));
+      setTimeout(() => done('not stopped'), 5000);
+      document.createElement('video').src = url;
     }),
     new URL(`/api/files/${id}/content?site=local-drive`, page.url()).href,
   );
-  expect(other).toBe('refused');
+  expect(other).toBe('media-src');
 });

@@ -33,9 +33,10 @@ export default function OwnFrame(props: Props) {
   const tooLarge = size !== null && size > LARGEST && !streams(viewer, props.file);
   const [error, fail] = useState(tooLarge ? 'files over 20 MB are more than a viewer of your own is given' : '');
   const [turn, again] = useState(0);
-  const [url, setUrl] = useState(props.url);
+  /** Only of a link that runs out: what Canopy holds is always read at the version asked for now. */
+  const [renewed, setRenewed] = useState<string>();
   if (!opened) return null;
-  if (!error) return <Frame key={turn} {...props} url={url} fail={fail} />;
+  if (!error) return <Frame key={turn} {...props} url={renewed ?? props.url} fail={fail} />;
   return (
     <>
       <p className="viewer-failed" role="alert">
@@ -49,7 +50,7 @@ export default function OwnFrame(props: Props) {
             onClick={async () => {
               // The link it was given may be spent by now, or lead to where the file was.
               const next = await props.renew?.().catch(() => undefined);
-              if (next) setUrl(next);
+              if (next) setRenewed(next);
               fail('');
               again(turn + 1);
             }}

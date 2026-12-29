@@ -7,6 +7,8 @@ import './video.css';
 
 /** Nothing more of the film by then is said, though it may still come. A browser itself tries on without a word. */
 const SLOW = 15_000;
+/** How long the reason a film failed is asked for, before it is said without. */
+const ANSWER = 5_000;
 
 type PlayerProps = {
   as: 'video' | 'audio';
@@ -205,7 +207,9 @@ export function VideoViewer({ file, url }: ViewerProps) {
   // An element that fails to load says nothing of why: whether the file is to be had is asked once more.
   const failed = async () => {
     const stop = new AbortController();
+    const late = setTimeout(() => stop.abort(), ANSWER);
     const response = await fetch(url, { signal: stop.signal }).catch(() => undefined);
+    clearTimeout(late);
     stop.abort();
     fail(response?.ok ? failureOf(null) : AWAY);
   };

@@ -251,12 +251,18 @@ test('a player of one’s own plays a film kept only in the storage, and goes on
   expect(from.refused).toBeGreaterThan(0);
   // From this one file: nothing beside it, and nothing by any other way.
   const tried = await video.evaluate(async (el: HTMLVideoElement) => {
-    const beside = document.createElement('video');
-    const refused = new Promise((done) => ((beside.onerror = () => done('refused')), (beside.onloadedmetadata = () => done('played'))));
-    beside.src = el.src.replace('/film?', '/other?');
-    return [await refused, await fetch(el.src).then(() => 'read', () => 'refused')];
+    const stopped = (what: () => unknown) =>
+      new Promise((done) => {
+        document.addEventListener('securitypolicyviolation', (e) => done(e.effectiveDirective), { once: true });
+        setTimeout(() => done('not stopped'), 5000);
+        what();
+      });
+    return [
+      await stopped(() => (document.createElement('video').src = el.src.replace('/film?', '/other?'))),
+      await stopped(() => fetch(el.src).catch(() => {})),
+    ];
   });
-  expect(tried).toEqual(['refused', 'refused']);
+  expect(tried).toEqual(['media-src', 'connect-src']);
   // The link is shown nowhere.
   expect(await page.locator('.at-source iframe').getAttribute('srcdoc')).not.toContain('link=');
   expect(said.filter((line) => !line.includes('Content Security Policy') && line.includes('link='))).toEqual([]);
