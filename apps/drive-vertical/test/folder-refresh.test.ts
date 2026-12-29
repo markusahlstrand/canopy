@@ -139,7 +139,8 @@ async function world() {
   mountSource(managers, async () => ({ scope: asOwner, relay: () => ({ controlPlaneUrl: 'https://cp.test', tenantId: t, scopeId: s, fetchImpl }) }));
   const syncNow = async () => (await managers.request('/api/source/sync', { method: 'POST' })).json();
   const advance = (ms: number) => { now += ms; };
-  return { a3, state, poll, folderAt, names, open, openRoute, syncNow, platform, advance };
+  const source = () => asOwner.invoke('drive/get-source');
+  return { a3, state, poll, folderAt, names, open, openRoute, syncNow, source, platform, advance };
 }
 
 it('checks the folder a member opened, landing what a3doc added, changed and removed there', async () => {
@@ -182,6 +183,8 @@ it('shows a failed check on the folder, leaves its listing alone, and says why w
   // Sync now says why, though the poll went well.
   expect(await w.syncNow()).toMatchObject({ outcome: 'failed', error: expect.stringContaining('signs in again') });
   expect(w.a3.calls).toHaveLength(calls);
+  // The platform now counts these passes as fine, so the space itself must go on saying it.
+  expect(await w.source()).toMatchObject({ signIn: { reason: 'mfa' } });
   expect(await w.open(recibidas)).toMatchObject({ decision: 'fresh', refresh: { state: 'failed', error: expect.stringContaining('MFA') } });
   expect(await w.names(recibidas)).toEqual(['Invoice A.pdf']);
 });
