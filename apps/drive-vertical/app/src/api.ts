@@ -635,7 +635,7 @@ export async function uploadFile(folderId: string, file: File, selectedSite?: st
   { alsoIn = [] }: { alsoIn?: string[] } = {}): Promise<DriveFile> {
   const extra = alsoIn.map(id => `&alsoIn=${encodeURIComponent(id)}`).join('');
   const res = await fetch(
-    `${API}/folders/${encodeURIComponent(folderId)}/content?name=${encodeURIComponent(file.name)}${createOnly ? '&create=only' : ''}${extra}`,
+    `${API}/folders/${encodeURIComponent(folderId)}/content?name=${encodeURIComponent(file.name)}&size=${file.size}${createOnly ? '&create=only' : ''}${extra}`,
     {
       method: 'POST',
       credentials: 'same-origin',

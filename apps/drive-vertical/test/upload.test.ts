@@ -111,7 +111,7 @@ async function world() {
   const stored = vi.fn();
   const targetAs = async (principal: string, scope: string): Promise<Omit<UploadTarget, 'scope'>> => ({
     store: async (fileId, name, mime, body) => {
-      stored(scope, name, mime, body.byteLength);
+      stored(scope, name, mime, 'byteLength' in body ? body.byteLength : `stream of ${body.length}`);
       const bytes = await host.attachments(principalId.parse(principal), t, scopeId.parse(scope));
       return (await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
     },
@@ -362,11 +362,74 @@ describe('drive_create-upload-link', () => {
     expect(w.stored).not.toHaveBeenCalled();
   });
 
+  /** A PDF of `size` bytes, sent as a network does: some at a time, with `said` as its size. */
+  const send = (w: Awaited<ReturnType<typeof world>>, url: string, size: number, { start = PDF, said = size, type = 'application/pdf' }: { start?: Uint8Array; said?: number | null; type?: string } = {}) => {
+    let at = 0;
+    const read = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        read();
+        if (at >= size) return controller.close();
+        const chunk = new Uint8Array(Math.min(1024 * 1024, size - at)).fill(0x20);
+        if (at === 0) chunk.set(start);
+        at += chunk.length;
+        controller.enqueue(chunk);
+      },
+    }, { highWaterMark: 0 });
+    const request = new Request(url, { method: 'PUT', headers: { 'content-type': type, ...(said === null ? {} : { 'content-length': String(said) }) }, body, duplex: 'half' } as RequestInit);
+    return { answer: w.app.request(request), read };
+  };
+  const MB = 1024 * 1024;
+  const plain = { space: 'files', alsoIn: undefined };
+
+  it('takes a large file as it arrives, and keeps every byte of it', async () => {
+    const w = await world();
+    const link = await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name: 'Drawings.pdf' });
+    expect(link.value.maxBytes).toBe(95 * MB);
+    const res = await send(w, link.value.url, 30 * MB + 7).answer;
+    expect(res.status).toBe(201);
+    expect(w.stored).toHaveBeenCalledWith(w.spaces.files, 'Drawings.pdf', 'application/pdf', `stream of ${30 * MB + 7}`);
+    const { file } = await res.json() as { file: { id: string } };
+    expect(await (await w.as('files')).invoke('drive/get-file', { fileId: file.id })).toMatchObject({ version: { size: 30 * MB + 7, mime: 'application/pdf' } });
+  });
+
+  it('stores nothing of a large file that is not what it says', async () => {
+    const w = await world();
+    const mint = async (name: string) => (await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name })).value.url as string;
+    const text = new TextEncoder().encode('no pdf');
+    expect((await send(w, await mint('a.pdf'), 26 * MB, { start: text }).answer).status).toBe(415);
+    expect((await send(w, await mint('a.xlsx'), 26 * MB, { start: text, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).answer).status).toBe(415);
+    expect(w.stored).not.toHaveBeenCalled();
+    // Of another size than it said: refused as it is stored, so no version names it.
+    expect((await send(w, await mint('b.pdf'), 26 * MB, { said: 27 * MB }).answer).ok).toBe(false);
+    // A large one that gives no size is not read to its end.
+    const silent = send(w, await mint('c.pdf'), 60 * MB, { said: null });
+    expect((await silent.answer).status).toBe(413);
+    expect(silent.read.mock.calls.length).toBeLessThan(30);
+    expect(await count(w)).toBe(0);
+  });
+  const count = async (w: Awaited<ReturnType<typeof world>>) => (await w.arrivals('files')).length;
+
+  it('goes by what the space can take on', async () => {
+    const w = await world();
+    const over = await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id });
+    const refused = send(w, over.value.url, 96 * MB);
+    expect((await refused.answer).status).toBe(413);
+    expect(await (await send(w, over.value.url, 96 * MB).answer).json()).toMatchObject({ detail: 'A file may be up to 95 MB here.' });
+    expect(refused.read.mock.calls.length).toBeLessThan(3);
+    // One that is sent on to a source: Substrat sends no more than this.
+    const on = await linkFor(w);
+    expect(on.value.maxBytes).toBe(50 * MB);
+    expect((await send(w, on.value.url, 51 * MB).answer).status).toBe(413);
+    // Neither spent the link.
+    expect((await w.put(on.value.url, PDF)).status).toBe(201);
+  });
+
   it('checks the type and size, without spending the link on a mistake it can name first', async () => {
     const w = await world();
     const link = await linkFor(w);
     expect((await w.put(link.value.url, PDF, { 'content-type': 'image/png' })).status).toBe(415);
-    expect((await w.put(link.value.url, PDF, { 'content-type': 'application/pdf', 'content-length': String(26 * 1024 * 1024) })).status).toBe(413);
+    expect((await w.put(link.value.url, PDF, { 'content-type': 'application/pdf', 'content-length': String(51 * 1024 * 1024) })).status).toBe(413);
     // Still usable.
     expect((await w.put(link.value.url, PDF)).status).toBe(201);
     // Bytes that are not a PDF are caught after reading, and that spends it.

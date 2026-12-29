@@ -20,16 +20,17 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf } from '@substrat-run/contracts';
+import { isSizedByteStream, type ByteBody } from '@substrat-run/kernel';
 import { connectorOf, sourceAbilities } from './connector-list.js';
 import { sendOnward } from './source-sends.js';
-import { MAX_UPLOAD_BYTES, readBounded } from './upload-limit.js';
+import { peek, takeUpload } from './upload-limit.js';
 
 /** What one upload needs in one space, as the caller there. */
 export interface UploadTarget {
   /** The caller's stub in the space. */
   scope: { invoke<T = unknown>(operation: string, input?: unknown): Promise<T> };
   /** Store bytes against a file through the attachment surface; the attachment id. */
-  store(fileId: string, name: string, mime: string, body: Uint8Array): Promise<string>;
+  store(fileId: string, name: string, mime: string, body: ByteBody): Promise<string>;
   /** The bytes of an attachment, or null when it is gone or larger than `max`. */
   read(attachment: string, max: number): Promise<Uint8Array | null>;
   /** Index the write and start the space's automation (it is already queued). */
@@ -63,7 +64,7 @@ export async function uploadToFolder(
     name: string;
     mime: string;
     /** Read only once the caller may write here, so a refusal never buffers a large body. */
-    body: () => Promise<Uint8Array>;
+    body: () => Promise<ByteBody>;
     alsoIn?: string[];
     /** The caller ran `uploadPreflight` already: a link is spent by now, and a second refusal would lose the file. */
     checked?: boolean;
@@ -242,6 +243,29 @@ export function checkedUpload(name: string, bytes: Uint8Array): string {
   return mime;
 }
 
+/** As much of a large file as is looked at to tell its type. */
+const LOOKED_AT = 4096;
+/**
+ * The same check for a file too large to hold, by how it starts. An Office file is an archive whose list of
+ * contents is at its end, so there it is taken as one when it is an archive; an OpenDocument file names its type first.
+ */
+export function checkedStart(name: string, start: Uint8Array): string {
+  const mime = uploadTypeOf(name);
+  const { sniff } = typeFor(name)!;
+  const zip = startsWith(start, 0x50, 0x4b, 0x03, 0x04);
+  let good: boolean;
+  if (sniff === ooxml) good = zip;
+  else if (mime.startsWith('application/vnd.oasis.')) good = zip && ascii(start, 30, `mimetype${mime}`);
+  else if (sniff === text) {
+    // Its last character may be cut in two.
+    let end = start.length;
+    for (let back = 0; back < 3 && end > 0 && (start[end - 1]! & 0xc0) === 0x80; back++) end--;
+    good = text(start.subarray(0, end > 0 && start[end - 1]! >= 0xc0 ? end - 1 : start.length));
+  } else good = sniff(start);
+  if (!good) throw new HTTPException(415, { message: `The bytes are not a .${extensionOf(name)} file: check the name or the content.` });
+  return mime;
+}
+
 /** Strict base64 to bytes, refusing more than `limit` decoded bytes before decoding them. */
 export function decodeBase64(value: string, limit = MAX_INLINE_UPLOAD_BYTES): Uint8Array {
   const clean = value.replace(/\s+/g, '');
@@ -279,6 +303,9 @@ export async function uploadPreflight(scope: UploadTarget['scope'], input: { fol
   if (alsoIn.length > MAX_ALSO_IN) throw new HTTPException(400, { message: `A file can be filed in at most ${MAX_ALSO_IN} other folders.` });
   for (const id of alsoIn) await writable(id, 'category folder');
 }
+
+/** Whether a space sends its files on to a source of its own, which takes less than Canopy keeps. */
+export const isConnected = async (scope: UploadTarget['scope']) => !!(await scope.invoke<{ source: unknown }>('drive/get-source')).source;
 
 /** A stored upload link, as redeeming it needs it. */
 export interface UploadLink { sub: string; scopeId: string; folderId: string; name: string; alsoIn: string[]; expiresAt: number }
@@ -333,8 +360,12 @@ export function mountUploadLinks<E extends Env>(app: Hono<E>, resolve: (c: Conte
     const target = await access.targetFor(link.sub, link.scopeId);
     if (!target) throw new HTTPException(403, { message: 'You are no longer a member of the space this link uploads to.' });
     await uploadPreflight(target.scope, { folderId: link.folderId, alsoIn: link.alsoIn });
-    const body = await readBounded(c.req.raw, MAX_UPLOAD_BYTES, `An upload is at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
-    checkedUpload(link.name, body);
+    let body = await takeUpload(c.req.raw, () => isConnected(target.scope));
+    if (isSizedByteStream(body)) {
+      const looked = await peek({ stream: body.stream as unknown as ReadableStream<Uint8Array>, length: body.length }, LOOKED_AT);
+      checkedStart(link.name, looked.start);
+      body = looked.body as unknown as ByteBody;
+    } else checkedUpload(link.name, body);
     if (!(await access.claim(hash, access.now()))) throw unusable();
     const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, checked: true, existing: 'keep' });
     return c.json(uploadResult(outcome), outcome.created ? 201 : 200);

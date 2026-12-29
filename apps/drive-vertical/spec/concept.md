@@ -256,7 +256,8 @@ expensive later.
   Trash empties itself after 30 days and cannot be emptied sooner.
 - The `keep` flag is recorded, but nothing prunes versions yet.
 - Any reader may comment, which keeps the old viewer behaviour.
-- Uploads are limited to 25 MB, because of isolate memory, not configuration. Text edits are
+- A file kept in Canopy may be up to 95 MB, because Cloudflare takes no request over 100 MB; one
+  sent on to a source up to 50 MB. An S3 space takes larger ones straight from the app. Text edits are
   limited to 200,000 characters.
 - Document AI is off until an administrator turns it on. It never overwrites a label or
   description a person wrote, and never reads `.locked` files.
