@@ -711,7 +711,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$|change:)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|a3doc:renewal-pending$|source:due$|s3:moves$|change:)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -727,6 +727,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional(), signIn: sourceSignIn.optional(),
       /** Files held until someone signs in again; absent when there are none. */
       waiting: z.number().int().optional(),
+      /** When the source was last really read, for a connector that does not read it on every call. */
+      readAt: z.string().optional(),
       /** Folders holding files the last sync could not update, each with the connector's words; at most 50, absent when there are none. */
       refused: z.array(z.object({ folderId: z.string(), path: z.string(), notice: z.string() })).optional() }),
     http: { method: 'GET', path: '/source' },
@@ -737,6 +739,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/source-access': {
     summary: 'Authorize a change to the space\'s file source', permission: 'drive:manage',
+    /** `read`: Sync now. The connector reads the source on its next call, even one that would not have. */
+    input: z.object({ read: z.boolean().optional() }),
     output: z.object({ principal: z.string(), source: driveSource.nullable(), uploadCustomerMark }),
   },
   /** Record a binding the relay made. A different connection makes the old identities ordinary files. */

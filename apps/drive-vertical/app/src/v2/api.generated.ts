@@ -679,7 +679,7 @@ export interface DriveClient {
    *
    * `GET /source` — `drive/get-source`
    */
-  getSource(): Promise<{ source: { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string } | null; report?: { connectionId: string; folder: string; at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }; signIn?: { reason: "mfa" | "refused" | "expired"; since: string }; waiting?: number; refused?: { folderId: string; path: string; notice: string }[] }>;
+  getSource(): Promise<{ source: { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string } | null; report?: { connectionId: string; folder: string; at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }; signIn?: { reason: "mfa" | "refused" | "expired"; since: string }; waiting?: number; readAt?: string; refused?: { folderId: string; path: string; notice: string }[] }>;
 
   /**
    * Read a task with its steps, links and log

@@ -2,7 +2,7 @@ import type { ConnectorDefinition } from '@substrat-run/vertical-host/connectors
 import { A3DOC_CONNECTOR } from './declaration.js';
 import type { ScopedConnectionContext } from '@substrat-run/kernel';
 import { ConnectorRefusal } from '@substrat-run/kernel';
-import { a3docWriteRequest, bindA3docContext, bindingKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck, type A3docShowRefused } from './files.js';
+import { a3docWriteRequest, bindA3docContext, bindingKey, boundKey, checkA3docFoldersContext, dispatchA3docContext, syncA3docContext, A3DOC_FILES_EVENT, FULL_PASS_EVERY_MS, SYNC_REPORT_KEY, type A3docBinding, type A3docFolderCheck, type A3docShowRefused } from './files.js';
 import { A3docRenewalPendingError, A3docSignInNeededError, RENEW_PAUSE_MS, SIGN_IN_KEY, type A3docSignInNeeded } from './session.js';
 import { probeA3docLive, probeA3docSecret } from './probe.js';
 import { a3docUploadCustomerMark, nowOf, type A3docOptions } from './connection.js';
@@ -10,7 +10,30 @@ import { a3docUploadCustomerMark, nowOf, type A3docOptions } from './connection.
 /** Where a send's failure is reported, per file: the drive keeps it on the file's pending send. */
 export const FAILED_KEY = 'a3doc:failed:';
 
-/** Since when the sweep has found a renewal only pending, in the platform's connector state. */
+/**
+ * The drive's note of what a space is owed, kept by the vertical's journal: a token while a read is
+ * owed (Sync now sets one), the files on their way to a3doc, and when a3doc was last read.
+ */
+export const SOURCE_DUE_KEY = 'source:due';
+export interface SourceDue { token: string | null; sending: number; readAt: string | null }
+/** The token the pass under way answers: the one owed when it began. */
+const COVERS_KEY = 'a3doc:covers';
+
+/**
+ * Whether this call reads a3doc. The sweep comes every few minutes; a3doc is read for what is asked
+ * or unfinished, and otherwise once a day. A folder someone opened is checked before this is asked.
+ */
+async function readIsDue(ctx: ScopedConnectionContext, due: SourceDue | null | undefined, now: number): Promise<boolean> {
+  if (!due?.readAt || due.token || due.sending) return true;
+  // Bound, so perhaps signed in, since the last read.
+  if (await ctx.state.get(boundKey(ctx.scope.scopeId))) return true;
+  // A day after the last full read, the only kind that finds what was removed. A pass that stopped part
+  // way, or failed, needs no check of its own: its token stays owed until a pass has ended.
+  const binding = await ctx.state.get(bindingKey(ctx.scope.scopeId)) as A3docBinding | undefined;
+  return !binding?.lastFull || now - Date.parse(binding.lastFull) >= FULL_PASS_EVERY_MS;
+}
+
+/** Since when the sweep has found a renewal only pending, in the vertical's journal. */
 export const PENDING_SINCE_KEY = 'a3doc:renewal-pending';
 /**
  * A pending renewal ends by itself: after {@link RENEW_PAUSE_MS} it is claimed, and succeeds or asks for a
@@ -57,6 +80,18 @@ export function a3docConnectorDefinition(
     sweep: async (ctx) => {
       // A first sign-in still waiting for the person's code: there is nothing to read with yet.
       if (ctx.scope.options.codeUrl && ctx.scope.options.containerId === undefined) return { landed: 0, more: false };
+      const tellDrive = async (key: string, value?: unknown) =>
+        (await ctx.invoke<{ value: unknown }>(config.journalOperation, { key, ...(value === undefined ? {} : { value }) })).value;
+      const due = await tellDrive(SOURCE_DUE_KEY) as SourceDue | null | undefined;
+      // Nothing is owed: the call ends here, without a3doc hearing of it, its session included.
+      if (!await readIsDue(ctx, due, nowOf(config).getTime())) return { landed: 0, more: false };
+      // Marked as owed before reading: whatever made it due may be gone by the time a failed read is tried again.
+      const token = due?.token ?? (await tellDrive(SOURCE_DUE_KEY, { owe: true }) as SourceDue | null | undefined)?.token ?? null;
+      // A pass answers what was asked before it began; one asked while it runs waits for the next.
+      const underWay = !await ctx.state.get(boundKey(ctx.scope.scopeId)) && (await ctx.state.get(bindingKey(ctx.scope.scopeId)) as A3docBinding | undefined)?.pass;
+      if (!underWay) await ctx.state.put(COVERS_KEY, token);
+      // Kept by the drive, which keeps it from a failed call too.
+      const stopWaiting = () => tellDrive(PENDING_SINCE_KEY, null);
       let result: Awaited<ReturnType<typeof syncA3docContext>>;
       try {
         result = await syncA3docContext(ctx, options(ctx.fetch));
@@ -64,26 +99,35 @@ export function a3docConnectorDefinition(
         // Waiting is not failing: the drive shows that a person is needed, and until one has signed in
         // every pass ends here without reaching a3doc.
         if (error instanceof A3docSignInNeededError && await toldToSignIn(ctx, config.journalOperation)) {
-          await ctx.state.put(PENDING_SINCE_KEY, null);
+          await stopWaiting();
           return { landed: 0, more: false };
         }
         if (error instanceof A3docRenewalPendingError) {
           const now = nowOf(config).getTime();
-          const since = await ctx.state.get(PENDING_SINCE_KEY) as number | undefined;
-          if (since === undefined) await ctx.state.put(PENDING_SINCE_KEY, now);
-          if (now - (since ?? now) < PENDING_LIMIT_MS) return { landed: 0, more: false };
+          const since = await tellDrive(PENDING_SINCE_KEY) as number | null | undefined;
+          if (typeof since !== 'number') await tellDrive(PENDING_SINCE_KEY, now);
+          if (typeof since !== 'number' || now - since < PENDING_LIMIT_MS) return { landed: 0, more: false };
+        } else {
+          // Another failure ends the wait: a later one gets the whole limit of its own.
+          await stopWaiting().catch(() => {});
         }
         throw error;
       }
-      if (await ctx.state.get(PENDING_SINCE_KEY) !== undefined) await ctx.state.put(PENDING_SINCE_KEY, null);
+      await stopWaiting();
       // Only diagnostics: a report that cannot be kept must not fail the files that did land.
       if (result.report && !result.superseded) {
         await ctx.invoke(config.journalOperation, { key: SYNC_REPORT_KEY, value: result.report }).catch(async () => {
-          // The report is lost, so the binding must not claim one: the next sweep reads in full again.
+          // The report is lost, so the binding must not claim one: the next read is a full one.
           const key = bindingKey(ctx.scope.scopeId);
           const binding = await ctx.state.get(key) as A3docBinding | undefined;
           if (binding?.reported) { delete binding.reported; await ctx.state.put(key, binding); }
         }).catch(() => {});
+      }
+      // Read, so say when. What was asked for is answered only by a pass that has ended.
+      if (!result.superseded) {
+        const answered = result.complete && await ctx.state.get(COVERS_KEY) === token ? token : null;
+        // Best effort: a read that cannot be noted is only made again.
+        await tellDrive(SOURCE_DUE_KEY, { done: answered }).catch(() => {});
       }
       return { landed: result.changes, more: !result.complete };
     },
