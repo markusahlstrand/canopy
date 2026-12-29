@@ -361,14 +361,21 @@ export function mountUploadLinks<E extends Env>(app: Hono<E>, resolve: (c: Conte
     if (!target) throw new HTTPException(403, { message: 'You are no longer a member of the space this link uploads to.' });
     await uploadPreflight(target.scope, { folderId: link.folderId, alsoIn: link.alsoIn });
     let body = await takeUpload(c.req.raw, () => isConnected(target.scope));
-    if (isSizedByteStream(body)) {
-      const looked = await peek({ stream: body.stream as unknown as ReadableStream<Uint8Array>, length: body.length }, LOOKED_AT);
-      checkedStart(link.name, looked.start);
-      body = looked.body as unknown as ByteBody;
-    } else checkedUpload(link.name, body);
-    if (!(await access.claim(hash, access.now()))) throw unusable();
-    const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, checked: true, existing: 'keep' });
-    return c.json(uploadResult(outcome), outcome.created ? 201 : 200);
+    let arriving: ReadableStream<Uint8Array> | undefined;
+    try {
+      if (isSizedByteStream(body)) {
+        const looked = await peek({ stream: body.stream as unknown as ReadableStream<Uint8Array>, length: body.length }, LOOKED_AT);
+        arriving = looked.body.stream;
+        checkedStart(link.name, looked.start);
+        body = looked.body as unknown as ByteBody;
+      } else checkedUpload(link.name, body);
+      if (!(await access.claim(hash, access.now()))) throw unusable();
+      const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, checked: true, existing: 'keep' });
+      return c.json(uploadResult(outcome), outcome.created ? 201 : 200);
+    } finally {
+      // One that was not stored is let go of rather than left half read.
+      if (arriving && !arriving.locked) await arriving.cancel().catch(() => {});
+    }
   });
 }
 

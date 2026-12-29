@@ -171,8 +171,10 @@ async function world() {
   const lastSend = async () => JSON.parse(String((await host.admin.queryScope(staff, t, spaces.gestoria!, { sql: "SELECT payload FROM _substrat_outbox WHERE type = 'a3doc.files-requested' ORDER BY id DESC LIMIT 1" })).rows[0]![0])) as Record<string, unknown>;
   const arrivals = async (slug: string) => (await (await as(slug)).invoke<{ items: { fileId: string; trigger: string; actor: string | null }[] }>('drive/automation-claim', {})).items;
 
+  /** The version each file of this name has now: null for one nothing was written to. */
+  const current = async (slug: string, name: string) => (await host.admin.queryScope(staff, t, spaces[slug]!, { sql: `SELECT current_version_id FROM drive_files WHERE name = '${name}'` })).rows.map((row) => row[0]);
   const versions = (slug: string, fileId: string) => count(slug, `SELECT COUNT(*) FROM drive_file_versions WHERE file_id = '${fileId}'`);
-  return { app, tool, put, as, bind, bound, spaces, emitidas, month, inFiles, afterWrite, stored, files, sends, lastSend, arrivals, versions, targetAs, links, advance: (ms: number) => { offset += ms; } };
+  return { app, tool, put, as, bind, bound, spaces, emitidas, month, inFiles, afterWrite, stored, files, sends, lastSend, arrivals, versions, current, targetAs, links, advance: (ms: number) => { offset += ms; } };
 }
 
 describe('drive_upload-file', () => {
@@ -366,6 +368,7 @@ describe('drive_create-upload-link', () => {
   const send = (w: Awaited<ReturnType<typeof world>>, url: string, size: number, { start = PDF, said = size, type = 'application/pdf' }: { start?: Uint8Array; said?: number | null; type?: string } = {}) => {
     let at = 0;
     const read = vi.fn();
+    const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({
       pull(controller) {
         read();
@@ -375,9 +378,10 @@ describe('drive_create-upload-link', () => {
         at += chunk.length;
         controller.enqueue(chunk);
       },
+      cancel,
     }, { highWaterMark: 0 });
     const request = new Request(url, { method: 'PUT', headers: { 'content-type': type, ...(said === null ? {} : { 'content-length': String(said) }) }, body, duplex: 'half' } as RequestInit);
-    return { answer: w.app.request(request), read };
+    return { answer: w.app.request(request), read, cancel };
   };
   const MB = 1024 * 1024;
   const plain = { space: 'files', alsoIn: undefined };
@@ -397,11 +401,17 @@ describe('drive_create-upload-link', () => {
     const w = await world();
     const mint = async (name: string) => (await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name })).value.url as string;
     const text = new TextEncoder().encode('no pdf');
-    expect((await send(w, await mint('a.pdf'), 26 * MB, { start: text }).answer).status).toBe(415);
+    const wrong = send(w, await mint('a.pdf'), 26 * MB, { start: text });
+    expect((await wrong.answer).status).toBe(415);
+    // And the rest of it is not waited for.
+    expect(wrong.cancel).toHaveBeenCalledTimes(1);
+    expect(wrong.read.mock.calls.length).toBeLessThan(3);
     expect((await send(w, await mint('a.xlsx'), 26 * MB, { start: text, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).answer).status).toBe(415);
     expect(w.stored).not.toHaveBeenCalled();
     // Of another size than it said: refused as it is stored, so no version names it.
-    expect((await send(w, await mint('b.pdf'), 26 * MB, { said: 27 * MB }).answer).ok).toBe(false);
+    const short = await send(w, await mint('b.pdf'), 26 * MB, { said: 27 * MB }).answer;
+    expect({ status: short.status, ...(await short.json() as object) }).toMatchObject({ status: 500, detail: expect.stringMatching(/bytes/) });
+    expect(await w.current('files', 'b.pdf')).toEqual([null]);
     // A large one that gives no size is not read to its end.
     const silent = send(w, await mint('c.pdf'), 60 * MB, { said: null });
     expect((await silent.answer).status).toBe(413);
