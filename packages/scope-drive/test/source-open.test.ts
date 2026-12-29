@@ -31,9 +31,9 @@ async function world(provider = 'canopy.s3', folder = '') {
   const human = await as(owner), reader = await as(viewer), outsider = await as(stranger), connector = await as(source);
   await human.invoke('drive/record-source', { provider, connectionId: C, account: 'nas/films', folder, canUpload: true });
   /** A file the connector found and did not copy. */
-  const land = async (itemId: string, path: string, over: object = {}) => (await connector.invoke<{ entity: { entityId: string } }>('drive/land-source-change', {
+  const land = async (itemId: string, path: string, over: object = {}) => (await connector.invoke<{ entity?: { entityId: string } }>('drive/land-source-change', {
     change: 'upsert', connectionId: C, itemId, kind: 'file', path, name: path.split('/').at(-1)!, previousPath: null, size: 1024 ** 3, contentType: 'video/mp4', lastModifiedAt: null, webUrl: null, content: null, ...over,
-  })).entity.entityId;
+  })).entity?.entityId ?? '';
   const landFolder = (itemId: string, path: string) => land(itemId, path, { kind: 'folder', size: null, contentType: null });
   const open = (entityId: string, who = reader, inline = true) => who.invoke<SourceReadProof>(OPEN_FROM_SOURCE, { entityId, inline });
   const redeem = (p: SourceReadProof) => host.sourceReadRedeemLocal(s, { tenantId: t, scopeId: s, proof: p.proof, provider: p.provider, connectionId: p.connectionId, itemId: p.itemId });
@@ -54,6 +54,9 @@ it('gives nothing to anyone else, nor for a file that is in the trash or not the
   const w = await world(), film = await w.land('Film.mp4', 'Film.mp4');
   await expect(w.open(film, w.outsider)).rejects.toThrow(/denied|drive:read/i);
   await expect(w.open('gone')).rejects.toThrow();
+  await w.land('Film.mp4', 'Film.mp4', { change: 'delete', reason: 'deleted' });
+  await expect(w.open(film)).rejects.toThrow('file not found');
+  await expect(w.open(film, w.human)).rejects.toThrow('file not found');
 });
 
 it('names a file by where it is in the connected folder, also once it has moved', async () => {

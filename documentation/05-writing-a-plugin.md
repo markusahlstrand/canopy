@@ -24,6 +24,11 @@ video.addEventListener('error', async () => { video.src = await file.renew(); })
 The frame may play from that one address and nowhere else, and cannot `fetch` it. Everything else about the frame
 stays as it is: no cookies, no storage, and no network but the hosts named in `net:fetch`. The person sees that a
 viewer plays from an address before adding it. Viewers that do not say `stream` still get `file.bytes`.
+
+This also covers a film that is only in the space's own storage. Canopy's own player shows it instead, and says so,
+where the film is stored in many small pieces (as some cameras do), or where the storage lets no page read its files
+(CORS): there is then no address your viewer could use.
+
 A whole example is in [`examples/plugins/video-player`](../examples/plugins/video-player).
 
 ### Validate a plugin before importing it
