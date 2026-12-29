@@ -108,11 +108,11 @@ import { mountInviteRoutes } from '@substrat-run/vertical-auth/invite-routes';
 import { mountOwnerClaim } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountApi } from '@canopy/scope-drive/routes';
 import { placesFetch } from './places-fetch.js';
-import { readBounded } from './upload-limit';
+import { takeUpload } from './upload-limit';
 import { appPasswordName, createAppPassword, listAppPasswords, mintAppPassword, revokeAppPassword, verifyAppPassword, type AppPassword } from './app-passwords';
 import { mountWebdav } from './webdav';
 import { claimUploadLink, createUploadLink, peekUploadLink } from './upload-links.js';
-import { mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } from './upload.js';
+import { isConnected, mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } from './upload.js';
 import { mountFileContent, type FileContentRecord } from './file-content.js';
 import { mountTextContent, type TextContentRecord } from './text-content.js';
 import { INVITABLE_ROLE_KEYS, MODULES, OWNER_ROLE_KEY, ROLES } from './provision.js';
@@ -1834,7 +1834,7 @@ app.post('/api/folders/:folderId/content', async (c) => {
   const outcome = await uploadToFolder(target, {
     folderId: c.req.param('folderId'), name, alsoIn,
     mime: c.req.header('content-type') ?? 'application/octet-stream',
-    body: () => readBounded(c.req.raw),
+    body: () => takeUpload(c.req.raw, () => isConnected(target.scope), c.req.query('size')),
     existing: c.req.query('create') === 'only' ? 'refuse' : 'version',
   });
   // In the app a refused send fails the request, as it always has; the file is uploaded all the same.
@@ -2005,7 +2005,10 @@ mountWebdav(app, async (c, password, username) => {
         invoke: <T,>(operation: string, input: Record<string, unknown>) => site.scope.invoke<T>(operation, input),
         upload: async (fileId: string, name: string, mime: string, body: Uint8Array) =>
           (await (await attachments()).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id,
-        open: async (blobRef: string) => (await attachments()).open(blobRef),
+        open: async (blobRef: string) => {
+          const opened = await (await attachments()).openStream(blobRef);
+          return opened && { body: opened.body.stream as unknown as ReadableStream<Uint8Array>, contentType: opened.contentType };
+        },
         afterWrite: () => indexSoon(c, host, { tenantId: tenant, scopeId: scope },
           () => kickAutomation(host, { tenantId: tenant, scopeId: scope })),
       },

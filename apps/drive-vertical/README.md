@@ -98,7 +98,7 @@ ride `invoke` — a structured-clone pipe under per-scope serialization is the w
 for megabytes.
 
 ```
-POST /api/folders/{folderId}/content?name=report.pdf   (raw body, ≤ 25 MB)
+POST /api/folders/{folderId}/content?name=report.pdf   (raw body, ≤ 95 MB)
   → drive/ensure-file          the row bytes will hang off
   → attachments.upload         bytes to the per-tenant store, sha256 at rest
   → drive/record-version       the version names the attachment
@@ -117,12 +117,13 @@ Access is the kernel's too — `attachmentTargets` in the manifest binds file by
 bytes under it and nothing else. The drive holds no second rule about who may download
 what.
 
-An upload is **bounded at 25 MB**, checked against `content-length` and again while
-reading, because the header can be absent or wrong. The attachment surface takes bytes
-rather than a stream — it hashes them and records the length — so an upload is
-materialized in an isolate that has 128 MB for everything it is doing, while Cloudflare
-will happily hand a worker a 100 MB body. Raising the ceiling is a decision about isolate
-memory, not a config tweak.
+An upload is **bounded at 95 MB**, or 50 MB where the space sends its files on to a source
+(`src/upload-size.ts`). Up to 25 MB it is read whole, bounded again while reading, because
+`content-length` can be absent or wrong. A larger one is handed to the attachment surface as
+a stream, since an isolate has 128 MB for everything it is doing: Substrat hashes and counts
+it on its way into the store, and one of another size than it said is not stored. The ceiling
+is Cloudflare's, which takes no request over 100 MB. In a space with its own S3 storage the
+app sends anything over 25 MB straight there, with no such limit.
 
 `record-version` **verifies rather than trusts**: it carries a URL, so it reads the
 attachment row itself, refuses an id belonging to another file, and takes `size` and

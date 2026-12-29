@@ -33,10 +33,10 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import { DECIDE_BATCH_LIMIT, flowSaveInput } from './flow-contract.js';
 import {
-  checkedUpload, decodeBase64, MAX_ALSO_IN, MAX_INLINE_UPLOAD_BYTES, mintUploadToken, UPLOAD_TYPES,
+  checkedUpload, decodeBase64, isConnected, MAX_ALSO_IN, MAX_INLINE_UPLOAD_BYTES, mintUploadToken, UPLOAD_TYPES,
   uploadPreflight, uploadResult, uploadToFolder, uploadTokenHash, uploadTypeOf, type UploadLink, type UploadTarget,
 } from './upload.js';
-import { MAX_UPLOAD_BYTES } from './upload-limit.js';
+import { inMb, largestThrough } from './upload-size.js';
 import { readDocumentText, readTextInput, saveDocumentText, saveTextInput } from './assistant-text.js';
 
 /** The argument every space-scoped drive tool takes. */
@@ -389,7 +389,7 @@ export const assistantOperations = {
   'drive/create-upload-link': {
     summary: 'Get a one-time link to upload a file',
     mcp: { description: [
-      `A link to upload one file (up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB) into a folder, under the name given here: PUT the raw bytes to it, e.g.`,
+      `A link to upload one file (up to ${inMb(largestThrough(false))}, or ${inMb(largestThrough(true))} where the space sends its files on to a storage or source of its own) into a folder, under the name given here: PUT the raw bytes to it, e.g.`,
       '`curl -X PUT -H "content-type: application/pdf" --data-binary @invoice.pdf "<url>"`. It works once and for 10 minutes, and answers like drive_upload-file.',
       'Use it whenever you (or a tool you can run) can read the file from disk.',
       UPLOAD_RULES,
@@ -626,7 +626,7 @@ async function runAssistant(access: AssistantAccess, operation: AssistantOperati
       if ('error' in saved) throw new HTTPException(429, { message: 'You have too many unused upload links. Use or let some expire (10 minutes) first.' });
       const url = `${access.origin}/api/upload-links/${token}`;
       return {
-        url, method: 'PUT', contentType: mime, maxBytes: MAX_UPLOAD_BYTES, expiresAt: new Date(saved.expiresAt).toISOString(),
+        url, method: 'PUT', contentType: mime, maxBytes: largestThrough(await isConnected(target.scope)), expiresAt: new Date(saved.expiresAt).toISOString(),
         example: `curl -X PUT -H "content-type: ${mime}" --data-binary @"${name.replace(/["\\$`]/g, '')}" "${url}"`,
       };
     }

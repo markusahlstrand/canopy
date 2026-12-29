@@ -4,7 +4,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import { refreshSourceFolder, uploadFile } from '../../api';
 import { sourceAbilities } from '../../source-abilities';
 import { humanSize } from '../../human-size';
-import { MAX_UPLOAD, MAX_UPLOAD_BYTES } from '../../../../src/upload-size';
+import { HELD_BYTES, inMb, largestThrough } from '../../../../src/upload-size';
 import { useLeaveWarning } from '../unsaved';
 import { useActive, type Space } from '../data';
 import { takeAsked } from '../new/target';
@@ -19,9 +19,14 @@ export type Connection = Awaited<ReturnType<import('../api.generated').DriveClie
 type Target = { space: Space; id: string; path: string; connection: Connection };
 /** The browser's own words for a lost connection say little to a person. */
 const whyNot = (e: unknown) => (e instanceof TypeError ? 'The connection was lost. Try again.' : (e instanceof Error && e.message) || 'The upload failed. Try again.');
-/** The largest file that may be put here. What is over Canopy's own limit goes straight to the storage, where that is possible. */
-const largest = (to: Target) => (to.connection && sourceAbilities(to.connection).directBytes) || MAX_UPLOAD_BYTES;
-const tooLarge = (file: File, most: number) => `It is ${humanSize(file.size)}, and a file may be up to ${most === MAX_UPLOAD_BYTES ? MAX_UPLOAD : humanSize(most)}.`;
+/** How much a storage takes from the browser itself, where that is possible. A file over `HELD_BYTES` then goes that way. */
+const direct = (to: Target) => (to.connection && sourceAbilities(to.connection).directBytes) || 0;
+/** The largest file that may be put here. */
+const largest = (to: Target) => direct(to) || largestThrough(!!to.connection);
+const tooLarge = (file: File, to: Target) => {
+  const most = largest(to);
+  return `It is ${humanSize(file.size)}, and a file may be up to ${most < 1024 ** 3 ? inMb(most) : humanSize(most)} here.${to.connection ? '' : ' A space with its own storage takes larger ones.'}`;
+};
 const Context = createContext<{ busy: boolean; send: (target: Target, files: File[]) => void }>({
   busy: false,
   send: () => {},
@@ -79,7 +84,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
     working(true);
     stop.current = false;
     // The small ones first: none of them waits for a film.
-    files = [...files].sort((a, b) => Number(a.size > MAX_UPLOAD_BYTES) - Number(b.size > MAX_UPLOAD_BYTES));
+    files = [...files].sort((a, b) => Number(a.size > HELD_BYTES) - Number(b.size > HELD_BYTES));
     const batch = files.map((file): Transfer => ({ file, state: 'Waiting' }));
     const most = largest(to);
     // Each is on the folder's list at once, and off it again if it does not go.
@@ -104,7 +109,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
         // Said before anything is sent: a large file would otherwise go all the way to be refused.
         if (row.file.size > most) {
           row.state = 'Too large';
-          row.error = tooLarge(row.file, most);
+          row.error = tooLarge(row.file, to);
           row.final = true;
           queue.drop(drawn[at]!);
           update();
@@ -124,7 +129,7 @@ export function Uploads({ visible, children }: { visible: Space[]; children: Rea
             folder.path !== to.path
           )
             throw Error('Destination changed or access refused. Reopen this folder.');
-          if (row.file.size > MAX_UPLOAD_BYTES) {
+          if (direct(to) && row.file.size > HELD_BYTES) {
             await straight(row, to, update);
             queue.finish(drawn[at]!);
             space.saved();
