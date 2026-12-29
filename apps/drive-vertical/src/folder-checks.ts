@@ -18,6 +18,8 @@ export interface FolderCheckResult {
    */
   complete: boolean;
   error?: string;
+  /** Set beside `error` when the source waits for a sign-in: the folder says why, and the call did not fail. */
+  waiting?: boolean;
   /** What to show on the folder after a check that went well: files in it the drive refused. */
   notice?: string;
 }
@@ -69,9 +71,11 @@ export function withFolderChecks(definition: ConnectorDefinition, check: FolderC
           ...(found?.complete && !found.error && found.notice ? { notice: found.notice } : {}),
         });
       }
-      // Every folder failed the same way: the call failed, and the platform should record it so.
+      // Every folder failed the same way: the call failed, and the platform should record it so. A
+      // source that only waits for a sign-in has not failed.
       const errors = checks.filter((r) => r.error);
-      if (errors.length && errors.length === checks.length && landed === 0) throw new Error(errors[0]!.error);
+      const broken = errors.find((r) => !r.waiting);
+      if (broken && errors.length === checks.length && landed === 0) throw new Error(broken.error);
       return { landed, more: true };
     },
   };

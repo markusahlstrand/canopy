@@ -104,7 +104,7 @@ async function world() {
       open: async () => null,
     },
   };
-  const def = withFolderChecks(a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal' }), a3docFolderChecks({ addressProvider: ADDRESS }));
+  const def = withFolderChecks(a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal' }), a3docFolderChecks({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal' }));
   ctx.scope.options = await def.bind!(ctx, { folder: 'Facturas' });
   /** One platform poll: a call whose state writes stay only if it succeeds. */
   const poll = async () => {
@@ -134,8 +134,13 @@ async function world() {
   }), { checksFolders: () => hasFolderChecks(def) });
   const openRoute = async (folderId: string) =>
     (await (await app.request(`/api/source/folders/${folderId}/refresh`, { method: 'POST', body: '{}' })).json()) as FolderRefreshAnswer;
+  // Sync now is a manager's.
+  const managers = new Hono();
+  mountSource(managers, async () => ({ scope: asOwner, relay: () => ({ controlPlaneUrl: 'https://cp.test', tenantId: t, scopeId: s, fetchImpl }) }));
+  const syncNow = async () => (await managers.request('/api/source/sync', { method: 'POST' })).json();
   const advance = (ms: number) => { now += ms; };
-  return { a3, state, poll, folderAt, names, open, openRoute, platform, advance };
+  const source = () => asOwner.invoke('drive/get-source');
+  return { a3, state, poll, folderAt, names, open, openRoute, syncNow, source, platform, advance };
 }
 
 it('checks the folder a member opened, landing what a3doc added, changed and removed there', async () => {
@@ -161,7 +166,7 @@ it('checks the folder a member opened, landing what a3doc added, changed and rem
   expect(await w.poll()).toMatchObject({ more: false });
 });
 
-it('shows a failed check on the folder, leaves its listing alone, and fails the poll', async () => {
+it('shows a failed check on the folder, leaves its listing alone, and says why without failing the poll', async () => {
   const w = await world();
   w.a3.add(21, 'Invoice A', 'first');
   await w.poll();
@@ -170,7 +175,16 @@ it('shows a failed check on the folder, leaves its listing alone, and fails the 
   w.a3.token = null;
   w.a3.mfa = 2;
   expect((await w.open(recibidas, true)).decision).toBe('start');
-  await expect(w.poll()).rejects.toThrow('MFA');
+  // Waiting for a person is no failed poll: the folder says why.
+  await expect(w.poll()).resolves.toMatchObject({ landed: 0 });
+  // Nor is the ordinary pass after it, and neither reaches a3doc again.
+  const calls = w.a3.calls.length;
+  await expect(w.poll()).resolves.toEqual({ landed: 0, more: false });
+  // Sync now says why, though the poll went well.
+  expect(await w.syncNow()).toMatchObject({ outcome: 'failed', error: expect.stringContaining('signs in again') });
+  expect(w.a3.calls).toHaveLength(calls);
+  // The platform now counts these passes as fine, so the space itself must go on saying it.
+  expect(await w.source()).toMatchObject({ signIn: { reason: 'mfa' } });
   expect(await w.open(recibidas)).toMatchObject({ decision: 'fresh', refresh: { state: 'failed', error: expect.stringContaining('MFA') } });
   expect(await w.names(recibidas)).toEqual(['Invoice A.pdf']);
 });

@@ -1,4 +1,5 @@
 import type { DriveClient } from '../api.generated';
+import { sourceLabel } from '../../source-notes';
 import type { Space } from '../data';
 import { SectionLink } from '../ui';
 import { useWrite } from './write';
@@ -30,6 +31,7 @@ export function SourceNote({
       {signIn && (
         <p role="status">
           Waiting for sign-in{info?.waiting ? ' · ' + info.waiting + ' queued' : ''}.{' '}
+          {info?.signIn && source ? `Nothing new arrives from ${sourceLabel(source.provider)} until someone signs in. ` : ''}
           <SectionLink href={'/connections#source-' + space.site.slug}>Sign in</SectionLink>
         </p>
       )}
