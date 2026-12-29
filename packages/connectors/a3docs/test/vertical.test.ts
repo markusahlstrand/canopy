@@ -313,6 +313,23 @@ it('waits quietly for a pending renewal, but not for ever', async () => {
   w.a3.token = null;
   await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
   expect(w.journal.get('a3doc:sign-in')).toBeFalsy();
-  w.state.set(PENDING_SINCE_KEY, Date.now() - PENDING_LIMIT_MS);
+  w.journal.set(PENDING_SINCE_KEY, Date.now() - PENDING_LIMIT_MS);
   await expect(w.def.sweep!(w.ctx)).rejects.toThrow('renews it again');
+});
+
+it('gives a pending renewal its whole limit again after another failure', async () => {
+  const w = world();
+  w.a3.mfa = 2;
+  await w.bind('Facturas/Recibidas');
+  w.a3.completion = 'code';
+  w.ctx.scope.options = { ...w.ctx.scope.options, folder: 'Facturas/Recibidas', codeCompletion: 'code' };
+  w.ctx.scope.options = await w.def.bind!(w.ctx, w.ctx.scope.options);
+  w.a3.token = null;
+  await w.def.sweep!(w.ctx);
+  w.a3.token = null;
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
+  w.journal.set(PENDING_SINCE_KEY, Date.now() - PENDING_LIMIT_MS);
+  w.a3.lostAnswers.push(method => method === 'ContainersTree');
+  await expect(w.def.sweep!(w.ctx)).rejects.toThrow('answer was lost');
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
 });

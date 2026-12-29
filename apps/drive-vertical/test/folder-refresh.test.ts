@@ -104,7 +104,8 @@ async function world() {
       open: async () => null,
     },
   };
-  const def = withFolderChecks(a3docConnectorDefinition({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal' }), a3docFolderChecks({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal' }));
+  const config = { addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal', now: () => new Date(now) };
+  const def = withFolderChecks(a3docConnectorDefinition(config), a3docFolderChecks(config));
   ctx.scope.options = await def.bind!(ctx, { folder: 'Facturas' });
   /** One platform poll: a call whose state writes stay only if it succeeds. */
   const poll = async () => {
@@ -121,6 +122,9 @@ async function world() {
    */
   const platform = { throttled: false, polls: 0 };
   const fetchImpl = (async (url: string | URL | Request) => {
+    // The platform counts every call that went well as a sync, one that asked a3doc nothing included.
+    if (String(url).includes('/bindings')) return Response.json({ bindings: [{ connectionId: conn, provider: A3DOC_VERTICAL_PROVIDER, options: ctx.scope.options,
+      boundAt: new Date(now).toISOString(), status: 'active', lastSyncedAt: new Date(now).toISOString(), lastError: null }] });
     if (!String(url).endsWith('/internal/connections/sync')) return new Response(null, { status: 404 });
     if (platform.throttled) return Response.json({ error: 'polled within the last minute' }, { status: 429 });
     platform.polls++;
@@ -139,8 +143,21 @@ async function world() {
   mountSource(managers, async () => ({ scope: asOwner, relay: () => ({ controlPlaneUrl: 'https://cp.test', tenantId: t, scopeId: s, fetchImpl }) }));
   const syncNow = async () => (await managers.request('/api/source/sync', { method: 'POST' })).json();
   const advance = (ms: number) => { now += ms; };
+  /** The backup-folders route, which only an S3 space has: it reads who is asking first. */
+  const backup = async () => (await managers.request('/api/source/backup', { method: 'PUT', body: '{"backup":[]}' })).status;
+  /** Sync now while the platform will not poll: it answers with a refusal, and no call runs. */
+  const pressSyncNow = async () => expect((await managers.request('/api/source/sync', { method: 'POST' })).status).toBe(429);
   const source = () => asOwner.invoke('drive/get-source');
-  return { a3, state, poll, folderAt, names, open, openRoute, syncNow, source, platform, advance };
+  const lastSynced = async () => ((await (await managers.request('/api/source/status')).json()) as { binding: { lastSyncedAt: string } }).binding.lastSyncedAt;
+  const at = () => new Date(now).toISOString();
+  /** Bind the space again, under the folder given. */
+  const rebind = async (folder: string) => {
+    ctx.scope.options = await def.bind!(ctx, { folder });
+    await asOwner.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: conn, account: LOGIN.companyCode, folder, canUpload: false });
+  };
+  /** Calls until one says there is no more. */
+  const pass = async () => { for (let i = 1; i < 20; i++) if (!(await poll())?.more) return i; throw new Error('the pass never ended'); };
+  return { a3, state, poll, folderAt, names, open, openRoute, syncNow, source, platform, advance, pressSyncNow, backup, lastSynced, at, rebind, pass };
 }
 
 it('checks the folder a member opened, landing what a3doc added, changed and removed there', async () => {
@@ -239,4 +256,149 @@ it('puts back a folder the shared download budget ran out on, and finishes it in
   expect(await w.poll()).toEqual({ landed: 5, more: true });
   expect(await w.open(bancos)).toMatchObject({ decision: 'fresh', refresh: { state: 'checked', changes: 5 } });
   expect(await w.names(bancos)).toHaveLength(11);
+});
+
+// ── the calls that read a3doc and the ones that do not ──
+
+const HOUR = 60 * 60_000;
+const F = TinyA3doc.FOLDERS;
+
+it('reads a source never read, then nothing until a day has passed since the full read', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  w.a3.calls.length = 0;
+  expect(await w.poll()).toMatchObject({ landed: expect.any(Number), more: false });
+  expect(w.a3.calls).toContain('ContainersTree');
+
+  w.a3.add(F.Recibidas, 'Invoice B', 'second');
+  // A session a3doc has ended is left ended: a quiet call makes no request of any kind.
+  w.a3.token = null;
+  w.a3.calls.length = 0;
+  for (const wait of [HOUR / 4, 23 * HOUR]) {
+    w.advance(wait);
+    expect(await w.poll()).toEqual({ landed: 0, more: false });
+  }
+  expect(w.a3.calls).toEqual([]);
+
+  w.advance(HOUR);
+  expect(await w.poll()).toMatchObject({ landed: expect.any(Number) });
+  expect(await w.names(await w.folderAt('Recibidas'))).toEqual(['Invoice A.pdf', 'Invoice B.pdf']);
+});
+
+it('measures the day from the last full read, not from a later one of what changed', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  w.advance(20 * HOUR);
+  await w.syncNow(); // reads only what changed
+  w.advance(5 * HOUR);
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toContain('ContainersTree');
+});
+
+it('reads at once on Sync now, and on the next call when the platform would not poll yet', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  const recibidas = await w.folderAt('Recibidas');
+
+  w.a3.add(F.Recibidas, 'Invoice B', 'second');
+  expect(await w.syncNow()).toMatchObject({ outcome: 'landed' });
+  expect(await w.names(recibidas)).toEqual(['Invoice A.pdf', 'Invoice B.pdf']);
+
+  w.a3.add(F.Recibidas, 'Invoice C', 'third');
+  w.platform.throttled = true;
+  await w.pressSyncNow();
+  w.advance(HOUR / 4);
+  expect(await w.poll()).toMatchObject({ landed: 1 });
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toEqual([]);
+});
+
+it('carries an unfinished pass to its end over the next calls, then stops', async () => {
+  const w = await world();
+  for (let i = 0; i < 60; i++) w.a3.add(F.Recibidas, `Invoice ${i}`, `bytes ${i}`);
+  expect(await w.poll()).toMatchObject({ more: true });
+  expect(await w.pass()).toBe(2);
+  expect(w.a3.calls.filter(m => m === 'Download')).toHaveLength(60);
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toEqual([]);
+});
+
+it('reads once more after a pass that Sync now was pressed during', async () => {
+  const w = await world();
+  for (let i = 0; i < 30; i++) w.a3.add(F.Recibidas, `Invoice ${i}`, `bytes ${i}`);
+  expect(await w.poll()).toMatchObject({ more: true });
+  // Newer than everything the pass has listed: it will not see this one.
+  w.a3.add(F.Recibidas, 'A late one', 'late');
+  w.platform.throttled = true;
+  await w.pressSyncNow();
+  expect(await w.pass()).toBe(1);
+  w.a3.calls.length = 0;
+  await w.pass();
+  expect(w.a3.calls).toContain('GetDocumentsExtended');
+  expect(await w.names(await w.folderAt('Recibidas'))).toContain('A late one.pdf');
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toEqual([]);
+});
+
+it('tries a failed read again on the next call, and says when a3doc was last really read', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  const read = w.at();
+  expect(await w.lastSynced()).toBe(read);
+  w.advance(HOUR);
+  await w.poll(); // quiet, though the platform counts it as a sync
+  expect(await w.lastSynced()).toBe(read);
+
+  w.advance(24 * HOUR);
+  const tree = w.a3.tree;
+  w.a3.tree = [];
+  // Never quiet after a failure: every call goes back to a3doc, and fails where the platform sees it.
+  await expect(w.poll()).rejects.toThrow();
+  w.a3.calls.length = 0;
+  await expect(w.poll()).rejects.toThrow();
+  expect(w.a3.calls).toContain('ContainersTree');
+  expect(await w.lastSynced()).toBe(read);
+});
+
+it('reads at once when the space is bound to another folder', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  await w.rebind('Facturas/Recibidas');
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toContain('ContainersTree');
+});
+
+it('checks a folder someone opens between two reads', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  const recibidas = await w.folderAt('Recibidas');
+  w.a3.add(F.Recibidas, 'Invoice B', 'second');
+  w.advance(HOUR);
+  expect(await w.openRoute(recibidas)).toMatchObject({ refresh: { state: 'checked', changes: 1 } });
+});
+
+it('still answers the backup route, which asks who may change the source', async () => {
+  const w = await world();
+  expect(await w.backup()).toBe(409);
+});
+
+it('still reads in full after a sign-in when a folder is checked first', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  await w.rebind('Facturas');
+  expect(await w.openRoute(await w.folderAt('Recibidas'))).toMatchObject({ refresh: { state: 'checked' } });
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toContain('GetDocumentsExtended');
 });
