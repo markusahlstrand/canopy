@@ -1336,8 +1336,8 @@ async function runInContext(ctx: ScopedConnectionContext, options: A3docCallOpti
   // The same container under another name: the space dropped its report for the old name, so the
   // next pass reads in full and reports again (see `bindA3docScope`).
   if (previous && previous.folder !== resolved.folder && binding.reported) { const { reported: _stale, ...rest } = binding; binding = rest; }
-  // Bound since the last read: read in full, from the start.
-  if (await ctx.state.get(boundKey(ctx.scope.scopeId))) {
+  // Bound since the last read: read in full, from the start. A folder check leaves that to the pass.
+  if (!mode.folders && await ctx.state.get(boundKey(ctx.scope.scopeId))) {
     const { reported: _stale, pass: _pass, ...rest } = binding;
     binding = rest;
     await ctx.state.put(boundKey(ctx.scope.scopeId), null);

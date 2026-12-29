@@ -391,3 +391,14 @@ it('still answers the backup route, which asks who may change the source', async
   const w = await world();
   expect(await w.backup()).toBe(409);
 });
+
+it('still reads in full after a sign-in when a folder is checked first', async () => {
+  const w = await world();
+  w.a3.add(F.Recibidas, 'Invoice A', 'first');
+  await w.poll();
+  await w.rebind('Facturas');
+  expect(await w.openRoute(await w.folderAt('Recibidas'))).toMatchObject({ refresh: { state: 'checked' } });
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toContain('GetDocumentsExtended');
+});
