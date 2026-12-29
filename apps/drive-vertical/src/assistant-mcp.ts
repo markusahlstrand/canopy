@@ -33,11 +33,11 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import { DECIDE_BATCH_LIMIT, flowSaveInput } from './flow-contract.js';
 import {
-  checkedUpload, decodeBase64, DEFAULT_FOLDER_LINK_FILES, linkUploadLimit, MAX_ALSO_IN, MAX_FOLDER_LINK_FILES, MAX_INLINE_UPLOAD_BYTES, mintUploadToken,
+  checkedUpload, decodeBase64, DEFAULT_FOLDER_LINK_FILES, isConnected, MAX_ALSO_IN, MAX_FOLDER_LINK_FILES, MAX_INLINE_UPLOAD_BYTES, mintUploadToken,
   UPLOAD_LINK_HEADER, UPLOAD_TYPES, uploadFolderPreflight, uploadPreflight, uploadResult, uploadToFolder, uploadTokenHash, uploadTypeOf,
   type UploadFolderLink, type UploadLink, type UploadTarget,
 } from './upload.js';
-import { MAX_LINK_UPLOAD_BYTES, MAX_UPLOAD_BYTES } from './upload-limit.js';
+import { inMb, largestThrough } from './upload-size.js';
 import { readDocumentText, readTextInput, saveDocumentText, saveTextInput } from './assistant-text.js';
 
 /** The argument every space-scoped drive tool takes. */
@@ -237,7 +237,7 @@ const uploadFolderLinkInput = z.object({
   folderId: z.string().min(1).max(64).describe('The folder the files go in or beneath: an id from drive_list-space-folders ("root" is the top level).'),
   maxFiles: z.number().int().min(1).max(MAX_FOLDER_LINK_FILES).optional().describe(`How many files it takes (default ${DEFAULT_FOLDER_LINK_FILES}). Ask for as many as you will send.`),
 });
-const LINK_SIZES = `up to ${MAX_LINK_UPLOAD_BYTES / 1024 / 1024} MB, text and mail ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`;
+const LINK_SIZES = `up to ${inMb(largestThrough(false))}, or ${inMb(largestThrough(true))} where the space sends its files on to a storage or source of its own`;
 
 const UPLOAD_RULES = [
   'Who: only someone who may add files to that folder (an owner or editor of the space); a viewer is refused.',
@@ -652,7 +652,7 @@ async function runAssistant(access: AssistantAccess, operation: AssistantOperati
       if ('error' in saved) throw new HTTPException(429, { message: 'You have too many unused upload links. Use or let some expire (10 minutes) first.' });
       const url = `${access.origin}/api/upload-links/${token}`;
       return {
-        url, method: 'PUT', contentType: mime, maxBytes: linkUploadLimit(name), expiresAt: new Date(saved.expiresAt).toISOString(),
+        url, method: 'PUT', contentType: mime, maxBytes: largestThrough(await isConnected(target.scope)), expiresAt: new Date(saved.expiresAt).toISOString(),
         example: `curl -X PUT -H "content-type: ${mime}" --data-binary @"${name.replace(/["\\$`]/g, '')}" "${url}"`,
       };
     }
@@ -669,7 +669,7 @@ async function runAssistant(access: AssistantAccess, operation: AssistantOperati
       const endUrl = `${access.origin}/api/upload-folder`;
       return {
         url: `${endUrl}/`, method: 'PUT', header: UPLOAD_LINK_HEADER, token, filesLeft,
-        maxBytes: MAX_LINK_UPLOAD_BYTES, maxTextBytes: MAX_UPLOAD_BYTES, expiresAt: new Date(saved.expiresAt).toISOString(), endUrl,
+        maxBytes: largestThrough(await isConnected(target.scope)), expiresAt: new Date(saved.expiresAt).toISOString(), endUrl,
       };
     }
   }

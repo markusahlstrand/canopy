@@ -32,6 +32,7 @@ import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf } from '@substrat-run/contracts';
 import { readBounded } from './upload-limit';
+import { HELD_BYTES, inMb } from './upload-size';
 
 export interface DavFolder { id: string; parent_id: string; path: string; name: string; created_at?: string }
 export interface DavFile { id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string }
@@ -243,6 +244,7 @@ async function readBytes(scope: DavScope, file: DavFile, version: DavVersion | n
   if (await onlyAtSource(scope, file)) throw new DavError(501, 'This file lives in a connected source, which WebDAV cannot read yet');
   if (!version) return { bytes: new Uint8Array(), mime: 'application/octet-stream' };
   if (version.source !== 'blob' || !version.blob_ref) throw new DavError(501, 'This file lives in a connected source, which WebDAV cannot read yet');
+  if ((version.size ?? 0) > HELD_BYTES) throw new DavError(413, `A file over ${inMb(HELD_BYTES)} cannot be copied over WebDAV`);
   const opened = await scope.open(version.blob_ref);
   if (!opened) throw new DavError(404, 'The bytes this version names are gone');
   return { bytes: new Uint8Array(await new Response(opened.body).arrayBuffer()), mime: opened.contentType || version.mime };
@@ -454,7 +456,7 @@ export function mountWebdav<E extends Env>(app: Hono<E>, authenticate: DavAuthen
     if (target.kind === 'folder') return text(405, 'A folder has this name');
     if (!target.parent) return text(409, 'The parent folder does not exist');
     // Refuse before reading the body: a read-only caller must not be able to make the
-    // worker buffer up to 25 MB just to be told no. A new file needs write on its folder.
+    // worker buffer a whole file just to be told no. A new file needs write on its folder.
     const writable = target.kind === 'file'
       ? target.canWrite
       : (await loc.space.scope.invoke<{ canWrite: boolean }>('drive/get-folder', { folderId: target.parent.id })).canWrite;
