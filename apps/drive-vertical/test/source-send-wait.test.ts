@@ -245,7 +245,7 @@ it('holds uploads while signed out, and sends each once by itself after the sign
   const w = await world();
   const queued = await w.upload('Before.pdf'); // asked for while signed in, not delivered yet
   w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   const asked = w.a3.calls.length;
   const later = await w.upload('While.pdf');
   await w.deliver(12);
@@ -388,7 +388,7 @@ it('reconciles an unanswered upload after two separate sign-in waits', async () 
 
   w.a3.token = null;
   w.a3.refresh = { errorCode: 4 };
-  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   await w.deliver();
   expect(await w.send(id)).toMatchObject({ state: 'waiting' });
 
@@ -531,7 +531,7 @@ it.each([['explicit', 'B00000001'], ['sampled', undefined]] as const)('requires 
   const sampled = w.a3.add([21], 'Sample', 'existing');
   sampled.CustomerId = 'B00000002';
   w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   await w.deliver();
   expect(await w.send(id)).toMatchObject({ state: 'waiting' });
 
@@ -560,7 +560,7 @@ it('releases waiting sends when the sampled customer matches the previous explic
   await w.upload('Same customer.pdf');
   w.a3.add([21], 'Sample', 'existing');
   w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   await w.deliver();
   const reconnect = (body: Record<string, unknown>) => w.connect({ ...body, customerId: undefined });
   expect((await reconnect(await w.begin(reconnect))).status).toBe(200);

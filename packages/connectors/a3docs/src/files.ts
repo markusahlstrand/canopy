@@ -619,6 +619,8 @@ export interface A3docFolderCheck {
   missing?: true;
   /** Set when this folder's check failed: a3doc's own words. */
   error?: string;
+  /** Set beside `error` when the folder was not read for want of a session: nothing is broken. */
+  waiting?: true;
   /** Files in it the drive refused, while the rest of the check went well. */
   notice?: string;
 }
@@ -1110,7 +1112,8 @@ async function syncFiles(
         }
         checks.push({ path, changes: changes - before, complete });
       } catch (err) {
-        checks.push({ path, changes: changes - before, complete: false, error: err instanceof Error ? err.message : String(err) });
+        checks.push({ path, changes: changes - before, complete: false, error: err instanceof Error ? err.message : String(err),
+          ...(err instanceof A3docRenewalPendingError ? { waiting: true as const } : {}) });
       }
     }
     const checked = new Set<number>();
@@ -1288,6 +1291,13 @@ export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3
     throw error;
   }
   const found = await withA3docSession(ctx, options, (signedIn) => bindWith(signedIn, ctx), true);
+  // After a sign-in the next sweep reads in full: what changed while nobody was signed in includes removals.
+  const key = bindingKey(ctx.scope.scopeId);
+  const held = await ctx.state.get(key) as A3docBinding | undefined;
+  if (held) {
+    const { reported: _report, pass: _pass, ...rest } = held;
+    await ctx.state.put(key, rest);
+  }
   return { ...found, ...who, boundFolder: found.folder };
 }
 

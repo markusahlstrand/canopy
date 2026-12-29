@@ -134,6 +134,11 @@ export function mountSource<E extends Env>(
     const mine = polled.bindings.find((b) => b.connectionId === source.connectionId);
     if (!mine) throw new HTTPException(409, { message: 'The platform holds no binding for this space’s source. Connect it again.' });
     const { connectionId: _, ...outcome } = mine;
+    // A source waiting for a sign-in ends its pass without a failure, having read nothing: say why.
+    const { signIn } = await scope.invoke<{ signIn?: SourceSignIn }>('drive/get-source');
+    if (signIn && outcome.outcome !== 'in-progress') {
+      return c.json({ outcome: 'failed', at: outcome.at, pending: false, error: 'Nothing can be read until someone signs in again, from the space\u2019s source settings.' } satisfies SourceSyncOutcome);
+    }
     return c.json(outcome satisfies SourceSyncOutcome);
   });
 
