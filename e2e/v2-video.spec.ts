@@ -42,8 +42,8 @@ test('a video plays in the page and goes where one jumps to, whatever it is labe
 test('one the browser cannot read says so and can be downloaded', async ({ page }, info) => {
   const id = await store(page, `Odd ${info.project.name}.mp4`, Buffer.from('not a film'), 'video/mp4');
   await show(page, id);
-  await expect(preview(page).getByRole('alert')).toContainText('This browser could not play the video.');
-  await expect(preview(page).getByRole('link', { name: 'Download it' })).toHaveAttribute('download', `Odd ${info.project.name}.mp4`);
+  await expect(preview(page).getByRole('alert')).toContainText('Your browser could not show this file');
+  await expect(preview(page).getByRole('link', { name: 'Download' })).toHaveAttribute('download', `Odd ${info.project.name}.mp4`);
   await expect(preview(page).locator('video')).toHaveCount(0);
 });
 
