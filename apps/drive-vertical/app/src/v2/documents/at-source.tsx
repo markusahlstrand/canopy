@@ -3,7 +3,8 @@ import { connectorOf } from '../../source-abilities';
 import { openAtSourceUrl } from '../../api';
 import { useRead, reads, type Space } from '../data';
 import type { File } from '../api.generated';
-import { failureOf, sourceKind, whereToResume, type Failure, type Place } from './source-media';
+import { AtStorage, lookAt, playPieces, Refused } from './pieces';
+import { failureOf, mayBeInPieces, sourceKind, whereToResume, type Failure, type Place } from './source-media';
 
 type Props = { space: Space; file: File };
 
@@ -26,6 +27,7 @@ function Opened({ space, file }: Props) {
   const site = space.site.slug;
   const failed = () => void whyNot(openAtSourceUrl(file.id, { site, inline: true })).then(fail);
   const shown = { url: openAtSourceUrl(file.id, { site, inline: true, round }), name: file.name, failed };
+  const refused = (e: unknown) => (e instanceof Refused ? fail(failureOf(e.problem)) : failed());
   const retry = () => {
     fail(undefined);
     again((n) => n + 1);
@@ -42,7 +44,7 @@ function Opened({ space, file }: Props) {
           )}
         </p>
       ) : kind === 'video' || kind === 'audio' ? (
-        <Media key={round} as={kind} {...shown} />
+        <Media key={round} as={kind} {...shown} refused={refused} />
       ) : kind === 'image' ? (
         <img key={round} src={shown.url} alt={file.name} onError={failed} />
       ) : (
@@ -75,20 +77,52 @@ async function whyNot(url: string): Promise<Failure> {
   }
 }
 
+type MediaProps = { as: 'video' | 'audio'; url: string; name: string; failed: () => void; refused: (e: unknown) => void };
 /**
  * Plays a film or a sound from the storage. A link is good for a minute, and a player asks for more of a long film
  * the whole time it runs: once the link is spent it stops with an error. It is then given a new one, and goes on
- * from where it was, in full screen too.
+ * from where it was, in full screen too. A film stored in pieces is played by `pieces.ts` instead: the browser would
+ * go through all of it before it starts, and again for every link.
  */
-function Media({ as, url, name, failed }: { as: 'video' | 'audio'; url: string; name: string; failed: () => void }) {
+function Media({ as, url, name, failed, refused }: MediaProps) {
   const [link, renew] = useState(0);
   const place = useRef<Place | undefined>(undefined);
   const last = useRef<number | undefined>(undefined);
   const loaded = useRef(false);
   const element = useRef<HTMLMediaElement | null>(null);
-  // A document that is closed leaves no film running on.
-  useEffect(() => () => element.current?.pause(), []);
+  // How the file is stored is looked at first, where it matters. `src` is then what the browser plays itself.
+  const [src, plays] = useState(mayBeInPieces(name) ? undefined : url);
+  const inPieces = useRef(false);
+  useEffect(() => {
+    const el = element.current;
+    const closed = new AbortController();
+    if (el && mayBeInPieces(name)) {
+      const storage = new AtStorage((round) => `${url}${round ? `&link=p${round}` : ''}`, closed.signal);
+      void (async () => {
+        try {
+          const found = await lookAt(storage, as);
+          closed.signal.throwIfAborted();
+          if (!found.film) return plays(found.url);
+          inPieces.current = true;
+          await playPieces(el, storage, { ...found, film: found.film }, closed.signal);
+        } catch (e) {
+          if (closed.signal.aborted) return;
+          // A storage that lets no page read it may still show the browser a film.
+          if (e instanceof Refused || inPieces.current) refused(e);
+          else plays(url);
+        }
+      })();
+    }
+    // A document that is closed leaves no film running on.
+    return () => {
+      closed.abort();
+      el?.pause();
+    };
+    // Once for each player: it is another one when any of this changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const onError = (e: SyntheticEvent<HTMLMediaElement>) => {
+    if (inPieces.current) return failed();
     const el = e.currentTarget;
     const next = whereToResume({ loaded: loaded.current, time: el.currentTime, playing: !el.paused && !el.ended, rate: el.playbackRate }, last.current);
     if (!next) return failed();
@@ -114,7 +148,7 @@ function Media({ as, url, name, failed }: { as: 'video' | 'audio'; url: string; 
     'aria-label': name,
     // The number makes it another address, so that a new link is asked for. A phone shows no picture of a film
     // before it plays unless it is asked for a moment in it.
-    src: `${url}${link ? `&link=${link}` : ''}${as === 'video' ? '#t=0.001' : ''}`,
+    ...(src && { src: `${link ? `${url}&link=${link}` : src}${as === 'video' ? '#t=0.001' : ''}` }),
     onError,
     onLoadedMetadata,
   } as const;
