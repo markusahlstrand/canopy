@@ -22,7 +22,8 @@ import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf } from '@substrat-run/contracts';
 import { connectorOf, sourceAbilities } from './connector-list.js';
 import { sendOnward } from './source-sends.js';
-import { MAX_UPLOAD_BYTES, readBounded } from './upload-limit.js';
+import { segment } from '@canopy/scope-drive/spec/model';
+import { MAX_LINK_UPLOAD_BYTES, MAX_UPLOAD_BYTES, readBounded } from './upload-limit.js';
 
 /** What one upload needs in one space, as the caller there. */
 export interface UploadTarget {
@@ -116,6 +117,12 @@ export async function uploadToFolder(
 export const MAX_INLINE_UPLOAD_BYTES = 5 * 1024 * 1024;
 /** How long an upload link lasts. */
 export const UPLOAD_LINK_TTL_MS = 10 * 60 * 1000;
+/** How long a link to a folder lasts, and how many files it takes: by default, and at most. */
+export const UPLOAD_FOLDER_LINK_TTL_MS = 2 * 60 * 60 * 1000;
+export const DEFAULT_FOLDER_LINK_FILES = 500;
+export const MAX_FOLDER_LINK_FILES = 2000;
+/** How deep beneath its folder one upload may go. */
+const MAX_LEVELS = 20;
 /** At most this many more categories (folders) a document is filed in. */
 export const MAX_ALSO_IN = 10;
 
@@ -180,10 +187,17 @@ const pdf: Sniff = (b) => {
   for (let i = 0; i + 5 <= head.length; i++) if (ascii(head, i, '%PDF-')) return true;
   return false;
 };
+/** A mail message: it opens with a header line (`Received: …`), and holds no NUL. Its text may be in any encoding. */
+const mail: Sniff = (b) => {
+  if (b.includes(0)) return false;
+  return /^(?:\ufeff|From .*\r?\n)?[!-9;-~]+:/.test(new TextDecoder().decode(b.subarray(0, 1024)));
+};
+/** An iWork document: a ZIP holding `.iwa` archives, loose or in an `Index.zip`. */
+const iwork: Sniff = (b) => !!zipEntries(b)?.some((e) => e.name.endsWith('.iwa') || e.name === 'Index.zip' || e.name.endsWith('/Index.zip'));
 const HEIF_BRANDS = ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'];
 
 /**
- * The types an upload may be, by extension: documents, images and office files. Active content (HTML,
+ * The types an upload may be, by extension: documents, images, office files, mail and drawings. Active content (HTML,
  * SVG, scripts, executables) and archives are not here, so they are refused. The type stored is the
  * one named here, never the one a caller declares, and the bytes must look like it.
  */
@@ -211,6 +225,19 @@ export const UPLOAD_TYPES: Record<string, { mime: string; sniff: Sniff }> = {
   ods: { mime: 'application/vnd.oasis.opendocument.spreadsheet', sniff: odf('application/vnd.oasis.opendocument.spreadsheet') },
   doc: { mime: 'application/msword', sniff: ole },
   xls: { mime: 'application/vnd.ms-excel', sniff: ole },
+  ppt: { mime: 'application/vnd.ms-powerpoint', sniff: ole },
+  rtf: { mime: 'application/rtf', sniff: (b) => ascii(b, 0, '{\\rtf') },
+  pages: { mime: 'application/vnd.apple.pages', sniff: iwork },
+  numbers: { mime: 'application/vnd.apple.numbers', sniff: iwork },
+  key: { mime: 'application/vnd.apple.keynote', sniff: iwork },
+  epub: { mime: 'application/epub+zip', sniff: odf('application/epub+zip') },
+  eml: { mime: 'message/rfc822', sniff: mail },
+  /** Drawings and building models: AutoCAD, IFC and SketchUp. */
+  dwg: { mime: 'image/vnd.dwg', sniff: (b) => ascii(b, 0, 'AC10') },
+  ifc: { mime: 'application/x-step', sniff: (b) => ascii(b, 0, 'ISO-10303-21;') },
+  skp: { mime: 'application/vnd.sketchup.skp', sniff: (b) => startsWith(b, 0xff, 0xfe, 0xff, 0x0e, 0x53, 0x00, 0x6b, 0x00) },
+  /** A voice message or other sound in an Ogg file. */
+  opus: { mime: 'audio/ogg', sniff: (b) => ascii(b, 0, 'OggS') },
 };
 
 const extensionOf = (name: string) => {
@@ -231,6 +258,16 @@ export function uploadTypeOf(name: string): string {
   }
   return type.mime;
 }
+
+/** The largest file of this name a link takes: text is decoded to be checked, so it stays smaller. */
+export const linkUploadLimit = (name: string): number => {
+  const sniff = typeFor(name)?.sniff;
+  return sniff === text || sniff === mail ? MAX_UPLOAD_BYTES : MAX_LINK_UPLOAD_BYTES;
+};
+const readLinkBody = (request: Request, name: string) => {
+  const limit = linkUploadLimit(name);
+  return readBounded(request, limit, `This file may be at most ${limit / 1024 / 1024} MB.`);
+};
 
 /** The checked type of these bytes under this name: an accepted extension, not empty, and bytes that look like it. */
 export function checkedUpload(name: string, bytes: Uint8Array): string {
@@ -283,12 +320,15 @@ export async function uploadPreflight(scope: UploadTarget['scope'], input: { fol
 /** A stored upload link, as redeeming it needs it. */
 export interface UploadLink { sub: string; scopeId: string; folderId: string; name: string; alsoIn: string[]; expiresAt: number }
 
+/** A stored link to a folder, for many files. */
+export interface UploadFolderLink { sub: string; scopeId: string; folderId: string; filesLeft: number; expiresAt: number }
+
 /** A fresh link token: 256 random bits, base64url, prefixed so a leaked one is recognizable. */
-export function mintUploadToken(): string {
+export function mintUploadToken(prefix: 'canopy_up_' | 'canopy_upf_' = 'canopy_up_'): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   let binary = '';
   for (const byte of bytes) binary += String.fromCharCode(byte);
-  return `canopy_up_${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
+  return `${prefix}${btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
 }
 
 /** What a link is stored and looked up by: its token's SHA-256, never the token. */
@@ -325,19 +365,127 @@ export function mountUploadLinks<E extends Env>(app: Hono<E>, resolve: (c: Conte
     const unusable = () => new HTTPException(410, { message: 'This upload link has expired or was already used. Ask for a new one with drive_create-upload-link.' });
     const link = await access.peek(hash, access.now());
     if (!link) throw unusable();
-    const mime = uploadTypeOf(link.name);
-    const declared = c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase();
-    if (declared && declared !== 'application/octet-stream' && declared !== mime) {
-      throw new HTTPException(415, { message: `This link takes a ${mime} file ('${link.name}'), not ${declared}.` });
-    }
+    const mime = declaredTypeFor(c, link.name);
     const target = await access.targetFor(link.sub, link.scopeId);
     if (!target) throw new HTTPException(403, { message: 'You are no longer a member of the space this link uploads to.' });
     await uploadPreflight(target.scope, { folderId: link.folderId, alsoIn: link.alsoIn });
-    const body = await readBounded(c.req.raw, MAX_UPLOAD_BYTES, `An upload is at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB.`);
+    const body = await readLinkBody(c.req.raw, link.name);
     checkedUpload(link.name, body);
     if (!(await access.claim(hash, access.now()))) throw unusable();
     const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, checked: true, existing: 'keep' });
     return c.json(uploadResult(outcome), outcome.created ? 201 : 200);
+  });
+}
+
+/** The type this name is stored as; a request that declares another is refused before its body is read. */
+function declaredTypeFor(c: Context, name: string): string {
+  const mime = uploadTypeOf(name);
+  const declared = c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase();
+  // `curl --data-binary` says a form unless told otherwise, and no form is ever taken here.
+  if (declared && !['application/octet-stream', 'application/x-www-form-urlencoded', mime].includes(declared)) {
+    throw new HTTPException(415, { message: `This link takes a ${mime} file ('${name}'), not ${declared}.` });
+  }
+  return mime;
+}
+
+/** The header a folder link's token is sent in: not the address, which a request log keeps. */
+export const UPLOAD_LINK_HEADER = 'x-upload-link';
+
+/** What using a folder link needs from the install. */
+export interface UploadFolderLinkAccess extends Pick<UploadLinkAccess, 'targetFor' | 'now'> {
+  peek(tokenHash: string, now: number): Promise<UploadFolderLink | null>;
+  /** Take one file off it: how many are left after, or null when none was, it was ended, or it expired. */
+  claim(tokenHash: string, now: number): Promise<number | null>;
+  end(tokenHash: string): Promise<void>;
+}
+
+/**
+ * Whether a folder link may be made for (or used in) a folder: as one upload, and only where a file filed
+ * by mistake can be taken away again. A source that can't delete gets one link per document.
+ */
+export async function uploadFolderPreflight(scope: UploadTarget['scope'], folderId: string): Promise<void> {
+  await uploadPreflight(scope, { folderId });
+  const { source } = await scope.invoke<{ source: { provider: string; canUpload: boolean } | null }>('drive/get-source');
+  if (source && sourceAbilities(source).permanent) {
+    throw new HTTPException(403, { message: `${connectorOf(source.provider).name} can't delete a document again, so files go there one at a time: use drive_create-upload-link.` });
+  }
+}
+
+type FolderRow = { id: string; path: string };
+
+/** The folder at `levels` beneath `folderId`, made where missing. Each step is checked by the drive as the link's login. */
+async function folderBeneath(scope: UploadTarget['scope'], folderId: string, levels: string[]): Promise<string> {
+  let at = await scope.invoke<FolderRow>('drive/get-folder', { folderId });
+  for (const name of levels) {
+    const path: string = at.path ? `${at.path}/${name}` : name;
+    const find = () => scope.invoke<FolderRow | null>('drive/folder-by-path', { path });
+    let next = await find();
+    if (!next) {
+      // Two uploads to a new folder both ask for it; the one that comes second finds it there.
+      const failed = await scope.invoke('drive/create-folder', { parentId: at.id, name }).then(() => null, (error: unknown) => ({ error }));
+      next = await find();
+      if (!next && failed) throw failed.error;
+      if (!next) throw new HTTPException(409, { message: `The folder '${path}' is still being made. Try again in a moment.` });
+    }
+    at = next;
+  }
+  return at.id;
+}
+
+/** `Bilar/Yaris/ITV.pdf` as its folders and its name, each checked as a name, composed as every upload here is. */
+function placeOf(raw: string): { levels: string[]; name: string } {
+  const bad = (why: string) => new HTTPException(400, { message: `${why} The address ends in the file's path beneath the folder, each part percent-encoded: Bilar/Yaris/ITV%202026.pdf.` });
+  const parts = raw.split('/').map((part) => {
+    let name: string;
+    try { name = decodeURIComponent(part).normalize('NFC'); } catch { throw bad('The path is not valid percent-encoding.'); }
+    // Trimmed names are refused, not changed: the file would land under another name than was asked for.
+    if (!segment.safeParse(name).success || name !== name.trim()) throw bad(`'${name}' can't be a name.`);
+    return name;
+  });
+  const name = parts.pop()!;
+  if (parts.length > MAX_LEVELS) throw bad(`A file goes at most ${MAX_LEVELS} folders down.`);
+  return { levels: parts, name };
+}
+
+/**
+ * `PUT /api/upload-folder/<path>`: one file into the folder a link names, or beneath it, with the token in
+ * `x-upload-link`. The same checks as for a link to one file, for every file: the login is still a member
+ * and may still write there, the type is one the space takes and the bytes are of it, and a name that is
+ * taken returns the file that is there. `DELETE /api/upload-folder` ends the link.
+ *
+ * A browser page elsewhere can't send either: the header needs a CORS preflight, and nothing here answers one.
+ */
+export function mountUploadFolderLinks<E extends Env>(app: Hono<E>, resolve: (c: Context<E>) => Promise<UploadFolderLinkAccess>) {
+  const PATH = '/api/upload-folder';
+  const unusable = () => new HTTPException(410, { message: 'This upload link has expired, was ended, or has taken all its files. Ask for a new one with drive_create-upload-folder-link.' });
+  const tokenOf = (c: Context<E>) => {
+    const token = c.req.header(UPLOAD_LINK_HEADER);
+    if (!token) throw new HTTPException(401, { message: `Send the link's token in the ${UPLOAD_LINK_HEADER} header.` });
+    return uploadTokenHash(token);
+  };
+  app.put(`${PATH}/*`, async (c) => {
+    const hash = await tokenOf(c);
+    const access = await resolve(c);
+    const link = await access.peek(hash, access.now());
+    if (!link) throw unusable();
+    // Read off the address itself: a `%2F` in a name must not turn into a folder.
+    const { levels, name } = placeOf(new URL(c.req.url).pathname.slice(PATH.length + 1));
+    const mime = declaredTypeFor(c, name);
+    const target = await access.targetFor(link.sub, link.scopeId);
+    if (!target) throw new HTTPException(403, { message: 'You are no longer a member of the space this link uploads to.' });
+    await uploadFolderPreflight(target.scope, link.folderId);
+    const body = await readLinkBody(c.req.raw, name);
+    checkedUpload(name, body);
+    const filesLeft = await access.claim(hash, access.now());
+    if (filesLeft === null) throw unusable();
+    const folderId = await folderBeneath(target.scope, link.folderId, levels);
+    const outcome = await uploadToFolder(target, { folderId, name, mime, body: async () => body, existing: 'keep' });
+    return c.json({ ...uploadResult(outcome), filesLeft }, outcome.created ? 201 : 200);
+  });
+  app.delete(PATH, async (c) => {
+    const hash = await tokenOf(c);
+    await (await resolve(c)).end(hash);
+    return c.body(null, 204);
   });
 }
 
