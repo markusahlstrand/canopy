@@ -2774,6 +2774,13 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       viewer: z.string(),
       /** Events after the cursor asked from may be gone: read `drive/list-tree` again, this is not all of it. */
       reset: z.boolean(),
+      /**
+       * On the last page only (`hasMore` false): what a copy followed up to `cursor` holds, as
+       * `treeHolds` (`spec/tree-holds.ts`) works it out over the ids the caller may see now. A copy
+       * that holds anything else is read again from `drive/list-tree`: what the person may see has
+       * changed, and the feed says nothing about what they no longer see (#514).
+       */
+      holds: z.string().optional(),
     }),
     http: { method: 'GET', path: '/changes' },
   },

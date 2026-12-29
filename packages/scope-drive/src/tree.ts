@@ -2,7 +2,8 @@ import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import type { driveOperations } from '../spec/model.js';
 import { DRIVE_PERM } from './manifest.js';
-import { driveCheck, hiddenFolders, outside } from './access.js';
+import { driveCheck, hiddenFolders, outside, type HiddenFolder } from './access.js';
+import { treeHolds } from '../spec/tree-holds.js';
 
 type Read = (typeof driveOperations)['drive/list-tree'];
 type Tree = HandlerOutput<Read>;
@@ -26,6 +27,32 @@ export function cursorLost(ctx: OperationContext, after: string | undefined): bo
 }
 
 /**
+ * What `drive/list-tree` gives a caller, as conditions on `drive_folders` and on `drive_files f JOIN
+ * drive_folders d`: everything outside the folders hidden from them, and only live files. One place,
+ * so the pages and what `drive/changes` says a copy holds (`holdsFor`) can never count differently.
+ */
+function visible(hidden: readonly HiddenFolder[]) {
+  const inFolders = outside(hidden, 'path');
+  const inFiles = outside(hidden, 'd.path');
+  return {
+    folders: (columns: string, extra: string) => ({ sql: `SELECT ${columns} FROM drive_folders WHERE ${extra} AND ${inFolders.sql}`, params: inFolders.params }),
+    files: (columns: string, extra: string) => hidden.length
+      ? { sql: `SELECT ${columns} FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id WHERE f.state = 'live' AND ${extra} AND ${inFiles.sql}`, params: inFiles.params }
+      : { sql: `SELECT ${columns} FROM drive_files f WHERE f.state = 'live' AND ${extra}`, params: [] as string[] },
+  };
+}
+
+/** What a copy of everything the caller may see now holds, as `treeHolds` says it (#514). */
+export async function holdsFor(ctx: OperationContext, hidden: readonly HiddenFolder[]): Promise<string> {
+  const rows = visible(hidden);
+  const folders = rows.folders('id', '1'), files = rows.files('f.id', '1');
+  return treeHolds(
+    ctx.sql.query<{ id: string }>(folders.sql, folders.params).map((r) => r.id),
+    ctx.sql.query<{ id: string }>(files.sql, files.params).map((r) => r.id),
+  );
+}
+
+/**
  * Pages are read one at a time, so together they are no single moment. That is what `cursor` is for:
  * it is the newest event before the first page, and replaying the feed from there puts right
  * whatever changed while the pages were read. Rows go by id, which a rename or a move does not change.
@@ -38,26 +65,21 @@ export const treeHandlers = {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
     // Space-wide read is not the whole answer: what sits in a folder hidden from the caller stays out.
     const hidden = await hiddenFolders(ctx);
-    const inFolders = outside(hidden, 'path');
-    const inFiles = outside(hidden, 'd.path');
+    const rows = visible(hidden);
     const cursor = ctx.sql.query<{ id: string | null }>('SELECT MAX(id) AS id FROM _substrat_outbox')[0]?.id ?? START;
     const [, part = 'folder', last = ''] = after === undefined ? [] : (/^(folder|file):(.*)$/.exec(after) ?? []);
     if (after !== undefined && !last) throw substratError('validation_failed', 'Invalid page cursor');
+    const inFolders = rows.folders('*', 'id > ?');
     const folders = part === 'folder'
-      ? ctx.sql.query<Tree['folders'][number]>(
-        `SELECT * FROM drive_folders WHERE id > ? AND ${inFolders.sql} ORDER BY id LIMIT ?`, [last, ...inFolders.params, limit + 1],
-      )
+      ? ctx.sql.query<Tree['folders'][number]>(`${inFolders.sql} ORDER BY id LIMIT ?`, [last, ...inFolders.params, limit + 1])
       : [];
     const moreFolders = folders.length > limit;
     if (moreFolders) folders.pop();
     // Files start on the page the folders end on.
     const room = limit - folders.length;
+    const inFiles = rows.files('f.*', 'f.id > ?');
     const files = moreFolders ? [] : ctx.sql.query<Tree['files'][number]>(
-      hidden.length
-        ? `SELECT f.* FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id
-            WHERE f.state = 'live' AND f.id > ? AND ${inFiles.sql} ORDER BY f.id LIMIT ?`
-        : "SELECT * FROM drive_files WHERE state = 'live' AND id > ? ORDER BY id LIMIT ?",
-      [part === 'file' ? last : '', ...inFiles.params, room + 1],
+      `${inFiles.sql} ORDER BY f.id LIMIT ?`, [part === 'file' ? last : '', ...inFiles.params, room + 1],
     );
     const moreFiles = files.length > room;
     if (moreFiles) files.pop();

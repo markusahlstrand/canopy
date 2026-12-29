@@ -1,6 +1,6 @@
 import { sha256 as sourceDigest, web as pluginWeb } from './digest.js';
 import { newestHandlers } from './newest.js';
-import { cursorLost, treeHandlers } from './tree.js';
+import { cursorLost, holdsFor, treeHandlers } from './tree.js';
 import { landSourceChange } from './source-landing.js';
 import { continueDirectUpload, startDirectUpload } from './direct-upload.js';
 import { openFromSource } from './source-open.js';
@@ -23,7 +23,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
-import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN, type HiddenFolder } from './access.js';
+import { driveCheck, goneFolderSeen, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN, type HiddenFolder } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -838,20 +838,24 @@ const operations = {
           file: file?.state === 'live' ? file : null,
         });
       } else if (event.entity_type === 'folder') {
-        if (!(await driveCheck(ctx, DRIVE_PERM.read, folderRef(event.entity_id))).allowed) continue;
         const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [event.entity_id])[0];
+        if (!(folder ? await driveCheck(ctx, DRIVE_PERM.read, folderRef(event.entity_id)) : await goneFolderSeen(ctx, event.entity_id)).allowed) continue;
         changes.push({
           id: event.id, type: event.type, entityType: 'folder', entityId: event.entity_id,
           folder: folder ?? null,
         });
       }
     }
+    const hasMore = events.length > limit;
     return {
       changes,
       cursor: page.at(-1)?.id ?? input.after ?? null,
-      hasMore: events.length > limit,
+      hasMore,
       viewer: ctx.principal,
       reset: cursorLost(ctx, input.after),
+      // Once the page reaches now: what a copy that followed this far should hold, so that one which
+      // still holds what the caller may no longer see, and was told nothing of it, can tell.
+      ...(hasMore ? {} : { holds: await holdsFor(ctx, await hiddenFolders(ctx)) }),
     };
   },
 

@@ -27,6 +27,10 @@
     "./spec/model": {
       "types": "./dist/spec/model.d.ts",
       "default": "./dist/spec/model.js"
+    },
+    "./spec/tree-holds": {
+      "types": "./dist/spec/tree-holds.d.ts",
+      "default": "./dist/spec/tree-holds.js"
     }
   },
   "scripts": {

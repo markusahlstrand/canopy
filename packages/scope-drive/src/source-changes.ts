@@ -623,7 +623,8 @@ function removeFolders(ctx: OperationContext, folderId: string) {
     ctx.sql.exec('UPDATE drive_projects SET folder_id = NULL WHERE folder_id = ?', [folder.id]);
     ctx.sql.exec('DELETE FROM drive_folders WHERE id = ?', [folder.id]);
     // A mirror reads the folder again, and finds that it is gone.
-    ctx.emit({ type: 'drive.folder-moved', schemaVersion: 1, entity: folderRef(folder.id), piiClass: 'none', payload: { id: folder.id, parent_id: folder.parent_id, path: folder.path } });
+    // `restricted`: so that only who may see into it is told it went (`drive/changes`).
+    ctx.emit({ type: 'drive.folder-moved', schemaVersion: 1, entity: folderRef(folder.id), piiClass: 'none', payload: { id: folder.id, parent_id: folder.parent_id, path: folder.path, restricted } });
   }
 }
 
