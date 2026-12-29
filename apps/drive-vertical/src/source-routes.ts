@@ -89,12 +89,14 @@ export function mountSource<E extends Env>(
 
   app.get('/api/source/status', async (c) => {
     const { scope, relay } = await resolve(c);
-    const { source, report, signIn, waiting } = await scope.invoke<{ source: DriveSource | null; report?: SourceSyncReport; signIn?: SourceSignIn; waiting?: number }>('drive/get-source');
+    const { source, report, signIn, waiting, readAt } = await scope.invoke<{ source: DriveSource | null; report?: SourceSyncReport; signIn?: SourceSignIn; waiting?: number; readAt?: string }>('drive/get-source');
     if (!source) return c.json({ source: null, binding: null, report: null, signIn: null });
     const { bindings } = await relayed(() => listBindings(relay()));
     const binding = bindings.find((b) => b.connectionId === source.connectionId) ?? null;
     const backup: SourceBackup = source.provider === S3_VERTICAL_PROVIDER ? backupOf(binding?.options) : null;
-    return c.json({ source, binding: binding && { status: binding.status, lastSyncedAt: binding.lastSyncedAt, lastError: binding.lastError }, report: report ?? null, signIn: signIn ?? null, waiting: waiting ?? 0, backup });
+    // A connector that does not read its source on every call says when it last did: the platform's
+    // time is of the last call that went well, which may have asked the source nothing.
+    return c.json({ source, binding: binding && { status: binding.status, lastSyncedAt: readAt ?? binding.lastSyncedAt, lastError: binding.lastError }, report: report ?? null, signIn: signIn ?? null, waiting: waiting ?? 0, backup });
   });
 
   /**
@@ -108,7 +110,7 @@ export function mountSource<E extends Env>(
     const body = await c.req.json().catch(() => null) as { backup?: unknown } | null;
     const parsed = backupInput.safeParse(body?.backup);
     if (!parsed.success) throw new HTTPException(400, { message: `Name up to ${MAX_BACKUP_FOLDERS} folders to back up.` });
-    const { source } = await scope.invoke<{ source: DriveSource | null }>('drive/source-access');
+    const { source } = await scope.invoke<{ source: DriveSource | null }>('drive/source-access', {});
     if (source?.provider !== S3_VERTICAL_PROVIDER) throw new HTTPException(409, { message: 'Only a space connected to an S3 bucket has backup folders.' });
     relay();
     await scope.invoke('drive/start-connect', { kind: 'files', provider: source.provider, label: 'Backup folders', credential: 'stored', options: { folder: source.folder, backup: parsed.data } });
@@ -119,7 +121,8 @@ export function mountSource<E extends Env>(
   /** **Sync now**: poll this space's binding at once and say what the poll did. */
   app.post('/api/source/sync', async (c) => {
     const { scope, relay } = await resolve(c);
-    const { source } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access');
+    // `read` is kept by the drive until a pass has answered it, so it survives a poll that is refused or fails.
+    const { source } = await scope.invoke<{ principal: string; source: DriveSource | null }>('drive/source-access', { read: true });
     if (!source) throw new HTTPException(409, { message: 'This space has no source to sync.' });
     let polled: Awaited<ReturnType<typeof syncConnections>>;
     try {
@@ -134,6 +137,11 @@ export function mountSource<E extends Env>(
     const mine = polled.bindings.find((b) => b.connectionId === source.connectionId);
     if (!mine) throw new HTTPException(409, { message: 'The platform holds no binding for this space’s source. Connect it again.' });
     const { connectionId: _, ...outcome } = mine;
+    // A source waiting for a sign-in ends its pass without a failure, having read nothing: say why.
+    const { signIn } = await scope.invoke<{ signIn?: SourceSignIn }>('drive/get-source');
+    if (signIn && outcome.outcome !== 'in-progress') {
+      return c.json({ outcome: 'failed', at: outcome.at, pending: false, error: 'Nothing can be read until someone signs in again, from the space\u2019s source settings.' } satisfies SourceSyncOutcome);
+    }
     return c.json(outcome satisfies SourceSyncOutcome);
   });
 

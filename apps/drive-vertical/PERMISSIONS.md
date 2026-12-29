@@ -75,7 +75,18 @@ A key and binding an earlier version granted every instance stay until they are 
 | `canopy.slack` *(on request)* | `@canopy/scope-drive` | `drive/land-message-changes` | `drive:land-messages` | — |
 | `mail-in` | `@canopy/scope-drive` | `drive/receive-mail` | `drive:receive-mail` | — |
 
-## 6. Source uploads — who may upload a file straight to its source
+## 6. Source reads — who may open a file kept at its source
+
+An operation may mint a single-use proof, good for one minute, that the platform turns into a
+link the customer's file server signed for ONE item, readable for at most five minutes. The
+minter must hold the key shown on the app's entity of the type shown when the proof is minted,
+and again when the platform redeems it. An agent, a connection or a background job cannot mint one.
+
+| Provider | Minter must hold | On entity type | Declared by |
+| --- | --- | --- | --- |
+| `canopy.s3` | `drive:read` | `file` | `@canopy/scope-drive` |
+
+## 7. Source uploads — who may upload a file straight to its source
 
 An operation may start an upload of one file into the connected folder, and each later step of it
 (part links, resuming, completing) is a fresh single-use proof. The minter must hold the key shown on
@@ -88,7 +99,7 @@ start one. A type family never admits an active type; only an exact entry does.
 | --- | --- | --- | --- | --- | --- |
 | `canopy.s3` | `drive:write` | `folder` | 53687091200 bytes | any type that is not active | `@canopy/scope-drive` |
 
-## 7. Operations — which key each checks
+## 8. Operations — which key each checks
 
 The check each registered operation DECLARES it opens with, and what it narrows to. A
 proof walk lists this module's keys only; a composed module's key it reaches is declared by
@@ -195,6 +206,7 @@ shapes.
 | `drive/message-sources` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/move-file` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH folders — where the file is going and where it is leaving | `@canopy/scope-drive` |
 | `drive/move-folder` | `drive:write` | each row, by a proof walk: Checks drive:write on BOTH parents — the destination and the one being left | `@canopy/scope-drive` |
+| `drive/open-from-source` | `drive:read` | one `file`, id from `entityId` | `@canopy/scope-drive` |
 | `drive/people-access` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/plugin-source` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/put-away-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
@@ -261,7 +273,7 @@ shapes.
 | `drive/use-viewer` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/vote-message-thread` | `drive:read-messages` | one `message_thread`, resolved in the handler: only a thread from a source the caller connected: the grant on it AND being its owner | `@canopy/scope-drive` |
 
-## 8. Not covered by this artifact
+## 9. Not covered by this artifact
 
 - **The grants themselves** — per-principal, per-entity, minted at runtime with
   random ULIDs. Only their shapes above are representable deterministically.

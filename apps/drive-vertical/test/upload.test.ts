@@ -18,8 +18,10 @@ import { driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive'
 import { driveOperations } from '@canopy/scope-drive/spec/model';
 import { ROLES } from '../src/provision';
 import { assistantAccess, mountAssistantMcp, MAX_MCP_BODY_BYTES, type AssistantDirectory } from '../src/assistant-mcp';
-import { checkedUpload, decodeBase64, mountUploadLinks, uploadToFolder, uploadTokenHash, uploadTypeOf, MAX_INLINE_UPLOAD_BYTES, UPLOAD_LINK_TTL_MS, type UploadTarget } from '../src/upload';
-import { claimUploadLink, createUploadLink, MAX_LIVE_UPLOAD_LINKS, peekUploadLink } from '../src/upload-links';
+import { checkedUpload, decodeBase64, mountUploadFolderLinks, mountUploadLinks, uploadToFolder, uploadTokenHash, uploadTypeOf, MAX_INLINE_UPLOAD_BYTES, UPLOAD_FOLDER_LINK_TTL_MS, UPLOAD_LINK_TTL_MS, type UploadTarget } from '../src/upload';
+import {
+  claimUploadFolderLink, claimUploadLink, createUploadFolderLink, createUploadLink, endUploadFolderLink, MAX_LIVE_UPLOAD_FOLDER_LINKS, MAX_LIVE_UPLOAD_LINKS, peekUploadFolderLink, peekUploadLink,
+} from '../src/upload-links';
 import type { DirectorySql } from '../src/space-creation';
 
 const dirs: string[] = [];
@@ -111,7 +113,7 @@ async function world() {
   const stored = vi.fn();
   const targetAs = async (principal: string, scope: string): Promise<Omit<UploadTarget, 'scope'>> => ({
     store: async (fileId, name, mime, body) => {
-      stored(scope, name, mime, body.byteLength);
+      stored(scope, name, mime, 'byteLength' in body ? body.byteLength : `stream of ${body.length}`);
       const bytes = await host.attachments(principalId.parse(principal), t, scopeId.parse(scope));
       return (await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
     },
@@ -132,6 +134,7 @@ async function world() {
     scopeAs: (principal, scope) => host.getScope(principalId.parse(principal), t, scopeId.parse(scope)),
     uploadsAs: targetAs,
     saveUploadLink: async (link) => createUploadLink(links, { ...link, now: clock() }),
+    saveUploadFolderLink: async (link) => createUploadFolderLink(links, { ...link, now: clock() }),
   };
 
   const app = new Hono();
@@ -144,14 +147,22 @@ async function world() {
       ids: { tenantId: t, scopeId: spaces.files! } as Pick<ScopeStub, 'tenantId' | 'scopeId'>,
     };
   });
+  const targetFor = async (sub: string, scope: string) => {
+    const principal = bound.get(`${scope}|${sub}`);
+    if (!principal) return null;
+    return { scope: await host.getScope(principalId.parse(principal), t, scopeId.parse(scope)), ...(await targetAs(principal, scope)) };
+  };
   mountUploadLinks(app, async () => ({
     peek: async (hash) => peekUploadLink(links, hash, clock()),
     claim: async (hash) => claimUploadLink(links, hash, clock()),
-    targetFor: async (sub, scope) => {
-      const principal = bound.get(`${scope}|${sub}`);
-      if (!principal) return null;
-      return { scope: await host.getScope(principalId.parse(principal), t, scopeId.parse(scope)), ...(await targetAs(principal, scope)) };
-    },
+    targetFor,
+    now: clock,
+  }));
+  mountUploadFolderLinks(app, async () => ({
+    peek: async (hash) => peekUploadFolderLink(links, hash, clock()),
+    claim: async (hash) => claimUploadFolderLink(links, hash, clock()),
+    end: async (hash) => endUploadFolderLink(links, hash),
+    targetFor,
     now: clock,
   }));
 
@@ -171,8 +182,10 @@ async function world() {
   const lastSend = async () => JSON.parse(String((await host.admin.queryScope(staff, t, spaces.gestoria!, { sql: "SELECT payload FROM _substrat_outbox WHERE type = 'a3doc.files-requested' ORDER BY id DESC LIMIT 1" })).rows[0]![0])) as Record<string, unknown>;
   const arrivals = async (slug: string) => (await (await as(slug)).invoke<{ items: { fileId: string; trigger: string; actor: string | null }[] }>('drive/automation-claim', {})).items;
 
+  /** The version each file of this name has now: null for one nothing was written to. */
+  const current = async (slug: string, name: string) => (await host.admin.queryScope(staff, t, spaces[slug]!, { sql: `SELECT current_version_id FROM drive_files WHERE name = '${name}'` })).rows.map((row) => row[0]);
   const versions = (slug: string, fileId: string) => count(slug, `SELECT COUNT(*) FROM drive_file_versions WHERE file_id = '${fileId}'`);
-  return { app, tool, put, as, bind, bound, spaces, emitidas, month, inFiles, afterWrite, stored, files, sends, lastSend, arrivals, versions, targetAs, links, advance: (ms: number) => { offset += ms; } };
+  return { app, tool, put, as, bind, bound, spaces, emitidas, month, inFiles, afterWrite, stored, files, sends, lastSend, arrivals, versions, current, targetAs, links, advance: (ms: number) => { offset += ms; } };
 }
 
 describe('drive_upload-file', () => {
@@ -362,11 +375,82 @@ describe('drive_create-upload-link', () => {
     expect(w.stored).not.toHaveBeenCalled();
   });
 
+  /** A PDF of `size` bytes, sent as a network does: some at a time, with `said` as its size. */
+  const send = (w: Awaited<ReturnType<typeof world>>, url: string, size: number, { start = PDF, said = size, type = 'application/pdf' }: { start?: Uint8Array; said?: number | null; type?: string } = {}) => {
+    let at = 0;
+    const read = vi.fn();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        read();
+        if (at >= size) return controller.close();
+        const chunk = new Uint8Array(Math.min(1024 * 1024, size - at)).fill(0x20);
+        if (at === 0) chunk.set(start);
+        at += chunk.length;
+        controller.enqueue(chunk);
+      },
+      cancel,
+    }, { highWaterMark: 0 });
+    const request = new Request(url, { method: 'PUT', headers: { 'content-type': type, ...(said === null ? {} : { 'content-length': String(said) }) }, body, duplex: 'half' } as RequestInit);
+    return { answer: w.app.request(request), read, cancel };
+  };
+  const MB = 1024 * 1024;
+  const plain = { space: 'files', alsoIn: undefined };
+
+  it('takes a large file as it arrives, and keeps every byte of it', async () => {
+    const w = await world();
+    const link = await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name: 'Drawings.pdf' });
+    expect(link.value.maxBytes).toBe(95 * MB);
+    const res = await send(w, link.value.url, 30 * MB + 7).answer;
+    expect(res.status).toBe(201);
+    expect(w.stored).toHaveBeenCalledWith(w.spaces.files, 'Drawings.pdf', 'application/pdf', `stream of ${30 * MB + 7}`);
+    const { file } = await res.json() as { file: { id: string } };
+    expect(await (await w.as('files')).invoke('drive/get-file', { fileId: file.id })).toMatchObject({ version: { size: 30 * MB + 7, mime: 'application/pdf' } });
+  });
+
+  it('stores nothing of a large file that is not what it says', async () => {
+    const w = await world();
+    const mint = async (name: string) => (await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name })).value.url as string;
+    const text = new TextEncoder().encode('no pdf');
+    const wrong = send(w, await mint('a.pdf'), 26 * MB, { start: text });
+    expect((await wrong.answer).status).toBe(415);
+    // And the rest of it is not waited for.
+    expect(wrong.cancel).toHaveBeenCalledTimes(1);
+    expect(wrong.read.mock.calls.length).toBeLessThan(3);
+    expect((await send(w, await mint('a.xlsx'), 26 * MB, { start: text, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).answer).status).toBe(415);
+    expect(w.stored).not.toHaveBeenCalled();
+    // Of another size than it said: refused as it is stored, so no version names it.
+    const short = await send(w, await mint('b.pdf'), 26 * MB, { said: 27 * MB }).answer;
+    expect({ status: short.status, ...(await short.json() as object) }).toMatchObject({ status: 500, detail: expect.stringMatching(/bytes/) });
+    expect(await w.current('files', 'b.pdf')).toEqual([null]);
+    // A large one that gives no size is not read to its end.
+    const silent = send(w, await mint('c.pdf'), 60 * MB, { said: null });
+    expect((await silent.answer).status).toBe(413);
+    expect(silent.read.mock.calls.length).toBeLessThan(30);
+    expect(await count(w)).toBe(0);
+  });
+  const count = async (w: Awaited<ReturnType<typeof world>>) => (await w.arrivals('files')).length;
+
+  it('goes by what the space can take on', async () => {
+    const w = await world();
+    const over = await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id });
+    const refused = send(w, over.value.url, 96 * MB);
+    expect((await refused.answer).status).toBe(413);
+    expect(await (await send(w, over.value.url, 96 * MB).answer).json()).toMatchObject({ detail: 'A file may be up to 95 MB here.' });
+    expect(refused.read.mock.calls.length).toBeLessThan(3);
+    // One that is sent on to a source: Substrat sends no more than this.
+    const on = await linkFor(w);
+    expect(on.value.maxBytes).toBe(50 * MB);
+    expect((await send(w, on.value.url, 51 * MB).answer).status).toBe(413);
+    // Neither spent the link.
+    expect((await w.put(on.value.url, PDF)).status).toBe(201);
+  });
+
   it('checks the type and size, without spending the link on a mistake it can name first', async () => {
     const w = await world();
     const link = await linkFor(w);
     expect((await w.put(link.value.url, PDF, { 'content-type': 'image/png' })).status).toBe(415);
-    expect((await w.put(link.value.url, PDF, { 'content-type': 'application/pdf', 'content-length': String(26 * 1024 * 1024) })).status).toBe(413);
+    expect((await w.put(link.value.url, PDF, { 'content-type': 'application/pdf', 'content-length': String(51 * 1024 * 1024) })).status).toBe(413);
     // Still usable.
     expect((await w.put(link.value.url, PDF)).status).toBe(201);
     // Bytes that are not a PDF are caught after reading, and that spends it.
@@ -390,7 +474,156 @@ describe('drive_create-upload-link', () => {
   });
 });
 
+describe('drive_create-upload-folder-link', () => {
+  type World = Awaited<ReturnType<typeof world>>;
+  const linkFor = (w: World, sub = 'ada', over: Record<string, unknown> = {}) =>
+    w.tool(sub, 'drive_create-upload-folder-link', { space: 'files', folderId: w.inFiles.id, ...over });
+  const send = (w: World, link: { url: string; token: string }, path: string, body: Uint8Array = PDF, headers: Record<string, string> = {}) =>
+    w.app.request(new URL(link.url).pathname + path, { method: 'PUT', headers: { 'x-upload-link': link.token, 'content-type': 'application/octet-stream', ...headers }, body });
+  const paths = async (w: World) => {
+    const { entries } = await (await w.as('files')).invoke<{ entries: { folder_path: string; name: string }[] }>('drive/list-subtree-files', { folderId: ROOT_FOLDER_ID });
+    return entries.map((e) => `${e.folder_path}/${e.name}`).sort();
+  };
+
+  it('takes many files, in the folder and beneath it, and makes the folders on the way', async () => {
+    const w = await world();
+    const { value: link } = await linkFor(w, 'ada', { maxFiles: 10 });
+    expect(link).toMatchObject({ url: 'https://canopy.test/api/upload-folder/', header: 'x-upload-link', token: expect.stringMatching(/^canopy_upf_/), filesLeft: 10 });
+    // Only the hash is kept.
+    expect([...w.links.exec('SELECT token_hash FROM canopy_upload_folder_links')]).toEqual([{ token_hash: await uploadTokenHash(link.token) }]);
+
+    const first = await send(w, link, 'a.pdf');
+    expect(first.status).toBe(201);
+    expect(await first.json()).toMatchObject({ created: true, filesLeft: 9 });
+    // Two at once into a folder that is not there yet make one folder.
+    const both = await Promise.all([send(w, link, 'Bilar/Yaris/ITV%202026.pdf'), send(w, link, 'Bilar/Yaris/Fo%CC%88rsa%CC%88kring.pdf')]);
+    expect(both.map((r) => r.status)).toEqual([201, 201]);
+    expect(await paths(w)).toEqual(['Invoices/Bilar/Yaris/Försäkring.pdf', 'Invoices/Bilar/Yaris/ITV 2026.pdf', 'Invoices/a.pdf']);
+    expect(await w.arrivals('files')).toHaveLength(3);
+
+    // A name that is taken returns what is there.
+    const again = await send(w, link, 'a.pdf');
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({ created: false });
+    expect(await w.files('files')).toBe(3);
+  });
+
+  it('makes folders in a space kept in a bucket too', async () => {
+    const w = await world();
+    await (await w.as('files')).invoke('drive/record-source', { provider: 'canopy.s3', connectionId: 's', account: 'bucket', folder: '', canUpload: true });
+    const { value: link } = await linkFor(w, 'ada', { folderId: ROOT_FOLDER_ID });
+    const res = await send(w, link, 'Huset/Avtal/Endesa.pdf');
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ source: { provider: 'canopy.s3', sent: true } });
+    expect(await paths(w)).toContain('Huset/Avtal/Endesa.pdf');
+  });
+
+  it('takes a large file as it arrives, told by how it starts', async () => {
+    const w = await world();
+    const { value: link } = await linkFor(w);
+    const size = 26 * 1024 * 1024;
+    const large = (path: string, start: string) => {
+      const cancel = vi.fn();
+      let at = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (at >= size) return controller.close();
+          const chunk = new Uint8Array(1024 * 1024).fill(0x20);
+          if (at === 0) chunk.set(new TextEncoder().encode(start));
+          at += chunk.length;
+          controller.enqueue(chunk);
+        },
+        cancel,
+      }, { highWaterMark: 0 });
+      const headers = { 'x-upload-link': link.token, 'content-length': String(size) };
+      return { cancel, answer: w.app.request(new Request(link.url + path, { method: 'PUT', headers, body, duplex: 'half' } as RequestInit)) };
+    };
+    expect((await large('Ritningar/plan.dwg', 'AC1032').answer).status).toBe(201);
+    expect(w.stored).toHaveBeenCalledWith(w.spaces.files, 'plan.dwg', 'image/vnd.dwg', `stream of ${size}`);
+    const wrong = large('Ritningar/other.dwg', 'nope');
+    expect((await wrong.answer).status).toBe(415);
+    expect(wrong.cancel).toHaveBeenCalledTimes(1);
+    expect(await paths(w)).toEqual(['Invoices/Ritningar/plan.dwg']);
+  });
+
+  it('never leaves the folder, whatever the address says', async () => {
+    const w = await world();
+    const { value: link } = await linkFor(w);
+    // Dot segments are gone from an address before it is routed: these are other routes, and not there.
+    for (const path of ['../a.pdf', '%2E%2E/a.pdf', 'x/%2e%2e/%2e%2e/a.pdf']) expect((await send(w, link, path)).status, path).toBe(404);
+    for (const path of ['', 'x/', '/a.pdf', 'a%2Fb.pdf', 'a%5Cb.pdf', '%20a.pdf', '%E0%A4%A.pdf', `${'x/'.repeat(21)}a.pdf`]) {
+      expect((await send(w, link, path)).status, path).toBe(400);
+    }
+    expect(await w.files('files')).toBe(0);
+    expect(w.stored).not.toHaveBeenCalled();
+  });
+
+  it('takes no more files than it was made for, and none once ended or expired', async () => {
+    const w = await world();
+    const { value: one } = await linkFor(w, 'ada', { maxFiles: 1 });
+    expect((await send(w, one, 'a.pdf')).status).toBe(201);
+    expect((await send(w, one, 'b.pdf')).status).toBe(410);
+
+    const { value: ended } = await linkFor(w);
+    expect((await w.app.request(new URL(ended.endUrl).pathname, { method: 'DELETE', headers: { 'x-upload-link': ended.token } })).status).toBe(204);
+    expect((await send(w, ended, 'c.pdf')).status).toBe(410);
+
+    const { value: old } = await linkFor(w);
+    w.advance(UPLOAD_FOLDER_LINK_TTL_MS + 1);
+    expect((await send(w, old, 'd.pdf')).status).toBe(410);
+    expect(await w.files('files')).toBe(1);
+  });
+
+  it('is refused to a viewer, where documents cannot be deleted, and to someone removed or demoted since', async () => {
+    const w = await world();
+    expect((await linkFor(w, 'vic')).text).toContain('owner or editor');
+    expect((await linkFor(w, 'ada', { space: 'gestoria', folderId: w.emitidas })).text).toContain('drive_create-upload-link');
+    expect((await linkFor(w, 'ada', { space: 'bank', folderId: ROOT_FOLDER_ID })).isError).toBe(true);
+
+    const { value: link } = await linkFor(w, 'eve');
+    // Now only a viewer there.
+    const editor = w.bound.get(`${w.spaces.files}|eve`)!;
+    w.bound.set(`${w.spaces.files}|eve`, w.bound.get(`${w.spaces.files}|vic`)!);
+    expect((await send(w, link, 'New/a.pdf')).status).toBe(403);
+    w.bound.delete(`${w.spaces.files}|eve`);
+    expect((await send(w, link, 'a.pdf')).status).toBe(403);
+    w.bound.set(`${w.spaces.files}|eve`, editor);
+    expect((await send(w, link, 'a.pdf')).status).toBe(201);
+    expect(await paths(w)).toEqual(['Invoices/a.pdf']);
+  });
+
+  it('checks each file, without counting one it refuses', async () => {
+    const w = await world();
+    const { value: link } = await linkFor(w, 'ada', { maxFiles: 1 });
+    expect((await send(w, link, 'page.html')).status).toBe(415);
+    expect((await send(w, link, 'a.pdf', new TextEncoder().encode('nope'))).status).toBe(415);
+    expect((await send(w, link, 'a.pdf', PDF, { 'content-type': 'image/png' })).status).toBe(415);
+    expect((await send(w, link, 'a.pdf', PDF, { 'content-length': String(96 * 1024 * 1024) })).status).toBe(413);
+    expect((await w.app.request('/api/upload-folder/a.pdf', { method: 'PUT', body: PDF })).status).toBe(401);
+    expect((await send(w, { ...link, token: 'canopy_upf_nope' }, 'a.pdf')).status).toBe(410);
+    expect((await send(w, link, 'a.pdf')).status).toBe(201);
+  });
+});
+
 describe('upload checks', () => {
+  it('knows mail, drawings and older office files by their bytes', () => {
+    const t = (s: string) => new TextEncoder().encode(s);
+    expect(checkedUpload('plan.dwg', t('AC1032\0\0'))).toBe('image/vnd.dwg');
+    expect(checkedUpload('m.eml', t('Received: from a\r\nSubject: hi\r\n\r\nHello'))).toBe('message/rfc822');
+    // A message in Latin-1 is mail all the same.
+    expect(checkedUpload('m.eml', new Uint8Array([...t('Subject: '), 0xe5, 0x0d, 0x0a]))).toBe('message/rfc822');
+    expect(checkedUpload('m.ifc', t('ISO-10303-21;\nHEADER;'))).toBe('application/x-step');
+    expect(checkedUpload('c.rtf', t('{\\rtf1 }'))).toBe('application/rtf');
+    expect(checkedUpload('v.opus', t('OggS'))).toBe('audio/ogg');
+    expect(checkedUpload('m.skp', new Uint8Array([0xff, 0xfe, 0xff, 0x0e, 0x53, 0, 0x6b, 0, 0x65, 0]))).toBe('application/vnd.sketchup.skp');
+    expect(checkedUpload('b.epub', zipOf([{ name: 'mimetype', data: 'application/epub+zip' }]))).toBe('application/epub+zip');
+    expect(checkedUpload('b.pages', zipOf([{ name: 'Index/Document.iwa', data: 'x' }]))).toBe('application/vnd.apple.pages');
+    for (const name of ['a.dwg', 'a.eml', 'a.ifc', 'a.rtf', 'a.opus', 'a.skp', 'a.epub', 'a.pages', 'a.ppt']) {
+      expect(() => checkedUpload(name, t('<!doctype html><script>1</script>')), name).toThrow('are not a');
+    }
+    expect(() => uploadTypeOf('a.zip')).toThrow("can't be uploaded");
+  });
+
   it('knows each accepted type by its bytes', () => {
     expect(checkedUpload('a.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0]))).toBe('image/png');
     expect(checkedUpload('a.JPG', new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe('image/jpeg');
@@ -454,6 +687,22 @@ describe('the upload-link store', () => {
     // Once they have all expired, they are pruned on the next mint.
     expect(createUploadLink(sql, link({ tokenHash: 'later', now: TTL + 2 }))).toMatchObject({ ok: true });
     expect([...sql.exec('SELECT token_hash FROM canopy_upload_links ORDER BY token_hash')]).toEqual([{ token_hash: 'later' }]);
+  });
+});
+
+describe('the folder-link store', () => {
+  const link = (over: Record<string, unknown> = {}) => ({ tokenHash: 'h1', sub: 'ada', scopeId: 's', folderId: 'f', filesLeft: 2, now: 0, ...over });
+  it('counts its files down, ends, expires, and caps the live ones per login', () => {
+    const sql = linkDb();
+    expect(createUploadFolderLink(sql, link())).toEqual({ ok: true, expiresAt: UPLOAD_FOLDER_LINK_TTL_MS });
+    expect([1, 2, 3].map((at) => claimUploadFolderLink(sql, 'h1', at))).toEqual([1, 0, null]);
+    createUploadFolderLink(sql, link({ tokenHash: 'h2' }));
+    expect(peekUploadFolderLink(sql, 'h2', UPLOAD_FOLDER_LINK_TTL_MS)).toBeNull();
+    endUploadFolderLink(sql, 'h2');
+    expect(claimUploadFolderLink(sql, 'h2', 1)).toBeNull();
+    for (let i = 0; i < MAX_LIVE_UPLOAD_FOLDER_LINKS; i++) expect(createUploadFolderLink(sql, link({ tokenHash: `n${i}` }))).toMatchObject({ ok: true });
+    expect(createUploadFolderLink(sql, link({ tokenHash: 'over' }))).toEqual({ error: 'limit' });
+    expect(createUploadFolderLink(sql, link({ tokenHash: 'bob', sub: 'bob' }))).toMatchObject({ ok: true });
   });
 });
 

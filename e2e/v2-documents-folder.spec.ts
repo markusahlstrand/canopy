@@ -319,7 +319,7 @@ test.describe('Uploads', () => {
     go();
     const panel = page.getByRole('region', { name: 'Uploads' });
     await expect(panel.getByRole('status')).toHaveText('1 of 3 uploaded · 2 failed');
-    await expect(panel.getByText('It is 1001 MB, and a file may be up to 25 MB.')).toBeVisible();
+    await expect(panel.getByText('It is 1001 MB, and a file may be up to 95 MB here. A space with its own storage takes larger ones.')).toBeVisible();
     await expect(panel.getByText('The file is too large to upload.')).toBeVisible();
     await shot(page, info, 'upload-too-large');
     // Only what may go another time is sent again.

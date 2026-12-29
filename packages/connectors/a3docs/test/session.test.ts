@@ -88,6 +88,9 @@ function world() {
   };
 }
 
+/** A sweep that waits: it ends normally, having landed nothing. */
+const WAITS = { landed: 0, more: false };
+
 it('syncs and sends with the session a person signed in for, and never uses the login form', async () => {
   const w = world();
   await w.signIn();
@@ -189,10 +192,10 @@ it('does not ask again for a renewal a3doc never answered', async () => {
   w.a3.token = null;
   w.a3.lostAnswers.push((method) => method === 'signIn');
   await expect(w.sweep()).rejects.toThrow('answer was lost');
-  await expect(w.sweep()).rejects.toThrow('in another call');
+  expect(await w.sweep()).toEqual(WAITS);
   expect(w.needed()).toBeUndefined();
   w.clock.now += 61_000;
-  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  expect(await w.sweep()).toEqual(WAITS);
   expect(w.count('signIn')).toBe(1);
   expect(w.needed()).toMatchObject({ reason: 'expired' });
 });
@@ -225,7 +228,8 @@ it('does not use a kept session that is another sign-in\'s, or another space\'s'
   // The same sealed row under another space will not open, so that space has only the credential's own (ended) token.
   w.ctx.scope.scopeId = scopeId.parse(ulid());
   w.clock.now += 61_000;
-  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  expect(await w.sweep()).toEqual(WAITS);
+  expect(w.needed()).toMatchObject({ needed: true });
   // Nor does a row from another sign-in.
   w.journal.clear();
   w.journal.set(SESSION_KEY, kept);
@@ -240,12 +244,12 @@ it('marks a login that needs MFA, stops asking a3doc, and goes on after a person
   await w.sweep();
   w.a3.mfa = 2;
   w.later();
-  await expect(w.sweep()).rejects.toThrow('requires this user to confirm sign-in with MFA');
+  expect(await w.sweep()).toEqual(WAITS);
   expect(w.needed()).toMatchObject({ reason: 'mfa', needed: true, connectionId: w.ctx.connection.id });
 
   const before = w.a3.calls.length;
-  await expect(w.sweep()).rejects.toThrow('Sign in again');
-  await expect(w.check()).rejects.toThrow('Sign in again');
+  expect(await w.sweep()).toEqual(WAITS);
+  expect(await w.check()).toMatchObject([{ waiting: true, error: expect.stringContaining('Sign in again') }]);
   // A send is told to wait, and ends there: an error would have the platform try it again and give up.
   await w.send();
   expect(w.sent()).toEqual([{ error: expect.stringContaining('Sign in again'), eventId: expect.any(String), requestId: null, waiting: true }]);
@@ -269,7 +273,7 @@ it('marks a session a3doc will not renew, once, from any kind of call', async ()
     await w[kind]().catch(() => undefined);
     expect(w.needed(), kind).toMatchObject({ reason: 'expired', needed: true });
     const before = w.a3.calls.length;
-    await expect(w.sweep()).rejects.toThrow('The a3doc session has ended. Sign in again');
+    expect(await w.sweep()).toEqual(WAITS);
     expect(w.a3.calls).toHaveLength(before);
   }
 });
@@ -280,7 +284,7 @@ it('says a changed password as that', async () => {
   await w.bind();
   w.a3.token = null;
   w.a3.refresh = { errorCode: 4, errorMessage: 'Login incorrecto.' };
-  await expect(w.sweep()).rejects.toThrow('a3doc refused this login');
+  expect(await w.sweep()).toEqual(WAITS);
   expect(w.needed()).toMatchObject({ reason: 'refused', needed: true });
 });
 
@@ -352,7 +356,8 @@ it('a token a3doc stops taking right after a renewal is not renewed again at onc
   const fetch = w.ctx.fetch;
   w.a3.token = null;
   w.ctx.fetch = (async (url: string, init?: never) => { const answer = await (fetch as (u: string, i?: never) => Promise<Response>)(url, init); w.a3.token = null; return answer; }) as unknown as typeof fetch;
-  await expect(w.sweep()).rejects.toThrow('within half an hour');
+  expect(await w.sweep()).toEqual(WAITS);
+  expect(await w.check()).toMatchObject([{ waiting: true, error: expect.stringContaining('within half an hour') }]);
   expect(w.count('signIn')).toBe(1);
   expect(w.needed()).toBeUndefined();
 });

@@ -41,7 +41,7 @@ it('takes a film up again where it was when its address runs out', async () => {
   reaches(3120);
   await breaks(2);
   expect(renew).toHaveBeenCalledTimes(1);
-  expect(film().src).toBe(LINK + 'two');
+  expect(film().src).toBe(LINK + 'two#t=0.001');
   set({ videoWidth: 320 });
   fireEvent.loadedMetadata(film());
   expect(film().currentTime).toBe(3120);
@@ -82,7 +82,7 @@ it('says that nothing answered, names no address, and tries again when asked', a
   expect(document.body.innerHTML).not.toContain('signature');
   await act(async () => void fireEvent.click(screen.getByText('Try again')));
   expect(renew).toHaveBeenCalledTimes(2);
-  expect(film().src).toBe(LINK + 'two');
+  expect(film().src).toBe(LINK + 'two#t=0.001');
 });
 it('says so when no new address is given', async () => {
   open(() => Promise.reject(new Error(LINK)));

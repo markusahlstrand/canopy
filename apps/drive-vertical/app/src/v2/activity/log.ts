@@ -38,7 +38,8 @@ const VERBS: Record<string, string> = {
 export function describe(change: Change): string {
   const c = change as Change & { op?: string; name?: string };
   const verb = c.op && VERBS[c.op];
-  return verb && c.name ? `${verb} “${c.name}”` : `Save “${change.title}”`;
+  // A document change that was refused without its name says only what it was (`UNNAMED`).
+  return verb && c.name ? `${verb} “${c.name}”` : verb ? change.title : `Save “${change.title}”`;
 }
 const kindOf = (change: Change): Entry['kind'] => ((change as { op?: string }).op === 'upload' ? 'upload' : 'save');
 

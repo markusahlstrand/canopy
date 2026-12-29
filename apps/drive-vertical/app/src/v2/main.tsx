@@ -412,6 +412,9 @@ const { section, query } = readLocation();
 if (titles.has(section)) sections[section as keyof typeof sections]().then((module) => void here.set(section, module.default), () => {});
 const opened = query.get('space');
 if (section === 'documents' && opened) void askEarly(opened).catch(() => {});
+// What the first version kept, names and tasks among them, goes before anything else and whoever comes:
+// it is never followed again, so it could not lose what its person may no longer see (#514).
+clearFirstVersion();
 const leaving = Symbol('leaving');
 arrive()
   .then(async (arrival) => {
@@ -421,9 +424,9 @@ arrive()
       throw Object.assign(error, { said: arrival.said });
     });
     const sites = await listSites();
-    if (!sites.length) return root.render(<NoSpace login={login} said={arrival.said} />);
-    clearFirstVersion();
+    // Also with no space left: the copy of those that were goes.
     copy = openTree(login.user?.email ?? login.principal ?? '', sites.map((site) => site.slug)).catch(() => {});
+    if (!sites.length) return root.render(<NoSpace login={login} said={arrival.said} />);
     const spaces = sites.map((site) => new Space(site));
     // Around the frame as well, so a failure outside a section still leaves words and a button.
     root.render(

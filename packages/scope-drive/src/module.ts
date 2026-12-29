@@ -1,8 +1,9 @@
 import { sha256 as sourceDigest, web as pluginWeb } from './digest.js';
 import { newestHandlers } from './newest.js';
-import { cursorLost, treeHandlers } from './tree.js';
+import { cursorLost, holdsFor, treeHandlers } from './tree.js';
 import { landSourceChange } from './source-landing.js';
 import { continueDirectUpload, startDirectUpload } from './direct-upload.js';
+import { openFromSource } from './source-open.js';
 import { landedMailAttachment, landMailChange, mailSummary } from './mail-landing.js';
 import { searchSnippet, SNIPPET_SCAN_LIMIT } from './search-snippet.js';
 import { modelUsageHandlers } from './model-usage.js';
@@ -22,7 +23,7 @@ import { clearFolderNotices, FOLDER_NOTICE_REVISION_KEY, folderNotices, folderRe
 import { messageHandlers } from './messages.js';
 import { relevanceHandlers } from './relevance.js';
 import { connectHandlers, plainly } from './connects.js';
-import { driveCheck, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN, type HiddenFolder } from './access.js';
+import { driveCheck, goneFolderSeen, hiddenFolders, hiddenWithin, isHidden, outside, restrictedAbove, RESTRICTED_ABOVE_PATH, RESTRICTED_WITHIN, type HiddenFolder } from './access.js';
 /**
  * The drive's handlers — the first canopy operations written as scope-local code.
  *
@@ -130,6 +131,7 @@ const SYNC_REPORT_KEY = 'a3doc:sync-report';
  * holds; the drive cannot open it) and its claim to renew one. See the connector's `session.ts`.
  */
 const SESSION_KEY = 'a3doc:session', RENEWAL_KEY = 'a3doc:renewal', UPLOAD_CUSTOMER_KEY = 'a3doc:upload-customer';
+const RENEWAL_PENDING_KEY = 'a3doc:renewal-pending';
 const uploadCustomerOf = (ctx: OperationContext) =>
   (readWrite(ctx, UPLOAD_CUSTOMER_KEY) as { mark?: string | null } | null)?.mark;
 const sameFolder = (a: string, b: string) => normalFolder(a) === normalFolder(b);
@@ -442,6 +444,29 @@ const holderOf = (ctx: OperationContext, change: Pick<SourceChange, 'entityId' |
 const changedRef = (change: Pick<SourceChange, 'entityId' | 'kind' | 'parentId'>) =>
   change.entityId === null ? folderRef(change.parentId) : change.kind === 'file' ? fileRef(change.entityId) : folderRef(change.entityId);
 
+/**
+ * What a connector that does not read its source on every call asks the drive. `token` marks a read
+ * owed to the space: Sync now sets a new one, and only a pass that began after it takes it off, so a
+ * failed or earlier pass leaves it. `sending` counts files on their way out, which a pass lands.
+ */
+const SOURCE_DUE_KEY = 'source:due';
+type SourceDue = { token?: string; readAt?: string };
+const readDue = (ctx: OperationContext) => (readWrite(ctx, SOURCE_DUE_KEY) ?? {}) as SourceDue;
+function sourceDue(ctx: OperationContext, value: unknown) {
+  const held = readDue(ctx);
+  if (value !== undefined) {
+    const { owe, done } = (value ?? {}) as { owe?: boolean; done?: string | null };
+    if (owe) held.token ??= ulid();
+    else {
+      held.readAt = ctx.now();
+      if (done && done === held.token) delete held.token;
+    }
+    putWrite(ctx, SOURCE_DUE_KEY, held);
+  }
+  const sending = ctx.sql.query<{ n: number }>('SELECT COUNT(*) AS n FROM drive_source_pending WHERE last_error IS NULL')[0]!.n + countWaiting(ctx);
+  return { token: held.token ?? null, readAt: held.readAt ?? null, sending };
+}
+
 /** Record what the space is bound to now. Another account's identities go: its documents are not the new one's. */
 function recordSource(ctx: OperationContext, input: HandlerInput<(typeof driveOperations)['drive/record-source']>): DriveSource {
   const prior = sourceOf(ctx);
@@ -464,9 +489,9 @@ function recordSource(ctx: OperationContext, input: HandlerInput<(typeof driveOp
   // What was on its way to another place says nothing about this one.
   if (input.provider !== 'canopy.a3doc' && (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder))) ctx.sql.exec('DELETE FROM drive_source_pending');
   // The same folder again keeps its report: its cursor survives too, so no new full read will replace it.
-  if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SYNC_REPORT_KEY]);
+  if (prior?.connectionId !== input.connectionId || !sameFolder(prior.folder, input.folder)) ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?)', [SYNC_REPORT_KEY, SOURCE_DUE_KEY]);
   // Connecting is the sign-in the old mark asked for.
-  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key = ?', [SIGN_IN_KEY]);
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?)', [SIGN_IN_KEY, RENEWAL_PENDING_KEY]);
   const boundAt = ctx.now();
   ctx.sql.exec(`INSERT INTO drive_source (id, provider, connection_id, account, user_name, folder, can_upload, bound_at) VALUES (1, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET provider = excluded.provider, connection_id = excluded.connection_id, account = excluded.account,
@@ -483,7 +508,7 @@ function clearSource(ctx: OperationContext): void {
   else ctx.sql.exec('DELETE FROM drive_source_pending');
   clearFolderNotices(ctx);
   ctx.sql.exec('DELETE FROM drive_source WHERE id = 1');
-  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY]);
+  ctx.sql.exec('DELETE FROM drive_source_writes WHERE key IN (?, ?, ?, ?, ?, ?, ?)', [SYNC_REPORT_KEY, SIGN_IN_KEY, SESSION_KEY, RENEWAL_KEY, UPLOAD_CUSTOMER_KEY, SOURCE_DUE_KEY, RENEWAL_PENDING_KEY]);
 }
 
 const connects = connectHandlers({
@@ -609,6 +634,7 @@ const operations = {
   'drive/source-write-journal': async (ctx, input) => {
     assertAllowed(await ctx.check(DRIVE_PERM.landSource));
     if (input.key === FOLDER_NOTICE_REVISION_KEY) return { value: readWrite(ctx, input.key) };
+    if (input.key === SOURCE_DUE_KEY) return { value: sourceDue(ctx, input.value) };
     // A send that failed: kept on the file's pending row, where the file shows it and a retry finds it.
     if (input.key.startsWith('a3doc:failed:')) {
       if (input.value === undefined) {
@@ -683,10 +709,12 @@ const operations = {
     const signIn = mark && mark.connectionId === source?.connectionId ? { reason: mark.reason, since: mark.since } : null;
     const waiting = source?.provider === 'canopy.a3doc' ? countWaiting(ctx) : 0;
     const refused = source ? folderNotices(ctx) : [];
-    return { source, ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}), ...(waiting ? { waiting } : {}), ...(refused.length ? { refused } : {}) };
+    const readAt = source ? readDue(ctx).readAt : undefined;
+    return { source, ...(readAt ? { readAt } : {}), ...(current ? { report: report.data } : {}), ...(signIn ? { signIn } : {}), ...(waiting ? { waiting } : {}), ...(refused.length ? { refused } : {}) };
   },
-  'drive/source-access': async (ctx) => {
+  'drive/source-access': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
+    if (input.read && sourceOf(ctx)) putWrite(ctx, SOURCE_DUE_KEY, { ...readDue(ctx), token: ulid() });
     return { principal: ctx.principal, source: sourceOf(ctx), uploadCustomerMark: uploadCustomerOf(ctx) };
   },
   'drive/record-source': async (ctx, input) => {
@@ -837,20 +865,24 @@ const operations = {
           file: file?.state === 'live' ? file : null,
         });
       } else if (event.entity_type === 'folder') {
-        if (!(await driveCheck(ctx, DRIVE_PERM.read, folderRef(event.entity_id))).allowed) continue;
         const folder = ctx.sql.query<FolderRow>('SELECT * FROM drive_folders WHERE id = ?', [event.entity_id])[0];
+        if (!(folder ? await driveCheck(ctx, DRIVE_PERM.read, folderRef(event.entity_id)) : await goneFolderSeen(ctx, event.entity_id)).allowed) continue;
         changes.push({
           id: event.id, type: event.type, entityType: 'folder', entityId: event.entity_id,
           folder: folder ?? null,
         });
       }
     }
+    const hasMore = events.length > limit;
     return {
       changes,
       cursor: page.at(-1)?.id ?? input.after ?? null,
-      hasMore: events.length > limit,
+      hasMore,
       viewer: ctx.principal,
       reset: cursorLost(ctx, input.after),
+      // Once the page reaches now: what a copy that followed this far should hold, so that one which
+      // still holds what the caller may no longer see, and was told nothing of it, can tell.
+      ...(hasMore ? {} : { holds: await holdsFor(ctx, await hiddenFolders(ctx)) }),
     };
   },
 
@@ -970,6 +1002,7 @@ const operations = {
     return row;
   },
 
+  'drive/open-from-source': openFromSource,
   'drive/start-direct-upload': startDirectUpload,
   'drive/direct-upload-parts': continueDirectUpload('parts'),
   'drive/direct-upload-status': continueDirectUpload('status'),

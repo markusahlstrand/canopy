@@ -1058,3 +1058,14 @@ describe('no message names a connector the space is not connected to', () => {
     expect(said.length).toBeGreaterThan(15);
   });
 });
+
+it('leaves another source reading on every call, Sync now or not', async () => {
+  const w = await world('s3');
+  await w.connect();
+  const reads = async () => { const before = w.s3.calls.length; await w.sweep(); return w.s3.calls.length - before; };
+  await reads();
+  expect(await reads()).toBeGreaterThan(0);
+  await w.scope.invoke('drive/source-access', { read: true });
+  expect(await reads()).toBeGreaterThan(0);
+  expect(await reads()).toBeGreaterThan(0);
+});

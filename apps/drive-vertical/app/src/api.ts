@@ -635,7 +635,7 @@ export async function uploadFile(folderId: string, file: File, selectedSite?: st
   { alsoIn = [] }: { alsoIn?: string[] } = {}): Promise<DriveFile> {
   const extra = alsoIn.map(id => `&alsoIn=${encodeURIComponent(id)}`).join('');
   const res = await fetch(
-    `${API}/folders/${encodeURIComponent(folderId)}/content?name=${encodeURIComponent(file.name)}${createOnly ? '&create=only' : ''}${extra}`,
+    `${API}/folders/${encodeURIComponent(folderId)}/content?name=${encodeURIComponent(file.name)}&size=${file.size}${createOnly ? '&create=only' : ''}${extra}`,
     {
       method: 'POST',
       credentials: 'same-origin',
@@ -672,6 +672,15 @@ export function contentUrl(fileId: string, selectedSite?: string | null): string
 export function versionContentUrl(fileId: string, versionId: string, selectedSite?: string | null): string {
   const q = selectedSite ? `?site=${encodeURIComponent(selectedSite)}` : '';
   return `${API}/files/${encodeURIComponent(fileId)}/versions/${encodeURIComponent(versionId)}/content${q}`;
+}
+
+/**
+ * A file kept only at the space's own storage: the worker answers a redirect to a link good for a minute. `inline`
+ * asks for it to be shown rather than downloaded. `round` makes it another address, for a link that is asked for again.
+ */
+export function openAtSourceUrl(fileId: string, { site, inline, round }: { site: string; inline?: boolean; round?: number }): string {
+  const q = new URLSearchParams({ site, ...(inline ? { disposition: 'inline' } : {}), ...(round ? { round: String(round) } : {}) });
+  return `${API}/files/${encodeURIComponent(fileId)}/open?${q}`;
 }
 
 /** The relying-party routes the worker mounts. Full page loads: the issuer owns the redirect. */

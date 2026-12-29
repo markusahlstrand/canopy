@@ -46,6 +46,14 @@ identical bytes under a different attachment id after losing call-state. Unrefer
 or rejected attachments remain eligible for the platform's ordinary orphan sweep; no module
 writes the kernel's attachment tables.
 
+The platform calls the sweep every 15 minutes, and the a3doc connector decides whether that call
+reads a3doc. It reads when a read is owed (Sync now, or an earlier read that did not finish), when a
+file is on its way there, after a bind, and a day after the last full read; otherwise it returns
+without a request to a3doc, a session renewal included. A folder someone opens is checked as before.
+The drive keeps what is owed and when a3doc was last read (`source:due` in the journal), because a
+sweep is not told whether a person asked for it, and because it survives a failed call. The other
+sources read on every call.
+
 The settings UI, per-space opt-in/folder selection, connected-space mutation restrictions,
 write-failure display, and the live account check remain follow-up work in #358. This is not yet
 an end-to-end user-facing connected-space feature. The manifest's automatic landing currently

@@ -446,7 +446,7 @@ export interface DriveClient {
    *
    * `GET /changes` — `drive/changes`
    */
-  changes(input: { after?: string; limit?: number }): Promise<{ changes: ({ id: string; type: string; entityType: "file"; entityId: string; file: File | null } | { id: string; type: string; entityType: "folder"; entityId: string; folder: Folder | null })[]; cursor: string | null; hasMore: boolean; viewer: string; reset: boolean }>;
+  changes(input: { after?: string; limit?: number }): Promise<{ changes: ({ id: string; type: string; entityType: "file"; entityId: string; file: File | null } | { id: string; type: string; entityType: "folder"; entityId: string; folder: Folder | null })[]; cursor: string | null; hasMore: boolean; viewer: string; reset: boolean; holds?: string }>;
 
   /**
    * Correct a fact from a document or undo a correction
@@ -679,7 +679,7 @@ export interface DriveClient {
    *
    * `GET /source` — `drive/get-source`
    */
-  getSource(): Promise<{ source: { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string } | null; report?: { connectionId: string; folder: string; at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }; signIn?: { reason: "mfa" | "refused" | "expired"; since: string }; waiting?: number; refused?: { folderId: string; path: string; notice: string }[] }>;
+  getSource(): Promise<{ source: { provider: string; connectionId: string; account: string; user?: string; folder: string; canUpload: boolean; boundAt: string } | null; report?: { connectionId: string; folder: string; at: string; complete: boolean; total: number; read: number; skipped: number; skippedContainers: number[]; files: number }; signIn?: { reason: "mfa" | "refused" | "expired"; since: string }; waiting?: number; readAt?: string; refused?: { folderId: string; path: string; notice: string }[] }>;
 
   /**
    * Read a task with its steps, links and log

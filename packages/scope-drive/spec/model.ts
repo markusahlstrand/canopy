@@ -711,7 +711,7 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   /** A provider upload attempt (or the ids an S3 move carries over) must survive a failed connector call. No credentials live here. */
   'drive/source-write-journal': {
     summary: 'Read or persist a connector upload attempt', permission: 'drive:land-source',
-    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|s3:moves$|change:)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
+    input: z.object({ key: z.string().regex(/^(a3doc:write:|a3doc:failed:|s3:send:|a3doc:sync-report$|a3doc:sign-in$|a3doc:session$|a3doc:renewal$|a3doc:notice-revision$|a3doc:renewal-pending$|source:due$|s3:moves$|change:)/).max(200), value: z.unknown().optional(), uploadCustomerMark }),
     output: z.object({ value: z.unknown() }),
   },
   /** A connector lands one item at a time; people are never granted this key. */
@@ -727,6 +727,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     output: z.object({ source: driveSource.nullable(), report: sourceSyncReport.optional(), signIn: sourceSignIn.optional(),
       /** Files held until someone signs in again; absent when there are none. */
       waiting: z.number().int().optional(),
+      /** When the source was last really read, for a connector that does not read it on every call. */
+      readAt: z.string().optional(),
       /** Folders holding files the last sync could not update, each with the connector's words; at most 50, absent when there are none. */
       refused: z.array(z.object({ folderId: z.string(), path: z.string(), notice: z.string() })).optional() }),
     http: { method: 'GET', path: '/source' },
@@ -737,6 +739,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
    */
   'drive/source-access': {
     summary: 'Authorize a change to the space\'s file source', permission: 'drive:manage',
+    /** `read`: Sync now. The connector reads the source on its next call, even one that would not have. */
+    input: z.object({ read: z.boolean().optional() }),
     output: z.object({ principal: z.string(), source: driveSource.nullable(), uploadCustomerMark }),
   },
   /** Record a binding the relay made. A different connection makes the old identities ordinary files. */
@@ -1027,6 +1031,20 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
     },
   },
 
+  /**
+   * A file Canopy holds no copy of, opened from the space's own storage (`src/source-open.ts`). It answers a
+   * proof good for one link, which the worker trades with the platform and never shows.
+   * No `http` and `mcp: false`: only the open route calls it, for a person signed in on this page.
+   */
+  'drive/open-from-source': {
+    summary: 'Open a file from the space\'s own storage', mcp: false,
+    permission: { key: 'drive:read', entity: 'file', idFrom: 'entityId' },
+    input: z.object({ entityId: z.string(), inline: z.boolean().default(false) }),
+    output: z.object({
+      proof: z.string(), provider: z.string(), connectionId: z.string(), itemId: z.string(),
+      entity: z.object({ entityType: z.string(), entityId: z.string() }), audience: z.enum(['browser', 'process']), expiresAt: z.string(),
+    }),
+  },
   /**
    * A large file, sent by a person's browser straight to the space's own storage: start one, ask for the
    * next parts, ask what arrived, finish, and call off (`src/direct-upload.ts`). Each answers a proof for
@@ -2760,6 +2778,13 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
       viewer: z.string(),
       /** Events after the cursor asked from may be gone: read `drive/list-tree` again, this is not all of it. */
       reset: z.boolean(),
+      /**
+       * On the last page only (`hasMore` false): what a copy followed up to `cursor` holds, as
+       * `treeHolds` (`spec/tree-holds.ts`) works it out over the ids the caller may see now. A copy
+       * that holds anything else is read again from `drive/list-tree`: what the person may see has
+       * changed, and the feed says nothing about what they no longer see (#514).
+       */
+      holds: z.string().optional(),
     }),
     http: { method: 'GET', path: '/changes' },
   },

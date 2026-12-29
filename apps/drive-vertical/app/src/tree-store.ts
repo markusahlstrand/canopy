@@ -16,6 +16,8 @@
  * own rows; and every open tab stops showing them (`onTree`).
  */
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPTransaction } from 'idb';
+import { treeHolds } from '@canopy/scope-drive/spec/tree-holds';
+import { forgetCached } from './forget-cached';
 import type { DriveClient, File, Folder } from './v2/api.generated';
 
 type Session = { key: 'session'; login: string; epoch: number; revoked: boolean; principals: Record<string, string> };
@@ -155,6 +157,7 @@ async function drop(tx: Tx<'readwrite'>, principal: string) {
 /** The server refused a space: what was kept of it goes, here and in other tabs. */
 export async function forgetSpace(slug: string): Promise<void> {
   lose(slug);
+  forgetCached();
   const under = epoch;
   if (under === null) return;
   let kept = true;
@@ -290,6 +293,24 @@ async function walk(slug: string, read: TreeReads): Promise<boolean> {
       if (!kept || page.hasMore) continue;
       // Ended or refused while the rows were being written: what is there is not to be shown.
       if (!at.mark.startsWith(`${epoch},`) || at.refusals !== (refusals.get(slug) ?? 0)) return false;
+      // What the person may see has changed, and the feed says nothing of what they no longer see (#514):
+      // the copy holds something else than the space says it should. It goes, here and in every tab,
+      // before anything of it is shown, and the space is read again. A server from before this says nothing.
+      const other = page.holds === undefined ? null : await holdsOther(slug, page.cursor ?? at.cursor, page.holds);
+      if (other) {
+        if (await keep(slug, other, page.viewer, async (tx, now) => (await drop(tx, now.principal), { cursor: null, next: null, ready: false }))) {
+          lose(slug);
+          announce(slug);
+          // And a file's bytes the browser kept while its person could open it.
+          forgetCached();
+        }
+        // Read again and still not the same: something changed meanwhile. It is not shown this time.
+        if (restarted) throw new Error('the copy does not hold what the space says');
+        restarted = true;
+        continue;
+      }
+      // Ended, refused or put away while it was being compared: as above, not to be shown.
+      if (!at.mark.startsWith(`${epoch},`) || at.refusals !== (refusals.get(slug) ?? 0)) return false;
       const known = confirmed.get(slug);
       if (known) known.at = Date.now();
       else {
@@ -301,6 +322,22 @@ async function walk(slug: string, read: TreeReads): Promise<boolean> {
   } finally {
     leave?.();
   }
+}
+
+/**
+ * Where the copy stands, when what it holds is not what the space says it should hold up to `cursor`;
+ * null when it is, or when another tab has followed further since (that one compares).
+ */
+async function holdsOther(slug: string, cursor: string | null, holds: string): Promise<At | null> {
+  const tx = (await db()).transaction(ALL);
+  const { at } = await look(tx, slug);
+  if (!at.principal || at.cursor !== cursor) return null;
+  const [folders, files] = await Promise.all([
+    tx.objectStore('folders').getAllKeys(within(at.principal)),
+    tx.objectStore('files').getAllKeys(within(at.principal)),
+  ]);
+  const ids = (keys: [string, string][]) => keys.map(([, id]) => id);
+  return (await treeHolds(ids(folders), ids(files))) === holds ? null : at;
 }
 
 const following = new Map<string, { again: boolean; run: Promise<boolean> }>();

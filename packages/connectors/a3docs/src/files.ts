@@ -107,6 +107,11 @@ export const MAX_REFUSED = 50;
 const KEY = 'a3doc:';
 const BINDING_PREFIX = `${KEY}binding:`;
 export const bindingKey = (scope: string) => `${BINDING_PREFIX}${scope}`;
+/**
+ * Set by a bind, so a sign-in too: the next read is a full one. A bind is told nothing of the state
+ * kept so far, so it cannot set aside the last full read itself; what it writes is kept.
+ */
+export const boundKey = (scope: string) => `${KEY}bound:${scope}`;
 /** Per item. Keyed by the bound container too, so a binding to another container starts clean. */
 const itemPrefix = (b: Pick<A3docBinding, 'scopeId' | 'containerId'>) => `${KEY}item:${b.scopeId}:${b.containerId}:`;
 const writeKey = (eventId: string) => `${KEY}write:${eventId}`;
@@ -619,6 +624,8 @@ export interface A3docFolderCheck {
   missing?: true;
   /** Set when this folder's check failed: a3doc's own words. */
   error?: string;
+  /** Set beside `error` when the folder was not read for want of a session: nothing is broken. */
+  waiting?: true;
   /** Files in it the drive refused, while the rest of the check went well. */
   notice?: string;
 }
@@ -1110,7 +1117,8 @@ async function syncFiles(
         }
         checks.push({ path, changes: changes - before, complete });
       } catch (err) {
-        checks.push({ path, changes: changes - before, complete: false, error: err instanceof Error ? err.message : String(err) });
+        checks.push({ path, changes: changes - before, complete: false, error: err instanceof Error ? err.message : String(err),
+          ...(err instanceof A3docRenewalPendingError ? { waiting: true as const } : {}) });
       }
     }
     const checked = new Set<number>();
@@ -1288,6 +1296,8 @@ export async function bindA3docContext(ctx: ScopedConnectionContext, options: A3
     throw error;
   }
   const found = await withA3docSession(ctx, options, (signedIn) => bindWith(signedIn, ctx), true);
+  // After a sign-in the next sweep reads in full: what changed while nobody was signed in includes removals.
+  await ctx.state.put(boundKey(ctx.scope.scopeId), true);
   return { ...found, ...who, boundFolder: found.folder };
 }
 
@@ -1326,6 +1336,12 @@ async function runInContext(ctx: ScopedConnectionContext, options: A3docCallOpti
   // The same container under another name: the space dropped its report for the old name, so the
   // next pass reads in full and reports again (see `bindA3docScope`).
   if (previous && previous.folder !== resolved.folder && binding.reported) { const { reported: _stale, ...rest } = binding; binding = rest; }
+  // Bound since the last read: read in full, from the start. A folder check leaves that to the pass.
+  if (!mode.folders && await ctx.state.get(boundKey(ctx.scope.scopeId))) {
+    const { reported: _stale, pass: _pass, ...rest } = binding;
+    binding = rest;
+    await ctx.state.put(boundKey(ctx.scope.scopeId), null);
+  }
   await ctx.state.put(key, binding);
   const admin = contextState(ctx);
   return withA3docSession(ctx, options, (client) => syncFiles({ admin,

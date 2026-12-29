@@ -47,7 +47,8 @@ export default function VideoViewer({ file, url, renew }: ViewerProps) {
   const attach = useCallback(
     (film: HTMLVideoElement) => {
       video.current = film;
-      if (!renewing.current) film.src = source.url;
+      // A phone shows no picture of it before it plays unless it is asked for a moment in it.
+      if (!renewing.current) film.src = source.url + '#t=0.001';
       return () => {
         video.current = null;
         // Or it goes on fetching after it is gone from the page.

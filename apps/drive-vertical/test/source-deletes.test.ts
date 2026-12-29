@@ -27,7 +27,7 @@ async function connected(kind: 's3' | 'ordinary' = 's3') {
       listSites: async () => [{ slug: 'home', name: 'Home', scopeId: 's' }],
       resolveSiteScope: async (slug) => (slug === 'home' ? 's' : null),
       principalIn: async () => 'ada', settings: async () => null, scopeAs: async () => w.scope,
-      uploadsAs: async () => { throw new Error('unexpected upload'); }, saveUploadLink: async () => ({ error: 'limit' }),
+      uploadsAs: async () => { throw new Error('unexpected upload'); }, saveUploadLink: async () => ({ error: 'limit' }), saveUploadFolderLink: async () => ({ error: 'limit' }),
     }, 'ada', async () => new Response('{}')), ids,
   }));
   mountApi(app, async () => w.scope, { mcp: false });

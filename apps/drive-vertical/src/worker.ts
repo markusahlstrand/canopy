@@ -5,10 +5,11 @@ import { declareConnectorEvents } from '@substrat-run/vertical-host/connectors';
 import { mountMemberRemoval } from './member-removal-route.js';
 import { mountMembers } from './members-route.js';
 import { claimSafeInvite, claimSafeInviteByCapability, unbindProtectedPrincipal, mountInviteGuards, projectedInviteRoles } from './invite-safety.js';
+import { mountForgetCached } from './forget-cached-route';
 import { mountInviteSite } from './invite-site-route.js';
 import { mountSpaceSettings, mountSpaceViews } from './space-settings-routes.js';
 import { mountSource, type DriveSource } from './source-routes.js';
-import { switchAwareFetch } from './source-upload-switch.js';
+import { switchAwareFetch } from './source-switch.js';
 import { mountMessages } from './message-routes.js';
 import { mountMail } from './mail-routes.js';
 import { spaceSettingsSchema, parseSpaceSettings, provisionSpaceSettings, type SpaceSettings } from './space-settings.js';
@@ -84,7 +85,7 @@ import {
 } from '@substrat-run/adapter-cloudflare';
 import type { DurableObjectNamespace, DurableObjectStub } from '@cloudflare/workers-types';
 import { ulid, type FetchLike, type ScopeStub } from '@substrat-run/kernel';
-import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, mountSourceUpload, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
+import { invocationLog, kickFlags, mountLiveReads, mountPlatformSurface, mountSourceItemOpen, mountSourceUpload, problemResponse, readRoutedNode, RouterAssertionError } from '@substrat-run/vertical-host';
 import {
   AuthConfigError,
   IdentityDO as PlatformIdentityDO,
@@ -108,15 +109,15 @@ import { mountInviteRoutes } from '@substrat-run/vertical-auth/invite-routes';
 import { mountOwnerClaim } from '@substrat-run/vertical-auth/owner-claim-routes';
 import { mountApi } from '@canopy/scope-drive/routes';
 import { placesFetch } from './places-fetch.js';
-import { readBounded } from './upload-limit';
+import { takeUpload } from './upload-limit';
 import { appPasswordName, createAppPassword, listAppPasswords, mintAppPassword, revokeAppPassword, verifyAppPassword, type AppPassword } from './app-passwords';
 import { mountWebdav } from './webdav';
-import { claimUploadLink, createUploadLink, peekUploadLink } from './upload-links.js';
-import { mountUploadLinks, uploadToFolder, type UploadLink, type UploadTarget } from './upload.js';
+import { claimUploadFolderLink, claimUploadLink, createUploadFolderLink, createUploadLink, endUploadFolderLink, peekUploadFolderLink, peekUploadLink } from './upload-links.js';
+import { isConnected, mountUploadFolderLinks, mountUploadLinks, uploadToFolder, type UploadFolderLink, type UploadLink, type UploadTarget } from './upload.js';
 import { mountFileContent, type FileContentRecord } from './file-content.js';
 import { mountTextContent, type TextContentRecord } from './text-content.js';
 import { INVITABLE_ROLE_KEYS, MODULES, OWNER_ROLE_KEY, ROLES } from './provision.js';
-import { DIRECT_UPLOAD_STEPS, driveManifest, DRIVE_PERM } from '@canopy/scope-drive';
+import { DIRECT_UPLOAD_STEPS, driveManifest, DRIVE_PERM, OPEN_FROM_SOURCE } from '@canopy/scope-drive';
 
 
 /**
@@ -238,6 +239,18 @@ export class IdentityDO extends PlatformIdentityDO {
   }
   async claimUploadLink(tokenHash: string): Promise<boolean> {
     return this.ctx.storage.transactionSync(() => claimUploadLink(this.ctx.storage.sql, tokenHash, Date.now()));
+  }
+  async createUploadFolderLink(link: Omit<UploadFolderLink, 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' }> {
+    return this.ctx.storage.transactionSync(() => createUploadFolderLink(this.ctx.storage.sql, { ...link, now: Date.now() }));
+  }
+  async peekUploadFolderLink(tokenHash: string): Promise<UploadFolderLink | null> {
+    return peekUploadFolderLink(this.ctx.storage.sql, tokenHash, Date.now());
+  }
+  async claimUploadFolderLink(tokenHash: string): Promise<number | null> {
+    return this.ctx.storage.transactionSync(() => claimUploadFolderLink(this.ctx.storage.sql, tokenHash, Date.now()));
+  }
+  async endUploadFolderLink(tokenHash: string): Promise<void> {
+    endUploadFolderLink(this.ctx.storage.sql, tokenHash);
   }
   // Flows belong to the install, so they live here beside its spaces (`flow-directory.ts`).
   async listFlows(): Promise<{ flow: DirectoryFlow; scopes: FlowScopes }[]> {
@@ -665,6 +678,10 @@ type SiteRegistry = {
   createUploadLink(link: Omit<UploadLink, 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' }>;
   peekUploadLink(tokenHash: string): Promise<UploadLink | null>;
   claimUploadLink(tokenHash: string): Promise<boolean>;
+  createUploadFolderLink(link: Omit<UploadFolderLink, 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' }>;
+  peekUploadFolderLink(tokenHash: string): Promise<UploadFolderLink | null>;
+  claimUploadFolderLink(tokenHash: string): Promise<number | null>;
+  endUploadFolderLink(tokenHash: string): Promise<void>;
   listFlows(): Promise<{ flow: DirectoryFlow; scopes: FlowScopes }[]>;
   flowsWatching(scope: string): Promise<DirectoryFlow[]>;
   saveFlow(input: SaveFlow, create: boolean): Promise<DirectoryFlow | { error: 'limit' | 'not_found' }>;
@@ -1130,23 +1147,25 @@ mountSource(app, async (c) => {
  * A large file goes from the browser straight to the space's own storage: these five steps are
  * the platform's, asked for here as the person who is signed in, and no byte of the file comes this way.
  */
-mountSourceUpload(app, {
-  path: '/api/source/upload/:step',
-  person: async (c) => {
-    const principal = await principalFor(c.env, c.req.raw);
-    if (!principal) return null;
-    const node = await nodeFor(c.req.raw, c.env);
-    const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
-    return { tenantId: node.tenantId, scopeId: node.scopeId, sessionId: principal, invoke: (operation, input) => scope.invoke(operation, input) };
-  },
-  // Not offered without the platform, nor while its switch is off: both read as `not_found`, which the browser
-  // says is not switched on yet (`source-upload-switch.ts`).
-  access: (c) => {
-    if (!c.env.CONTROL_PLANE_URL) throw substratError('not_found', 'Sending a file straight to your storage needs the hosted platform.');
-    return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, fetchImpl: switchAwareFetch() };
-  },
-  operations: DIRECT_UPLOAD_STEPS,
-});
+/** The person signed in on the page, in the space the request names. */
+const sourcePerson = async (c: Context<{ Bindings: Env }>) => {
+  const principal = await principalFor(c.env, c.req.raw);
+  if (!principal) return null;
+  const node = await nodeFor(c.req.raw, c.env);
+  const scope = await hostFor(c.env).getScope(principal, node.tenantId, node.scopeId);
+  return { tenantId: node.tenantId, scopeId: node.scopeId, sessionId: principal, invoke: <O,>(operation: string, input: unknown) => scope.invoke<O>(operation, input) };
+};
+/**
+ * How the storage is reached. Not offered without the platform, nor while its switch is off: both read as
+ * `not_found`, which the browser says is not switched on yet (`source-switch.ts`).
+ */
+const sourceAccess = (c: Context<{ Bindings: Env }>) => {
+  if (!c.env.CONTROL_PLANE_URL) throw substratError('not_found', 'Reaching your storage straight from the browser needs the hosted platform.');
+  return { controlPlaneUrl: c.env.CONTROL_PLANE_URL, fetchImpl: switchAwareFetch() };
+};
+mountSourceUpload(app, { path: '/api/source/upload/:step', person: sourcePerson, access: sourceAccess, operations: DIRECT_UPLOAD_STEPS });
+/** A file kept only at the space's storage: `302` to a link good for a minute, never to its bytes. */
+mountSourceItemOpen(app, { path: '/api/files/:entityId/open', person: sourcePerson, access: sourceAccess, operation: OPEN_FROM_SOURCE });
 /**
  * A person's inbox for their GitHub and Slack conversations (`message-routes.ts`). Reads go to it
  * with the generated client; these routes find it, make it, and connect accounts to it.
@@ -1622,6 +1641,8 @@ app.delete('/api/sites/:slug', async (c) => {
   return c.body(null, 204);
 });
 
+mountForgetCached(app);
+
 /** Who am I — the first call every client makes. */
 app.get('/api/me', async (c) => {
   const node = await nodeFor(c.req.raw, c.env);
@@ -1832,7 +1853,7 @@ app.post('/api/folders/:folderId/content', async (c) => {
   const outcome = await uploadToFolder(target, {
     folderId: c.req.param('folderId'), name, alsoIn,
     mime: c.req.header('content-type') ?? 'application/octet-stream',
-    body: () => readBounded(c.req.raw),
+    body: () => takeUpload(c.req.raw, () => isConnected(target.scope), c.req.query('size')),
     existing: c.req.query('create') === 'only' ? 'refuse' : 'version',
   });
   // In the app a refused send fails the request, as it always has; the file is uploaded all the same.
@@ -1869,21 +1890,32 @@ async function uploadTargetFor(c: Pick<Context, 'executionCtx'>, host: Cloudflar
  * Upload links (`drive_create-upload-link`): the token is the credential, and it is redeemed as
  * the login that made it, resolved to its principal in the space again now.
  */
-mountUploadLinks(app, async (c) => {
+const uploadLinkStore = (c: Context<{ Bindings: Env }>) => {
   const env = c.env;
   const base = baseNode(c.req.raw, env);
   const directory = identityDo(env, base);
   const host = hostFor(env);
   return {
-    peek: (hash) => directory.peekUploadLink(hash),
-    claim: (hash) => directory.claimUploadLink(hash),
-    targetFor: async (sub, scope) => {
+    directory,
+    targetFor: async (sub: string, scope: string) => {
       const parsed = scopeId.safeParse(scope);
       const bound = parsed.success ? await directory.resolvePrincipal(parsed.data, sub) : null;
       if (!bound || !parsed.success) return null;
       return uploadTargetFor(c, host, { tenantId: base.tenantId, scopeId: parsed.data }, principalId.parse(bound)).catch(() => null);
     },
     now: () => Date.now(),
+  };
+};
+mountUploadLinks(app, async (c) => {
+  const { directory, targetFor, now } = uploadLinkStore(c);
+  return { peek: (hash) => directory.peekUploadLink(hash), claim: (hash) => directory.claimUploadLink(hash), targetFor, now };
+});
+/** The same for a link to a folder, which takes many files (`drive_create-upload-folder-link`). */
+mountUploadFolderLinks(app, async (c) => {
+  const { directory, targetFor, now } = uploadLinkStore(c);
+  return {
+    peek: (hash) => directory.peekUploadFolderLink(hash), claim: (hash) => directory.claimUploadFolderLink(hash),
+    end: (hash) => directory.endUploadFolderLink(hash), targetFor, now,
   };
 });
 
@@ -2003,7 +2035,10 @@ mountWebdav(app, async (c, password, username) => {
         invoke: <T,>(operation: string, input: Record<string, unknown>) => site.scope.invoke<T>(operation, input),
         upload: async (fileId: string, name: string, mime: string, body: Uint8Array) =>
           (await (await attachments()).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id,
-        open: async (blobRef: string) => (await attachments()).open(blobRef),
+        open: async (blobRef: string) => {
+          const opened = await (await attachments()).openStream(blobRef);
+          return opened && { body: opened.body.stream as unknown as ReadableStream<Uint8Array>, contentType: opened.contentType };
+        },
         afterWrite: () => indexSoon(c, host, { tenantId: tenant, scopeId: scope },
           () => kickAutomation(host, { tenantId: tenant, scopeId: scope })),
       },
@@ -2055,6 +2090,7 @@ mountAssistantMcp<{ Bindings: Env }>(app, driveOperations, async (c, headers) =>
       return { store, read, afterWrite };
     },
     saveUploadLink: (link) => directory.createUploadLink(link),
+    saveUploadFolderLink: (link) => directory.createUploadFolderLink(link),
   }, sub, (method, path, body) => {
     // The caller's bearer and the router's assertion, never the cookie (`bearerOnly`), as JSON.
     const forwarded = new Headers(headers);

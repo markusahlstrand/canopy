@@ -280,8 +280,8 @@ it('keeps identities for the same connection and releases them for another', asy
 
 it('lets only a manager connect a space, and any member read what it is connected to', async () => {
   const w = await world();
-  expect(await w.human.invoke('drive/source-access')).toMatchObject({ source: null });
-  for (const operation of ['drive/source-access', 'drive/clear-source'] as const) await expect(w.member.invoke(operation), operation).rejects.toThrow();
+  expect(await w.human.invoke('drive/source-access', {})).toMatchObject({ source: null });
+  for (const operation of ['drive/source-access', 'drive/clear-source'] as const) await expect(w.member.invoke(operation, {}), operation).rejects.toThrow(/denied|forbidden|permission/i);
   await expect(w.member.invoke('drive/record-source', { provider: 'canopy.a3doc', connectionId: 'c', account: 'A', folder: '', canUpload: true })).rejects.toThrow();
   await w.connect();
   expect(await w.member.invoke('drive/get-source')).toMatchObject({ source: { account: 'ACME', folder: 'Facturas', canUpload: true } });

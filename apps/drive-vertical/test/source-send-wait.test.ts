@@ -95,11 +95,14 @@ async function world() {
   let forget = false;
   /** The next sweep fails after all of its work: what it landed stays, what it meant to remember is lost. */
   const forgetNextSweep = () => { forget = true; };
-  const sweep = () => call(async () => {
+  /** The platform's 15-minute call, which reads a3doc only when something is due. */
+  const poll = () => call(async () => {
     const result = await def.sweep!(ctx);
     if (forget) { forget = false; throw new Error('the call died'); }
     return result;
   });
+  /** A call that reads: asked for first, as Sync now asks, so a test of what a sync does needs no day to pass. */
+  const sweep = async () => { await human.invoke('drive/source-access', { read: true }); return poll(); };
 
   const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_type, entity_id, payload FROM _substrat_outbox WHERE type = 'a3doc.files-requested' ORDER BY id" })).rows
     .map(([id, entityType, entityId, payload]) => domainEvent.parse({ id, type: 'a3doc.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: owner, entity: { entityType, entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
@@ -237,7 +240,7 @@ async function world() {
     await human.invoke('drive/record-source', { provider: A3DOC_VERTICAL_PROVIDER, connectionId: conn, account: source.account, folder: source.folder, canUpload: true,
       uploadCustomerMark: ctx.scope.options.uploadCustomerMark });
   };
-  return { history, folder, freshness, personWrites, forgetNextSweep, loseNextFolderCheck, shown, a3, clock, platform, sweep, deliver, deliveryOf,
+  return { poll, history, folder, freshness, personWrites, forgetNextSweep, loseNextFolderCheck, shown, a3, clock, platform, sweep, deliver, deliveryOf,
     dispatch, requests, connect, connectAsOther, begin, signIn, changeAccount, upload, send, waiting, count, human, asConnection, kept };
 }
 
@@ -245,7 +248,7 @@ it('holds uploads while signed out, and sends each once by itself after the sign
   const w = await world();
   const queued = await w.upload('Before.pdf'); // asked for while signed in, not delivered yet
   w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   const asked = w.a3.calls.length;
   const later = await w.upload('While.pdf');
   await w.deliver(12);
@@ -388,7 +391,7 @@ it('reconciles an unanswered upload after two separate sign-in waits', async () 
 
   w.a3.token = null;
   w.a3.refresh = { errorCode: 4 };
-  await expect(w.sweep()).rejects.toThrow('Sign in again');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   await w.deliver();
   expect(await w.send(id)).toMatchObject({ state: 'waiting' });
 
@@ -531,7 +534,7 @@ it.each([['explicit', 'B00000001'], ['sampled', undefined]] as const)('requires 
   const sampled = w.a3.add([21], 'Sample', 'existing');
   sampled.CustomerId = 'B00000002';
   w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   await w.deliver();
   expect(await w.send(id)).toMatchObject({ state: 'waiting' });
 
@@ -560,7 +563,7 @@ it('releases waiting sends when the sampled customer matches the previous explic
   await w.upload('Same customer.pdf');
   w.a3.add([21], 'Sample', 'existing');
   w.a3.mfa = 2; w.a3.token = null;
-  await expect(w.sweep()).rejects.toThrow('MFA');
+  await expect(w.sweep()).resolves.toMatchObject({ landed: 0, more: false });
   await w.deliver();
   const reconnect = (body: Record<string, unknown>) => w.connect({ ...body, customerId: undefined });
   expect((await reconnect(await w.begin(reconnect))).status).toBe(200);
@@ -1095,4 +1098,109 @@ it('still fails the sweep when more files are refused than can be about the file
   await w.sweep();
   await w.sweep();
   await expect(w.sweep()).rejects.toThrow();
+});
+
+// ── the calls that read a3doc and the ones that do not ──
+
+it('reads for a file on its way, lands it, and then leaves a3doc alone', async () => {
+  const w = await world();
+  w.a3.add([20], 'Invoice', 'one');
+  await w.poll(); // never read before
+  w.a3.calls.length = 0;
+  await expect(w.poll()).resolves.toEqual({ landed: 0, more: false });
+  expect(w.a3.calls).toEqual([]);
+
+  const id = await w.upload('Sent.pdf', 'as sent');
+  await w.deliver();
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.count('ContainersTree')).toBe(1);
+  expect(await w.send(id)).toBeNull();
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toEqual([]);
+});
+
+it('reads again after a failed read though the send that made it due has since failed', async () => {
+  const w = await world();
+  await w.poll();
+  const id = await w.upload('Sent.pdf', 'as sent');
+  w.a3.lostAnswers.push((method) => method === 'ContainersTree');
+  await expect(w.poll()).rejects.toThrow('answer was lost');
+  // The platform's tries end in a failure a person must retry: nothing is on its way any more.
+  const [event] = await w.requests();
+  await w.asConnection.invoke('drive/source-write-journal', { key: `a3doc:failed:${id}`, value: { error: 'a3doc is down', eventId: event!.id } });
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.count('ContainersTree')).toBe(1);
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.a3.calls).toEqual([]);
+});
+
+it('reads in full at once after a sign-in, and sends what waited', async () => {
+  const w = await world();
+  w.a3.add([20], 'Invoice', 'one');
+  await w.poll();
+  w.a3.mfa = 2; w.a3.token = null;
+  const id = await w.upload('Held.pdf');
+  await w.deliver();
+  w.a3.calls.length = 0;
+  // The file waits, so each call asks for a read, and each ends before a3doc hears of it.
+  await w.poll(); await w.poll();
+  expect(w.a3.calls.filter((c) => c.method === 'ContainersTree')).toHaveLength(0);
+  const quiet = w.a3.calls.length;
+  await w.poll();
+  expect(w.a3.calls).toHaveLength(quiet);
+
+  await w.signIn();
+  await w.deliver();
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.count('ContainersTree')).toBe(1);
+  expect(await w.send(id)).toBeNull();
+});
+
+it('reads at once after a sign-in even with nothing waiting and a full read an hour old', async () => {
+  const w = await world();
+  await w.poll();
+  w.a3.calls.length = 0;
+  w.clock.now += 60 * 60_000;
+  await w.poll();
+  expect(w.a3.calls).toEqual([]);
+  await w.connect({});
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.count('ContainersTree')).toBe(1);
+});
+
+it('keeps calling a3doc while a renewal is pending, until it is a failure', async () => {
+  const w = await world();
+  w.a3.mfa = 2; w.a3.token = null;
+  await w.signIn();
+  await w.poll();
+  // One renewal works; a session ended again right after it waits out the pause.
+  w.a3.token = null;
+  await w.sweep();
+  w.a3.token = null;
+  await expect(w.sweep()).resolves.toEqual({ landed: 0, more: false });
+  w.clock.now += 2 * 60 * 60_000;
+  // The pause is over by now, so have another renewal just made, as the same user in another space would.
+  const { value } = await w.asConnection.invoke<{ value: { mark: string } }>('drive/source-write-journal', { key: 'a3doc:renewal' });
+  await w.asConnection.invoke('drive/source-write-journal', { key: 'a3doc:renewal', value: { mark: value.mark, dead: 'another', claim: 'other', at: new Date(w.clock.now).toISOString() } });
+  // Nobody asks again: the read is still owed.
+  await expect(w.poll()).rejects.toThrow('renews it again');
+});
+
+it('reads to send files left waiting with no sign-in asked for', async () => {
+  const w = await world();
+  await w.poll();
+  const id = await w.upload('Held.pdf');
+  const [event] = await w.requests();
+  await w.asConnection.invoke('drive/source-write-journal', { key: `a3doc:failed:${id}`, value: { error: 'waits', eventId: event!.id, waiting: true } });
+  expect(await w.waiting()).toBe(1);
+  w.a3.calls.length = 0;
+  await w.poll();
+  expect(w.count('ContainersTree')).toBe(1);
+  expect(await w.waiting()).toBe(0);
 });

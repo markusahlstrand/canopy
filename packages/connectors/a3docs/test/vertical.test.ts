@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { defineConnectors, runConnectorCall } from '@substrat-run/vertical-host/connectors';
 import { attachmentRecord, connectionId, domainEvent, scopeId, tenantId, type FileSourceChange } from '@substrat-run/contracts';
 import { ulid, type ScopedConnectionContext } from '@substrat-run/kernel';
-import { a3docConnectorDefinition, A3DOC_VERTICAL_PROVIDER } from '../src/vertical.js';
+import { a3docConnectorDefinition, a3docFolderChecks, A3DOC_VERTICAL_PROVIDER, PENDING_LIMIT_MS, PENDING_SINCE_KEY } from '../src/vertical.js';
 import { FakeA3doc, ADDRESS, COMPANY, USER, PASSWORD, CUSTOMER } from './fake-a3doc.js';
 
 function world() {
@@ -252,4 +252,84 @@ it('compares a document from the repeated hour before landing it, and reads it a
     expect(w.changes.at(-1)).toMatchObject({ change: 'content', replaces: meanwhile ? 'other-call' : held });
     expect(downloads() - before).toBe(meanwhile ? 2 : 1);
   }
+});
+
+const waits = { landed: 0, more: false };
+
+it('ends the sweep normally, without calling a3doc, while a person has to sign in, and reads in full after', async () => {
+  const w = world();
+  const doc = w.a3.add([21], 'Invoice', 'inside');
+  await w.bind('Facturas/Recibidas');
+  await w.def.sweep!(w.ctx);
+  w.a3.mfa = 2;
+  w.a3.token = null;
+  // The pass that finds out asks once; no later one reaches a3doc.
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
+  expect(w.journal.get('a3doc:sign-in')).toMatchObject({ needed: true, reason: 'mfa' });
+  const before = w.a3.calls.length;
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
+  const check = a3docFolderChecks({ addressProvider: ADDRESS, journalOperation: 'drive/source-write-journal' });
+  expect(await check(w.ctx, [''])).toMatchObject([{ path: '', complete: false, waiting: true, error: expect.stringContaining('Sign in again') }]);
+  expect(w.a3.calls).toHaveLength(before);
+
+  w.a3.remove(doc);
+  w.a3.mfa = 0;
+  await w.bind('Facturas/Recibidas');
+  await w.def.sweep!(w.ctx);
+  // Only a full read finds what is gone.
+  expect(w.changes.at(-1)).toMatchObject({ change: 'delete' });
+});
+
+it('still fails the sweep for anything a person’s sign-in would not fix', async () => {
+  const w = world();
+  await w.bind('Facturas/Recibidas');
+  w.a3.lostAnswers.push((method) => method === 'ContainersTree');
+  await expect(w.def.sweep!(w.ctx)).rejects.toThrow('answer was lost');
+});
+
+it('fails when the drive could not be told that a person is needed', async () => {
+  const w = world();
+  await w.bind('Facturas/Recibidas');
+  const invoke = w.ctx.invoke;
+  w.ctx.invoke = (async (operation: string, input?: { key?: string; value?: unknown }) => {
+    if (input?.key === 'a3doc:sign-in' && input.value !== undefined) throw new Error('journal down');
+    return invoke(operation, input);
+  }) as typeof invoke;
+  w.a3.mfa = 2;
+  w.a3.token = null;
+  await expect(w.def.sweep!(w.ctx)).rejects.toThrow('Sign in again');
+});
+
+it('waits quietly for a pending renewal, but not for ever', async () => {
+  const w = world();
+  w.a3.mfa = 2;
+  await w.bind('Facturas/Recibidas');
+  w.a3.completion = 'code';
+  w.ctx.scope.options = { ...w.ctx.scope.options, folder: 'Facturas/Recibidas', codeCompletion: 'code' };
+  w.ctx.scope.options = await w.def.bind!(w.ctx, w.ctx.scope.options);
+  // One renewal works; a session ended again right after it waits out the pause.
+  w.a3.token = null;
+  await w.def.sweep!(w.ctx);
+  w.a3.token = null;
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
+  expect(w.journal.get('a3doc:sign-in')).toBeFalsy();
+  w.journal.set(PENDING_SINCE_KEY, Date.now() - PENDING_LIMIT_MS);
+  await expect(w.def.sweep!(w.ctx)).rejects.toThrow('renews it again');
+});
+
+it('gives a pending renewal its whole limit again after another failure', async () => {
+  const w = world();
+  w.a3.mfa = 2;
+  await w.bind('Facturas/Recibidas');
+  w.a3.completion = 'code';
+  w.ctx.scope.options = { ...w.ctx.scope.options, folder: 'Facturas/Recibidas', codeCompletion: 'code' };
+  w.ctx.scope.options = await w.def.bind!(w.ctx, w.ctx.scope.options);
+  w.a3.token = null;
+  await w.def.sweep!(w.ctx);
+  w.a3.token = null;
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
+  w.journal.set(PENDING_SINCE_KEY, Date.now() - PENDING_LIMIT_MS);
+  w.a3.lostAnswers.push(method => method === 'ContainersTree');
+  await expect(w.def.sweep!(w.ctx)).rejects.toThrow('answer was lost');
+  await expect(w.def.sweep!(w.ctx)).resolves.toEqual(waits);
 });

@@ -33,10 +33,11 @@ import {
 } from '@canopy/scope-drive/spec/model';
 import { DECIDE_BATCH_LIMIT, flowSaveInput } from './flow-contract.js';
 import {
-  checkedUpload, decodeBase64, MAX_ALSO_IN, MAX_INLINE_UPLOAD_BYTES, mintUploadToken, UPLOAD_TYPES,
-  uploadPreflight, uploadResult, uploadToFolder, uploadTokenHash, uploadTypeOf, type UploadLink, type UploadTarget,
+  checkedUpload, decodeBase64, DEFAULT_FOLDER_LINK_FILES, isConnected, MAX_ALSO_IN, MAX_FOLDER_LINK_FILES, MAX_INLINE_UPLOAD_BYTES, mintUploadToken,
+  UPLOAD_LINK_HEADER, UPLOAD_TYPES, uploadFolderPreflight, uploadPreflight, uploadResult, uploadToFolder, uploadTokenHash, uploadTypeOf,
+  type UploadFolderLink, type UploadLink, type UploadTarget,
 } from './upload.js';
-import { MAX_UPLOAD_BYTES } from './upload-limit.js';
+import { inMb, largestThrough } from './upload-size.js';
 import { readDocumentText, readTextInput, saveDocumentText, saveTextInput } from './assistant-text.js';
 
 /** The argument every space-scoped drive tool takes. */
@@ -74,6 +75,8 @@ export interface AssistantAccess {
   uploadTarget(slug: string): Promise<UploadTarget | null>;
   /** Keep an upload link for the caller in a space (its token hashed); null unless a member. */
   saveUploadLink(slug: string, link: Omit<UploadLink, 'sub' | 'scopeId' | 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' } | null>;
+  /** The same for a link to a folder. */
+  saveUploadFolderLink(slug: string, link: Omit<UploadFolderLink, 'sub' | 'scopeId' | 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' } | null>;
   /** This install's origin, for the links it hands out. */
   origin: string;
 }
@@ -94,6 +97,7 @@ export interface AssistantDirectory {
   uploadsAs(principal: string, scopeId: string): Promise<Omit<UploadTarget, 'scope'>>;
   /** Keep an upload link (only its token's hash); the store's clock says when it expires. */
   saveUploadLink(link: Omit<UploadLink, 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' }>;
+  saveUploadFolderLink(link: Omit<UploadFolderLink, 'expiresAt'> & { tokenHash: string }): Promise<{ ok: true; expiresAt: number } | { error: 'limit' }>;
 }
 
 /**
@@ -154,6 +158,10 @@ export function assistantAccess(
     saveUploadLink: async (slug, link) => {
       const found = await memberBySlug(slug);
       return found ? directory.saveUploadLink({ ...link, sub, scopeId: found.scopeId }) : null;
+    },
+    saveUploadFolderLink: async (slug, link) => {
+      const found = await memberBySlug(slug);
+      return found ? directory.saveUploadFolderLink({ ...link, sub, scopeId: found.scopeId }) : null;
     },
     origin,
   };
@@ -224,6 +232,12 @@ const uploadFileInput = z.object({
   contentBase64: z.string().min(1).describe(`The file's bytes, base64. At most ${MAX_INLINE_UPLOAD_BYTES / 1024 / 1024} MB.`),
 });
 const uploadLinkInput = z.object(uploadPlace);
+const uploadFolderLinkInput = z.object({
+  space: uploadPlace.space,
+  folderId: z.string().min(1).max(64).describe('The folder the files go in or beneath: an id from drive_list-space-folders ("root" is the top level).'),
+  maxFiles: z.number().int().min(1).max(MAX_FOLDER_LINK_FILES).optional().describe(`How many files it takes (default ${DEFAULT_FOLDER_LINK_FILES}). Ask for as many as you will send.`),
+});
+const LINK_SIZES = `up to ${inMb(largestThrough(false))}, or ${inMb(largestThrough(true))} where the space sends its files on to a storage or source of its own`;
 
 const UPLOAD_RULES = [
   'Who: only someone who may add files to that folder (an owner or editor of the space); a viewer is refused.',
@@ -389,13 +403,25 @@ export const assistantOperations = {
   'drive/create-upload-link': {
     summary: 'Get a one-time link to upload a file',
     mcp: { description: [
-      `A link to upload one file (up to ${MAX_UPLOAD_BYTES / 1024 / 1024} MB) into a folder, under the name given here: PUT the raw bytes to it, e.g.`,
+      `A link to upload one file (${LINK_SIZES}) into a folder, under the name given here: PUT the raw bytes to it, e.g.`,
       '`curl -X PUT -H "content-type: application/pdf" --data-binary @invoice.pdf "<url>"`. It works once and for 10 minutes, and answers like drive_upload-file.',
-      'Use it whenever you (or a tool you can run) can read the file from disk.',
+      'Use it whenever you (or a tool you can run) can read the file from disk. For more than a few files, drive_create-upload-folder-link takes them all.',
       UPLOAD_RULES,
     ].join(' ') },
     input: uploadLinkInput,
     http: { method: 'POST', path: '/upload-links' },
+  },
+  'drive/create-upload-folder-link': {
+    summary: 'Get a link to upload many files into a folder',
+    mcp: { description: [
+      `A link to upload many files (each ${LINK_SIZES}) into a folder and the folders beneath it, for 2 hours. PUT each file to \`url\` + its path beneath the folder, each part percent-encoded, with the token in a header, e.g.`,
+      `\`curl -X PUT -H "${UPLOAD_LINK_HEADER}: <token>" -H "content-type: application/octet-stream" --data-binary @itv.pdf "<url>Yaris/ITV%202026.pdf"\`. Folders on the way are made where missing.`,
+      'Each answers like drive_upload-file, with `filesLeft`. At most 4 at a time. The token is a credential until it expires: keep it out of files and answers, and end it when done with a DELETE to `endUrl`.',
+      'Not for an a3doc space, where a document can\'t be deleted again: use drive_create-upload-link there.',
+      UPLOAD_RULES,
+    ].join(' ') },
+    input: uploadFolderLinkInput,
+    http: { method: 'POST', path: '/upload-folder-links' },
   },
 } as const satisfies Record<string, Declared>;
 
@@ -626,8 +652,24 @@ async function runAssistant(access: AssistantAccess, operation: AssistantOperati
       if ('error' in saved) throw new HTTPException(429, { message: 'You have too many unused upload links. Use or let some expire (10 minutes) first.' });
       const url = `${access.origin}/api/upload-links/${token}`;
       return {
-        url, method: 'PUT', contentType: mime, maxBytes: MAX_UPLOAD_BYTES, expiresAt: new Date(saved.expiresAt).toISOString(),
+        url, method: 'PUT', contentType: mime, maxBytes: largestThrough(await isConnected(target.scope)), expiresAt: new Date(saved.expiresAt).toISOString(),
         example: `curl -X PUT -H "content-type: ${mime}" --data-binary @"${name.replace(/["\\$`]/g, '')}" "${url}"`,
+      };
+    }
+    case 'drive/create-upload-folder-link': {
+      const { space, folderId, maxFiles } = parsed(uploadFolderLinkInput, input);
+      const target = await access.uploadTarget(space);
+      if (!target) throw notThere(space);
+      await uploadFolderPreflight(target.scope, folderId);
+      const token = mintUploadToken('canopy_upf_');
+      const filesLeft = maxFiles ?? DEFAULT_FOLDER_LINK_FILES;
+      const saved = await access.saveUploadFolderLink(space, { folderId, filesLeft, tokenHash: await uploadTokenHash(token) });
+      if (!saved) throw notThere(space);
+      if ('error' in saved) throw new HTTPException(429, { message: 'You have too many open folder links. End one with a DELETE to its endUrl, or let some expire (2 hours) first.' });
+      const endUrl = `${access.origin}/api/upload-folder`;
+      return {
+        url: `${endUrl}/`, method: 'PUT', header: UPLOAD_LINK_HEADER, token, filesLeft,
+        maxBytes: largestThrough(await isConnected(target.scope)), expiresAt: new Date(saved.expiresAt).toISOString(), endUrl,
       };
     }
   }

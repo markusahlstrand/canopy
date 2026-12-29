@@ -162,9 +162,18 @@ for (const [name, status, body, says] of [
     if (status === 404) await shot(page, 'large-upload-off');
   });
 
-test('a space that keeps its files in Canopy says how large a file may be', async ({ page }) => {
+test('a space that keeps its files in Canopy takes a large file itself, and says how large one may be', async ({ page }) => {
   const { world } = await open(page, null);
-  await choose(page, film());
-  await expect(uploads(page).getByRole('alert')).toContainText('up to 25 MB');
+  const sent: URL[] = [];
+  await page.route('**/api/folders/*/content?*', (r) => {
+    sent.push(new URL(r.request().url()));
+    return r.fulfill({ status: 201, json: { id: 'film', folder_id: 'docs', name: 'Summer film.mp4', updated_at: '2026-12-29T10:00:00Z' } });
+  });
+  await choose(page, film(), film('Long film.mp4', 96 * MiB));
+  await expect(uploads(page).getByRole('alert')).toContainText('up to 95 MB here. A space with its own storage takes larger ones.');
+  await expect(uploads(page).getByRole('status')).toHaveText('1 of 2 uploaded · 1 failed');
+  // Its size goes with it, so that it can be stored as it arrives.
+  expect(sent.map((url) => [url.searchParams.get('name'), url.searchParams.get('size')])).toEqual([['Summer film.mp4', String(40 * MiB)]]);
   expect(world.steps).toEqual([]);
+  await shot(page, 'large-upload-canopy');
 });

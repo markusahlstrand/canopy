@@ -77,6 +77,24 @@ export async function driveCheck(ctx: OperationContext, key: PermissionKey, enti
   return seen.allowed ? decision : { allowed: false, checked: key, node: seen.node };
 }
 
+/**
+ * May the caller be told of a folder that is gone (`drive/changes`). It can't be asked about where it
+ * was, so the event that took it away says which restricted folder it was in, if any (`removeFolders`),
+ * and only who may see into that one is told: of that event and of every earlier one about the folder.
+ * Otherwise a member would learn the id of a hidden folder, and how many went. One deleted before
+ * events said so is told, as before.
+ */
+export async function goneFolderSeen(ctx: OperationContext, folderId: string): Promise<{ allowed: boolean }> {
+  const last = ctx.sql.query<{ payload: string | null }>(
+    "SELECT payload FROM _substrat_outbox WHERE entity_type = 'folder' AND entity_id = ? AND type = 'drive.folder-moved' ORDER BY id DESC LIMIT 1",
+    [folderId],
+  )[0];
+  let restricted: unknown;
+  try { restricted = (JSON.parse(last?.payload ?? '{}') as { restricted?: unknown }).restricted; } catch { restricted = undefined; }
+  if (typeof restricted !== 'string') return { allowed: true };
+  return ctx.check(DRIVE_PERM.readRestricted, folderRef(restricted));
+}
+
 /** Whether the caller may read a live file, asked once per file per call. */
 export function fileReader(ctx: OperationContext): (fileId: string) => Promise<boolean> {
   const known = new Map<string, boolean>();
@@ -291,6 +309,7 @@ export const OPERATION_ACCESS = {
   'drive/abort-direct-upload': 'entity',
   'drive/record-version': 'entity',
   'drive/get-file': 'entity',
+  'drive/open-from-source': 'entity',
   'drive/rename-file': 'entity',
   'drive/rename-folder': 'entity',
   'drive/move-file': 'entity',
