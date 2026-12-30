@@ -18,11 +18,11 @@ export const FACT_STATUS = {
 
 /**
  * How a current value nobody confirmed is spelled (`src/agreement.ts`): accepted because several
- * documents agree. `undated`: most of them give no date, so it may no longer be current.
+ * documents agree. `undated`: fewer than three different document dates, so it may no longer be current.
  */
 export const AGREED_STATUS = {
   dated: 'accepted automatically: several documents agree; no person confirmed it',
-  undated: 'accepted automatically: several documents agree but most give no date, so it may be out of date; no person confirmed it',
+  undated: 'accepted automatically: several documents agree but fewer than three give different dates, so it may be out of date; no person confirmed it',
 } as const;
 
 const memorySource = z.object({

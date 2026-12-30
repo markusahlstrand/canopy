@@ -2224,7 +2224,9 @@ export const graphHandlers = {
     }
     for (const group of byVersion.values()) {
       if (group.length < 2) continue;
-      const ranked = [...group].sort((a, b) => RANK[a.status] - RANK[b.status] || a.ingest_time.localeCompare(b.ingest_time) || a.id.localeCompare(b.id));
+      // An automatic acceptance (`agreement.ts`) is no decision: it ranks as the suggestion it was, below a person's rejection.
+      const rank = (c: ClaimRow) => c.decided_by === AUTO_AGREED ? RANK.suggested : RANK[c.status];
+      const ranked = [...group].sort((a, b) => rank(a) - rank(b) || a.ingest_time.localeCompare(b.ingest_time) || a.id.localeCompare(b.id));
       const winner = ranked[0]!;
       for (const c of ranked.slice(1)) {
         if (c.predicate === 'worksFor' && winner.status === 'accepted') {

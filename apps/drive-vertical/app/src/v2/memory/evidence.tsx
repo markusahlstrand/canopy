@@ -118,5 +118,6 @@ export function agreedLabel(agreement: NonNullable<GraphClaim['agreement']>) {
   const n = agreement.documents;
   const from = `Accepted automatically from ${n} ${n === 1 ? 'document' : 'documents'}`;
   if (agreement.dated) return from;
-  return `${from} · Date unknown${agreement.newestDate ? `, newest dated ${dateLabel(agreement.newestDate)}` : ''}`;
+  // Fewer than three different dates: it may be old. Say what is known, never more.
+  return `${from} · ${agreement.newestDate ? `Date uncertain, newest dated ${dateLabel(agreement.newestDate)}` : 'Date unknown'}`;
 }

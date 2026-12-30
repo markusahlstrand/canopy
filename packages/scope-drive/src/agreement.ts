@@ -31,7 +31,7 @@
  */
 import type { HandlerInput, HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
-import { AGREEMENT_MISSES, normalizeValue, PREDICATES, predicateById, type AgreementPreview, type driveOperations, type ValueKind } from '../spec/model.js';
+import { AGREEMENT_MISSES, normalizeValue, PREDICATES, predicateById, projectCard, type AgreementPreview, type Card, type driveOperations, type ValueKind } from '../spec/model.js';
 import { driveCheck, fileReader, fileRef, filesOutside, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
@@ -90,6 +90,23 @@ export function textCache(ctx: OperationContext) {
   };
 }
 
+/** Another contact's card gives this exact phone or website: a person wrote it down for someone else. */
+function onAnotherCard(ctx: OperationContext, subjectId: string, predicate: string, value: string) {
+  const kind = predicate === 'telephone' ? 'telephone' : predicate === 'url' ? 'url' : null;
+  if (!kind) return false;
+  // A cheap narrowing first (a card may write a number with spaces, so only "has phones"); the comparison is of whole normalised values.
+  const needle = kind === 'telephone' ? '"phones"' : value.split('/')[0]!.toLowerCase();
+  for (const row of ctx.sql.query<{ card: string }>(
+    'SELECT card FROM drive_contacts WHERE deleted_at IS NULL AND id <> ? AND instr(lower(card), ?) > 0', [subjectId, needle])) {
+    let card: Card;
+    try { card = JSON.parse(row.card) as Card; } catch { continue; }
+    const shown = projectCard(card);
+    const values = kind === 'telephone' ? shown.phones.map((p) => p.number) : shown.urls.map((u) => u.uri);
+    if (values.some((v) => normalizeValue(kind, v)?.value === value)) return true;
+  }
+  return false;
+}
+
 export async function evaluate(ctx: OperationContext, subjectId: string, predicate: string, value: string,
   texts = textCache(ctx), away = restricted(ctx)): Promise<Verdict> {
   const open = filesOutside(away, 'c.file_id');
@@ -135,10 +152,7 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
         AND ${retained('c.')} AND ${open.sql}`, [predicate, value, subjectId, ...open.params]);
   for (const o of others) files.add(o.file_id);
   if (others.length) misses.add('otherSubject');
-  if (predicate === 'telephone' && ctx.sql.query(
-    'SELECT 1 FROM drive_contacts WHERE deleted_at IS NULL AND id <> ? AND instr(search_text, ?) > 0 LIMIT 1', [subjectId, value]).length) {
-    misses.add('otherSubject');
-  }
+  if (onAnotherCard(ctx, subjectId, predicate, value)) misses.add('otherSubject');
   // Whom it is about: an open identity question, an identifier kept for another holder, or a namesake.
   const unclear = ctx.sql.query<{ file_id: string }>(
     `SELECT DISTINCT c.file_id FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = ?
@@ -148,9 +162,13 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   if (unclear.length) misses.add('identityCheck');
   const entity = ctx.sql.query<{ type: string; name_key: string }>('SELECT type, name_key FROM graph_entities WHERE id = ?', [subjectId])[0];
   if (!entity || ctx.sql.query(
+    // Only a namesake an open file or a contact card gives: one known only from a restricted folder changes nothing here.
     `SELECT 1 FROM graph_entities e WHERE e.type = ? AND e.name_key = ? AND e.id <> ? AND e.merged_into IS NULL
-      AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id) LIMIT 1`,
-    [entity?.type ?? '', entity?.name_key ?? '', subjectId]).length) misses.add('sameName');
+      AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id)
+      AND (EXISTS (SELECT 1 FROM drive_contacts k WHERE k.id = e.id AND k.deleted_at IS NULL)
+        OR EXISTS (SELECT 1 FROM graph_claims c WHERE ((c.subject_type = 'entity' AND c.subject_id = e.id) OR c.object_entity_id = e.id)
+          AND c.status <> 'rejected' AND ${open.sql})) LIMIT 1`,
+    [entity?.type ?? '', entity?.name_key ?? '', subjectId, ...open.params]).length) misses.add('sameName');
 
   const blocked = [...misses].some((m) => m !== 'lowConfidence' && m !== 'quoteNotFound');
   if (!blocked && counting.length >= DATED_DOCUMENTS && verdict.dates >= DATED_DOCUMENTS) verdict.path = 'dated';
@@ -201,28 +219,36 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
   return accepted;
 }
 
+export type SettleScope = { files?: string[]; entities?: string[] } | 'all';
+
 /**
- * After something that may add or take away evidence: settle every fact these files state, or
- * every automatic acceptance (`all`). Off, only facts already accepted automatically are looked at.
+ * After something that may add or take away evidence: settle every phone and website fact of the
+ * subjects these files say anything about (their identity may have changed too) and of these
+ * entities, or every automatic acceptance (`all`). Off, only facts already accepted automatically
+ * are looked at, since nothing is accepted.
  */
-export async function settleAgreements(ctx: OperationContext, scope: { files: string[] } | 'all') {
+export async function settleAgreements(ctx: OperationContext, scope: SettleScope) {
   const enabled = agreementOn(ctx);
-  const pairs = scope === 'all'
-    ? ctx.sql.query<{ predicate: string; object_value: string }>(
-      'SELECT DISTINCT predicate, object_value FROM graph_claims WHERE decided_by = ? LIMIT 1000', [AUTO_AGREED])
-    : ctx.sql.query<{ predicate: string; object_value: string }>(
-      `SELECT DISTINCT c.predicate, c.object_value FROM graph_claims c WHERE c.file_id IN (SELECT value FROM json_each(?))
-        AND c.subject_type = 'entity' AND c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?))
-        ${enabled ? '' : `AND EXISTS (SELECT 1 FROM graph_claims a WHERE a.predicate = c.predicate AND a.object_value = c.object_value AND a.decided_by = '${AUTO_AGREED}')`}
-        LIMIT 1000`, [JSON.stringify(scope.files), AUTO]);
-  if (!pairs.length) return;
+  const agreedOnly = enabled ? '' : `AND EXISTS (SELECT 1 FROM graph_claims a WHERE a.subject_id = c.subject_id AND a.predicate = c.predicate
+    AND a.object_value = c.object_value AND a.decided_by = '${AUTO_AGREED}')`;
+  const groups = scope === 'all'
+    ? ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
+      'SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE decided_by = ?', [AUTO_AGREED])
+    : ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
+      `WITH touched(id) AS (
+          SELECT subject_id FROM graph_claims WHERE subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
+          UNION SELECT object_entity_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND file_id IN (SELECT value FROM json_each(?))
+          UNION SELECT value FROM json_each(?)),
+        valued(predicate, object_value) AS (
+          SELECT DISTINCT c.predicate, c.object_value FROM graph_claims c WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL
+            AND c.predicate IN (SELECT value FROM json_each(?)) AND c.subject_id IN (SELECT id FROM touched))
+        -- Every subject a touched value is said of: a new reading for one can contradict another.
+        SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c JOIN valued v
+          ON v.predicate = c.predicate AND v.object_value = c.object_value WHERE c.subject_type = 'entity' ${agreedOnly}`,
+      [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []), AUTO]);
+  if (!groups.length) return;
   const run = ulid(), texts = textCache(ctx), away = restricted(ctx);
-  for (const p of pairs) {
-    for (const { subject_id } of ctx.sql.query<{ subject_id: string }>(
-      "SELECT DISTINCT subject_id FROM graph_claims WHERE subject_type = 'entity' AND predicate = ? AND object_value = ?", [p.predicate, p.object_value])) {
-      await settle(ctx, subject_id, p.predicate, p.object_value, { enabled, run, texts, away });
-    }
-  }
+  for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away });
 }
 
 type Readable = (fileId: string) => Promise<boolean>;
@@ -245,6 +271,8 @@ export async function candidates(ctx: OperationContext, readable: Readable, writ
   next: for (const g of groups) {
     const verdict = await evaluate(ctx, g.subject_id, g.predicate, g.object_value, texts, away);
     if (verdict.decided || verdict.supporting < 2) continue;
+    // Already accepted from what counts; a further reading that does not count leaves nothing to do.
+    if (verdict.path && !verdict.counting.some((c) => c.status === 'suggested')) continue;
     for (const f of verdict.files) if (!await readable(f)) continue next;
     if (verdict.path) for (const c of verdict.counting) if (!await writable(c.file_id)) continue next;
     out.push({ subjectId: g.subject_id, predicate: g.predicate, value: g.object_value, verdict });
@@ -264,16 +292,20 @@ export async function applyWaiting(ctx: OperationContext, readable: Readable, wr
   return { applied, more: false };
 }
 
-/** Put every automatic acceptance back as a suggestion, up to `limit` facts per call. */
+/** Put automatic acceptances back as suggestions, up to `limit` facts per call. Answers how many facts. */
 export function revertAll(ctx: OperationContext, limit = AGREEMENT_BATCH) {
   const run = ulid();
-  const rows = ctx.sql.query<{ id: string }>('SELECT id FROM graph_claims WHERE status = ? AND decided_by = ? ORDER BY id LIMIT ?',
-    ['accepted', AUTO_AGREED, limit * 10 + 1]);
-  for (const r of rows.slice(0, limit * 10)) {
-    ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.id]);
-    log(ctx, run, r.id, 'withdrawn');
+  const facts = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
+    `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE status = 'accepted' AND decided_by = ?
+      ORDER BY subject_id, predicate, object_value LIMIT ?`, [AUTO_AGREED, limit + 1]);
+  for (const f of facts.slice(0, limit)) {
+    for (const r of ctx.sql.query<{ id: string }>(`SELECT id FROM graph_claims WHERE subject_id = ? AND predicate = ? AND object_value = ?
+      AND status = 'accepted' AND decided_by = ?`, [f.subject_id, f.predicate, f.object_value, AUTO_AGREED])) {
+      ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.id]);
+      log(ctx, run, r.id, 'withdrawn');
+    }
   }
-  return { withdrawn: Math.min(rows.length, limit * 10), more: rows.length > limit * 10 };
+  return { withdrawn: Math.min(facts.length, limit), more: facts.length > limit };
 }
 
 /**
@@ -287,14 +319,16 @@ export async function agreementOf(ctx: OperationContext, row: Pick<ClaimRow, 'su
       WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND c.object_value = ?
         AND c.status = 'accepted' AND c.decided_by = ? AND f.state = 'live' AND f.current_version_id = c.version_id`,
     [row.subject_id, row.predicate, row.object_value, AUTO_AGREED]);
-  const files = new Set<string>();
+  const files = new Set<string>(), dates = new Set<string>();
   let newest: string | null = null;
+  // Of what this reader can open only: a date from a document they cannot open is not theirs to see.
   for (const r of rows) {
     if (files.has(r.file_id) || !await readable(r.file_id)) continue;
     files.add(r.file_id);
+    if (r.valid_time) dates.add(r.valid_time);
     if (r.valid_time && (!newest || r.valid_time > newest)) newest = r.valid_time;
   }
-  const dated = new Set(rows.flatMap((r) => (r.valid_time ? [r.valid_time] : []))).size >= DATED_DOCUMENTS;
+  const dated = dates.size >= DATED_DOCUMENTS;
   return { documents: files.size, dated, newestDate: newest };
 }
 

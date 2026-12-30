@@ -202,6 +202,17 @@ describe('the rule', () => {
     expect((await w.preview()).nearMisses.byReason).toEqual([{ reason: 'otherSubject', count: 1 }]);
   });
 
+  it('never accepts a phone or website another contact card gives, however it is written there', async () => {
+    const w = await world();
+    await on(w);
+    await w.human.invoke('drive/create-contact', { kind: 'org', organization: 'Calm Harbour Hotel',
+      phones: [{ number: '+34 600 111 222' }], urls: [{ uri: 'https://QuietOak.example/' }] });
+    for (let i = 0; i < 3; i++) await w.doc();
+    for (let i = 0; i < 3; i++) await w.doc({ name: 'Quiet Oak Studio', predicate: 'url', value: 'https://quietoak.example', quote: 'quietoak.example' });
+    expect([...w.statuses(), ...w.statuses('url')]).not.toContain('accepted');
+    expect((await w.preview()).nearMisses.byReason).toEqual([{ reason: 'otherSubject', count: 2 }]);
+  });
+
   it('never accepts while whom it is about is open', async () => {
     const w = await world();
     await on(w);
@@ -245,7 +256,7 @@ describe('restricted folders and readers', () => {
     const hidden = w.claims().filter((c) => c.status !== 'accepted');
     expect(hidden).toHaveLength(2);
     const sharedFile = w.claims()[0]!.file_id;
-    expect((await w.fileGraph(sharedFile, w.reader)).find((c) => c.predicate === 'telephone')!.agreement).toMatchObject({ documents: 1 });
+    expect((await w.fileGraph(sharedFile, w.reader)).find((c) => c.predicate === 'telephone')!.agreement).toMatchObject({ documents: 1, dated: false });
     expect((await w.fileGraph(sharedFile)).find((c) => c.predicate === 'telephone')!.agreement).toMatchObject({ documents: 3, dated: true });
   });
 
@@ -344,7 +355,7 @@ describe('the preview', () => {
     ].sort());
     expect(w.statuses()).not.toContain('accepted');
     expect(await on(w)).toBe(3);
-    expect((await w.preview()).acceptedNow).toBe(3);
+    expect(await w.preview()).toMatchObject({ acceptedNow: 3, wouldAccept: { total: 0 } });
     expect(w.claims('telephone').filter((c) => c.status === 'accepted')).toHaveLength(8);
   });
 
@@ -355,7 +366,7 @@ describe('the preview', () => {
     await w.human.invoke('drive/set-agreement', { enabled: false });
     expect(w.statuses()).toEqual(Array(3).fill('accepted'));
     const r = await w.human.invoke<{ withdrawn: number }>('drive/set-agreement', { enabled: false, revert: true });
-    expect(r.withdrawn).toBe(3);
+    expect(r.withdrawn).toBe(1);
     expect(w.statuses()).toEqual(Array(3).fill('suggested'));
     expect((w.db().prepare('SELECT COUNT(*) AS n FROM graph_agreement_log').get() as { n: number }).n).toBe(6);
   });

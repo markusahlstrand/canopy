@@ -45,17 +45,26 @@ export function Agreement({ space }: { space: Space }) {
   const { run, busy, status } = useWrite(space);
   const [said, say] = useState('');
   const p = preview.data;
-  const change = (enabled: boolean, revert = false) =>
-    void run({ enabled, revert }, async (client) => {
-      let applied = 0, withdrawn = 0;
-      for (let i = 0; i < 50; i++) {
+  // One write per batch, each its own request (and so its own idempotency key), until the space says it is done.
+  const change = async (enabled: boolean, revert = false) => {
+    let applied = 0, withdrawn = 0, more = true;
+    for (let batch = 0; more; batch++) {
+      let answered = false;
+      await run({ enabled, revert, batch }, async (client) => {
         const r = await client.setAgreement({ enabled, ...(revert ? { revert } : {}) });
         applied += r.applied;
         withdrawn += r.withdrawn;
-        if (!r.more) break;
+        more = r.more;
+        answered = true;
+      });
+      if (!answered) {
+        say(`Stopped after ${facts(enabled ? applied : withdrawn)}. Try again to go on.`);
+        return;
       }
-      say(enabled ? `On. Accepted ${facts(applied)}.` : revert ? `Off. ${facts(withdrawn)} made suggestions again.` : 'Off. Nothing already accepted was changed.');
-    });
+      if (more) say(enabled ? `Accepted ${facts(applied)} so far…` : `${facts(withdrawn)} made suggestions again so far…`);
+    }
+    say(enabled ? `On. Accepted ${facts(applied)}.` : revert ? `Off. ${facts(withdrawn)} made suggestions again.` : 'Off. Nothing already accepted was changed.');
+  };
   return (
     <section aria-labelledby="space-agreement" className="panel space-agreement">
       <h3 id="space-agreement">Accept facts documents agree on</h3>
@@ -75,7 +84,7 @@ export function Agreement({ space }: { space: Space }) {
           <h4>{p.enabled ? 'Waiting that it would still accept' : 'What turning it on would accept now'}</h4>
           <p>
             <strong>{facts(p.wouldAccept.total)}</strong> of the suggestions you may decide: {p.wouldAccept.dated} from 3 documents with
-            different dates, {p.wouldAccept.many} from 5 documents (marked “Date unknown”, may be old).
+            different dates, {p.wouldAccept.many} from 5 documents (marked “Date unknown” or “Date uncertain”: may be old).
           </p>
           {p.wouldAccept.byPredicate.length > 0 && (
             <table className="agreement-counts">
@@ -103,17 +112,17 @@ export function Agreement({ space }: { space: Space }) {
           {p.canChange ? (
             <div className="actions">
               {!p.enabled && (
-                <wa-button variant="brand" size="small" disabled={busy} onClick={() => change(true)}>
+                <wa-button variant="brand" size="small" disabled={busy} onClick={() => void change(true)}>
                   Turn on and accept {facts(p.wouldAccept.total)}
                 </wa-button>
               )}
               {p.enabled && (
-                <>
-                  <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => change(false)}>Turn off</wa-button>
-                  <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => change(false, true)}>
-                    Turn off and make them suggestions again
-                  </wa-button>
-                </>
+                <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => void change(false)}>Turn off</wa-button>
+              )}
+              {(p.enabled || p.acceptedNow > 0) && (
+                <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => void change(false, true)}>
+                  {p.enabled ? 'Turn off and make them suggestions again' : 'Make them all suggestions again'}
+                </wa-button>
               )}
             </div>
           ) : (

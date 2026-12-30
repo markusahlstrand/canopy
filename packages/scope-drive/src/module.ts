@@ -15,7 +15,7 @@ import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
-import { agreementHandlers, settleAgreements } from './agreement.js';
+import { agreementHandlers, settleAgreements, type SettleScope } from './agreement.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { contactHandlers } from './contacts.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -2166,12 +2166,19 @@ const operations = {
  * again: those a file states, or (`all`) every one accepted that way. A connected source's own
  * changes land through `land-source-change` and folder refreshes, so they are covered too.
  */
-type Scope = (input: { fileId?: string; sourceFiles?: string[] }) => { files: string[] } | 'all';
+type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[] }) => SettleScope;
 const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles ?? [])] });
+// The entities and what they state, before and after: a removal, its undo, or a merge.
+const byEntity: Scope = (input) => ({ entities: [input.entityId!, ...(input.mergeIds ?? [])] });
 const everything: Scope = () => 'all';
+// A correction, or moving identifiers between files and to another entity.
+const byEdit = ((input: { fileId: string; edit: { sources?: { fileId: string }[]; destination?: string } }) => ({
+  files: [input.fileId, ...(input.edit.sources?.map((x) => x.fileId) ?? [])],
+  entities: input.edit.destination ? [input.edit.destination] : [],
+})) as unknown as Scope;
 const settles: [keyof typeof operations, Scope][] = [
-  ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', everything],
-  ['drive/merge-graph-entities', everything], ['drive/remove-graph-entity', everything],
+  ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', byEdit],
+  ['drive/merge-graph-entities', byEntity], ['drive/remove-graph-entity', byEntity],
   ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
   ['drive/record-version', byFile], ['drive/restore-version', byFile],
   ['drive/move-folder', everything], ['drive/delete-folder', everything],
