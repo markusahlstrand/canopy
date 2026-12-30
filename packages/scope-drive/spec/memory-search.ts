@@ -16,6 +16,15 @@ export const FACT_STATUS = {
   earlier: 'earlier: no longer current',
 } as const;
 
+/**
+ * How a current value nobody confirmed is spelled (`src/agreement.ts`): accepted because several
+ * documents agree. `undated`: most of them give no date, so it may no longer be current.
+ */
+export const AGREED_STATUS = {
+  dated: 'accepted automatically: several documents agree; no person confirmed it',
+  undated: 'accepted automatically: several documents agree but most give no date, so it may be out of date; no person confirmed it',
+} as const;
+
 const memorySource = z.object({
   fileId: z.string(), name: z.string(),
   /** The date of the document itself; null when it is not known. */
@@ -24,8 +33,8 @@ const memorySource = z.object({
   recordedAt: z.string(),
 });
 
-const memoryFact = <S extends string>(status: S) => z.object({
-  status: z.literal(status),
+const memoryFact = <S extends readonly [string, ...string[]]>(...status: S) => z.object({
+  status: z.enum(status),
   predicate: z.string(),
   value: z.string().optional(),
   /** Instead of `value`, for a personal identification number. */
@@ -48,7 +57,7 @@ export const memoryMatch = z.object({
   id: z.string(), type: z.enum(ENTITY_TYPES), name: z.string(),
   /** The other name it was found by, when it was merged from an entity of that name. */
   foundAs: z.string().optional(),
-  accepted: z.array(memoryFact(FACT_STATUS.accepted)),
+  accepted: z.array(memoryFact(FACT_STATUS.accepted, AGREED_STATUS.dated, AGREED_STATUS.undated)),
   suggested: z.array(memoryFact(FACT_STATUS.suggested)),
   earlier: z.array(memoryFact(FACT_STATUS.earlier)),
   /** There are more facts than listed here. */

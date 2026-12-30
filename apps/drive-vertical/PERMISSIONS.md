@@ -114,6 +114,7 @@ shapes.
 | `drive/add-message-source` | `drive:read-messages` | the scope | `@canopy/scope-drive` |
 | `drive/add-task-note` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/advance-connects` | `drive:manage` | the scope | `@canopy/scope-drive` |
+| `drive/agreement-preview` | `drive:write` | the scope | `@canopy/scope-drive` |
 | `drive/answer-connect-code` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/answer-source-change` | `drive:write` | one `folder`, resolved in the handler: the file or folder the change is about; a retry is checked like the change itself | `@canopy/scope-drive` |
 | `drive/archive-space` | `drive:manage` | the scope | `@canopy/scope-drive` |
@@ -241,6 +242,7 @@ shapes.
 | `drive/search-messages` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |
 | `drive/send-s3-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/send-source-file` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
+| `drive/set-agreement` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/set-file-category` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/set-file-name` | `drive:write` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/set-relevance-weight` | `drive:read-messages` | one `message_source`, resolved in the handler: sources the caller connected | `@canopy/scope-drive` |

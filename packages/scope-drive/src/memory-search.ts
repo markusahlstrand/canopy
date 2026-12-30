@@ -11,6 +11,7 @@
  *    all the documents of the ones merged into it, so a name one of them brought along could
  *    otherwise be confirmed by someone who cannot open the document it came from.
  */
+import { AUTO_AGREED, DATED_DOCUMENTS } from './agreement.js';
 import { substratError, type HandlerInput, type HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { addressBook } from './address-book.js';
@@ -19,12 +20,14 @@ import { driveCheck, hiddenFolders } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
-  allowsAliases, FACT_STATUS, foldLetters, meaningKey, LETTERS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
+  AGREED_STATUS, allowsAliases, FACT_STATUS, foldLetters, meaningKey, LETTERS, MEMORY_SEARCH_LIMIT, nameKey, normalizeValue, personalNumber, PREDICATES, WITHHELD,
   type driveOperations, type MemoryMatch, type ValueKind,
 } from '../spec/model.js';
 
 type Op = (typeof driveOperations)['drive/find-in-memory'];
 type Standing = keyof typeof FACT_STATUS;
+type Spelled = { accepted: (typeof FACT_STATUS)['accepted'] | (typeof AGREED_STATUS)[keyof typeof AGREED_STATUS];
+  suggested: (typeof FACT_STATUS)['suggested']; earlier: (typeof FACT_STATUS)['earlier'] };
 type Readable = (fileId: string) => Promise<boolean>;
 
 // `name_key` keeps the letters Unicode does not take apart (`LETTERS`), so the search folds them on both sides.
@@ -101,7 +104,9 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
 }) {
   // `direct`: when the shown value came from a reading given directly, not one bound to the fact.
   type Fact = { predicate: string; value?: string; withheld?: string; entityId?: string; employer?: string; sources: Sourced[]; direct?: ClaimRow;
-    alsoWrittenAs?: string[]; wordings?: { key: string; employer: string | null } };
+    alsoWrittenAs?: string[]; wordings?: { key: string; employer: string | null };
+    /** Every accepted reading of it was accepted because documents agree, none by a person (`agreement.ts`). */
+    automatic?: boolean; dates?: Set<string> };
   const facts = { accepted: new Map<string, Fact>(), suggested: new Map<string, Fact>(), earlier: new Map<string, Fact>() };
   const nameOf = async (id: string) => {
     const row = ctx.sql.query<EntityRow>('SELECT * FROM graph_entities WHERE id = ?', [id])[0];
@@ -137,16 +142,20 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
     const id = JSON.stringify([c.predicate, key, employer]);
     const source: Sourced = { fileId: c.file_id, name: c.file_name, documentDate: c.valid_time, recordedAt: c.ingest_time };
     const fact = facts[standing].get(id);
+    const automatic = standing === 'accepted' && c.decided_by === AUTO_AGREED;
     // A fact shows the wording of its newest direct reading the reader can open. Until there is one it
     // shows a bound reading's own wording: the stored fact text may come from a document this reader cannot open.
     const direct = c.meaning_key ? undefined : c;
     if (fact) {
       fact.sources.push(source);
+      if (standing === 'accepted') fact.automatic = fact.automatic && automatic;
+      if (automatic && c.valid_time) fact.dates?.add(c.valid_time);
       if (direct && (!fact.direct || newerReading(direct, fact.direct) < 0)) Object.assign(fact, shown, { direct });
     } else {
       const company = employer && await nameOf(employer);
       facts[standing].set(id, { predicate: c.predicate, ...shown, ...(company ? { employer: company } : {}), sources: [source], ...(direct ? { direct } : {}),
-        ...(allowsAliases(c.predicate) && !c.object_entity_id ? { wordings: { key, employer: employer ?? null } } : {}) });
+        ...(allowsAliases(c.predicate) && !c.object_entity_id ? { wordings: { key, employer: employer ?? null } } : {}),
+        ...(standing === 'accepted' ? { automatic, dates: new Set(automatic && c.valid_time ? [c.valid_time] : []) } : {}) });
     }
   }
   // A value that holds now is not also history, or an open question.
@@ -173,8 +182,10 @@ async function factsOf(ctx: OperationContext, entity: EntityRow, at: {
     const all = [...facts[standing].values()].map((fact) => {
       const byFile = new Map<string, Sourced>();
       for (const s of fact.sources.sort(newestFirst)) if (!byFile.has(s.fileId)) byFile.set(s.fileId, s);
-      const { sources: _all, direct: _direct, wordings: _wordings, ...rest } = fact;
-      return { status: FACT_STATUS[standing], ...rest, sources: [...byFile.values()].slice(0, MOST_SOURCES), documents: byFile.size };
+      const { sources: _all, direct: _direct, wordings: _wordings, automatic, dates, ...rest } = fact;
+      // Never told as a person's confirmation; undated when the documents the reader opens give fewer than three dates.
+      const status = (automatic ? AGREED_STATUS[(dates?.size ?? 0) >= DATED_DOCUMENTS ? 'dated' : 'undated'] : FACT_STATUS[standing]) as Spelled[S];
+      return { status, ...rest, sources: [...byFile.values()].slice(0, MOST_SOURCES), documents: byFile.size };
     }).sort((a, b) => (ORDER.get(a.predicate) ?? 0) - (ORDER.get(b.predicate) ?? 0) || newestFirst(a.sources[0]!, b.sources[0]!));
     if (all.length > MOST[standing]) more = true;
     return all.slice(0, MOST[standing]);

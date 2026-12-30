@@ -1,0 +1,128 @@
+import { useState } from 'react';
+import { predicateById, type AgreementPreview } from '@canopy/scope-drive/spec/model';
+import { reads, useRead, type Space } from '../data';
+import { useWrite } from '../documents/write';
+import { dateLabel } from '../memory/evidence';
+import { Loading, ReadError } from '../ui';
+
+const WHY: Record<AgreementPreview['nearMisses']['byReason'][number]['reason'], string> = {
+  fewDocuments: 'Not enough documents: it needs 3 with 3 different dates, or 5',
+  lowConfidence: 'Read with too little certainty in some documents',
+  quoteNotFound: 'The quoted words were not found in some documents',
+  rejected: 'Someone rejected it',
+  reopened: 'Someone made it a suggestion again',
+  otherSubject: 'The same value belongs to someone else too',
+  identityCheck: 'Who it is about still needs checking',
+  sameName: 'Another person or company has the same name',
+};
+const field = (predicate: string) => (predicate === 'telephone' ? 'Phone' : predicate === 'url' ? 'Website' : (predicateById(predicate)?.label ?? predicate));
+const facts = (n: number) => `${n} ${n === 1 ? 'fact' : 'facts'}`;
+
+function Example({ e }: { e: AgreementPreview['examples'][number] }) {
+  return (
+    <li>
+      <strong>{e.subject}</strong> · {field(e.predicate)} · {e.value}
+      {e.path === 'many' && <small> · Date unknown</small>}
+      <ul className="agreement-documents">
+        {e.documents.map((d) => (
+          <li key={d.fileId} className={d.counts ? '' : 'muted'}>
+            {d.name} · {d.date ? dateLabel(d.date) : 'no date'}
+            {!d.counts && ' · does not count'}
+          </li>
+        ))}
+      </ul>
+      {!e.path && <small>{e.misses.map((m) => WHY[m]).join(' · ')}</small>}
+    </li>
+  );
+}
+
+/**
+ * Accepting phone numbers and websites that several documents agree on. Shows what turning it on
+ * would accept, over every waiting suggestion the reader may decide, before anything changes.
+ */
+export function Agreement({ space }: { space: Space }) {
+  const preview = useRead(space, reads.agreementPreview({}));
+  const { run, busy, status } = useWrite(space);
+  const [said, say] = useState('');
+  const p = preview.data;
+  const change = (enabled: boolean, revert = false) =>
+    void run({ enabled, revert }, async (client) => {
+      let applied = 0, withdrawn = 0;
+      for (let i = 0; i < 50; i++) {
+        const r = await client.setAgreement({ enabled, ...(revert ? { revert } : {}) });
+        applied += r.applied;
+        withdrawn += r.withdrawn;
+        if (!r.more) break;
+      }
+      say(enabled ? `On. Accepted ${facts(applied)}.` : revert ? `Off. ${facts(withdrawn)} made suggestions again.` : 'Off. Nothing already accepted was changed.');
+    });
+  return (
+    <section aria-labelledby="space-agreement" className="panel space-agreement">
+      <h3 id="space-agreement">Accept facts documents agree on</h3>
+      <p className="muted">
+        Phone numbers and websites only. A suggestion is accepted without a person when 3 documents with 3 different dates, or 5
+        documents, give the same value for the same person or company, and nothing speaks against it. Bank accounts, tax numbers,
+        emails and addresses always wait for a person. Each one can be made a suggestion again.
+      </p>
+      <ReadError name="Preview" space={space} error={preview.error} />
+      {!p && !preview.error && <Loading />}
+      {p && (
+        <>
+          <p>
+            <strong>{p.enabled ? 'On' : 'Off'}</strong>
+            {p.acceptedNow > 0 && ` · ${facts(p.acceptedNow)} accepted this way so far`}
+          </p>
+          <h4>{p.enabled ? 'Waiting that it would still accept' : 'What turning it on would accept now'}</h4>
+          <p>
+            <strong>{facts(p.wouldAccept.total)}</strong> of the suggestions you may decide: {p.wouldAccept.dated} from 3 documents with
+            different dates, {p.wouldAccept.many} from 5 documents (marked “Date unknown”, may be old).
+          </p>
+          {p.wouldAccept.byPredicate.length > 0 && (
+            <table className="agreement-counts">
+              <thead><tr><th>Kind</th><th>3 dated</th><th>5 documents</th></tr></thead>
+              <tbody>
+                {p.wouldAccept.byPredicate.map((r) => (
+                  <tr key={r.predicate}><td>{field(r.predicate)}</td><td>{r.dated}</td><td>{r.many}</td></tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {p.examples.length > 0 && (
+            <details>
+              <summary>Examples</summary>
+              <ul className="agreement-examples">{p.examples.map((e) => <Example key={e.subjectId + e.predicate + e.value} e={e} />)}</ul>
+            </details>
+          )}
+          {p.nearMisses.total > 0 && (
+            <details>
+              <summary>{facts(p.nearMisses.total)} given by 2 or more documents that it would not accept</summary>
+              <ul>{p.nearMisses.byReason.map((r) => <li key={r.reason}>{WHY[r.reason]}: {r.count}</li>)}</ul>
+              <ul className="agreement-examples">{p.nearMissExamples.map((e) => <Example key={e.subjectId + e.predicate + e.value} e={e} />)}</ul>
+            </details>
+          )}
+          {p.canChange ? (
+            <div className="actions">
+              {!p.enabled && (
+                <wa-button variant="brand" size="small" disabled={busy} onClick={() => change(true)}>
+                  Turn on and accept {facts(p.wouldAccept.total)}
+                </wa-button>
+              )}
+              {p.enabled && (
+                <>
+                  <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => change(false)}>Turn off</wa-button>
+                  <wa-button size="small" appearance="outlined" disabled={busy} onClick={() => change(false, true)}>
+                    Turn off and make them suggestions again
+                  </wa-button>
+                </>
+              )}
+            </div>
+          ) : (
+            <p className="muted">Only someone who manages this space can turn it on.</p>
+          )}
+          <p role="status">{busy ? 'Working…' : said}</p>
+          {status}
+        </>
+      )}
+    </section>
+  );
+}

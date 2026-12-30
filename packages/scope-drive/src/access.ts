@@ -366,6 +366,9 @@ export const OPERATION_ACCESS = {
   'drive/file-tasks': 'entity',
   'drive/task-activity': 'derived',
   'drive/update-task-settings': 'space',
+  // Over every waiting suggestion, but each fact only when the caller reads every file it rests on.
+  'drive/agreement-preview': 'derived',
+  'drive/set-agreement': 'space',
   'drive/create-task': 'derived',
   'drive/update-task': 'derived',
   'drive/delete-task': 'derived',

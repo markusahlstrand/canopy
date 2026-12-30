@@ -1,0 +1,399 @@
+/**
+ * Accepting a Memory fact without a person, when documents agree on it (owner decision,
+ * 2026-12-30; `documentation/design-relationship-intelligence.md`, "Promotion policy").
+ *
+ * A suggestion is accepted automatically only when ALL of this holds for one subject, predicate
+ * and value. Everything here is a rule, never a model's judgement:
+ *
+ *  - The predicate is marked `autoAccept` in the vocabulary (a phone number or a website).
+ *  - Enough different documents state it, each in its current version, with an extraction
+ *    confidence of at least 0.90 and a quote that really is in the document's text: three with
+ *    three different document dates (`dated`), or five whatever their dates (`many`). Versions of
+ *    one file are one document (only the current version counts) and copies with the same text
+ *    count once.
+ *  - Nothing contradicts it: no person rejected or reopened it for this subject, and it is not
+ *    held by, or suggested for, another subject (a document's claim, or another contact's card).
+ *    Values like these may coexist on one subject, so another value of the same subject is no
+ *    contradiction; the same value on two subjects is, since one of them is then probably wrong.
+ *  - It is clear whom it is about: no open identity check (`check:name`) or identifier kept for
+ *    another holder (`auto:holder`) on the subject, and no other entity of the same kind with the
+ *    same name.
+ *  - No person has accepted it already: then it is a person's fact and needs nothing from here.
+ *
+ * Only files outside every restricted folder count, block or are accepted (#514, #571): a hidden
+ * file never changes what is worked out for an open one, so an automatic acceptance, its count and
+ * its label are made only of what any reader of the space could be shown.
+ *
+ * It is OFF until someone who manages the space turns it on (`graph_agreement_settings`). Off, it
+ * accepts nothing; it still withdraws an automatic acceptance whose evidence went away, since that
+ * only ever returns a fact to a suggestion. Turning it on applies it to what already waits, in
+ * bounded batches; every acceptance and withdrawal is logged (`graph_agreement_log`).
+ */
+import type { HandlerInput, HandlerOutput } from '@substrat-run/contracts';
+import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
+import { AGREEMENT_MISSES, normalizeValue, PREDICATES, predicateById, type AgreementPreview, type driveOperations, type ValueKind } from '../spec/model.js';
+import { driveCheck, fileReader, fileRef, filesOutside, type HiddenFolder } from './access.js';
+import { entityNames } from './entity-names.js';
+import { DRIVE_PERM } from './manifest.js';
+import { sha256 } from './digest.js';
+import { retained, type ClaimRow } from './graph.js';
+
+export const AUTO_AGREED = 'auto:agreed';
+export const MIN_CONFIDENCE = 0.9;
+export const DATED_DOCUMENTS = 3;
+export const ANY_DOCUMENTS = 5;
+/** How many facts one call of turning it on accepts. The caller repeats while `more`. */
+export const AGREEMENT_BATCH = 100;
+
+const AUTO = JSON.stringify(PREDICATES.filter((p) => p.autoAccept).map((p) => p.id));
+
+/** Why a fact several documents give was not accepted. */
+export type Miss = 'fewDocuments' | 'lowConfidence' | 'quoteNotFound' | 'rejected' | 'reopened' | 'otherSubject' | 'identityCheck' | 'sameName';
+type Row = ClaimRow & { file_state: string; head: string | null; blob_ref: string | null };
+export type Verdict = {
+  /** How it qualifies, or null when it does not. */
+  path: 'dated' | 'many' | null;
+  /** One claim per document that counts. */
+  counting: ClaimRow[];
+  /** Documents that state it in their current version, before the confidence and quote checks. */
+  supporting: number;
+  dates: number;
+  misses: Miss[];
+  /** A person already accepted it. */
+  decided: boolean;
+  /** Every file the verdict was drawn from: a reader is shown or given it only if they read them all. */
+  files: Set<string>;
+  rows: ClaimRow[];
+};
+
+export function agreementOn(ctx: OperationContext): boolean {
+  return ctx.sql.query<{ enabled: number }>('SELECT enabled FROM graph_agreement_settings WHERE id = 1')[0]?.enabled === 1;
+}
+
+const restricted = (ctx: OperationContext) =>
+  ctx.sql.query<HiddenFolder>('SELECT id, path FROM drive_folders WHERE restricted = 1 ORDER BY path', []);
+
+const collapse = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** The current text of versions, read once per call: whether a quote is in it, and what makes two files copies. */
+export function textCache(ctx: OperationContext) {
+  const known = new Map<string, Promise<{ text: string; key: string } | null>>();
+  return (blob: string | null) => {
+    if (!blob) return Promise.resolve(null);
+    if (!known.has(blob)) known.set(blob, (async () => {
+      const body = ctx.sql.query<{ body: string }>('SELECT body FROM _substrat_search__attachment_text WHERE attachment_id = ?', [blob])[0]?.body;
+      if (!body?.trim()) return null;
+      const text = collapse(body);
+      return { text, key: await sha256(text) };
+    })());
+    return known.get(blob)!;
+  };
+}
+
+export async function evaluate(ctx: OperationContext, subjectId: string, predicate: string, value: string,
+  texts = textCache(ctx), away = restricted(ctx)): Promise<Verdict> {
+  const open = filesOutside(away, 'c.file_id');
+  const rows = ctx.sql.query<Row>(
+    `SELECT c.*, f.state AS file_state, f.current_version_id AS head, v.blob_ref FROM graph_claims c
+      JOIN drive_files f ON f.id = c.file_id LEFT JOIN drive_file_versions v ON v.id = c.version_id
+      WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND c.object_value = ?
+        AND ${retained('c.')} AND ${open.sql} ORDER BY c.valid_time DESC, c.ingest_time DESC, c.id`,
+    [subjectId, predicate, value, ...open.params]);
+  const files = new Set(rows.map((r) => r.file_id));
+  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows };
+  if (!predicateById(predicate)?.autoAccept) return verdict;
+  if (rows.some((r) => r.status === 'accepted' && r.decided_by !== AUTO_AGREED)) return { ...verdict, decided: true };
+  const misses = new Set<Miss>();
+  if (rows.some((r) => r.status === 'rejected')) misses.add('rejected');
+  if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
+
+  const current = rows.filter((r) => r.file_state === 'live' && r.version_id === r.head &&
+    (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)));
+  verdict.supporting = new Set(current.map((r) => r.file_id)).size;
+  const counting: ClaimRow[] = [];
+  const seen = new Set<string>();
+  for (const r of current) {
+    if (seen.has(r.file_id)) continue;
+    if ((r.confidence ?? 0) < MIN_CONFIDENCE) { misses.add('lowConfidence'); continue; }
+    const text = await texts(r.blob_ref);
+    if (!r.quote || !text || !text.text.includes(collapse(r.quote))) { misses.add('quoteNotFound'); continue; }
+    // A copy is the same document: the first of them (newest date) counts.
+    seen.add(r.file_id);
+    if (seen.has(text.key)) continue;
+    seen.add(text.key);
+    const { file_state: _s, head: _h, blob_ref: _b, ...claim } = r;
+    counting.push(claim);
+  }
+  verdict.counting = counting;
+  verdict.dates = new Set(counting.flatMap((c) => (c.valid_time ? [c.valid_time] : []))).size;
+
+  // The same value held by, or suggested for, another subject.
+  const others = ctx.sql.query<{ file_id: string }>(
+    `SELECT DISTINCT c.file_id FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+      WHERE c.subject_type = 'entity' AND c.predicate = ? AND c.object_value = ? AND c.subject_id <> ?
+        AND f.state = 'live' AND (c.status = 'accepted' OR (c.status = 'suggested' AND f.current_version_id = c.version_id))
+        AND ${retained('c.')} AND ${open.sql}`, [predicate, value, subjectId, ...open.params]);
+  for (const o of others) files.add(o.file_id);
+  if (others.length) misses.add('otherSubject');
+  if (predicate === 'telephone' && ctx.sql.query(
+    'SELECT 1 FROM drive_contacts WHERE deleted_at IS NULL AND id <> ? AND instr(search_text, ?) > 0 LIMIT 1', [subjectId, value]).length) {
+    misses.add('otherSubject');
+  }
+  // Whom it is about: an open identity question, an identifier kept for another holder, or a namesake.
+  const unclear = ctx.sql.query<{ file_id: string }>(
+    `SELECT DISTINCT c.file_id FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = ?
+      AND ((c.status = 'suggested' AND c.decided_by = 'check:name') OR c.decided_by = 'auto:holder') AND ${retained('c.')} AND ${open.sql}`,
+    [subjectId, ...open.params]);
+  for (const u of unclear) files.add(u.file_id);
+  if (unclear.length) misses.add('identityCheck');
+  const entity = ctx.sql.query<{ type: string; name_key: string }>('SELECT type, name_key FROM graph_entities WHERE id = ?', [subjectId])[0];
+  if (!entity || ctx.sql.query(
+    `SELECT 1 FROM graph_entities e WHERE e.type = ? AND e.name_key = ? AND e.id <> ? AND e.merged_into IS NULL
+      AND NOT EXISTS (SELECT 1 FROM graph_removals r WHERE r.entity_id = e.id) LIMIT 1`,
+    [entity?.type ?? '', entity?.name_key ?? '', subjectId]).length) misses.add('sameName');
+
+  const blocked = [...misses].some((m) => m !== 'lowConfidence' && m !== 'quoteNotFound');
+  if (!blocked && counting.length >= DATED_DOCUMENTS && verdict.dates >= DATED_DOCUMENTS) verdict.path = 'dated';
+  else if (!blocked && counting.length >= ANY_DOCUMENTS) verdict.path = 'many';
+  else if (counting.length < DATED_DOCUMENTS || (verdict.dates < DATED_DOCUMENTS && counting.length < ANY_DOCUMENTS)) misses.add('fewDocuments');
+  verdict.misses = [...misses];
+  return verdict;
+}
+
+function log(ctx: OperationContext, run: string, claimId: string, action: 'accepted' | 'withdrawn' | 'confirmed') {
+  ctx.sql.exec('INSERT INTO graph_agreement_log (run_id, claim_id, action, actor, at) VALUES (?, ?, ?, ?, ?)',
+    [run, claimId, action, ctx.principal, ctx.now()]);
+}
+
+/**
+ * Bring one fact in line with the rule: accept what counts (when on), and return to a suggestion
+ * any automatic acceptance the rule no longer carries. A person's acceptance turns the automatic
+ * ones into sources of that person's fact. Answers how many claims it accepted.
+ */
+export async function settle(ctx: OperationContext, subjectId: string, predicate: string, value: string,
+  opts: { enabled: boolean; run: string; texts?: ReturnType<typeof textCache>; away?: HiddenFolder[]; verdict?: Verdict }): Promise<number> {
+  const verdict = opts.verdict ?? await evaluate(ctx, subjectId, predicate, value, opts.texts, opts.away);
+  const agreed = ctx.sql.query<ClaimRow>(
+    `SELECT * FROM graph_claims WHERE subject_type = 'entity' AND subject_id = ? AND predicate = ? AND object_value = ?
+      AND status = 'accepted' AND decided_by = ?`, [subjectId, predicate, value, AUTO_AGREED]);
+  const now = ctx.now();
+  if (verdict.decided) {
+    for (const a of agreed) {
+      ctx.sql.exec("UPDATE graph_claims SET decided_by = 'auto:matched', decided_at = ? WHERE id = ?", [now, a.id]);
+      log(ctx, opts.run, a.id, 'confirmed');
+    }
+    return 0;
+  }
+  const keep = new Set(verdict.path ? verdict.counting.map((c) => c.id) : []);
+  for (const a of agreed) {
+    if (keep.has(a.id)) continue;
+    ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ? AND decided_by = ?", [a.id, AUTO_AGREED]);
+    log(ctx, opts.run, a.id, 'withdrawn');
+  }
+  if (!verdict.path || !opts.enabled) return 0;
+  let accepted = 0;
+  for (const c of verdict.counting) {
+    if (c.status !== 'suggested') continue;
+    ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = ?, decided_at = ? WHERE id = ? AND status = 'suggested'", [AUTO_AGREED, now, c.id]);
+    log(ctx, opts.run, c.id, 'accepted');
+    accepted++;
+  }
+  return accepted;
+}
+
+/**
+ * After something that may add or take away evidence: settle every fact these files state, or
+ * every automatic acceptance (`all`). Off, only facts already accepted automatically are looked at.
+ */
+export async function settleAgreements(ctx: OperationContext, scope: { files: string[] } | 'all') {
+  const enabled = agreementOn(ctx);
+  const pairs = scope === 'all'
+    ? ctx.sql.query<{ predicate: string; object_value: string }>(
+      'SELECT DISTINCT predicate, object_value FROM graph_claims WHERE decided_by = ? LIMIT 1000', [AUTO_AGREED])
+    : ctx.sql.query<{ predicate: string; object_value: string }>(
+      `SELECT DISTINCT c.predicate, c.object_value FROM graph_claims c WHERE c.file_id IN (SELECT value FROM json_each(?))
+        AND c.subject_type = 'entity' AND c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?))
+        ${enabled ? '' : `AND EXISTS (SELECT 1 FROM graph_claims a WHERE a.predicate = c.predicate AND a.object_value = c.object_value AND a.decided_by = '${AUTO_AGREED}')`}
+        LIMIT 1000`, [JSON.stringify(scope.files), AUTO]);
+  if (!pairs.length) return;
+  const run = ulid(), texts = textCache(ctx), away = restricted(ctx);
+  for (const p of pairs) {
+    for (const { subject_id } of ctx.sql.query<{ subject_id: string }>(
+      "SELECT DISTINCT subject_id FROM graph_claims WHERE subject_type = 'entity' AND predicate = ? AND object_value = ?", [p.predicate, p.object_value])) {
+      await settle(ctx, subject_id, p.predicate, p.object_value, { enabled, run, texts, away });
+    }
+  }
+}
+
+type Readable = (fileId: string) => Promise<boolean>;
+export type Candidate = { subjectId: string; predicate: string; value: string; verdict: Verdict };
+
+/**
+ * Every waiting fact the caller may decide, judged by the rule: the preview and turning it on read
+ * this one list, so the preview counts exactly what turning on accepts. A fact is in it only if the
+ * caller reads every file its verdict was drawn from and may change every file that counts.
+ */
+export async function candidates(ctx: OperationContext, readable: Readable, writable: Readable): Promise<Candidate[]> {
+  const texts = textCache(ctx), away = restricted(ctx);
+  const out: Candidate[] = [];
+  const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
+    `SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c
+      JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id AND f.state = 'live'
+      WHERE c.subject_type = 'entity' AND c.status = 'suggested' AND c.object_value IS NOT NULL
+        AND c.predicate IN (SELECT value FROM json_each(?)) AND ${retained('c.')}
+      ORDER BY c.subject_id, c.predicate, c.object_value`, [AUTO]);
+  next: for (const g of groups) {
+    const verdict = await evaluate(ctx, g.subject_id, g.predicate, g.object_value, texts, away);
+    if (verdict.decided || verdict.supporting < 2) continue;
+    for (const f of verdict.files) if (!await readable(f)) continue next;
+    if (verdict.path) for (const c of verdict.counting) if (!await writable(c.file_id)) continue next;
+    out.push({ subjectId: g.subject_id, predicate: g.predicate, value: g.object_value, verdict });
+  }
+  return out;
+}
+
+/** Accept up to `limit` waiting facts the caller may decide. `more`: call again for the rest. */
+export async function applyWaiting(ctx: OperationContext, readable: Readable, writable: Readable, limit = AGREEMENT_BATCH) {
+  const run = ulid();
+  let applied = 0;
+  for (const c of await candidates(ctx, readable, writable)) {
+    if (!c.verdict.path) continue;
+    if (applied === limit) return { applied, more: true };
+    if (await settle(ctx, c.subjectId, c.predicate, c.value, { enabled: true, run, verdict: c.verdict })) applied++;
+  }
+  return { applied, more: false };
+}
+
+/** Put every automatic acceptance back as a suggestion, up to `limit` facts per call. */
+export function revertAll(ctx: OperationContext, limit = AGREEMENT_BATCH) {
+  const run = ulid();
+  const rows = ctx.sql.query<{ id: string }>('SELECT id FROM graph_claims WHERE status = ? AND decided_by = ? ORDER BY id LIMIT ?',
+    ['accepted', AUTO_AGREED, limit * 10 + 1]);
+  for (const r of rows.slice(0, limit * 10)) {
+    ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.id]);
+    log(ctx, run, r.id, 'withdrawn');
+  }
+  return { withdrawn: Math.min(rows.length, limit * 10), more: rows.length > limit * 10 };
+}
+
+/**
+ * How an automatically accepted claim is shown to this reader: from how many documents THEY can
+ * open, whether three different document dates carry it (else it may be old), and the newest date
+ * among those they can open.
+ */
+export async function agreementOf(ctx: OperationContext, row: Pick<ClaimRow, 'subject_id' | 'predicate' | 'object_value'>, readable: Readable) {
+  const rows = ctx.sql.query<{ file_id: string; valid_time: string | null }>(
+    `SELECT c.file_id, c.valid_time FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+      WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND c.object_value = ?
+        AND c.status = 'accepted' AND c.decided_by = ? AND f.state = 'live' AND f.current_version_id = c.version_id`,
+    [row.subject_id, row.predicate, row.object_value, AUTO_AGREED]);
+  const files = new Set<string>();
+  let newest: string | null = null;
+  for (const r of rows) {
+    if (files.has(r.file_id) || !await readable(r.file_id)) continue;
+    files.add(r.file_id);
+    if (r.valid_time && (!newest || r.valid_time > newest)) newest = r.valid_time;
+  }
+  const dated = new Set(rows.flatMap((r) => (r.valid_time ? [r.valid_time] : []))).size >= DATED_DOCUMENTS;
+  return { documents: files.size, dated, newestDate: newest };
+}
+
+export const display = (predicate: string, value: string) => {
+  const kind = predicateById(predicate)?.range;
+  return kind && 'value' in kind ? normalizeValue(kind.value as ValueKind, value)?.display ?? value : value;
+};
+
+const EXAMPLES = 4;
+
+function writer(ctx: OperationContext): Readable {
+  const known = new Map<string, Promise<boolean>>();
+  return (fileId) => {
+    if (!known.has(fileId)) known.set(fileId, driveCheck(ctx, DRIVE_PERM.write, fileRef(fileId)).then((d) => d.allowed));
+    return known.get(fileId)!;
+  };
+}
+
+type Ops = typeof driveOperations;
+type AgreementOp = 'drive/agreement-preview' | 'drive/set-agreement';
+
+export const agreementHandlers = {
+  'drive/agreement-preview': async (ctx) => {
+    // Who may decide suggestions; each fact then only if the caller reads every file it rests on.
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
+    const readable = fileReader(ctx);
+    const list = await candidates(ctx, readable, writer(ctx));
+    const names = entityNames(ctx, readable);
+    const example = async (c: Candidate): Promise<AgreementPreview['examples'][number]> => {
+      const entity = ctx.sql.query<{ id: string; type: 'Person' | 'Organization' | 'Place'; name: string; name_key: string; status: 'suggested' | 'accepted' }>(
+        'SELECT id, type, name, name_key, status FROM graph_entities WHERE id = ?', [c.subjectId])[0]!;
+      const counted = new Set(c.verdict.counting.map((x) => x.id));
+      const documents: AgreementPreview['examples'][number]['documents'] = [];
+      const seen = new Set<string>();
+      for (const r of c.verdict.rows) {
+        if (seen.has(r.file_id) || (r.status !== 'suggested' && r.decided_by !== AUTO_AGREED)) continue;
+        const file = ctx.sql.query<{ name: string; current_version_id: string; state: string }>(
+          'SELECT name, current_version_id, state FROM drive_files WHERE id = ?', [r.file_id])[0];
+        if (!file || file.state !== 'live' || file.current_version_id !== r.version_id) continue;
+        seen.add(r.file_id);
+        documents.push({ fileId: r.file_id, name: file.name, date: r.valid_time, counts: counted.has(r.id) });
+      }
+      return { subject: await names.nameOf(entity), subjectId: c.subjectId, predicate: c.predicate, value: display(c.predicate, c.value),
+        path: c.verdict.path, documents, misses: c.verdict.misses.filter((m) => !c.verdict.path || m === 'lowConfidence' || m === 'quoteNotFound') };
+    };
+    const accept = list.filter((c) => c.verdict.path);
+    const misses = list.filter((c) => !c.verdict.path);
+    const byPredicate = new Map<string, { dated: number; many: number }>();
+    for (const c of accept) {
+      const n = byPredicate.get(c.predicate) ?? { dated: 0, many: 0 };
+      n[c.verdict.path!]++;
+      byPredicate.set(c.predicate, n);
+    }
+    const reasons = new Map<string, number>();
+    for (const c of misses) for (const m of c.verdict.misses) reasons.set(m, (reasons.get(m) ?? 0) + 1);
+    // One per fact, of those the reader can open a source of.
+    let acceptedNow = 0;
+    const agreed = new Map<string, string[]>();
+    for (const r of ctx.sql.query<{ subject_id: string; predicate: string; object_value: string; file_id: string }>(
+      `SELECT c.subject_id, c.predicate, c.object_value, c.file_id FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+        WHERE c.status = 'accepted' AND c.decided_by = ? AND f.state = 'live'`, [AUTO_AGREED])) {
+      const key = JSON.stringify([r.subject_id, r.predicate, r.object_value]);
+      agreed.set(key, [...(agreed.get(key) ?? []), r.file_id]);
+    }
+    for (const files of agreed.values()) {
+      for (const f of files) if (await readable(f)) { acceptedNow++; break; }
+    }
+    const pick = (path: 'dated' | 'many') => accept.filter((c) => c.verdict.path === path).slice(0, EXAMPLES);
+    return {
+      enabled: agreementOn(ctx),
+      canChange: (await driveCheck(ctx, DRIVE_PERM.manage)).allowed,
+      wouldAccept: {
+        total: accept.length,
+        dated: accept.filter((c) => c.verdict.path === 'dated').length,
+        many: accept.filter((c) => c.verdict.path === 'many').length,
+        byPredicate: [...byPredicate].map(([predicate, n]) => ({ predicate, ...n })),
+      },
+      nearMisses: { total: misses.length, byReason: AGREEMENT_MISSES.flatMap((reason) => reasons.get(reason) ? [{ reason, count: reasons.get(reason)! }] : []) },
+      acceptedNow,
+      examples: await Promise.all([...pick('dated'), ...pick('many')].map(example)),
+      nearMissExamples: await Promise.all(misses.slice(0, EXAMPLES * 2).map(example)),
+    };
+  },
+
+  'drive/set-agreement': async (ctx, input) => {
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
+    ctx.sql.exec(`INSERT INTO graph_agreement_settings (id, enabled, updated_at, updated_by) VALUES (1, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+    [input.enabled ? 1 : 0, ctx.now(), ctx.principal]);
+    if (input.enabled) {
+      const { applied, more } = await applyWaiting(ctx, fileReader(ctx), writer(ctx));
+      return { enabled: true, applied, withdrawn: 0, more };
+    }
+    if (input.revert) {
+      const { withdrawn, more } = revertAll(ctx);
+      return { enabled: false, applied: 0, withdrawn, more };
+    }
+    return { enabled: false, applied: 0, withdrawn: 0, more: false };
+  },
+} satisfies {
+  [K in AgreementOp]: OperationHandler<HandlerInput<Ops[K]>, HandlerOutput<Ops[K]>>;
+};

@@ -15,6 +15,7 @@ import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
+import { agreementHandlers, settleAgreements } from './agreement.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { contactHandlers } from './contacts.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -2142,6 +2143,7 @@ const operations = {
   ...automationHandlers,
   ...modelUsageHandlers,
   ...graphHandlers,
+  ...agreementHandlers,
   ...memorySearchHandlers,
   ...schedulingHandlers,
   ...taskWorkHandlers,
@@ -2157,6 +2159,33 @@ const operations = {
     HandlerOutput<(typeof driveOperations)[K]>
   >;
 };
+
+/**
+ * A fact accepted because documents agree holds only while they do (`agreement.ts`). After each
+ * operation that can add, take away or contradict that evidence, the facts it may touch are settled
+ * again: those a file states, or (`all`) every one accepted that way. A connected source's own
+ * changes land through `land-source-change` and folder refreshes, so they are covered too.
+ */
+type Scope = (input: { fileId?: string; sourceFiles?: string[] }) => { files: string[] } | 'all';
+const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles ?? [])] });
+const everything: Scope = () => 'all';
+const settles: [keyof typeof operations, Scope][] = [
+  ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', everything],
+  ['drive/merge-graph-entities', everything], ['drive/remove-graph-entity', everything],
+  ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
+  ['drive/record-version', byFile], ['drive/restore-version', byFile],
+  ['drive/move-folder', everything], ['drive/delete-folder', everything],
+  ['drive/land-source-change', everything], ['drive/settle-folder-refresh', everything],
+  ['drive/create-contact', everything], ['drive/update-contact', everything], ['drive/delete-contact', everything],
+];
+for (const [name, scope] of settles) {
+  const run = operations[name] as unknown as (ctx: OperationContext, input: never) => Promise<unknown>;
+  (operations as Record<string, unknown>)[name] = async (ctx: OperationContext, input: never) => {
+    const out = await run(ctx, input);
+    await settleAgreements(ctx, scope(input));
+    return out;
+  };
+}
 
 /** The typed handlers, for tests that bind a wrapped variant through `operationsFor`. */
 export const driveHandlers = operations;

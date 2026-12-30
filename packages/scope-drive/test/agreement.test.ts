@@ -1,0 +1,362 @@
+/**
+ * Accepting a Memory fact when documents agree (`src/agreement.ts`). Every name, number and file
+ * here is invented.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
+import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
+import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { ulid } from '@substrat-run/kernel';
+import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '../src/index.js';
+import { ROLES } from '../src/provision.js';
+import { AGREED_STATUS, PREDICATES, type AgreementPreview, type GraphClaim, type MemorySearchResult } from '../spec/model.js';
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const PHONE = '+34 600 111 222', STORED = '+34600111222';
+type Doc = { id: string; versionId: string };
+type Said = { name?: string; type?: 'Organization' | 'Person'; predicate?: string; value?: string; quote?: string | null; confidence?: number; date?: string | null };
+
+async function world() {
+  const dir = mkdtempSync(join(tmpdir(), 'agreement-')); dirs.push(dir);
+  const host = new SqliteScopeHost({ dir, attachmentExtractors: defaultAttachmentExtractors() });
+  host.registerModule(driveModule);
+  const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid()), s = scopeId.parse(ulid());
+  const owner = principalId.parse(ulid()), narrow = principalId.parse(ulid());
+  await host.admin.createTenant(staff, { id: t, slug: 'agree', name: 'Agree' });
+  await host.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
+  await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'drive' });
+  await host.admin.activateScope(staff, t, s);
+  await host.provisionBlobStore(staff, { tenantId: t, vertical: 'drive', binding: 'BLOBS' });
+  for (const role of ROLES) await host.admin.defineRole(staff, t, role);
+  await host.admin.assignRole(staff, { principalId: owner, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
+  const human = await host.getScope(owner, t, s);
+  const bytes = await host.attachments(owner, t, s);
+  const shared = await human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Shared' });
+  const vault = await human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Vault' });
+  for (const permission of [DRIVE_PERM.read, DRIVE_PERM.write]) await host.admin.grant(staff, { principalId: narrow, permission,
+    node: { tenantId: t, scopeId: s }, entity: { entityType: 'folder', entityId: shared.id }, grantedBy: owner });
+  const reader = await host.getScope(narrow, t, s);
+  const editor = async () => {
+    const who = principalId.parse(ulid());
+    await host.admin.assignRole(staff, { principalId: who, roleKey: 'editor', node: { tenantId: t, scopeId: s } });
+    return host.getScope(who, t, s);
+  };
+  const db = () => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s);
+  let n = 0;
+  const version = async (fileId: string, name: string, text: string) => {
+    const a = await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode(text) });
+    const id = (await human.invoke<{ current_version_id: string }>('drive/record-version', { fileId, location: { source: 'blob', blobRef: a.id } })).current_version_id;
+    await host.runDueJobs(t, s);
+    return id;
+  };
+  const record = (file: Doc, said: Said, date: string | null) => human.invoke('drive/record-graph-suggestions', {
+    fileId: file.id, versionId: file.versionId, extractedBy: 'test-model', ...(date ? { validTime: date } : {}),
+    entities: [{ ref: 'e1', type: said.type ?? 'Organization', name: said.name ?? 'Bright Tiles Ltd' }],
+    claims: [{ subject: 'e1', predicate: said.predicate ?? 'telephone', object: { value: said.value ?? PHONE },
+      quote: said.quote === undefined ? `Phone: ${said.value ?? PHONE}` : said.quote, confidence: said.confidence ?? 0.95 }],
+  });
+  /** A new document saying it, read and recorded. `text` is what is in the file. */
+  const doc = async (said: Said = {}, opts: { folderId?: string; text?: string } = {}) => {
+    const i = ++n, name = `letter-${i}.txt`;
+    const date = said.date === undefined ? `2023-0${(i % 9) + 1}-1${i % 10}` : said.date;
+    const file = await human.invoke<{ id: string }>('drive/ensure-file', { folderId: opts.folderId ?? ROOT_FOLDER_ID, name });
+    const text = opts.text ?? `Letter number ${i} from ${said.name ?? 'Bright Tiles Ltd'}. Phone: ${said.value ?? PHONE}. Thank you.`;
+    const d = { id: file.id, versionId: await version(file.id, name, text) };
+    await record(d, said, date);
+    return d;
+  };
+  const claims = (predicate = 'telephone') => db().prepare(
+    `SELECT c.id, c.file_id, c.status, c.decided_by, e.name FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
+      WHERE c.predicate = ? ORDER BY c.ingest_time, c.id`).all(predicate) as { id: string; file_id: string; status: string; decided_by: string | null; name: string }[];
+  const statuses = (predicate?: string) => claims(predicate).map((c) => c.status);
+  const preview = (as = human) => as.invoke<AgreementPreview>('drive/agreement-preview', {});
+  const fileGraph = async (fileId: string, as = human) => (await as.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims;
+  return { host, human, reader, editor, shared, vault, db, doc, version, record, claims, statuses, preview, fileGraph };
+}
+
+/** Turn it on, all batches; answers how many facts it accepted. */
+async function on(w: Awaited<ReturnType<typeof world>>) {
+  let total = 0;
+  for (let i = 0; i < 20; i++) {
+    const r = await w.human.invoke<{ applied: number; more: boolean }>('drive/set-agreement', { enabled: true });
+    total += r.applied;
+    if (!r.more) break;
+  }
+  return total;
+}
+
+describe('the vocabulary', () => {
+  it('marks only phone and website, never a match key, a sensitive or a one-value predicate', () => {
+    expect(PREDICATES.filter((p) => p.autoAccept).map((p) => p.id).sort()).toEqual(['telephone', 'url']);
+    for (const p of PREDICATES.filter((p) => p.autoAccept)) {
+      expect(p.matchKey).toBeUndefined();
+      expect(p.sensitive).toBeUndefined();
+      expect(p.cardinality).toBe('multi');
+    }
+  });
+});
+
+describe('the rule', () => {
+  it('is off by default: three agreeing documents stay suggestions until it is turned on', async () => {
+    const w = await world();
+    for (let i = 0; i < 3; i++) await w.doc();
+    expect(w.statuses()).toEqual(['suggested', 'suggested', 'suggested']);
+    expect(w.db().prepare('SELECT COUNT(*) AS n FROM graph_agreement_settings').get()).toEqual({ n: 0 });
+    expect((await w.preview()).wouldAccept).toMatchObject({ total: 1, dated: 1, many: 0 });
+    expect(await on(w)).toBe(1);
+    expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual(Array(3).fill(['accepted', 'auto:agreed']));
+  });
+
+  it('once on, accepts at the third dated document as it is read', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc();
+    expect(w.statuses()).toEqual(['suggested', 'suggested']);
+    await w.doc();
+    expect(w.statuses()).toEqual(['accepted', 'accepted', 'accepted']);
+  });
+
+  it('needs three different dates, or five documents', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc({ date: i < 2 ? '2024-01-01' : '2024-02-01' });
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+    await w.doc({ date: null });
+    expect(w.statuses()).toEqual(Array(4).fill('suggested'));
+    await w.doc({ date: null });
+    expect(w.statuses()).toEqual(Array(5).fill('accepted'));
+  });
+
+  it('counts a document without a date only toward five, and marks the fact as possibly old', async () => {
+    const w = await world();
+    await on(w);
+    const docs: { id: string }[] = [];
+    for (let i = 0; i < 4; i++) docs.push(await w.doc({ date: i === 0 ? '2022-05-05' : null }));
+    expect(w.statuses()).toEqual(Array(4).fill('suggested'));
+    docs.push(await w.doc({ date: null }));
+    const shown = (await w.fileGraph(docs[0]!.id)).find((c) => c.predicate === 'telephone')!;
+    expect(shown.agreement).toEqual({ documents: 5, dated: false, newestDate: '2022-05-05' });
+    const found = await w.human.invoke<MemorySearchResult>('drive/find-in-memory', { query: 'Bright Tiles' });
+    expect(found.matches[0]!.accepted[0]!.status).toBe(AGREED_STATUS.undated);
+  });
+
+  it('two documents only are not enough', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc();
+    expect(w.statuses()).toEqual(['suggested', 'suggested']);
+    expect((await w.preview()).nearMisses.byReason).toEqual([{ reason: 'fewDocuments', count: 1 }]);
+  });
+
+  it('counts versions of one file once, and copies with the same text once', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc({ date: '2023-01-01' });
+    for (const [i, date] of ['2023-02-01', '2023-03-01'].entries()) {
+      const versionId = await w.version(first.id, 'letter-1.txt', `Version ${i} of the letter. Phone: ${PHONE}.`);
+      await w.record({ id: first.id, versionId }, {}, date);
+    }
+    expect(new Set(w.claims().map((c) => c.file_id)).size).toBe(1);
+    expect(w.statuses()).not.toContain('accepted');
+    const copy = 'The same letter, kept twice. Phone: ' + PHONE + '.';
+    await w.doc({ date: '2023-04-01' }, { text: copy });
+    await w.doc({ date: '2023-05-01' }, { text: copy });
+    expect(w.statuses()).not.toContain('accepted');
+  });
+
+  it('needs 0.90 confidence and a quote that is in the text, in each document that counts', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc();
+    await w.doc({ confidence: 0.89 });
+    await w.doc({ quote: 'Phone: +34 600 999 999' });
+    expect(w.statuses()).toEqual(Array(4).fill('suggested'));
+    expect((await w.preview()).nearMisses.byReason.map((r) => r.reason)).toEqual(['fewDocuments', 'lowConfidence', 'quoteNotFound']);
+    await w.doc({ confidence: 0.9 });
+    expect(w.statuses()).toEqual(['accepted', 'accepted', 'suggested', 'suggested', 'accepted']);
+  });
+
+  it('never accepts what a person rejected', async () => {
+    const w = await world();
+    for (let i = 0; i < 3; i++) await w.doc();
+    const fourth = await w.doc();
+    const claim = (await w.fileGraph(fourth.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/decide-graph-claims', { fileId: fourth.id, claimIds: [claim.id], decision: 'reject' });
+    expect((await w.preview()).wouldAccept.total).toBe(0);
+    await on(w);
+    expect(w.statuses()).toEqual(['suggested', 'suggested', 'suggested', 'rejected']);
+  });
+
+  it('never accepts a value held by or suggested for another subject', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc({ name: 'Calm Harbour Inn' });
+    for (let i = 0; i < 3; i++) await w.doc();
+    expect(w.statuses()).not.toContain('accepted');
+    expect((await w.preview()).nearMisses.byReason).toEqual([{ reason: 'otherSubject', count: 1 }]);
+  });
+
+  it('never accepts while whom it is about is open', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc();
+    const subject = (w.db().prepare("SELECT subject_id FROM graph_claims WHERE predicate = 'telephone' LIMIT 1").get() as { subject_id: string }).subject_id;
+    // An identity question on the subject, as an extraction leaves when a tax id and a name disagree.
+    w.db().prepare(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_kind, object_value, file_id, version_id,
+      extracted_by, ingest_time, status, decided_by, decided_at) VALUES (?, 'entity', ?, 'vatID', 'vatID', 'ESB00000000', ?, ?, 'test-model', 'now', 'suggested', 'check:name', 'now')`)
+      .run(ulid(), subject, first.id, first.versionId);
+    await w.doc();
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+  });
+
+  it('never accepts a bank account, an email, a VAT number or an address, however many documents agree', async () => {
+    const w = await world();
+    await on(w);
+    const said: Said[] = [
+      { predicate: 'iban', value: 'ES91 2100 0418 4502 0005 1332' },
+      { predicate: 'email', value: 'billing@brighttiles.example' },
+      { predicate: 'vatID', value: 'ESB58818501' },
+      { predicate: 'address', value: '12 Mill Lane, Lowtown' },
+    ];
+    for (const s of said) for (let i = 0; i < 5; i++) await w.doc(s);
+    for (const s of said) expect(w.statuses(s.predicate)).not.toContain('accepted');
+    expect((await w.preview()).wouldAccept.total).toBe(0);
+  });
+});
+
+describe('restricted folders and readers', () => {
+  it('neither counts nor blocks with a hidden file, and shows each reader only their own count', async () => {
+    const w = await world();
+    w.db().prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(w.vault.id);
+    await on(w);
+    await w.doc({}, { folderId: w.shared.id }); await w.doc();
+    await w.doc({}, { folderId: w.vault.id });
+    expect(w.statuses()).not.toContain('accepted');
+    // Another subject holding it in a hidden file blocks nothing either.
+    await w.doc({ name: 'Calm Harbour Inn' }, { folderId: w.vault.id });
+    await w.doc();
+    expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.name)).toEqual(Array(3).fill('Bright Tiles Ltd'));
+    const hidden = w.claims().filter((c) => c.status !== 'accepted');
+    expect(hidden).toHaveLength(2);
+    const sharedFile = w.claims()[0]!.file_id;
+    expect((await w.fileGraph(sharedFile, w.reader)).find((c) => c.predicate === 'telephone')!.agreement).toMatchObject({ documents: 1 });
+    expect((await w.fileGraph(sharedFile)).find((c) => c.predicate === 'telephone')!.agreement).toMatchObject({ documents: 3, dated: true });
+  });
+
+  it('preview is for who may decide suggestions, and never names a hidden document', async () => {
+    const w = await world();
+    w.db().prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(w.vault.id);
+    await w.doc(); await w.doc(); await w.doc();
+    await w.doc({}, { folderId: w.vault.id });
+    const editor = await w.editor();
+    const theirs = await w.preview(editor);
+    expect(theirs).toEqual({ ...(await w.preview()), canChange: false });
+    expect(theirs.examples[0]!.documents).toHaveLength(3);
+    await expect(editor.invoke('drive/set-agreement', { enabled: true })).rejects.toThrow(/drive:manage/);
+    // Who reads and writes one folder only does not decide the space's suggestions.
+    await expect(w.preview(w.reader)).rejects.toThrow(/drive:write/);
+  });
+});
+
+describe('shown and undone', () => {
+  it('one click puts it back as a suggestion, and it is never accepted automatically again', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    expect(claim).toMatchObject({ status: 'accepted', decidedBy: 'auto:agreed', agreement: { documents: 3, dated: true } });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'notAutomatic', claimId: claim.id, expected: claim.editToken } });
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+    await w.doc(); await w.doc();
+    expect(w.statuses()).toEqual(Array(5).fill('suggested'));
+    expect((await w.preview()).nearMisses.byReason.map((r) => r.reason)).toContain('reopened');
+  });
+
+  it('a person accepting it wins: the automatic mark goes', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc(); await w.doc();
+    const fourth = await w.doc({ confidence: 0.5 });
+    const claim = (await w.fileGraph(fourth.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/decide-graph-claims', { fileId: fourth.id, claimIds: [claim.id], decision: 'accept' });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    const found = await w.human.invoke<MemorySearchResult>('drive/find-in-memory', { query: 'Bright Tiles' });
+    expect(found.matches[0]!.accepted[0]!.status).toBe('accepted');
+  });
+
+  it('is told to the assistant as accepted automatically, never as confirmed by a person', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc(); await w.doc();
+    const found = await w.human.invoke<MemorySearchResult>('drive/find-in-memory', { query: 'Bright Tiles' });
+    expect(found.matches[0]!.accepted[0]).toMatchObject({ status: AGREED_STATUS.dated, documents: 3 });
+  });
+
+  it('goes back to a suggestion when its evidence goes away, and comes back with it', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); const third = await w.doc();
+    await w.human.invoke('drive/trash-file', { fileId: third.id });
+    expect(w.statuses().slice(0, 2)).toEqual(['suggested', 'suggested']);
+    await w.human.invoke('drive/restore-file', { fileId: third.id });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+    // A new version without it: that document no longer says it.
+    await w.version(first.id, 'letter-1.txt', 'A new version that gives no phone.');
+    expect(w.statuses().filter((s) => s === 'accepted')).toHaveLength(0);
+  });
+
+  it('goes back when a contradiction arrives, and is rejected with the value', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    await w.doc({ name: 'Calm Harbour Inn' });
+    expect(w.statuses()).toEqual(Array(4).fill('suggested'));
+    const w2 = await world();
+    await on(w2);
+    const a = await w2.doc(); await w2.doc(); await w2.doc();
+    const claim = (await w2.fileGraph(a.id)).find((c) => c.predicate === 'telephone')!;
+    await w2.human.invoke('drive/correct-graph-fact', { fileId: a.id, edit: { action: 'false', claimId: claim.id, expected: claim.editToken } });
+    expect(w2.statuses()).toEqual(Array(3).fill('rejected'));
+    expect(first).toBeTruthy();
+  });
+});
+
+describe('the preview', () => {
+  it('counts exactly what turning on accepts, by way and predicate, with examples and near misses', async () => {
+    const w = await world();
+    for (let i = 0; i < 3; i++) await w.doc();
+    for (let i = 0; i < 5; i++) await w.doc({ name: 'Quiet Oak Studio', value: '+46 70 123 45 67', date: null });
+    for (let i = 0; i < 3; i++) await w.doc({ name: 'Quiet Oak Studio', predicate: 'url', value: 'https://quietoak.example', quote: 'quietoak.example' });
+    await w.doc({ name: 'Lone Pine Farm', value: '+44 20 7946 0000' }); await w.doc({ name: 'Lone Pine Farm', value: '+44 20 7946 0000' });
+    const seen = await w.preview();
+    expect(seen).toMatchObject({ enabled: false, canChange: true, acceptedNow: 0,
+      wouldAccept: { total: 3, dated: 2, many: 1 }, nearMisses: { total: 1, byReason: [{ reason: 'fewDocuments', count: 1 }] } });
+    expect(seen.wouldAccept.byPredicate.sort((a, b) => a.predicate.localeCompare(b.predicate)))
+      .toEqual([{ predicate: 'telephone', dated: 1, many: 1 }, { predicate: 'url', dated: 1, many: 0 }]);
+    expect(seen.examples.map((e) => [e.subject, e.value, e.path, e.documents.length]).sort()).toEqual([
+      ['Bright Tiles Ltd', STORED, 'dated', 3], ['Quiet Oak Studio', '+46701234567', 'many', 5], ['Quiet Oak Studio', 'quietoak.example', 'dated', 3],
+    ].sort());
+    expect(w.statuses()).not.toContain('accepted');
+    expect(await on(w)).toBe(3);
+    expect((await w.preview()).acceptedNow).toBe(3);
+    expect(w.claims('telephone').filter((c) => c.status === 'accepted')).toHaveLength(8);
+  });
+
+  it('turns off without changing anything, or puts every automatic acceptance back', async () => {
+    const w = await world();
+    await on(w);
+    await w.doc(); await w.doc(); await w.doc();
+    await w.human.invoke('drive/set-agreement', { enabled: false });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+    const r = await w.human.invoke<{ withdrawn: number }>('drive/set-agreement', { enabled: false, revert: true });
+    expect(r.withdrawn).toBe(3);
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+    expect((w.db().prepare('SELECT COUNT(*) AS n FROM graph_agreement_log').get() as { n: number }).n).toBe(6);
+  });
+});

@@ -52,6 +52,14 @@ export interface PredicateDef {
   /** Personal data a list masks until asked: the strongest match keys are also the riskiest. */
   sensitive?: true;
   /**
+   * A suggestion may be accepted without a person when enough documents agree on it
+   * (`src/agreement.ts`, off until the space turns it on). Only for a contact channel that is
+   * neither a match key nor sensitive: documents are joined to a subject BY a match key, so their
+   * agreeing on one is partly the join agreeing with itself. A bank account, a tax or personal
+   * number, an address, an employer or a title is always a person's decision.
+   */
+  autoAccept?: true;
+  /**
    * A person may say another wording means the same value ("Same meaning"), and wordings that
    * differ only in spelling (`meaningKey`) count as one value. Only for one-value text facts that
    * are neither identifiers nor addresses (addresses have their own space-wide spellings).
@@ -66,8 +74,8 @@ const PARTY = ['Person', 'Organization'] as const;
 export const PREDICATES: readonly PredicateDef[] = [
   // core — schema.org Person / Organization / Place
   { id: 'email', label: 'has email', pack: 'core', domain: PARTY, range: { value: 'email' }, cardinality: 'multi', temporality: 'interval', matchKey: true, hint: 'an email address of the person or organisation' },
-  { id: 'telephone', label: 'has phone', pack: 'core', domain: PARTY, range: { value: 'telephone' }, cardinality: 'multi', temporality: 'interval', hint: 'a phone number, with country code when shown' },
-  { id: 'url', label: 'has website', pack: 'core', domain: PARTY, range: { value: 'url' }, cardinality: 'multi', temporality: 'interval', hint: 'a website' },
+  { id: 'telephone', label: 'has phone', pack: 'core', domain: PARTY, range: { value: 'telephone' }, cardinality: 'multi', temporality: 'interval', autoAccept: true, hint: 'a phone number, with country code when shown' },
+  { id: 'url', label: 'has website', pack: 'core', domain: PARTY, range: { value: 'url' }, cardinality: 'multi', temporality: 'interval', autoAccept: true, hint: 'a website' },
   { id: 'address', label: 'is located at', pack: 'core', domain: ['Person', 'Organization', 'Place'], range: { value: 'text' }, cardinality: 'single', temporality: 'interval', hint: 'a postal address, as one line' },
   { id: 'vatID', label: 'has VAT number', pack: 'core', domain: PARTY, range: { value: 'vatID' }, cardinality: 'single', temporality: 'immutable', matchKey: true, hint: 'an EU VAT number with its country prefix, e.g. ESB12345678' },
   { id: 'iban', label: 'has bank account', pack: 'core', domain: PARTY, range: { value: 'iban' }, cardinality: 'multi', temporality: 'interval', matchKey: true, hint: 'an IBAN the party receives payments on' },

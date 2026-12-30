@@ -870,4 +870,27 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
   );
   CREATE INDEX drive_direct_uploads_target ON drive_direct_uploads (directory, name);
   CREATE INDEX drive_direct_uploads_started ON drive_direct_uploads (started_at);` },
+  /**
+   * Accepting a Memory fact when documents agree (`src/agreement.ts`). Additive: nothing existing
+   * changes, and without a settings row the rule is off, so this migration accepts nothing.
+   *
+   * - `graph_agreement_settings`: the space's one row, absent until someone who manages the space
+   *   turns the rule on or off. `enabled` 1 = on.
+   * - `graph_agreement_log`: every automatic acceptance, withdrawal and confirmation by a person, by
+   *   claim; `run_id` groups one pass (a document read, a batch of turning it on). No value is copied
+   *   here: the claim holds it, and goes with its file.
+   * - The partial index finds the facts accepted this way without reading every claim.
+   */
+  { version: '0047', sql: `CREATE TABLE graph_agreement_settings (
+    id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
+  );
+  CREATE TABLE graph_agreement_log (
+    run_id TEXT NOT NULL, claim_id TEXT NOT NULL,
+    action TEXT NOT NULL CHECK (action IN ('accepted', 'withdrawn', 'confirmed')),
+    actor TEXT NOT NULL, at TEXT NOT NULL
+  );
+  CREATE INDEX graph_agreement_log_claim ON graph_agreement_log (claim_id);
+  CREATE INDEX graph_claims_agreed ON graph_claims (predicate, object_value) WHERE decided_by = 'auto:agreed';` },
 ];

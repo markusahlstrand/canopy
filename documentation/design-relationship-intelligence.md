@@ -115,6 +115,35 @@ Auto-promote to fact when corroborated by **≥2 independent trusted sources**, 
 source with **trust ≥ T and extraction ≥ C** and **no same-period conflict**. Everything else
 goes to the review queue.
 
+**Built (owner decision 2026-12-30), off until a space turns it on.** Only predicates marked
+`autoAccept` in the vocabulary — phone and website — are accepted without a person
+(`packages/scope-drive/src/agreement.ts`), when for one subject and value:
+
+- **3 documents with 3 different document dates, or 5 documents whatever their dates.** Versions of
+  one file count once (only the current version), copies with the same text count once. A fact that
+  got there through the five-document way without three dates is marked "Date unknown" and told to
+  the assistant as possibly out of date.
+- In each document that counts: extraction confidence ≥ 0.90, and the quote is in its text.
+- No contradiction: nobody rejected or reopened it, and the same value is not held by or suggested
+  for another subject (a claim or another contact's card). Other values of the same subject are not a
+  contradiction: phones and websites coexist.
+- Whom it is about is clear: no open identity check or identifier kept for another holder, no
+  namesake entity.
+- Files in restricted folders never count, block or are accepted (#514, #571).
+
+Email is deliberately **not** included: it is a match key, so documents are joined to a subject
+*by* their email, and their agreeing on it is partly that join agreeing with itself; an automatic
+acceptance would then steer contacts and later documents. Bank accounts, tax and personal numbers,
+addresses, employers and titles stay manual.
+
+An automatic acceptance is `decided_by = 'auto:agreed'`, never copied as a decision ("decided
+once" ignores it), shown as "Accepted automatically from N documents" (N the reader can open), and
+told to the assistant with its own status. One click ("Make it a suggestion again") reopens it and
+it is never accepted automatically again. It goes back to a suggestion on its own when its evidence
+goes (file trashed, new version without it, contradiction, too few documents left); a person's
+acceptance turns it into theirs. Turning the rule on applies it to waiting suggestions in batches of
+100, logged in `graph_agreement_log`; the preview counts exactly what that does.
+
 ## Ontology: adopt, don't invent
 
 Layered vocabulary — an always-on **core pack** plus opt-in **domain/locale packs**.
@@ -294,7 +323,8 @@ came from, which the space already holds.
 ### Not built yet
 
 - Undoing a merge. The log holds what is needed; there is no operation or button yet.
-- Auto-promotion by trust and corroboration. Only identical-triple corroboration is automatic today.
+- Auto-promotion by source trust, and for predicates other than phone and website. Agreement of several documents is built for those two (above).
+- Joining a phone number written with and without its country code. It would need the country, and guessing one from nothing is not safe.
 - `valid_to` intervals. Supersession is a status today, not a closed interval.
 - The cross-space read-time view, the core proposals inbox, and Vectorize-based semantic dedup.
 

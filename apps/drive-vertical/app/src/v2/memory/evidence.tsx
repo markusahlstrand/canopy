@@ -112,3 +112,11 @@ export function Evidence({
     </div>
   );
 }
+
+/** How a fact accepted because documents agree is marked: never as a person's confirmation. */
+export function agreedLabel(agreement: NonNullable<GraphClaim['agreement']>) {
+  const n = agreement.documents;
+  const from = `Accepted automatically from ${n} ${n === 1 ? 'document' : 'documents'}`;
+  if (agreement.dated) return from;
+  return `${from} · Date unknown${agreement.newestDate ? `, newest dated ${dateLabel(agreement.newestDate)}` : ''}`;
+}

@@ -12,6 +12,7 @@ import { People } from './people';
 import { Categories } from './categories';
 import { Mail } from './mail';
 import { Reading } from './reading';
+import { Agreement } from './agreement';
 import { useSettings } from './use-settings';
 import { Views } from './views';
 import { SpaceIcon } from './space-icon';
@@ -219,6 +220,7 @@ function Contents({ space }: { space: Space }) {
   return (
     <>
       <Reading space={space} {...settings} />
+      <Agreement space={space} />
       <Categories space={space} {...settings} />
       <Views space={space} {...settings} />
     </>

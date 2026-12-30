@@ -36,6 +36,7 @@ import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
 import { awayFrom, driveCheck, fileReader, filesOutside, hiddenFolders, reader, seenFrom, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
+import { agreementOf, AUTO_AGREED } from './agreement.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
@@ -440,6 +441,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ...(match === 'visible' ? { matchesCurrent: true } : {}),
       ...(match === 'unavailable' || visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
+      ...(row.status === 'accepted' && row.decided_by === AUTO_AGREED ? { agreement: await agreementOf(ctx, row, readable) } : {}),
       ...(((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted')) ||
         (mode === 'profile' && editable && row.status === 'accepted' && addressGroup?.canManage)
         ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
@@ -1329,7 +1331,8 @@ export const graphHandlers = {
       );
       // This version, already decided: a re-run asks nothing new.
       if (same.some((s) => s.file_id === input.fileId && (s.version_id === input.versionId || s.decided_by?.startsWith('source:')))) continue;
-      const peers = same.filter(s => !employerId(ctx,s));
+      // An automatic acceptance (`agreement.ts`) is not a decision to copy: the rule judges this reading itself.
+      const peers = same.filter(s => !employerId(ctx,s) && s.decided_by !== AUTO_AGREED);
       const history: ClaimRow[] = [];
       if (changeable(c.predicate)) for (const s of peers) {
         if (s.decided_by?.startsWith('earlier:') && await readable(s.file_id)) history.push(s);
@@ -1594,6 +1597,14 @@ export const graphHandlers = {
         ctx.sql.exec('UPDATE graph_claims SET decided_at=?,decided_by=? WHERE id=?', [ctx.now(), ctx.principal, row.id]);
         checkTitles();
         return { undoId: journal(ctx, 'employer', before) };
+      }
+      if (edit.action === 'notAutomatic') {
+        // Back to a suggestion, marked as a person's: the rule never accepts this value for this subject
+        // again (`agreement.ts` reads the mark), and the other documents' automatic acceptances go with it.
+        if (row.status !== 'accepted' || row.decided_by !== AUTO_AGREED) throw editConflict();
+        ctx.sql.exec("UPDATE graph_claims SET status='suggested', decided_by=?, decided_at=? WHERE id=?",
+          ['reopened:' + ctx.principal, ctx.now(), row.id]);
+        return {};
       }
       if (edit.action === 'undoEarlier') {
         if (row.status !== 'superseded' || row.decided_by !== 'earlier:' + ctx.principal || !currentVersion(ctx, row)) throw editConflict();
@@ -2252,7 +2263,7 @@ export const graphHandlers = {
     const byTriple = new Map<string, ClaimRow[]>();
     for (const c of live()) byTriple.set(tripleKey(c), [...(byTriple.get(tripleKey(c)) ?? []), c]);
     for (const group of byTriple.values()) {
-      const accepted = group.some((c) => c.status === 'accepted' && !employerId(ctx,c));
+      const accepted = group.some((c) => c.status === 'accepted' && c.decided_by !== AUTO_AGREED && !employerId(ctx,c));
       const rejected = !historical.has(tripleKey(group[0]!)) && group.some((c) => c.status === 'rejected' && !employerId(ctx,c));
       if (!accepted && !rejected) continue;
       for (const c of group) {
