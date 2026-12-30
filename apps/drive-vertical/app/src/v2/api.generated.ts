@@ -1067,7 +1067,7 @@ export interface DriveClient {
    *
    * `POST /graph/agreement` — `drive/set-agreement`
    */
-  setAgreement(input: { enabled: boolean; revert?: boolean }): Promise<{ enabled: boolean; applied: number; withdrawn: number; more: boolean }>;
+  setAgreement(input: { enabled: boolean; revert?: boolean; continue?: boolean }): Promise<{ enabled: boolean; applied: number; withdrawn: number; more: boolean; stopped?: boolean }>;
 
   /**
    * Set or clear a file category

@@ -359,6 +359,15 @@ describe('the preview', () => {
     expect(w.claims('telephone').filter((c) => c.status === 'accepted')).toHaveLength(8);
   });
 
+  it('a later batch never changes the setting: it stops when someone turned it off meanwhile', async () => {
+    const w = await world();
+    await w.doc(); await w.doc(); await w.doc();
+    const r = await w.human.invoke<{ enabled: boolean; applied: number; stopped?: boolean }>('drive/set-agreement', { enabled: true, continue: true });
+    expect(r).toMatchObject({ enabled: false, applied: 0, stopped: true });
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+    expect(w.db().prepare('SELECT COUNT(*) AS n FROM graph_agreement_settings').get()).toEqual({ n: 0 });
+  });
+
   it('turns off without changing anything, or puts every automatic acceptance back', async () => {
     const w = await world();
     await on(w);

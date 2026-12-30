@@ -415,7 +415,9 @@ export const agreementHandlers = {
 
   'drive/set-agreement': async (ctx, input) => {
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.manage));
-    ctx.sql.exec(`INSERT INTO graph_agreement_settings (id, enabled, updated_at, updated_by) VALUES (1, ?, ?, ?)
+    // A later batch of a run never changes the setting: it stops when someone changed it meanwhile.
+    if (input.continue && agreementOn(ctx) !== input.enabled) return { enabled: !input.enabled, applied: 0, withdrawn: 0, more: false, stopped: true };
+    if (!input.continue) ctx.sql.exec(`INSERT INTO graph_agreement_settings (id, enabled, updated_at, updated_by) VALUES (1, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
     [input.enabled ? 1 : 0, ctx.now(), ctx.principal]);
     if (input.enabled) {

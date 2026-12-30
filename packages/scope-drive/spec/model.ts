@@ -1687,13 +1687,14 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
   },
   /**
    * Turn the rule on or off. On applies it to waiting suggestions too, `AGREEMENT_BATCH` facts per
-   * call: call again while `more`. Off with `revert` puts every automatic acceptance back as a suggestion.
+   * call: call again with `continue` while `more`. Off with `revert` puts every automatic acceptance back as a suggestion.
+   * `continue` leaves the setting alone and answers `stopped` when it is no longer `enabled`.
    */
   'drive/set-agreement': {
     summary: 'Turn accepting Memory facts that several documents agree on on or off',
     permission: 'drive:manage',
-    input: z.object({ enabled: z.boolean(), revert: z.boolean().optional() }),
-    output: z.object({ enabled: z.boolean(), applied: z.number().int(), withdrawn: z.number().int(), more: z.boolean() }),
+    input: z.object({ enabled: z.boolean(), revert: z.boolean().optional(), continue: z.boolean().optional() }),
+    output: z.object({ enabled: z.boolean(), applied: z.number().int(), withdrawn: z.number().int(), more: z.boolean(), stopped: z.boolean().optional() }),
     http: { method: 'POST', path: '/graph/agreement' },
   },
   /** The space's review queue: open statements from readable files, prioritized for review. */

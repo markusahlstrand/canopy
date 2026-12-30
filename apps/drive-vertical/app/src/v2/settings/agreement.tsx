@@ -47,16 +47,23 @@ export function Agreement({ space }: { space: Space }) {
   const p = preview.data;
   // One write per batch, each its own request (and so its own idempotency key), until the space says it is done.
   const change = async (enabled: boolean, revert = false) => {
-    let applied = 0, withdrawn = 0, more = true;
+    let applied = 0, withdrawn = 0, more = true, stopped = false;
+    const started = crypto.randomUUID();
     for (let batch = 0; more; batch++) {
       let answered = false;
-      await run({ enabled, revert, batch }, async (client) => {
-        const r = await client.setAgreement({ enabled, ...(revert ? { revert } : {}) });
+      // Later batches only go on with this run; a setting changed meanwhile stops them.
+      await run({ enabled, revert, started, batch }, async (client) => {
+        const r = await client.setAgreement({ enabled, ...(revert ? { revert } : {}), ...(batch ? { continue: true } : {}) });
         applied += r.applied;
         withdrawn += r.withdrawn;
         more = r.more;
+        stopped = !!r.stopped;
         answered = true;
       });
+      if (stopped) {
+        say(`Stopped after ${facts(enabled ? applied : withdrawn)}: someone changed the setting meanwhile.`);
+        return;
+      }
       if (!answered) {
         say(`Stopped after ${facts(enabled ? applied : withdrawn)}. Try again to go on.`);
         return;
@@ -114,6 +121,11 @@ export function Agreement({ space }: { space: Space }) {
               {!p.enabled && (
                 <wa-button variant="brand" size="small" disabled={busy} onClick={() => void change(true)}>
                   Turn on and accept {facts(p.wouldAccept.total)}
+                </wa-button>
+              )}
+              {p.enabled && p.wouldAccept.total > 0 && (
+                <wa-button variant="brand" size="small" disabled={busy} onClick={() => void change(true)}>
+                  Accept the {facts(p.wouldAccept.total)} still waiting
                 </wa-button>
               )}
               {p.enabled && (
