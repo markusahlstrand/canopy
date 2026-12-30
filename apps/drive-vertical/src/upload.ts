@@ -14,8 +14,8 @@
  *  5. Then the space's indexing and automation run, after the response where the runtime allows.
  *
  * What the assistant's two doors add in front is `uploadPreflight` (the folder, the source, the
- * categories, checked before anything is written) and `checkedUpload` (a type the space takes,
- * from the name, matching the bytes).
+ * categories, checked before anything is written) and `checkedUpload` (the type it is stored as,
+ * from the name, where the bytes bear it out).
  */
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
@@ -198,9 +198,16 @@ const iwork: Sniff = (b) => !!zipEntries(b)?.some((e) => e.name.endsWith('.iwa')
 const HEIF_BRANDS = ['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis', 'mif1', 'msf1'];
 
 /**
- * The types an upload may be, by extension: documents, images, office files, mail and drawings. Active content (HTML,
- * SVG, scripts, executables) and archives are not here, so they are refused. The type stored is the
- * one named here, never the one a caller declares, and the bytes must look like it.
+ * What a file is stored as when its name and bytes do not agree on a type below. It is served with `nosniff`, so a
+ * browser saves it and never runs it: that is what makes it safe to take HTML, SVG and scripts too.
+ */
+export const OTHER_TYPE = 'application/octet-stream';
+
+/**
+ * The types an upload is recognized as, by extension: documents, images, office files, mail and drawings. The type
+ * stored is the one named here, never the one a caller declares, and only where the bytes look like it. Every other
+ * file is taken as `OTHER_TYPE`. Active content (HTML, SVG, scripts) must never be added here. A source that can't
+ * delete a document again (a3doc) takes only these: see `uploadPreflight`.
  */
 export const UPLOAD_TYPES: Record<string, { mime: string; sniff: Sniff }> = {
   pdf: { mime: 'application/pdf', sniff: pdf },
@@ -251,7 +258,10 @@ const typeFor = (name: string) => {
   return Object.hasOwn(UPLOAD_TYPES, extension) ? UPLOAD_TYPES[extension] : undefined;
 };
 
-/** The type a file of this name is stored as, or a refusal naming what is accepted. */
+/** The type a file of this name is stored as, if its bytes are of it. */
+export const expectedTypeOf = (name: string): string => typeFor(name)?.mime ?? OTHER_TYPE;
+
+/** The type a file of this name must be where only known types are taken, or a refusal naming them. */
 export function uploadTypeOf(name: string): string {
   const type = typeFor(name);
   if (!type) {
@@ -260,14 +270,20 @@ export function uploadTypeOf(name: string): string {
   return type.mime;
 }
 
-/** The checked type of these bytes under this name: an accepted extension, not empty, and bytes that look like it. */
-export function checkedUpload(name: string, bytes: Uint8Array): string {
-  const mime = uploadTypeOf(name);
+/**
+ * The type these bytes are stored as under this name; an empty file is refused. `knownOnly` also refuses a name or
+ * bytes of no known type, which are otherwise `OTHER_TYPE`.
+ */
+export function checkedUpload(name: string, bytes: Uint8Array, knownOnly = false): string {
+  if (knownOnly) uploadTypeOf(name);
   if (bytes.byteLength === 0) throw new HTTPException(400, { message: 'The file is empty.' });
-  if (!typeFor(name)!.sniff(bytes)) {
-    throw new HTTPException(415, { message: `The bytes are not a .${extensionOf(name)} file: check the name or the content.` });
-  }
-  return mime;
+  return settledType(name, !!typeFor(name)?.sniff(bytes), knownOnly);
+}
+
+function settledType(name: string, matches: boolean, knownOnly: boolean): string {
+  if (matches) return expectedTypeOf(name);
+  if (!knownOnly) return OTHER_TYPE;
+  throw new HTTPException(415, { message: `The bytes are not a .${extensionOf(name)} file: check the name or the content.` });
 }
 
 /** As much of a large file as is looked at to tell its type. */
@@ -277,9 +293,11 @@ const LOOKED_AT = 4096;
  * contents is at its end, so there it is taken as one when it is an archive, as an iWork one is; an OpenDocument file
  * or an EPUB names its type first.
  */
-export function checkedStart(name: string, start: Uint8Array): string {
-  const mime = uploadTypeOf(name);
-  const { sniff } = typeFor(name)!;
+export function checkedStart(name: string, start: Uint8Array, knownOnly = false): string {
+  if (knownOnly) uploadTypeOf(name);
+  const type = typeFor(name);
+  if (!type) return OTHER_TYPE;
+  const { mime, sniff } = type;
   const zip = startsWith(start, 0x50, 0x4b, 0x03, 0x04);
   let good: boolean;
   if (sniff === ooxml || sniff === iwork) good = zip;
@@ -290,8 +308,7 @@ export function checkedStart(name: string, start: Uint8Array): string {
     for (let back = 0; back < 3 && end > 0 && (start[end - 1]! & 0xc0) === 0x80; back++) end--;
     good = text(start.subarray(0, end > 0 && start[end - 1]! >= 0xc0 ? end - 1 : start.length));
   } else good = sniff(start);
-  if (!good) throw new HTTPException(415, { message: `The bytes are not a .${extensionOf(name)} file: check the name or the content.` });
-  return mime;
+  return settledType(name, good, knownOnly);
 }
 
 /** Strict base64 to bytes, refusing more than `limit` decoded bytes before decoding them. */
@@ -312,9 +329,10 @@ export function decodeBase64(value: string, limit = MAX_INLINE_UPLOAD_BYTES): Ui
 /**
  * Before anything is written: the folder exists and the caller may add files to it, the space takes
  * uploads (a Qonto mirror does not), and every `alsoIn` folder is one they may write, in a space
- * that files a document in several.
+ * that files a document in several. `knownOnly`: the space's source can't delete a document again, so
+ * only a file of a known type goes there.
  */
-export async function uploadPreflight(scope: UploadTarget['scope'], input: { folderId: string; alsoIn?: string[] }): Promise<void> {
+export async function uploadPreflight(scope: UploadTarget['scope'], input: { folderId: string; alsoIn?: string[] }): Promise<{ knownOnly: boolean }> {
   const writable = async (folderId: string, what: string) => {
     const folder = await scope.invoke<{ id: string; canWrite?: boolean } | null>('drive/get-folder', { folderId }).catch(() => null);
     if (!folder) throw new HTTPException(404, { message: `There is no ${what} '${folderId}' in this space. drive_list-space-folders lists them.` });
@@ -325,11 +343,13 @@ export async function uploadPreflight(scope: UploadTarget['scope'], input: { fol
   if (source && !sourceAbilities(source).upload) {
     throw new HTTPException(403, { message: `${connectorOf(source.provider).says.noUploads} Upload to another space instead.` });
   }
+  const known = { knownOnly: !!source && sourceAbilities(source).permanent };
   const alsoIn = input.alsoIn ?? [];
-  if (!alsoIn.length) return;
+  if (!alsoIn.length) return known;
   if (!sourceAbilities(source).alsoIn) throw new HTTPException(400, { message: 'This space files a document in one folder, so alsoIn can\'t be used here.' });
   if (alsoIn.length > MAX_ALSO_IN) throw new HTTPException(400, { message: `A file can be filed in at most ${MAX_ALSO_IN} other folders.` });
   for (const id of alsoIn) await writable(id, 'category folder');
+  return known;
 }
 
 /** Whether a space sends its files on to a source of its own, which takes less than Canopy keeps. */
@@ -383,11 +403,11 @@ export function mountUploadLinks<E extends Env>(app: Hono<E>, resolve: (c: Conte
     const unusable = () => new HTTPException(410, { message: 'This upload link has expired or was already used. Ask for a new one with drive_create-upload-link.' });
     const link = await access.peek(hash, access.now());
     if (!link) throw unusable();
-    const mime = declaredTypeFor(c, link.name);
     const target = await access.targetFor(link.sub, link.scopeId);
     if (!target) throw new HTTPException(403, { message: 'You are no longer a member of the space this link uploads to.' });
-    await uploadPreflight(target.scope, { folderId: link.folderId, alsoIn: link.alsoIn });
-    return takeChecked(c.req.raw, link.name, target.scope, async (body) => {
+    const { knownOnly } = await uploadPreflight(target.scope, { folderId: link.folderId, alsoIn: link.alsoIn });
+    if (knownOnly) refuseOtherDeclared(c, link.name);
+    return takeChecked(c.req.raw, link.name, target.scope, knownOnly, async (body, mime) => {
       if (!(await access.claim(hash, access.now()))) throw unusable();
       const outcome = await uploadToFolder(target, { folderId: link.folderId, name: link.name, mime, body: async () => body, alsoIn: link.alsoIn, checked: true, existing: 'keep' });
       return c.json(uploadResult(outcome), outcome.created ? 201 : 200);
@@ -399,32 +419,32 @@ export function mountUploadLinks<E extends Env>(app: Hono<E>, resolve: (c: Conte
  * A request's file, checked and handed to `store`: whole when it is small, as it arrives when it is large, and
  * then told by how it starts. A refusal or a failure lets go of what has not been read.
  */
-async function takeChecked<T>(request: Request, name: string, scope: UploadTarget['scope'], store: (body: ByteBody) => Promise<T>): Promise<T> {
+async function takeChecked<T>(request: Request, name: string, scope: UploadTarget['scope'], knownOnly: boolean, store: (body: ByteBody, mime: string) => Promise<T>): Promise<T> {
   let body = await takeUpload(request, () => isConnected(scope));
   let arriving: ReadableStream<Uint8Array> | undefined;
+  let mime: string;
   try {
     if (isSizedByteStream(body)) {
       const looked = await peek({ stream: body.stream as unknown as ReadableStream<Uint8Array>, length: body.length }, LOOKED_AT);
       arriving = looked.body.stream;
-      checkedStart(name, looked.start);
+      mime = checkedStart(name, looked.start, knownOnly);
       body = looked.body as unknown as ByteBody;
-    } else checkedUpload(name, body);
-    return await store(body);
+    } else mime = checkedUpload(name, body, knownOnly);
+    return await store(body, mime);
   } finally {
     // One that was not stored is let go of rather than left half read.
     if (arriving && !arriving.locked) await arriving.cancel().catch(() => {});
   }
 }
 
-/** The type this name is stored as; a request that declares another is refused before its body is read. */
-function declaredTypeFor(c: Context, name: string): string {
+/** Where only known types are taken, a request that declares another than its name's is refused before its body is read. */
+function refuseOtherDeclared(c: Context, name: string): void {
   const mime = uploadTypeOf(name);
   const declared = c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase();
   // `curl --data-binary` says a form unless told otherwise, and no form is ever taken here.
   if (declared && !['application/octet-stream', 'application/x-www-form-urlencoded', mime].includes(declared)) {
     throw new HTTPException(415, { message: `This link takes a ${mime} file ('${name}'), not ${declared}.` });
   }
-  return mime;
 }
 
 /** The header a folder link's token is sent in: not the address, which a request log keeps. */
@@ -489,7 +509,7 @@ function placeOf(raw: string): { levels: string[]; name: string } {
 /**
  * `PUT /api/upload-folder/<path>`: one file into the folder a link names, or beneath it, with the token in
  * `x-upload-link`. The same checks as for a link to one file, for every file: the login is still a member
- * and may still write there, the type is one the space takes and the bytes are of it, and a name that is
+ * and may still write there, the type is told from the name and the bytes, and a name that is
  * taken returns the file that is there. `DELETE /api/upload-folder` ends the link.
  *
  * A browser page elsewhere can't send either: the header needs a CORS preflight, and nothing here answers one.
@@ -509,11 +529,11 @@ export function mountUploadFolderLinks<E extends Env>(app: Hono<E>, resolve: (c:
     if (!link) throw unusable();
     // Read off the address itself: a `%2F` in a name must not turn into a folder.
     const { levels, name } = placeOf(new URL(c.req.url).pathname.slice(PATH.length + 1));
-    const mime = declaredTypeFor(c, name);
     const target = await access.targetFor(link.sub, link.scopeId);
     if (!target) throw new HTTPException(403, { message: 'You are no longer a member of the space this link uploads to.' });
     await uploadFolderPreflight(target.scope, link.folderId);
-    return takeChecked(c.req.raw, name, target.scope, async (body) => {
+    // Never a source that can't delete (the preflight refuses one), so any type is taken.
+    return takeChecked(c.req.raw, name, target.scope, false, async (body, mime) => {
       const filesLeft = await access.claim(hash, access.now());
       if (filesLeft === null) throw unusable();
       const folderId = await folderBeneath(target.scope, link.folderId, levels);

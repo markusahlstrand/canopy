@@ -34,7 +34,7 @@ import {
 import { DECIDE_BATCH_LIMIT, flowSaveInput } from './flow-contract.js';
 import {
   checkedUpload, decodeBase64, DEFAULT_FOLDER_LINK_FILES, isConnected, MAX_ALSO_IN, MAX_FOLDER_LINK_FILES, MAX_INLINE_UPLOAD_BYTES, mintUploadToken,
-  UPLOAD_LINK_HEADER, UPLOAD_TYPES, uploadFolderPreflight, uploadPreflight, uploadResult, uploadToFolder, uploadTokenHash, uploadTypeOf,
+  OTHER_TYPE, UPLOAD_LINK_HEADER, UPLOAD_TYPES, expectedTypeOf, uploadFolderPreflight, uploadPreflight, uploadResult, uploadToFolder, uploadTokenHash, uploadTypeOf,
   type UploadFolderLink, type UploadLink, type UploadTarget,
 } from './upload.js';
 import { inMb, largestThrough } from './upload-size.js';
@@ -223,7 +223,7 @@ const decideInput = z.object({
 const uploadPlace = {
   space: z.string().min(1).max(64).describe('The space to file it in: a slug from drive_list-spaces.'),
   folderId: z.string().min(1).max(64).describe('The folder to put it in: an id from drive_list-space-folders ("root" is the top level).'),
-  name: segment.describe('The file name, with its extension: it decides the type (pdf, png, jpg, docx, xlsx, csv, xml, xsig…).'),
+  name: segment.describe('The file name, with its extension: it says the type (pdf, png, docx, zip, yaml…). Any type is taken, except in an a3doc space.'),
   alsoIn: z.array(z.string().min(1).max(64)).max(MAX_ALSO_IN).optional()
     .describe('a3doc spaces only: up to 10 more folder ids (from drive_list-space-folders) to file the document under as a3doc categories too.'),
 };
@@ -243,7 +243,7 @@ const UPLOAD_RULES = [
   'Who: only someone who may add files to that folder (an owner or editor of the space); a viewer is refused.',
   'If the folder already has a file with that name, nothing is written and the existing file comes back (`created: false`): an a3doc document cannot be deleted, so a retry never files it twice. Pick another name for a new document, or change a text file that is there with drive_save-text.',
   'A Qonto space mirrors the bank account and takes no uploads. In an a3doc space the document is sent on to a3doc (`source.sent`), filed in the folder plus every `alsoIn` category.',
-  `Accepted types, by the name's extension: ${Object.keys(UPLOAD_TYPES).join(', ')}. The bytes must match the type.`,
+  `Any type of file is taken, and an empty file is not. One whose bytes are not what its extension says is stored as a plain ${OTHER_TYPE} file. An a3doc space takes only these, and the bytes must match: ${Object.keys(UPLOAD_TYPES).join(', ')}.`,
   'Existing flows treat it like any upload: it "arrived" in that space.',
 ].join(' ');
 
@@ -631,21 +631,21 @@ async function runAssistant(access: AssistantAccess, operation: AssistantOperati
     }
     case 'drive/upload-file': {
       const { space, folderId, name, contentBase64, alsoIn } = parsed(uploadFileInput, input);
-      uploadTypeOf(name);
       // Who may write here, before the bytes are decoded or looked at: a refused caller costs no copy of them.
       const target = await access.uploadTarget(space);
       if (!target) throw notThere(space);
-      await uploadPreflight(target.scope, { folderId, alsoIn });
+      const { knownOnly } = await uploadPreflight(target.scope, { folderId, alsoIn });
+      if (knownOnly) uploadTypeOf(name);
       const bytes = decodeBase64(contentBase64);
-      const mime = checkedUpload(name, bytes);
+      const mime = checkedUpload(name, bytes, knownOnly);
       return uploadResult(await uploadToFolder(target, { folderId, name, mime, body: async () => bytes, alsoIn, existing: 'keep' }));
     }
     case 'drive/create-upload-link': {
       const { space, folderId, name, alsoIn } = parsed(uploadLinkInput, input);
-      const mime = uploadTypeOf(name);
       const target = await access.uploadTarget(space);
       if (!target) throw notThere(space);
-      await uploadPreflight(target.scope, { folderId, alsoIn });
+      const { knownOnly } = await uploadPreflight(target.scope, { folderId, alsoIn });
+      const mime = knownOnly ? uploadTypeOf(name) : expectedTypeOf(name);
       const token = mintUploadToken();
       const saved = await access.saveUploadLink(space, { folderId, name, alsoIn: alsoIn ?? [], tokenHash: await uploadTokenHash(token) });
       if (!saved) throw notThere(space);
