@@ -1032,7 +1032,7 @@ export interface DriveClient {
    *
    * `GET /search` — `drive/search`
    */
-  search(input: { term: string; via?: "name" | "content" | "metadata"; limit?: number }): Promise<{ hits: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; via: "name" | "content" | "metadata"; snippet: string | null })[] }>;
+  search(input: { term: string; via?: "name" | "content" | "metadata"; limit?: number }): Promise<{ hits: ({ id: string; folder_id: string; name: string; current_version_id: string | null; created_at: string; updated_at: string; state: string; deleted_at: string | null; suggested_name: string | null; suggested_version_id: string | null; pinned_name: string | null; original_name: string | null; via: "name" | "content" | "metadata"; snippet: string | null; mime: string | null })[] }>;
 
   /**
    * Search the caller's own messages by their text and thread titles

@@ -18,7 +18,7 @@ import { driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/scope-drive'
 import { driveOperations } from '@canopy/scope-drive/spec/model';
 import { ROLES } from '../src/provision';
 import { assistantAccess, mountAssistantMcp, MAX_MCP_BODY_BYTES, type AssistantDirectory } from '../src/assistant-mcp';
-import { checkedUpload, decodeBase64, mountUploadFolderLinks, mountUploadLinks, uploadToFolder, uploadTokenHash, uploadTypeOf, MAX_INLINE_UPLOAD_BYTES, UPLOAD_FOLDER_LINK_TTL_MS, UPLOAD_LINK_TTL_MS, type UploadTarget } from '../src/upload';
+import { checkedStart, checkedUpload, decodeBase64, mountUploadFolderLinks, mountUploadLinks, uploadToFolder, uploadTokenHash, uploadTypeOf, MAX_INLINE_UPLOAD_BYTES, UPLOAD_FOLDER_LINK_TTL_MS, UPLOAD_LINK_TTL_MS, type UploadTarget } from '../src/upload';
 import {
   claimUploadFolderLink, claimUploadLink, createUploadFolderLink, createUploadLink, endUploadFolderLink, MAX_LIVE_UPLOAD_FOLDER_LINKS, MAX_LIVE_UPLOAD_LINKS, peekUploadFolderLink, peekUploadLink,
 } from '../src/upload-links';
@@ -869,6 +869,12 @@ describe('encrypted files', () => {
       expect(await typeOf(w, value.file.id), name).toBe('application/vnd.age');
       expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: value.file.id })).text).toContain('This file is encrypted');
       expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: value.file.id, expectedVersion: value.file.currentVersionId, text: 'open' })).text).toContain('This file is encrypted');
+    }
+  });
+
+  it('is no known type where only those are taken', () => {
+    for (const name of ['Report.pdf', 'Report.txt']) {
+      for (const check of [checkedUpload, checkedStart]) expect(() => check(name, AGE, true), name).toThrow(expect.objectContaining({ status: 415 }));
     }
   });
 

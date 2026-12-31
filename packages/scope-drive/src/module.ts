@@ -273,6 +273,8 @@ function refuseMisleadingName(ctx: OperationContext, file: FileRow, name: string
   if (before && (file.current_version_id || contentAtSource(ctx, file))) throw isEncrypted(`This file is encrypted, so its name has to go on ending in ${before}.`);
   const version = ctx.sql.query<{ mime: string }>('SELECT mime FROM drive_file_versions WHERE id = ?', [file.current_version_id])[0];
   if (after === '.age' && version && version.mime !== AGE_TYPE) throw isEncrypted('This file is not encrypted, so its name can’t end in .age.');
+  // An age file is not a locked note, and nothing here could open it as one.
+  if (after === '.locked' && version?.mime === AGE_TYPE) throw isEncrypted('This file is encrypted with age, so its name can’t end in .locked.');
 }
 
 /** The entity refs the checks narrow onto. */
@@ -2140,7 +2142,7 @@ const operations = {
 
     const ranked = [...merged.entries()].sort((a, b) => a[1].rank - b[1].rank);
 
-    const hits: (FileRow & { via: 'name' | 'content' | 'metadata'; snippet: string | null })[] = [];
+    const hits: (FileRow & { via: 'name' | 'content' | 'metadata'; snippet: string | null; mime: string | null })[] = [];
     for (const [fileId, { via }] of ranked) {
       if (input.via && via !== input.via) continue;
       if (hits.length === limit) break;
@@ -2149,8 +2151,8 @@ const operations = {
       // grant on one folder must not learn from a ranked list that a document
       // exists in another — an index that leaks existence is still a leak.
       if (!(await driveCheck(ctx, DRIVE_PERM.read, fileRef(fileId))).allowed) continue;
-      const file = ctx.sql.query<FileRow>(
-        "SELECT * FROM drive_files WHERE id = ? AND state = 'live'",
+      const file = ctx.sql.query<FileRow & { mime: string | null }>(
+        "SELECT f.*, v.mime AS mime FROM drive_files f LEFT JOIN drive_file_versions v ON v.id = f.current_version_id WHERE f.id = ? AND f.state = 'live'",
         [fileId],
       )[0];
       if (!file) continue;

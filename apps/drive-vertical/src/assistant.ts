@@ -120,7 +120,7 @@ function system(spaces: AssistantSpace[], withTools = true): string {
   ].join('\n');
 }
 
-interface SearchHit { id: string; name: string; via: string; snippet?: string | null }
+interface SearchHit { id: string; name: string; mime?: string | null; via: string; snippet?: string | null }
 
 /** Search refusals that mean "no results here", not "search is down". */
 const REFUSED = new Set(['forbidden', 'not_found', 'validation_failed']);
@@ -181,7 +181,7 @@ export function assistantTools(spaces: AssistantSpace[], { emit, signal }: Assis
       const perSpace = await Promise.all(targets.map(async s => {
         try {
           const { hits } = await s.scope.invoke<{ hits: SearchHit[] }>('drive/search', { term: query, limit: SEARCH_LIMIT_PER_SPACE });
-          return hits.map(hit => ({ space: s.slug, fileId: hit.id, name: hit.name, matched: hit.via, snippet: hit.snippet ?? null, ...(isSealed(hit.name) ? { encrypted: true } : {}) }));
+          return hits.map(hit => ({ space: s.slug, fileId: hit.id, name: hit.name, matched: hit.via, snippet: hit.snippet ?? null, ...(isSealed(hit.name, hit.mime) ? { encrypted: true } : {}) }));
         } catch (error) {
           // A space this login can list but not search, or a term the index refuses, is no
           // results there. Anything else is an outage, and the model must not hear "nothing".

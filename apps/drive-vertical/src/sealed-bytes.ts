@@ -19,8 +19,9 @@ import { peek } from './upload-limit.js';
  */
 export function sealedTypeOf(start: Uint8Array, whole = true): string | null {
   if (startsAsAge(start)) return AGE_TYPE;
-  if (!whole || start.byteLength > LOCKED_MAX_BYTES || !new TextDecoder().decode(start.subarray(0, 256)).includes('canopy-locked')) return null;
-  return lockedEnvelope(new TextDecoder().decode(start)) ? LOCKED_TYPE : null;
+  if (!whole || start.byteLength > LOCKED_MAX_BYTES) return null;
+  const text = new TextDecoder().decode(start);
+  return text.includes('canopy-locked') && lockedEnvelope(text) ? LOCKED_TYPE : null;
 }
 
 /** The type to store bytes as: the encrypted one where they are that, and never that where they are not. */
@@ -30,11 +31,11 @@ export const storedType = (declared: string, start: Uint8Array, whole = true): s
 type Input = { filename: string; contentType: string; body: ByteBody };
 type Uploads<I, R> = { upload(input: I): Promise<R> };
 
-/** How a body starts, and the same body from its start again. `whole`: that is all of it. */
+/** How a body starts, and the same body from its start again. `whole`: that is all of it, as for a stream small enough to be a locked note. */
 async function startOf(body: ByteBody): Promise<{ start: Uint8Array; whole: boolean; body: ByteBody }> {
   if (!isSizedByteStream(body)) return { start: body, whole: true, body };
-  const looked = await peek({ stream: body.stream as unknown as ReadableStream<Uint8Array>, length: body.length }, SEALED_LOOK);
-  return { start: looked.start, whole: false, body: looked.body as unknown as ByteBody };
+  const looked = await peek({ stream: body.stream as unknown as ReadableStream<Uint8Array>, length: body.length }, body.length <= LOCKED_MAX_BYTES ? body.length : SEALED_LOOK);
+  return { start: looked.start, whole: looked.start.byteLength >= body.length, body: looked.body as unknown as ByteBody };
 }
 
 type Looked = Awaited<ReturnType<typeof startOf>>;

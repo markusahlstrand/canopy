@@ -119,7 +119,10 @@ describe('an encrypted file stays one', () => {
     await expect(rename(plain, 'Plain.pdf.age')).rejects.toMatchObject({ code: 'validation_failed' });
     const unnamed = await ensure('Unnamed.pdf');
     await save(unnamed, AGE_TYPE);
+    await expect(rename(unnamed, 'Unnamed.locked')).rejects.toMatchObject({ code: 'validation_failed' });
     await rename(unnamed, 'Unnamed.pdf.age');
+    const { hits } = await (await drive()).invoke<{ hits: { id: string; mime: string | null }[] }>('drive/search', { term: 'Unnamed', via: 'name' });
+    expect(hits).toMatchObject([{ id: unnamed, mime: AGE_TYPE }]);
   });
 
   it('says at once that there is no text to wait for', async () => {

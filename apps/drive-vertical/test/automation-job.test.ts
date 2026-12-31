@@ -266,6 +266,14 @@ describe('flows across spaces', () => {
     expect(await deliveries(source, copies.id)).toMatchObject([{ state: 'done' }, { state: 'done' }]);
     const copied = (await filesIn(target, bancos)).find((f) => f.name === 'sealed-1.pdf.age')!;
     expect((await (await scopeOf(target)).invoke<{ version: { mime: string } }>('drive/get-file', { fileId: copied.id })).version.mime).toBe('application/vnd.age');
+    // Once the flow asks nothing, running it again does what it was held back from.
+    const graph = legacyToGraph(legacyFlowDefinition.parse({
+      trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'name', op: 'contains', value: 'sealed-' }], actions: [{ type: 'label', value: 'Kept safe' }],
+    }), slugOf(source)!);
+    sql.exec('UPDATE canopy_flows SET graph_json = ? WHERE id = ?', JSON.stringify(graph), asks.id);
+    await deps.start(node(source), FLOW_BACKFILL_JOB, asks.id, { ...node(source), flowId: asks.id });
+    await settle(source, target);
+    expect(await deliveries(source, asks.id)).toMatchObject([{ state: 'done' }, { state: 'done' }]);
     directory.deleteFlow(sql, asks.id);
     directory.deleteFlow(sql, copies.id);
   });

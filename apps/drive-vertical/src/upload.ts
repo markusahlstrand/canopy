@@ -284,14 +284,15 @@ export function uploadTypeOf(name: string): string {
 export function checkedUpload(name: string, bytes: Uint8Array, knownOnly = false): string {
   if (knownOnly) uploadTypeOf(name);
   if (bytes.byteLength === 0) throw new HTTPException(400, { message: 'The file is empty.' });
-  return encryptedType(name, bytes) ?? settledType(name, !!typeFor(name)?.sniff(bytes), knownOnly);
+  return encryptedType(name, bytes, knownOnly) ?? settledType(name, !!typeFor(name)?.sniff(bytes), knownOnly);
 }
 
-/** An age file is one whatever it is called, and only one may be called so. */
-function encryptedType(name: string, start: Uint8Array): string | null {
+/** An age file is one whatever it is called, and only one may be called so. Where only known types are taken, it is none. */
+function encryptedType(name: string, start: Uint8Array, knownOnly: boolean): string | null {
   const why = notSealed(name, start);
   if (why) throw new HTTPException(422, { message: why });
-  return startsAsAge(start) ? AGE_TYPE : null;
+  if (!startsAsAge(start)) return null;
+  return knownOnly ? settledType(name, false, true) : AGE_TYPE;
 }
 
 function settledType(name: string, matches: boolean, knownOnly: boolean): string {
@@ -309,7 +310,7 @@ const LOOKED_AT = 4096;
  */
 export function checkedStart(name: string, start: Uint8Array, knownOnly = false): string {
   if (knownOnly) uploadTypeOf(name);
-  const encrypted = encryptedType(name, start);
+  const encrypted = encryptedType(name, start, knownOnly);
   if (encrypted) return encrypted;
   const type = typeFor(name);
   if (!type) return OTHER_TYPE;

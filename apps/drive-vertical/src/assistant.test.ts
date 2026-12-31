@@ -73,11 +73,11 @@ describe('runAssistant', () => {
     const inner = family.scope.invoke;
     family.scope.invoke = async <T,>(op: string, input: Record<string, unknown>) => {
       if (op === 'drive/get-file') return { file: { id: 'diary', name: 'Diary.pdf.age' }, version: { mime: 'application/vnd.age' } } as T;
-      if (op === 'drive/search') return { hits: [{ id: 'diary', name: 'Diary.pdf.age', via: 'name' }] } as T;
+      if (op === 'drive/search') return { hits: [{ id: 'diary', name: 'Diary.pdf.age', via: 'name' }, { id: 'plain', name: 'Report.pdf', mime: 'application/vnd.age', via: 'name' }] } as T;
       return inner<T>(op, input);
     };
     const model = scripted(async tools => {
-      expect(await tools.search_documents.execute({ query: 'diary' })).toMatchObject({ results: [{ fileId: 'diary', encrypted: true }] });
+      expect(await tools.search_documents.execute({ query: 'diary' })).toMatchObject({ results: [{ fileId: 'diary', encrypted: true }, { fileId: 'plain', encrypted: true }] });
       const read = await tools.read_document.execute({ space: 'family', fileId: 'diary' });
       expect(read).toMatchObject({ encrypted: true, text: null, note: expect.stringContaining('This file is encrypted') });
       expect(JSON.stringify(read)).not.toContain('ciphertext');

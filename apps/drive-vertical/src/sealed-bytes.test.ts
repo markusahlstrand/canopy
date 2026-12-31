@@ -21,6 +21,8 @@ describe('the type bytes are stored as', () => {
   it('follows from the bytes, not from what the sender said', () => {
     expect(sealedTypeOf(AGE)).toBe(AGE_TYPE);
     expect(sealedTypeOf(LOCKED)).toBe(LOCKED_TYPE);
+    // Also written again by something that puts the long part first.
+    expect(sealedTypeOf(bytes(JSON.stringify({ data: 'Y3Q='.repeat(200), cipher: { iv: 'aXY=' }, format: 'canopy-locked' })))).toBe(LOCKED_TYPE);
     expect(sealedTypeOf(PLAIN)).toBeNull();
     expect(storedType('application/pdf', AGE)).toBe(AGE_TYPE);
     expect(storedType(AGE_TYPE, PLAIN)).toBe('application/octet-stream');
@@ -32,12 +34,14 @@ describe('the type bytes are stored as', () => {
     const s = store();
     await typedUploads(s).upload({ filename: 'Report.pdf.age', contentType: 'application/octet-stream', body: body(AGE) });
     await typedUploads(s).upload({ filename: 'Garden.txt', contentType: AGE_TYPE, body: body(PLAIN) });
+    await typedUploads(s).upload({ filename: 'Diary.locked', contentType: LOCKED_TYPE, body: body(LOCKED) });
     expect(s.kept).toEqual([
       { filename: 'Report.pdf.age', contentType: AGE_TYPE, text: new TextDecoder().decode(AGE) },
       { filename: 'Garden.txt', contentType: 'application/octet-stream', text: 'What the garden needs' },
+      { filename: 'Diary.locked', contentType: LOCKED_TYPE, text: new TextDecoder().decode(LOCKED) },
     ]);
     await expect(typedUploads(s).upload({ filename: 'Garden.age', contentType: 'text/plain', body: body(PLAIN) })).rejects.toMatchObject({ code: 'validation_failed' });
-    expect(s.kept).toHaveLength(2);
+    expect(s.kept).toHaveLength(3);
   });
 
   it('is set on what a connector lands, by its sweep and its deliveries, and nothing is refused there', async () => {

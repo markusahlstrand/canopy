@@ -2691,6 +2691,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
           /** Which index matched — the UI says "in the name" or "in the document". */
           via: z.enum(['name', 'content', 'metadata']),
           snippet: z.string().nullable(),
+          /** Of the current version, null for a file with nothing in it yet. */
+          mime: z.string().nullable(),
         }),
       ),
     }),

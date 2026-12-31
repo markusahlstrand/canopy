@@ -137,10 +137,13 @@ function spent(error: unknown): boolean {
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, 500);
 
+/** Where a run may start from: nothing done yet, or stopped for a reason that may be gone, as when the flow was changed. */
+const UNSETTLED: ('none' | 'failed' | 'skipped')[] = ['none', 'failed', 'skipped'];
+
 /** Whether a flow has already done (or is doing, or was told not to do) what this file would ask of it. */
 export async function alreadyHandled(owner: Scope, flow: { id: string; graph: { versions: 'first' | 'every' } }, fileId: string, versionId: string): Promise<boolean> {
   const { deliveries } = await owner.invoke<{ deliveries: FlowDelivery[] }>('drive/flow-deliveries', { flowId: flow.id, fileId, limit: 200 });
-  const settled = (d: FlowDelivery) => !['failed', 'skipped'].includes(d.state);
+  const settled = (d: FlowDelivery) => !(UNSETTLED as string[]).includes(d.state);
   return flow.graph.versions === 'first'
     ? deliveries.some(settled)
     : deliveries.some((d) => d.versionId === versionId && settled(d));
@@ -348,7 +351,7 @@ export function flowRunJob(deps: AutomationDeps): JobHandler {
     if (wait && !p.approved) {
       // What comes before the wait runs now; what comes after waits for a person.
       if (pending(beforeWait).length) {
-        const claim = await pass.step('claim', () => record('running', { path, answers, done, at: wait }, ['none', 'failed']));
+        const claim = await pass.step('claim', () => record('running', { path, answers, done, at: wait }, UNSETTLED));
         if (!claim.changed) return finish(pass, 'taken');
         const failure = await act(pass, deps, node, flow, author, facts, captures, pending(beforeWait), done);
         if (failure !== null) return fail(failure, { at: wait });
@@ -356,13 +359,13 @@ export function flowRunJob(deps: AutomationDeps): JobHandler {
         return finish(pass, proposed.changed ? 'proposed' : 'taken');
       }
       // From `failed` too: a retry of a delivery whose question could not be asked proposes once it is answered.
-      const proposed = await pass.step('propose', () => record('proposed', { path, answers, done, at: wait }, ['none', 'failed']));
+      const proposed = await pass.step('propose', () => record('proposed', { path, answers, done, at: wait }, UNSETTLED));
       return finish(pass, proposed.changed ? 'proposed' : 'taken');
     }
 
     // Claim the delivery, once: a second run for the same version finds it taken.
     const approved = Boolean(wait && p.approved);
-    const claim = await pass.step('claim', () => record('running', { path, answers, done, approved }, p.approved ? ['approved'] : ['none', 'failed']));
+    const claim = await pass.step('claim', () => record('running', { path, answers, done, approved }, p.approved ? ['approved'] : UNSETTLED));
     if (!claim.changed) return finish(pass, 'taken');
     const failure = await act(pass, deps, node, flow, author, facts, captures, pending(actions), done);
     if (failure !== null) return fail(failure, { approved });
