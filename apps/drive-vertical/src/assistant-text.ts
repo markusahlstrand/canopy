@@ -5,7 +5,8 @@
  */
 import { HTTPException } from 'hono/http-exception';
 import { z } from '@substrat-run/contracts';
-import { editableTextMime, isLockedName } from './editable-text.js';
+import { isSealed, SEALED_SAYS, sealedEnding } from '@canopy/scope-drive/spec/model';
+import { editableTextMime } from './editable-text.js';
 import { editableVersion, MAX_EDIT_BYTES, MAX_EDIT_CHARS, saveText, type SavedText, type TextContentRecord } from './text-content.js';
 import type { UploadTarget } from './upload.js';
 
@@ -31,7 +32,11 @@ export const saveTextInput = z.object({
   text: z.string().max(MAX_EDIT_CHARS).optional().describe('The whole new text, instead of `edits`. What is left out is gone from the new version.'),
 });
 
-const LOCKED = 'This file is locked with a password, and only its owner can open it, in Canopy.';
+/** Refused before anything of it is read. */
+function refuseSealed({ file, version }: Record_): void {
+  if (!isSealed(file.name, version?.mime)) return;
+  throw new HTTPException(422, { message: sealedEnding(file.name) === '.locked' ? 'This file is encrypted with a password, so what it says can’t be read or changed here. Someone who knows the password can open it in Canopy.' : SEALED_SAYS });
+}
 
 type Record_ = TextContentRecord & { version: (NonNullable<TextContentRecord['version']> & { blob_ref?: string | null }) | null };
 
@@ -55,7 +60,7 @@ export async function readDocumentText(target: UploadTarget, input: z.infer<type
   const record = await target.scope.invoke<Record_>('drive/get-file', { fileId });
   const { file, version } = record;
   if (!version) throw new HTTPException(404, { message: 'This file has no content yet.' });
-  if (isLockedName(file.name)) throw new HTTPException(422, { message: LOCKED });
+  refuseSealed(record);
   const exact = await exactText(target, record);
   let text = exact, whole = true;
   if (text === null) {
@@ -92,7 +97,7 @@ export async function saveDocumentText(target: UploadTarget, input: z.infer<type
   const { fileId, expectedVersion, edits } = input;
   if ((edits === undefined) === (input.text === undefined)) throw new HTTPException(400, { message: 'Pass either `edits` or the whole `text`, not both.' });
   const record = await target.scope.invoke<Record_>('drive/get-file', { fileId });
-  if (isLockedName(record.file.name)) throw new HTTPException(422, { message: LOCKED });
+  refuseSealed(record);
   if (record.version && record.version.id !== expectedVersion) {
     throw new HTTPException(409, { message: 'The document has changed since that version. Nothing was saved. Read it again with drive_read-text and make the change to what it says now.' });
   }

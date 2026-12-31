@@ -27,7 +27,7 @@ import { mountLabel } from './label-routes.js';
 import { mountProcessing, type RunRecord } from './processing-routes.js';
 import { alreadyReadBy, EXTRACT_ENTITIES_JOB, extractEntitiesJob, manualExtractInstance, type ExtractPayload } from './entity-extraction.js';
 import { mountExtract } from './extract-routes.js';
-import { isLockedName } from './editable-text.js';
+import { readingPlain, typedUploads } from './sealed-bytes.js';
 import { DEFAULT_SORTING_MODEL, SORT_INSTANCE, SORT_JOB, SORT_TEXT_CHARS, sortJob, SUGGEST_JOB, suggestJob, type SortingModel, type SpacePayload } from './sorting.js';
 import { mountSorting } from './sorting-routes.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
@@ -36,7 +36,7 @@ import { mountTasks, refused } from './task-routes.js';
 import { assistantAccess, mountAssistantMcp } from './assistant-mcp.js';
 import * as flowDirectory from './flow-directory.js';
 import type { DirectoryFlow, FlowScopes, SaveFlow } from './flow-directory.js';
-import { driveOperations, scheduleDue, triggerOf } from '@canopy/scope-drive/spec/model';
+import { driveOperations, isSealed, scheduleDue, triggerOf } from '@canopy/scope-drive/spec/model';
 import { DEFAULT_ASSISTANT_MODEL, mountAssistant } from './assistant.js';
 /**
  * The drive as a deployable Substrat vertical — sandbox-clean and control-plane-less:
@@ -451,8 +451,8 @@ async function nodeFor(req: Request, env: Env): Promise<Node> {
 function hostFor(env: Env): CloudflareScopeHost {
   const host = new CloudflareScopeHost({
     scope: env.SCOPE,
-    // Text, HTML, Office and PDF: the kernel's extraction is the drive's content search (#169).
-    attachmentExtractors: defaultAttachmentExtractors(),
+    // Text, HTML, Office and PDF: the kernel's extraction is the drive's content search (#169). Never of an encrypted file.
+    attachmentExtractors: readingPlain(defaultAttachmentExtractors()),
     // The byte side. The vertical never names a bucket: the platform mints one per
     // tenant and attaches it under a derived name, and this resolves that name. The
     // per-SCOPE isolation inside the store is the kernel's key prefix, not ours.
@@ -525,7 +525,7 @@ function automationDeps(env: Env, host: CloudflareScopeHost): AutomationDeps {
       return {
         // A stream, so a large statement is never held whole in memory on its way across.
         open: (blobRef) => attachments.openStream(blobRef),
-        upload: (input) => attachments.upload({ ...input, visibility: 'internal', body: input.body as Parameters<typeof attachments.upload>[0]['body'] }),
+        upload: (input) => typedUploads(attachments).upload({ ...input, visibility: 'internal', body: input.body as Parameters<typeof attachments.upload>[0]['body'] }),
       } satisfies Bytes;
     },
     spaceBySlug: async (tenant, slug) => identityDo(env, nodeOf({ tenantId: tenant, scopeId: DEV_NODE.scopeId })).resolveSiteScope(slug),
@@ -1764,13 +1764,13 @@ async function indexSoon(
  * per file: a live run is joined; a version already settled is left alone; a file in its
  * cooldown gets a run that waits it out (`planRun`), so a client saving every few seconds
  * buys two calls and then at most one a day, and the last version still gets described. Nothing is queued
- * where there is no model, or for an encrypted `.locked` file. Never throws: a failed
+ * where there is no model, or for an encrypted file. Never throws: a failed
  * queue is a log line, not a failed upload.
  */
 async function labelSoon(
   env: Env, host: CloudflareScopeHost, node: Node, principal: PrincipalId, file: { id: string; name: string; versionId: string },
 ): Promise<void> {
-  if (!env.AI || isLockedName(file.name)) return;
+  if (!env.AI || isSealed(file.name)) return;
   try {
     if (!(await identityDo(env, node).readSpaceSettings(node.scopeId))?.autoLabel) return;
     const key = { moduleId: DRIVE_MODULE_ID, job: AUTO_LABEL_JOB, instance: file.id };
@@ -1792,7 +1792,7 @@ async function labelSoon(
 async function extractSoon(
   env: Env, host: CloudflareScopeHost, node: Node, principal: PrincipalId, file: { id: string; name: string; versionId: string },
 ): Promise<void> {
-  if (!env.AI || isLockedName(file.name)) return;
+  if (!env.AI || isSealed(file.name)) return;
   try {
     if (!(await identityDo(env, node).readSpaceSettings(node.scopeId))?.extractEntities) return;
     if (alreadyReadBy(await extractRuns(host, node, file.id), file.versionId)) return;
@@ -1870,7 +1870,7 @@ async function uploadTargetFor(c: Pick<Context, 'executionCtx'>, host: Cloudflar
   const scope = await host.getScope(principal, node.tenantId, node.scopeId);
   return {
     scope,
-    store: async (fileId, name, mime, body) => (await (await host.attachments(principal, node.tenantId, node.scopeId)).upload({
+    store: async (fileId, name, mime, body) => (await typedUploads(await host.attachments(principal, node.tenantId, node.scopeId)).upload({
       entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body,
     })).id,
     read: async (attachment, max) => {
@@ -1947,7 +1947,7 @@ mountTextContent(app, async (c) => {
   return {
     getFile: (fileId) => stub.invoke<TextContentRecord>('drive/get-file', { fileId }),
     upload: async (id, name, mime, body) => {
-      const attachment = await (await host.attachments(principal, node.tenantId, node.scopeId)).upload({
+      const attachment = await typedUploads(await host.attachments(principal, node.tenantId, node.scopeId)).upload({
         entity: { entityType: 'file', entityId: id }, filename: name, contentType: mime, visibility: 'internal', body,
       });
       return attachment.id;
@@ -2034,7 +2034,7 @@ mountWebdav(app, async (c, password, username) => {
       scope: {
         invoke: <T,>(operation: string, input: Record<string, unknown>) => site.scope.invoke<T>(operation, input),
         upload: async (fileId: string, name: string, mime: string, body: Uint8Array) =>
-          (await (await attachments()).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id,
+          (await typedUploads(await attachments()).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id,
         open: async (blobRef: string) => {
           const opened = await (await attachments()).openStream(blobRef);
           return opened && { body: opened.body.stream as unknown as ReadableStream<Uint8Array>, contentType: opened.contentType };

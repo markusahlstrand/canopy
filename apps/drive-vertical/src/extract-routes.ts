@@ -1,7 +1,7 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
-import { isLockedName } from './editable-text.js';
+import { isSealed } from '@canopy/scope-drive/spec/model';
 
 export interface ExtractRouteScope {
   invoke<T>(operation: string, input?: Record<string, unknown>): Promise<T>;
@@ -31,7 +31,7 @@ const input = z.union([
 
 export interface ExtractResult { queued: number; skipped: number; more: boolean; next?: string }
 
-interface SubtreeEntry { id: string; name: string; current_version_id: string | null }
+interface SubtreeEntry { id: string; name: string; current_version_id: string | null; mime?: string | null }
 
 /**
  * Entity extraction on request, from a file's or a folder's menu — the way to read files that
@@ -46,11 +46,11 @@ export function mountExtract<E extends Env>(app: Hono<E>, resolve: (c: Context<E
     if (why) throw new HTTPException(409, { message: why });
 
     if ('fileId' in parsed.data) {
-      const { file, canWrite } = await access.scope.invoke<{ file: { id: string; name: string }; canWrite: boolean }>(
+      const { file, version, canWrite } = await access.scope.invoke<{ file: { id: string; name: string }; version?: { mime: string } | null; canWrite: boolean }>(
         'drive/get-file', { fileId: parsed.data.fileId },
       );
       if (!canWrite) throw new HTTPException(403, { message: 'You can’t change this file.' });
-      if (isLockedName(file.name)) throw new HTTPException(409, { message: 'This file is encrypted, so its text can’t be read.' });
+      if (isSealed(file.name, version?.mime)) throw new HTTPException(409, { message: 'This file is encrypted, so its text can’t be read.' });
       await access.queue([file], true);
       return c.json({ queued: 1, skipped: 0, more: false } satisfies ExtractResult, 202);
     }
@@ -67,7 +67,7 @@ export function mountExtract<E extends Env>(app: Hono<E>, resolve: (c: Context<E
         'drive/list-subtree-files', { folderId, limit: PAGE, ...(after ? { after } : {}) },
       );
       for (const entry of page.entries) {
-        if (isLockedName(entry.name) || !entry.current_version_id) skipped++;
+        if (isSealed(entry.name, entry.mime) || !entry.current_version_id) skipped++;
         else if (picked.length < EXTRACT_FOLDER_MAX) picked.push(entry);
         else more = true;
       }

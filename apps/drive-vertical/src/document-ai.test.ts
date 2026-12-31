@@ -413,13 +413,13 @@ describe('the Document AI run', () => {
     expect(h.run).toHaveBeenCalledTimes(1);
   });
 
-  it('never sends an encrypted .locked file to the model', async () => {
+  it.each([['diary.locked', 'text/plain'], ['report.pdf.age', 'application/octet-stream'], ['report.pdf', 'application/vnd.age']])('never sends an encrypted file to the model: %s of type %s', async (name, mime) => {
     const h = harness();
     const real = h.deps.scopeFor;
     h.deps.scopeFor = async (p) => {
       const scope = await real(p);
       return { invoke: async <T,>(op: string, input: Record<string, unknown>) =>
-        op === 'drive/get-file' ? ({ file: { name: 'diary.locked' } } as T) : scope.invoke<T>(op, input) };
+        op === 'drive/get-file' ? ({ file: { name }, version: { mime } } as T) : scope.invoke<T>(op, input) };
     };
     expect(await h.pass()).toMatchObject({ done: true, cursor: { versionId: 'v1' } });
     expect(h.run).not.toHaveBeenCalled();

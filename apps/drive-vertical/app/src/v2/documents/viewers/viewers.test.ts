@@ -39,6 +39,9 @@ describe('which viewer shows a file', () => {
     ['Song.mp3', 'audio/mpeg', 'audio'],
     ['data.json', 'application/json', 'text'],
     ['md', 'application/octet-stream', undefined],
+    ['Diary.locked', 'text/plain', undefined],
+    ['Notes.txt.age', 'text/plain', undefined],
+    ['Lease.pdf', 'application/vnd.age', undefined],
     ['Letter.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', undefined],
   ])('%s as %s', (name, mime, id) => expect(viewerFor({ name, mime })?.id).toBe(id));
 });

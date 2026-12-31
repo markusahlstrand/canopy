@@ -223,7 +223,7 @@ text in, is settled. Within a day of the file's last model call, a write still q
 run, which waits until the day is up and then describes whatever version is current, so
 autosaving costs two calls and then at most one a day, and the last version is still described. Each
 run replaces what Document AI wrote last time (its label, and its description if nobody
-edited it) rather than adding to it. Encrypted `.locked` files are never sent. A run
+edited it) rather than adding to it. Encrypted files (`.age`, `.locked`) are never sent. A run
 that stopped short of the model (extraction missing or failed, access lost) settles
 nothing. An empty "New →" starter queues nothing; its first real save does. People's own labels and descriptions are never replaced. Files with no text
 layer are skipped. Links and mail addresses are stripped from what the model writes.

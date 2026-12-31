@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ComponentType, type ReactNode } from 'react';
 import { viewerMatches } from '@canopy/core';
+import { isSealed } from '@canopy/scope-drive/spec/model';
 import { editableTextMime } from '../../../../../src/editable-text';
 import { fetched } from '../../../updated';
 import { PageGuard } from '../../page-guard';
@@ -44,7 +45,9 @@ export const BUILT_IN: readonly Viewer[] = [
   { id: 'text', title: 'Text', match: [], accepts: (file) => editableTextMime(file.mime, file.name), view: TextViewer },
 ];
 
+/** None for an encrypted file: nothing here can read what is in it. */
 export function viewerFor(file: { name: string; mime: string }): Viewer | undefined {
+  if (isSealed(file.name, file.mime)) return undefined;
   const mime = file.mime.split(';')[0]!.trim().toLowerCase();
   const ext = file.name.includes('.') ? file.name.split('.').pop() : undefined;
   return BUILT_IN.find((viewer) => viewerMatches([...viewer.match], { mime, ext }) || viewer.accepts?.({ name: file.name, mime }));

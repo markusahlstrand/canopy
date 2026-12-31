@@ -1,4 +1,5 @@
-import { FileSpreadsheet, Folder, type LucideIcon } from 'lucide-react';
+import { FileLock2, FileSpreadsheet, Folder, type LucideIcon } from 'lucide-react';
+import { sealedEnding } from '@canopy/scope-drive/spec/model';
 import { FILE_KIND_COLOR, kindForName } from '../../items';
 import { KIND_ICON } from '../../file-icon';
 import { shortDate, formatTime, localDateOf } from '../../schedule-dates';
@@ -23,6 +24,7 @@ function ItemIcon({ icon: Icon, className, color }: { icon: LucideIcon; classNam
 }
 export const FolderIcon = () => <ItemIcon icon={Folder} />;
 export function DocumentIcon({ name }: { name: string }) {
+  if (sealedEnding(name)) return <ItemIcon icon={FileLock2} />;
   if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return <ItemIcon icon={FileSpreadsheet} className="sheet" />;
   const kind = kindForName(name);
   return <ItemIcon icon={KIND_ICON[kind]} color={`hsl(${FILE_KIND_COLOR[kind]})`} />;

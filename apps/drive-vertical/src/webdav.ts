@@ -31,6 +31,7 @@
 import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { errorCodeOf } from '@substrat-run/contracts';
+import { notSealed } from '@canopy/scope-drive/spec/model';
 import { readBounded } from './upload-limit';
 import { HELD_BYTES, inMb } from './upload-size';
 
@@ -255,6 +256,9 @@ async function readBytes(scope: DavScope, file: DavFile, version: DavVersion | n
  * yet, also when someone else makes the file meanwhile. Returns whether the file was created.
  */
 async function writeFile(scope: DavScope, parent: DavFolder, name: string, existing: DavFile | null, bytes: Uint8Array, mime: string, onlyNew = false): Promise<boolean> {
+  // Before a new file is made for it. An empty one passes: Finder makes a file first and fills it then.
+  const misnamed = bytes.byteLength ? notSealed(name, bytes) : null;
+  if (misnamed) throw new DavError(422, misnamed);
   let file = existing;
   if (!file) {
     try {

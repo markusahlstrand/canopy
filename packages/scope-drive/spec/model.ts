@@ -37,6 +37,7 @@ export * from './graph.js';
 export * from './memory-search.js';
 import { memorySearchInput, memorySearchResult } from './memory-search.js';
 export * from './names.js';
+export * from './sealed.js';
 import { manualFact, documentReading, factGroup, graphClaim, graphConnection, graphEntity, graphEntitySummary, graphExtraction, graphMergeResult } from './graph.js';
 export * from './scheduling.js';
 import {

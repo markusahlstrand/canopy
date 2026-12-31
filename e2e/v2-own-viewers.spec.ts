@@ -176,7 +176,7 @@ test('one that breaks says why, and can be tried again', async ({ page }, info) 
 test('a file locked with a password is opened, changed and saved here, and kept as nobody can read it', async ({ page }, info) => {
   const id = await store(page, `Diary ${info.project.name}.locked`, '', 'text/plain');
   await show(page, id);
-  await expect(preview(page)).toContainText('This file is locked with a password.');
+  await expect(preview(page)).toContainText('This file is encrypted with a password.');
   await preview(page).getByRole('link', { name: 'add in Settings' }).click();
   await page.getByRole('button', { name: 'Add a viewer' }).click();
   await page.getByRole('dialog', { name: 'Add a viewer' }).getByRole('button', { name: 'Add Locked notes' }).click();

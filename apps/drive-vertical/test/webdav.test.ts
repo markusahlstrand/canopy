@@ -16,6 +16,7 @@ import { ulid } from '@substrat-run/kernel';
 import { ROOT_FOLDER_ID, driveManifest, driveModule } from '@canopy/scope-drive';
 import { ROLES } from '@canopy/scope-drive/provision';
 import { mountWebdav, type DavSpace } from '../src/webdav';
+import { typedUploads } from '../src/sealed-bytes';
 
 let dir: string;
 let host: SqliteScopeHost;
@@ -50,7 +51,7 @@ function davSpaces(who: PrincipalId): Promise<DavSpace[]> {
       scope: {
         invoke: <T,>(operation: string, input: Record<string, unknown>) => stub.invoke<T>(operation, input),
         upload: async (fileId: string, name: string, mime: string, body: Uint8Array) =>
-          (await (await attachments()).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id,
+          (await typedUploads(await attachments()).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id,
         open: async (ref: string) => (await attachments()).open(ref),
         afterWrite: async (file: { name: string }) => { writes.push(file.name); },
       },
@@ -202,6 +203,33 @@ describe('an owner works in a space', () => {
   it('refuses dot segments and encoded separators instead of normalizing them', async () => {
     expect((await dav('owner-secret', '/dav/Family/Papers/..%2F..%2FWork%2Flease-copy.txt', 'GET')).status).toBe(404);
     expect((await dav('owner-secret', '/dav/Family/Papers/%2E%2E/lease.txt', 'GET')).status).toBe(404);
+  });
+});
+
+describe('encrypted files', () => {
+  const age = 'age-encryption.org/v1\n-> X25519 abcdefgh\n--- mac\nciphertext';
+  const names = async () => (await hrefs(await dav('owner-secret', '/dav/Work/', 'PROPFIND', { headers: { Depth: '1' } }))).join();
+
+  it('are taken and given back as they are, also by a client that makes the file empty first', async () => {
+    expect((await dav('owner-secret', '/dav/Work/Report.age', 'PUT', { body: '' })).status).toBe(201);
+    expect((await dav('owner-secret', '/dav/Work/Report.age', 'PUT', { body: age })).status).toBe(204);
+    const back = await dav('owner-secret', '/dav/Work/Report.age', 'GET');
+    expect(back.headers.get('content-type')).toContain('application/vnd.age');
+    expect(await back.text()).toBe(age);
+  });
+
+  it('are not replaced by what is not encrypted, and .age is not given to it', async () => {
+    expect((await dav('owner-secret', '/dav/Work/Report.age', 'PUT', { body: 'plain' })).status).toBe(422);
+    expect(await (await dav('owner-secret', '/dav/Work/Report.age', 'GET')).text()).toBe(age);
+    expect((await dav('owner-secret', '/dav/Work/Other.age', 'PUT', { body: 'plain' })).status).toBe(422);
+    expect(await names()).not.toContain('Other.age');
+  });
+
+  it('keep the ending of their name', async () => {
+    const moved = await dav('owner-secret', '/dav/Work/Report.age', 'MOVE', { headers: { Destination: 'https://canopy.test/dav/Work/Report.txt' } });
+    expect(moved.status).toBeGreaterThanOrEqual(400);
+    expect(moved.status).toBeLessThan(500);
+    expect(await names()).toContain('Report.age');
   });
 });
 

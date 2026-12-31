@@ -21,6 +21,7 @@ import { modelLine } from './model-line';
 import type { DirectorySql } from '../src/space-creation';
 import { scriptedDecisionBinding } from '@substrat-run/vertical-host/model/testing';
 import { NONE } from '../src/sorting';
+import { readingPlain, typedUploads } from '../src/sealed-bytes';
 import { AUTO_LABEL_JOB, autoLabelJob, type AutoLabelPayload } from '../src/document-ai';
 import {
   AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, parseAnswer,
@@ -78,7 +79,7 @@ const deps: AutomationDeps = {
   scopeAs: (n, p) => host.getScope(principalId.parse(p), tenant, scopeId.parse(n.scopeId)),
   bytesAs: async (n, p) => {
     const a = await host.attachments(principalId.parse(p), tenant, scopeId.parse(n.scopeId));
-    return { open: (ref) => a.open(ref), upload: (input) => a.upload({ ...input, visibility: 'internal', body: input.body as Uint8Array }) };
+    return { open: (ref) => a.open(ref), upload: (input) => typedUploads(a).upload({ ...input, visibility: 'internal', body: input.body as Uint8Array }) };
   },
   spaceBySlug: async (_t, slug) => SLUGS[slug] ?? null,
   queueLabel: async (n, p, file) => {
@@ -100,7 +101,7 @@ async function folder(s: ScopeId, name: string, parentId = ROOT_FOLDER_ID): Prom
 async function upload(s: ScopeId, folderId: string, name: string, text: string, as = ada[s]!): Promise<{ id: string; versionId: string }> {
   const stub = await host.getScope(as, tenant, s);
   const file = await stub.invoke<{ id: string }>('drive/ensure-file', { folderId, name });
-  const attachment = await (await host.attachments(as, tenant, s)).upload({
+  const attachment = await typedUploads(await host.attachments(as, tenant, s)).upload({
     entity: { entityType: 'file', entityId: file.id }, filename: name, contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode(text),
   });
   const written = await stub.invoke<{ current_version_id: string }>('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef: attachment.id } });
@@ -144,7 +145,7 @@ let statements: string, bancos: string, inbox: string;
 
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'canopy-automation-'));
-  host = new SqliteScopeHost({ dir, attachmentExtractors: defaultAttachmentExtractors() });
+  host = new SqliteScopeHost({ dir, attachmentExtractors: readingPlain(defaultAttachmentExtractors()) });
   host.registerModule(driveModule);
   host.registerJob(DRIVE, AUTOMATION_JOB, automationJob(deps));
   host.registerJob(DRIVE, FLOW_RUN_JOB, flowRunJob(deps));
@@ -241,6 +242,32 @@ describe('flows across spaces', () => {
     expect(await deliveries(source, flow.id)).toMatchObject([{ fileId: file.id, state: 'done' }]);
     expect(run.mock.calls.some(([input]) => (input as { system: string }).system.includes('yes/no'))).toBe(true);
     directory.deleteFlow(sql, flow.id);
+  });
+
+  it('answers at once that a file is encrypted, asks no model, and still copies one as it is', async () => {
+    const asks = await saveFlow(source, 'Asks', {
+      trigger: { on: 'arrived' }, mode: 'auto',
+      conditions: [{ field: 'name', op: 'contains', value: 'sealed-' }, { field: 'ask', question: 'Is this an invoice?' }],
+      actions: [{ type: 'label', value: 'Invoice' }],
+    });
+    const copies = await saveFlow(source, 'Copies', {
+      trigger: { on: 'arrived' }, mode: 'auto', conditions: [{ field: 'name', op: 'contains', value: 'sealed-' }],
+      actions: [{ type: 'copy', space: 'a3docs', folderId: bancos, alsoIn: [] }],
+    });
+    run.mockClear();
+    const file = await upload(source, inbox, 'sealed-1.pdf.age', 'age-encryption.org/v1\n-> X25519 abc\nciphertext');
+    const note = await upload(source, inbox, 'sealed-2.locked', '{"format":"canopy-locked","cipher":{"iv":"aXY="},"data":"Y3Q="}');
+    await settle(source, target);
+    const answered = await deliveries(source, asks.id);
+    expect(answered.map((d) => d.fileId).sort()).toEqual([file.id, note.id].sort());
+    for (const d of answered) expect(d).toMatchObject({ state: 'skipped', attempts: 0, detail: { reason: expect.stringContaining('encrypted') } });
+    expect(run).not.toHaveBeenCalled();
+    expect(stored(asks.id)).toMatchObject({ failures: 0, enabled: true });
+    expect(await deliveries(source, copies.id)).toMatchObject([{ state: 'done' }, { state: 'done' }]);
+    const copied = (await filesIn(target, bancos)).find((f) => f.name === 'sealed-1.pdf.age')!;
+    expect((await (await scopeOf(target)).invoke<{ version: { mime: string } }>('drive/get-file', { fileId: copied.id })).version.mime).toBe('application/vnd.age');
+    directory.deleteFlow(sql, asks.id);
+    directory.deleteFlow(sql, copies.id);
   });
 
   it('fails a delivery with the reason when its author cannot write there, and keeps nothing half-made', async () => {

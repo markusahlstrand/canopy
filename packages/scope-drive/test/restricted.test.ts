@@ -692,3 +692,59 @@ describe('every operation, aimed at a restricted folder', () => {
     }
   });
 });
+
+/**
+ * The same probes, by an owner, at an encrypted file: nothing gives out what is in one. Each probe gets
+ * a file of its own whose text IS in the index, as an older locked note's is, so an operation that reads
+ * contents shows it unless it asks `isSealed` first. A new operation is probed as soon as it is in the
+ * list above, and the plain file at the end shows which of them do read contents.
+ */
+describe('every operation, aimed at an encrypted file', () => {
+  let made = 0;
+  /** The operations that gave out what the file says. */
+  async function telling(name: string, mime: string): Promise<string[]> {
+    const owner = await as(ada);
+    const comments = await owner.invoke<{ entries: { id: string }[] }>('drive/list-comments', { fileId: bankFile.id });
+    const list = (await owner.invoke<{ id: string }>('drive/create-task-list', { name: `List ${++made}`, kind: 'shopping' })).id;
+    const store = (await owner.invoke<{ id: string }>('drive/create-store', { name: `Store ${made}`, types: ['groceries'] })).id;
+    const told = new Set<string>();
+    for (const [op, inputs] of Object.entries(PROBES) as [Op, (t: Targets) => object[]][]) {
+      for (let i = 0, count = 1; i < count; i++) {
+        const secret = `sealedword${++made}`;
+        const folder = await owner.invoke<Folder>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: `Probe ${made}` });
+        const file = await write(folder.id, 'plain.txt', `ledger ${secret}`);
+        await host.runDueJobs(tenant, scope); // which puts the text in the index
+        db().prepare('UPDATE drive_files SET name = ? WHERE id = ?').run(name, file.id);
+        db().prepare('UPDATE drive_file_versions SET mime = ? WHERE file_id = ?').run(mime, file.id);
+        const { version } = db().prepare('SELECT current_version_id AS version FROM drive_files WHERE id = ?').get(file.id) as { version: string };
+        const probes = inputs({ bank: folder.id, year: folder.id, file: file.id, version, comment: comments.entries[0]!.id, home: home.id, homeFile: homeFile.id, d: derived, token: 'probe', link: {}, list, store });
+        count = probes.length;
+        let answer: string;
+        try {
+          // Where a probe looks for a word in Bank's file, look for the one in this file.
+          answer = JSON.stringify(await owner.invoke(op, JSON.parse(JSON.stringify(probes[i]).replaceAll('cobaltsecret', secret)))) ?? '';
+        } catch (error) {
+          answer = JSON.stringify({ message: (error as Error).message, ...(error as object) });
+        }
+        if (answer.includes(secret)) told.add(op);
+      }
+    }
+    return [...told].sort();
+  }
+
+  beforeAll(async () => { await (await as(ada)).invoke('drive/clear-source', {}); });
+
+  it.each([
+    ['Diary.locked', 'text/plain'],
+    ['Report.pdf.age', 'application/octet-stream'],
+    ['Report.pdf', 'application/vnd.age'],
+    ['Diary', 'application/vnd.canopy.locked+json'],
+  ])('%s, stored as %s, tells nothing', async (name, mime) => {
+    expect(await telling(name, mime)).toEqual([]);
+  }, 60_000);
+
+  it('would have told, had the file not been encrypted', async () => {
+    // An operation that joins these reads contents: it must leave encrypted files out, as the tests above check.
+    expect(await telling('Report.txt', 'text/plain')).toEqual(['drive/file-text-excerpt', 'drive/search']);
+  }, 60_000);
+});

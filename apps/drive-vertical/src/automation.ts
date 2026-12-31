@@ -35,6 +35,7 @@ import {
   copyPaths,
   graphMatches,
   isAction,
+  isSealed,
   legacyFlowDefinition,
   legacyToGraph,
   scheduleDue,
@@ -313,6 +314,12 @@ export function flowRunJob(deps: AutomationDeps): JobHandler {
       const check = byId.get(route.needs);
       const question = check?.type === 'check' && check.condition.field === 'ask' ? check.condition.question : null;
       if (!question) break;
+      // Nothing a model could be asked about: settled now, rather than tried again until the tries run out.
+      if (isSealed(facts.name, facts.mime)) {
+        await pass.step('record-encrypted', () => record('skipped', { reason: 'This file is encrypted, so the flow’s question about it can’t be answered.', answers, path: route.path }));
+        deps.log?.('drive.flow.skipped', { flowId: p.flowId, fileId: p.fileId, reason: 'encrypted' });
+        return finish(pass, 'skipped');
+      }
       const id = route.needs;
       const answer = await pass.step(`ask:${id}`, async () => ask(deps, node, await deps.scopeAs(node, author), facts, question), WORK_RETRY)
         .catch(async (error: unknown) => {

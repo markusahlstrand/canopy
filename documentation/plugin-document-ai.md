@@ -17,7 +17,7 @@ working, their edit is kept and the AI's additions are merged in. If the file is
 with a new version first, Canopy analyses the new version instead. A file is analysed at
 most once a day however often it is saved, and the latest version is still analysed when the
 day is up. A file without text is tried again only when a new version is uploaded. Encrypted
-`.locked` files are never sent.
+files (`.age`, `.locked`) are never sent.
 
 ## Turning it on
 

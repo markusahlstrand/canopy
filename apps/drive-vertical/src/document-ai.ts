@@ -31,10 +31,9 @@ import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import type { ModelHost, ModelAttribution } from '@substrat-run/vertical-host/model';
 import { reportUsage } from './model-usage.js';
-import { isLockedName } from './editable-text.js';
 import { fenceSafe, firstObject } from './model-text.js';
 import { fileUnder, plain, SORT_TEXT_CHARS, sortDocument, type SortingModel, type Sorted } from './sorting.js';
-import { fileExtension, type SpaceCategory } from '@canopy/scope-drive/spec/model';
+import { fileExtension, isSealed, type SpaceCategory } from '@canopy/scope-drive/spec/model';
 
 /** The job's name under the drive module; one run per file. */
 export const AUTO_LABEL_JOB = 'auto-label';
@@ -435,13 +434,13 @@ export function autoLabelJob(deps: AutoLabelDeps): JobHandler {
     const analysis = await pass.step(`analyse:${round}`, async (): Promise<Analysis> => {
       try {
         // The name as it is now, not as it was when the run was queued.
-        const [before, { file }] = await Promise.all([
+        const [before, { file, version }] = await Promise.all([
           scope.invoke<Details>('drive/file-details', { fileId: payload.fileId }),
-          scope.invoke<{ file: { name: string; folder_id: string; suggested_name?: string | null } }>('drive/get-file', { fileId: payload.fileId }),
+          scope.invoke<{ file: { name: string; folder_id: string; suggested_name?: string | null }; version?: { mime: string } | null }>('drive/get-file', { fileId: payload.fileId }),
         ]);
         if (!before.canWrite) return { skip: 'read-only' };
-        // Encrypted in the browser: its text is ciphertext, and nothing a model should see.
-        if (isLockedName(file.name)) return { skip: 'no-text' };
+        // Encrypted: its text is ciphertext, and nothing a model should see.
+        if (isSealed(file.name, version?.mime)) return { skip: 'no-text' };
         const name = file.name.replace(/[\p{Cc}\p{Cf}<>]/gu, ' ').slice(0, 200);
         const excerpt = await scope.invoke<{ versionId: string; text: string } | null>(
           'drive/file-text-excerpt', { fileId: payload.fileId, maxChars: MAX_TEXT_CHARS },

@@ -45,11 +45,11 @@ describe('entity extraction on request', () => {
   });
 
   it('queues a folder’s files as automatic runs, skipping empty and encrypted ones, and pages past the cap', async () => {
-    const entries = [entry(0, null), entry(1, 'v1', 'secret.pdf.locked'), ...Array.from({ length: EXTRACT_FOLDER_MAX + 5 }, (_, i) => entry(i + 2))];
+    const entries = [entry(0, null), entry(1, 'v1', 'secret.pdf.locked'), entry(-1, 'v1', 'secret.pdf.age'), ...Array.from({ length: EXTRACT_FOLDER_MAX + 5 }, (_, i) => entry(i + 2))];
     const a = app({ entries });
     const res = await a.call({ folderId: 'd1' });
     const body = await res.json() as { queued: number; skipped: number; more: boolean; next?: string };
-    expect(body).toMatchObject({ queued: EXTRACT_FOLDER_MAX, skipped: 2, more: true });
+    expect(body).toMatchObject({ queued: EXTRACT_FOLDER_MAX, skipped: 3, more: true });
     expect(a.queue.mock.calls[0]![1]).toBe(false);
     const rest = await (await a.call({ folderId: 'd1', after: body.next })).json() as { queued: number; more: boolean };
     expect(rest).toMatchObject({ queued: 5, more: false });

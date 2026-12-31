@@ -2,9 +2,10 @@ import type { Context, Env, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
 export const MAX_EDIT_CHARS = 200_000;
-export const MAX_EDIT_BYTES = MAX_EDIT_CHARS * 4;
+export const MAX_EDIT_BYTES = LOCKED_MAX_BYTES;
 export { editableTextMime } from './editable-text.js';
-import { editableTextMime, isLockedName, lockedEnvelope } from './editable-text.js';
+import { isSealed, LOCKED_MAX_BYTES, LOCKED_TYPE, lockedEnvelope, sealedEnding } from '@canopy/scope-drive/spec/model';
+import { editableTextMime } from './editable-text.js';
 export interface TextContentRecord {
   file: { id: string; name: string };
   version: { id: string; source: string; mime: string } | null;
@@ -38,8 +39,9 @@ export async function saveText(target: TextTarget, file: TextContentRecord['file
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes); }
   catch { throw new HTTPException(400, { message: 'text must be UTF-8' }); }
   if (text.length > MAX_EDIT_CHARS) throw new HTTPException(413, { message: 'text is too large to edit here' });
-  if (isLockedName(file.name) && !lockedEnvelope(text)) throw new HTTPException(422, { message: 'a .locked file only accepts encrypted content' });
-  const attachment = await target.upload(file.id, file.name, mime, bytes);
+  const locked = lockedEnvelope(text);
+  if (isSealed(file.name, mime) && !locked) throw new HTTPException(422, { message: `a ${sealedEnding(file.name) ?? 'encrypted'} file only accepts encrypted content` });
+  const attachment = await target.upload(file.id, file.name, locked ? LOCKED_TYPE : mime, bytes);
   // The initial comparison saves work; this one guards concurrent writes during upload.
   const written = await target.record(file.id, attachment, expected);
   if (written.current_version_id) {

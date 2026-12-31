@@ -23,11 +23,13 @@ import {
   claimUploadFolderLink, claimUploadLink, createUploadFolderLink, createUploadLink, endUploadFolderLink, MAX_LIVE_UPLOAD_FOLDER_LINKS, MAX_LIVE_UPLOAD_LINKS, peekUploadFolderLink, peekUploadLink,
 } from '../src/upload-links';
 import type { DirectorySql } from '../src/space-creation';
+import { typedUploads } from '../src/sealed-bytes';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
 const PDF = new TextEncoder().encode('%PDF-1.7\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF\n');
+const AGE = new TextEncoder().encode('age-encryption.org/v1\n-> X25519 abcdefgh\n--- mac\nciphertext');
 const b64 = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64');
 
 /** A ZIP of stored (uncompressed) entries: local headers, central directory, end record. CRCs are left 0. */
@@ -115,7 +117,7 @@ async function world() {
     store: async (fileId, name, mime, body) => {
       stored(scope, name, mime, 'byteLength' in body ? body.byteLength : `stream of ${body.length}`);
       const bytes = await host.attachments(principalId.parse(principal), t, scopeId.parse(scope));
-      return (await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
+      return (await typedUploads(bytes).upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id;
     },
     read: async (attachment, max) => {
       const opened = await (await host.attachments(principalId.parse(principal), t, scopeId.parse(scope))).open(attachment);
@@ -836,15 +838,15 @@ describe('drive_read-text and drive_save-text', () => {
     expect((await w.read('ada', { offset: 5, maxChars: 1 })).value.text).toHaveLength(1);
   });
 
-  it('neither reads nor writes a file locked with a password', async () => {
+  it('neither reads nor writes a file encrypted with a password', async () => {
     const w = await world();
     const ada = await w.as('files');
     const file = await ada.invoke<{ id: string }>('drive/ensure-file', { folderId: ROOT_FOLDER_ID, name: 'Diary.locked' });
     const target = await w.targetAs(w.bound.get(`${w.spaces.files}|ada`)!, w.spaces.files!);
     const blobRef = await target.store(file.id, 'Diary.locked', 'text/plain', new TextEncoder().encode('{"format":"canopy-locked"}'));
     const { current_version_id } = await ada.invoke<{ current_version_id: string }>('drive/record-version', { fileId: file.id, location: { source: 'blob', blobRef } });
-    expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: file.id })).text).toContain('locked with a password');
-    expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: file.id, expectedVersion: current_version_id, text: 'open' })).text).toContain('locked with a password');
+    expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: file.id })).text).toContain('encrypted with a password');
+    expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: file.id, expectedVersion: current_version_id, text: 'open' })).text).toContain('encrypted with a password');
   });
 
   it('says so where a file has no text to read or change', async () => {
@@ -853,5 +855,48 @@ describe('drive_read-text and drive_save-text', () => {
     expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: value.file.id })).text).toContain('No text has been read');
     expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: value.file.id, expectedVersion: value.file.currentVersionId, text: 'x' })).isError).toBe(true);
     expect(await w.versions('files', value.file.id)).toBe(1);
+  });
+});
+
+describe('encrypted files', () => {
+  const typeOf = async (w: Awaited<ReturnType<typeof world>>, fileId: string) =>
+    (await (await w.as('files')).invoke<{ version: { mime: string } }>('drive/get-file', { fileId })).version.mime;
+
+  it('takes an age file as one, whatever its name, and says so when asked what is in it', async () => {
+    const w = await world();
+    for (const name of ['Report.pdf.age', 'Report.pdf', 'Report.bin']) {
+      const { value } = await w.tool('ada', 'drive_upload-file', { space: 'files', folderId: w.inFiles.id, name, contentBase64: b64(AGE) });
+      expect(await typeOf(w, value.file.id), name).toBe('application/vnd.age');
+      expect((await w.tool('ada', 'drive_read-text', { space: 'files', fileId: value.file.id })).text).toContain('This file is encrypted');
+      expect((await w.tool('ada', 'drive_save-text', { space: 'files', fileId: value.file.id, expectedVersion: value.file.currentVersionId, text: 'open' })).text).toContain('This file is encrypted');
+    }
+  });
+
+  it('refuses .age for a file that is not encrypted, and leaves no empty file behind', async () => {
+    const w = await world();
+    const before = await w.files('files');
+    const refused = await w.tool('ada', 'drive_upload-file', { space: 'files', folderId: w.inFiles.id, name: 'Report.pdf.age', contentBase64: b64(PDF) });
+    expect(refused).toMatchObject({ isError: true, text: expect.stringContaining('is not encrypted') });
+    const link = (await w.tool('ada', 'drive_create-upload-link', { space: 'files', folderId: w.inFiles.id, name: 'Report.pdf.age' })).value;
+    const put = await w.put(link.url, PDF);
+    expect(put.status).toBe(422);
+    expect(await put.text()).toContain('is not encrypted');
+    expect(await w.files('files')).toBe(before);
+  });
+
+  it('refuses it from the app too, before a file is made, and tells a viewer only that they may not write', async () => {
+    const w = await world();
+    const before = await w.files('files');
+    const as = async (sub: string): Promise<UploadTarget> => ({ scope: await w.as('files', sub), ...(await w.targetAs(w.bound.get(`${w.spaces.files}|${sub}`)!, w.spaces.files!)) }) as UploadTarget;
+    const input = { folderId: w.inFiles.id, name: 'Report.age', mime: 'application/octet-stream', body: async () => PDF, existing: 'version' as const };
+    await expect(uploadToFolder(await as('ada'), input)).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(uploadToFolder(await as('vic'), input)).rejects.toMatchObject({ code: 'permission_denied' });
+    expect(await w.files('files')).toBe(before);
+    const kept = await uploadToFolder(await as('ada'), { ...input, body: async () => AGE });
+    expect(await typeOf(w, kept.file.id)).toBe('application/vnd.age');
+    // A new version of it has to be encrypted as well, here under a name that does not say it is.
+    const plain = await uploadToFolder(await as('ada'), { ...input, name: 'Named.pdf', body: async () => AGE });
+    await expect(uploadToFolder(await as('ada'), { ...input, name: 'Named.pdf', body: async () => PDF })).rejects.toMatchObject({ code: 'validation_failed' });
+    expect(await w.versions('files', plain.file.id)).toBe(1);
   });
 });

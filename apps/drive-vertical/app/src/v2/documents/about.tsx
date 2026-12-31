@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Building2, CalendarDays, ChevronDown, FileText, ListChecks, MapPin, Plus, UserRound, X, type LucideIcon } from 'lucide-react';
-import { documentFields, keptEarlier, predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
+import { documentFields, isSealed, keptEarlier, predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import { betterName, betterNameSource, originalName } from '../../names';
 import { shortDate } from '../../schedule-dates';
 import { reads, useRead, type Space } from '../data';
@@ -443,7 +443,7 @@ function FileFacts({ space, file, version, details, writable }: Props & { detail
       <Row name="Original name">{originalName(file)}</Row>
       {version && (
         <Row name="Size">
-          {humanSize(version.size)} · {version.mime.split(';')[0]}
+          {humanSize(version.size)} · {isSealed(file.name, version.mime) ? 'encrypted' : version.mime.split(';')[0]}
         </Row>
       )}
       <Row name="Changed">{timestamp(file.updated_at)}</Row>

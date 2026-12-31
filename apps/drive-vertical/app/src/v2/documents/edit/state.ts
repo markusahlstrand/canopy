@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { editableTextMime, isLockedName } from '../../../../../src/editable-text';
+import { isSealed } from '@canopy/scope-drive/spec/model';
+import { editableTextMime } from '../../../../../src/editable-text';
 import { TEXT_EDIT_LIMIT } from '../../../api';
 import type { File, FileVersion } from '../../api.generated';
 import { reads, useRead, type Space } from '../../data';
@@ -10,7 +11,7 @@ type Version = { source: string; mime: string; size?: number | null };
 export const isText = (file: { name: string }, version: Version | null | undefined) =>
   version?.source === 'blob' && editableTextMime(version.mime, file.name) && (version.size ?? 0) <= TEXT_EDIT_LIMIT * 4;
 /** Is it text that can be written here? */
-export const isEditable = (file: { name: string }, version: Version | null | undefined) => !isLockedName(file.name) && isText(file, version);
+export const isEditable = (file: { name: string }, version: Version | null | undefined) => !isSealed(file.name, version?.mime) && isText(file, version);
 
 /** The same, and the person and the space's source allow it. Nothing until the source has said. */
 export function useMayEdit(space: Space, file: File, version: FileVersion | null, canWrite: boolean, takes = isEditable) {

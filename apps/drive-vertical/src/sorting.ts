@@ -16,9 +16,8 @@
 import { errorCodeOf } from '@substrat-run/contracts';
 import type { ExecutorRetryPolicy, JobHandler } from '@substrat-run/kernel';
 import { DecisionReplyError, type ModelAttribution, type ModelHost } from '@substrat-run/vertical-host/model';
-import type { SpaceCategory } from '@canopy/scope-drive/spec/model';
 import { ROOT_FOLDER_ID } from '@canopy/scope-drive';
-import { isLockedName } from './editable-text.js';
+import { isSealed, type SpaceCategory } from '@canopy/scope-drive/spec/model';
 import { fenceSafe, firstObject } from './model-text.js';
 import { reportUsage } from './model-usage.js';
 
@@ -110,7 +109,7 @@ export interface SortDeps {
 /** What the drive's walk over a space says of a file, as far as sorting goes. */
 export interface ListedFile {
   id: string; name: string; folder_path: string; current_version_id: string | null;
-  labels: string[]; category: string | null; category_source: 'ai' | 'person' | null;
+  labels: string[]; category: string | null; category_source: 'ai' | 'person' | null; mime?: string | null;
 }
 type Listing = { entries: ListedFile[]; next: string | null };
 const PAGE = 20;
@@ -140,7 +139,7 @@ export function sortJob(deps: SortDeps): JobHandler {
       const count = { sorted: 0, left: 0, failed: 0 };
       let why: unknown;
       const one = async (file: ListedFile): Promise<keyof typeof count> => {
-        if (file.category_source === 'person' || !file.current_version_id || isLockedName(file.name)) return 'left';
+        if (file.category_source === 'person' || !file.current_version_id || isSealed(file.name, file.mime)) return 'left';
         try {
           const excerpt = await scope.invoke<{ versionId: string; text: string } | null>('drive/file-text-excerpt', { fileId: file.id, maxChars: SORT_TEXT_CHARS });
           if (!excerpt?.text.trim()) return 'left';
@@ -177,7 +176,7 @@ const MOST_LISTED = 200;
 
 /** The documents that have been read and fit nowhere: what a new category could be for. The newest, when there are many. */
 export const unfitted = (files: readonly ListedFile[]) =>
-  files.filter((f) => !f.category && f.labels.length && !isLockedName(f.name)).slice(-MOST_LISTED);
+  files.filter((f) => !f.category && f.labels.length && !isSealed(f.name, f.mime)).slice(-MOST_LISTED);
 
 /** Two names for the same category: case and a plural do not make a new one. */
 export const sameCategory = (a: string, b: string) => {

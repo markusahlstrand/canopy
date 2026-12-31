@@ -15,6 +15,7 @@
  */
 import type { OperationContext } from '@substrat-run/kernel';
 import { fileRef, filesOutside, hiddenFolders, isHidden, reader, type HiddenFolder } from './access.js';
+import { sealedSql } from '../spec/sealed.js';
 import { nameKey, type EntityType, type GraphEntity } from '../spec/model.js';
 
 export type NamedEntity = { id: string; type: EntityType; name: string; name_key: string; status: 'suggested' | 'accepted' };
@@ -93,7 +94,7 @@ export function entityNames(ctx: OperationContext, readable: (fileId: string) =>
     if (first && (from === null || first < from)) return row.name;
     type Said = { file_id: string; path: string; blob_ref: string | null; quote: string | null; ingest_time: string; status: string };
     const said = (where: string, params: string[], limit = '') => ctx.sql.query<Said>(
-      `SELECT c.file_id, d.path, v.blob_ref, c.quote, c.ingest_time, c.status
+      `SELECT c.file_id, d.path, CASE WHEN ${sealedSql('f.name', 'v.mime')} THEN NULL ELSE v.blob_ref END AS blob_ref, c.quote, c.ingest_time, c.status
         FROM graph_claims c JOIN drive_files f ON f.id = c.file_id JOIN drive_folders d ON d.id = f.folder_id
           LEFT JOIN drive_file_versions v ON v.id = c.version_id
         WHERE ((c.subject_type = 'entity' AND c.subject_id = ?) OR c.object_entity_id = ?)${where} ORDER BY c.ingest_time DESC, c.id${limit}`, [about, about, ...params]);

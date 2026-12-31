@@ -48,9 +48,11 @@ describe('labelling on request', () => {
 
   it('refuses a file the caller may only read, and an encrypted one', async () => {
     expect((await app({ canWrite: false }).call({ fileId: 'f1' })).status).toBe(403);
-    const locked = app({ fileName: 'secret.pdf.locked' });
-    expect((await locked.call({ fileId: 'f1' })).status).toBe(409);
-    expect(locked.queue).not.toHaveBeenCalled();
+    for (const fileName of ['secret.pdf.locked', 'secret.pdf.age']) {
+      const locked = app({ fileName });
+      expect((await locked.call({ fileId: 'f1' })).status).toBe(409);
+      expect(locked.queue).not.toHaveBeenCalled();
+    }
   });
 
   it('refuses a body that names neither, or both', async () => {
