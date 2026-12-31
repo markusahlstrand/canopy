@@ -190,3 +190,19 @@
   display: block;
   color: var(--wa-color-warning-on-quiet, inherit);
 }
+
+/* Waiting facts per person or company (`by-entity.tsx`). Phone first: one column, the actions wrap. */
+.review-views { display: flex; gap: var(--wa-space-xs); margin-block: var(--wa-space-s); }
+.review-views button { font: inherit; padding: var(--wa-space-2xs) var(--wa-space-s); border: 1px solid var(--wa-color-surface-border); border-radius: var(--wa-border-radius-m); background: none; color: inherit; cursor: pointer; }
+.review-views button[aria-pressed='true'] { background: var(--wa-color-brand-fill-quiet); border-color: var(--wa-color-brand-border-normal); }
+.entity-review { display: grid; gap: var(--wa-space-s); margin-block: var(--wa-space-m); }
+.entity-review header { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--wa-space-s); }
+.entity-review-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--wa-space-s); }
+.entity-review-rows li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wa-space-2xs) var(--wa-space-s); padding-block: var(--wa-space-2xs); border-top: 1px solid var(--wa-color-surface-border); }
+.entity-review-rows label { display: flex; align-items: center; gap: var(--wa-space-s); flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.entity-review-rows input { width: 1.25rem; height: 1.25rem; flex: none; }
+.entity-review-rows details { flex: 1 1 100%; }
+.entity-review-rows .warn { color: var(--wa-color-warning-on-quiet, inherit); flex: 1 1 100%; }
+.entity-review .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--wa-space-s); }
+.entity-review-outcome { margin-block: var(--wa-space-s); }
+.entity-review-rows .proof { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--wa-space-2xs) var(--wa-space-s); }

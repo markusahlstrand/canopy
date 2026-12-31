@@ -150,6 +150,7 @@ shapes.
 | `drive/disconnect-source` | `drive:manage` | the scope | `@canopy/scope-drive` |
 | `drive/ensure-file` | `drive:write` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/ensure-folder-path` | `drive:write` | one `folder`, id from `parentId` | `@canopy/scope-drive` |
+| `drive/entity-review` | `drive:read` | the scope | `@canopy/scope-drive` |
 | `drive/file-by-name` | `drive:read` | one `folder`, id from `folderId` | `@canopy/scope-drive` |
 | `drive/file-details` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |
 | `drive/file-facts` | `drive:read` | one `file`, id from `fileId` | `@canopy/scope-drive` |

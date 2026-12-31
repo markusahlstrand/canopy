@@ -596,6 +596,13 @@ export interface DriveClient {
   ensureFolderPath(input: { parentId: string; path: string }): Promise<Folder>;
 
   /**
+   * List waiting Memory facts grouped by person, company or place
+   *
+   * `GET /graph/review/entities` — `drive/entity-review`
+   */
+  entityReview(input: { offset?: number; limit?: number }): Promise<{ total: number; entities: ({ id: string; documents: number; claims: ({ id: string; subject: { kind: "entity"; entity: { id: string; type: "Person" | "Organization" | "Place"; name: string; status: "suggested" | "accepted" } } | { kind: "document"; fileId: string; name: string } | { kind: "value"; valueKind: "text" | "email" | "telephone" | "url" | "date" | "money" | "iban" | "vatID" | "es:nif" | "se:orgnr" | "se:personnummer"; value: string; display: string }; predicate: string; object: { kind: "entity"; entity: { id: string; type: "Person" | "Organization" | "Place"; name: string; status: "suggested" | "accepted" } } | { kind: "document"; fileId: string; name: string } | { kind: "value"; valueKind: "text" | "email" | "telephone" | "url" | "date" | "money" | "iban" | "vatID" | "es:nif" | "se:orgnr" | "se:personnummer"; value: string; display: string }; fileId: string; fileName: string | null; versionId: string; quote: string | null; confidence: number | null; extractedBy: string; validTime: string | null; ingestTime: string; status: "suggested" | "accepted" | "rejected" | "superseded"; decidedBy: string | null; decidedAt: string | null; replaces: string[]; currentValidTime?: string | null; currentDocuments?: number; replacementUnavailable?: boolean; matchesCurrent?: boolean; reviewToken?: string; editToken?: string; addressGroup?: { spellings: string[]; preferred: string; revision: string; canManage: boolean }; employer?: { id: string; type: "Person" | "Organization" | "Place"; name: string; status: "suggested" | "accepted" }; identifier?: { state: "check" | "belongs" | "conflict"; holders: ({ id: string; type: "Person" | "Organization" | "Place"; name: string; status: "suggested" | "accepted" })[]; canReopen: boolean }; matchUndoId?: string; factValue?: string; aliases?: { id: string; text: string; documents: number; removable: boolean }[]; aliasRevision?: string; sameMeaning?: { allowed: boolean; hint: boolean; current: string }; currentVersionId?: string; canWrite?: boolean; agreement?: { documents: number; dated: boolean; newestDate: string | null } })[] })[] }>;
+
+  /**
    * Read a live file description and labels
    *
    * `GET /files/{fileId}/details` — `drive/file-details`
@@ -1262,6 +1269,8 @@ export const reads = {
   calendar: read("drive/calendar", "calendar"),
   /** Drive metadata changes after an event cursor */
   changes: read("drive/changes", "changes"),
+  /** List waiting Memory facts grouped by person, company or place */
+  entityReview: read("drive/entity-review", "entityReview"),
   /** Read a live file description and labels */
   fileDetails: read("drive/file-details", "fileDetails"),
   /** Read the graph claims read from a file */
@@ -1510,6 +1519,8 @@ export function createClient(options: ClientOptions = {}): DriveClient {
       send(`/folders/${encodeURIComponent(String(input.folderId))}/files`, "POST", omit(input, ["folderId"]), undefined),
     ensureFolderPath: (input: Args) =>
       send(`/folders/${encodeURIComponent(String(input.parentId))}/ensure-path`, "POST", omit(input, ["parentId"]), undefined),
+    entityReview: (input: Args) =>
+      send("/graph/review/entities", "GET", undefined, input),
     fileDetails: (input: Args) =>
       send(`/files/${encodeURIComponent(String(input.fileId))}/details`, "GET", undefined, omit(input, ["fileId"])),
     fileGraph: (input: Args) =>

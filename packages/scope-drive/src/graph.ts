@@ -761,6 +761,27 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
     [ctx.now(), ctx.principal, group, JSON.stringify([...restore.keys()])]);
 }
 
+/**
+ * After a decision's receipt is undone: the copies it accepted are no longer separately undoable, and
+ * an entity only that decision made real is a suggestion again.
+ */
+function undoDecision(ctx: OperationContext, group: string) {
+  const ids = ctx.sql.query<{ claim_id: string }>("SELECT claim_id FROM graph_edits WHERE group_id=? AND action='decide'", [group]).map(r => r.claim_id);
+  if (!ids.length) return;
+  ctx.sql.exec("UPDATE graph_edits SET undone_at=?, undone_by=? WHERE action='match' AND undone_at IS NULL AND claim_id IN (SELECT value FROM json_each(?))",
+    [ctx.now(), ctx.principal, JSON.stringify(ids)]);
+  const entities = new Set<string>();
+  for (const id of ids) {
+    const c = claimById(ctx, id);
+    if (c?.subject_type === 'entity') entities.add(c.subject_id);
+    if (c?.object_entity_id) entities.add(c.object_entity_id);
+  }
+  for (const id of entities) ctx.sql.exec(`UPDATE graph_entities SET status='suggested' WHERE id=? AND status='accepted' AND NOT EXISTS (
+    SELECT 1 FROM graph_claims WHERE ((subject_type='entity' AND subject_id=?) OR object_entity_id=?)
+      AND (status='accepted' OR decided_by LIKE 'earlier:%')) AND NOT EXISTS (SELECT 1 FROM drive_contacts k WHERE k.id = ? AND k.deleted_at IS NULL)`,
+    [id, id, id, id]);
+}
+
 type Move = Extract<HandlerInput<typeof driveOperations['drive/correct-graph-fact']>['edit'], {action:'moveIdentifier'}>;
 
 async function moveIdentifier(ctx: OperationContext, fileId: string, edit: Move, readable: (id:string) => Promise<boolean>) {
@@ -1101,7 +1122,7 @@ async function reconcileAddress(ctx: OperationContext, row: ClaimRow, book: Retu
 }
 
 type Ops = typeof driveOperations;
-type GraphOp = 'drive/record-graph-suggestions' | 'drive/file-graph' | 'drive/decide-graph-claims' | 'drive/graph-suggestions' | 'drive/graph-entity'
+type GraphOp = 'drive/record-graph-suggestions' | 'drive/file-graph' | 'drive/decide-graph-claims' | 'drive/graph-suggestions' | 'drive/entity-review' | 'drive/graph-entity'
   | 'drive/manage-address-aliases' | 'drive/correct-graph-fact' | 'drive/remove-graph-entity'
   | 'drive/graph-entities' | 'drive/merge-graph-entities';
 
@@ -1549,6 +1570,7 @@ export const graphHandlers = {
         throw editConflict();
       await undoEdit(ctx, fileId, edit.groupId);
       undoSame(ctx, edit.groupId);
+      undoDecision(ctx, edit.groupId);
       return {};
     }
     const before = new Map<string, ClaimRow | null>();
@@ -1754,11 +1776,14 @@ export const graphHandlers = {
     let changed = 0;
     const undoId = decision === 'same' ? ulid() : undefined;
     const kept = new Map<string, ClaimRow & { meaning: Meaning | null }>();
+    // Accept and reject answer one receipt: every claim the decision changed, so one undo takes all of it back.
+    const receipt = decision === 'accept' || decision === 'reject' ? new Map<string, ClaimRow | null>() : null;
     for (const [claimId, row] of selection) {
       const target = decision === 'earlier' ? 'superseded' : decision === 'accept' || decision === 'same' ? 'accepted' : 'rejected';
       const reviewer = decision === 'earlier' ? 'earlier:' + ctx.principal : decision === 'same' ? 'same:' + ctx.principal : ctx.principal;
       if (row.status === target) continue;
       if (decision === 'same') kept.set(claimId, { ...row, meaning: null });
+      receipt?.set(claimId, withMeaning(ctx, claimById(ctx, claimId)!));
       ctx.sql.exec('UPDATE graph_claims SET status = ?, decided_by = ?, decided_at = ? WHERE id = ?', [target, reviewer, now, claimId]);
       changed++;
       if (target === 'rejected') continue;
@@ -1789,9 +1814,12 @@ export const graphHandlers = {
       if (decision === 'earlier') continue;
       // One value at a time: the accepted value it differs from becomes history.
       if (predicateById(row.predicate)?.cardinality === 'single') {
-        for (const prior of replace.get(claimId) ?? []) ctx.sql.exec(
-          "UPDATE graph_claims SET status='superseded', decided_by=?, decided_at=? WHERE id=? AND status='accepted'",
-          [ctx.principal, now, prior.id]);
+        for (const prior of replace.get(claimId) ?? []) {
+          const old = claimById(ctx, prior.id);
+          if (old?.status === 'accepted' && !receipt?.has(old.id)) receipt?.set(old.id, withMeaning(ctx, old));
+          ctx.sql.exec("UPDATE graph_claims SET status='superseded', decided_by=?, decided_at=? WHERE id=? AND status='accepted'",
+            [ctx.principal, now, prior.id]);
+        }
       }
     }
     checkTitles();
@@ -1837,16 +1865,18 @@ export const graphHandlers = {
           continue;
         }
         journal(ctx, 'match', new Map([[c.id, before]]));
+        receipt?.set(c.id, before);
       }
       if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now);
     }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
-    const receipt = kept.size ? { undoId: undoId! } : {};
+    const undone = receipt?.size ? journal(ctx, 'decide', receipt) : kept.size ? undoId : undefined;
+    const answer = undone ? { undoId: undone } : {};
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);
-      return { changed, claims: await viewClaims(ctx, rows), ...receipt };
+      return { changed, claims: await viewClaims(ctx, rows), ...answer };
     }
-    return { changed, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims, ...receipt };
+    return { changed, claims: (await fileClaims(ctx, input.fileId, file.current_version_id)).claims, ...answer };
   },
 
   'drive/graph-suggestions': async (ctx, input) => {
@@ -1891,6 +1921,40 @@ export const graphHandlers = {
       if (rows.length < page) break;
     }
     return { claims: await viewClaims(ctx, out, 'queue') };
+  },
+
+  'drive/entity-review': async (ctx, input) => {
+    assertAllowed(await driveCheck(ctx, DRIVE_PERM.read));
+    const readable = readability(ctx);
+    const policy = reviewPolicy(ctx, readable);
+    const away = filesOutside(await hiddenFolders(ctx), 'c.file_id');
+    const skipped = JSON.stringify(['mentions', ...Object.keys(documentFields)]);
+    const open = `c.status = 'suggested' AND ${retained('c.')} AND c.predicate NOT IN (SELECT value FROM json_each(?))
+      AND f.state = 'live' AND f.current_version_id = c.version_id AND ${away.sql}`;
+    // Rank over every waiting fact, not a first page of rows: per person and document first, then only readable documents count.
+    const support = new Map<string, { id: string; documents: number; surest: number; facts: number }>();
+    for (const r of ctx.sql.query<{ id: string; file_id: string; surest: number | null; facts: number }>(
+      `SELECT c.subject_id AS id, c.file_id, MAX(c.confidence) AS surest, COUNT(*) AS facts FROM graph_claims c
+        JOIN drive_files f ON f.id = c.file_id WHERE c.subject_type = 'entity' AND ${open} GROUP BY c.subject_id, c.file_id`,
+      [skipped, ...away.params])) {
+      if (!await readable(r.file_id)) continue;
+      const s = support.get(r.id) ?? { id: r.id, documents: 0, surest: 0, facts: 0 };
+      s.documents++; s.surest = Math.max(s.surest, r.surest ?? 0); s.facts += r.facts;
+      support.set(r.id, s);
+    }
+    const ranked = [...support.values()].sort((a, b) =>
+      b.documents - a.documents || b.surest - a.surest || b.facts - a.facts || a.id.localeCompare(b.id));
+    const offset = input.offset ?? 0;
+    const entities = [];
+    for (const s of ranked.slice(offset, offset + (input.limit ?? 10))) {
+      const rows: ClaimRow[] = [];
+      for (const c of ctx.sql.query<ClaimRow>(
+        `SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+          WHERE c.subject_type = 'entity' AND c.subject_id = ? AND ${open} ORDER BY c.predicate, c.valid_time DESC, c.id`,
+        [s.id, skipped, ...away.params])) if (await readable(c.file_id) && !await policy.skip(c)) rows.push(c);
+      entities.push({ id: s.id, documents: s.documents, claims: rows.length ? await viewClaims(ctx, rows, 'queue') : [] });
+    }
+    return { total: ranked.length, entities };
   },
 
   'drive/graph-entity': async (ctx, input) => {

@@ -55,6 +55,7 @@ describe('the derived route table', () => {
       'GET /api/graph/agreement',
       'GET /api/graph/entities',
       'GET /api/graph/entities/:entityId',
+      'GET /api/graph/review/entities',
       'GET /api/graph/suggestions',
       'GET /api/mail/messages',
       'GET /api/messages/relevant',
