@@ -1,8 +1,9 @@
 /**
  * Entity extraction: read who and what a document is about — people, organisations, places,
  * and the statements it makes about them — and record them as SUGGESTIONS in the space's graph
- * (`@canopy/scope-drive` `src/graph.ts`). A person accepts or rejects each; nothing becomes a
- * fact on the model's word.
+ * (`@canopy/scope-drive` `src/graph.ts`). A person accepts or rejects each, but for contact
+ * details the documents themselves plainly state (its `src/certain.ts`); nothing becomes a fact on
+ * the model's word alone.
  *
  * Built on the same seams as Document AI (`document-ai.ts`), and kept apart from it on purpose:
  * labelling is a cheap two-field answer every auto-label space pays for, while this asks for a
