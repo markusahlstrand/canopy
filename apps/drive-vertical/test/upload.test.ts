@@ -310,12 +310,33 @@ describe('drive_upload-file', () => {
     expect(await w.files('bank')).toBe(0);
   });
 
-  it('refuses a type it does not take, bytes that are not what the name says, and bad or oversized input', async () => {
+  it('takes any type, and stores one it does not know, or whose bytes are something else, as plain bytes', async () => {
+    const w = await world();
+    const t = (s: string) => new TextEncoder().encode(s);
+    const files: [string, Uint8Array][] = [
+      ['page.html', t('<script>1</script>')], ['logo.svg', t('<svg onload="1"/>')], ['bench.c2d', new Uint8Array([0, 1, 2])], ['bench.nc', t('G0 X0 Y0')],
+      ['bankid.key', t('-----BEGIN PRIVATE KEY-----')], ['Makefile', t('all:')], ['fake.pdf', t('<script>1</script>')],
+    ];
+    for (const [name, bytes] of files) {
+      expect(await w.tool('ada', 'drive_upload-file', { space: 'files', folderId: w.inFiles.id, name, contentBase64: b64(bytes) }), name).toMatchObject({ value: { created: true } });
+      expect(w.stored, name).toHaveBeenLastCalledWith(w.spaces.files, name, 'application/octet-stream', expect.anything());
+    }
+  });
+
+  it('takes only a known type where a document can not be deleted again', async () => {
+    const w = await world();
+    const args = { space: 'gestoria', folderId: w.emitidas };
+    const call = (name: string, contentBase64: string) => w.tool('ada', 'drive_upload-file', { ...args, name, contentBase64 });
+    expect((await call('run.exe', b64(PDF))).text).toContain("'.exe' can't be uploaded");
+    expect((await call('fake.pdf', b64(new TextEncoder().encode('not a pdf')))).text).toContain('not a .pdf file');
+    expect((await w.tool('ada', 'drive_create-upload-link', { ...args, name: 'page.html' })).text).toContain("'.html' can't be uploaded");
+    expect(w.stored).not.toHaveBeenCalled();
+    expect(await w.sends('gestoria')).toBe(0);
+  });
+
+  it('refuses bad or oversized input', async () => {
     const w = await world();
     const call = (name: string, contentBase64: string) => w.tool('ada', 'drive_upload-file', { space: 'files', folderId: w.inFiles.id, name, contentBase64 });
-    expect((await call('run.exe', b64(PDF))).text).toContain("'.exe' can't be uploaded");
-    expect((await call('page.html', b64(new TextEncoder().encode('<p>hi</p>')))).text).toContain("'.html' can't be uploaded");
-    expect((await call('fake.pdf', b64(new TextEncoder().encode('not a pdf')))).text).toContain('not a .pdf file');
     expect((await call('a.pdf', '***')).text).toContain('not valid base64');
     expect((await call('a.pdf', 'A'.repeat(Math.ceil((MAX_INLINE_UPLOAD_BYTES + 3) / 3) * 4))).text).toContain('drive_create-upload-link');
     expect(w.stored).not.toHaveBeenCalled();
@@ -408,16 +429,26 @@ describe('drive_create-upload-link', () => {
     expect(await (await w.as('files')).invoke('drive/get-file', { fileId: file.id })).toMatchObject({ version: { size: 30 * MB + 7, mime: 'application/pdf' } });
   });
 
-  it('stores nothing of a large file that is not what it says', async () => {
+  it('takes a large file of any type, told by how it starts', async () => {
+    const w = await world();
+    for (const [name, start] of [['disk.dmg', [0x78, 0x01]], ['a.pdf', [0x6e, 0x6f]]] as const) {
+      const link = await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name });
+      expect((await send(w, link.value.url, 26 * MB, { start: new Uint8Array(start) }).answer).status, name).toBe(201);
+      expect(w.stored, name).toHaveBeenLastCalledWith(w.spaces.files, name, 'application/octet-stream', `stream of ${26 * MB}`);
+    }
+  });
+
+  it('stores nothing of a large file that is not what it says, where that matters', async () => {
     const w = await world();
     const mint = async (name: string) => (await linkFor(w, 'ada', { ...plain, folderId: w.inFiles.id, name })).value.url as string;
+    const known = async (name: string) => (await linkFor(w, 'ada', { name })).value.url as string;
     const text = new TextEncoder().encode('no pdf');
-    const wrong = send(w, await mint('a.pdf'), 26 * MB, { start: text });
+    const wrong = send(w, await known('a.pdf'), 26 * MB, { start: text });
     expect((await wrong.answer).status).toBe(415);
     // And the rest of it is not waited for.
     expect(wrong.cancel).toHaveBeenCalledTimes(1);
     expect(wrong.read.mock.calls.length).toBeLessThan(3);
-    expect((await send(w, await mint('a.xlsx'), 26 * MB, { start: text, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).answer).status).toBe(415);
+    expect((await send(w, await known('a.xlsx'), 26 * MB, { start: text, type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }).answer).status).toBe(415);
     expect(w.stored).not.toHaveBeenCalled();
     // Of another size than it said: refused as it is stored, so no version names it.
     const short = await send(w, await mint('b.pdf'), 26 * MB, { said: 27 * MB }).answer;
@@ -540,10 +571,9 @@ describe('drive_create-upload-folder-link', () => {
     };
     expect((await large('Ritningar/plan.dwg', 'AC1032').answer).status).toBe(201);
     expect(w.stored).toHaveBeenCalledWith(w.spaces.files, 'plan.dwg', 'image/vnd.dwg', `stream of ${size}`);
-    const wrong = large('Ritningar/other.dwg', 'nope');
-    expect((await wrong.answer).status).toBe(415);
-    expect(wrong.cancel).toHaveBeenCalledTimes(1);
-    expect(await paths(w)).toEqual(['Invoices/Ritningar/plan.dwg']);
+    expect((await large('Ritningar/other.dwg', 'nope').answer).status).toBe(201);
+    expect(w.stored).toHaveBeenLastCalledWith(w.spaces.files, 'other.dwg', 'application/octet-stream', `stream of ${size}`);
+    expect(await paths(w)).toEqual(['Invoices/Ritningar/other.dwg', 'Invoices/Ritningar/plan.dwg']);
   });
 
   it('never leaves the folder, whatever the address says', async () => {
@@ -595,13 +625,13 @@ describe('drive_create-upload-folder-link', () => {
   it('checks each file, without counting one it refuses', async () => {
     const w = await world();
     const { value: link } = await linkFor(w, 'ada', { maxFiles: 1 });
-    expect((await send(w, link, 'page.html')).status).toBe(415);
-    expect((await send(w, link, 'a.pdf', new TextEncoder().encode('nope'))).status).toBe(415);
-    expect((await send(w, link, 'a.pdf', PDF, { 'content-type': 'image/png' })).status).toBe(415);
+    expect((await send(w, link, 'a.pdf', new Uint8Array())).status).toBe(400);
     expect((await send(w, link, 'a.pdf', PDF, { 'content-length': String(96 * 1024 * 1024) })).status).toBe(413);
     expect((await w.app.request('/api/upload-folder/a.pdf', { method: 'PUT', body: PDF })).status).toBe(401);
     expect((await send(w, { ...link, token: 'canopy_upf_nope' }, 'a.pdf')).status).toBe(410);
-    expect((await send(w, link, 'a.pdf')).status).toBe(201);
+    // Any type is taken, and what the request calls it is never what it is stored as.
+    expect((await send(w, link, 'page.html', new TextEncoder().encode('<p>hi</p>'), { 'content-type': 'text/html' })).status).toBe(201);
+    expect(w.stored).toHaveBeenLastCalledWith(w.spaces.files, 'page.html', 'application/octet-stream', expect.anything());
   });
 });
 
@@ -619,7 +649,8 @@ describe('upload checks', () => {
     expect(checkedUpload('b.epub', zipOf([{ name: 'mimetype', data: 'application/epub+zip' }]))).toBe('application/epub+zip');
     expect(checkedUpload('b.pages', zipOf([{ name: 'Index/Document.iwa', data: 'x' }]))).toBe('application/vnd.apple.pages');
     for (const name of ['a.dwg', 'a.eml', 'a.ifc', 'a.rtf', 'a.opus', 'a.skp', 'a.epub', 'a.pages', 'a.ppt']) {
-      expect(() => checkedUpload(name, t('<!doctype html><script>1</script>')), name).toThrow('are not a');
+      expect(checkedUpload(name, t('<!doctype html><script>1</script>')), name).toBe('application/octet-stream');
+      expect(() => checkedUpload(name, t('<!doctype html><script>1</script>'), true), name).toThrow('are not a');
     }
     expect(() => uploadTypeOf('a.zip')).toThrow("can't be uploaded");
   });
@@ -634,21 +665,22 @@ describe('upload checks', () => {
     expect(checkedUpload('a.odt', odt)).toBe('application/vnd.oasis.opendocument.text');
     expect(checkedUpload('a.heic', new Uint8Array([0, 0, 0, 0x18, ...new TextEncoder().encode('ftypheic')]))).toBe('image/heic');
     expect(checkedUpload('factura.xsig', new TextEncoder().encode('<?xml version="1.0"?><fe:Facturae/>'))).toBe('application/xml');
-    expect(() => checkedUpload('a.csv', new Uint8Array([0x61, 0x00, 0x62]))).toThrow('not a .csv file');
+    expect(() => checkedUpload('a.csv', new Uint8Array([0x61, 0x00, 0x62]), true)).toThrow('not a .csv file');
     // A ZIP that is only a ZIP is an archive, whatever it is named.
     const notes = zipOf([{ name: 'notes.txt', data: 'hello' }]);
-    expect(() => checkedUpload('invoice.docx', notes)).toThrow('not a .docx file');
-    expect(() => checkedUpload('invoice.odt', notes)).toThrow('not a .odt file');
+    expect(() => checkedUpload('invoice.docx', notes, true)).toThrow('not a .docx file');
+    expect(() => checkedUpload('invoice.odt', notes, true)).toThrow('not a .odt file');
     // An OpenDocument package must name its own type, not another's.
-    expect(() => checkedUpload('a.ods', odt)).toThrow('not a .ods file');
+    expect(() => checkedUpload('a.ods', odt, true)).toThrow('not a .ods file');
     // The signature alone is not a package.
-    expect(() => checkedUpload('a.docx', new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1]))).toThrow('not a .docx file');
+    expect(() => checkedUpload('a.docx', new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1]), true)).toThrow('not a .docx file');
     // Only the table's own extensions, never inherited names.
     for (const name of ['invoice.constructor', 'a.__proto__', 'a.toString', 'a.hasOwnProperty']) {
       expect(() => uploadTypeOf(name), name).toThrow("can't be uploaded");
+      expect(checkedUpload(name, PDF), name).toBe('application/octet-stream');
     }
     expect(() => checkedUpload('a.pdf', new Uint8Array())).toThrow('empty');
-    expect(() => checkedUpload('noextension', PDF)).toThrow("can't be uploaded");
+    expect(() => checkedUpload('noextension', PDF, true)).toThrow("can't be uploaded");
   });
 
   it('decodes strict base64 only', () => {
