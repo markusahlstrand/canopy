@@ -17,8 +17,8 @@ const only = (id: string, name: string) => ({ id, name, updated_at: at, size: 1.
 const kept = [only('film', 'G 2026-03-25.mp4'), only('odd', 'Archive.zip'), only('deed', 'Deed.pdf')];
 
 /** What the open route leads to. The worker redirects to the storage; here it answers as the storage does. */
-async function storage(page: Page, answer: (r: Route, asked: URL, from: number) => unknown, source: Mock['source'] = { provider: 'canopy.s3', canUpload: true }) {
-  await mockDrive(page, { source, files: { docs: [...sampleFiles, ...kept] } as Mock['files'] });
+async function storage(page: Page, answer: (r: Route, asked: URL, from: number) => unknown, source: Mock['source'] = { provider: 'canopy.s3', canUpload: true }, plugins: object[] = []) {
+  await mockDrive(page, { source, plugins, files: { docs: [...sampleFiles, ...kept] } as Mock['files'] });
   const asked: URL[] = [];
   await page.route(/\/api\/files\/[^/]+\/open\?/, (r) => {
     const url = new URL(r.request().url());
@@ -126,22 +126,30 @@ const PIECES = (() => {
   })]);
 })();
 /** A storage of its own, on another address, that keeps to its links: each is good for `good` milliseconds. */
-async function realStorage(page: Page, good: number, parts = true) {
+type Other = {
+  film?: Buffer;
+  /** A page may read what it gives. */
+  readable?: boolean;
+  refuses?: (link: number, from: number) => boolean;
+  plugins?: object[];
+};
+async function realStorage(page: Page, good: number, parts = true, { film = PIECES, readable = true, refuses, plugins }: Other = {}) {
   const seen = { links: 0, refused: 0, ranges: [] as [number, number][], down: false };
   const until = new Map<string, number>();
   const server = createServer((req, res) => {
     const link = new URL(req.url!, 'http://x').searchParams.get('link')!;
-    res.setHeader('access-control-allow-origin', '*');
+    if (readable) res.setHeader('access-control-allow-origin', '*');
     if (seen.down || Date.now() > (until.get(link) ?? 0)) return ((seen.refused += 1), void res.writeHead(403).end());
     const range = parts && /bytes=(\d+)-(\d+)?/.exec(req.headers.range ?? '');
     const from = Number((range && range[1]) || 0);
-    const to = Math.min(PIECES.length, Number((range && range[2]) || PIECES.length) + 1);
+    if (refuses?.(Number(link), from)) return ((seen.refused += 1), void res.writeHead(403).end());
+    const to = Math.min(film.length, Number((range && range[2]) || film.length) + 1);
     if (range) seen.ranges.push([from, to]);
     res.writeHead(range ? 206 : 200, {
       'content-type': 'video/mp4', 'accept-ranges': 'bytes', 'content-length': to - from,
-      ...(range && { 'content-range': `bytes ${from}-${to - 1}/${PIECES.length}` }),
+      ...(range && { 'content-range': `bytes ${from}-${to - 1}/${film.length}` }),
     });
-    res.end(PIECES.subarray(from, to));
+    res.end(film.subarray(from, to));
   });
   await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
   const { port } = server.address() as AddressInfo;
@@ -149,8 +157,8 @@ async function realStorage(page: Page, good: number, parts = true) {
     const link = String(++seen.links);
     until.set(link, Date.now() + good);
     return r.fulfill({ status: 302, headers: { location: `http://127.0.0.1:${port}/film?link=${link}` } });
-  });
-  return { ...seen, get links() { return seen.links; }, get refused() { return seen.refused; }, ranges: seen.ranges, fail: () => (seen.down = true), close: () => server.close() };
+  }, undefined, plugins);
+  return { ...seen, get links() { return seen.links; }, get refused() { return seen.refused; }, ranges: seen.ranges, fail: (down = true) => (seen.down = down), close: () => server.close() };
 }
 
 test('a film stored in pieces starts at once, goes to any moment, and plays on past its links', async ({ page }) => {
@@ -198,6 +206,10 @@ test('a film in pieces says so when the storage is gone', async ({ page }) => {
   from.fail();
   await page.locator('video').evaluate((el: HTMLVideoElement) => (el.currentTime = 645));
   await expect(page.locator('.at-source').getByRole('alert')).toContainText('Your storage could not be reached', { timeout: 20_000 });
+  // Tried again, it goes on from there.
+  from.fail(false);
+  await page.locator('.at-source').getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => page.locator('video').evaluate((el: HTMLVideoElement) => (el.readyState > 1 ? Math.round(el.currentTime) : 0))).toBe(645);
   from.close();
 });
 
@@ -208,4 +220,84 @@ test('a film in pieces is left to the browser where the storage gives no parts o
   await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState), { timeout: 15_000 }).toBeGreaterThan(1);
   expect(await video.evaluate((el: HTMLVideoElement) => el.currentSrc)).toContain('/film?link=');
   from.close();
+});
+
+const example = (name: string) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../examples/plugins/video-player', name), 'utf8');
+/** The example player, added by the person and used for `kinds`. */
+async function ownPlayer(page: Page, kinds: string[]) {
+  const manifest = example('canopy.json');
+  await page.route('**/api/plugins/own/code/**', (r) => r.fulfill({ contentType: 'text/javascript', body: example('index.js') }));
+  return [{ id: 'own', plugin_id: 'video-player', principal: 'ada', enabled: 1, manifest_json: manifest, granted_capabilities: JSON.stringify(JSON.parse(manifest).capabilities), used_for_json: JSON.stringify(kinds), source_sha256: 'a', updated_at: at }];
+}
+
+test('a player of one’s own plays a film kept only in the storage, and goes on when its link has run out', async ({ page }) => {
+  const said: string[] = [];
+  page.on('console', (m) => said.push(m.text()));
+  // Only its start by the first link.
+  const from = await realStorage(page, 60_000, true, { film: FILM, plugins: await ownPlayer(page, ['.mp4']), refuses: (link, start) => link === 1 && start > 0 });
+  await openFile(page, 'G 2026-03-25.mp4');
+  const inside = page.locator('.at-source').frameLocator('iframe');
+  const video = inside.locator('video');
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+  await shot(page, 'own-player');
+  // A link that is spent, in the middle of it.
+  await video.evaluate((el: HTMLVideoElement) => ((el.muted = true), (el.currentTime = 3), el.play()));
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime), { timeout: 15_000 }).toBeGreaterThan(3.5);
+  await video.evaluate((el: HTMLVideoElement) => {
+    el.src = el.src.replace(/link=.*/, 'link=0');
+  });
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime), { timeout: 15_000 }).toBeGreaterThan(5);
+  expect(from.links).toBeGreaterThan(1);
+  expect(from.refused).toBeGreaterThan(0);
+  // From this one file: nothing beside it, and nothing by any other way.
+  const tried = await video.evaluate(async (el: HTMLVideoElement) => {
+    const stopped = (what: () => unknown) =>
+      new Promise((done) => {
+        document.addEventListener('securitypolicyviolation', (e) => done(e.effectiveDirective), { once: true });
+        setTimeout(() => done('not stopped'), 5000);
+        what();
+      });
+    return [
+      await stopped(() => (document.createElement('video').src = el.src.replace('/film?', '/other?'))),
+      await stopped(() => fetch(el.src).catch(() => {})),
+    ];
+  });
+  expect(tried).toEqual(['media-src', 'connect-src']);
+  // The link is shown nowhere.
+  expect(await page.locator('.at-source iframe').getAttribute('srcdoc')).not.toContain('link=');
+  expect(said.filter((line) => !line.includes('Content Security Policy') && line.includes('link='))).toEqual([]);
+  from.close();
+});
+
+test('it is chosen under “Open with”, and what it cannot play stays with Canopy’s own', async ({ page }) => {
+  const own = await ownPlayer(page, []);
+  const from = await realStorage(page, 60_000, true, { plugins: own });
+  await openFile(page, 'G 2026-03-25.mp4');
+  await expect.poll(() => page.locator('.at-source video').evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(1);
+  await page.getByRole('button', { name: /^(Actions|More)/ }).last().click();
+  await page.getByRole('menuitem', { name: 'Open with…' }).click();
+  await page.getByRole('radio', { name: /Video Player/ }).check();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  // In pieces.
+  await expect(page.locator('.at-source p[role=status]')).toContainText('stored in many small pieces, which Video Player cannot play');
+  await expect(page.locator('.at-source iframe')).toHaveCount(0);
+  await expect.poll(() => page.locator('.at-source video').evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(1);
+  expect(await page.locator('.at-source video').evaluate((el: HTMLVideoElement) => Math.round(el.duration))).toBe(1200);
+  await shot(page, 'own-player-pieces');
+  from.close();
+});
+
+test('where the storage lets no page read a file, Canopy’s own player shows it', async ({ page }) => {
+  const from = await realStorage(page, 60_000, true, { film: FILM, readable: false, plugins: await ownPlayer(page, ['.mp4']) });
+  await openFile(page, 'G 2026-03-25.mp4');
+  await expect(page.locator('.at-source p[role=status]')).toContainText('no link that Video Player can use');
+  await expect.poll(() => page.locator('.at-source video').evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+  from.close();
+});
+
+test('a player of one’s own is given nothing where Canopy refuses', async ({ page }) => {
+  await storage(page, (r) => problem(r, 409, { code: 'conflict', reason: 'source_credential_refused', detail: 'x' }), undefined, await ownPlayer(page, ['.mp4']));
+  await openFile(page, 'G 2026-03-25.mp4');
+  await expect(page.locator('.at-source').getByRole('alert')).toContainText('refused the connection’s key');
+  await expect(page.locator('.at-source iframe')).toHaveCount(0);
 });

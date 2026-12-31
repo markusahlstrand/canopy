@@ -220,6 +220,7 @@ function Review({ found, spaces, current, viewers, busy, error, work, back, onCl
   const [maySave, letSave] = useState(!!before?.saves);
   const hosts = manifest.capabilities.flatMap((c) => (c.kind === 'net:fetch' ? c.hosts : []));
   const match = manifest.contributes.viewers!.flatMap((v) => v.match);
+  const plays = manifest.contributes.viewers!.some((v) => v.stream);
   const space = before?.space ?? spaces.find((s) => s.site.slug === slug);
   return (
     <Modal title={`${before ? 'Replace' : 'Add'} ${manifest.name}`} onClose={onClose}>
@@ -242,6 +243,12 @@ function Review({ found, spaces, current, viewers, busy, error, work, back, onCl
                 </label>
                 <small>For text files. Each save is a new version, and those before it stay in History.</small>
               </dd>
+            </>
+          )}
+          {plays && (
+            <>
+              <dt>Large files</dt>
+              <dd>Plays them from an address. For a file kept only in your own storage it is a link to that one file there, which runs out in minutes.</dd>
             </>
           )}
           <dt>From</dt>

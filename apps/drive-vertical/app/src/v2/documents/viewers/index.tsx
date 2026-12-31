@@ -4,8 +4,9 @@ import { editableTextMime } from '../../../../../src/editable-text';
 import { fetched } from '../../../updated';
 import { PageGuard } from '../../page-guard';
 import { Loading } from '../../ui';
-import { AudioViewer, CsvViewer, ImageViewer, TextViewer, VideoViewer } from './basic';
+import { AudioViewer, CsvViewer, ImageViewer, TextViewer } from './basic';
 import type { ViewerProps } from './types';
+import { VideoViewer } from './video';
 
 export type { ViewerProps };
 
@@ -29,11 +30,18 @@ export const BUILT_IN: readonly Viewer[] = [
   { id: 'pdf', title: 'PDF', match: ['application/pdf', '.pdf'], view: lazy(fetched(() => import('./pdf'))) },
   { id: 'markdown', title: 'Markdown', match: ['text/markdown', '.md', '.markdown', '.mdx'], view: lazy(fetched(() => import('./markdown'))) },
   { id: 'csv', title: 'Table', match: ['text/csv', '.csv'], view: CsvViewer },
-  { id: 'image', title: 'Picture', match: ['image/*'], view: ImageViewer },
   { id: 'audio', title: 'Sound', match: ['audio/*'], view: AudioViewer },
-  // TypeScript's `.ts` is labelled as a video by many systems.
+  {
+    id: 'video',
+    title: 'Video',
+    // By its name before a wrong label. Only `audio/*` is believed first: a recording of sound alone may be a `.webm` or `.mp4`.
+    match: ['.mp4', '.m4v', '.webm', '.mov'],
+    // TypeScript's `.ts` is labelled as a video by many systems.
+    accepts: (file) => file.mime.startsWith('video/') && !editableTextMime(file.mime, file.name),
+    view: VideoViewer,
+  },
+  { id: 'image', title: 'Picture', match: ['image/*'], view: ImageViewer },
   { id: 'text', title: 'Text', match: [], accepts: (file) => editableTextMime(file.mime, file.name), view: TextViewer },
-  { id: 'video', title: 'Video', match: ['video/*'], view: VideoViewer },
 ];
 
 export function viewerFor(file: { name: string; mime: string }): Viewer | undefined {

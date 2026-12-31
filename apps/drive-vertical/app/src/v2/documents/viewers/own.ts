@@ -40,6 +40,9 @@ export function takes(match: readonly string[], { name, mime }: Named): boolean 
   return match.some((m) => (m.startsWith('.') ? name.toLowerCase().endsWith(m.toLowerCase()) : viewerMatches([m], { mime: type, ext: kindOf({ name, mime }) })));
 }
 
+/** Whether it plays this file from an address instead of being handed its bytes. */
+export const streams = ({ manifest }: OwnViewer, file: Named) => !!manifest.contributes.viewers?.find((v) => takes(v.match, file))?.stream;
+
 const granted = (row: PluginInstall) => (JSON.parse(row.granted_capabilities || '[]') as { kind: string }[]).map((c) => c.kind);
 
 export function ownViewers(answers: { space: Space; plugins: PluginInstall[] }[]): OwnViewer[] {
@@ -104,9 +107,24 @@ export function useOwnViewers() {
   }, [loading, viewers]);
   return { viewers, loading, answers };
 }
-export const mayHaveOwn = (kind: string) => known().includes(kind);
+const mayHaveOwn = (kind: string) => known().includes(kind);
 /** Those that can show this file, in this space. */
 export const fitting = (viewers: OwnViewer[], file: Named, space: Space) => viewers.filter((v) => (!v.everyone || v.space === space) && takes(v.match, file));
+
+/**
+ * Which of them shows this file: what was picked for it, then what is always used for its kind. Where Canopy has
+ * nothing (`builtIn`), one that can. None: Canopy's own. `waiting`: there may be one, which is not known yet.
+ */
+export function useChosen(space: Space, file: Named & { id: string }, builtIn: string | undefined, can: (viewer: OwnViewer) => boolean = () => true) {
+  const { viewers, loading } = useOwnViewers();
+  const picked = usePicked(file.id);
+  const kind = kindOf(file);
+  const own = fitting(viewers, file, space).filter(can);
+  const used = own.filter((v) => v.kinds.includes(kind));
+  const chosen =
+    builtIn && picked === builtIn ? undefined : (own.find((v) => v.id === picked) ?? used.find((v) => !v.everyone) ?? used[0] ?? (builtIn ? undefined : own[0]));
+  return { chosen, waiting: !chosen && loading && (!builtIn || mayHaveOwn(kind)) };
+}
 
 /** Gives a kind to one viewer, or back to Canopy's own, wherever it was before. */
 export async function always(kinds: string[], viewer: OwnViewer | undefined, all: OwnViewer[]) {
@@ -139,7 +157,7 @@ export function pick(fileId: string, viewerId: string) {
   picks.set(fileId, viewerId);
   hearing.forEach((tell) => tell());
 }
-export const usePicked = (fileId: string) =>
+const usePicked = (fileId: string) =>
   useSyncExternalStore(
     (tell) => {
       hearing.add(tell);

@@ -39,6 +39,8 @@ export type Mock = {
   trash?: { id: string; name: string; current_version_id?: string }[];
   /** The file page's last send to the source. */
   send?: { state: string; error: string | null; attempts: number; unconfirmed?: boolean } | null;
+  /** The viewers the person added. */
+  plugins?: object[];
 };
 export type Change = {
   id: string;
@@ -222,6 +224,7 @@ export async function mockDrive(page: Page, mock: Mock = {}) {
             },
             'drive/search': { hits: sampleFiles },
             'drive/list-shared-folders': { folders: [] },
+            'drive/list-plugins': { plugins: mock.plugins ?? [] },
           };
           if (operation === 'drive/list-folders' || operation === 'drive/list-folder') {
             const all = listed(operation === 'drive/list-folders' ? 'folders' : 'files', folder, input);

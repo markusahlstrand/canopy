@@ -17,6 +17,14 @@ export function sourceKind(name: string): SourceKind {
   return (Object.keys(KINDS) as (keyof typeof KINDS)[]).find((kind) => KINDS[kind].includes(ext)) ?? 'other';
 }
 
+const MIME: Record<string, string> = { mov: 'video/quicktime', m4v: 'video/mp4', mp3: 'audio/mpeg', m4a: 'audio/mp4' };
+/** The type to choose a player by, of a film or a sound. Nothing for what is not played. */
+export function playedAs(name: string): string | undefined {
+  const kind = sourceKind(name);
+  const ext = extensionOf(name);
+  return kind === 'video' || kind === 'audio' ? (MIME[ext] ?? `${kind}/${ext}`) : undefined;
+}
+
 /** A name a film stored in pieces may have (`pieces.ts`). */
 export const mayBeInPieces = (name: string) => ['mp4', 'm4v', 'mov', 'm4a'].includes(extensionOf(name));
 

@@ -56,6 +56,8 @@ entry plus a `contributes.store` listing.
 - Use only `ctx.container`, `ctx.file` (`{ name, mime, bytes, writable }`), and `ctx.emit`.
 - Build the file from bytes: `URL.createObjectURL(new Blob([file.bytes], { type: file.mime }))` for
   binary, `new TextDecoder().decode(new Uint8Array(file.bytes))` for text.
+- For a player of large video or sound: `"stream": true` on the viewer, then `file.url` and `file.renew()`
+  instead of `file.bytes` (see `examples/plugins/video-player`).
 - Use **inline styles only** — no host CSS, no React, no access to `window.parent`, cookies, or storage.
 - If it imports from a CDN (`import("https://esm.sh/...")`), wrap it in try/catch and degrade
   gracefully (a plain fallback, or a clear message) — the sandbox may block the network.
