@@ -2167,7 +2167,11 @@ const operations = {
  * changes land one item at a time (`land-source-change`), and a change asked of it ends when the
  * connector says so (`source-write-journal`): those settle only the files they changed (`changed`).
  */
-type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[]; folderId?: string }, ctx: OperationContext) => SettleScope;
+type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[]; folderId?: string; undo?: boolean; expected?: string }, ctx: OperationContext) => SettleScope;
+// Whom the automatic acceptances an undo gives back are about (see restoreWithdrawn): read before the
+// undo, which deletes these log rows.
+const loggedSubjects = (ctx: OperationContext, run: string) => ctx.sql.query<{ id: string }>(
+  'SELECT DISTINCT c.subject_id AS id FROM graph_agreement_log l CROSS JOIN graph_claims c ON c.id = l.claim_id WHERE l.run_id = ?', [run]).map((r) => r.id);
 // Every file in these folders and the folders below them.
 // By index only: each folder itself, and those below it as the range of paths that start with its own and
 // a slash ('0' sorts right after '/'); then their files by folder. Never every file of the space.
@@ -2204,7 +2208,8 @@ async function settleChanged(ctx: OperationContext, run: (ctx: OperationContext)
 }
 const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles ?? [])] });
 // The entities and what they state, before and after: a removal, its undo, or a merge.
-const byEntity: Scope = (input) => ({ entities: [input.entityId!, ...(input.mergeIds ?? [])] });
+const byEntity: Scope = (input, ctx) => ({ entities: [input.entityId!, ...(input.mergeIds ?? []),
+  ...(input.undo && input.expected ? loggedSubjects(ctx, input.expected) : [])] });
 // A contact's card, before and after: its phones and websites, its name and that name's namesakes (`contactReach`).
 const byCard = 'card' as const;
 // A correction, or moving identifiers between files and to another entity. An undo also settles every
@@ -2248,11 +2253,17 @@ for (const [name, scope] of settles) {
     // Reading a version again replaces its waiting suggestions: a value only those gave may have been what
     // kept another subject's fact from being accepted, so the values it gave before are settled too.
     const before = name === 'drive/record-graph-suggestions' ? fileValues(ctx, [(input as { fileId: string }).fileId]) : [];
+    // The scope before the run and after it: an undo deletes the log rows that say whom what it gives back
+    // is about, and an operation may move what it touches; each side alone can miss what the other names.
+    const earlier = scope(input, ctx);
     const out = await run(ctx, input);
-    const settled = scope(input, ctx);
+    const later = scope(input, ctx);
     // Logged under the decision's undo id, so its undo gives back what this withdrew.
-    await settleAgreements(ctx, before.length ? { ...settled, values: [...(settled.values ?? []), ...before] } : settled,
-      (out as { undoId?: string } | undefined)?.undoId);
+    await settleAgreements(ctx, {
+      files: [...(earlier.files ?? []), ...(later.files ?? [])],
+      entities: [...(earlier.entities ?? []), ...(later.entities ?? [])],
+      values: [...(earlier.values ?? []), ...(later.values ?? []), ...before],
+    }, (out as { undoId?: string } | undefined)?.undoId);
     return out;
   };
 }

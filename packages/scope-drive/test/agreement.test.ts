@@ -280,6 +280,42 @@ describe('the rule', () => {
     expect(w.claims().filter((c) => c.decided_by === 'auto:agreed')).toHaveLength(3);
   });
 
+  for (const meanwhile of ['trashed', 'rejected'] as const) {
+    it(`an add undone after a document it withdrew from was ${meanwhile}: what the undo gives back is checked again`, async () => {
+      const w = await world();
+      await on(w);
+      const a = await w.doc({ date: '2023-01-01' }); await w.doc({ date: '2023-02-01' }); await w.doc({ date: '2023-03-01' });
+      expect(w.claims().filter((c) => c.decided_by === 'auto:agreed')).toHaveLength(3);
+      // A person adds the number to another subject, in a document that does not name the first.
+      const f = await w.doc({ name: 'Calm Harbour Inn', value: '+34 611 222 333' });
+      const inn = (await w.fileGraph(f.id)).find((c) => c.predicate === 'telephone')!;
+      const s = inn.subject.kind === 'entity' ? inn.subject.entity.id : '';
+      const added = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: f.id, edit: { action: 'add', versionId: f.versionId,
+        fact: { subject: { kind: 'existing', id: s }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: '2023-04-01' } } });
+      expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+      if (meanwhile === 'trashed') await w.human.invoke('drive/trash-file', { fileId: a.id });
+      else {
+        const mine = (await w.fileGraph(a.id)).find((c) => c.predicate === 'telephone')!;
+        await w.human.invoke('drive/decide-graph-claims', { fileId: a.id, claimIds: [mine.id], decision: 'reject' });
+      }
+      await w.human.invoke('drive/correct-graph-fact', { fileId: f.id, edit: { action: 'undo', groupId: added.undoId } });
+      expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    });
+  }
+
+  it('a removal undone after a document it withdrew from was trashed: what the undo gives back is checked again', async () => {
+    const w = await world();
+    await on(w);
+    const a = await w.doc({ date: '2023-01-01' }); await w.doc({ date: '2023-02-01' }); await w.doc({ date: '2023-03-01' });
+    const id = (w.db().prepare("SELECT id FROM graph_entities WHERE name = 'Bright Tiles Ltd'").get() as { id: string }).id;
+    const view = await w.human.invoke<{ removalToken: string }>('drive/graph-entity', { entityId: id, profile: true });
+    const removed = await w.human.invoke<{ undoId: string }>('drive/remove-graph-entity', { entityId: id, expected: view.removalToken });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    await w.human.invoke('drive/trash-file', { fileId: a.id });
+    await w.human.invoke('drive/remove-graph-entity', { entityId: id, expected: removed.undoId, undo: true });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
   it('a folder moved out of a restricted one: what its documents give counts, and is accepted', async () => {
     const w = await world();
     await on(w);
