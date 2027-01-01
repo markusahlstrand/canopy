@@ -1659,6 +1659,8 @@ export const driveOperations = defineOperations(driveEntities, DRIVE_PERMISSIONS
         z.object({ action: z.enum(['source', 'false', 'undoEarlier']), claimId: z.string(), expected: z.string() }),
         /** A fact accepted automatically back to a suggestion; it is then never accepted automatically again. */
         z.object({ action: z.literal('notAutomatic'), claimId: z.string(), expected: z.string() }),
+        /** A person confirms a fact so far accepted automatically: it is theirs then, as if they had accepted it. */
+        z.object({ action: z.literal('confirmAutomatic'), claimId: z.string(), expected: z.string() }),
         z.object({ action: z.literal('undo'), groupId: z.string() }),
       ]),
     }),

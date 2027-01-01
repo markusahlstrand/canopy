@@ -27,14 +27,17 @@ async function world() {
   const host = new SqliteScopeHost({ dir, attachmentExtractors: defaultAttachmentExtractors() });
   host.registerModule(driveModule);
   const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid()), s = scopeId.parse(ulid());
-  const owner = principalId.parse(ulid()), narrow = principalId.parse(ulid());
+  const owner = principalId.parse(ulid()), narrow = principalId.parse(ulid()), source = principalId.parse(ulid());
   await host.admin.createTenant(staff, { id: t, slug: 'agree', name: 'Agree' });
   await host.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
   await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'drive' });
   await host.admin.activateScope(staff, t, s);
   await host.provisionBlobStore(staff, { tenantId: t, vertical: 'drive', binding: 'BLOBS' });
   for (const role of ROLES) await host.admin.defineRole(staff, t, role);
-  await host.admin.assignRole(staff, { principalId: owner, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
+  for (const p of [owner, source]) await host.admin.assignRole(staff, { principalId: p, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
+  await host.admin.grant(staff, { principalId: source, permission: DRIVE_PERM.landSource, node: { tenantId: t, scopeId: s }, grantedBy: source });
+  const connector = await host.getScope(source, t, s), sourceBytes = await host.attachments(source, t, s);
+  const due = () => host.runDueJobs(t, s);
   const human = await host.getScope(owner, t, s);
   const bytes = await host.attachments(owner, t, s);
   const shared = await human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Shared' });
@@ -77,7 +80,7 @@ async function world() {
   const statuses = (predicate?: string) => claims(predicate).map((c) => c.status);
   const preview = (as = human) => as.invoke<AgreementPreview>('drive/agreement-preview', {});
   const fileGraph = async (fileId: string, as = human) => (await as.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims;
-  return { host, human, reader, editor, shared, vault, db, doc, version, record, claims, statuses, preview, fileGraph };
+  return { host, due, connector, sourceBytes, human, reader, editor, shared, vault, db, doc, version, record, claims, statuses, preview, fileGraph };
 }
 
 /** Turn it on, all batches; answers how many facts it accepted. */
@@ -289,6 +292,29 @@ describe('shown and undone', () => {
     expect((await w.preview()).nearMisses.byReason.map((r) => r.reason)).toContain('reopened');
   });
 
+  it('a person can confirm it: it is theirs then, and the other documents become its sources', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'confirmAutomatic', claimId: claim.id, expected: claim.editToken } });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+    expect(w.claims().map((c) => c.decided_by)).toEqual([expect.not.stringContaining(':'), 'auto:matched', 'auto:matched']);
+    const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await expect(w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'confirmAutomatic', claimId: again.id, expected: again.editToken } })).rejects.toThrow();
+  });
+
+  it('made a suggestion again, reading the same version again adds no second suggestion', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'notAutomatic', claimId: claim.id, expected: claim.editToken } });
+    await w.record(first, {}, '2023-02-11');
+    expect(w.claims().filter((c) => c.file_id === first.id)).toHaveLength(1);
+    expect(w.statuses()).toEqual(Array(3).fill('suggested'));
+  });
+
   it('a person accepting it wins: the automatic mark goes', async () => {
     const w = await world();
     await on(w);
@@ -335,6 +361,53 @@ describe('shown and undone', () => {
     await w2.human.invoke('drive/correct-graph-fact', { fileId: a.id, edit: { action: 'false', claimId: claim.id, expected: claim.editToken } });
     expect(w2.statuses()).toEqual(Array(3).fill('rejected'));
     expect(first).toBeTruthy();
+  });
+});
+
+describe('a connected source', () => {
+  type W = Awaited<ReturnType<typeof world>>;
+  const connect = (w: W) => w.human.invoke('drive/record-source', { provider: 'canopy.s3', connectionId: 'c', account: 'ACME', folder: '', canUpload: true });
+  const upsert = (name: string) => ({ connectionId: 'c', itemId: name, kind: 'file' as const, path: name, name, change: 'upsert' as const,
+    previousPath: null, size: 5, contentType: 'text/plain', lastModifiedAt: null, webUrl: null, content: 'follows' as const });
+  const land = (w: W, change: object) => w.connector.invoke<{ entity: { entityType: string; entityId: string } }>('drive/land-source-change', change);
+  /** A document the source brings, its content landed, read and recorded. */
+  const landed = async (w: W, i: number) => {
+    const name = `statement-${i}.txt`;
+    const { entity } = await land(w, upsert(name));
+    const attachment = await w.sourceBytes.upload({ entity, filename: name, contentType: 'text/plain', visibility: 'internal',
+      body: new TextEncoder().encode(`Statement ${i} from Bright Tiles Ltd. Phone: ${PHONE}. Thank you.`) });
+    await land(w, { ...upsert(name), change: 'content', attachment, replaces: null });
+    await w.due();
+    const versionId = (await w.human.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: entity.entityId })).file.current_version_id;
+    await w.record({ id: entity.entityId, versionId }, {}, `2024-0${i}-15`);
+    return { id: entity.entityId, name };
+  };
+  const accepted = (w: W) => w.statuses().filter((s) => s === 'accepted').length;
+
+  it('settles the file a landing changed: a delete withdraws it, and the file coming back accepts it again', async () => {
+    const w = await world();
+    await connect(w); await on(w);
+    const docs = [await landed(w, 1), await landed(w, 2), await landed(w, 3)];
+    expect(accepted(w)).toBe(3);
+    await land(w, { ...upsert(docs[2]!.name), change: 'delete', reason: 'deleted' });
+    expect(accepted(w)).toBe(0);
+    await land(w, upsert(docs[2]!.name));
+    expect(accepted(w)).toBe(3);
+  });
+
+  it('settles a delete the source finished: the file goes, and so does the acceptance it carried', async () => {
+    const w = await world();
+    await connect(w); await on(w);
+    const docs = [await landed(w, 1), await landed(w, 2), await landed(w, 3)];
+    const asked = await w.human.invoke<{ change: { id: string } }>('drive/trash-file', { fileId: docs[2]!.id, confirm: 'delete-for-good' });
+    expect(accepted(w)).toBe(3);
+    // The object went from the storage while a version it never got kept the file here (`outlivesObject`).
+    w.db().prepare('DELETE FROM drive_source_items WHERE entity_id = ?').run(docs[2]!.id);
+    const key = `change:${asked.change.id}`;
+    await w.connector.invoke('drive/source-write-journal', { key });
+    await w.connector.invoke('drive/source-write-journal', { key, value: { error: null } });
+    expect(w.db().prepare('SELECT state FROM drive_files WHERE id = ?').get(docs[2]!.id)).toEqual({ state: 'trashed' });
+    expect(accepted(w)).toBe(0);
   });
 });
 
