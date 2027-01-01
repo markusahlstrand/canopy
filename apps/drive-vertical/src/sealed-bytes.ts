@@ -38,11 +38,16 @@ async function startOf(body: ByteBody): Promise<{ start: Uint8Array; whole: bool
   return { start: looked.start, whole: looked.start.byteLength >= body.length, body: looked.body as unknown as ByteBody };
 }
 
+/** Let go of a body that is not going to be stored, rather than leave it half read. */
+export async function letGo(body: ByteBody | undefined): Promise<void> {
+  if (body && isSizedByteStream(body)) await (body.stream as unknown as ReadableStream).cancel().catch(() => {});
+}
+
 type Looked = Awaited<ReturnType<typeof startOf>>;
 async function refuse(name: string, { start, body }: Looked): Promise<void> {
   const why = notSealed(name, start);
   if (!why) return;
-  if (isSizedByteStream(body)) await (body.stream as unknown as ReadableStream).cancel().catch(() => {});
+  await letGo(body);
   throw substratError('validation_failed', why);
 }
 /** Refuse a name that says a file is encrypted where it is not. The body it gives back is the one to go on with. */

@@ -24,7 +24,7 @@ import { isSizedByteStream, type ByteBody } from '@substrat-run/kernel';
 import { connectorOf, sourceAbilities } from './connector-list.js';
 import { sendOnward } from './source-sends.js';
 import { AGE_TYPE, notSealed, sealedEnding, segment, startsAsAge } from '@canopy/scope-drive/spec/model';
-import { refuseNotSealed } from './sealed-bytes.js';
+import { refuseNotSealed, letGo } from './sealed-bytes.js';
 import { peek, takeUpload } from './upload-limit.js';
 
 /** What one upload needs in one space, as the caller there. */
@@ -81,8 +81,15 @@ export async function uploadToFolder(
   if (sealedEnding(input.name) === '.age' && (await target.scope.invoke<{ canWrite?: boolean }>('drive/get-folder', { folderId: input.folderId })).canWrite) {
     ready = await refuseNotSealed(input.name, await input.body());
   }
-  const file = await target.scope.invoke<UploadedFile>('drive/ensure-file', { folderId: input.folderId, name: input.name });
+  let file: UploadedFile;
+  try {
+    file = await target.scope.invoke<UploadedFile>('drive/ensure-file', { folderId: input.folderId, name: input.name });
+  } catch (error) {
+    await letGo(ready);
+    throw error;
+  }
   if (file.current_version_id) {
+    if (input.existing !== 'version') await letGo(ready);
     if (input.existing === 'refuse') throw new HTTPException(409, { message: `This folder already has a file named '${input.name}'.` });
     if (input.existing === 'keep') return { created: false, wrote: false, file, source: null };
   }

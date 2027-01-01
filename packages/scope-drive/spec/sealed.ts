@@ -18,6 +18,17 @@ export const sealedEnding = (name: string): '.age' | '.locked' | null => {
   const lower = name.toLowerCase();
   return lower.endsWith('.age') ? '.age' : lower.endsWith('.locked') ? '.locked' : null;
 };
+/**
+ * The name to keep as the one a file arrived with, once it is renamed; null when that is its name.
+ * An ending that says "encrypted" counts as arrived with only while the file never went without it:
+ * versions from before the types were told apart are taken for encrypted ones on the strength of it.
+ */
+export function arrivedName(original: string | null, from: string, to: string): string | null {
+  const said = sealedEnding(original ?? from);
+  const first = said && sealedEnding(from) !== said ? from : (original ?? from);
+  const kept = sealedEnding(first) && sealedEnding(to) !== sealedEnding(first) ? to : first;
+  return kept === to ? null : kept;
+}
 export const isSealedType = (mime: string | null | undefined): boolean => [AGE_TYPE, LOCKED_TYPE].includes(essence(mime));
 
 /**

@@ -118,6 +118,15 @@ describe('an encrypted file stays one', () => {
     expect(now.current_version_id).toBe(sealed);
   });
 
+  it.each([['.age', AGE_TYPE], ['.locked', LOCKED_TYPE]])('a %s that lost its ending while it was empty did not arrive as one', async (ending, type) => {
+    const file = await ensure(`draft${ending}`);
+    await rename(file, 'draft.txt');
+    const plain = await save(file, 'application/octet-stream');
+    await save(file, type);
+    await rename(file, `final${ending}`);
+    await expect(restore(file, plain)).rejects.toMatchObject({ code: 'validation_failed' });
+  });
+
   it('a file that arrived as .age goes back to a version only said to be octet-stream, also after a rename', async () => {
     const file = await ensure('Arrived.age');
     const blank = await save(file, 'application/octet-stream', '');

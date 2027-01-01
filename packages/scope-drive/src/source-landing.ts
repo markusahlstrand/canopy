@@ -2,6 +2,7 @@ import { substratError, type FileSourceChange } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
 import { segment } from '../spec/model.js';
+import { arrivedName, sealedEnding } from '../spec/sealed.js';
 import { queueArrival } from './automation.js';
 import { folderNoLongerTakes, forgetEndedUploads, type DirectUpload } from './direct-upload.js';
 import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconfirmedSend } from './source-send.js';
@@ -9,7 +10,7 @@ import { canAdoptPendingSend, keepInHistory, outlivesObject, sendArrived, unconf
 type Upsert = Extract<FileSourceChange, { change: 'upsert' }>;
 type Item = { entity_id: string; kind: string; status: string };
 type Folder = { id: string; parent_id: string; path: string };
-type File = { id: string; folder_id: string; name: string; state: string; current_version_id: string | null };
+type File = { id: string; folder_id: string; name: string; state: string; current_version_id: string | null; original_name: string | null };
 const ref = (entityType: string, entityId: string) => ({ entityType, entityId });
 
 /** The content a file shows now, and whether this connection landed it (or a person, or a send, wrote it). */
@@ -234,7 +235,9 @@ export async function landSourceChange(ctx: OperationContext, landed: FileSource
     ctx.emit({ type: 'drive.file-created', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id } });
   } else if (prior.folder_id !== parent.id || prior.name !== change.name || prior.state !== 'live') {
     if (prior.folder_id !== parent.id) ctx.relink(ref('file', id), ref('folder', prior.folder_id), ref('folder', parent.id));
-    ctx.sql.exec("UPDATE drive_files SET folder_id = ?, name = ?, state = 'live', deleted_at = NULL, updated_at = ? WHERE id = ?", [parent.id, change.name, modified, id]);
+    // A rename on the storage is not a person's here, so it is only remembered where the name began or stopped saying "encrypted".
+    const original = sealedEnding(prior.name) === sealedEnding(change.name) ? prior.original_name : arrivedName(prior.original_name, prior.name, change.name);
+    ctx.sql.exec("UPDATE drive_files SET folder_id = ?, name = ?, original_name = ?, state = 'live', deleted_at = NULL, updated_at = ? WHERE id = ?", [parent.id, change.name, original, modified, id]);
     ctx.emit({ type: 'drive.file-renamed', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, name: change.name } });
   }
   // New bytes announce themselves in the `content` change, so the date alone needs no event.

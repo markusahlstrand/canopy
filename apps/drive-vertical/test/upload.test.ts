@@ -905,4 +905,27 @@ describe('encrypted files', () => {
     await expect(uploadToFolder(await as('ada'), { ...input, name: 'Named.pdf', body: async () => PDF })).rejects.toMatchObject({ code: 'validation_failed' });
     expect(await w.versions('files', plain.file.id)).toBe(1);
   });
+
+  it('lets go of a large one that is not stored', async () => {
+    const w = await world();
+    const target = { scope: await w.as('files', 'ada'), ...(await w.targetAs(w.bound.get(`${w.spaces.files}|ada`)!, w.spaces.files!)) } as UploadTarget;
+    const input = { folderId: w.inFiles.id, name: 'Large.age', mime: 'application/octet-stream' };
+    await uploadToFolder(target, { ...input, body: async () => AGE, existing: 'version' });
+    const large = () => {
+      const cancel = vi.fn();
+      const stream = new ReadableStream<Uint8Array>({ pull: (to) => to.enqueue(AGE), cancel }, { highWaterMark: 0 });
+      return { cancel, body: async () => ({ stream, length: 50_000_000 }) as never };
+    };
+    const kept = large();
+    expect(await uploadToFolder(target, { ...input, body: kept.body, existing: 'keep' })).toMatchObject({ wrote: false });
+    expect(kept.cancel).toHaveBeenCalledTimes(1);
+    const refused = large();
+    await expect(uploadToFolder(target, { ...input, body: refused.body, existing: 'refuse' })).rejects.toMatchObject({ status: 409 });
+    expect(refused.cancel).toHaveBeenCalledTimes(1);
+    // The file could not be made at all.
+    const failed = large();
+    const scope = { invoke: (op: string, ...rest: unknown[]) => (op === 'drive/ensure-file' ? Promise.reject(new Error('no')) : (target.scope.invoke as (...all: unknown[]) => Promise<unknown>)(op, ...rest)) } as unknown as UploadTarget['scope'];
+    await expect(uploadToFolder({ ...target, scope }, { ...input, body: failed.body, existing: 'version' })).rejects.toThrow('no');
+    expect(failed.cancel).toHaveBeenCalledTimes(1);
+  });
 });

@@ -92,6 +92,26 @@ it('says what a file shows now, and takes `replaces` by content: an id a retry l
   await expect(content(await put('fourth'), second.id)).rejects.toThrow('stale source content');
 });
 
+it('a file the storage renamed to .age did not arrive as one: its plain version is not restored', async () => {
+  const w = await world();
+  const input = w.upsert('doc', 'plans.sketch');
+  const { entity } = await w.land(input);
+  const put = (contentType: string, text: string) => w.bytes.upload({ entity, filename: input.name, contentType, visibility: 'internal', body: new TextEncoder().encode(text) });
+  const get = async () => (await w.stub.invoke<{ file: { current_version_id: string; original_name: string | null } }>('drive/get-file', { fileId: entity.entityId })).file;
+  const plain = await put('application/octet-stream', 'plain');
+  await w.land({ ...input, change: 'content', attachment: plain, replaces: null });
+  const versionId = (await get()).current_version_id;
+  await w.land({ ...input, change: 'content', attachment: await put('application/vnd.age', 'sealed'), replaces: plain.id });
+  await w.land({ ...input, path: 'plans.age', name: 'plans.age', content: 'unchanged', previousPath: input.path });
+  expect((await get()).original_name).toBe('plans.sketch');
+  await expect(w.human.invoke('drive/restore-version', { fileId: entity.entityId, versionId })).rejects.toMatchObject({ code: 'validation_failed', message: expect.stringContaining('is encrypted') });
+  // Any other rename there is not remembered, as before.
+  const other = w.upsert('other', 'Tax.txt');
+  const { entity: tax } = await w.land(other);
+  await w.land({ ...other, path: 'Tax 2026.txt', name: 'Tax 2026.txt', content: 'unchanged', previousPath: other.path });
+  expect((await w.stub.invoke<{ file: { original_name: string | null } }>('drive/get-file', { fileId: tax.entityId })).file.original_name).toBeNull();
+});
+
 it('deletes only the named item, frees its name, and restores its identity', async () => {
   const w = await world();
   const folder = await w.land(w.upsert('folder', 'Invoices', 'folder'));

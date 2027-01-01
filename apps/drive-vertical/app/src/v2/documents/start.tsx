@@ -36,7 +36,7 @@ function Sheet({ space, name, version, about }: { space: Space; name: string; ve
     return <img src={versionContentUrl(version.file_id, version.id, space.site.slug)} alt="" loading="lazy" onError={() => setBroken(true)} />;
   return (
     <span className="sheet-page">
-      <DocumentIcon name={name} />
+      <DocumentIcon name={name} mime={version?.mime} />
       {about && <span className="sheet-about">{about}</span>}
     </span>
   );
@@ -188,7 +188,7 @@ function Recent({ day, newest }: { day: string; newest: Newest }) {
                     sources={among}
                     current={target?.space === space.site.slug && target.fileId === file.id}
                   >
-                    <DocumentIcon name={file.name} />
+                    <DocumentIcon name={file.name} mime={file.mime} />
                     <span className="grow">{shownName(file, mode)}</span>
                   </DocLink>
                 </div>

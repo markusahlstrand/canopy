@@ -28,6 +28,7 @@ import { outside, restrictedAbove, type HiddenFolder } from './access.js';
 import { insertFolder, moveFolder, renameFolder, type FolderRow as Folder } from './folders.js';
 import { sendToBucket } from './source-writes.js';
 import { askedConflict, normalFolder, parsedOrNull, putWrite, readSourceRow, readWrite, sendBegan, sendStands } from './source-send.js';
+import { arrivedName } from '../spec/sealed.js';
 import { DELETE_CONFIRMED, DELETE_UNDOABLE, segment, UNDO_MS, type DriveSource, type SourceChange } from '../spec/model.js';
 
 /** The journal keys a connector reads a change from and answers under: one per change. */
@@ -541,8 +542,7 @@ function finish(ctx: OperationContext, change: Asked) {
     const file = fileById(ctx, change.entityId!);
     if (!file || !isShown(ctx, change)) return;
     // As for any rename by a person: the name it came with is kept, and the one they typed is pinned.
-    const first = file.original_name ?? change.name;
-    ctx.sql.exec('UPDATE drive_files SET original_name = ?, pinned_name = ? WHERE id = ?', [first === file.name ? null : first, file.name, file.id]);
+    ctx.sql.exec('UPDATE drive_files SET original_name = ?, pinned_name = ? WHERE id = ?', [arrivedName(file.original_name, change.name, file.name), file.name, file.id]);
     ctx.emit({ type: 'drive.file-named', schemaVersion: 1, entity: fileRef(file.id), piiClass: 'none', payload: { fileId: file.id } });
   }
   if (change.op !== 'delete') return;

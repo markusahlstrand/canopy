@@ -422,6 +422,26 @@ describe('branching flows', () => {
     directory.deleteFlow(sql, flow.id);
   });
 
+  it('keeps what it had done when a question added later meets an encrypted file', async () => {
+    const mark = { id: 'mark', type: 'label', value: 'Kept apart' } as const, start = { id: 't', type: 'trigger', on: 'arrived', spaces: ['qonto' as string] } satisfies FlowGraph['nodes'][number];
+    const named = { id: 'named', type: 'check', condition: { field: 'name', op: 'contains', value: 'vault-' } } as const;
+    const before = [{ from: 't', to: 'named', branch: 'next' }, { from: 'named', to: 'mark', branch: 'yes' }, { from: 'mark', to: 'wait', branch: 'next' }] satisfies FlowGraph['edges'];
+    const flow = saveGraph('Label, wait, then ask', { versions: 'first', nodes: [start, named, mark, { id: 'wait', type: 'approval' }, { id: 'after', type: 'label', value: 'Approved' }],
+      edges: [...before, { from: 'wait', to: 'after', branch: 'next' }] });
+    const file = await upload(source, inbox, 'vault-1.age', 'age-encryption.org/v1\n-> X25519 abc\nciphertext');
+    await settle(source, target);
+    const done = { mark: { label: 'Kept apart' } };
+    expect(await deliveries(source, flow.id)).toMatchObject([{ state: 'proposed', detail: { done } }]);
+    const asking = { ...flow.graph, nodes: [...flow.graph.nodes, { id: 'ask', type: 'check', condition: { field: 'ask', question: 'Is this an invoice?' } }],
+      edges: [...before, { from: 'wait', to: 'ask', branch: 'next' }, { from: 'ask', to: 'after', branch: 'yes' }] };
+    sql.exec('UPDATE canopy_flows SET graph_json = ? WHERE id = ?', JSON.stringify(asking), flow.id);
+    await (await scopeOf(source)).invoke('drive/record-flow-delivery', { flowId: flow.id, fileId: file.id, versionId: file.versionId, state: 'approved', expect: ['proposed'] });
+    await deps.start(node(source), FLOW_RUN_JOB, `${flow.id}:${file.id}:${file.versionId}`, { ...node(source), flowId: flow.id, fileId: file.id, versionId: file.versionId, approved: true });
+    await settle(source, target);
+    expect(await deliveries(source, flow.id)).toMatchObject([{ state: 'skipped', detail: { reason: expect.stringContaining('encrypted'), done } }]);
+    directory.deleteFlow(sql, flow.id);
+  });
+
   it('watches several spaces, and keeps what it did in the space of each document', async () => {
     const flow = saveGraph('Everywhere', {
       versions: 'first',

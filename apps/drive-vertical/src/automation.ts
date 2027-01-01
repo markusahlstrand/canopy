@@ -319,7 +319,7 @@ export function flowRunJob(deps: AutomationDeps): JobHandler {
       if (!question) break;
       // Nothing a model could be asked about: settled now, rather than tried again until the tries run out.
       if (isSealed(facts.name, facts.mime)) {
-        await pass.step('record-encrypted', () => record('skipped', { reason: 'This file is encrypted, so the flow’s question about it can’t be answered.', answers, path: route.path }));
+        await pass.step('record-encrypted', () => record('skipped', { reason: 'This file is encrypted, so the flow’s question about it can’t be answered.', answers, path: route.path, done: prior.done ?? {} }));
         deps.log?.('drive.flow.skipped', { flowId: p.flowId, fileId: p.fileId, reason: 'encrypted' });
         return finish(pass, 'skipped');
       }

@@ -77,7 +77,7 @@ import {
   type OperationHandler,
 } from '@substrat-run/kernel';
 import { DRIVE_PERM } from './manifest.js';
-import { AGE_TYPE, isSealed, isSealedType, LOCKED_TYPE, sealedEnding, sealedSql } from '../spec/sealed.js';
+import { AGE_TYPE, arrivedName, isSealed, isSealedType, LOCKED_TYPE, sealedEnding, sealedSql } from '../spec/sealed.js';
 import { DELETE_CONFIRMED, driveOperations, installedPluginManifest, MAX_VIEWER_BYTES, PROJECTS_FOLDER, segment, sourceSignInMark, sourceSyncReport, type DriveSource, type SourceChange } from '../spec/model.js';
 import { driveManifest } from './manifest.js';
 import { driveMigrations, ROOT_FOLDER_ID } from './migrations.js';
@@ -1204,9 +1204,8 @@ const operations = {
     const now = ctx.now();
     // The name it arrived with is kept the first time a person changes it, and the name they
     // typed is pinned: a suggestion describes what the file is, but it never outranks a choice.
-    const first = file.original_name ?? file.name;
     // Renamed back to where it started: there is no other original to remember.
-    const originalName = first === input.name ? null : first;
+    const originalName = arrivedName(file.original_name, file.name, input.name);
     ctx.sql.exec('UPDATE drive_files SET name = ?, original_name = ?, pinned_name = ?, updated_at = ? WHERE id = ?', [
       input.name,
       originalName,
