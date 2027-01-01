@@ -181,8 +181,8 @@ function Outcome({ outcome, busy, undo }: { outcome: Outcome; busy: boolean; und
     <div role="status" className="entity-review-outcome">
       {outcome.who && <strong>{outcome.who}: </strong>}
       {outcome.done > 0 && `${outcome.verb} ${outcome.done}. `}
-      {outcome.failed.map((f) => (
-        <span key={f.what} role="alert">
+      {outcome.failed.map((f, i) => (
+        <span key={i} role="alert">
           {f.what}: {f.reason.replace(/\.$/, '')}.{' '}
         </span>
       ))}
@@ -203,14 +203,17 @@ function SpaceCards({ space, query }: { space: Space; query: string }) {
   async function undo(o: Outcome) {
     setBusy(true);
     const failed: Outcome['failed'] = [];
+    // What could not be undone stays, in its order, so Undo can be tried again for it.
+    const left: Receipt[] = [];
     for (const r of [...o.receipts].reverse()) {
       try {
         await space.client(crypto.randomUUID()).correctGraphFact({ fileId: r.fileId, edit: { action: 'undo', groupId: r.undoId } });
       } catch (e) {
         failed.push({ what: 'Undo', reason: e instanceof Error ? e.message : 'Not undone' });
+        left.unshift(r);
       }
     }
-    report(failed.length ? { who: o.who, done: 0, failed, receipts: [], verb: 'Undone' } : null);
+    report(failed.length ? { who: o.who, done: 0, failed, receipts: left, verb: 'Undone' } : null);
     setBusy(false);
     space.saved();
     space.refresh();

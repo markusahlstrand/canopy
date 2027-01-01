@@ -190,3 +190,40 @@ test('a tick goes when a refresh changes why a value needs care, and a choice sa
   await expect(pick('Bright Tiles Ltd', '12 Mill Lane')).not.toBeChecked();
   await expect(card('Bright Tiles Ltd').getByRole('button', { name: 'Accept 1 ticked' })).toBeVisible();
 });
+
+test('an undo that fails for one value keeps it, so Undo can be tried again for that one only', async ({ page }) => {
+  const rows = [claim(org, 'telephone', 'telephone', '+34 600 444 555', 1), claim(org, 'url', 'url', 'brighttiles.example', 2)];
+  let decided = 0, refuse = true;
+  const undone: string[] = [];
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ name: 'Home', slug: 'home', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) => {
+    const answers = r.request().postDataJSON().reads.map(({ id, operation }: { id: string; operation: string }) => {
+      if (operation === 'drive/entity-review') return { id, result: { total: 1, entities: [{ id: org.id, documents: 2, claims: rows }] } };
+      if (operation === 'drive/graph-suggestions') return { id, result: { claims: rows } };
+      if (operation === 'drive/graph-entities') return { id, result: { entities: [], canMerge: false } };
+      return { id, result: {} };
+    });
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/files/*/graph/decisions', (r) => r.fulfill({ json: { changed: 1, claims: [], undoId: 'undo-' + ++decided } }));
+  await page.route('**/api/files/*/graph/correct', (r) => {
+    const group = r.request().postDataJSON().edit.groupId;
+    undone.push(group);
+    if (group === 'undo-1' && refuse) {
+      refuse = false;
+      return r.fulfill({ status: 409, json: { error: 'The source or facts changed. Refresh and review the evidence again.' } });
+    }
+    return r.fulfill({ json: {} });
+  });
+
+  await page.goto('/memory/review?by=entity');
+  await page.getByRole('article', { name: 'Bright Tiles Ltd' }).getByRole('button', { name: 'Accept 2 ticked' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Accepted 2.' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Undo: The source or facts changed' })).toBeVisible();
+  expect(undone).toEqual(['undo-2', 'undo-1']);
+  await page.getByRole('button', { name: 'Undo' }).click();
+  await expect(page.getByRole('button', { name: 'Undo' })).toHaveCount(0);
+  expect(undone).toEqual(['undo-2', 'undo-1', 'undo-1']);
+});

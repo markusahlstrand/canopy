@@ -371,11 +371,12 @@ describe('shown and undone', () => {
     expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
-  it('a person accepting a waiting reading, undone, leaves it accepted automatically as before', async () => {
+  it.each([['on', false], ['turned off, keeping what it accepted', true]])('a person accepting a waiting reading, undone, leaves it accepted automatically as before (%s)', async (_, off) => {
     const w = await world();
     await on(w);
     const low = await w.doc({ confidence: 0.5 });
     await w.doc(); await w.doc(); await w.doc();
+    if (off) await w.human.invoke('drive/set-agreement', { enabled: false });
     const claim = (await w.fileGraph(low.id)).find((c) => c.predicate === 'telephone')!;
     const r = await w.human.invoke<{ undoId: string }>('drive/decide-graph-claims', { fileId: low.id, claimIds: [claim.id], decision: 'accept' });
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');

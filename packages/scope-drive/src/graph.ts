@@ -763,22 +763,20 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
 
 /**
  * After a decision's receipt is undone: the copies it accepted are no longer separately undoable, and
- * an entity only that decision made real is a suggestion again. A value it replaced keeps the match
- * receipt an earlier decision gave it: only rows that were waiting before this one are closed.
+ * an entity that decision made real (named in its action, `decide:promoted:[ids]`) is a suggestion again
+ * unless something else holds it now. A value it replaced keeps the match receipt an earlier decision
+ * gave it: only rows that were waiting before this one are closed.
  */
+const PROMOTED = 'decide:promoted:';
 function undoDecision(ctx: OperationContext, group: string) {
-  const rows = ctx.sql.query<{ claim_id: string; waited: number }>(
-    "SELECT claim_id, json_extract(before_json, '$.status') = 'suggested' AS waited FROM graph_edits WHERE group_id=? AND action='decide'", [group]);
-  const ids = rows.map(r => r.claim_id);
-  if (!ids.length) return;
+  const rows = ctx.sql.query<{ claim_id: string; waited: number; action: string }>(
+    `SELECT claim_id, json_extract(before_json, '$.status') = 'suggested' AS waited, action FROM graph_edits
+      WHERE group_id=? AND (action='decide' OR action LIKE '${PROMOTED}%')`, [group]);
+  if (!rows.length) return;
   ctx.sql.exec("UPDATE graph_edits SET undone_at=?, undone_by=? WHERE action='match' AND undone_at IS NULL AND claim_id IN (SELECT value FROM json_each(?))",
     [ctx.now(), ctx.principal, JSON.stringify(rows.filter(r => r.waited).map(r => r.claim_id))]);
-  const entities = new Set<string>();
-  for (const id of ids) {
-    const c = claimById(ctx, id);
-    if (c?.subject_type === 'entity') entities.add(c.subject_id);
-    if (c?.object_entity_id) entities.add(c.object_entity_id);
-  }
+  const action = rows[0]!.action;
+  const entities: string[] = action.startsWith(PROMOTED) ? JSON.parse(action.slice(PROMOTED.length)) : [];
   for (const id of entities) ctx.sql.exec(`UPDATE graph_entities SET status='suggested' WHERE id=? AND status='accepted' AND NOT EXISTS (
     SELECT 1 FROM graph_claims WHERE ((subject_type='entity' AND subject_id=?) OR object_entity_id=?)
       AND (status='accepted' OR decided_by LIKE 'earlier:%')) AND NOT EXISTS (SELECT 1 FROM drive_contacts k WHERE k.id = ? AND k.deleted_at IS NULL)`,
@@ -1795,6 +1793,8 @@ export const graphHandlers = {
     const kept = new Map<string, ClaimRow & { meaning: Meaning | null }>();
     // Accept and reject answer one receipt: every claim the decision changed, so one undo takes all of it back.
     const receipt = decision === 'accept' || decision === 'reject' ? new Map<string, ClaimRow | null>() : null;
+    // The entities this decision made real, named on its receipt so that its undo takes back only those.
+    const promoted = new Set<string>();
     for (const [claimId, row] of selection) {
       const target = decision === 'earlier' ? 'superseded' : decision === 'accept' || decision === 'same' ? 'accepted' : 'rejected';
       const reviewer = decision === 'earlier' ? 'earlier:' + ctx.principal : decision === 'same' ? 'same:' + ctx.principal : ctx.principal;
@@ -1806,7 +1806,10 @@ export const graphHandlers = {
       if (target === 'rejected') continue;
       // A statement accepted about an entity makes the entity real.
       const ids = [row.subject_type === 'entity' ? row.subject_id : null, row.object_entity_id].filter((id): id is string => !!id);
-      for (const id of ids) ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [id]);
+      for (const id of ids) {
+        if (ctx.sql.query("SELECT 1 FROM graph_entities WHERE id = ? AND status = 'suggested'", [id]).length) promoted.add(id);
+        ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [id]);
+      }
       // A reading in a confirmed wording of the current fact is accepted as a source of that fact. Never
       // one accepted to replace it: the reviewer chose a new value, perhaps past a wording they cannot see.
       if (decision === 'accept' && !replace.get(claimId)?.length) bindThroughAlias(ctx, { ...row, status: 'accepted' }, ulid(), now, 'person');
@@ -1889,7 +1892,7 @@ export const graphHandlers = {
       if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now, (before) => receipt?.set(before.id, before));
     }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
-    const undone = receipt?.size ? journal(ctx, 'decide', receipt) : kept.size ? undoId : undefined;
+    const undone = receipt?.size ? journal(ctx, promoted.size ? PROMOTED + JSON.stringify([...promoted]) : 'decide', receipt) : kept.size ? undoId : undefined;
     const answer = undone ? { undoId: undone } : {};
     if (input.sourceFiles) {
       const rows = ctx.sql.query<ClaimRow>('SELECT * FROM graph_claims WHERE id IN (SELECT value FROM json_each(?))', [JSON.stringify(input.claimIds)]);

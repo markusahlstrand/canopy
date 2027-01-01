@@ -146,6 +146,18 @@ describe('one undo for a whole decision', () => {
     expect((w.db().prepare("SELECT COUNT(*) AS n FROM graph_edits WHERE action = 'match' AND undone_at IS NULL").get() as { n: number }).n).toBe(0);
   });
 
+  it('leaves an entity real that was real before it', async () => {
+    const w = await world();
+    const a = await w.doc([{ name: 'Lone Pine Farm', predicate: 'telephone', value: '+44 20 7946 0000' }]);
+    // Made real earlier by something that left no accepted fact (a contact card since deleted, say).
+    w.db().prepare("UPDATE graph_entities SET status = 'accepted' WHERE name = 'Lone Pine Farm'").run();
+    const [c] = await w.claimsOf(a, 'telephone');
+    const r = await w.human.invoke<{ undoId?: string }>('drive/decide-graph-claims', { fileId: a.id, claimIds: [c!.id], decision: 'accept' });
+    await w.undo(a.id, r.undoId!);
+    expect(w.status('telephone')).toEqual(['suggested']);
+    expect(w.entityStatus('Lone Pine Farm')).toBe('accepted');
+  });
+
   it('an identifier it took from another holder', async () => {
     const w = await world();
     // Two family members one document each gives the same number: two people, until one holds it.
