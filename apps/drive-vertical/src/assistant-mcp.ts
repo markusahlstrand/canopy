@@ -19,7 +19,8 @@
  *    being able to add files to each folder it copies into.
  *
  * In a space connected to its own storage a delete is for good, and the drive refuses one nobody
- * confirmed (`refuseUnconfirmed`). No tool here can confirm one.
+ * confirmed (`refuseUnconfirmed`). No tool here can confirm one. Nor can one add a viewer that asks for
+ * network access: a person approves that in the app (`viewerFromAssistant`).
  *
  * Nothing here grants anything: a tool call reaches what the same login could reach in the app.
  */
@@ -38,6 +39,7 @@ import {
   type UploadFolderLink, type UploadLink, type UploadTarget,
 } from './upload.js';
 import { inMb, largestThrough } from './upload-size.js';
+import { viewerFromAssistant } from './assistant-caller.js';
 import { readDocumentText, readTextInput, saveDocumentText, saveTextInput } from './assistant-text.js';
 
 /** The argument every space-scoped drive tool takes. */
@@ -452,12 +454,26 @@ export function withSpaceArg(operations: Readonly<Record<string, object>>): Reco
   return out;
 }
 
+/** The operations that install a viewer or replace its code. */
+const INSTALLS_VIEWER: ReadonlySet<string> = new Set(['drive/save-plugin', 'drive/keep-viewer']);
+
+/** What a drive tool's description says here beyond its summary. */
+const TOOL_NOTES: Record<string, string> = {
+  'drive/save-plugin': 'One that asks for network access (`net:fetch`) is refused here: a person adds it in Canopy, under Settings → Viewers, where they see what it asks for.',
+};
+function withNotes(operations: Record<string, object>): Record<string, object> {
+  return Object.fromEntries(Object.entries(operations).map(([name, op]) => {
+    const note = TOOL_NOTES[name], { summary, mcp } = op as Declared;
+    return [name, note && mcp !== false ? { ...op, mcp: { ...mcp, description: `${mcp?.description ?? summary}. ${note}` } } : op];
+  }));
+}
+
 /** The whole catalog this endpoint renders: the drive's tools with `space`, and the assistant's. */
 export function assistantCatalog(driveOperations: Readonly<Record<string, object>>): Record<string, object> {
   for (const name of Object.keys(assistantOperations)) {
     if (Object.hasOwn(driveOperations, name)) throw new Error(`assistant MCP: '${name}' is already a drive operation`);
   }
-  return { ...withSpaceArg(driveOperations), ...assistantOperations };
+  return { ...withNotes(withSpaceArg(driveOperations)), ...assistantOperations };
 }
 
 const notThere = (slug: string) =>
@@ -699,7 +715,8 @@ export function assistantStub(
       const scope = await access.scopeFor(slug);
       if (!scope) throw notThere(slug);
       // An operation that declares no input (and is not paged) takes none, as over HTTP.
-      return scope.invoke(operation, declared?.input === undefined && !declared?.paged ? undefined : rest, options);
+      const asked = INSTALLS_VIEWER.has(operation) ? viewerFromAssistant(rest) : rest;
+      return scope.invoke(operation, declared?.input === undefined && !declared?.paged ? undefined : asked, options);
     }) as ScopeStub['invoke'],
   };
 }

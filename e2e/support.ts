@@ -1,4 +1,5 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, request, type Locator, type Page } from '@playwright/test';
+import { issuerPort, workerOrigin } from '../scripts/acceptance-ports.mjs';
 
 export async function signIn(page: Page) {
   await page.goto('/');
@@ -78,4 +79,22 @@ export async function connects(page: Page, prefix: '/source' | '/messages') {
   /** What the platform did since, with the newest one. */
   const next = (change: Partial<One>) => void Object.assign(all[0]!, { formUrl: null, ...change });
   return { all, started, codes, sites, answer, next };
+}
+
+/** An assistant signed in as the owner, as one is: a token of the sign-in, and `/api/mcp` for its tools. */
+export async function assistant(page: Page) {
+  const { issuer, resource } = { issuer: `http://127.0.0.1:${issuerPort}`, resource: `${workerOrigin}/api/mcp` };
+  const minted = await page.request.post(`${issuer}/dev/token`, { data: { sub: 'dev|owner', audience: resource } });
+  expect(minted.ok(), await minted.text()).toBe(true);
+  const headers = { authorization: `Bearer ${((await minted.json()) as { access_token: string }).access_token}`, 'content-type': 'application/json' };
+  // Of its own, so that the session of the page is not sent along.
+  const apart = await request.newContext({ baseURL: workerOrigin, extraHTTPHeaders: headers });
+  return {
+    api: apart,
+    tool: async (name: string, args: object) => {
+      const answer = await apart.post('/api/mcp', { data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } } });
+      const { result } = (await answer.json()) as { result: { isError?: boolean; content: { text: string }[] } };
+      return { refused: result.isError === true, text: result.content[0]!.text };
+    },
+  };
 }

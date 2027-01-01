@@ -3,6 +3,7 @@ import { HTTPException } from 'hono/http-exception';
 import { knownLengthStream, ulid, type OpenedAttachmentStream } from '@substrat-run/kernel';
 import { MAX_VIEWER_BYTES, pluginProvenance } from '@canopy/scope-drive/spec/model';
 import type { z } from 'zod';
+import { viewerFromAssistant } from './assistant-caller.js';
 import { readBounded } from './upload-limit.js';
 
 /** An install as the drive lists it: with its fingerprint, without its code. */
@@ -15,6 +16,8 @@ export interface InstalledRow {
   code_ref: string | null;
 }
 export interface ViewerSession {
+  /** Whether an assistant is asking and not the person in the app (`calledByAssistant`). */
+  assistant: boolean;
   invoke: <T>(operation: string, input?: unknown) => Promise<T>;
   /** The attachments of one install: a viewer's code is one of them. */
   store: (id: string, name: string, body: Uint8Array) => Promise<string>;
@@ -43,6 +46,17 @@ export function mountViewers<E extends Env>(app: Hono<E>, resolve: (c: Context<E
     for (const ref of await s.stored(id).catch(() => [])) if (ref !== keep) await s.discard(ref).catch(() => {});
   };
 
+  // The generic operation accepts a provenance field for other hosts. This HTTP
+  // boundary supplies source labels only after checking a signed import claim.
+  app.put('/api/plugins', async (c) => {
+    const s = await session(c);
+    const sent = await c.req.json() as Record<string, unknown>;
+    if (!sent || typeof sent !== 'object' || Array.isArray(sent)) throw new HTTPException(400, { message: 'Invalid plugin install.' });
+    const body = s.assistant ? viewerFromAssistant(sent) : sent;
+    const provenance = await s.verify(body.importToken, body.manifest, body.source as string);
+    return c.json(await s.invoke('drive/save-plugin', { ...body, provenance: provenance ?? undefined }));
+  });
+
   app.put('/api/viewers', async (c) => {
     const s = await session(c);
     // As JSON a character may take more than the byte it is in the file.
@@ -53,6 +67,7 @@ export function mountViewers<E extends Env>(app: Hono<E>, resolve: (c: Context<E
     } catch {
       throw new HTTPException(400, { message: 'This is not a viewer.' });
     }
+    if (s.assistant && body) body = viewerFromAssistant(body);
     if (typeof body?.source !== 'string' || !body.source.trim() || typeof body.manifest?.id !== 'string') throw new HTTPException(400, { message: 'A viewer needs a manifest and its code.' });
     const code = new TextEncoder().encode(body.source);
     if (code.byteLength > MAX_VIEWER_BYTES) throw new HTTPException(413, { message: 'A viewer may be up to 5 MB.' });

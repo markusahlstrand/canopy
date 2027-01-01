@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { test, expect, type Page } from '@playwright/test';
-import { signIn } from './support';
+import { assistant, signIn } from './support';
 
 // Against the real server: the code goes to the store and comes back, and the frame is the one people get.
 const { zipSync, strToU8 } = createRequire(new URL('../packages/plugin-sources/package.json', import.meta.url))('fflate') as {
@@ -204,4 +204,21 @@ test('a file locked with a password is opened, changed and saved here, and kept 
   await note.getByPlaceholder('Password').fill('correct horse battery');
   await note.getByRole('button', { name: 'Unlock', exact: true }).click();
   await expect(note.locator('textarea')).toHaveValue('Only for me');
+});
+
+test('an assistant adds a viewer without network access, and one with it only the person does', async ({ page }) => {
+  const { tool, api } = await assistant(page);
+  const add = (what: ReturnType<typeof manifest>) => ({ manifest: what, source: shows('Plan'), expectedRevision: null, acceptCapabilities: what.capabilities });
+  const far = manifest('far-plans', 'Far plans', ['.shed'], ['cdn.example.com']);
+  const refused = await tool('drive_save-plugin', { space: 'local-drive', ...add(far) });
+  expect(refused.refused).toBe(true);
+  expect(refused.text).toContain('Settings → Viewers');
+  // The token alone is no person on the routes of the app either.
+  for (const path of ['/api/plugins', '/api/viewers']) expect((await api.put(path, { data: add(far) })).status()).toBe(403);
+  const near = await tool('drive_save-plugin', { space: 'local-drive', ...add(manifest('near-plans', 'Near plans', ['.shed'])) });
+  expect(near.refused, near.text).toBe(false);
+  await keep(page, far, shows('Plan'));
+  await page.goto('/settings/viewers');
+  await expect(page.getByRole('button', { name: 'Remove Far plans' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove Near plans' })).toBeVisible();
 });

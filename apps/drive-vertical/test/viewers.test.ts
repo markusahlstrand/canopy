@@ -46,6 +46,7 @@ async function world() {
     if (!who) return null;
     const scope = await host.getScope(who, t, s), files = await host.attachments(who, t, s);
     return {
+      assistant: false,
       invoke: (operation, input) => scope.invoke(operation, input),
       store: async (id, name, body) => (await files.upload({ entity: entity(id), filename: name, contentType: 'application/octet-stream', visibility: 'internal', body })).id,
       stored: async (id) => (await files.list(entity(id))).map((a) => a.id),

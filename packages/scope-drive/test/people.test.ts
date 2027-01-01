@@ -331,6 +331,38 @@ describe('plugin review boundaries',()=>{
  });
 });
 
+describe('network access of a plugin',()=>{
+ const reads=[{kind:'item:read'}],net=(...hosts:string[])=>[...reads,{kind:'net:fetch',hosts}];
+ const plugin=(id:string,capabilities:object[])=>({id,name:'Reach',version:'1',capabilities,contributes:{viewers:[{id:'reach',match:['.reach']}]}});
+ type Saved={id:string;updated_at:string;enabled:number;granted_capabilities:string};
+ const save=async(input:object)=>(await as(ada)).invoke<Saved>('drive/save-plugin',{source:'code',expectedRevision:null,...input});
+ it.each([['a person',false],['the whole space',true]])('is approved in full the first time too, for %s',async(_who,forSpace)=>{
+  const id=forSpace?'reach-all':'reach-own',caps=net('cdn.example.com'),manifest=plugin(id,caps);
+  for(const acceptCapabilities of [undefined,[],reads,net('other.example.com'),[caps[1]]])await expect(save({manifest,forSpace,acceptCapabilities})).rejects.toThrow('Approve');
+  expect((await (await as(ada)).invoke<{plugins:{plugin_id:string}[]}>('drive/list-plugins',{})).plugins.some(row=>row.plugin_id===id)).toBe(false);
+  const added=await save({manifest,forSpace,acceptCapabilities:caps});
+  // Approved once: new code with the same access is not asked about again, and one more host is.
+  const updated=await save({manifest,forSpace,source:'newer',expectedRevision:added.updated_at});
+  const wider=plugin(id,net('cdn.example.com','more.example.com'));
+  await expect(save({manifest:wider,forSpace,expectedRevision:updated.updated_at})).rejects.toThrow('Approve');
+  // Turned off and on, and chosen for a kind of file, it has what was approved and no more.
+  const owner=await as(ada);
+  await owner.invoke('drive/toggle-plugin',{id:added.id,enabled:false});
+  await owner.invoke('drive/use-viewer',{id:added.id,kinds:['.reach']});
+  const on=await owner.invoke<Saved>('drive/toggle-plugin',{id:added.id,enabled:true});
+  expect(JSON.parse(on.granted_capabilities)).toEqual(caps);
+  // Taken away, it is a first install again. So is the same one for the other.
+  await expect(save({manifest,forSpace:!forSpace})).rejects.toThrow('Approve');
+  await owner.invoke('drive/remove-plugin',{id:added.id});
+  await expect(save({manifest,forSpace})).rejects.toThrow('Approve');
+ });
+ it('is the only thing a first install is asked about',async()=>{
+  const added=await save({manifest:plugin('reach-none',[...reads,{kind:'item:write'}])});
+  await expect(save({manifest:plugin('reach-none',net('cdn.example.com')),expectedRevision:added.updated_at})).rejects.toThrow('Approve');
+  await (await as(ada)).invoke('drive/remove-plugin',{id:added.id});
+ });
+});
+
 it('bounds aggregate plugin bytes and removes personal installs with their member',async()=>{
  const who=principalId.parse(ulid());await host.admin.assignRole(staff,{principalId:who,roleKey:'member',node:{tenantId:tenant,scopeId:scope}});const member=await host.getScope(who,tenant,scope),owner=await as(ada);
  const manifest={id:'quota-viewer',name:'Quota',version:'1',capabilities:[{kind:'item:read'}],contributes:{viewers:[{id:'quota',match:['.quota']}]}};
