@@ -1614,6 +1614,8 @@ export const graphHandlers = {
         // The person's acceptance now; the other documents' automatic ones become its sources (`agreement.ts`).
         if (row.status !== 'accepted' || row.decided_by !== AUTO_AGREED) throw editConflict();
         ctx.sql.exec('UPDATE graph_claims SET decided_by=?, decided_at=? WHERE id=?', [ctx.principal, ctx.now(), row.id]);
+        // As any fact a person accepts about it, it makes the entity real.
+        if (row.subject_type === 'entity') ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [row.subject_id]);
         return {};
       }
       if (edit.action === 'undoEarlier') {

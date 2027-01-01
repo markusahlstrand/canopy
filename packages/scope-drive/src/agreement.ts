@@ -77,11 +77,12 @@ export type Verdict = {
  */
 function handedOver(ctx: OperationContext, ids: string[]): Set<string> {
   if (!ids.length) return new Set();
-  return new Set(ctx.sql.query<{ claim_id: string }>(
-    `SELECT l.claim_id FROM graph_agreement_log l WHERE l.claim_id IN (SELECT value FROM json_each(?)) AND l.action = 'confirmed'
-      AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)`,
-    [JSON.stringify(ids)]).map((r) => r.claim_id));
+  return new Set(ctx.sql.query<{ id: string }>(
+    `SELECT value AS id FROM json_each(?) WHERE ${HANDED_OVER('value')}`, [JSON.stringify(ids)]).map((r) => r.id));
 }
+/** SQL: the claim `id` names was last handed by the rule to a person's acceptance. */
+const HANDED_OVER = (id: string) => `EXISTS (SELECT 1 FROM graph_agreement_log l WHERE l.claim_id = ${id} AND l.action = 'confirmed'
+  AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid))`;
 
 export function agreementOn(ctx: OperationContext): boolean {
   return ctx.sql.query<{ enabled: number }>('SELECT enabled FROM graph_agreement_settings WHERE id = 1')[0]?.enabled === 1;
@@ -254,11 +255,12 @@ export type SettleScope = { files?: string[]; entities?: string[] } | 'all';
  */
 export async function settleAgreements(ctx: OperationContext, scope: SettleScope) {
   const enabled = agreementOn(ctx);
+  // Off, only facts the rule accepted: still automatic, or handed to a person's acceptance that may be gone.
   const agreedOnly = enabled ? '' : `AND EXISTS (SELECT 1 FROM graph_claims a WHERE a.subject_id = c.subject_id AND a.predicate = c.predicate
-    AND a.object_value = c.object_value AND a.decided_by = '${AUTO_AGREED}')`;
+    AND a.object_value = c.object_value AND (a.decided_by = '${AUTO_AGREED}' OR (a.decided_by = 'auto:matched' AND ${HANDED_OVER('a.id')})))`;
   const groups = scope === 'all'
     ? ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-      'SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE decided_by = ?', [AUTO_AGREED])
+      `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims c WHERE decided_by = ? OR (decided_by = 'auto:matched' AND ${HANDED_OVER('c.id')})`, [AUTO_AGREED])
     : ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
       `WITH named(id) AS (
           SELECT subject_id FROM graph_claims WHERE subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
