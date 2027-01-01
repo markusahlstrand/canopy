@@ -42,6 +42,11 @@ export const AUTO_AGREED = 'auto:agreed';
 export const MIN_CONFIDENCE = 0.9;
 export const DATED_DOCUMENTS = 3;
 export const ANY_DOCUMENTS = 5;
+/** Whether these counting documents meet the limits: three with different dates, or five. */
+function enough(counting: Pick<ClaimRow, 'valid_time'>[]) {
+  const dates = new Set(counting.flatMap((c) => (c.valid_time ? [c.valid_time] : []))).size;
+  return (counting.length >= DATED_DOCUMENTS && dates >= DATED_DOCUMENTS) || counting.length >= ANY_DOCUMENTS;
+}
 /** How many facts one call of turning it on accepts. The caller repeats while `more`. */
 export const AGREEMENT_BATCH = 100;
 
@@ -165,6 +170,14 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   const misses = new Set<Miss>();
   if (rows.some((r) => r.status === 'rejected')) misses.add('rejected');
   if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
+  // The mark survives an edit of the marked reading (removed, or changed to something else): the
+  // edit's receipt still holds it until that edit is undone.
+  else if (ctx.sql.query(
+    `SELECT 1 FROM graph_claims c JOIN graph_edits e ON e.file_id = c.file_id AND e.claim_id = c.id
+      WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND e.undone_at IS NULL
+        AND json_extract(e.before_json, '$.decided_by') LIKE 'reopened:%'
+        AND json_extract(e.before_json, '$.subject_id') = ? AND json_extract(e.before_json, '$.object_value') = ? LIMIT 1`,
+    [subjectId, predicate, subjectId, value]).length) misses.add('reopened');
 
   const current = rows.filter((r) => r.file_state === 'live' && r.version_id === r.head &&
     (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)))
@@ -281,7 +294,10 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
     }
     return 0;
   }
-  const keep = new Set(verdict.path ? verdict.counting.map((c) => c.id) : []);
+  // Off, only what it already accepted may carry the acceptance, and only if that alone still meets the
+  // limits: waiting readings never keep a fact accepted on fewer than the rule allows.
+  const carry = opts.enabled ? verdict.counting : verdict.counting.filter((c) => c.decided_by === AUTO_AGREED);
+  const keep = new Set(verdict.path && enough(carry) ? carry.map((c) => c.id) : []);
   for (const a of agreed) {
     if (keep.has(a.id)) continue;
     ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ? AND decided_by = ?", [a.id, AUTO_AGREED]);

@@ -182,6 +182,17 @@ describe('the rule', () => {
     expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual([...Array(3).fill(['accepted', 'auto:agreed']), ['suggested', null]]);
   });
 
+  it('turned off, waiting readings never keep it accepted on fewer than the limits: losing one of three puts all back', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc({ date: '2023-01-01' }); await w.doc({ date: '2023-02-01' }); await w.doc({ date: '2023-03-01' });
+    await w.human.invoke('drive/set-agreement', { enabled: false });
+    await w.doc({ date: '2023-04-01' });
+    expect(w.statuses()).toEqual([...Array(3).fill('accepted'), 'suggested']);
+    await w.human.invoke('drive/trash-file', { fileId: first.id });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
   it('needs 0.90 confidence and a quote that is in the text, in each document that counts', async () => {
     const w = await world();
     await on(w);
@@ -342,6 +353,22 @@ describe('shown and undone', () => {
     expect(w.claims().map((c) => c.decided_by)).toEqual([expect.not.stringContaining(':'), 'auto:matched', 'auto:matched', 'auto:matched']);
     const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
     await expect(w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'confirmAutomatic', claimId: again.id, expected: again.editToken } })).rejects.toThrow();
+  });
+
+  it.each(['source', 'change'] as const)('made a suggestion again, the marked reading then edited (%s): never accepted automatically again', async (action) => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'notAutomatic', claimId: claim.id, expected: claim.editToken } });
+    expect(w.statuses()).toEqual(Array(4).fill('suggested'));
+    const marked = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const subject = marked.subject.kind === 'entity' ? marked.subject.entity.id : '';
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: action === 'source'
+      ? { action: 'source', claimId: marked.id, expected: marked.editToken }
+      : { action: 'change', versionId: first.versionId, claimId: marked.id, expected: marked.editToken,
+        fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: '+34 611 222 333' }, validTime: null } } });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
   });
 
   it('made a suggestion again, reading the same version again adds no second suggestion', async () => {
