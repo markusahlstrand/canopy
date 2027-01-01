@@ -367,6 +367,18 @@ describe('shown and undone', () => {
     expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
+  it('a person accepting a waiting reading, undone, leaves it accepted automatically as before', async () => {
+    const w = await world();
+    await on(w);
+    const low = await w.doc({ confidence: 0.5 });
+    await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(low.id)).find((c) => c.predicate === 'telephone')!;
+    const r = await w.human.invoke<{ undoId: string }>('drive/decide-graph-claims', { fileId: low.id, claimIds: [claim.id], decision: 'accept' });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: low.id, edit: { action: 'undo', groupId: r.undoId } });
+    expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual([['suggested', null], ...Array(3).fill(['accepted', 'auto:agreed'])]);
+  });
+
   it('a person accepting it wins: the automatic mark goes', async () => {
     const w = await world();
     await on(w);

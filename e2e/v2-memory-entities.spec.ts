@@ -151,3 +151,42 @@ test('each card keeps its own choice, a value in many documents is decided in ba
   await expect(page.getByText('Nothing on this page of Home matches.')).toBeVisible();
   await expect(page.getByText('The search covers the 2 shown here of 14. Page on for the rest.')).toBeVisible();
 });
+
+test('a tick goes when a refresh changes why a value needs care, and a choice says what it replaces', async ({ page }) => {
+  const oak = { id: 'oak', name: 'Quiet Oak Studio', type: 'Organization', status: 'accepted' };
+  const address = claim(org, 'address', 'text', '12 Mill Lane, Lowtown', 1);
+  const phone = claim(org, 'telephone', 'telephone', '+34 600 222 333', 2);
+  const choices = [
+    claim(oak, 'address', 'text', '7 Quay Street, Porttown', 3, { replaces: ['1 Old Road, Porttown'] }),
+    claim(oak, 'address', 'text', '8 Dock Lane, Porttown', 4, { replaces: ['1 Old Road, Porttown'] }),
+  ];
+  let later = false;
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ name: 'Home', slug: 'home', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) => {
+    // After the first decision, someone else has made another address current for Bright Tiles.
+    const bright = later ? [{ ...address, replaces: ['3 Elm Row, Lowtown'], reviewToken: 'b'.repeat(64) }, phone] : [address, phone];
+    const answers = r.request().postDataJSON().reads.map(({ id, operation }: { id: string; operation: string }) => {
+      if (operation === 'drive/entity-review') return { id, result: { total: 2, entities: [
+        { id: org.id, documents: 2, claims: bright }, { id: oak.id, documents: 2, claims: choices }] } };
+      if (operation === 'drive/graph-suggestions') return { id, result: { claims: [...bright, ...choices] } };
+      if (operation === 'drive/graph-entities') return { id, result: { entities: [], canMerge: false } };
+      return { id, result: {} };
+    });
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/files/*/graph/decisions', (r) => {
+    later = true;
+    return r.fulfill({ json: { changed: 1, claims: [], undoId: 'undo-1' } });
+  });
+
+  await page.goto('/memory/review?by=entity');
+  const card = (name: string) => page.getByRole('article', { name });
+  const pick = (name: string, value: string) => card(name).getByRole('listitem').filter({ hasText: value }).locator('input');
+  await expect(card('Quiet Oak Studio').getByText('Choose one. Replaces 1 Old Road, Porttown')).toHaveCount(2);
+  await expect(pick('Bright Tiles Ltd', '12 Mill Lane')).toBeChecked();
+  await card('Bright Tiles Ltd').getByRole('listitem').filter({ hasText: '+34 600 222 333' }).getByRole('button', { name: 'Reject' }).click();
+  await expect(card('Bright Tiles Ltd').getByText('Replaces 3 Elm Row, Lowtown')).toBeVisible();
+  await expect(pick('Bright Tiles Ltd', '12 Mill Lane')).not.toBeChecked();
+  await expect(card('Bright Tiles Ltd').getByRole('button', { name: 'Accept 1 ticked' })).toBeVisible();
+});

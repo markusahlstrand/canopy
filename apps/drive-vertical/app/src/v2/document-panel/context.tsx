@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { predicateById, type GraphClaim } from '@canopy/scope-drive/spec/model';
 import type { Space } from '../data';
 import { setAddress, useLocation, readLocation } from '../route';
@@ -85,6 +85,7 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
   const target = useMemo(() => readTarget(query), [query.toString()]);
   const [among, setAmong] = useState<DocSource[]>([]);
   const opener = useRef<{ element: HTMLElement | null; key: string }>({ element: null, key: '' });
+  const held = useRef<{ element: HTMLElement; top: number } | null>(null);
   // The key of a document closed because it is no more: its own row is about to go too.
   const removed = useRef('');
   const elsewhere = useRef(false);
@@ -110,6 +111,8 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
     // Another version or fact of the same file keeps the sections, and a form in them.
     if (before && linkKey(before) !== linkKey(source) && !mayLeave()) return;
     opener.current = opened && !from ? opener.current : { element: from ?? null, key: linkKey(source) };
+    // Where the link was, so the list stays put when the panel narrows the page and something above wraps.
+    if (!opened && from) held.current = { element: from, top: from.getBoundingClientRect().top };
     setAmong(set ?? [source]);
     const next = withTarget(here(), source);
     if (next !== here()) setAddress(next, opened, opened ? history.state : { [arrived]: true });
@@ -127,6 +130,15 @@ export function DocPanelProvider({ spaces, children }: { spaces: Space[]; childr
     if (history.state?.[arrived]) history.back();
     else setAddress(withTarget(here(), null), true);
   }, []);
+
+  // The panel is drawn: the link that opened it goes back to where it was on screen.
+  useLayoutEffect(() => {
+    const kept = held.current;
+    held.current = null;
+    if (!key || !kept?.element.isConnected) return;
+    const moved = kept.element.getBoundingClientRect().top - kept.top;
+    if (Math.abs(moved) >= 1) window.scrollBy(0, moved);
+  }, [key]);
 
   // Closing by any means (the button, Back, Escape) ends with focus where the person was.
   const was = useRef<string | null>(null);

@@ -39,6 +39,7 @@ function rowsOf(claims: GraphClaim[]): Row[] {
       const why = !reviewSelection(g) ? 'Read only for you'
         : first.identifier ? 'Who it belongs to needs checking in the list'
         : first.replacementUnavailable ? 'It would replace a value you cannot see'
+        : choice && first.replaces.length ? 'Choose one. Replaces ' + first.replaces.join(', ')
         : choice ? 'Choose one'
         : first.replaces.length ? 'Replaces ' + first.replaces.join(', ')
         : careful(first.predicate) ? 'Check before accepting'
@@ -73,15 +74,18 @@ function Card({ space, claims, documents, shared }: { space: Space; claims: Grap
   const card = useId();
   const entity = claims[0]!.subject.kind === 'entity' ? claims[0]!.subject.entity : null;
   const blocked = (r: Row) => !reviewSelection(r.claims) || !!r.first.identifier || !!r.first.replacementUnavailable;
-  const [ticked, setTicked] = useState(() => new Set(rows.filter((r) => !r.why).map((r) => r.key)));
+  // A tick holds for the row as it was when ticked: if a refresh changes why it needs care (a value became
+  // current meanwhile, a second one arrived), the tick goes and the person decides again.
+  const tick = (r: Row) => r.key + '|' + (r.why ?? '');
+  const [ticked, setTicked] = useState(() => new Set(rows.filter((r) => !r.why).map(tick)));
   const { busy, setBusy, report } = shared;
   const toggle = (r: Row, on: boolean) =>
     setTicked((now) => {
       const next = new Set(now);
       // Several values for a one-value field: picking one leaves the others waiting.
-      if (on && r.choice) for (const o of rows) if (o.first.predicate === r.first.predicate) next.delete(o.key);
-      if (on) next.add(r.key);
-      else next.delete(r.key);
+      if (on && r.choice) for (const o of rows) if (o.first.predicate === r.first.predicate) next.delete(tick(o));
+      if (on) next.add(tick(r));
+      else next.delete(tick(r));
       return next;
     });
   const what = (r: Row) => fieldLabel(r.first.predicate) + ' ' + label(r.first.object);
@@ -112,7 +116,7 @@ function Card({ space, claims, documents, shared }: { space: Space; claims: Grap
     space.refresh();
   }
 
-  const chosen = rows.filter((r) => ticked.has(r.key) && !blocked(r));
+  const chosen = rows.filter((r) => ticked.has(tick(r)) && !blocked(r));
   return (
     <article className="entity-review panel" aria-label={entity?.name}>
       <header>
@@ -128,7 +132,7 @@ function Card({ space, claims, documents, shared }: { space: Space; claims: Grap
               <input
                 type={r.choice ? 'radio' : 'checkbox'}
                 name={r.choice ? card + r.first.predicate : undefined}
-                checked={ticked.has(r.key)}
+                checked={ticked.has(tick(r))}
                 disabled={busy || blocked(r)}
                 onChange={(e) => toggle(r, e.currentTarget.checked)}
               />
