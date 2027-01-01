@@ -106,6 +106,35 @@ describe('an encrypted file stays one', () => {
     await expect(restore(file, plain)).rejects.toMatchObject({ code: 'validation_failed' });
   });
 
+  it.each([['plans.sketch', '.age', AGE_TYPE], ['plans.txt', '.locked', LOCKED_TYPE]])('%s can not get a plain version back by taking the name %s', async (name, ending, type) => {
+    const file = await ensure(name);
+    const plain = await save(file, 'application/octet-stream');
+    const sealed = await save(file, type);
+    await expect(restore(file, plain)).rejects.toMatchObject({ code: 'validation_failed' });
+    await rename(file, `${name}${ending}`);
+    await rename(file, `Renamed again${ending}`);
+    await expect(restore(file, plain)).rejects.toMatchObject({ code: 'validation_failed' });
+    const { file: now } = await (await drive()).invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: file });
+    expect(now.current_version_id).toBe(sealed);
+  });
+
+  it('a file that arrived as .age goes back to a version only said to be octet-stream, also after a rename', async () => {
+    const file = await ensure('Arrived.age');
+    const blank = await save(file, 'application/octet-stream', '');
+    await save(file, AGE_TYPE);
+    await rename(file, 'Arrived and renamed.age');
+    await restore(file, blank);
+  });
+
+  it('a folder list gives the type, in every order', async () => {
+    const file = await ensure('Lease.pdf');
+    await save(file, AGE_TYPE);
+    for (const how of [{}, { names: 'better' }, { by: 'size' }]) {
+      const { entries } = await (await drive()).invoke<{ entries: { id: string; mime: string | null }[] }>('drive/list-folder', { folderId: ROOT_FOLDER_ID, limit: 100, ...how });
+      expect(entries.find((entry) => entry.id === file), JSON.stringify(how)).toMatchObject({ mime: AGE_TYPE });
+    }
+  });
+
   it('keeps its ending through a rename, and a plain file can not take .age', async () => {
     const file = await ensure('Kept.pdf.age');
     await save(file, AGE_TYPE);
@@ -114,6 +143,10 @@ describe('an encrypted file stays one', () => {
     const note = await ensure('Kept.locked');
     await save(note, LOCKED_TYPE);
     await expect(rename(note, 'Kept.txt')).rejects.toMatchObject({ code: 'validation_failed', message: expect.stringContaining('.locked') });
+    // True of a file that never was encrypted too.
+    const never = await ensure('Never.locked');
+    await save(never, 'text/plain');
+    await expect(rename(never, 'Never.txt')).rejects.toMatchObject({ message: 'A name ending in .locked says that a file is encrypted, so this one has to keep that ending.' });
     const plain = await ensure('Plain.pdf');
     await save(plain, 'application/pdf');
     await expect(rename(plain, 'Plain.pdf.age')).rejects.toMatchObject({ code: 'validation_failed' });

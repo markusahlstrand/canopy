@@ -27,7 +27,7 @@ test('an encrypted file says so, and is downloaded as it is', async ({ page }, i
   // Its name and its next version have to go on being encrypted.
   const rename = await page.request.patch('/api/files/' + id, { data: { name: 'Budget.pdf' } });
   expect(rename.status()).toBe(400);
-  expect(await rename.text()).toContain('its name has to go on ending in .age');
+  expect(await rename.text()).toContain('has to keep that ending');
   const plain = await send(page, `Budget ${info.project.name}.pdf.age`, Buffer.from('%PDF-1.7 plain'));
   expect(plain.status()).toBe(400);
   expect(await plain.text()).toContain('is not encrypted');
@@ -38,4 +38,15 @@ test('a file that only calls itself .age is refused in the list of uploads', asy
   await page.locator('.documents input[type=file]').first().setInputFiles({ name: `Garden ${info.project.name}.age`, mimeType: 'text/plain', buffer: Buffer.from('What the garden needs') });
   await expect(page.getByText('is not encrypted: a file whose name ends in .age')).toBeVisible();
   await shot(page, 'not-encrypted', info);
+});
+
+test('a folder shows an encrypted file as one, whatever it is called', async ({ page }, info) => {
+  const name = `Lease ${info.project.name}.pdf`, plain = `Plain lease ${info.project.name}.pdf`;
+  expect((await send(page, name, AGE)).ok()).toBe(true);
+  expect((await send(page, plain, Buffer.from('%PDF-1.7 plain'))).ok()).toBe(true);
+  await page.goto('/documents?space=local-drive');
+  const icon = (file: string) => page.locator('.item-name').filter({ has: page.getByText(file, { exact: true }) }).locator('.item-icon svg');
+  await expect(icon(name)).toHaveClass(/file-lock/);
+  await expect(icon(plain)).toBeVisible();
+  await expect(icon(plain)).not.toHaveClass(/file-lock/);
 });
