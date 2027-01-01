@@ -317,6 +317,18 @@ export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
     ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = 'auto:corroborates', decided_at = ? WHERE id = ?", [now, r.claim_id]);
     ctx.sql.exec('DELETE FROM graph_agreement_log WHERE claim_id = ? AND rowid >= ?', [r.claim_id, r.step]);
   }
+  // And what that pass accepted goes back to what it was: a suggestion, or handed to a person's acceptance
+  // when the step before was `confirmed`; nothing else happened to it since. Else the person's acceptance
+  // this undo gives back would take it as its own, though before the decision it was waiting.
+  for (const r of ctx.sql.query<{ claim_id: string; step: number; before: string | null }>(
+    `SELECT l.claim_id, l.rowid AS step, (SELECT p.action FROM graph_agreement_log p WHERE p.claim_id = l.claim_id AND p.rowid < l.rowid
+        ORDER BY p.rowid DESC LIMIT 1) AS before FROM graph_agreement_log l CROSS JOIN graph_claims c ON c.id = l.claim_id
+      WHERE l.run_id = ? AND l.action = 'accepted' AND c.status = 'accepted' AND c.decided_by = ?
+        AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)`, [undoId, AUTO_AGREED])) {
+    if (r.before === 'confirmed') ctx.sql.exec("UPDATE graph_claims SET decided_by = 'auto:matched', decided_at = ? WHERE id = ?", [now, r.claim_id]);
+    else ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.claim_id]);
+    ctx.sql.exec('DELETE FROM graph_agreement_log WHERE rowid = ?', [r.step]);
+  }
 }
 
 function log(ctx: OperationContext, run: string, claimId: string, action: 'accepted' | 'withdrawn' | 'confirmed' | 'released') {
@@ -379,6 +391,13 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
 
 export type SettleScope = { files?: string[]; entities?: string[]; values?: { predicate: string; value: string }[] };
 
+/** The phone and website values these files give now: what a new reading of them may take away. */
+export function fileValues(ctx: OperationContext, files: string[]): { predicate: string; value: string }[] {
+  return ctx.sql.query<{ predicate: string; value: string }>(
+    `SELECT DISTINCT c.predicate, c.object_value AS value FROM json_each(?) j CROSS JOIN graph_claims c ON c.file_id = j.value
+      WHERE c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?))`, [JSON.stringify(files), AUTO]);
+}
+
 /**
  * After something that may add or take away evidence: settle every phone and website fact of the
  * subjects these files say anything about (their identity may have changed too), of these entities
@@ -395,12 +414,15 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
   // Each step starts from what it is given and goes by an index (\`CROSS JOIN\` keeps that order, and \`+\`
   // keeps a column's weak index out): never a pass over every claim or entity of the space.
   const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
-      `WITH named(id) AS (
+      `WITH RECURSIVE
+        -- The entities named, and what each stands for now, after the run: a caller may name one by an id merged
+        -- away before (a chain is followed; UNION ends a loop). Every caller's entity ids go through here.
+        given(id) AS (SELECT value FROM json_each(?)
+          UNION SELECT e.merged_into FROM given g CROSS JOIN graph_entities e ON e.id = g.id WHERE e.merged_into IS NOT NULL),
+        named(id) AS (
           SELECT subject_id FROM graph_claims WHERE +subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
           UNION SELECT object_entity_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND file_id IN (SELECT value FROM json_each(?))
-          UNION SELECT value FROM json_each(?)
-          -- And what a named id stands for now, if it was merged away: a caller may name it by an id folded in earlier.
-          UNION SELECT e.merged_into FROM json_each(?) j CROSS JOIN graph_entities e ON e.id = j.value WHERE e.merged_into IS NOT NULL
+          UNION SELECT id FROM given
           -- Whoever else these files' identifiers are said of, in any file: whom it is about may have changed for them.
           UNION SELECT o.subject_id FROM graph_claims t CROSS JOIN graph_claims o ON o.predicate = t.predicate AND o.object_value = t.object_value
             WHERE t.file_id IN (SELECT value FROM json_each(?)) AND t.predicate IN (SELECT value FROM json_each(?)) AND +o.subject_type = 'entity'),
@@ -414,8 +436,8 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
         -- Every subject a touched value is said of: a new reading for one can contradict another.
         SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM valued v CROSS JOIN graph_claims c
           ON c.predicate = v.predicate AND c.object_value = v.object_value WHERE +c.subject_type = 'entity' ${agreedOnly}`,
-      [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
-        JSON.stringify(scope.entities ?? []), JSON.stringify(scope.files ?? []), HELD, AUTO, JSON.stringify(scope.values ?? [])]);
+      [JSON.stringify(scope.entities ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []),
+        JSON.stringify(scope.files ?? []), HELD, AUTO, JSON.stringify(scope.values ?? [])]);
   if (!groups.length) return;
   const texts = textCache(ctx), away = restricted(ctx), cards = cardCache(ctx);
   for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away, cards });

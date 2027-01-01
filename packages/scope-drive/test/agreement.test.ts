@@ -228,6 +228,58 @@ describe('the rule', () => {
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
   });
 
+  it('a merge through an id folded away earlier brings an open identity check on the other: it withdraws', async () => {
+    const w = await world();
+    await on(w);
+    const inn = await w.doc({ name: 'Calm Harbour Inn', value: '+34 611 222 333' });
+    const innId = (w.db().prepare("SELECT id FROM graph_entities WHERE name = 'Calm Harbour Inn'").get() as { id: string }).id;
+    // An identity question on the inn, as an extraction leaves when a tax id and a name disagree.
+    w.db().prepare(`INSERT INTO graph_claims (id, subject_type, subject_id, predicate, object_kind, object_value, file_id, version_id,
+      extracted_by, ingest_time, status, decided_by, decided_at) VALUES (?, 'entity', ?, 'vatID', 'vatID', 'ESB00000000', ?, ?, 'test-model', 'now', 'suggested', 'check:name', 'now')`)
+      .run(ulid(), innId, inn.id, inn.versionId);
+    for (let i = 0; i < 3; i++) await w.doc();
+    await w.doc({ name: 'Quiet Oak Studio', value: '+46 70 123 45 67' });
+    const id = (name: string) => (w.db().prepare('SELECT id FROM graph_entities WHERE name = ?').get(name) as { id: string }).id;
+    const folded = id('Quiet Oak Studio');
+    await w.human.invoke('drive/merge-graph-entities', { entityId: id('Bright Tiles Ltd'), mergeIds: [folded] });
+    expect(w.claims().filter((c) => c.decided_by === 'auto:agreed')).toHaveLength(3);
+    await w.human.invoke('drive/merge-graph-entities', { entityId: folded, mergeIds: [innId] });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
+  it('what the pass after a decision accepted goes back with its undo: a reading waiting before is waiting again', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc({ date: '2023-01-01' });
+    await w.doc({ date: '2023-02-01' });
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const subject = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
+    // A person adds the number to another document: the two readings already there stay waiting.
+    const noted = await w.doc({ date: '2023-06-01', value: '+34 699 000 111' });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: noted.id, edit: { action: 'add', versionId: noted.versionId,
+      fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: '2023-05-01' } } });
+    // Read while the person's acceptance stands: these take it as theirs.
+    await w.doc({ date: '2023-03-01' }); await w.doc({ date: '2023-04-01' });
+    const before = w.claims().map((c) => [c.id, c.status, c.decided_by]);
+    expect(before.filter((c) => c[1] === 'suggested')).toHaveLength(3); // the two, and the other number in the noting document
+    const mine = (await w.fileGraph(noted.id)).find((c) => c.predicate === 'telephone' && c.status === 'accepted')!;
+    const removed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: noted.id, edit: { action: 'source', claimId: mine.id, expected: mine.editToken } });
+    expect(w.claims().filter((c) => c.decided_by === 'auto:agreed')).toHaveLength(4);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: noted.id, edit: { action: 'undo', groupId: removed.undoId } });
+    expect(w.claims().map((c) => [c.id, c.status, c.decided_by])).toEqual(before);
+  });
+
+  it('a document read again without the reading that blocked another subject: that fact is accepted at once', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc();
+    const inn = await w.doc({ name: 'Calm Harbour Inn' });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+    // The same version read again: this time it gives the inn another number.
+    await w.record(inn, { name: 'Calm Harbour Inn', value: '+34 611 222 333' }, '2023-06-01');
+    expect(w.claims().filter((c) => c.decided_by === 'auto:agreed')).toHaveLength(3);
+  });
+
   it('a folder moved out of a restricted one: what its documents give counts, and is accepted', async () => {
     const w = await world();
     await on(w);
@@ -774,7 +826,7 @@ describe('the cost of showing it', () => {
     const prepare = db.prepare;
     const seen: string[] = [];
     db.prepare = function (sql: string) {
-      if (sql.includes('WITH named(id) AS')) seen.push(sql);
+      if (sql.includes('given(id) AS')) seen.push(sql);
       return prepare.call(this, sql);
     };
     try { for (let i = 0; i < 3; i++) await w.doc(); } finally { db.prepare = prepare; }
@@ -791,7 +843,7 @@ describe('the cost of showing it', () => {
     const prepare = db.prepare;
     let sweeps = 0;
     db.prepare = function (sql: string) {
-      if (sql.includes('WITH named(id) AS')) sweeps++;
+      if (sql.includes('given(id) AS')) sweeps++;
       return prepare.call(this, sql);
     };
     try {
