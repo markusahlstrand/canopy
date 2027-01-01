@@ -2,97 +2,12 @@
  * Accepting a Memory fact when documents agree (`src/agreement.ts`). Every name, number and file
  * here is invented.
  */
-import { afterEach, describe, expect, it } from 'vitest';
-import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
-import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
-import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
+import { describe, expect, it } from 'vitest';
+import { principalId } from '@substrat-run/contracts';
 import { ulid } from '@substrat-run/kernel';
-import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '../src/index.js';
-import { ROLES } from '../src/provision.js';
-import { AGREED_STATUS, PREDICATES, type AgreementPreview, type GraphClaim, type MemorySearchResult } from '../spec/model.js';
-
-const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-
-const PHONE = '+34 600 111 222', STORED = '+34600111222';
-type Doc = { id: string; versionId: string };
-type Said = { name?: string; type?: 'Organization' | 'Person'; predicate?: string; value?: string; quote?: string | null; confidence?: number; date?: string | null };
-
-async function world() {
-  const dir = mkdtempSync(join(tmpdir(), 'agreement-')); dirs.push(dir);
-  const host = new SqliteScopeHost({ dir, attachmentExtractors: defaultAttachmentExtractors() });
-  host.registerModule(driveModule);
-  const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid()), s = scopeId.parse(ulid());
-  const owner = principalId.parse(ulid()), narrow = principalId.parse(ulid()), source = principalId.parse(ulid());
-  await host.admin.createTenant(staff, { id: t, slug: 'agree', name: 'Agree' });
-  await host.admin.grantEntitlement(staff, t, driveManifest.entitlementKey as string);
-  await host.provisionScope(staff, { tenantId: t, scopeId: s, vertical: 'drive' });
-  await host.admin.activateScope(staff, t, s);
-  await host.provisionBlobStore(staff, { tenantId: t, vertical: 'drive', binding: 'BLOBS' });
-  for (const role of ROLES) await host.admin.defineRole(staff, t, role);
-  for (const p of [owner, source]) await host.admin.assignRole(staff, { principalId: p, roleKey: 'owner', node: { tenantId: t, scopeId: s } });
-  await host.admin.grant(staff, { principalId: source, permission: DRIVE_PERM.landSource, node: { tenantId: t, scopeId: s }, grantedBy: source });
-  const connector = await host.getScope(source, t, s), sourceBytes = await host.attachments(source, t, s);
-  const due = () => host.runDueJobs(t, s);
-  const human = await host.getScope(owner, t, s);
-  const bytes = await host.attachments(owner, t, s);
-  const shared = await human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Shared' });
-  const vault = await human.invoke<{ id: string }>('drive/create-folder', { parentId: ROOT_FOLDER_ID, name: 'Vault' });
-  for (const permission of [DRIVE_PERM.read, DRIVE_PERM.write]) await host.admin.grant(staff, { principalId: narrow, permission,
-    node: { tenantId: t, scopeId: s }, entity: { entityType: 'folder', entityId: shared.id }, grantedBy: owner });
-  const reader = await host.getScope(narrow, t, s);
-  const editor = async () => {
-    const who = principalId.parse(ulid());
-    await host.admin.assignRole(staff, { principalId: who, roleKey: 'editor', node: { tenantId: t, scopeId: s } });
-    return host.getScope(who, t, s);
-  };
-  const db = () => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s);
-  let n = 0;
-  const version = async (fileId: string, name: string, text: string) => {
-    const a = await bytes.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: 'text/plain', visibility: 'internal', body: new TextEncoder().encode(text) });
-    const id = (await human.invoke<{ current_version_id: string }>('drive/record-version', { fileId, location: { source: 'blob', blobRef: a.id } })).current_version_id;
-    await host.runDueJobs(t, s);
-    return id;
-  };
-  const record = (file: Doc, said: Said, date: string | null) => human.invoke('drive/record-graph-suggestions', {
-    fileId: file.id, versionId: file.versionId, extractedBy: 'test-model', ...(date ? { validTime: date } : {}),
-    entities: [{ ref: 'e1', type: said.type ?? 'Organization', name: said.name ?? 'Bright Tiles Ltd' }],
-    claims: [{ subject: 'e1', predicate: said.predicate ?? 'telephone', object: { value: said.value ?? PHONE },
-      quote: said.quote === undefined ? `Phone: ${said.value ?? PHONE}` : said.quote, confidence: said.confidence ?? 0.95 }],
-  });
-  /** A new document saying it, read and recorded. `text` is what is in the file. */
-  const doc = async (said: Said = {}, opts: { folderId?: string; text?: string } = {}) => {
-    const i = ++n, name = `letter-${i}.txt`;
-    const date = said.date === undefined ? `2023-0${(i % 9) + 1}-1${i % 10}` : said.date;
-    const file = await human.invoke<{ id: string }>('drive/ensure-file', { folderId: opts.folderId ?? ROOT_FOLDER_ID, name });
-    const text = opts.text ?? `Letter number ${i} from ${said.name ?? 'Bright Tiles Ltd'}. Phone: ${said.value ?? PHONE}. Thank you.`;
-    const d = { id: file.id, versionId: await version(file.id, name, text) };
-    await record(d, said, date);
-    return d;
-  };
-  const claims = (predicate = 'telephone') => db().prepare(
-    `SELECT c.id, c.file_id, c.status, c.decided_by, e.name FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
-      WHERE c.predicate = ? ORDER BY c.ingest_time, c.id`).all(predicate) as { id: string; file_id: string; status: string; decided_by: string | null; name: string }[];
-  const statuses = (predicate?: string) => claims(predicate).map((c) => c.status);
-  const preview = (as = human) => as.invoke<AgreementPreview>('drive/agreement-preview', {});
-  const fileGraph = async (fileId: string, as = human) => (await as.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims;
-  return { host, due, connector, sourceBytes, human, reader, editor, shared, vault, db, doc, version, record, claims, statuses, preview, fileGraph };
-}
-
-/** Turn it on, all batches; answers how many facts it accepted. */
-async function on(w: Awaited<ReturnType<typeof world>>) {
-  let total = 0;
-  for (let i = 0; i < 20; i++) {
-    const r = await w.human.invoke<{ applied: number; more: boolean }>('drive/set-agreement', { enabled: true });
-    total += r.applied;
-    if (!r.more) break;
-  }
-  return total;
-}
+import { DRIVE_PERM, ROOT_FOLDER_ID } from '../src/index.js';
+import { AGREED_STATUS, PREDICATES, type AgreementPreview, type MemorySearchResult } from '../spec/model.js';
+import { on, PHONE, STORED, world, type Doc, type Said } from './agreement-world.js';
 
 describe('the vocabulary', () => {
   it('marks only phone and website, never a match key, a sensitive or a one-value predicate', () => {
@@ -191,6 +106,16 @@ describe('the rule', () => {
     expect(w.statuses()).toEqual([...Array(3).fill('accepted'), 'suggested']);
     await w.human.invoke('drive/trash-file', { fileId: first.id });
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
+  it('turned on, a document in the trash that once gave it does not keep it from being accepted', async () => {
+    const w = await world();
+    const trashed = await w.doc();
+    await w.doc(); await w.doc(); await w.doc();
+    await w.human.invoke('drive/trash-file', { fileId: trashed.id });
+    expect((await w.preview()).wouldAccept.total).toBe(1);
+    await on(w);
+    expect(w.claims().slice(1).map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
   it('needs 0.90 confidence and a quote that is in the text, in each document that counts', async () => {
@@ -433,6 +358,37 @@ describe('shown and undone', () => {
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
     await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
     expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
+  });
+
+  it('a person changing one reading, a document read meanwhile, undone: no reading is left handed to a person who is gone', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const subject = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
+    const changed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'change', versionId: first.versionId, claimId: claim.id,
+      expected: claim.editToken, fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: '2020-05-05' } } });
+    await w.doc();
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
+    expect(w.claims().slice(0, 3).map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
+  });
+
+  it('confirmed, put back, the confirmed reading removed and that undone: as before, and put back still', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'confirmAutomatic', claimId: claim.id, expected: claim.editToken } });
+    await w.human.invoke('drive/set-agreement', { enabled: false, revert: true });
+    const before = w.claims().map((c) => [c.status, c.decided_by]);
+    const mine = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const removed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: mine.id, expected: mine.editToken } });
+    expect(w.claims().slice(1).map((c) => c.status)).toEqual(Array(3).fill('suggested'));
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: removed.undoId } });
+    expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual(before);
+    const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: again.id, expected: again.editToken } });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
   });
 
   it('a person accepting it wins: the automatic mark goes', async () => {

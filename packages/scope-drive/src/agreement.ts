@@ -32,7 +32,7 @@
 import type { HandlerInput, HandlerOutput } from '@substrat-run/contracts';
 import { assertAllowed, ulid, type OperationContext, type OperationHandler } from '@substrat-run/kernel';
 import { AGREEMENT_MISSES, holderIdentifier, normalizeValue, PREDICATES, predicateById, projectCard, type AgreementPreview, type Card, type driveOperations, type ValueKind } from '../spec/model.js';
-import { driveCheck, fileReader, fileRef, filesOutside, type HiddenFolder } from './access.js';
+import { driveCheck, fileReader, fileRef, filesOutside, reader, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
 import { DRIVE_PERM } from './manifest.js';
 import { sha256 } from './digest.js';
@@ -160,7 +160,9 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows, handedBack: [], handedAway: [] };
   if (!predicateById(predicate)?.autoAccept) return verdict;
   const handed = handedOver(ctx, rows.filter((r) => r.status === 'accepted' && r.decided_by === 'auto:matched').map((r) => r.id));
-  if (rows.some((r) => r.status === 'accepted' && r.decided_by !== AUTO_AGREED && !handed.has(r.id))) return { ...verdict, decided: true };
+  // A person's acceptance: one a person gave, never one derived from it (`auto:matched`, `auto:corroborates`,
+  // …), which can outlive it, for example after that acceptance is undone.
+  if (rows.some((r) => r.status === 'accepted' && !r.decided_by?.startsWith('auto:'))) return { ...verdict, decided: true };
   // No person's acceptance is left: what the rule handed over counts as its own again, unless everything
   // was put back since; that is a suggestion.
   const kept = roleKept(ctx, [...handed]);
@@ -248,15 +250,20 @@ export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
     `SELECT e.claim_id FROM graph_edits e JOIN graph_claims c ON c.id = e.claim_id
       WHERE e.group_id = ? AND c.status = 'accepted' AND c.decided_by = ? AND NOT ${ROLE_KEPT('c.id')}`, [undoId, AUTO_AGREED]))
     ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.claim_id]);
-  const rows = ctx.sql.query<{ claim_id: string }>(
-    `SELECT l.claim_id FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
+  // Each withdrawal is taken back as if it never happened: the claim is what it was before it (the rule's,
+  // or handed to a person's acceptance when that step was `confirmed`), and the step leaves the log, so
+  // its history, put-backs included, is as before.
+  const rows = ctx.sql.query<{ claim_id: string; step: number; before: string | null }>(
+    `SELECT l.claim_id, l.rowid AS step, (SELECT p.action FROM graph_agreement_log p WHERE p.claim_id = l.claim_id AND p.rowid < l.rowid
+        ORDER BY p.rowid DESC LIMIT 1) AS before FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
       WHERE l.run_id = ? AND l.action = 'withdrawn' AND c.status = 'suggested' AND c.decided_by IS NULL
         AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)
         AND ${ROLE_KEPT('c.id')}`, [undoId]);
-  const run = ulid(), now = ctx.now();
+  const now = ctx.now();
   for (const r of rows) {
-    ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = ?, decided_at = ? WHERE id = ?", [AUTO_AGREED, now, r.claim_id]);
-    log(ctx, run, r.claim_id, 'accepted');
+    ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = ?, decided_at = ? WHERE id = ?",
+      [r.before === 'confirmed' ? 'auto:matched' : AUTO_AGREED, now, r.claim_id]);
+    ctx.sql.exec('DELETE FROM graph_agreement_log WHERE rowid = ?', [r.step]);
   }
 }
 
@@ -277,11 +284,11 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
     ctx.sql.exec("UPDATE graph_claims SET decided_by = ? WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [AUTO_AGREED, id]);
     log(ctx, opts.run, id, 'accepted');
   }
-  // Under a run of its own, never the undo id of what led here: undoing that gives none of these back.
-  const away = verdict.handedAway.length ? ulid() : '';
+  // Undoing what led here makes them sources of that person's acceptance again, as they were
+  // (`restoreWithdrawn`), never the rule's own.
   for (const id of verdict.handedAway) {
     ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [id]);
-    log(ctx, away, id, 'withdrawn');
+    log(ctx, opts.run, id, 'withdrawn');
   }
   const agreed = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE subject_type = 'entity' AND subject_id = ? AND predicate = ? AND object_value = ?
@@ -457,6 +464,12 @@ export const display = (predicate: string, value: string) => {
 
 const EXAMPLES = 4;
 
+/** Whether the caller may read a file, a trashed one included: a document in the trash is still theirs. */
+function permitted(ctx: OperationContext): Readable {
+  const open = reader(ctx);
+  return (fileId) => open(fileRef(fileId));
+}
+
 function writer(ctx: OperationContext): Readable {
   const known = new Map<string, Promise<boolean>>();
   return (fileId) => {
@@ -473,7 +486,7 @@ export const agreementHandlers = {
     // Who may decide suggestions; each fact then only if the caller reads every file it rests on.
     assertAllowed(await driveCheck(ctx, DRIVE_PERM.write));
     const readable = fileReader(ctx);
-    const list = await candidates(ctx, readable, writer(ctx));
+    const list = await candidates(ctx, permitted(ctx), writer(ctx));
     const names = entityNames(ctx, readable);
     const example = async (c: Candidate): Promise<AgreementPreview['examples'][number]> => {
       const entity = ctx.sql.query<{ id: string; type: 'Person' | 'Organization' | 'Place'; name: string; name_key: string; status: 'suggested' | 'accepted' }>(
@@ -539,7 +552,7 @@ export const agreementHandlers = {
       ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
     [input.enabled ? 1 : 0, ctx.now(), ctx.principal]);
     if (input.enabled) {
-      const { applied, more } = await applyWaiting(ctx, fileReader(ctx), writer(ctx));
+      const { applied, more } = await applyWaiting(ctx, permitted(ctx), writer(ctx));
       return { enabled: true, applied, withdrawn: 0, more };
     }
     if (input.revert) {
