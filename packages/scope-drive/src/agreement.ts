@@ -75,6 +75,8 @@ export type Verdict = {
   handedBack: string[];
   /** Of those, the ones handed over before everything was last put back: suggestions now (`ROLE_KEPT`). */
   handedAway: string[];
+  /** Readings that took a person's acceptance as theirs (`auto:corroborates`), now that none is left: suggestions again. */
+  inherited: string[];
 };
 
 /**
@@ -141,18 +143,33 @@ export function cardCache(ctx: OperationContext) {
     if (!kind) return false;
     if (!known) {
       known = new Map();
-      for (const row of ctx.sql.query<{ id: string; card: string }>('SELECT id, card FROM drive_contacts WHERE deleted_at IS NULL')) {
-        let card: Card;
-        try { card = JSON.parse(row.card) as Card; } catch { continue; }
-        const shown = projectCard(card);
-        for (const [k, v] of [...shown.phones.map((p) => ['telephone', p.number] as const), ...shown.urls.map((u) => ['url', u.uri] as const)]) {
-          const normal = normalizeValue(k, v)?.value;
-          if (normal) known.set(`${k}|${normal}`, (known.get(`${k}|${normal}`) ?? new Set()).add(row.id));
-        }
-      }
+      for (const row of ctx.sql.query<{ id: string; card: string }>('SELECT id, card FROM drive_contacts WHERE deleted_at IS NULL'))
+        for (const v of cardValues(row.card)) known.set(`${v.predicate}|${v.value}`, (known.get(`${v.predicate}|${v.value}`) ?? new Set()).add(row.id));
     }
     return [...known.get(`${kind}|${value}`) ?? []].some((id) => id !== subjectId);
   };
+}
+
+/** A card's phones and websites, as the claims hold them (normalised). */
+function cardValues(json: string): { predicate: string; value: string }[] {
+  let card: Card;
+  try { card = JSON.parse(json) as Card; } catch { return []; }
+  const shown = projectCard(card);
+  return [...shown.phones.map((p) => ['telephone', p.number] as const), ...shown.urls.map((u) => ['url', u.uri] as const)]
+    .flatMap(([predicate, v]) => { const value = normalizeValue(predicate, v)?.value; return value ? [{ predicate, value }] : []; });
+}
+
+/**
+ * What a contact's card can change for the rule (`SettleScope`): the facts with its phones and websites,
+ * whoever they are said of, and those of its entity and that name's namesakes. Read before and after a
+ * change to the card, so a value or name it no longer has is looked at again too.
+ */
+export function contactReach(ctx: OperationContext, id: string | undefined): { entities: string[]; values: { predicate: string; value: string }[] } {
+  if (!id) return { entities: [], values: [] };
+  const card = ctx.sql.query<{ card: string }>('SELECT card FROM drive_contacts WHERE id = ?', [id])[0]?.card;
+  const namesakes = ctx.sql.query<{ id: string }>(
+    'SELECT e2.id FROM graph_entities e1 JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key WHERE e1.id = ?', [id]);
+  return { entities: [id, ...namesakes.map((r) => r.id)], values: card ? cardValues(card) : [] };
 }
 
 export async function evaluate(ctx: OperationContext, subjectId: string, predicate: string, value: string,
@@ -165,7 +182,7 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
         AND ${retained('c.')} AND ${open.sql} ORDER BY c.valid_time DESC, c.ingest_time DESC, c.id`,
     [subjectId, predicate, value, ...open.params]);
   const files = new Set(rows.map((r) => r.file_id));
-  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows, handedBack: [], handedAway: [] };
+  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows, handedBack: [], handedAway: [], inherited: [] };
   if (!predicateById(predicate)?.autoAccept) return verdict;
   const handed = handedOver(ctx, rows.filter((r) => r.status === 'accepted' && r.decided_by === 'auto:matched').map((r) => r.id));
   // A person's acceptance: one a person gave, never one derived from it (`auto:matched`, `auto:corroborates`,
@@ -177,18 +194,28 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   for (const r of rows) if (handed.has(r.id)) Object.assign(r, kept.has(r.id) ? { decided_by: AUTO_AGREED } : { status: 'suggested', decided_by: null });
   verdict.handedBack = [...handed].filter((id) => kept.has(id));
   verdict.handedAway = [...handed].filter((id) => !kept.has(id));
+  // A reading read while a person's acceptance stood took it as its own (`auto:corroborates`). With no
+  // person's acceptance of this value left, in any file, it is a suggestion again, for the rule to judge
+  // like any other. One in a restricted folder still keeps it: that changes nothing for an open file.
+  const inherited = rows.filter((r) => r.status === 'accepted' && r.decided_by === 'auto:corroborates');
+  if (inherited.length && !ctx.sql.query(
+    `SELECT 1 FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND c.object_value = ?
+      AND c.status = 'accepted' AND c.decided_by NOT LIKE 'auto:%' AND ${retained('c.')} LIMIT 1`, [subjectId, predicate, value]).length) {
+    for (const r of inherited) Object.assign(r, { status: 'suggested', decided_by: null });
+    verdict.inherited = inherited.map((r) => r.id);
+  }
   const misses = new Set<Miss>();
   if (rows.some((r) => r.status === 'rejected')) misses.add('rejected');
   if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
   // The mark survives an edit of the marked reading (removed, or changed to something else): the
   // edit's receipt still holds it until that edit is undone. Whom it is about is the claim's own
-  // subject, which follows a merge; the receipt's is left as it was.
+  // subject, which follows a merge; the receipt's is left as it was. Only in an open file, like any evidence.
   else if (ctx.sql.query(
     `SELECT 1 FROM graph_claims c JOIN graph_edits e ON e.file_id = c.file_id AND e.claim_id = c.id
       WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND e.undone_at IS NULL
         AND json_extract(e.before_json, '$.decided_by') LIKE 'reopened:%'
-        AND json_extract(e.before_json, '$.object_value') = ? LIMIT 1`,
-    [subjectId, predicate, value]).length) misses.add('reopened');
+        AND json_extract(e.before_json, '$.object_value') = ? AND ${open.sql} LIMIT 1`,
+    [subjectId, predicate, value, ...open.params]).length) misses.add('reopened');
 
   const current = rows.filter((r) => r.file_state === 'live' && r.version_id === r.head &&
     (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)))
@@ -276,9 +303,20 @@ export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
       [r.before === 'confirmed' ? 'auto:matched' : AUTO_AGREED, now, r.claim_id]);
     ctx.sql.exec('DELETE FROM graph_agreement_log WHERE rowid = ?', [r.step]);
   }
+  // A reading released because the person's acceptance it took went with this decision takes it again,
+  // also when the same pass then accepted it as the rule's own; nothing else happened to it since.
+  for (const r of ctx.sql.query<{ claim_id: string; step: number }>(
+    `SELECT l.claim_id, l.rowid AS step FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
+      WHERE l.run_id = ? AND l.action = 'released'
+        AND ((c.status = 'suggested' AND c.decided_by IS NULL) OR (c.status = 'accepted' AND c.decided_by = ?))
+        AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid AND (m.run_id <> l.run_id OR m.action <> 'accepted'))`,
+    [undoId, AUTO_AGREED])) {
+    ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = 'auto:corroborates', decided_at = ? WHERE id = ?", [now, r.claim_id]);
+    ctx.sql.exec('DELETE FROM graph_agreement_log WHERE claim_id = ? AND rowid >= ?', [r.claim_id, r.step]);
+  }
 }
 
-function log(ctx: OperationContext, run: string, claimId: string, action: 'accepted' | 'withdrawn' | 'confirmed') {
+function log(ctx: OperationContext, run: string, claimId: string, action: 'accepted' | 'withdrawn' | 'confirmed' | 'released') {
   ctx.sql.exec('INSERT INTO graph_agreement_log (run_id, claim_id, action, actor, at) VALUES (?, ?, ?, ?, ?)',
     [run, claimId, action, ctx.principal, ctx.now()]);
 }
@@ -300,6 +338,10 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
   for (const id of verdict.handedAway) {
     ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [id]);
     log(ctx, opts.run, id, 'withdrawn');
+  }
+  for (const id of verdict.inherited) {
+    ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:corroborates'", [id]);
+    log(ctx, opts.run, id, 'released');
   }
   const agreed = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE subject_type = 'entity' AND subject_id = ? AND predicate = ? AND object_value = ?
@@ -332,7 +374,7 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
   return accepted;
 }
 
-export type SettleScope = { files?: string[]; entities?: string[] } | 'all';
+export type SettleScope = { files?: string[]; entities?: string[]; values?: { predicate: string; value: string }[] } | 'all';
 
 /**
  * After something that may add or take away evidence: settle every phone and website fact of the
@@ -365,12 +407,13 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
           JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key AND e2.id <> e1.id),
         valued(predicate, object_value) AS (
           SELECT DISTINCT c.predicate, c.object_value FROM graph_claims c WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL
-            AND c.predicate IN (SELECT value FROM json_each(?)) AND c.subject_id IN (SELECT id FROM touched))
+            AND c.predicate IN (SELECT value FROM json_each(?)) AND c.subject_id IN (SELECT id FROM touched)
+          UNION SELECT json_extract(value, '$.predicate'), json_extract(value, '$.value') FROM json_each(?))
         -- Every subject a touched value is said of: a new reading for one can contradict another.
         SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM graph_claims c JOIN valued v
           ON v.predicate = c.predicate AND v.object_value = c.object_value WHERE c.subject_type = 'entity' ${agreedOnly}`,
       [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
-        JSON.stringify(scope.files ?? []), HELD, AUTO]);
+        JSON.stringify(scope.files ?? []), HELD, AUTO, JSON.stringify(scope.values ?? [])]);
   if (!groups.length) return;
   const texts = textCache(ctx), away = restricted(ctx), cards = cardCache(ctx);
   for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away, cards });
@@ -399,13 +442,14 @@ async function* eachCandidate(ctx: OperationContext, readable: Readable, writabl
     `SELECT c.subject_id, c.predicate, c.object_value FROM graph_claims c
       JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id AND f.state = 'live'
       WHERE c.subject_type = 'entity' AND c.object_value IS NOT NULL AND c.predicate IN (SELECT value FROM json_each(?)) AND ${retained('c.')}
-        AND (c.status = 'suggested' OR (c.status = 'accepted' AND c.decided_by IN (?, 'auto:matched')))
+        AND (c.status = 'suggested' OR (c.status = 'accepted' AND c.decided_by IN (?, 'auto:matched', 'auto:corroborates')))
       GROUP BY c.subject_id, c.predicate, c.object_value
-      HAVING COUNT(DISTINCT c.file_id) >= 2 AND SUM(c.status = 'suggested') > 0
+      -- Or a reading that took a person's acceptance as its own, in case that acceptance is gone (\`inherited\`).
+      HAVING (COUNT(DISTINCT c.file_id) >= 2 AND SUM(c.status = 'suggested') > 0) OR SUM(c.decided_by = 'auto:corroborates') > 0
       ORDER BY c.subject_id, c.predicate, c.object_value`, [AUTO, AUTO_AGREED]);
   next: for (const g of groups) {
     const verdict = await evaluate(ctx, g.subject_id, g.predicate, g.object_value, texts, away, cards);
-    if (verdict.decided || verdict.supporting < 2) continue;
+    if (verdict.decided || (verdict.supporting < 2 && !verdict.inherited.length)) continue;
     // Already accepted from what counts; a further reading that does not count leaves nothing to do.
     if (verdict.path && !verdict.counting.some((c) => c.status === 'suggested')) continue;
     for (const f of verdict.files) if (!await readable(f)) continue next;
@@ -419,8 +463,9 @@ export async function applyWaiting(ctx: OperationContext, readable: Readable, wr
   const run = ulid();
   let applied = 0;
   for await (const c of eachCandidate(ctx, readable, writable)) {
-    if (!c.verdict.path) continue;
     if (applied === limit) return { applied, more: true };
+    // What no longer has the person's acceptance it took is a suggestion again, whether or not it qualifies.
+    if (!c.verdict.path) { if (c.verdict.inherited.length) await settle(ctx, c.subjectId, c.predicate, c.value, { enabled: true, run, verdict: c.verdict }); continue; }
     if (await settle(ctx, c.subjectId, c.predicate, c.value, { enabled: true, run, verdict: c.verdict })) applied++;
   }
   return { applied, more: false };
