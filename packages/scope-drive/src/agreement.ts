@@ -389,8 +389,9 @@ export type SettleScope = { files?: string[]; entities?: string[]; values?: { pr
 export async function settleAgreements(ctx: OperationContext, scope: SettleScope, run = ulid()) {
   const enabled = agreementOn(ctx);
   // Off, only facts the rule accepted: still automatic, or handed to a person's acceptance that may be gone.
-  const agreedOnly = enabled ? '' : `AND EXISTS (SELECT 1 FROM graph_claims a WHERE a.subject_id = c.subject_id AND a.predicate = c.predicate
-    AND a.object_value = c.object_value AND (a.decided_by = '${AUTO_AGREED}' OR (a.decided_by = 'auto:matched' AND ${HANDED_OVER('a.id')})))`;
+  // The claim itself is tested: every claim of a fact is visited and facts come out once, so the automatic
+  // one selects its fact, in one pass over the readings (never the fact's other readings for each).
+  const agreedOnly = enabled ? '' : `AND (c.decided_by = '${AUTO_AGREED}' OR (c.decided_by = 'auto:matched' AND ${HANDED_OVER('c.id')}))`;
   const groups = scope === 'all'
     ? ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
       `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims c WHERE decided_by = ? OR (decided_by = 'auto:matched' AND ${HANDED_OVER('c.id')})`, [AUTO_AGREED])
