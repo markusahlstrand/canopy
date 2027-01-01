@@ -875,7 +875,9 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
    * changes, and without a settings row the rule is off, so this migration accepts nothing.
    *
    * - `graph_agreement_settings`: the space's one row, absent until someone who manages the space
-   *   turns the rule on or off. `enabled` 1 = on.
+   *   turns the rule on or off. `enabled` 1 = on. `reverted_through`: the last `graph_agreement_log`
+   *   row when someone last put every automatic acceptance back (each batch moves it); a claim whose
+   *   last step here is not newer is never made an automatic acceptance again by an undo or hand-back.
    * - `graph_agreement_log`: every automatic acceptance, withdrawal and confirmation by a person, by
    *   claim; `run_id` groups one pass (a document read, a batch of turning it on). No value is copied
    *   here: the claim holds it, and goes with its file.
@@ -884,7 +886,8 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
   { version: '0047', sql: `CREATE TABLE graph_agreement_settings (
     id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
     enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
-    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
+    updated_at TEXT NOT NULL, updated_by TEXT NOT NULL,
+    reverted_through INTEGER
   );
   CREATE TABLE graph_agreement_log (
     run_id TEXT NOT NULL, claim_id TEXT NOT NULL,
