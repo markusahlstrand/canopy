@@ -118,6 +118,19 @@ describe('the rule', () => {
     expect(w.claims().slice(1).map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
+  it('a copy that stood in for a removed reading, the removal undone: the original counts again, the copy waits', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc({ date: '2023-01-01' }); await w.doc({ date: '2023-02-01' }); await w.doc({ date: '2023-03-01' });
+    await w.doc({ date: '2023-01-01' }, { text: `Letter number 1 from Bright Tiles Ltd. Phone: ${PHONE}. Thank you.` });
+    const before = w.claims().map((c) => [c.status, c.decided_by]);
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const removed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: claim.id, expected: claim.editToken } });
+    expect(w.claims()[3]!.decided_by).toBe('auto:agreed');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: removed.undoId } });
+    expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual(before);
+  });
+
   it('needs 0.90 confidence and a quote that is in the text, in each document that counts', async () => {
     const w = await world();
     await on(w);

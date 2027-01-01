@@ -130,25 +130,33 @@ export function textCache(ctx: OperationContext) {
   };
 }
 
-/** Another contact's card gives this exact phone or website: a person wrote it down for someone else. */
-function onAnotherCard(ctx: OperationContext, subjectId: string, predicate: string, value: string) {
-  const kind = predicate === 'telephone' ? 'telephone' : predicate === 'url' ? 'url' : null;
-  if (!kind) return false;
-  // A cheap narrowing first (a card may write a number with spaces, so only "has phones"); the comparison is of whole normalised values.
-  const needle = kind === 'telephone' ? '"phones"' : value.split('/')[0]!.toLowerCase();
-  for (const row of ctx.sql.query<{ card: string }>(
-    'SELECT card FROM drive_contacts WHERE deleted_at IS NULL AND id <> ? AND instr(lower(card), ?) > 0', [subjectId, needle])) {
-    let card: Card;
-    try { card = JSON.parse(row.card) as Card; } catch { continue; }
-    const shown = projectCard(card);
-    const values = kind === 'telephone' ? shown.phones.map((p) => p.number) : shown.urls.map((u) => u.uri);
-    if (values.some((v) => normalizeValue(kind, v)?.value === value)) return true;
-  }
-  return false;
+/**
+ * Whether another contact's card gives this exact phone or website: a person wrote it down for someone
+ * else. The cards are read once per pass, the first time it is asked, and compared as whole normalised values.
+ */
+export function cardCache(ctx: OperationContext) {
+  let known: Map<string, Set<string>> | undefined;
+  return (subjectId: string, predicate: string, value: string) => {
+    const kind = predicate === 'telephone' ? 'telephone' : predicate === 'url' ? 'url' : null;
+    if (!kind) return false;
+    if (!known) {
+      known = new Map();
+      for (const row of ctx.sql.query<{ id: string; card: string }>('SELECT id, card FROM drive_contacts WHERE deleted_at IS NULL')) {
+        let card: Card;
+        try { card = JSON.parse(row.card) as Card; } catch { continue; }
+        const shown = projectCard(card);
+        for (const [k, v] of [...shown.phones.map((p) => ['telephone', p.number] as const), ...shown.urls.map((u) => ['url', u.uri] as const)]) {
+          const normal = normalizeValue(k, v)?.value;
+          if (normal) known.set(`${k}|${normal}`, (known.get(`${k}|${normal}`) ?? new Set()).add(row.id));
+        }
+      }
+    }
+    return [...known.get(`${kind}|${value}`) ?? []].some((id) => id !== subjectId);
+  };
 }
 
 export async function evaluate(ctx: OperationContext, subjectId: string, predicate: string, value: string,
-  texts = textCache(ctx), away = restricted(ctx)): Promise<Verdict> {
+  texts = textCache(ctx), away = restricted(ctx), cards = cardCache(ctx)): Promise<Verdict> {
   const open = filesOutside(away, 'c.file_id');
   const rows = ctx.sql.query<Row>(
     `SELECT c.*, f.state AS file_state, f.current_version_id AS head, v.blob_ref FROM graph_claims c
@@ -183,9 +191,11 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
 
   const current = rows.filter((r) => r.file_state === 'live' && r.version_id === r.head &&
     (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)))
-    // Of copies with the same text, one already accepted this way (handed back included) counts: a new
-    // copy never takes the acceptance from it, which with the rule off would leave neither accepted.
-    .sort((a, b) => Number(b.decided_by === AUTO_AGREED) - Number(a.decided_by === AUTO_AGREED));
+    // Of copies with the same text, one already accepted this way (handed back included) counts, and
+    // else the one read first: a new copy never takes the acceptance from it (with the rule off that
+    // would leave neither accepted), and an undo that gives it back finds it counting again.
+    .sort((a, b) => Number(b.decided_by === AUTO_AGREED) - Number(a.decided_by === AUTO_AGREED)
+      || (a.ingest_time < b.ingest_time ? -1 : a.ingest_time > b.ingest_time ? 1 : 0));
   verdict.supporting = new Set(current.map((r) => r.file_id)).size;
   const counting: ClaimRow[] = [];
   const seen = new Set<string>();
@@ -212,7 +222,7 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
         AND ${retained('c.')} AND ${open.sql}`, [predicate, value, subjectId, ...open.params]);
   for (const o of others) files.add(o.file_id);
   if (others.length) misses.add('otherSubject');
-  if (onAnotherCard(ctx, subjectId, predicate, value)) misses.add('otherSubject');
+  if (cards(subjectId, predicate, value)) misses.add('otherSubject');
   // Whom it is about: an open identity question, an identifier kept for another holder, or a namesake.
   const unclear = ctx.sql.query<{ file_id: string }>(
     `SELECT DISTINCT c.file_id FROM graph_claims c WHERE c.subject_type = 'entity' AND c.subject_id = ?
@@ -278,8 +288,8 @@ function log(ctx: OperationContext, run: string, claimId: string, action: 'accep
  * ones into sources of that person's fact. Answers how many claims it accepted.
  */
 export async function settle(ctx: OperationContext, subjectId: string, predicate: string, value: string,
-  opts: { enabled: boolean; run: string; texts?: ReturnType<typeof textCache>; away?: HiddenFolder[]; verdict?: Verdict }): Promise<number> {
-  const verdict = opts.verdict ?? await evaluate(ctx, subjectId, predicate, value, opts.texts, opts.away);
+  opts: { enabled: boolean; run: string; texts?: ReturnType<typeof textCache>; away?: HiddenFolder[]; cards?: ReturnType<typeof cardCache>; verdict?: Verdict }): Promise<number> {
+  const verdict = opts.verdict ?? await evaluate(ctx, subjectId, predicate, value, opts.texts, opts.away, opts.cards);
   for (const id of verdict.handedBack) {
     ctx.sql.exec("UPDATE graph_claims SET decided_by = ? WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [AUTO_AGREED, id]);
     log(ctx, opts.run, id, 'accepted');
@@ -361,8 +371,8 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
       [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
         JSON.stringify(scope.files ?? []), HELD, AUTO]);
   if (!groups.length) return;
-  const texts = textCache(ctx), away = restricted(ctx);
-  for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away });
+  const texts = textCache(ctx), away = restricted(ctx), cards = cardCache(ctx);
+  for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away, cards });
 }
 
 type Readable = (fileId: string) => Promise<boolean>;
@@ -381,7 +391,7 @@ export async function candidates(ctx: OperationContext, readable: Readable, writ
 
 /** The same list one at a time, so a batch judges no more facts than it takes. */
 async function* eachCandidate(ctx: OperationContext, readable: Readable, writable: Readable): AsyncGenerator<Candidate> {
-  const texts = textCache(ctx), away = restricted(ctx);
+  const texts = textCache(ctx), away = restricted(ctx), cards = cardCache(ctx);
   // Only facts still waiting somewhere that two or more documents give in their current version: one
   // document alone never qualifies nor counts as a near miss (`supporting < 2`), so it is not read.
   const groups = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
@@ -393,7 +403,7 @@ async function* eachCandidate(ctx: OperationContext, readable: Readable, writabl
       HAVING COUNT(DISTINCT c.file_id) >= 2 AND SUM(c.status = 'suggested') > 0
       ORDER BY c.subject_id, c.predicate, c.object_value`, [AUTO, AUTO_AGREED]);
   next: for (const g of groups) {
-    const verdict = await evaluate(ctx, g.subject_id, g.predicate, g.object_value, texts, away);
+    const verdict = await evaluate(ctx, g.subject_id, g.predicate, g.object_value, texts, away, cards);
     if (verdict.decided || verdict.supporting < 2) continue;
     // Already accepted from what counts; a further reading that does not count leaves nothing to do.
     if (verdict.path && !verdict.counting.some((c) => c.status === 'suggested')) continue;

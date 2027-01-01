@@ -243,7 +243,7 @@ async function shrink(steps: Step[], first: { at: number; broken: string }) {
 
 function seeds(): number[] {
   const s = process.env.AGREEMENT_FUZZ_SEEDS;
-  if (!s) return [1, 2];
+  if (!s) return [1, 2, 3, 4];
   return s.split(',').flatMap((part) => {
     const [a, b] = part.split('-').map(Number);
     return b ? Array.from({ length: b - a! + 1 }, (_, i) => a! + i) : [a!];
