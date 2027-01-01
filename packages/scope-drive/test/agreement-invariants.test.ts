@@ -110,10 +110,21 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
     const r = rng(step.seed);
     const pick = <T>(xs: T[]): T | undefined => xs.length ? xs[Math.floor(r() * xs.length)] : undefined;
     const current = claims().filter((c) => c.live && c.head);
-    switch (step.op) {
+    // Some reading steps follow the state instead, so the rare chains get reached: an automatic
+    // acceptance taken back, the taken-back reading edited, the entity behind it merged away.
+    let op: Op = step.op;
+    if (op === 'read') {
+      const x = r();
+      // Taken back only once four readings carry it, so one edited away still leaves enough to matter.
+      const agreed = current.filter((c) => c.decided_by === 'auto:agreed');
+      if (x < 0.15 && agreed.some((c) => agreed.filter((d) => d.subject_id === c.subject_id && d.object_value === c.object_value).length >= 4)) op = 'notAutomatic';
+      else if (x < 0.3 && current.some((c) => c.decided_by?.startsWith('reopened:'))) op = r() < 0.5 ? 'source' : 'change';
+      else if (x < 0.4 && blocked.size) op = 'merge';
+    }
+    switch (op) {
       case 'read': case 'copy': {
-        const from = step.op === 'copy' ? pick(docs) : undefined;
-        if (step.op === 'copy' && !from) return;
+        const from = op === 'copy' ? pick(docs) : undefined;
+        if (op === 'copy' && !from) return;
         const name = from?.name ?? (r() < 0.9 ? NAMES[0]! : NAMES[1]!), value = from?.value ?? (r() < 0.9 ? VALUES[0]! : VALUES[1]!);
         const date = from ? from.date : r() < 0.15 ? null : DATES[n % 5]!;
         const text = from ? texts.get(from.versionId)! : `Letter ${++n} from ${name}. Phone: ${value}. Thank you.`;
@@ -134,14 +145,14 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
       }
       case 'trash': case 'restore': {
         const d = pick(docs);
-        if (d) await w.human.invoke(step.op === 'trash' ? 'drive/trash-file' : 'drive/restore-file', { fileId: d.id });
+        if (d) await w.human.invoke(op === 'trash' ? 'drive/trash-file' : 'drive/restore-file', { fileId: d.id });
         return;
       }
       case 'accept': case 'reject': {
         const c = pick(current.filter((c) => c.status === 'suggested'));
         if (!c) return;
-        await w.human.invoke('drive/decide-graph-claims', { fileId: c.file_id, claimIds: [c.id], decision: step.op });
-        if (step.op === 'reject') blocked.set(`${c.subject_id}|${c.object_value}`, '');
+        await w.human.invoke('drive/decide-graph-claims', { fileId: c.file_id, claimIds: [c.id], decision: op });
+        if (op === 'reject') blocked.set(`${c.subject_id}|${c.object_value}`, '');
         return;
       }
       case 'add': {
@@ -152,24 +163,27 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
         return { kind: 'edit', fileId: d.id, groupId: out.undoId };
       }
       case 'change': case 'false': case 'source': {
-        const c = pick(current.filter((c) => c.status === 'accepted' || c.status === 'suggested'));
+        // Half the time a reading a person took back, when there is one: its mark must outlive the edit.
+        const open = current.filter((c) => c.status === 'accepted' || c.status === 'suggested');
+        const marked = open.filter((c) => c.decided_by?.startsWith('reopened:'));
+        const c = marked.length && r() < 0.5 ? pick(marked) : pick(open);
         const expected = c && await token(c);
         if (!c || !expected) return;
-        const edit = step.op === 'change'
+        const edit = op === 'change'
           ? { action: 'change', versionId: c.version_id, claimId: c.id, expected, fact: { subject: { kind: 'existing', id: c.subject_id }, predicate: 'telephone',
             object: { kind: 'value', value: r() < 0.5 ? c.object_value : pick(VALUES)! }, validTime: pick(DATES)! } }
-          : { action: step.op, claimId: c.id, expected };
+          : { action: op, claimId: c.id, expected };
         const out = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: c.file_id, edit });
         const fact = `${c.subject_id}|${c.object_value}`;
-        if (step.op === 'false') blocked.set(fact, out.undoId);
-        return { kind: 'edit', fileId: c.file_id, groupId: out.undoId, ...(step.op === 'false' ? { blocks: fact } : {}) };
+        if (op === 'false') blocked.set(fact, out.undoId);
+        return { kind: 'edit', fileId: c.file_id, groupId: out.undoId, ...(op === 'false' ? { blocks: fact } : {}) };
       }
       case 'confirm': case 'notAutomatic': {
         const c = pick(current.filter((c) => c.decided_by === 'auto:agreed'));
         const expected = c && await token(c);
         if (!c || !expected) return;
-        await w.human.invoke('drive/correct-graph-fact', { fileId: c.file_id, edit: { action: step.op === 'confirm' ? 'confirmAutomatic' : 'notAutomatic', claimId: c.id, expected } });
-        if (step.op === 'notAutomatic') blocked.set(`${c.subject_id}|${c.object_value}`, '');
+        await w.human.invoke('drive/correct-graph-fact', { fileId: c.file_id, edit: { action: op === 'confirm' ? 'confirmAutomatic' : 'notAutomatic', claimId: c.id, expected } });
+        if (op === 'notAutomatic') blocked.set(`${c.subject_id}|${c.object_value}`, '');
         return;
       }
       case 'remove': {
@@ -182,8 +196,10 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
       case 'merge': {
         const ids = entities();
         if (ids.length < 2) return;
-        const keep = pick(ids)!;
-        await w.human.invoke('drive/merge-graph-entities', { entityId: keep, mergeIds: [pick(ids.filter((i) => i !== keep))!] });
+        // Half the time the entity behind a fact a person took back goes into another: the mark must follow.
+        const held = [...blocked.keys()].map((f) => canonical(f.split('|')[0]!)).filter((id) => ids.includes(id));
+        const away = held.length && r() < 0.5 ? pick(held)! : pick(ids)!;
+        await w.human.invoke('drive/merge-graph-entities', { entityId: pick(ids.filter((i) => i !== away))!, mergeIds: [away] });
         return;
       }
       case 'on': await on(w); return;

@@ -309,6 +309,20 @@ describe('shown and undone', () => {
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
   });
 
+  it('made a suggestion again, the marked reading removed, then whom it is about merged: never accepted automatically again', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc(); await w.doc();
+    await w.doc({ name: 'Calm Harbour Inn', value: '+34 699 000 111' });
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'notAutomatic', claimId: claim.id, expected: claim.editToken } });
+    const marked = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: marked.id, expected: marked.editToken } });
+    const id = (name: string) => (w.db().prepare('SELECT id FROM graph_entities WHERE name = ?').get(name) as { id: string }).id;
+    await w.human.invoke('drive/merge-graph-entities', { entityId: id('Calm Harbour Inn'), mergeIds: [id('Bright Tiles Ltd')] });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
   it('made a suggestion again, reading the same version again adds no second suggestion', async () => {
     const w = await world();
     await on(w);

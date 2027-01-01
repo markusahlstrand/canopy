@@ -181,13 +181,14 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   if (rows.some((r) => r.status === 'rejected')) misses.add('rejected');
   if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
   // The mark survives an edit of the marked reading (removed, or changed to something else): the
-  // edit's receipt still holds it until that edit is undone.
+  // edit's receipt still holds it until that edit is undone. Whom it is about is the claim's own
+  // subject, which follows a merge; the receipt's is left as it was.
   else if (ctx.sql.query(
     `SELECT 1 FROM graph_claims c JOIN graph_edits e ON e.file_id = c.file_id AND e.claim_id = c.id
       WHERE c.subject_type = 'entity' AND c.subject_id = ? AND c.predicate = ? AND e.undone_at IS NULL
         AND json_extract(e.before_json, '$.decided_by') LIKE 'reopened:%'
-        AND json_extract(e.before_json, '$.subject_id') = ? AND json_extract(e.before_json, '$.object_value') = ? LIMIT 1`,
-    [subjectId, predicate, subjectId, value]).length) misses.add('reopened');
+        AND json_extract(e.before_json, '$.object_value') = ? LIMIT 1`,
+    [subjectId, predicate, value]).length) misses.add('reopened');
 
   const current = rows.filter((r) => r.file_state === 'live' && r.version_id === r.head &&
     (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)))
