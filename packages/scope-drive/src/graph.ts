@@ -763,13 +763,16 @@ async function undoEdit(ctx: OperationContext, fileId: string, group: string, ea
 
 /**
  * After a decision's receipt is undone: the copies it accepted are no longer separately undoable, and
- * an entity only that decision made real is a suggestion again.
+ * an entity only that decision made real is a suggestion again. A value it replaced keeps the match
+ * receipt an earlier decision gave it: only rows that were waiting before this one are closed.
  */
 function undoDecision(ctx: OperationContext, group: string) {
-  const ids = ctx.sql.query<{ claim_id: string }>("SELECT claim_id FROM graph_edits WHERE group_id=? AND action='decide'", [group]).map(r => r.claim_id);
+  const rows = ctx.sql.query<{ claim_id: string; waited: number }>(
+    "SELECT claim_id, json_extract(before_json, '$.status') = 'suggested' AS waited FROM graph_edits WHERE group_id=? AND action='decide'", [group]);
+  const ids = rows.map(r => r.claim_id);
   if (!ids.length) return;
   ctx.sql.exec("UPDATE graph_edits SET undone_at=?, undone_by=? WHERE action='match' AND undone_at IS NULL AND claim_id IN (SELECT value FROM json_each(?))",
-    [ctx.now(), ctx.principal, JSON.stringify(ids)]);
+    [ctx.now(), ctx.principal, JSON.stringify(rows.filter(r => r.waited).map(r => r.claim_id))]);
   const entities = new Set<string>();
   for (const id of ids) {
     const c = claimById(ctx, id);
@@ -1047,7 +1050,8 @@ async function hiddenAliases(ctx: OperationContext, readable: (id: string) => Pr
  * journaled one by one like an automatic match, so each can be undone. Same bounds and per-file
  * guards as the exact sweep. Unassigned context only, as at ingest.
  */
-async function sweepSame(ctx: OperationContext, anchor: ClaimRow, readable: (id: string) => Promise<boolean>, now: string) {
+async function sweepSame(ctx: OperationContext, anchor: ClaimRow, readable: (id: string) => Promise<boolean>, now: string,
+  capture?: (before: ClaimRow & { meaning: null }) => void) {
   if (anchor.subject_type !== 'entity' || !allowsAliases(anchor.predicate) || employerId(ctx, anchor)) return;
   const row = claimById(ctx, anchor.id);
   if (row?.status !== 'accepted') return;
@@ -1074,6 +1078,7 @@ async function sweepSame(ctx: OperationContext, anchor: ClaimRow, readable: (id:
       continue;
     }
     journal(ctx, 'match', new Map([[c.id, { ...c, meaning: null }]]));
+    capture?.({ ...c, meaning: null });
   }
 }
 
@@ -1834,7 +1839,9 @@ export const graphHandlers = {
     }
     checkTitles();
     if (kept.size) journal(ctx, 'same', kept, undoId);
-    if (decision === 'accept' && changed) await settleIdentifiers(ctx, selection.values(), readable);
+    // What it takes from other holders of an identifier goes on the receipt too, as it was.
+    if (decision === 'accept' && changed) await settleIdentifiers(ctx, selection.values(), readable,
+      (id) => { if (receipt && !receipt.has(id)) receipt.set(id, withMeaning(ctx, claimById(ctx, id)!)); });
     if (decision !== 'reject' && changed) {
       // A repeated source may already be waiting when the decision arrives.
       // Keep the same bounded batch and per-file guards as automatic matches.
@@ -1877,7 +1884,7 @@ export const graphHandlers = {
         journal(ctx, 'match', new Map([[c.id, before]]));
         receipt?.set(c.id, before);
       }
-      if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now);
+      if (!earlier) for (const anchor of anchors) await sweepSame(ctx, anchor, readable, now, (before) => receipt?.set(before.id, before));
     }
     if (decision === 'earlier' && selection.size) journal(ctx, decision, selection);
     const undone = receipt?.size ? journal(ctx, 'decide', receipt) : kept.size ? undoId : undefined;

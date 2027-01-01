@@ -100,3 +100,54 @@ test('waiting facts by person or company: tick, accept the ticked, one undo', as
   await expect(page.getByRole('status').filter({ hasText: 'Accepted 1.' })).toBeVisible();
   expect(decisions.find((d) => d.claimIds.includes(marta[2]!.id))).toMatchObject({ decision: 'accept', replaceCurrent: true });
 });
+
+test('each card keeps its own choice, a value in many documents is decided in batches, and search says it covers one page', async ({ page }) => {
+  const oak = { id: 'oak', name: 'Quiet Oak Studio', type: 'Organization', status: 'suggested' };
+  const many = Array.from({ length: 130 }, (_, i) => claim(org, 'telephone', 'telephone', '+34 600 999 000', 10 + i));
+  const cards = [
+    ...many,
+    claim(org, 'address', 'text', '12 Mill Lane, Lowtown', 1), claim(org, 'address', 'text', '4 Harbour Road, Hightown', 2),
+    claim(oak, 'address', 'text', '7 Quay Street, Porttown', 3), claim(oak, 'address', 'text', '8 Dock Lane, Porttown', 4),
+  ];
+  const decisions: { fileId: string; claimIds: string[]; sourceFiles: string[]; expected: string[]; decision: string }[] = [];
+  await page.route('**/api/me', (r) => r.fulfill({ json: { principal: 'ada', user: { name: 'Ada Green' } } }));
+  await page.route('**/api/sites', (r) => r.fulfill({ json: [{ name: 'Home', slug: 'home', icon: 'home' }] }));
+  await page.route('**/api/reads', (r) => {
+    const answers = r.request().postDataJSON().reads.map(({ id, operation }: { id: string; operation: string }) => {
+      if (operation === 'drive/entity-review') {
+        const of = (e: { id: string }) => cards.filter((c) => c.subject.entity.id === e.id);
+        return { id, result: { total: 14, entities: [org, oak].map((e) => ({ id: e.id, documents: new Set(of(e).map((c) => c.fileId)).size, claims: of(e) })) } };
+      }
+      if (operation === 'drive/graph-suggestions') return { id, result: { claims: cards } };
+      if (operation === 'drive/graph-entities') return { id, result: { entities: [], canMerge: false } };
+      return { id, result: {} };
+    });
+    return r.fulfill({ json: { answers } });
+  });
+  await page.route('**/api/files/*/graph/decisions', (r) => {
+    decisions.push({ ...r.request().postDataJSON(), fileId: new URL(r.request().url()).pathname.split('/')[3]! });
+    return r.fulfill({ json: { changed: 1, claims: [], undoId: 'undo-' + decisions.length } });
+  });
+
+  await page.goto('/memory/review?by=entity');
+  const card = (name: string) => page.getByRole('article', { name });
+  const pick = (name: string, value: string) => card(name).getByRole('listitem').filter({ hasText: value }).locator('input');
+  await pick('Bright Tiles Ltd', '12 Mill Lane').check();
+  await pick('Quiet Oak Studio', '7 Quay Street').check();
+  await expect(pick('Bright Tiles Ltd', '12 Mill Lane')).toBeChecked();
+  await expect(pick('Quiet Oak Studio', '7 Quay Street')).toBeChecked();
+
+  // Rejected in batches of 100, each from its own first file; accepted with one call of 100.
+  await card('Bright Tiles Ltd').getByRole('listitem').filter({ hasText: '+34 600 999 000' }).getByRole('button', { name: 'Reject' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Rejected 1.' })).toBeVisible();
+  expect(decisions.map((d) => [d.decision, d.claimIds.length, d.expected.length, d.sourceFiles.length, d.fileId === d.sourceFiles[0]])).toEqual([
+    ['reject', 100, 100, 100, true], ['reject', 30, 30, 30, true]]);
+  decisions.length = 0;
+  await card('Bright Tiles Ltd').getByRole('button', { name: 'Accept 2 ticked' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Accepted 2.' })).toBeVisible();
+  expect(decisions.map((d) => d.claimIds.length).sort((a, b) => a - b)).toEqual([1, 100]);
+
+  await page.getByRole('searchbox', { name: 'Search Memory' }).fill('Nowhere Bakery');
+  await expect(page.getByText('Nothing on this page of Home matches.')).toBeVisible();
+  await expect(page.getByText('The search covers the 2 shown here of 14. Page on for the rest.')).toBeVisible();
+});

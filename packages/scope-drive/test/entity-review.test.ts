@@ -145,4 +145,45 @@ describe('one undo for a whole decision', () => {
     // The copy's own receipt went with it.
     expect((w.db().prepare("SELECT COUNT(*) AS n FROM graph_edits WHERE action = 'match' AND undone_at IS NULL").get() as { n: number }).n).toBe(0);
   });
+
+  it('an identifier it took from another holder', async () => {
+    const w = await world();
+    // Two family members one document each gives the same number: two people, until one holds it.
+    const a = await w.doc([{ name: 'Wren Finch', type: 'Person', predicate: 'vatID', value: 'ESB12345674' }]);
+    await w.doc([{ name: 'Remy Finch', type: 'Person', predicate: 'vatID', value: 'ESB12345674' }]);
+    const [c] = await w.claimsOf(a, 'vatID');
+    const r = await w.human.invoke<{ undoId?: string }>('drive/decide-graph-claims', { fileId: a.id, claimIds: [c!.id], decision: 'accept' });
+    expect(w.status('vatID')).toEqual(['accepted', 'superseded']);
+    await w.undo(a.id, r.undoId!);
+    expect(w.status('vatID')).toEqual(['suggested', 'suggested']);
+  });
+
+  it('a wording that counts as the same, accepted with it', async () => {
+    const w = await world();
+    const a = await w.doc([{ name: 'Marta Lind', type: 'Person', predicate: 'jobTitle', value: 'Administrador Único' }]);
+    await w.doc([{ name: 'Marta Lind', type: 'Person', predicate: 'jobTitle', value: 'ADMINISTRADOR UNICO' }]);
+    const [c] = await w.claimsOf(a, 'jobTitle');
+    const r = await w.human.invoke<{ undoId?: string }>('drive/decide-graph-claims', { fileId: a.id, claimIds: [c!.id], decision: 'accept' });
+    expect(w.status('jobTitle')).toEqual(['accepted', 'accepted']);
+    await w.undo(a.id, r.undoId!);
+    expect(w.status('jobTitle')).toEqual(['suggested', 'suggested']);
+  });
+
+  it('leaves a replaced value the undo its own copies had', async () => {
+    const w = await world();
+    const first = await w.doc([{ name: 'Bright Tiles Ltd', predicate: 'address', value: '12 Mill Lane, Lowtown' }]);
+    const copy = await w.doc([{ name: 'Bright Tiles Ltd', predicate: 'address', value: '12 Mill Lane, Lowtown' }]);
+    const [old] = await w.claimsOf(first, 'address');
+    await w.human.invoke('drive/decide-graph-claims', { fileId: first.id, claimIds: [old!.id], decision: 'accept' });
+    const [copied] = await w.claimsOf(copy, 'address');
+    const open = () => (w.db().prepare("SELECT COUNT(*) AS n FROM graph_edits WHERE action = 'match' AND undone_at IS NULL AND claim_id = ?").get(copied!.id) as { n: number }).n;
+    expect(open()).toBe(1);
+    const next = await w.doc([{ name: 'Bright Tiles Ltd', predicate: 'address', value: '4 Harbour Road, Hightown' }]);
+    const [b] = await w.claimsOf(next, 'address');
+    const r = await w.human.invoke<{ undoId?: string }>('drive/decide-graph-claims', { fileId: next.id, claimIds: [b!.id], decision: 'accept', replaceCurrent: true, expected: [b!.reviewToken!] });
+    expect(w.status('address')).toEqual(['superseded', 'superseded', 'accepted']);
+    await w.undo(next.id, r.undoId!);
+    expect(w.status('address')).toEqual(['accepted', 'accepted', 'suggested']);
+    expect(open()).toBe(1);
+  });
 });

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   predicateById,
   reviewGroups,
@@ -48,12 +48,29 @@ function rowsOf(claims: GraphClaim[]): Row[] {
     .sort((a, b) => a.first.predicate.localeCompare(b.first.predicate) || b.documents - a.documents);
 }
 
+/**
+ * A decision takes at most 100 claims. An accept sends the first 100, and the server accepts the
+ * further copies of the value itself (a second call would carry stale tokens); a reject sends all.
+ */
+const MAX_CLAIMS = 100;
+function batches(selection: NonNullable<ReturnType<typeof reviewSelection>>, decision: 'accept' | 'reject') {
+  const out: (typeof selection)[] = [];
+  for (let i = 0; i < selection.claimIds.length; i += MAX_CLAIMS) {
+    const part = (list: string[]) => list.slice(i, i + MAX_CLAIMS);
+    out.push({ fileId: selection.sourceFiles[i]!, claimIds: part(selection.claimIds), sourceFiles: part(selection.sourceFiles), expected: part(selection.expected) });
+    if (decision === 'accept') break;
+  }
+  return out;
+}
+
 type Receipt = { fileId: string; undoId: string };
 type Outcome = { who: string; done: number; failed: { what: string; reason: string }[]; receipts: Receipt[]; verb: string };
 type Shared = { busy: boolean; setBusy: (b: boolean) => void; report: (o: Outcome | null) => void };
 
 function Card({ space, claims, documents, shared }: { space: Space; claims: GraphClaim[]; documents: number; shared: Shared }) {
   const rows = rowsOf(claims);
+  // One radio group per field on this card only.
+  const card = useId();
   const entity = claims[0]!.subject.kind === 'entity' ? claims[0]!.subject.entity : null;
   const blocked = (r: Row) => !reviewSelection(r.claims) || !!r.first.identifier || !!r.first.replacementUnavailable;
   const [ticked, setTicked] = useState(() => new Set(rows.filter((r) => !r.why).map((r) => r.key)));
@@ -78,11 +95,13 @@ function Card({ space, claims, documents, shared }: { space: Space; claims: Grap
       const selection = reviewSelection(r.claims);
       if (!selection) continue;
       try {
-        const answer = await space.client(crypto.randomUUID()).decideGraphClaims({
-          ...selection, decision, ...(decision === 'accept' && r.first.replaces.length ? { replaceCurrent: true } : {}),
-        });
+        for (const part of batches(selection, decision)) {
+          const answer = await space.client(crypto.randomUUID()).decideGraphClaims({
+            ...part, decision, ...(decision === 'accept' && r.first.replaces.length ? { replaceCurrent: true } : {}),
+          });
+          if (answer.undoId) result.receipts.push({ fileId: part.fileId, undoId: answer.undoId });
+        }
         result.done++;
-        if (answer.undoId) result.receipts.push({ fileId: selection.fileId, undoId: answer.undoId });
       } catch (e) {
         result.failed.push({ what: what(r), reason: e instanceof ApiError || e instanceof Error ? e.message : 'Not saved' });
       }
@@ -108,7 +127,7 @@ function Card({ space, claims, documents, shared }: { space: Space; claims: Grap
             <label>
               <input
                 type={r.choice ? 'radio' : 'checkbox'}
-                name={r.choice ? r.first.subject.kind + r.first.predicate : undefined}
+                name={r.choice ? card + r.first.predicate : undefined}
                 checked={ticked.has(r.key)}
                 disabled={busy || blocked(r)}
                 onChange={(e) => toggle(r, e.currentTarget.checked)}
@@ -201,7 +220,12 @@ function SpaceCards({ space, query }: { space: Space; query: string }) {
       <ReadError name="Review" space={space} error={result?.error} />
       {outcome && <Outcome outcome={outcome} busy={busy} undo={() => void undo(outcome)} />}
       {!data && !result?.error && <Loading as="rows" rows={3} />}
-      {data && !shown.length && <Empty>No waiting facts in {space.site.name}{query ? ' match' : ''}.</Empty>}
+      {data && !shown.length && (
+        <Empty>{query && data.total > PAGE ? `Nothing on this page of ${space.site.name} matches.` : `No waiting facts in ${space.site.name}${query ? ' match' : ''}.`}</Empty>
+      )}
+      {data && query && data.total > PAGE && (
+        <small className="muted">The search covers the {data.entities.length} shown here of {data.total}. Page on for the rest.</small>
+      )}
       {shown.map((e) => (
         <Card key={e.id} space={space} claims={e.claims} documents={e.documents} shared={{ busy, setBusy, report }} />
       ))}
