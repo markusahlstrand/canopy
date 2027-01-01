@@ -879,7 +879,8 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
    *   row when someone last put every automatic acceptance back (each batch moves it); a claim whose
    *   last step here is not newer is never made an automatic acceptance again by an undo or hand-back.
    * - `graph_agreement_log`: every automatic acceptance, withdrawal and confirmation by a person, by
-   *   claim; `run_id` groups one pass (a document read, a batch of turning it on). No value is copied
+   *   claim, and every reading returned to a suggestion because the person's acceptance it took as its
+   *   own is gone (`released`); `run_id` groups one pass (a document read, a batch of turning it on). No value is copied
    *   here: the claim holds it, and goes with its file.
    * - The partial index finds the facts accepted this way without reading every claim.
    */
@@ -891,7 +892,7 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
   );
   CREATE TABLE graph_agreement_log (
     run_id TEXT NOT NULL, claim_id TEXT NOT NULL,
-    action TEXT NOT NULL CHECK (action IN ('accepted', 'withdrawn', 'confirmed')),
+    action TEXT NOT NULL CHECK (action IN ('accepted', 'withdrawn', 'confirmed', 'released')),
     actor TEXT NOT NULL, at TEXT NOT NULL
   );
   CREATE INDEX graph_agreement_log_claim ON graph_agreement_log (claim_id);

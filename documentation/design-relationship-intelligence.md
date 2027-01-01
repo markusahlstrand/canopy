@@ -141,7 +141,9 @@ once" ignores it), shown as "Accepted automatically from N documents" (N the rea
 told to the assistant with its own status. One click ("Make it a suggestion again") reopens it and
 it is never accepted automatically again. It goes back to a suggestion on its own when its evidence
 goes (file trashed, new version without it, contradiction, too few documents left); a person's
-acceptance turns it into theirs. Turning the rule on applies it to waiting suggestions in batches of
+acceptance turns it into theirs. A reading that took a person's acceptance as its own
+(`auto:corroborates`) is a suggestion again, for the rule to judge, once no person's acceptance of
+that value is left (undoing that is undoing this too). Turning the rule on applies it to waiting suggestions in batches of
 100, logged in `graph_agreement_log`; the preview counts exactly what that does.
 
 ## Ontology: adopt, don't invent

@@ -11,16 +11,21 @@
  *     is undone;
  * (d) after a put-back, nothing older returns as automatic while off: (b) with the put-back resetting it;
  * (e) a reading the rule handed to a person's acceptance is shown so only while one exists;
- * (f) do + undo with nothing in between gives the claims as they were.
+ * (f) do + undo with nothing in between gives the claims as they were;
+ * (g) while on, a reading that took a person's acceptance as its own (`auto:corroborates`) is so only
+ *     while a person's acceptance of that value exists (live, current readings of entities not removed).
  *
  * A fixed seed runs in the normal suite. Longer, locally:
  *   AGREEMENT_FUZZ_SEEDS=1-40 AGREEMENT_FUZZ_STEPS=40 npx vitest run test/agreement-invariants.test.ts
  * A failure prints the shortest sequence it found, with the seed of each step.
  */
 import { describe, expect, it } from 'vitest';
+import { isSubstratError, StoreError } from '@substrat-run/contracts';
 import { on, world, type Doc } from './agreement-world.js';
 
 type World = Awaited<ReturnType<typeof world>>;
+// What the operations refuse: a stale token, an entity merged or removed meanwhile, an input not allowed here.
+const REFUSALS = new Set(['conflict', 'not_found', 'validation_failed']);
 const NAMES = ['Bright Tiles Ltd', 'Calm Harbour Inn'];
 const VALUES = ['+34 600 111 222', '+34 699 000 111'];
 const DATES = ['2023-01-01', '2023-02-01', '2023-03-01', '2023-04-01', '2023-05-01', null];
@@ -101,6 +106,12 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
     for (const c of all.filter((c) => c.decided_by === 'auto:matched' && c.last === 'confirmed')) {
       if (!all.some((p) => p.status === 'accepted' && p.subject_id === c.subject_id && p.object_value === c.object_value && p.decided_by && !p.decided_by.startsWith('auto:')))
         return `(e) ${c.id} is shown as a person's, with no person's acceptance`;
+    }
+    // A removed entity's readings, and a trashed or earlier version's, are out of Memory until they are back, and that settles them.
+    const removed = new Set((w.db().prepare('SELECT entity_id FROM graph_removals').all() as { entity_id: string }[]).map((r) => r.entity_id));
+    if (enabled()) for (const c of all.filter((c) => c.status === 'accepted' && c.decided_by === 'auto:corroborates' && c.live && c.head && !removed.has(c.subject_id))) {
+      if (!all.some((p) => p.status === 'accepted' && p.subject_id === c.subject_id && p.object_value === c.object_value && p.decided_by && !p.decided_by.startsWith('auto:')))
+        return `(g) ${c.id} keeps a person's acceptance that is gone`;
     }
     for (const c of auto) ever.add(c.id);
     return null;
@@ -227,8 +238,10 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
     const wasOn = enabled(), before = snapshot();
     let made: Undo | undefined;
     try { made = await act(step); } catch (e) {
-      // Refused: nothing changed. AGREEMENT_FUZZ_DEBUG=1 shows which.
-      if (process.env.AGREEMENT_FUZZ_DEBUG) console.log(`refused ${step.op}: ${(e as Error).message.slice(0, 120)}`);
+      // Refused, as an operation refuses what it may not do: nothing changed. Anything else is a failure
+      // (a broken operation must not quietly remove the work). AGREEMENT_FUZZ_DEBUG=1 shows which.
+      if (!isSubstratError(e) || e instanceof StoreError || !REFUSALS.has(e.code)) throw e;
+      if (process.env.AGREEMENT_FUZZ_DEBUG) console.log(`refused ${e.code} ${step.op}: ${e.message.slice(0, 120)}`);
     }
     if (process.env.AGREEMENT_FUZZ_DEBUG) console.log(`${at} ${step.op} on=${enabled()} auto=${claims().filter((c) => c.decided_by === 'auto:agreed').length} claims=${claims().length} entities=${entities().length} ${claims().map((c) => c.status[0] + (c.decided_by ?? '-').slice(0, 6)).join(',')}`);
     const broken = check(wasOn);

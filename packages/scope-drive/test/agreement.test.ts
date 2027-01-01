@@ -174,6 +174,37 @@ describe('the rule', () => {
     expect((await w.preview()).nearMisses.byReason).toEqual([{ reason: 'otherSubject', count: 2 }]);
   });
 
+  it('another contact card giving the phone, then deleted: accepted again', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc();
+    const card = await w.human.invoke<{ id: string }>('drive/create-contact', { kind: 'org', organization: 'Calm Harbour Hotel', phones: [{ number: '+34 600 111 222' }] });
+    expect(w.statuses()).not.toContain('accepted');
+    await w.human.invoke('drive/delete-contact', { contactId: card.id });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+  });
+
+  it('a contact card that gave the phone from the start, changed to another number: accepted', async () => {
+    const w = await world();
+    await on(w);
+    const card = await w.human.invoke<{ id: string; revision: number }>('drive/create-contact', { kind: 'org', organization: 'Calm Harbour Hotel', phones: [{ number: '+34 600 111 222' }] });
+    for (let i = 0; i < 3; i++) await w.doc();
+    expect(w.statuses()).not.toContain('accepted');
+    await w.human.invoke('drive/update-contact', { contactId: card.id, revision: card.revision, phones: [{ number: '+34 699 000 111' }] });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+  });
+
+  it('a folder moved out of a restricted one: what its documents give counts, and is accepted', async () => {
+    const w = await world();
+    await on(w);
+    w.db().prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(w.vault.id);
+    const inner = await w.human.invoke<{ id: string }>('drive/create-folder', { parentId: w.vault.id, name: 'Letters' });
+    for (let i = 0; i < 3; i++) await w.doc({}, { folderId: inner.id });
+    expect(w.statuses()).not.toContain('accepted');
+    await w.human.invoke('drive/move-folder', { folderId: inner.id, parentId: ROOT_FOLDER_ID });
+    expect(w.statuses()).toEqual(Array(3).fill('accepted'));
+  });
+
   it('never accepts while whom it is about is open', async () => {
     const w = await world();
     await on(w);
@@ -323,6 +354,21 @@ describe('shown and undone', () => {
     expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
   });
 
+  it('made a suggestion again, the marked reading removed, its document then in a restricted folder: the open documents decide', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc({}, { folderId: w.vault.id }); await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'notAutomatic', claimId: claim.id, expected: claim.editToken } });
+    const marked = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: marked.id, expected: marked.editToken } });
+    expect((await w.preview()).nearMisses.byReason.map((r) => r.reason)).toContain('reopened');
+    w.db().prepare('UPDATE drive_folders SET restricted = 1 WHERE id = ?').run(w.vault.id);
+    const seen = await w.preview();
+    expect(seen.nearMisses.byReason.map((r) => r.reason)).not.toContain('reopened');
+    expect(seen.wouldAccept.total).toBe(1);
+  });
+
   it('made a suggestion again, reading the same version again adds no second suggestion', async () => {
     const w = await world();
     await on(w);
@@ -395,9 +441,59 @@ describe('shown and undone', () => {
     const subject = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
     const changed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'change', versionId: first.versionId, claimId: claim.id,
       expected: claim.editToken, fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: '2020-05-05' } } });
-    await w.doc();
+    const fourth = await w.doc();
     await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
-    expect(w.claims().slice(0, 3).map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
+    // The fourth, read while the person's acceptance stood, inherited it; now the rule carries it like the rest.
+    expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(4).fill('auto:agreed'));
+    expect((await w.fileGraph(fourth.id)).find((c) => c.predicate === 'telephone')).toMatchObject({ status: 'accepted', decidedBy: 'auto:agreed' });
+    await w.human.invoke('drive/set-agreement', { enabled: false, revert: true });
+    expect(w.claims().filter((c) => c.status === 'accepted')).toEqual([]);
+  });
+
+  it('a reading that took a person\'s acceptance, that acceptance taken out of its document with the rule off, then turned on: a suggestion again', async () => {
+    const w = await world();
+    const first = await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/decide-graph-claims', { fileId: first.id, claimIds: [claim.id], decision: 'accept' });
+    const second = await w.doc();
+    expect((await w.fileGraph(second.id)).find((c) => c.predicate === 'telephone')).toMatchObject({ status: 'accepted' });
+    const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: again.id, expected: again.editToken } });
+    await on(w);
+    expect((await w.fileGraph(second.id)).find((c) => c.predicate === 'telephone')).toMatchObject({ status: 'suggested' });
+  });
+
+  it('a person changing the reading another one took its acceptance from, undone at once: that one has it again', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/decide-graph-claims', { fileId: first.id, claimIds: [claim.id], decision: 'accept' });
+    await w.doc();
+    const before = w.claims().map((c) => [c.id, c.status, c.decided_by]);
+    expect(before.map((c) => c[2])).toContain('auto:corroborates');
+    const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const subject = again.subject.kind === 'entity' ? again.subject.entity.id : '';
+    const changed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'change', versionId: first.versionId, claimId: again.id,
+      expected: again.editToken, fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: '+34 699 000 111' }, validTime: '2021-01-01' } } });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:corroborates');
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
+    expect(w.claims().map((c) => [c.id, c.status, c.decided_by])).toEqual(before);
+  });
+
+  it('a person changing one reading with the rule off, a document read meanwhile, undone: that reading is a suggestion again', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    await w.human.invoke('drive/set-agreement', { enabled: false });
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const subject = claim.subject.kind === 'entity' ? claim.subject.entity.id : '';
+    const changed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'change', versionId: first.versionId, claimId: claim.id,
+      expected: claim.editToken, fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: PHONE }, validTime: '2020-05-05' } } });
+    const fourth = await w.doc();
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: changed.undoId } });
+    expect((await w.fileGraph(fourth.id)).find((c) => c.predicate === 'telephone')).toMatchObject({ status: 'suggested' });
+    expect(w.claims().filter((c) => c.status === 'accepted').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
   it('confirmed, put back, the confirmed reading removed and that undone: as before, and put back still', async () => {

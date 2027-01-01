@@ -15,7 +15,7 @@ import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
-import { agreementHandlers, settleAgreements, type SettleScope } from './agreement.js';
+import { agreementHandlers, contactReach, settleAgreements, type SettleScope } from './agreement.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { contactHandlers } from './contacts.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -2163,7 +2163,7 @@ const operations = {
 /**
  * A fact accepted because documents agree holds only while they do (`agreement.ts`). After each
  * operation that can add, take away or contradict that evidence, the facts it may touch are settled
- * again: those a file states, or (`all`) every one accepted that way. A connected source's own
+ * again: those a file states, those a contact's card touches (`card`), or (`all`) every one accepted that way. A connected source's own
  * changes land one item at a time (`land-source-change`), and a change asked of it ends when the
  * connector says so (`source-write-journal`): those settle only the files they changed (`changed`).
  */
@@ -2202,6 +2202,8 @@ const byFile: Scope = (input) => ({ files: [input.fileId!, ...(input.sourceFiles
 // The entities and what they state, before and after: a removal, its undo, or a merge.
 const byEntity: Scope = (input) => ({ entities: [input.entityId!, ...(input.mergeIds ?? [])] });
 const everything: Scope = () => 'all';
+// A contact's card, before and after: its phones and websites, its name and that name's namesakes (`contactReach`).
+const byCard = 'card' as const;
 // A correction, or moving identifiers between files and to another entity. An undo also settles every
 // file and subject its journal group names, before and after: the claim it takes back may be the only
 // one that named them in the file it is undone from.
@@ -2218,20 +2220,27 @@ const byEdit = ((input: { fileId: string; edit: { action: string; sources?: { fi
     entities: [...(input.edit.destination ? [input.edit.destination] : []), ...some(undone.flatMap((r) => [r.subject, r.object]))],
   };
 }) as unknown as Scope;
-const settles: [keyof typeof operations, Scope | typeof changed][] = [
+const settles: [keyof typeof operations, Scope | typeof changed | typeof byCard][] = [
   ['drive/record-graph-suggestions', byFile], ['drive/decide-graph-claims', byFile], ['drive/correct-graph-fact', byEdit],
   ['drive/merge-graph-entities', byEntity], ['drive/remove-graph-entity', byEntity],
   ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
   ['drive/record-version', byFile], ['drive/restore-version', byFile],
-  ['drive/move-folder', everything], ['drive/delete-folder', everything],
+  ['drive/move-folder', byFolder], ['drive/delete-folder', everything],
   ['drive/restrict-folder', byFolder], ['drive/settle-folder-refresh', everything],
   ['drive/land-source-change', changed], ['drive/source-write-journal', changed],
-  ['drive/create-contact', everything], ['drive/update-contact', everything], ['drive/delete-contact', everything],
+  ['drive/create-contact', byCard], ['drive/update-contact', byCard], ['drive/delete-contact', byCard],
 ];
 for (const [name, scope] of settles) {
   const run = operations[name] as unknown as (ctx: OperationContext, input: never) => Promise<unknown>;
   (operations as Record<string, unknown>)[name] = async (ctx: OperationContext, input: never) => {
     if (scope === changed) return settleChanged(ctx, (watched) => run(watched, input));
+    if (scope === byCard) {
+      const id = (input as { contactId?: string }).contactId, before = contactReach(ctx, id);
+      const out = await run(ctx, input);
+      const after = contactReach(ctx, id ?? (out as { id: string }).id);
+      await settleAgreements(ctx, { entities: [...before.entities, ...after.entities], values: [...before.values, ...after.values] });
+      return out;
+    }
     const out = await run(ctx, input);
     // Logged under the decision's undo id, so its undo gives back what this withdrew.
     await settleAgreements(ctx, scope(input, ctx), (out as { undoId?: string } | undefined)?.undoId);
