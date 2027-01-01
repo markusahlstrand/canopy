@@ -498,6 +498,27 @@ describe('shown and undone', () => {
     expect(w.claims().map((c) => [c.id, c.status, c.decided_by])).toEqual(before);
   });
 
+  it('a log step after a put-back is newer than it, even when an undo took the newest step away', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/decide-graph-claims', { fileId: first.id, claimIds: [claim.id], decision: 'accept' });
+    await w.doc();
+    const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const removed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: again.id, expected: again.editToken } });
+    await w.human.invoke('drive/set-agreement', { enabled: false, revert: true });
+    const cutoff = (w.db().prepare('SELECT reverted_through AS n FROM graph_agreement_settings').get() as { n: number }).n;
+    expect(cutoff).toBeGreaterThan(0);
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: removed.undoId } });
+    const before = (w.db().prepare('SELECT COUNT(*) AS n FROM graph_agreement_log').get() as { n: number }).n;
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc({ name: 'Calm Harbour Inn', value: '+34 699 000 111' });
+    const fresh = w.db().prepare('SELECT rowid AS n FROM graph_agreement_log ORDER BY rowid').all().slice(before) as { n: number }[];
+    expect(fresh.length).toBeGreaterThan(0);
+    expect(Math.min(...fresh.map((r) => r.n))).toBeGreaterThan(cutoff);
+  });
+
   it('a person changing one reading with the rule off, a document read meanwhile, undone: that reading is a suggestion again', async () => {
     const w = await world();
     await on(w);
