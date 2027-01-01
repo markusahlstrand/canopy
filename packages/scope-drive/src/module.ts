@@ -2226,7 +2226,8 @@ const settles: [keyof typeof operations, Scope | typeof changed | typeof byCard]
   ['drive/trash-file', byFile], ['drive/restore-file', byFile], ['drive/move-file', byFile],
   ['drive/record-version', byFile], ['drive/restore-version', byFile],
   ['drive/move-folder', byFolder], ['drive/delete-folder', everything],
-  ['drive/restrict-folder', byFolder], ['drive/settle-folder-refresh', everything],
+  // Recording how a folder check went (`settle-folder-refresh`) changes no evidence: what the check landed settled file by file.
+  ['drive/restrict-folder', byFolder],
   ['drive/land-source-change', changed], ['drive/source-write-journal', changed],
   ['drive/create-contact', byCard], ['drive/update-contact', byCard], ['drive/delete-contact', byCard],
 ];

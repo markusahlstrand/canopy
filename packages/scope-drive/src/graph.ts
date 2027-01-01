@@ -360,6 +360,13 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
   const heads = new Map<string, string>();
   const writable = new Map<string, boolean>();
   const hiddenBy = new Map<string, Set<string>>();
+  // Every reading of one automatic fact gets the same answer: worked out once per fact for this call.
+  const agreements = new Map<string, ReturnType<typeof agreementOf>>();
+  const agreement = (row: ClaimRow) => {
+    const key = JSON.stringify([row.subject_id, row.predicate, row.object_value]);
+    if (!agreements.has(key)) agreements.set(key, agreementOf(ctx, row, readable));
+    return agreements.get(key)!;
+  };
   let changesMemory: boolean | undefined;
   const out: GraphClaim[] = [];
   for (const row of rows) {
@@ -441,7 +448,7 @@ async function viewClaims(ctx: OperationContext, rows: readonly ClaimRow[], mode
       ...(match === 'visible' ? { matchesCurrent: true } : {}),
       ...(match === 'unavailable' || visible.length < prior.length ? { replacementUnavailable: true } : {}),
       ...(mode === 'queue' ? { canWrite: writable.get(row.file_id)! } : {}),
-      ...(row.status === 'accepted' && row.decided_by === AUTO_AGREED ? { agreement: await agreementOf(ctx, row, readable) } : {}),
+      ...(row.status === 'accepted' && row.decided_by === AUTO_AGREED ? { agreement: await agreement(row) } : {}),
       ...(((mode === 'review' || mode === 'queue') && (row.status === 'suggested' || row.status === 'accepted')) ||
         (mode === 'profile' && editable && row.status === 'accepted' && addressGroup?.canManage)
         ? { reviewToken: await reviewToken(ctx, row, prior) } : {}),
