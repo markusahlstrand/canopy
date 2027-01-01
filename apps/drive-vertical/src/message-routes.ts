@@ -7,6 +7,7 @@ import { FEED_MESSAGES_PROVIDER } from '@canopy/connector-feed';
 import { GITHUB_MESSAGES_PROVIDER } from '@canopy/connector-github-messages';
 import { SLACK_MESSAGES_PROVIDER } from '@canopy/connector-slack-messages';
 import { background, mountConnects, relayed, type SourceRelay } from './connect-routes.js';
+import { inboxAccess, type InboxAccessLevel } from './inbox-assistants.js';
 import { heldOf, statusOf, type GithubAccountStatus, type GithubHeld } from './github-accounts.js';
 
 /** A person's inbox: the scope their GitHub and Slack conversations land in. `scope` is null while it is still being made. */
@@ -57,6 +58,8 @@ export function mountMessages<E extends Env>(
     inbox: (c: Context<E>) => Promise<InboxAccess | null>;
     /** Ask for the caller's inbox to be made; the worker refuses whoever may not create a space. */
     createInbox: (c: Context<E>) => Promise<{ slug: string }>;
+    /** What the caller lets assistants do in their inbox. The worker keeps a token from these routes (`keepFromTokens`). */
+    assistants: { read: (c: Context<E>) => Promise<InboxAccessLevel>; write: (c: Context<E>, access: InboxAccessLevel) => Promise<void> };
     /** The time, in ms, a connect's read window counts back from. */
     now: () => number;
   },
@@ -82,6 +85,15 @@ export function mountMessages<E extends Env>(
     // again only when the last one failed, so one still under way is not asked for twice.
     const made = await deps.createInbox(c);
     return c.json({ inbox: { slug: made.slug, ready: false } }, 202);
+  });
+
+  /** How the person's assistants reach the inbox. Theirs to choose before there is one, too. */
+  app.get('/api/messages/assistants', async (c) => c.json({ access: await deps.assistants.read(c) }));
+  app.put('/api/messages/assistants', async (c) => {
+    const input = z.object({ access: inboxAccess }).safeParse(await c.req.json().catch(() => null));
+    if (!input.success) throw new HTTPException(400, { message: 'Choose off, read, or read and act.' });
+    await deps.assistants.write(c, input.data.access);
+    return c.json({ access: input.data.access });
   });
 
   mountConnects(app, '/api/messages', ready, {

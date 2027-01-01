@@ -134,7 +134,7 @@ async function world() {
     scopeAs: (principal, scope) => host.getScope(principalId.parse(principal), t, scopeId.parse(scope)),
     uploadsAs: targetAs,
     saveUploadLink: async (link) => createUploadLink(links, { ...link, now: clock() }),
-    saveUploadFolderLink: async (link) => createUploadFolderLink(links, { ...link, now: clock() }),
+    inboxAccess: async () => null, inboxOf: async () => null, saveUploadFolderLink: async (link) => createUploadFolderLink(links, { ...link, now: clock() }),
   };
 
   const app = new Hono();

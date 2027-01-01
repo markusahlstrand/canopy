@@ -33,6 +33,7 @@ import { mountSorting } from './sorting-routes.js';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_BACKFILL_JOB, flowBackfillJob, FLOW_RUN_JOB, flowRunJob, type AutomationDeps, type Bytes } from './automation.js';
 import { mountFlows, type FlowAccess } from './flow-routes.js';
 import { mountTasks, refused } from './task-routes.js';
+import { keepFromTokens, readInboxAccess, writeInboxAccess, type InboxAccessLevel } from './inbox-assistants.js';
 import { calledByAssistant } from './assistant-caller.js';
 import { assistantAccess, mountAssistantMcp } from './assistant-mcp.js';
 import * as flowDirectory from './flow-directory.js';
@@ -205,6 +206,19 @@ export class IdentityDO extends PlatformIdentityDO {
       if (await this.resolveSiteScope(slug) === scope) return true;
     }
     return false;
+  }
+  /** What this login lets its assistants do in its inbox (`inbox-assistants.ts`). */
+  async inboxAssistants(subject: string): Promise<InboxAccessLevel> {
+    return readInboxAccess(this.ctx.storage.sql, subject);
+  }
+  async setInboxAssistants(subject: string, access: InboxAccessLevel): Promise<void> {
+    writeInboxAccess(this.ctx.storage.sql, subject, access);
+  }
+  /** The same for a scope: closed in anyone else's inbox, and null where it is no inbox at all. */
+  async inboxAssistantsIn(scope: string, subject: string): Promise<InboxAccessLevel | null> {
+    const mine = await this.inboxOf(subject);
+    if (mine && await this.resolveSiteScope(mine) === scope) return readInboxAccess(this.ctx.storage.sql, subject);
+    return await this.isInbox(scope) ? 'off' : null;
   }
   /** The spaces, without anyone's inbox: the switcher, the assistant and every cross-space list read this. */
   override async listSites() {
@@ -672,6 +686,9 @@ type SiteRegistry = {
   forgetInbox(subject: string, slug: string): Promise<void>;
   inboxOf(subject: string): Promise<string | null>;
   isInbox(scope: string): Promise<boolean>;
+  inboxAssistants(subject: string): Promise<InboxAccessLevel>;
+  setInboxAssistants(subject: string, access: InboxAccessLevel): Promise<void>;
+  inboxAssistantsIn(scope: string, subject: string): Promise<InboxAccessLevel | null>;
   createAppPassword(id: string, subject: string, name: string, tokenHash: string): Promise<AppPassword | { error: 'limit' }>;
   listAppPasswords(subject: string): Promise<AppPassword[]>;
   revokeAppPassword(subject: string, id: string): Promise<boolean>;
@@ -791,12 +808,16 @@ app.use('*', invocationLog<Env>({
   allowUnsigned: (env) => env.ALLOW_DEV_NODE === 'true',
 }));
 app.use('/api/*', async (c, next) => {
-  const jsonMutation = ['POST','PUT','PATCH'].includes(c.req.method) && /^\/api\/(sites|space-settings|plugins(?:\/[^/]+(?:\/kinds)?)?|viewers|plugin-import\/(?:github|npm)|invites|source|accept-invite|claim-owner|app-passwords|assistant|flows(?:\/preview|\/[^/]+\/run)?|flow-deliveries\/decide|label|members\/[^/]+)$/.test(c.req.path);
+  const jsonMutation = ['POST','PUT','PATCH'].includes(c.req.method) && /^\/api\/(sites|space-settings|plugins(?:\/[^/]+(?:\/kinds)?)?|viewers|plugin-import\/(?:github|npm)|invites|source|accept-invite|claim-owner|app-passwords|assistant|messages\/assistants|flows(?:\/preview|\/[^/]+\/run)?|flow-deliveries\/decide|label|members\/[^/]+)$/.test(c.req.path);
   if (jsonMutation && c.req.header('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/json') throw new HTTPException(415, {message:'Use application/json for this request.'});
   const origin = c.req.header('origin');
   if (jsonMutation && origin && origin !== new URL(c.req.url).origin) throw new HTTPException(403, {message:'Cross-origin mutations are not allowed.'});
   await next();
 });
+app.use('/api/*', keepFromTokens<{ Bindings: Env }>({
+  byToken: (c) => assistantAsks(c.env, c.req.raw),
+  intoInbox: async (c) => { const node = await nodeFor(c.req.raw, c.env); return identityDo(c.env, node).isInbox(node.scopeId); },
+}));
 
 /**
  * The platform's side of the contract: provision, configure, reconcile, export,
@@ -1214,6 +1235,10 @@ mountMessages(app, {
       throw error;
     }
     return { slug };
+  },
+  assistants: {
+    read: async (c) => { const { base, sub } = await subjectOf(c.req.raw, c.env); return identityDo(c.env, base).inboxAssistants(sub); },
+    write: async (c, access) => { const { base, sub } = await subjectOf(c.req.raw, c.env); await identityDo(c.env, base).setInboxAssistants(sub, access); },
   },
   now: () => Date.now(),
 });
@@ -2086,6 +2111,12 @@ mountAssistantMcp<{ Bindings: Env }>(app, driveOperations, async (c, headers) =>
     },
     saveUploadLink: (link) => directory.createUploadLink(link),
     saveUploadFolderLink: (link) => directory.createUploadFolderLink(link),
+    inboxAccess: (scope, login) => directory.inboxAssistantsIn(scope, login),
+    inboxOf: async (login) => {
+      const slug = await directory.inboxOf(login);
+      // Claimed and not made yet, it is no inbox an assistant could open.
+      return slug && await directory.resolveSiteScope(slug) ? { slug, access: await directory.inboxAssistants(login) } : null;
+    },
   }, sub, (method, path, body) => {
     // The caller's bearer and the router's assertion, never the cookie (`bearerOnly`), as JSON.
     const forwarded = new Headers(headers);

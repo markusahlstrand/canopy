@@ -54,7 +54,7 @@ async function world(dir: string) {
     listSites: async () => [{ slug: 'home', name: 'Home', scopeId: s }], resolveSiteScope: async (slug) => (slug === 'home' ? s : null),
     principalIn: async (_s, sub) => (sub === 'ada' ? ada : null), settings: async () => null, scopeAs: async () => scope,
     uploadsAs: async () => { throw new Error('unexpected upload'); },
-    saveUploadLink: async () => ({ error: 'limit' }), saveUploadFolderLink: async () => ({ error: 'limit' }),
+    saveUploadLink: async () => ({ error: 'limit' }), inboxAccess: async () => null, inboxOf: async () => null, saveUploadFolderLink: async () => ({ error: 'limit' }),
   };
   mountAssistantMcp(app, driveOperations, async (_c, headers) => ({
     access: assistantAccess(directory, (await subjectOf(headers))!.sub, async () => new Response('{}')),
