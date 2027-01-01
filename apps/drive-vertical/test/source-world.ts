@@ -18,6 +18,7 @@ import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '@canopy/
 import { ROLES } from '@canopy/scope-drive/provision';
 import { legacyFlowDefinition, legacyToGraph, type FlowDelivery } from '@canopy/scope-drive/spec/model';
 import { ACCESS, BUCKET, ENDPOINT, FakeS3, SECRET } from '../../../packages/connectors/s3/test/fake-s3';
+import { platformState } from '../../../packages/connectors/s3/test/platform';
 import { AUTOMATION_JOB, automationJob, DISPATCH_INSTANCE, FLOW_RUN_JOB, flowRunJob, type AutomationDeps } from '../src/automation';
 import { connectors } from '../src/connectors';
 import * as directory from '../src/flow-directory';
@@ -68,18 +69,14 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
     stored((await mine.upload({ entity: { entityType: 'file', entityId: fileId }, filename: name, contentType: mime, visibility: 'internal', body })).id);
 
   // ── the bucket, and the platform's side of it ──
-  const s3 = new FakeS3(), conn = connectionId.parse(ulid()), state = new Map<string, unknown>();
+  const s3 = new FakeS3(), conn = connectionId.parse(ulid()), { rows: state, state: kept, call } = platformState();
   let delivering: string | null = null;
   const def = connectors.definition('canopy.s3')!;
   const ctx = {
     connection: { id: conn, tenantId: t, provider: 'canopy.s3', vertical: 'drive', externalAccountRef: BUCKET, expiresAt: null },
     secret: { bucket: BUCKET, accessKeyId: ACCESS, secretAccessKey: SECRET, region: 'auto', endpoint: ENDPOINT },
     fetch: s3.fetch,
-    state: {
-      get: async (key: string) => structuredClone(state.get(key)),
-      put: async (key: string, value: unknown) => { if (value === null) state.delete(key); else state.set(key, structuredClone(value)); },
-      list: async (prefix = '') => [...state].filter(([key]) => key.startsWith(prefix)).map(([key, value]) => ({ key, value: structuredClone(value) })),
-    },
+    state: kept,
     scope: { tenantId: t, scopeId: s, operation: 'drive/land-source-change', options: {} as Record<string, unknown> },
     land: (input: unknown) => asConnection.invoke('drive/land-source-change', input),
     invoke: (operation: string, input?: unknown) => asConnection.invoke(operation, input),
@@ -95,11 +92,6 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
       },
     },
   } as unknown as ScopedConnectionContext;
-  /** One platform call: its state writes stay only if it succeeds. */
-  const call = async <T>(fn: () => Promise<T>) => {
-    const before = structuredClone(state);
-    try { return await fn(); } catch (e) { state.clear(); for (const [k, v] of before) state.set(k, v); throw e; }
-  };
   const sweep = async () => { for (let i = 0; i < 30; i++) if (!((await call(async () => def.sweep!(ctx))) as { more?: boolean } | undefined)?.more) return; throw new Error('the sweep never ended'); };
   const requests = async () => (await host.admin.queryScope(staff, t, s, { sql: "SELECT id, entity_id, payload FROM _substrat_outbox WHERE type = 's3.files-requested' ORDER BY id" })).rows
     .map(([id, entityId, payload]) => domainEvent.parse({ id, type: 's3.files-requested', schemaVersion: 1, occurredAt: new Date(clock.now).toISOString(), tenantId: t, scopeId: s, actor: me, entity: { entityType: 'file', entityId }, piiClass: 'none', payload: JSON.parse(String(payload)) }));
@@ -226,6 +218,6 @@ export async function world(kind: Kind, options: { folder?: string; backup?: str
   /** Read the space's own database, for what no operation shows. */
   const rows = <T>(sql: string, values: string[] = []) => (host as unknown as { scopeDbFor(t: string, s: string): DatabaseSync }).scopeDbFor(t, s)
     .prepare(sql).all(...values) as T[];
-  return { raw, rows, restrict, forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, asks, count, person, dispatch, target, store, between };
+  return { raw, rows, state, restrict, forgetOwners, scope, s3, ctx, conn, clock, connect, upload, save, dav, flowCopy, list, send, versions, text, folderAt, downloads, puts, sweep, deliver, settle, requests, asks, count, person, dispatch, target, store, between };
 }
 
