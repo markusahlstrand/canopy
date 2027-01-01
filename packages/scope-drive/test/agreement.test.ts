@@ -360,6 +360,17 @@ describe('shown and undone', () => {
     expect(w.claims().filter((c) => c.name === 'Bright Tiles Ltd').map((c) => c.decided_by)).toEqual(Array(3).fill('auto:agreed'));
   });
 
+  it('turned off with every automatic acceptance put back between a correction and its undo, the undo gives none back', async () => {
+    const w = await world();
+    await on(w);
+    const first = await w.doc(); await w.doc(); await w.doc();
+    const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const removed = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'source', claimId: claim.id, expected: claim.editToken } });
+    await w.human.invoke('drive/set-agreement', { enabled: false, revert: true });
+    await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'undo', groupId: removed.undoId } });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
   it.each([['on', false], ['turned off, keeping what it accepted', true]])('removing whom it is about, undone, leaves it accepted automatically as before (%s)', async (_, off) => {
     const w = await world();
     await on(w);

@@ -209,6 +209,13 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
  * keeps what it accepted. The settle after the undo then checks each one against the rule again.
  */
 export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
+  // A claim the undo itself put back as the rule's, when everything was put back as suggestions since
+  // (`revertAll` logged a withdrawal after its last acceptance), stays a suggestion.
+  for (const r of ctx.sql.query<{ claim_id: string }>(
+    `SELECT e.claim_id FROM graph_edits e JOIN graph_claims c ON c.id = e.claim_id
+      WHERE e.group_id = ? AND c.status = 'accepted' AND c.decided_by = ?
+        AND (SELECT l.action FROM graph_agreement_log l WHERE l.claim_id = c.id ORDER BY l.rowid DESC LIMIT 1) = 'withdrawn'`, [undoId, AUTO_AGREED]))
+    ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.claim_id]);
   const rows = ctx.sql.query<{ claim_id: string }>(
     `SELECT l.claim_id FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
       WHERE l.run_id = ? AND l.action = 'withdrawn' AND c.status = 'suggested' AND c.decided_by IS NULL
@@ -362,6 +369,16 @@ export async function applyWaiting(ctx: OperationContext, readable: Readable, wr
 /** Put automatic acceptances back as suggestions, up to `limit` facts per call. Answers how many facts. */
 export function revertAll(ctx: OperationContext, limit = AGREEMENT_BATCH) {
   const run = ulid();
+  // "All suggestions again" covers what an undo could still give back (`restoreWithdrawn`): what the
+  // settle after an edit withdrew, and a claim the rule had accepted that an edit's receipt holds. A
+  // withdrawal step logged now, after theirs, tells the undo to leave each a suggestion.
+  ctx.sql.exec(`INSERT INTO graph_agreement_log (run_id, claim_id, action, actor, at)
+    SELECT ?, c.id, 'withdrawn', ?, ? FROM graph_claims c WHERE NOT (c.status = 'accepted' AND c.decided_by = '${AUTO_AGREED}')
+      AND NOT EXISTS (SELECT 1 FROM graph_agreement_log l WHERE l.claim_id = c.id AND l.run_id = ?)
+      AND ((c.status = 'suggested' AND c.decided_by IS NULL
+          AND (SELECT l.action FROM graph_agreement_log l WHERE l.claim_id = c.id ORDER BY l.rowid DESC LIMIT 1) = 'withdrawn')
+        OR EXISTS (SELECT 1 FROM graph_edits e WHERE e.claim_id = c.id AND e.undone_at IS NULL
+          AND json_extract(e.before_json, '$.decided_by') = '${AUTO_AGREED}'))`, [run, ctx.principal, ctx.now(), run]);
   const facts = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
     `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE status = 'accepted' AND decided_by = ?
       ORDER BY subject_id, predicate, object_value LIMIT ?`, [AUTO_AGREED, limit + 1]);
