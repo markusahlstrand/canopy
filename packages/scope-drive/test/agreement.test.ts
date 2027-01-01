@@ -173,6 +173,15 @@ describe('the rule', () => {
     expect(w.statuses()).not.toContain('accepted');
   });
 
+  it.each([['on', false], ['turned off, keeping what it accepted', true]])('a new copy of a document that counts never takes its acceptance away (%s)', async (_, off) => {
+    const w = await world();
+    await on(w);
+    await w.doc({ date: '2023-01-01' }); await w.doc({ date: '2023-02-01' }); await w.doc({ date: '2023-03-01' });
+    if (off) await w.human.invoke('drive/set-agreement', { enabled: false });
+    await w.doc({ date: '2023-01-01' }, { text: `Letter number 1 from Bright Tiles Ltd. Phone: ${PHONE}. Thank you.` });
+    expect(w.claims().map((c) => [c.status, c.decided_by])).toEqual([...Array(3).fill(['accepted', 'auto:agreed']), ['suggested', null]]);
+  });
+
   it('needs 0.90 confidence and a quote that is in the text, in each document that counts', async () => {
     const w = await world();
     await on(w);

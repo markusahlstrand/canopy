@@ -167,7 +167,10 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
   if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
 
   const current = rows.filter((r) => r.file_state === 'live' && r.version_id === r.head &&
-    (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)));
+    (r.status === 'suggested' || (r.status === 'accepted' && r.decided_by === AUTO_AGREED)))
+    // Of copies with the same text, one already accepted this way (handed back included) counts: a new
+    // copy never takes the acceptance from it, which with the rule off would leave neither accepted.
+    .sort((a, b) => Number(b.decided_by === AUTO_AGREED) - Number(a.decided_by === AUTO_AGREED));
   verdict.supporting = new Set(current.map((r) => r.file_id)).size;
   const counting: ClaimRow[] = [];
   const seen = new Set<string>();
