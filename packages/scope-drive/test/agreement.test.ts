@@ -323,7 +323,10 @@ describe('shown and undone', () => {
     await on(w);
     const first = await w.doc(); await w.doc(); await w.doc();
     const claim = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
+    const entity = () => (w.db().prepare("SELECT status FROM graph_entities WHERE name = 'Bright Tiles Ltd'").get() as { status: string }).status;
+    expect(entity()).toBe('suggested');
     await w.human.invoke('drive/correct-graph-fact', { fileId: first.id, edit: { action: 'confirmAutomatic', claimId: claim.id, expected: claim.editToken } });
+    expect(entity()).toBe('accepted');
     expect(w.statuses()).toEqual(Array(3).fill('accepted'));
     expect(w.claims().map((c) => c.decided_by)).toEqual([expect.not.stringContaining(':'), 'auto:matched', 'auto:matched']);
     const again = (await w.fileGraph(first.id)).find((c) => c.predicate === 'telephone')!;
@@ -341,10 +344,11 @@ describe('shown and undone', () => {
     expect(w.statuses()).toEqual(Array(3).fill('suggested'));
   });
 
-  it('a person adding the same fact, undone, leaves it accepted automatically as before', async () => {
+  it.each([['on', false], ['turned off, keeping what it accepted', true]])('a person adding the same fact, undone, leaves it accepted automatically as before (%s)', async (_, off) => {
     const w = await world();
     await on(w);
     await w.doc(); await w.doc(); await w.doc();
+    if (off) await w.human.invoke('drive/set-agreement', { enabled: false });
     const other = await w.doc({ name: 'Calm Harbour Inn', value: '+34 699 000 111' });
     const subject = (w.db().prepare("SELECT id FROM graph_entities WHERE name = 'Bright Tiles Ltd'").get() as { id: string }).id;
     const added = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: other.id, edit: { action: 'add', versionId: other.versionId,
