@@ -161,14 +161,17 @@ function cardValues(json: string): { predicate: string; value: string }[] {
 
 /**
  * What a contact's card can change for the rule (`SettleScope`): the facts with its phones and websites,
- * whoever they are said of, and those of its entity and that name's namesakes. Read before and after a
- * change to the card, so a value or name it no longer has is looked at again too.
+ * whoever they are said of, and those of its entity and the namesakes of every name it has had. Read
+ * before and after a change to the card, so a value or name it no longer has is looked at again too.
  */
 export function contactReach(ctx: OperationContext, id: string | undefined): { entities: string[]; values: { predicate: string; value: string }[] } {
   if (!id) return { entities: [], values: [] };
   const card = ctx.sql.query<{ card: string }>('SELECT card FROM drive_contacts WHERE id = ?', [id])[0]?.card;
+  // Under its name and every name it had: a rename keeps the old one as an alias merged into it (\`holdEntity\`),
+  // so a namesake it no longer blocks is reached however the entity was found.
   const namesakes = ctx.sql.query<{ id: string }>(
-    'SELECT e2.id FROM graph_entities e1 JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key WHERE e1.id = ?', [id]);
+    `SELECT e2.id FROM (SELECT ? AS id UNION SELECT id FROM graph_entities WHERE merged_into = ?) k
+      CROSS JOIN graph_entities e1 ON e1.id = k.id CROSS JOIN graph_entities e2 ON e2.type = e1.type AND e2.name_key = e1.name_key`, [id, id]);
   return { entities: [id, ...namesakes.map((r) => r.id)], values: card ? cardValues(card) : [] };
 }
 

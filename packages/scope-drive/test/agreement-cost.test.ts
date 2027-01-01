@@ -219,9 +219,9 @@ describe.skipIf(!!table || MAIN)('the cost of a path grows no faster than its re
     seenSql.clear();
     capture = true;
     try { await paths(SMALL, true); await paths(SMALL, false); } finally { capture = false; }
-    const RULE = /graph_agreement|WITH named\(id\)|auto:agreed|auto:corroborates|json_each\(\?\) p|released/;
+    const RULE = /graph_agreement|WITH named\(id\)|auto:agreed|auto:corroborates|json_each\(\?\) p|released|drive_folders m|merged_into = \?\) k/;
     // A scan of a table (not of what the query itself worked out, nor of the list it was given).
-    const BAD = /^SCAN (?!.*VIRTUAL TABLE)(?!(n|x|v|named|touched|valued)\b)(?!\w+ USING (COVERING )?INDEX graph_claims_agreed$)|\((subject_type|status|state)=\?\)$/;
+    const BAD = /^SCAN (?!.*VIRTUAL TABLE)(?!(n|x|v|k|named|touched|valued|CONSTANT ROW)\b)(?!\w+ USING (COVERING )?INDEX graph_claims_agreed$)|\((subject_type|status|state)=\?\)$/;
     const found: string[] = [];
     for (const [sql, db] of seenSql) {
       if (!RULE.test(sql) || !/^\s*(SELECT|WITH|UPDATE|DELETE)/i.test(sql)) continue;
