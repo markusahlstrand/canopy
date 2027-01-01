@@ -1642,6 +1642,17 @@ export const graphHandlers = {
         ctx.sql.exec('UPDATE graph_claims SET decided_by=?, decided_at=? WHERE id=?', [ctx.principal, ctx.now(), row.id]);
         // As any fact a person accepts about it, it makes the entity real.
         if (row.subject_type === 'entity') ctx.sql.exec("UPDATE graph_entities SET status = 'accepted' WHERE id = ? AND status = 'suggested'", [row.subject_id]);
+        // And, as an accept from the review queue, other waiting readings of the same value become its
+        // sources: same bound and per-file guards, each undoable on its own.
+        const now = ctx.now();
+        for (const c of ctx.sql.query<ClaimRow>(`SELECT c.* FROM graph_claims c JOIN drive_files f ON f.id = c.file_id AND f.current_version_id = c.version_id
+            WHERE c.subject_type = ? AND c.subject_id = ? AND c.predicate = ? AND c.object_entity_id IS ? AND c.object_value IS ?
+              AND c.status = 'suggested' AND f.state = 'live' AND ${retained('c.')} LIMIT 100`,
+          [row.subject_type, row.subject_id, row.predicate, row.object_entity_id, row.object_value])) {
+          if (c.decided_by?.startsWith('reopened:') || !await readable(c.file_id) || !(await driveCheck(ctx, DRIVE_PERM.write, fileRef(c.file_id))).allowed) continue;
+          ctx.sql.exec("UPDATE graph_claims SET status='accepted', decided_by='auto:matched', decided_at=? WHERE id=?", [now, c.id]);
+          journal(ctx, 'match', new Map([[c.id, withMeaning(ctx, c)]]));
+        }
         return {};
       }
       if (edit.action === 'undoEarlier') {
