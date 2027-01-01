@@ -883,7 +883,9 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
    *   own is gone (`released`); `id` (the rowid) is never reused, so a step is always newer than
    *   `reverted_through` when made after it, even after an undo took the newest step away; `run_id` groups one pass (a document read, a batch of turning it on). No value is copied
    *   here: the claim holds it, and goes with its file.
-   * - The partial index finds the facts accepted this way without reading every claim.
+   * - The partial index finds the facts accepted this way without reading every claim; the log by run
+   *   serves an undo, and `graph_entities_merged` finds the names an entity had (what a contact change
+   *   settles), each without reading the whole table.
    */
   { version: '0047', sql: `CREATE TABLE graph_agreement_settings (
     id INTEGER PRIMARY KEY NOT NULL CHECK (id = 1),
@@ -899,5 +901,6 @@ ALTER TABLE drive_plugin_installs ADD COLUMN used_for_json TEXT NOT NULL DEFAULT
   );
   CREATE INDEX graph_agreement_log_claim ON graph_agreement_log (claim_id);
   CREATE INDEX graph_agreement_log_run ON graph_agreement_log (run_id);
+  CREATE INDEX graph_entities_merged ON graph_entities (merged_into) WHERE merged_into IS NOT NULL;
   CREATE INDEX graph_claims_agreed ON graph_claims (predicate, object_value) WHERE decided_by = 'auto:agreed';` },
 ];

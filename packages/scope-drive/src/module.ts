@@ -2169,9 +2169,13 @@ const operations = {
  */
 type Scope = (input: { fileId?: string; sourceFiles?: string[]; entityId?: string; mergeIds?: string[]; folderId?: string }, ctx: OperationContext) => SettleScope;
 // Every file in these folders and the folders below them.
+// By index only: each folder itself, and those below it as the range of paths that start with its own and
+// a slash ('0' sorts right after '/'); then their files by folder. Never every file of the space.
 const filesWithin = (ctx: OperationContext, folders: string[]) => folders.length ? ctx.sql.query<{ id: string }>(
-  `SELECT f.id FROM drive_files f JOIN drive_folders d ON d.id = f.folder_id JOIN drive_folders m ON m.id IN (SELECT value FROM json_each(?))
-    WHERE d.id = m.id OR substr(d.path, 1, length(m.path) + 1) = m.path || '/'`, [JSON.stringify(folders)]).map((r) => r.id) : [];
+  `SELECT f.id FROM json_each(?) j CROSS JOIN drive_files f ON f.folder_id = j.value
+    UNION SELECT f.id FROM json_each(?) j CROSS JOIN drive_folders m ON m.id = j.value
+      CROSS JOIN drive_folders d ON d.path >= m.path || '/' AND d.path < m.path || '0' CROSS JOIN drive_files f ON f.folder_id = d.id`,
+  [JSON.stringify(folders), JSON.stringify(folders)]).map((r) => r.id) : [];
 // Who may read a folder's files decides whether they count.
 const byFolder: Scope = (input, ctx) => ({ files: filesWithin(ctx, [input.folderId!]) });
 /**

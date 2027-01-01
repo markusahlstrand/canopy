@@ -194,6 +194,22 @@ describe('the rule', () => {
     expect(w.statuses()).toEqual(Array(3).fill('accepted'));
   });
 
+  it('a contact made of an entity under another name: the namesake its old name blocked is accepted', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc({ name: 'Calm Harbour Inn', value: '+34 699 000 111' });
+    const other = await w.doc({ name: 'Quiet Oak Studio', value: '+46 70 123 45 67' });
+    const id = (await w.fileGraph(other.id)).find((c) => c.predicate === 'telephone')!.subject;
+    const entityId = id.kind === 'entity' ? id.entity.id : '';
+    // Under the same name as the inn, it makes whom the inn's phone is about unclear.
+    const card = await w.human.invoke<{ id: string }>('drive/create-contact', { kind: 'org', organization: 'Calm Harbour Inn', entityId });
+    await w.human.invoke('drive/delete-contact', { contactId: card.id });
+    expect(w.statuses().filter((s) => s === 'accepted')).toEqual([]);
+    // Made a contact again under its own name, by id: the inn is clear again.
+    await w.human.invoke('drive/create-contact', { kind: 'org', organization: 'Quiet Oak Studio', entityId });
+    expect(w.claims().filter((c) => c.name === 'Calm Harbour Inn').map((c) => c.status)).toEqual(Array(3).fill('accepted'));
+  });
+
   it('a folder moved out of a restricted one: what its documents give counts, and is accepted', async () => {
     const w = await world();
     await on(w);
