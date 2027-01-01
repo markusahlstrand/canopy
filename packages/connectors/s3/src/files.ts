@@ -111,9 +111,17 @@ const ITEM = 's3:item:';
  * An item whose key does not fit in a state key: the SHA-256 of the key, with the key itself in the row
  * ({@link LongRow}). Never under {@link ITEM}: a version from before this would read the digest as an
  * object's key, find no such object, and land the item's delete.
+ *
+ * Such a version does not see these rows, so going back to one is safe only while every one of them has
+ * `entry.itemId` equal to `key`. One that differs is an item moved here from another key. Once the moves
+ * journal has dropped it, the older version gives the next object at that other key the same id: the file
+ * goes back there and is written over, and going forward again does not mend it. Then fix forward instead.
  */
 const LONG_ITEM = 's3:long-item:';
-/** The characters the platform takes in a state key. One longer fails the whole call, after all of it has landed. */
+/**
+ * The longest state key made for a new item, in UTF-16 units. The platform takes 200 code points, and later
+ * 1,024 bytes: 200 units are within both. One it does not take fails the whole call, after all of it has landed.
+ */
 const STATE_KEY_MAX = 200;
 /** Durable (through the journal operation): new key → the item id it carries over. */
 export const MOVES = 's3:moves';
@@ -228,20 +236,32 @@ interface LongRow { key: string; entry: ItemEntry }
 const isLong = (key: string) => ITEM.length + key.length > STATE_KEY_MAX;
 const longKey = async (key: string) => `${LONG_ITEM}${await sha256Hex(key)}`;
 
-/** What is held at an object's key. Only these three know how an item is kept: no one else builds or reads its state key. */
+/**
+ * What is held at an object's key. Only these three know how an item is kept: no one else builds or reads its
+ * state key. A short row stays one however long its key is counted to be: the platform took it, and an older
+ * version may have written it beside a long one, which it then replaces. Only a key without one is judged.
+ */
 export async function getItem(io: Io, key: string): Promise<ItemEntry | undefined> {
-  if (!isLong(key)) return (await io.ctx.state.get(`${ITEM}${key}`)) as ItemEntry | undefined;
-  return ((await io.ctx.state.get(await longKey(key))) as LongRow | undefined)?.entry;
+  const short = (await io.ctx.state.get(`${ITEM}${key}`)) as ItemEntry | undefined;
+  return short || !isLong(key) ? short : ((await io.ctx.state.get(await longKey(key))) as LongRow | undefined)?.entry;
 }
 export async function putItem(io: Io, key: string, entry: ItemEntry | null): Promise<void> {
-  if (!isLong(key)) return io.ctx.state.put(`${ITEM}${key}`, entry);
-  return io.ctx.state.put(await longKey(key), entry && ({ key, entry } satisfies LongRow));
+  const { state } = io.ctx, short = `${ITEM}${key}`;
+  if (!isLong(key)) return state.put(short, entry);
+  const long = await longKey(key);
+  if (!(await state.get(short))) return state.put(long, entry && ({ key, entry } satisfies LongRow));
+  await state.put(short, entry);
+  if (await state.get(long)) await state.put(long, null);
 }
 /** Every held item whose key starts with `prefix`, however long its key or the prefix is. */
 export async function listItems(io: Io, prefix: string): Promise<{ key: string; entry: ItemEntry }[]> {
-  const short = (await io.ctx.state.list(`${ITEM}${prefix}`)).map((row) => ({ key: row.key.slice(ITEM.length), entry: row.value as ItemEntry }));
-  const long = (await io.ctx.state.list(LONG_ITEM)).map((row) => row.value as LongRow).filter((row) => row.key.startsWith(prefix));
-  return [...short, ...long];
+  const items = new Map<string, ItemEntry>();
+  for (const row of await io.ctx.state.list(`${ITEM}${prefix}`)) items.set(row.key.slice(ITEM.length), row.value as ItemEntry);
+  for (const row of await io.ctx.state.list(LONG_ITEM)) {
+    const { key, entry } = row.value as LongRow;
+    if (key.startsWith(prefix) && !items.has(key)) items.set(key, entry);
+  }
+  return [...items].map(([key, entry]) => ({ key, entry }));
 }
 
 export async function readJournal<T>(io: Io, key: string): Promise<T | undefined> {

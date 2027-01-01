@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { checkS3FoldersContext, S3_FILES_EVENT, S3_ITEMS_EVENT } from '../src/files.js';
 import { JOURNAL, world as bare } from './world.js';
 
-/** The platform takes 200 characters in a state key, and an item's short row spends 8 of them on `s3:item:`. */
+/** The longest key a new item gets a short row for: a state key takes 200 characters, and `s3:item:` is 8 of them. */
 const LENGTHS = [192, 193, 300, 1000];
 /** A file's key of exactly `n` characters, the long part in its folder or in its name. */
 const KEYS = {
@@ -13,12 +13,13 @@ const CASES = LENGTHS.flatMap((n) => (['folder', 'name'] as const).map((where) =
 const LONG = KEYS.folder(300), LONGER = KEYS.folder(1000, 'e');
 const dirOf = (key: string) => key.slice(0, key.lastIndexOf('/'));
 
-async function world(files: Record<string, string> = {}) {
+async function world(files: Record<string, string> = {}, prepare?: (w: ReturnType<typeof bare>) => void) {
   const w = bare();
   w.s3.realDates = true;
   for (const [key, content] of Object.entries(files)) w.s3.put(key, content);
   await w.bind('', ['']);
   await w.sweepAll();
+  prepare?.(w);
   w.later(5000);
   w.changes.length = 0;
   const ask = async (request: unknown) => {
@@ -91,7 +92,7 @@ it('keeps a short row under its own key to the last character, and a longer one 
   expect(rows.filter((key) => key.startsWith('s3:item:')).map((key) => key.slice(8)).sort()).toEqual(['Docs/', fits].sort());
 });
 
-it('counts and keeps a key with other letters than ASCII as it is', async () => {
+it('reads a key with other letters than ASCII as it is, on either side of the limit', async () => {
   const at = (n: number) => `Året/${'å'.repeat(n - 'Året/🌲.txt'.length)}🌲.txt`;
   const w = await world({ [at(192)]: 'fits', [at(193)]: 'over', [at(300)]: 'long' });
   expect(w.paths()).toEqual(['Året', at(192), at(193), at(300)].sort());
@@ -216,4 +217,119 @@ it('moves what is held to its new path when the space is bound to another folder
   expect(w.idAt(LONG.slice('Docs/'.length))).toBe(LONG);
   expect(w.idAt('c.txt')).toBe('Docs/c.txt');
   await w.quiet();
+});
+
+/**
+ * The platform counts a state key in code points, so a key of emoji over 192 UTF-16 units but within 192 code
+ * points has always had a short row. It is the item's only one, now and after an older version has been back.
+ */
+describe('a short row whose key counts as long', () => {
+  const tree = (n: number, rest = '') => `Docs/${'🌲'.repeat(n)}${rest}.txt`;
+  const KEY = tree(97), LAST = tree(183), PLAIN = 'Docs/plain.txt';
+  const longRows = (w: { state: Map<string, unknown> }) => [...w.state].filter(([key]) => key.startsWith('s3:long-item:'));
+  /** The rows as the version before this wrote them: the same entries, each under its object's own key. */
+  const asBefore = (w: { state: Map<string, unknown> }) => {
+    for (const [key, value] of longRows(w)) {
+      const row = value as { key: string; entry: unknown };
+      w.state.delete(key);
+      w.state.set(`s3:item:${row.key}`, row.entry);
+    }
+  };
+  const before = (files: Record<string, string>) => world(files, asBefore);
+  const shorts = (w: { itemRows: () => string[] }) => w.itemRows().map((key) => key.replace(/^s3:item:/, '')).sort();
+
+  it.each([['just counted as long', KEY], ['the longest the platform takes', LAST]])('stays the only one through a sync, an edit and a delete on the storage: %s', async (_what, key) => {
+    expect(8 + key.length).toBeGreaterThan(200);
+    expect(8 + [...key].length).toBeLessThanOrEqual(200);
+    const w = await before({ [key]: 'one', [PLAIN]: 'p' });
+    const size = () => JSON.stringify([...w.state]).length, was = size();
+    await w.sweepAll();
+    await w.sweepAll();
+    expect(w.changes).toEqual([]);
+    expect(size()).toBeLessThanOrEqual(was);
+    expect(shorts(w)).toEqual(['Docs/', PLAIN, key].sort());
+    w.s3.put(key, 'two');
+    await w.sweepAll();
+    expect(w.content(key)).toBe('two');
+    await w.quiet();
+    expect(shorts(w)).toEqual(['Docs/', PLAIN, key].sort());
+    w.s3.objects.delete(key);
+    await w.sweepAll();
+    expect(w.changes.filter((c) => c.change === 'delete')).toHaveLength(1);
+    await w.quiet();
+    expect(shorts(w)).toEqual(['Docs/', PLAIN]);
+  });
+
+  it.each([['a short key', 'Docs/b.txt'], ['another such key', tree(98)], ['a long key', KEYS.name(300)]])('leaves with the file when it moves to %s, before any sync, and a new object there is another file', async (_what, to) => {
+    const w = await before({ [KEY]: 'a' });
+    await w.move(KEY, to);
+    expect(w.itemRows()).not.toContain(`s3:item:${KEY}`);
+    w.s3.put(KEY, 'new');
+    w.later(60 * 60_000);
+    await w.sweepAll();
+    expect(w.idAt(to)).toBe(KEY);
+    expect([w.content(to), w.content(KEY)]).toEqual(['a', 'new']);
+    await w.quiet();
+    expect(w.itemRows()).toHaveLength(3);
+  });
+
+  it('goes when the file is deleted here, before any sync', async () => {
+    const w = await before({ [KEY]: 'a', [PLAIN]: 'p' });
+    await w.remove(KEY);
+    expect(w.paths()).toEqual(['Docs', PLAIN]);
+    expect(shorts(w)).toEqual(['Docs/', PLAIN]);
+    await w.quiet();
+  });
+
+  it('goes along with its folder, and goes with it, the folder\'s own row being such a one too', async () => {
+    const dir = `Docs/${'🌳'.repeat(100)}`, files = { [KEY]: 'a', [`${dir}/a.txt`]: 'b', [PLAIN]: 'p' };
+    const moved = await before(files);
+    await moved.move('Docs', 'Papers', 'folder');
+    await moved.quiet();
+    for (const key of Object.keys(files)) expect(moved.idAt(key.replace('Docs', 'Papers'))).toBe(key);
+    expect(moved.paths()).toHaveLength(5);
+    expect(moved.itemRows()).toHaveLength(5);
+    const inner = await before(files);
+    await inner.move(dir, 'Trees', 'folder');
+    await inner.quiet();
+    expect(inner.idAt('Trees/a.txt')).toBe(`${dir}/a.txt`);
+    expect(inner.itemRows()).toHaveLength(5);
+    const gone = await before(files);
+    await gone.remove('Docs', 'folder');
+    await gone.quiet();
+    expect([gone.paths(), gone.itemRows()]).toEqual([[], []]);
+  });
+
+  it('can be written over by an upload', async () => {
+    const w = await before({ [PLAIN]: 'p' });
+    const write = (id: string, conflict: string) => w.dispatch(w.event(S3_FILES_EVENT, { conflict, directory: 'Docs', files: [{ attachmentId: id, name: KEY.slice(5), size: `bytes of ${id}`.length }] }));
+    await write('one', 'fail');
+    asBefore(w);
+    await write('two', 'replace');
+    expect(w.s3.text(KEY)).toBe('bytes of two');
+    await w.quiet();
+    expect(w.content(KEY)).toBe('two');
+    expect(shorts(w)).toEqual(['Docs/', PLAIN, KEY].sort());
+  });
+
+  it('keeps state from growing with many of them, read again and again', async () => {
+    const keys = Array.from({ length: 120 }, (_, n) => tree(150, String(n)));
+    const w = await before(Object.fromEntries(keys.map((key) => [key, 'x'])));
+    const size = () => JSON.stringify([...w.state]).length, was = size();
+    for (let n = 0; n < 3; n++) { await w.sweepAll(); expect(size()).toBeLessThanOrEqual(was); }
+    expect(w.itemRows()).toHaveLength(121);
+  });
+
+  it('replaces the long row an older version could not see and wrote beside', async () => {
+    const w = await world({ [KEY]: 'a' });
+    const [[long, row]] = longRows(w) as [[string, { entry: object }]];
+    w.state.set(`s3:item:${KEY}`, { ...row.entry, attachmentId: 'later' });
+    await w.sweepAll();
+    expect(w.state.has(long)).toBe(false);
+    expect(w.state.get(`s3:item:${KEY}`)).toMatchObject({ attachmentId: 'later' });
+    await w.quiet();
+    w.s3.objects.delete(KEY);
+    await w.sweepAll();
+    expect(w.itemRows()).toEqual([]);
+  });
 });
