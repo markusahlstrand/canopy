@@ -112,10 +112,11 @@ const ITEM = 's3:item:';
  * ({@link LongRow}). Never under {@link ITEM}: a version from before this would read the digest as an
  * object's key, find no such object, and land the item's delete.
  *
- * Such a version does not see these rows, so going back to one is safe only while every one of them has
- * `entry.itemId` equal to `key`. One that differs is an item moved here from another key. Once the moves
- * journal has dropped it, the older version gives the next object at that other key the same id: the file
- * goes back there and is written over, and going forward again does not mend it. Then fix forward instead.
+ * Once any such row exists, do not go back to a version from before this: fix forward. That version does not
+ * see the row, so what it moves or renames leaves the row behind, and the next object at the old key is then
+ * taken for the item that left: it is moved back and written over, or refused for good. An item moved here
+ * from another key is open to the same as soon as the moves journal has dropped it. Going forward again
+ * mends neither.
  */
 const LONG_ITEM = 's3:long-item:';
 /**
@@ -239,7 +240,8 @@ const longKey = async (key: string) => `${LONG_ITEM}${await sha256Hex(key)}`;
 /**
  * What is held at an object's key. Only these three know how an item is kept: no one else builds or reads its
  * state key. A short row stays one however long its key is counted to be: the platform took it, and an older
- * version may have written it beside a long one, which it then replaces. Only a key without one is judged.
+ * version may have written it beside a long one, which is then hidden, and removed when the key is next written.
+ * Only a key without a short row is judged.
  */
 export async function getItem(io: Io, key: string): Promise<ItemEntry | undefined> {
   const short = (await io.ctx.state.get(`${ITEM}${key}`)) as ItemEntry | undefined;
