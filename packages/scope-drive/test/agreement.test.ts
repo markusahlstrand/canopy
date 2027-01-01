@@ -281,7 +281,7 @@ describe('the rule', () => {
   });
 
   for (const meanwhile of ['trashed', 'rejected'] as const) {
-    it(`an add undone after a document it withdrew from was ${meanwhile}: what the undo gives back is checked again`, async () => {
+    it(`an add undone after ${meanwhile === 'trashed' ? 'a document it withdrew from was trashed' : 'the number was rejected in a new document'}: what the undo gives back is checked again`, async () => {
       const w = await world();
       await on(w);
       const a = await w.doc({ date: '2023-01-01' }); await w.doc({ date: '2023-02-01' }); await w.doc({ date: '2023-03-01' });
@@ -295,13 +295,28 @@ describe('the rule', () => {
       expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
       if (meanwhile === 'trashed') await w.human.invoke('drive/trash-file', { fileId: a.id });
       else {
-        const mine = (await w.fileGraph(a.id)).find((c) => c.predicate === 'telephone')!;
-        await w.human.invoke('drive/decide-graph-claims', { fileId: a.id, claimIds: [mine.id], decision: 'reject' });
+        // In a document read after the add: rejected in A itself, A's withdrawal is not given back and
+        // its log row still names the first subject, so the undo reaches it either way.
+        const e = await w.doc({ date: '2023-05-01' });
+        const mine = (await w.fileGraph(e.id)).find((c) => c.predicate === 'telephone')!;
+        await w.human.invoke('drive/decide-graph-claims', { fileId: e.id, claimIds: [mine.id], decision: 'reject' });
       }
       await w.human.invoke('drive/correct-graph-fact', { fileId: f.id, edit: { action: 'undo', groupId: added.undoId } });
       expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+      expect(await w.stale()).toEqual([]);
     });
   }
+
+  it('the check from scratch finds a fact left unsettled, and changes nothing itself', async () => {
+    const w = await world();
+    await on(w);
+    for (let i = 0; i < 3; i++) await w.doc();
+    expect(await w.stale()).toEqual([]);
+    w.db().prepare("UPDATE graph_claims SET status = 'suggested', decided_by = NULL WHERE decided_by = 'auto:agreed'").run();
+    const before = w.claims();
+    expect(await w.stale()).toHaveLength(3);
+    expect(w.claims()).toEqual(before);
+  });
 
   it('a removal undone after a document it withdrew from was trashed: what the undo gives back is checked again', async () => {
     const w = await world();

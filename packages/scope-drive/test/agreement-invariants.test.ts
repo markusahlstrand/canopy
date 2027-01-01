@@ -13,7 +13,9 @@
  * (e) a reading the rule handed to a person's acceptance is shown so only while one exists;
  * (f) do + undo with nothing in between gives the claims as they were;
  * (g) while on, a reading that took a person's acceptance as its own (`auto:corroborates`) is so only
- *     while a person's acceptance of that value exists (live, current readings of entities not removed).
+ *     while a person's acceptance of that value exists (live, current readings of entities not removed);
+ * (h) every step settled what it should have: the rule worked out from scratch over the whole space
+ *     (every fact settled again, then rolled back) changes no claim.
  *
  * A step that takes an entity id sometimes names one merged away before (`aliasOf`), as a caller still holding it would.
  * A fixed seed runs in the normal suite. Longer, locally:
@@ -55,7 +57,7 @@ function sequence(seed: number, steps: number): Step[] {
 
 type Claim = { id: string; file_id: string; version_id: string; subject_id: string; object_value: string; status: string;
   decided_by: string | null; valid_time: string | null; live: number; head: number; last: string | null };
-type Undo = { kind: 'edit'; fileId: string; groupId: string; blocks?: string } | { kind: 'removal'; entityId: string; undoId: string };
+type Undo = { kind: 'edit'; fileId: string; groupId: string; blocks?: string; about?: { subject: string; value: string } } | { kind: 'removal'; entityId: string; undoId: string };
 
 /** One run; answers the first broken promise, or null. */
 async function run(steps: Step[]): Promise<{ at: number; broken: string } | null> {
@@ -144,12 +146,43 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
       return entities().includes(from) ? current.filter((c) => c.decided_by === 'auto:agreed' && c.object_value === value && canonical(c.subject_id) !== from)
         .map((c) => [from, canonical(c.subject_id)] as const) : [];
     });
-    let op: Op = step.op, minority = false, pair = false;
+    let op: Op = step.op, minority = false, pair = false, aim = false;
+    // While an add that withdrew another subject's automatic acceptance waits to be undone: change that
+    // subject's evidence, then undo, so the undo gives back readings whose evidence moved meanwhile.
+    let evidence: 'trash' | 'reject' | null = null;
+    const last = undos[undos.length - 1];
+    const about = last?.kind === 'edit' ? last.about : undefined;
+    if (op === 'read' && about && r() < 0.6) {
+      const y = r();
+      if (y < 0.3) evidence = 'trash'; else if (y < 0.6) evidence = 'reject'; else op = 'undo';
+    }
+    if (evidence) {
+      const theirs = current.filter((c) => canonical(c.subject_id) === canonical(about!.subject) && c.object_value === about!.value);
+      if (evidence === 'trash') {
+        const c = pick(theirs);
+        if (c) await w.human.invoke('drive/trash-file', { fileId: c.file_id });
+        return;
+      }
+      // A new document for that subject, read now and rejected by a person.
+      const from = docs.find((d) => theirs.some((c) => c.file_id === d.id));
+      if (!from) return;
+      const value = about!.value, text = `Letter ${++n} from ${from.name}. Phone: ${value}. Thank you.`;
+      const d = await w.doc({ name: from.name, value, date: DATES[n % 5]!, confidence: 0.95 }, { text });
+      texts.set(d.versionId, text);
+      docs.push({ ...d, name: from.name, value, date: DATES[n % 5]! });
+      const c = claims().find((g) => g.file_id === d.id && g.status === 'suggested');
+      if (c) {
+        await w.human.invoke('drive/decide-graph-claims', { fileId: d.id, claimIds: [c.id], decision: 'reject' });
+        blocked.set(`${c.subject_id}|${c.object_value}`, '');
+      }
+      return;
+    }
     if (op === 'read') {
       const x = r();
       // Taken back only once four readings carry it, so one edited away still leaves enough to matter.
       const agreed = current.filter((c) => c.decided_by === 'auto:agreed');
       if (x > 0.7 && meets.length) { op = 'merge'; pair = true; } else
+      if (x > 0.6 && !about && agreed.length) { op = 'add'; aim = true; } else
       if (x < 0.15 && agreed.some((c) => agreed.filter((d) => d.subject_id === c.subject_id && d.object_value === c.object_value).length >= 4)) op = 'notAutomatic';
       else if (x < 0.3 && current.some((c) => c.decided_by?.startsWith('reopened:'))) op = r() < 0.5 ? 'source' : 'change';
       else if (x < 0.4 && blocked.size && agreed.length) op = 'merge';
@@ -192,11 +225,18 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
         return;
       }
       case 'add': {
-        const d = pick(docs.filter((d) => current.some((c) => c.file_id === d.id))), subject = pick(entities());
+        // Half the time an automatically accepted number, to another subject, in a document that does not name the first.
+        const agreed = pick(current.filter((c) => c.decided_by === 'auto:agreed'));
+        const other = agreed && pick(entities().filter((e) => e !== canonical(agreed.subject_id)));
+        const aimed = agreed && other && (aim || r() < 0.5);
+        const d = pick(docs.filter((d) => current.some((c) => c.file_id === d.id)
+          && (!aimed || !current.some((c) => c.file_id === d.id && canonical(c.subject_id) === canonical(agreed.subject_id)))));
+        const subject = aimed ? other : pick(entities());
         if (!d || !subject) return;
+        const value = aimed ? agreed.object_value : pick(VALUES)!;
         const out = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: d.id, edit: { action: 'add', versionId: d.versionId,
-          fact: { subject: { kind: 'existing', id: aliasOf(subject, r) }, predicate: 'telephone', object: { kind: 'value', value: pick(VALUES)! }, validTime: pick(DATES)! } } });
-        return { kind: 'edit', fileId: d.id, groupId: out.undoId };
+          fact: { subject: { kind: 'existing', id: aliasOf(subject, r) }, predicate: 'telephone', object: { kind: 'value', value }, validTime: pick(DATES)! } } });
+        return { kind: 'edit', fileId: d.id, groupId: out.undoId, ...(aimed ? { about: { subject: agreed.subject_id, value } } : {}) };
       }
       case 'change': case 'false': case 'source': {
         // Half the time a reading a person took back, when there is one: its mark must outlive the edit.
@@ -274,9 +314,11 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
       if (!isSubstratError(e) || e instanceof StoreError || !REFUSALS.has(e.code)) throw e;
       if (process.env.AGREEMENT_FUZZ_DEBUG) console.log(`refused ${e.code} ${step.op}: ${e.message.slice(0, 120)}`);
     }
-    if (process.env.AGREEMENT_FUZZ_DEBUG) console.log(`${at} ${step.op} on=${enabled()} auto=${claims().filter((c) => c.decided_by === 'auto:agreed').length} claims=${claims().length} entities=${entities().length} ${claims().map((c) => c.status[0] + (c.decided_by ?? '-').slice(0, 6)).join(',')}`);
+    if (process.env.AGREEMENT_FUZZ_DEBUG) console.log(`${at} ${step.op} on=${enabled()} auto=${claims().filter((c) => c.decided_by === 'auto:agreed').length} claims=${claims().length} entities=${entities().length} ${claims().map((c) => c.status[0] + (c.decided_by ?? "-").slice(0, 6) + (c.live ? "" : "!T") + (c.head ? "" : "!V")).join(",")}`);
     const broken = check(wasOn);
     if (broken) return { at, broken };
+    const stale = await w.stale();
+    if (stale.length) return { at, broken: `(h) worked out from scratch, ${stale.length} claim(s) would change: ${stale.slice(0, 3).join('; ')}` };
     if (!made) continue;
     if (!step.undoAtOnce) { undos.push(made); continue; }
     const wasOnAgain = enabled();
@@ -285,6 +327,8 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
     if (after !== before) return { at, broken: `(f) do + undo changed the claims:\n  before ${before}\n  after  ${after}` };
     const again = check(wasOnAgain);
     if (again) return { at, broken: again };
+    const staleAgain = await w.stale();
+    if (staleAgain.length) return { at, broken: `(h) after the undo, worked out from scratch, ${staleAgain.length} claim(s) would change: ${staleAgain.slice(0, 3).join('; ')}` };
   }
   return null;
 }
@@ -304,7 +348,8 @@ async function shrink(steps: Step[], first: { at: number; broken: string }) {
 function seeds(): number[] {
   const s = process.env.AGREEMENT_FUZZ_SEEDS;
   // 84: a merge named by an id folded into the kept entity earlier, which once settled nothing there.
-  if (!s) return [1, 2, 3, 4, 84];
+  // 75 and 215: an add undone after a document its withdrawal counted was trashed, or the number rejected in a new one.
+  if (!s) return [1, 2, 3, 4, 84, 75, 215];
   return s.split(',').flatMap((part) => {
     const [a, b] = part.split('-').map(Number);
     return b ? Array.from({ length: b - a! + 1 }, (_, i) => a! + i) : [a!];

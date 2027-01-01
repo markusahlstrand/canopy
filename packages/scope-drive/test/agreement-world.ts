@@ -10,9 +10,12 @@ import { join } from 'node:path';
 import { SqliteScopeHost } from '@substrat-run/adapter-sqlite';
 import { defaultAttachmentExtractors } from '@substrat-run/attachment-extractors';
 import { platformActorId, principalId, scopeId, tenantId } from '@substrat-run/contracts';
-import { ulid } from '@substrat-run/kernel';
+import { operationsFor, ulid } from '@substrat-run/kernel';
 import { DRIVE_PERM, driveManifest, driveModule, ROOT_FOLDER_ID } from '../src/index.js';
 import { ROLES } from '../src/provision.js';
+import { driveHandlers } from '../src/module.js';
+import { settleAgreements } from '../src/agreement.js';
+import { driveOperations } from '../spec/model.js';
 import type { AgreementPreview, GraphClaim } from '../spec/model.js';
 
 
@@ -23,10 +26,35 @@ export const PHONE = '+34 600 111 222', STORED = '+34600111222';
 export type Doc = { id: string; versionId: string };
 export type Said = { name?: string; type?: 'Organization' | 'Person'; predicate?: string; value?: string; quote?: string | null; confidence?: number; date?: string | null };
 
+/**
+ * The rule worked out from scratch over the whole space: every fact settled again, inside an operation
+ * that is then rolled back. Answers each live, current reading whose decision that would change; none when every step
+ * settled what it should have. Runs inside the settings preview while `scratch` is set, test only.
+ */
+let scratch: { diffs: string[] } | null = null;
+const SCRATCH = 'from-scratch check, rolled back';
+const checked = { ...driveModule, ...operationsFor(driveOperations)({ ...driveHandlers,
+  'drive/agreement-preview': async (ctx) => {
+    if (!scratch) return driveHandlers['drive/agreement-preview'](ctx);
+    // Readings in Memory now: one in the trash or an earlier version is settled when it comes back.
+    const snap = () => ctx.sql.query<{ id: string; status: string; decided_by: string | null }>(
+      `SELECT c.id, c.status, c.decided_by FROM graph_claims c JOIN drive_files f ON f.id = c.file_id
+        WHERE f.state = 'live' AND f.current_version_id = c.version_id ORDER BY c.id`);
+    const before = snap();
+    await settleAgreements(ctx, { entities: ctx.sql.query<{ id: string }>('SELECT id FROM graph_entities WHERE merged_into IS NULL').map((r) => r.id) });
+    const after = new Map(snap().map((r) => [r.id, r]));
+    scratch.diffs = before.flatMap((b) => {
+      const a = after.get(b.id)!;
+      return a.status !== b.status || a.decided_by !== b.decided_by ? [`${b.id} ${b.status}/${b.decided_by} → ${a.status}/${a.decided_by}`] : [];
+    });
+    throw new Error(SCRATCH);
+  },
+}) };
+
 export async function world() {
   const dir = mkdtempSync(join(tmpdir(), 'agreement-')); dirs.push(dir);
   const host = new SqliteScopeHost({ dir, attachmentExtractors: defaultAttachmentExtractors() });
-  host.registerModule(driveModule);
+  host.registerModule(checked);
   const staff = platformActorId.parse(ulid()), t = tenantId.parse(ulid()), s = scopeId.parse(ulid());
   const owner = principalId.parse(ulid()), narrow = principalId.parse(ulid()), source = principalId.parse(ulid());
   await host.admin.createTenant(staff, { id: t, slug: 'agree', name: 'Agree' });
@@ -79,9 +107,15 @@ export async function world() {
     `SELECT c.id, c.file_id, c.status, c.decided_by, e.name FROM graph_claims c JOIN graph_entities e ON e.id = c.subject_id
       WHERE c.predicate = ? ORDER BY c.ingest_time, c.id`).all(predicate) as { id: string; file_id: string; status: string; decided_by: string | null; name: string }[];
   const statuses = (predicate?: string) => claims(predicate).map((c) => c.status);
+  const stale = async () => {
+    scratch = { diffs: [] };
+    const mine = scratch;
+    try { await human.invoke('drive/agreement-preview', {}); } catch (e) { if (!(e as Error).message.includes(SCRATCH)) throw e; } finally { scratch = null; }
+    return mine.diffs;
+  };
   const preview = (as = human) => as.invoke<AgreementPreview>('drive/agreement-preview', {});
   const fileGraph = async (fileId: string, as = human) => (await as.invoke<{ claims: GraphClaim[] }>('drive/file-graph', { fileId })).claims;
-  return { host, due, connector, sourceBytes, human, reader, editor, shared, vault, db, doc, version, record, claims, statuses, preview, fileGraph };
+  return { stale, host, due, connector, sourceBytes, human, reader, editor, shared, vault, db, doc, version, record, claims, statuses, preview, fileGraph };
 }
 
 /** Turn it on, all batches; answers how many facts it accepted. */

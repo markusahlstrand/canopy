@@ -19,10 +19,12 @@ const field = (predicate: string) => (predicate === 'telephone' ? 'Phone' : pred
 const facts = (n: number) => `${n} ${n === 1 ? 'fact' : 'facts'}`;
 
 function Example({ e }: { e: AgreementPreview['examples'][number] }) {
+  // Worded as the accepted fact will be (`agreedLabel`): what is known of its dates, never more.
+  const newest = e.documents.filter((d) => d.counts && d.date).map((d) => d.date!).sort().at(-1);
   return (
     <li>
       <strong>{e.subject}</strong> · {field(e.predicate)} · {e.value}
-      {e.path === 'many' && <small> · Date unknown</small>}
+      {e.path === 'many' && <small> · {newest ? `Date uncertain, newest dated ${dateLabel(newest)}` : 'Date unknown'}</small>}
       <ul className="agreement-documents">
         {e.documents.map((d) => (
           <li key={d.fileId} className={d.counts ? '' : 'muted'}>
