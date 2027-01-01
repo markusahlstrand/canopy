@@ -106,7 +106,15 @@ export const WRITE_TAG = 'canopy-write';
 // ── state ────────────────────────────────────────────────────────────────────
 
 const BINDING = 's3:binding';
-export const ITEM = 's3:item:';
+const ITEM = 's3:item:';
+/**
+ * An item whose key does not fit in a state key: the SHA-256 of the key, with the key itself in the row
+ * ({@link LongRow}). Never under {@link ITEM}: a version from before this would read the digest as an
+ * object's key, find no such object, and land the item's delete.
+ */
+const LONG_ITEM = 's3:long-item:';
+/** The characters the platform takes in a state key. One longer fails the whole call, after all of it has landed. */
+const STATE_KEY_MAX = 200;
 /** Durable (through the journal operation): new key → the item id it carries over. */
 export const MOVES = 's3:moves';
 /** What Canopy just removed here: key (a folder's covers all under it) → when. */
@@ -216,7 +224,25 @@ export interface Io {
   conditionalDeletes?: boolean;
 }
 
-export const itemKey = (key: string) => `${ITEM}${key}`;
+interface LongRow { key: string; entry: ItemEntry }
+const isLong = (key: string) => ITEM.length + key.length > STATE_KEY_MAX;
+const longKey = async (key: string) => `${LONG_ITEM}${await sha256Hex(key)}`;
+
+/** What is held at an object's key. Only these three know how an item is kept: no one else builds or reads its state key. */
+export async function getItem(io: Io, key: string): Promise<ItemEntry | undefined> {
+  if (!isLong(key)) return (await io.ctx.state.get(`${ITEM}${key}`)) as ItemEntry | undefined;
+  return ((await io.ctx.state.get(await longKey(key))) as LongRow | undefined)?.entry;
+}
+export async function putItem(io: Io, key: string, entry: ItemEntry | null): Promise<void> {
+  if (!isLong(key)) return io.ctx.state.put(`${ITEM}${key}`, entry);
+  return io.ctx.state.put(await longKey(key), entry && ({ key, entry } satisfies LongRow));
+}
+/** Every held item whose key starts with `prefix`, however long its key or the prefix is. */
+export async function listItems(io: Io, prefix: string): Promise<{ key: string; entry: ItemEntry }[]> {
+  const short = (await io.ctx.state.list(`${ITEM}${prefix}`)).map((row) => ({ key: row.key.slice(ITEM.length), entry: row.value as ItemEntry }));
+  const long = (await io.ctx.state.list(LONG_ITEM)).map((row) => row.value as LongRow).filter((row) => row.key.startsWith(prefix));
+  return [...short, ...long];
+}
 
 export async function readJournal<T>(io: Io, key: string): Promise<T | undefined> {
   const res = await io.ctx.invoke<{ value: unknown }>(io.journalOperation, { key });
@@ -226,10 +252,7 @@ export const writeJournal = (io: Io, key: string, value: unknown) => io.ctx.invo
 
 export async function readItems(io: Io): Promise<Map<string, ItemEntry>> {
   const items = new Map<string, ItemEntry>();
-  for (const row of await io.ctx.state.list(ITEM)) {
-    const key = row.key.slice(ITEM.length);
-    if (key.startsWith(io.prefix) && row.value && typeof row.value === 'object') items.set(key, row.value as ItemEntry);
-  }
+  for (const { key, entry } of await listItems(io, io.prefix)) if (entry && typeof entry === 'object') items.set(key, entry);
   return items;
 }
 
@@ -276,6 +299,10 @@ const validPath = (path: string) => path.split('/').every(validSegment);
 export const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 const dirOf = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
 export const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+
+/** The characters the platform takes in an attachment's file name: a longer one keeps its end, where the extension is. */
+const ATTACHMENT_NAME_MAX = 512;
+const attachmentName = (name: string) => (name.length > ATTACHMENT_NAME_MAX ? name.slice(-ATTACHMENT_NAME_MAX).replace(/^[\uDC00-\uDFFF]/, '') : name);
 
 /** `Report.pdf` + `2` → `Report (2).pdf`. */
 export function withSuffix(name: string, suffix: string): string {
@@ -464,7 +491,7 @@ export async function syncS3Context(
 
   const land = (change: FileSourceChange) => ctx.land(fileSourceChange.parse(change));
   const put = async (key: string, entry: ItemEntry | null) => {
-    await ctx.state.put(itemKey(key), entry);
+    await putItem(io, key, entry);
     if (entry) items.set(key, entry);
     else items.delete(key);
   };
@@ -739,7 +766,7 @@ export async function syncS3Context(
         // Gone or changed since the listing: the verify step, or the next pass, answers about it.
         if (bytes) {
           const record = await ctx.attachments.upload({
-            entity: target.data.entity, filename: name, contentType: contentType ?? 'application/octet-stream', visibility: 'internal', body: connectorUploadBody(bytes),
+            entity: target.data.entity, filename: attachmentName(name), contentType: contentType ?? 'application/octet-stream', visibility: 'internal', body: connectorUploadBody(bytes),
           });
           attachment = { id: record.id, filename: record.filename, contentType: record.contentType, size: record.size, sha256: record.sha256 };
         }
@@ -1109,7 +1136,7 @@ async function ownAttachment(io: Io, id: string) {
  * leave it in place.
  */
 async function isKnown(io: Io, key: string, head: S3Head, file: string | undefined): Promise<boolean> {
-  const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
+  const held = await getItem(io, key);
   const landed = held && !held.tooLarge ? held.echo?.id ?? held.attachmentId : null;
   if (landed && head.etag && held!.etag === head.etag) {
     return held!.file && file ? held!.file === file : (await ownAttachment(io, landed)) !== 'other';
@@ -1226,7 +1253,7 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
       continue;
     }
     const key = `${io.prefix}${join(directory, name)}`;
-    const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
+    const held = await getItem(io, key);
     const r = opened.record;
     if (!etag) {
       // A server without ETags: its size and date stand for this version, as in a listing.
@@ -1243,7 +1270,7 @@ export async function writeFiles(io: Io, event: DomainEvent): Promise<void> {
       madeAt: nowOf(io.options).getTime(),
       replaced: [...(held?.echo ? held.replaced ?? [] : []), ...(held?.etag && held.etag !== etag ? [held.etag] : [])].slice(-10),
     };
-    await io.ctx.state.put(itemKey(key), entry);
+    await putItem(io, key, entry);
     if (event.entity) await landWrite(io, entry, entry.echo!, held);
     else await landParents(io, entry.path);
   }
@@ -1258,10 +1285,10 @@ export async function landParents(io: Io, path: string): Promise<boolean> {
   const parts = path.split('/').slice(0, -1);
   for (let n = 1; n <= parts.length; n++) {
     const folder = parts.slice(0, n).join('/'), key = `${io.prefix}${folder}/`;
-    const held = (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
+    const held = await getItem(io, key);
     if (held) {
       // Filled in Canopy: from now on it stays when the storage has nothing of it, until a person deletes it.
-      if (held.kind === 'folder' && !isKept(held)) await io.ctx.state.put(itemKey(key), { ...held, kept: true } satisfies ItemEntry);
+      if (held.kind === 'folder' && !isKept(held)) await putItem(io, key, { ...held, kept: true } satisfies ItemEntry);
       continue;
     }
     const itemId = itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {});
@@ -1274,7 +1301,7 @@ export async function landParents(io: Io, path: string): Promise<boolean> {
       if (!aboutTheItem(error)) throw error;
       return false;
     }
-    await io.ctx.state.put(itemKey(key), { kind: 'folder', itemId, path: folder, name: baseName(folder), attachmentId: null, madeAt: nowOf(io.options).getTime(), kept: true } satisfies ItemEntry);
+    await putItem(io, key, { kind: 'folder', itemId, path: folder, name: baseName(folder), attachmentId: null, madeAt: nowOf(io.options).getTime(), kept: true } satisfies ItemEntry);
   }
   return true;
 }

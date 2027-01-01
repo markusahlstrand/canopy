@@ -19,8 +19,8 @@ import { NotStorageError, S3Error, type S3Object } from './client.js';
 import { clientFor, nowOf, s3Secret, type S3Options } from './connection.js';
 import { S3_CONNECTOR } from './declaration.js';
 import {
-  aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, GONE, isGhost, isKept, ITEM, itemIdFor, itemKey, join, landParents, listedObject, matchForm, MOVES,
-  prefixOf, readItems, readJournal, removeFolderTwin, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
+  aboutTheItem, backupOf, baseName, cleanRel, contentTypeOf, covers, getItem, GONE, isGhost, isKept, itemIdFor, join, landParents, listedObject, listItems, matchForm, MOVES,
+  prefixOf, putItem, readItems, readJournal, removeFolderTwin, S3_FILES_EVENT, S3_ITEMS_EVENT, s3ItemsPayload, STALE_LISTING_MS, writeFiles, writeJournal, type Gone, type Io, type ItemEntry, type Moves,
   type TwinOutcome,
 } from './files.js';
 
@@ -63,7 +63,7 @@ export async function dispatchS3Context(ctx: ScopedConnectionContext, event: Dom
     const twin = into !== null ? await twinInTheWay(io, e, into) : null;
     if (!twin) throw explained(e);
     // Only the twin of a folder the space holds goes: an empty file with no such folder is someone's file.
-    const heldFolder = (await stateOf(io, `${twin.key}/`))?.kind === 'folder';
+    const heldFolder = (await getItem(io, `${twin.key}/`))?.kind === 'folder';
     const outcome = twin.size === 0 && heldFolder ? await removeFolderTwin(io, twin.key) : 'left';
     if (outcome !== 'removed') throw twinRefusal(twin.folder, twin.size, outcome);
     await keepFolder(io, twin.folder);
@@ -110,10 +110,10 @@ function twinRefusal(folder: string, size: number, outcome: TwinOutcome): Connec
 
 /** Mark the folder at `path` as Canopy's own, so that the next sync keeps it although the storage has no key for it. */
 async function keepFolder(io: Io, path: string) {
-  const key = `${io.prefix}${path}/`, held = await stateOf(io, key);
+  const key = `${io.prefix}${path}/`, held = await getItem(io, key);
   if (held?.kind === 'folder') {
     const { twin: _removed, ...rest } = held;
-    await io.ctx.state.put(itemKey(key), { ...rest, kept: true });
+    await putItem(io, key, { ...rest, kept: true });
   }
 }
 
@@ -141,7 +141,6 @@ function isHeld(held: ItemEntry | undefined, seen: Seen): boolean {
   return at > 0 && held.etag.slice(0, at) === String(seen.size) && sameTime(held.etag.slice(at + 1), seen.lastModified);
 }
 
-const stateOf = async (io: Io, key: string) => (await io.ctx.state.get(itemKey(key))) as ItemEntry | undefined;
 const goneOf = async (io: Io) => ((await io.ctx.state.get(GONE)) ?? {}) as Gone;
 const now = (io: Io) => nowOf(io.options).getTime();
 
@@ -246,7 +245,7 @@ async function landEntry(io: Io, key: string, entry: ItemEntry) {
     return;
   }
   const { previousPath: _landed, ...rest } = entry;
-  await io.ctx.state.put(itemKey(key), rest);
+  await putItem(io, key, rest);
 }
 
 /**
@@ -254,14 +253,14 @@ async function landEntry(io: Io, key: string, entry: ItemEntry) {
  * item: the sync's verify step only asks about items it still holds.
  */
 async function landRemoved(io: Io, key: string) {
-  const held = await stateOf(io, key);
+  const held = await getItem(io, key);
   if (!held) return;
   await io.ctx.land(fileSourceChange.parse({ change: 'delete', connectionId: io.ctx.connection.id, itemId: held.itemId, kind: held.kind, path: held.path, name: held.name, reason: 'deleted' }));
-  await io.ctx.state.put(itemKey(key), null);
+  await putItem(io, key, null);
 }
 
 async function idFor(io: Io, key: string) {
-  return (await stateOf(io, key))?.itemId ?? itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {});
+  return (await getItem(io, key))?.itemId ?? itemIdFor(key, await readItems(io), (await readJournal<Moves>(io, MOVES)) ?? {});
 }
 
 // ── new folder ───────────────────────────────────────────────────────────────
@@ -299,7 +298,7 @@ async function makeFolder(io: Io, path: string): Promise<boolean> {
   const file = await objectAt(io, key.slice(0, -1));
   if (file && file.size > 0) throw new NameTaken(`A file called '${path}' already exists in the bucket`);
   const existed = await holdsUnread(io, key);
-  const held = await stateOf(io, key);
+  const held = await getItem(io, key);
   // The folders above it may be Canopy's alone as well.
   if (!(await landParents(io, path))) return existed;
   await landEntry(io, key, { kind: 'folder', path, name: baseName(path), attachmentId: null, ...held, itemId: await idFor(io, key), madeAt: now(io), kept: true });
@@ -346,8 +345,8 @@ async function deleteItems(io: Io, list: { path: string; kind: 'file' | 'folder'
  * moved and deleted in Canopy alone, after one look. One the storage has anything under is not this.
  */
 async function emptyKept(io: Io, folderKey: string): Promise<{ key: string; entry: ItemEntry }[] | null> {
-  if (!isKept(await stateOf(io, folderKey))) return null;
-  const rows = (await io.ctx.state.list(itemKey(folderKey))).map((row) => ({ key: row.key.slice(ITEM.length), entry: row.value as ItemEntry }));
+  if (!isKept(await getItem(io, folderKey))) return null;
+  const rows = await listItems(io, folderKey);
   if (rows.some((row) => row.entry?.kind !== 'folder')) return null;
   // Anything at the storage under it, a marker `name/` Canopy wrote before or another tool's, goes the
   // usual way: left behind, it would be listed again once its note is old, and the folder come back.
@@ -394,7 +393,7 @@ async function deleteFolder(io: Io, path: string, held: Map<string, ItemEntry>, 
   // The folders last, the innermost first: one left over can then be asked for again.
   if ((await removeMarkers(io, listed.filter(isMarker), path)).more) return MORE;
   // Folders implied by the keys (and any held item no longer in the bucket) go with it.
-  const left = (await io.ctx.state.list(itemKey(folderKey))).map((row) => row.key.slice(ITEM.length));
+  const left = (await listItems(io, folderKey)).map((row) => row.key);
   for (const key of left.sort((a, b) => b.length - a.length)) await landRemoved(io, key);
   await noteGone(io, [{ key: folderKey }]);
   await forgetMoves(io, (key) => key.startsWith(folderKey));
@@ -457,13 +456,13 @@ async function forgetMoves(io: Io, under: (key: string) => boolean) {
 
 /** Carry a held entry to its new key, keeping its id. */
 async function moveEntry(io: Io, from: string, to: string, path: string) {
-  const held = await stateOf(io, from);
+  const held = await getItem(io, from);
   if (!held) return undefined;
   const { twin: _left, ...rest } = held;
   // A folder moved in Canopy is Canopy's to keep; the empty file of its old name stays behind with that name.
   const moved: ItemEntry = { ...rest, path, name: baseName(path), previousPath: held.previousPath ?? held.path, ...(held.kind === 'folder' ? { madeAt: now(io), kept: true as const } : {}) };
-  await io.ctx.state.put(itemKey(to), moved);
-  await io.ctx.state.put(itemKey(from), null);
+  await putItem(io, to, moved);
+  await putItem(io, from, null);
   return moved;
 }
 
@@ -472,7 +471,7 @@ async function moveEntry(io: Io, from: string, to: string, path: string) {
  * so, unless a sync has since given the copy an id of its own.
  */
 async function isOwnMove(io: Io, src: string, dst: string) {
-  const [held, there, moves] = await Promise.all([stateOf(io, src), stateOf(io, dst), readJournal<Moves>(io, MOVES)]);
+  const [held, there, moves] = await Promise.all([getItem(io, src), getItem(io, dst), readJournal<Moves>(io, MOVES)]);
   if (held && there) return held.itemId === there.itemId;
   const move = moves?.[dst];
   if (!move || there) return false;
@@ -482,7 +481,7 @@ async function isOwnMove(io: Io, src: string, dst: string) {
 
 /** Did an earlier delivery finish this very move? Its entry is then at the new key, with the id the journal carried. */
 async function isDone(io: Io, src: string, dst: string) {
-  const [held, there, moves] = await Promise.all([stateOf(io, src), stateOf(io, dst), readJournal<Moves>(io, MOVES)]);
+  const [held, there, moves] = await Promise.all([getItem(io, src), getItem(io, dst), readJournal<Moves>(io, MOVES)]);
   const move = moves?.[dst];
   return !held && !!there && !!move && there.itemId === move.itemId && (move.from === undefined || move.from === src);
 }
@@ -571,7 +570,7 @@ async function moveFolder(io: Io, from: string, to: string): Promise<S3DispatchR
   const srcPrefix = `${io.prefix}${from}/`, dstPrefix = `${io.prefix}${to}/`, target = (key: string) => `${dstPrefix}${key.slice(srcPrefix.length)}`;
   const kept = await emptyKept(io, srcPrefix);
   if (kept) {
-    if (await stateOf(io, dstPrefix)) throw new NameTaken(`'${to}' already exists in the bucket`);
+    if (await getItem(io, dstPrefix)) throw new NameTaken(`'${to}' already exists in the bucket`);
     // What the storage has there and the space has not read yet takes the name too, as for a new folder.
     const file = await objectAt(io, dstPrefix.slice(0, -1));
     if (file && file.size > 0) throw new NameTaken(`A file called '${to}' already exists in the bucket`);
@@ -665,8 +664,7 @@ async function moveFolder(io: Io, from: string, to: string): Promise<S3DispatchR
 async function carryFolder(io: Io, srcPrefix: string, dstPrefix: string, to: string) {
   // The folder's own entry (`a/`) is under its prefix too; its `rest` is empty.
   let folder: ItemEntry | undefined;
-  for (const row of await io.ctx.state.list(itemKey(srcPrefix))) {
-    const key = row.key.slice(ITEM.length);
+  for (const { key } of await listItems(io, srcPrefix)) {
     const rest = key.slice(srcPrefix.length).replace(/\/$/, '');
     const moved = await moveEntry(io, key, `${dstPrefix}${key.slice(srcPrefix.length)}`, rest ? join(to, rest) : to);
     if (!rest) folder = moved;
