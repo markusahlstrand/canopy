@@ -236,7 +236,9 @@ export async function landSourceChange(ctx: OperationContext, landed: FileSource
   } else if (prior.folder_id !== parent.id || prior.name !== change.name || prior.state !== 'live') {
     if (prior.folder_id !== parent.id) ctx.relink(ref('file', id), ref('folder', prior.folder_id), ref('folder', parent.id));
     // A rename on the storage is not a person's here, so it is only remembered where the name began or stopped saying "encrypted".
-    const original = sealedEnding(prior.name) === sealedEnding(change.name) ? prior.original_name : arrivedName(prior.original_name, prior.name, change.name);
+    // One back from Trash was called what it was before Trash put its id after the name.
+    const tail = prior.name.lastIndexOf(` (removed ${prior.id})`), was = tail < 0 ? prior.name : prior.name.slice(0, tail);
+    const original = sealedEnding(was) === sealedEnding(change.name) ? prior.original_name : arrivedName(prior.original_name, was, change.name);
     ctx.sql.exec("UPDATE drive_files SET folder_id = ?, name = ?, original_name = ?, state = 'live', deleted_at = NULL, updated_at = ? WHERE id = ?", [parent.id, change.name, original, modified, id]);
     ctx.emit({ type: 'drive.file-renamed', schemaVersion: 1, entity: ref('file', id), piiClass: 'none', payload: { id, folder_id: parent.id, name: change.name } });
   }

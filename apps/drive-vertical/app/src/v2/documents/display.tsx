@@ -24,7 +24,8 @@ function ItemIcon({ icon: Icon, className, color }: { icon: LucideIcon; classNam
 }
 export const FolderIcon = () => <ItemIcon icon={Folder} />;
 export function DocumentIcon({ name, mime }: { name: string; mime?: string | null }) {
-  if (isSealed(name, mime)) return <ItemIcon icon={FileLock2} />;
+  // Said as well: where the name does not tell, the icon is all that does.
+  if (isSealed(name, mime)) return <><ItemIcon icon={FileLock2} /><span className="wa-visually-hidden">Encrypted: </span></>;
   if (/\.(xlsx?|csv|tsv|ods)$/i.test(name)) return <ItemIcon icon={FileSpreadsheet} className="sheet" />;
   const kind = kindForName(name);
   return <ItemIcon icon={KIND_ICON[kind]} color={`hsl(${FILE_KIND_COLOR[kind]})`} />;

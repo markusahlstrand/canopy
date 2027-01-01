@@ -61,7 +61,7 @@ export interface UploadOutcome {
  */
 export async function uploadToFolder(
   target: UploadTarget,
-  input: {
+  asked: {
     folderId: string;
     name: string;
     mime: string;
@@ -73,6 +73,8 @@ export async function uploadToFolder(
     existing: 'version' | 'refuse' | 'keep';
   },
 ): Promise<UploadOutcome> {
+  // As the drive keeps a name (`segment`), so what is checked here is what the file is called.
+  const input = { ...asked, name: asked.name.trim() };
   // Other folders are refused before anything is written, where the space files a document in one.
   if (input.alsoIn?.length && !input.checked) await uploadPreflight(target.scope, { folderId: input.folderId, alsoIn: input.alsoIn });
   // A name that says "encrypted" is held against the bytes before a file is made for them, or a refusal would

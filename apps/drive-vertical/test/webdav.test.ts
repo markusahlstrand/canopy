@@ -222,6 +222,7 @@ describe('encrypted files', () => {
     expect((await dav('owner-secret', '/dav/Work/Report.age', 'PUT', { body: 'plain' })).status).toBe(422);
     expect(await (await dav('owner-secret', '/dav/Work/Report.age', 'GET')).text()).toBe(age);
     expect((await dav('owner-secret', '/dav/Work/Other.age', 'PUT', { body: 'plain' })).status).toBe(422);
+    expect((await dav('owner-secret', '/dav/Work/Other.age%20', 'PUT', { body: 'plain' })).status).toBe(422);
     expect(await names()).not.toContain('Other.age');
   });
 

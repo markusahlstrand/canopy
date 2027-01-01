@@ -49,9 +49,13 @@ test('a folder shows an encrypted file as one, whatever it is called', async ({ 
   await expect(icon(name)).toHaveClass(/file-lock/);
   await expect(icon(plain)).toBeVisible();
   await expect(icon(plain)).not.toHaveClass(/file-lock/);
-  // In what a search finds, and in Recent, too.
-  await page.goto('/documents?space=local-drive&q=' + encodeURIComponent(name));
-  await expect(icon(name).first()).toHaveClass(/file-lock/);
+  // In what a search finds, and in Recent, too. Said in words as well, for who does not see the icon.
+  await page.goto('/documents?q=' + encodeURIComponent(name));
+  await expect(page.getByRole('heading', { name: 'Results for' })).toBeVisible();
+  await expect(icon(name)).toHaveClass(/file-lock/);
+  await expect(page.getByRole('link', { name: 'Encrypted: ' + name })).toBeVisible();
   await page.goto('/documents');
-  await expect(page.locator('.recent .item-name').filter({ hasText: new RegExp('^' + name) }).locator('.item-icon svg')).toHaveClass(/file-lock/);
+  const recent = page.locator('.recent').getByRole('link', { name: 'Encrypted: ' + name });
+  await expect(recent.locator('.item-icon svg')).toHaveClass(/file-lock/);
+  await expect(page.locator('.recent').getByRole('link', { name: plain })).not.toHaveAccessibleName(/Encrypted/);
 });

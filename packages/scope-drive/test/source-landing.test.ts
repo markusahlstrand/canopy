@@ -105,6 +105,22 @@ it('a file the storage renamed to .age did not arrive as one: its plain version 
   await w.land({ ...input, path: 'plans.age', name: 'plans.age', content: 'unchanged', previousPath: input.path });
   expect((await get()).original_name).toBe('plans.sketch');
   await expect(w.human.invoke('drive/restore-version', { fileId: entity.entityId, versionId })).rejects.toMatchObject({ code: 'validation_failed', message: expect.stringContaining('is encrypted') });
+  // Deleted there and back under the same name, one that always was .age still goes back to an older version; back under another name, it does not.
+  for (const [itemId, name, back, restores] of [['old', 'Old.age', 'Old.age', true], ['lost', 'Lost.age', 'Lost.txt', false]] as const) {
+    const held = w.upsert(itemId, name);
+    const { entity: file } = await w.land(held);
+    const save = (contentType: string, text: string) => w.bytes.upload({ entity: file, filename: name, contentType, visibility: 'internal', body: new TextEncoder().encode(text) });
+    const now = async () => (await w.stub.invoke<{ file: { current_version_id: string } }>('drive/get-file', { fileId: file.entityId })).file.current_version_id;
+    const older = await save('application/octet-stream', 'older');
+    await w.land({ ...held, change: 'content', attachment: older, replaces: null });
+    const olderId = await now();
+    await w.land({ ...held, change: 'content', attachment: await save('application/vnd.age', 'newer'), replaces: older.id });
+    await w.land({ ...held, change: 'delete', reason: 'deleted' });
+    await w.land({ ...held, path: back, name: back, content: 'unchanged' });
+    if (back !== name) await w.land({ ...held, content: 'unchanged', previousPath: back });
+    const restored = w.human.invoke('drive/restore-version', { fileId: file.entityId, versionId: olderId });
+    if (restores) await restored; else await expect(restored).rejects.toMatchObject({ code: 'validation_failed' });
+  }
   // Any other rename there is not remembered, as before.
   const other = w.upsert('other', 'Tax.txt');
   const { entity: tax } = await w.land(other);

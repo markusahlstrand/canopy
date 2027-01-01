@@ -256,8 +256,8 @@ async function readBytes(scope: DavScope, file: DavFile, version: DavVersion | n
  * yet, also when someone else makes the file meanwhile. Returns whether the file was created.
  */
 async function writeFile(scope: DavScope, parent: DavFolder, name: string, existing: DavFile | null, bytes: Uint8Array, mime: string, onlyNew = false): Promise<boolean> {
-  // Before a new file is made for it. An empty one passes: Finder makes a file first and fills it then.
-  const misnamed = bytes.byteLength ? notSealed(name, bytes) : null;
+  // Before a new file is made for it, and by the name the drive gives it, which is trimmed. An empty one passes: Finder makes a file first and fills it then.
+  const misnamed = bytes.byteLength ? notSealed(name.trim(), bytes) : null;
   if (misnamed) throw new DavError(422, misnamed);
   let file = existing;
   if (!file) {

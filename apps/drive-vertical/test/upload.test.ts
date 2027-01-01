@@ -896,6 +896,7 @@ describe('encrypted files', () => {
     const as = async (sub: string): Promise<UploadTarget> => ({ scope: await w.as('files', sub), ...(await w.targetAs(w.bound.get(`${w.spaces.files}|${sub}`)!, w.spaces.files!)) }) as UploadTarget;
     const input = { folderId: w.inFiles.id, name: 'Report.age', mime: 'application/octet-stream', body: async () => PDF, existing: 'version' as const };
     await expect(uploadToFolder(await as('ada'), input)).rejects.toMatchObject({ code: 'validation_failed' });
+    await expect(uploadToFolder(await as('ada'), { ...input, name: ' Report.age ' })).rejects.toMatchObject({ code: 'validation_failed' });
     await expect(uploadToFolder(await as('vic'), input)).rejects.toMatchObject({ code: 'permission_denied' });
     expect(await w.files('files')).toBe(before);
     const kept = await uploadToFolder(await as('ada'), { ...input, body: async () => AGE });
