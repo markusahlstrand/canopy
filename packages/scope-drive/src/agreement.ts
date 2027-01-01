@@ -68,6 +68,8 @@ export type Verdict = {
   rows: ClaimRow[];
   /** Automatic acceptances this rule handed to a person's decision (`confirmed`), now that no person's is left. */
   handedBack: string[];
+  /** Of those, the ones handed over before everything was last put back: suggestions now (`ROLE_KEPT`). */
+  handedAway: string[];
 };
 
 /**
@@ -79,6 +81,19 @@ function handedOver(ctx: OperationContext, ids: string[]): Set<string> {
   if (!ids.length) return new Set();
   return new Set(ctx.sql.query<{ id: string }>(
     `SELECT value AS id FROM json_each(?) WHERE ${HANDED_OVER('value')}`, [JSON.stringify(ids)]).map((r) => r.id));
+}
+/**
+ * SQL: the claim `id` names may be the rule's again: its last step in the log is newer than the last
+ * time someone put every automatic acceptance back ("make them suggestions again"). The one test every
+ * way back to `auto:agreed` passes (a hand-back, an undo's give-back, the row an undo restores), so a
+ * put-back stays put back whatever is undone later; turning the rule on again accepts afresh.
+ */
+const ROLE_KEPT = (id: string) => `COALESCE((SELECT MAX(l.rowid) FROM graph_agreement_log l WHERE l.claim_id = ${id})
+  > COALESCE((SELECT s.reverted_through FROM graph_agreement_settings s WHERE s.id = 1), 0), 0)`;
+function roleKept(ctx: OperationContext, ids: string[]): Set<string> {
+  if (!ids.length) return new Set();
+  return new Set(ctx.sql.query<{ id: string }>(
+    `SELECT value AS id FROM json_each(?) WHERE ${ROLE_KEPT('value')}`, [JSON.stringify(ids)]).map((r) => r.id));
 }
 /** SQL: the claim `id` names was last handed by the rule to a person's acceptance. */
 const HANDED_OVER = (id: string) => `EXISTS (SELECT 1 FROM graph_agreement_log l WHERE l.claim_id = ${id} AND l.action = 'confirmed'
@@ -137,13 +152,16 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
         AND ${retained('c.')} AND ${open.sql} ORDER BY c.valid_time DESC, c.ingest_time DESC, c.id`,
     [subjectId, predicate, value, ...open.params]);
   const files = new Set(rows.map((r) => r.file_id));
-  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows, handedBack: [] };
+  const verdict: Verdict = { path: null, counting: [], supporting: 0, dates: 0, misses: [], decided: false, files, rows, handedBack: [], handedAway: [] };
   if (!predicateById(predicate)?.autoAccept) return verdict;
   const handed = handedOver(ctx, rows.filter((r) => r.status === 'accepted' && r.decided_by === 'auto:matched').map((r) => r.id));
   if (rows.some((r) => r.status === 'accepted' && r.decided_by !== AUTO_AGREED && !handed.has(r.id))) return { ...verdict, decided: true };
-  // No person's acceptance is left: what the rule handed over counts as its own again.
-  for (const r of rows) if (handed.has(r.id)) r.decided_by = AUTO_AGREED;
-  verdict.handedBack = [...handed];
+  // No person's acceptance is left: what the rule handed over counts as its own again, unless everything
+  // was put back since; that is a suggestion.
+  const kept = roleKept(ctx, [...handed]);
+  for (const r of rows) if (handed.has(r.id)) Object.assign(r, kept.has(r.id) ? { decided_by: AUTO_AGREED } : { status: 'suggested', decided_by: null });
+  verdict.handedBack = [...handed].filter((id) => kept.has(id));
+  verdict.handedAway = [...handed].filter((id) => !kept.has(id));
   const misses = new Set<Miss>();
   if (rows.some((r) => r.status === 'rejected')) misses.add('rejected');
   if (rows.some((r) => r.decided_by?.startsWith('reopened:'))) misses.add('reopened');
@@ -209,17 +227,16 @@ export async function evaluate(ctx: OperationContext, subjectId: string, predica
  * keeps what it accepted. The settle after the undo then checks each one against the rule again.
  */
 export function restoreWithdrawn(ctx: OperationContext, undoId: string) {
-  // A claim the undo itself put back as the rule's, when everything was put back as suggestions since
-  // (`revertAll` logged a withdrawal after its last acceptance), stays a suggestion.
+  // A claim the undo itself put back as the rule's, from its receipt, when everything was put back since.
   for (const r of ctx.sql.query<{ claim_id: string }>(
     `SELECT e.claim_id FROM graph_edits e JOIN graph_claims c ON c.id = e.claim_id
-      WHERE e.group_id = ? AND c.status = 'accepted' AND c.decided_by = ?
-        AND (SELECT l.action FROM graph_agreement_log l WHERE l.claim_id = c.id ORDER BY l.rowid DESC LIMIT 1) = 'withdrawn'`, [undoId, AUTO_AGREED]))
+      WHERE e.group_id = ? AND c.status = 'accepted' AND c.decided_by = ? AND NOT ${ROLE_KEPT('c.id')}`, [undoId, AUTO_AGREED]))
     ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ?", [r.claim_id]);
   const rows = ctx.sql.query<{ claim_id: string }>(
     `SELECT l.claim_id FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id
       WHERE l.run_id = ? AND l.action = 'withdrawn' AND c.status = 'suggested' AND c.decided_by IS NULL
-        AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)`, [undoId]);
+        AND NOT EXISTS (SELECT 1 FROM graph_agreement_log m WHERE m.claim_id = l.claim_id AND m.rowid > l.rowid)
+        AND ${ROLE_KEPT('c.id')}`, [undoId]);
   const run = ulid(), now = ctx.now();
   for (const r of rows) {
     ctx.sql.exec("UPDATE graph_claims SET status = 'accepted', decided_by = ?, decided_at = ? WHERE id = ?", [AUTO_AGREED, now, r.claim_id]);
@@ -243,6 +260,12 @@ export async function settle(ctx: OperationContext, subjectId: string, predicate
   for (const id of verdict.handedBack) {
     ctx.sql.exec("UPDATE graph_claims SET decided_by = ? WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [AUTO_AGREED, id]);
     log(ctx, opts.run, id, 'accepted');
+  }
+  // Under a run of its own, never the undo id of what led here: undoing that gives none of these back.
+  const away = verdict.handedAway.length ? ulid() : '';
+  for (const id of verdict.handedAway) {
+    ctx.sql.exec("UPDATE graph_claims SET status = 'suggested', decided_by = NULL, decided_at = NULL WHERE id = ? AND status = 'accepted' AND decided_by = 'auto:matched'", [id]);
+    log(ctx, away, id, 'withdrawn');
   }
   const agreed = ctx.sql.query<ClaimRow>(
     `SELECT * FROM graph_claims WHERE subject_type = 'entity' AND subject_id = ? AND predicate = ? AND object_value = ?
@@ -369,16 +392,6 @@ export async function applyWaiting(ctx: OperationContext, readable: Readable, wr
 /** Put automatic acceptances back as suggestions, up to `limit` facts per call. Answers how many facts. */
 export function revertAll(ctx: OperationContext, limit = AGREEMENT_BATCH) {
   const run = ulid();
-  // "All suggestions again" covers what an undo could still give back (`restoreWithdrawn`): what the
-  // settle after an edit withdrew, and a claim the rule had accepted that an edit's receipt holds. A
-  // withdrawal step logged now, after theirs, tells the undo to leave each a suggestion.
-  ctx.sql.exec(`INSERT INTO graph_agreement_log (run_id, claim_id, action, actor, at)
-    SELECT ?, c.id, 'withdrawn', ?, ? FROM graph_claims c WHERE NOT (c.status = 'accepted' AND c.decided_by = '${AUTO_AGREED}')
-      AND NOT EXISTS (SELECT 1 FROM graph_agreement_log l WHERE l.claim_id = c.id AND l.run_id = ?)
-      AND ((c.status = 'suggested' AND c.decided_by IS NULL
-          AND (SELECT l.action FROM graph_agreement_log l WHERE l.claim_id = c.id ORDER BY l.rowid DESC LIMIT 1) = 'withdrawn')
-        OR EXISTS (SELECT 1 FROM graph_edits e WHERE e.claim_id = c.id AND e.undone_at IS NULL
-          AND json_extract(e.before_json, '$.decided_by') = '${AUTO_AGREED}'))`, [run, ctx.principal, ctx.now(), run]);
   const facts = ctx.sql.query<{ subject_id: string; predicate: string; object_value: string }>(
     `SELECT DISTINCT subject_id, predicate, object_value FROM graph_claims WHERE status = 'accepted' AND decided_by = ?
       ORDER BY subject_id, predicate, object_value LIMIT ?`, [AUTO_AGREED, limit + 1]);
@@ -389,6 +402,8 @@ export function revertAll(ctx: OperationContext, limit = AGREEMENT_BATCH) {
       log(ctx, run, r.id, 'withdrawn');
     }
   }
+  // Every batch, a first one or one that goes on: no undo or hand-back makes what came before automatic again.
+  ctx.sql.exec('UPDATE graph_agreement_settings SET reverted_through = (SELECT COALESCE(MAX(rowid), 0) FROM graph_agreement_log) WHERE id = 1');
   return { withdrawn: Math.min(facts.length, limit), more: facts.length > limit };
 }
 
