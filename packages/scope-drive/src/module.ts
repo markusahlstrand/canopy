@@ -2208,7 +2208,10 @@ const everything: Scope = () => 'all';
 const byEdit = ((input: { fileId: string; edit: { action: string; sources?: { fileId: string }[]; destination?: string; groupId?: string } }, ctx: OperationContext) => {
   const undone = input.edit.action === 'undo' ? ctx.sql.query<{ file: string | null; subject: string | null; object: string | null }>(
     `SELECT json_extract(j.value, '$.file_id') AS file, json_extract(j.value, '$.subject_id') AS subject, json_extract(j.value, '$.object_entity_id') AS object
-      FROM graph_edits e, json_each(json_array(json(COALESCE(e.before_json, 'null')), json(e.after_json))) j WHERE e.group_id = ?`, [input.edit.groupId ?? '']) : [];
+      FROM graph_edits e, json_each(json_array(json(COALESCE(e.before_json, 'null')), json(e.after_json))) j WHERE e.group_id = ?
+      -- And whom the automatic acceptances it gives back are about (see restoreWithdrawn).
+      UNION ALL SELECT NULL, c.subject_id, NULL FROM graph_agreement_log l JOIN graph_claims c ON c.id = l.claim_id WHERE l.run_id = ?`,
+    [input.edit.groupId ?? '', input.edit.groupId ?? '']) : [];
   const some = (xs: (string | null)[]) => xs.filter((x): x is string => !!x);
   return {
     files: [input.fileId, ...(input.edit.sources?.map((x) => x.fileId) ?? []), ...some(undone.map((r) => r.file))],
@@ -2230,7 +2233,8 @@ for (const [name, scope] of settles) {
   (operations as Record<string, unknown>)[name] = async (ctx: OperationContext, input: never) => {
     if (scope === changed) return settleChanged(ctx, (watched) => run(watched, input));
     const out = await run(ctx, input);
-    await settleAgreements(ctx, scope(input, ctx));
+    // Logged under the decision's undo id, so its undo gives back what this withdrew.
+    await settleAgreements(ctx, scope(input, ctx), (out as { undoId?: string } | undefined)?.undoId);
     return out;
   };
 }

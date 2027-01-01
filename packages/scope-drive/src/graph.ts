@@ -36,7 +36,7 @@ import { contactByEmail, isLiveContact } from './contacts.js';
 import { sha256 } from './digest.js';
 import { awayFrom, driveCheck, fileReader, filesOutside, hiddenFolders, reader, seenFrom, type HiddenFolder } from './access.js';
 import { entityNames } from './entity-names.js';
-import { agreementOf, AUTO_AGREED } from './agreement.js';
+import { agreementOf, AUTO_AGREED, restoreWithdrawn } from './agreement.js';
 import { DRIVE_PERM } from './manifest.js';
 import {
   allowsAliases, meaningKey, wordingsLookAlike, holderIdentifier, compareAddresses, documentRole, localityEvidence, looksLikeStreet, changeable, dateOrder, documentFields, isDocumentField, needsReview, type DocumentReading, groupFacts, factObject, isEntityType, nameKey, normalizeValue, predicateById, PREDICATES,
@@ -1578,6 +1578,7 @@ export const graphHandlers = {
       await undoEdit(ctx, fileId, edit.groupId);
       undoSame(ctx, edit.groupId);
       undoDecision(ctx, edit.groupId);
+      restoreWithdrawn(ctx, edit.groupId);
       return {};
     }
     const before = new Map<string, ClaimRow | null>();
@@ -2164,6 +2165,7 @@ export const graphHandlers = {
       // Always restore people and employers with their titles intact. Any conflicts
       // become visible on the profile, where the person can resolve them.
       ctx.sql.exec('DELETE FROM graph_removals WHERE entity_id = ?', [entityId]);
+      restoreWithdrawn(ctx, expected);
       return {};
     }
     const readable = readability(ctx);
