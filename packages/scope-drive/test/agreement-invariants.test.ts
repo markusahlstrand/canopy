@@ -15,6 +15,7 @@
  * (g) while on, a reading that took a person's acceptance as its own (`auto:corroborates`) is so only
  *     while a person's acceptance of that value exists (live, current readings of entities not removed).
  *
+ * A step that takes an entity id sometimes names one merged away before (`aliasOf`), as a caller still holding it would.
  * A fixed seed runs in the normal suite. Longer, locally:
  *   AGREEMENT_FUZZ_SEEDS=1-40 AGREEMENT_FUZZ_STEPS=40 npx vitest run test/agreement-invariants.test.ts
  * A failure prints the shortest sequence it found, with the seed of each step.
@@ -26,7 +27,7 @@ import { on, world, type Doc } from './agreement-world.js';
 type World = Awaited<ReturnType<typeof world>>;
 // What the operations refuse: a stale token, an entity merged or removed meanwhile, an input not allowed here.
 const REFUSALS = new Set(['conflict', 'not_found', 'validation_failed']);
-const NAMES = ['Bright Tiles Ltd', 'Calm Harbour Inn'];
+const NAMES = ['Bright Tiles Ltd', 'Calm Harbour Inn', 'Quiet Oak Studio', 'Amber Field Farm'];
 const VALUES = ['+34 600 111 222', '+34 699 000 111'];
 const DATES = ['2023-01-01', '2023-02-01', '2023-03-01', '2023-04-01', '2023-05-01', null];
 // Reading is weighted up, and the first number and the rule on, so facts reach the limits often.
@@ -82,6 +83,13 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
     }
     return id;
   };
+  // Sometimes an id merged away into this one instead: a caller may still hold it (a second merge of duplicates in a row).
+  const aliasOf = (id: string, r: () => number, chance = 0.4) => {
+    if (r() >= chance) return id;
+    const folded = (w.db().prepare('SELECT id FROM graph_entities WHERE merged_into IS NOT NULL ORDER BY id').all() as { id: string }[])
+      .map((e) => e.id).filter((e) => canonical(e) === id);
+    return folded.length ? folded[Math.floor(r() * folded.length)]! : id;
+  };
   const token = async (c: Claim) => (await w.fileGraph(c.file_id)).find((g) => g.id === c.id)?.editToken;
   const snapshot = () => JSON.stringify(claims().map((c) => [c.id, c.status, c.decided_by, c.subject_id, c.object_value, c.valid_time]));
 
@@ -123,20 +131,36 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
     const current = claims().filter((c) => c.live && c.head);
     // Some reading steps follow the state instead, so the rare chains get reached: an automatic
     // acceptance taken back, the taken-back reading edited, the entity behind it merged away.
-    let op: Op = step.op;
+    const waiting = current.filter((c) => c.status === 'suggested');
+    const count = (subject: string, value: string) => current.filter((d) => canonical(d.subject_id) === subject && d.object_value === value).length;
+    const shared = waiting.filter((c) => current.some((d) => d.object_value === c.object_value && canonical(d.subject_id) !== canonical(c.subject_id)
+      && count(canonical(d.subject_id), c.object_value) > count(canonical(c.subject_id), c.object_value))
+    // And it keeps another reading, so it stays in Memory to be merged.
+    && current.some((d) => canonical(d.subject_id) === canonical(c.subject_id) && d.object_value !== c.object_value && d.status !== 'rejected'));
+    // A subject with a value a person took back, and another with that value accepted automatically: merging
+    // the first into the second brings the person's decision to it.
+    const meets = [...blocked.keys()].flatMap((f) => {
+      const [subject, value] = f.split('|'), from = canonical(subject!);
+      return entities().includes(from) ? current.filter((c) => c.decided_by === 'auto:agreed' && c.object_value === value && canonical(c.subject_id) !== from)
+        .map((c) => [from, canonical(c.subject_id)] as const) : [];
+    });
+    let op: Op = step.op, minority = false, pair = false;
     if (op === 'read') {
       const x = r();
       // Taken back only once four readings carry it, so one edited away still leaves enough to matter.
       const agreed = current.filter((c) => c.decided_by === 'auto:agreed');
+      if (x > 0.7 && meets.length) { op = 'merge'; pair = true; } else
       if (x < 0.15 && agreed.some((c) => agreed.filter((d) => d.subject_id === c.subject_id && d.object_value === c.object_value).length >= 4)) op = 'notAutomatic';
       else if (x < 0.3 && current.some((c) => c.decided_by?.startsWith('reopened:'))) op = r() < 0.5 ? 'source' : 'change';
-      else if (x < 0.4 && blocked.size) op = 'merge';
+      else if (x < 0.4 && blocked.size && agreed.length) op = 'merge';
+      // And a number read for a subject that another is read with more often, rejected there.
+      else if (x < 0.8 && shared.length) { op = 'reject'; minority = true; }
     }
     switch (op) {
       case 'read': case 'copy': {
         const from = op === 'copy' ? pick(docs) : undefined;
         if (op === 'copy' && !from) return;
-        const name = from?.name ?? (r() < 0.9 ? NAMES[0]! : NAMES[1]!), value = from?.value ?? (r() < 0.9 ? VALUES[0]! : VALUES[1]!);
+        const x = r(), name = from?.name ?? NAMES[x < 0.6 ? 0 : x < 0.73 ? 1 : x < 0.86 ? 2 : 3]!, value = from?.value ?? (name === NAMES[0] ? (r() < 0.95 ? VALUES[0]! : VALUES[1]!) : (r() < 0.9 ? VALUES[1]! : VALUES[0]!));
         const date = from ? from.date : r() < 0.15 ? null : DATES[n % 5]!;
         const text = from ? texts.get(from.versionId)! : `Letter ${++n} from ${name}. Phone: ${value}. Thank you.`;
         const d = await w.doc({ name, value, date, confidence: r() < 0.1 ? 0.5 : 0.95 }, { text });
@@ -160,7 +184,8 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
         return;
       }
       case 'accept': case 'reject': {
-        const c = pick(current.filter((c) => c.status === 'suggested'));
+        // A rejection half the time of a number another subject is read with more often: it is that one's.
+        const c = op === 'reject' && shared.length && (minority || r() < 0.5) ? pick(shared) : pick(waiting);
         if (!c) return;
         await w.human.invoke('drive/decide-graph-claims', { fileId: c.file_id, claimIds: [c.id], decision: op });
         if (op === 'reject') blocked.set(`${c.subject_id}|${c.object_value}`, '');
@@ -170,7 +195,7 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
         const d = pick(docs.filter((d) => current.some((c) => c.file_id === d.id))), subject = pick(entities());
         if (!d || !subject) return;
         const out = await w.human.invoke<{ undoId: string }>('drive/correct-graph-fact', { fileId: d.id, edit: { action: 'add', versionId: d.versionId,
-          fact: { subject: { kind: 'existing', id: subject }, predicate: 'telephone', object: { kind: 'value', value: pick(VALUES)! }, validTime: pick(DATES)! } } });
+          fact: { subject: { kind: 'existing', id: aliasOf(subject, r) }, predicate: 'telephone', object: { kind: 'value', value: pick(VALUES)! }, validTime: pick(DATES)! } } });
         return { kind: 'edit', fileId: d.id, groupId: out.undoId };
       }
       case 'change': case 'false': case 'source': {
@@ -201,16 +226,22 @@ async function run(steps: Step[]): Promise<{ at: number; broken: string } | null
         const id = pick(entities());
         if (!id) return;
         const view = await w.human.invoke<{ removalToken: string }>('drive/graph-entity', { entityId: id, profile: true });
-        const out = await w.human.invoke<{ undoId: string }>('drive/remove-graph-entity', { entityId: id, expected: view.removalToken });
-        return { kind: 'removal', entityId: id, undoId: out.undoId };
+        const named = aliasOf(id, r);
+        const out = await w.human.invoke<{ undoId: string }>('drive/remove-graph-entity', { entityId: named, expected: view.removalToken });
+        return { kind: 'removal', entityId: named, undoId: out.undoId };
       }
       case 'merge': {
         const ids = entities();
         if (ids.length < 2) return;
         // Half the time the entity behind a fact a person took back goes into another: the mark must follow.
         const held = [...blocked.keys()].map((f) => canonical(f.split('|')[0]!)).filter((id) => ids.includes(id));
-        const away = held.length && r() < 0.5 ? pick(held)! : pick(ids)!;
-        await w.human.invoke('drive/merge-graph-entities', { entityId: pick(ids.filter((i) => i !== away))!, mergeIds: [away] });
+        const x = pair ? 0 : r(), away0 = held.length && x < 0.75 ? pick(held)! : pick(ids)!;
+        // Otherwise now and then into the subject read most, so ids get folded into the one that reaches the limits.
+        const most = ids.filter((i) => i !== away0).sort((a, b) => current.filter((c) => canonical(c.subject_id) === b).length - current.filter((c) => canonical(c.subject_id) === a).length)[0];
+        const [away, kept] = meets.length && x < 0.5 ? pick(meets)! : [away0, most && r() < 0.5 ? most : pick(ids.filter((i) => i !== away0))!] as const;
+        // Either side may be named by an id merged away before, with or without asking for the exact ids.
+        const entityId = aliasOf(kept, r, meets.length && x < 0.5 ? 0.8 : 0.4), mergeIds = [aliasOf(away, r)];
+        await w.human.invoke('drive/merge-graph-entities', { entityId, mergeIds, ...(r() < 0.5 ? { strictIds: true } : {}) });
         return;
       }
       case 'on': await on(w); return;
@@ -272,7 +303,8 @@ async function shrink(steps: Step[], first: { at: number; broken: string }) {
 
 function seeds(): number[] {
   const s = process.env.AGREEMENT_FUZZ_SEEDS;
-  if (!s) return [1, 2, 3, 4];
+  // 84: a merge named by an id folded into the kept entity earlier, which once settled nothing there.
+  if (!s) return [1, 2, 3, 4, 84];
   return s.split(',').flatMap((part) => {
     const [a, b] = part.split('-').map(Number);
     return b ? Array.from({ length: b - a! + 1 }, (_, i) => a! + i) : [a!];

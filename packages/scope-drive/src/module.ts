@@ -15,7 +15,7 @@ import { sendToBucket, sourceWrite, contentAtSource } from './source-writes.js';
 import { askedConflict, BUCKET_SEND_PREFIX, KEPT_IN_HISTORY, normalFolder, readBucketSend, recordBucketOutcome, alsoInKey, beginSourceSend, claimRenewal, countWaiting, isSuperseded, parsedOrNull, putWrite, readSend, readWrite, recordOutcome, releaseWaiting, sendStands, SIGN_IN_KEY, signInMark, stopSourceSends, takeFailedRequest } from './source-send.js';
 import { graphHandlers } from './graph.js';
 import { memorySearchHandlers } from './memory-search.js';
-import { agreementHandlers, contactReach, settleAgreements, type SettleScope } from './agreement.js';
+import { agreementHandlers, contactReach, fileValues, settleAgreements, type SettleScope } from './agreement.js';
 import { schedulingHandlers, unassignTasksOf } from './scheduling.js';
 import { contactHandlers } from './contacts.js';
 import { taskWorkHandlers } from './task-work.js';
@@ -2245,9 +2245,14 @@ for (const [name, scope] of settles) {
       await settleAgreements(ctx, { entities: [...before.entities, ...after.entities], values: [...before.values, ...after.values] });
       return out;
     }
+    // Reading a version again replaces its waiting suggestions: a value only those gave may have been what
+    // kept another subject's fact from being accepted, so the values it gave before are settled too.
+    const before = name === 'drive/record-graph-suggestions' ? fileValues(ctx, [(input as { fileId: string }).fileId]) : [];
     const out = await run(ctx, input);
+    const settled = scope(input, ctx);
     // Logged under the decision's undo id, so its undo gives back what this withdrew.
-    await settleAgreements(ctx, scope(input, ctx), (out as { undoId?: string } | undefined)?.undoId);
+    await settleAgreements(ctx, before.length ? { ...settled, values: [...(settled.values ?? []), ...before] } : settled,
+      (out as { undoId?: string } | undefined)?.undoId);
     return out;
   };
 }
