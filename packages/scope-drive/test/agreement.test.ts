@@ -210,6 +210,24 @@ describe('the rule', () => {
     expect(w.claims().filter((c) => c.name === 'Calm Harbour Inn').map((c) => c.status)).toEqual(Array(3).fill('accepted'));
   });
 
+  it('a merge through an id folded away earlier settles the entity it stands for: a rejection brought in withdraws', async () => {
+    const w = await world();
+    await on(w);
+    const inn = await w.doc({ name: 'Calm Harbour Inn' });
+    const rejected = (await w.fileGraph(inn.id)).find((c) => c.predicate === 'telephone')!;
+    await w.human.invoke('drive/decide-graph-claims', { fileId: inn.id, claimIds: [rejected.id], decision: 'reject' });
+    await w.doc({ name: 'Calm Harbour Inn', value: '+34 611 222 333' }); // keeps the inn in Memory
+    for (let i = 0; i < 3; i++) await w.doc();
+    await w.doc({ name: 'Quiet Oak Studio', value: '+46 70 123 45 67' });
+    const id = (name: string) => (w.db().prepare('SELECT id FROM graph_entities WHERE name = ?').get(name) as { id: string }).id;
+    const kept = id('Bright Tiles Ltd'), folded = id('Quiet Oak Studio');
+    await w.human.invoke('drive/merge-graph-entities', { entityId: kept, mergeIds: [folded] });
+    expect(w.claims().filter((c) => c.decided_by === 'auto:agreed')).toHaveLength(3);
+    // The kept entity named by the id folded into it: the inn's rejection of the phone comes with the merge.
+    await w.human.invoke('drive/merge-graph-entities', { entityId: folded, mergeIds: [id('Calm Harbour Inn')] });
+    expect(w.claims().map((c) => c.decided_by)).not.toContain('auto:agreed');
+  });
+
   it('a folder moved out of a restricted one: what its documents give counts, and is accepted', async () => {
     const w = await world();
     await on(w);

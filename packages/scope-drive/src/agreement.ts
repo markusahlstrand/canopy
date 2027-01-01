@@ -399,6 +399,8 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
           SELECT subject_id FROM graph_claims WHERE +subject_type = 'entity' AND file_id IN (SELECT value FROM json_each(?))
           UNION SELECT object_entity_id FROM graph_claims WHERE object_entity_id IS NOT NULL AND file_id IN (SELECT value FROM json_each(?))
           UNION SELECT value FROM json_each(?)
+          -- And what a named id stands for now, if it was merged away: a caller may name it by an id folded in earlier.
+          UNION SELECT e.merged_into FROM json_each(?) j CROSS JOIN graph_entities e ON e.id = j.value WHERE e.merged_into IS NOT NULL
           -- Whoever else these files' identifiers are said of, in any file: whom it is about may have changed for them.
           UNION SELECT o.subject_id FROM graph_claims t CROSS JOIN graph_claims o ON o.predicate = t.predicate AND o.object_value = t.object_value
             WHERE t.file_id IN (SELECT value FROM json_each(?)) AND t.predicate IN (SELECT value FROM json_each(?)) AND +o.subject_type = 'entity'),
@@ -413,7 +415,7 @@ export async function settleAgreements(ctx: OperationContext, scope: SettleScope
         SELECT DISTINCT c.subject_id, c.predicate, c.object_value FROM valued v CROSS JOIN graph_claims c
           ON c.predicate = v.predicate AND c.object_value = v.object_value WHERE +c.subject_type = 'entity' ${agreedOnly}`,
       [JSON.stringify(scope.files ?? []), JSON.stringify(scope.files ?? []), JSON.stringify(scope.entities ?? []),
-        JSON.stringify(scope.files ?? []), HELD, AUTO, JSON.stringify(scope.values ?? [])]);
+        JSON.stringify(scope.entities ?? []), JSON.stringify(scope.files ?? []), HELD, AUTO, JSON.stringify(scope.values ?? [])]);
   if (!groups.length) return;
   const texts = textCache(ctx), away = restricted(ctx), cards = cardCache(ctx);
   for (const g of groups) await settle(ctx, g.subject_id, g.predicate, g.object_value, { enabled, run, texts, away, cards });
